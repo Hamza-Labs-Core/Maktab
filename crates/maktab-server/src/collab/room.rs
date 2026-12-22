@@ -1392,9 +1392,12 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
     /// captures and restore-verifies the full snapshot at the current room head.
     pub fn prepare_full_compaction(&mut self) -> Result<PreparedFullSnapshot, WireErrorCode> {
         let at_lsn = self.room.head_lsn;
+        let prev_verified_id = Some(self.active_checkpoint_record.checkpoint_id);
         let prev_rollback_at_lsn = self.active_checkpoint_record.at_lsn;
         prepare_full_compaction_snapshot(
             &self.room,
+            self.lease.owner,
+            prev_verified_id,
             prev_rollback_at_lsn,
             self.engine.as_mut(),
             at_lsn,
@@ -1404,17 +1407,18 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
     }
 
     /// Stage 3 of full compaction (after blob upload & CAS complete outside the room lock):
-    /// promotes room metadata and retains the previous checkpoint's full replay range in memory.
+    /// promotes room metadata and retains the previous verified checkpoint's full replay range.
     pub fn apply_full_compaction_result(
         &mut self,
         res: &FullCompactionResult,
         prev_rollback_at_lsn: u64,
         pruned: bool,
     ) -> Result<(), WireErrorCode> {
-        self.room.prev_checkpoint_id = self.room.checkpoint_id;
+        self.room.prev_checkpoint_id = Some(self.active_checkpoint_record.checkpoint_id);
         self.room.checkpoint_id = Some(res.checkpoint.checkpoint_id);
         self.room.floor_lsn = res.checkpoint.at_lsn;
         self.active_checkpoint_record = res.checkpoint.clone();
+        self.recovered_from_fallback = false;
         self.floor_checkpoint = self
             .engine
             .checkpoint(Cut::Full)

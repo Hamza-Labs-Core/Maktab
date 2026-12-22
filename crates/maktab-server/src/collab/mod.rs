@@ -53,7 +53,7 @@ pub use socket::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use wal::pg_wal::PostgresRoomWalStore;
 pub use wal::{
-    canonical_request_hash, AcquiredLease, ActorAccessState, InMemoryRoomWalStore, OutboxRow,
-    PeerHighWater, ReceiptRow, RenewedLease, RoomRow, RoomWalStore, WalChangeRow, WalCommitInput,
-    WalCommitResult, WalFault,
+    canonical_request_hash, AcquiredLease, ActorAccessState, FullCheckpointPublishInput,
+    InMemoryRoomWalStore, OutboxRow, PeerHighWater, ReceiptRow, RenewedLease, RoomRow,
+    RoomWalStore, WalChangeRow, WalCommitInput, WalCommitResult, WalFault,
 };

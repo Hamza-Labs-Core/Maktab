@@ -248,13 +248,14 @@ pub fn build_base_checkpoint(
     }
     let floor_clocks = stamp_clocks(&floor_checkpoint.at)?;
     if !clocks_subset_of(&floor_clocks, &base_clocks) {
-        // Offline edit based strictly before a full compaction's `floor_lsn` in the same epoch:
-        // rebuild the historical base directly from the kept full CRDT history when supported
-        // (e.g., Loro full snapshot retains full causal history back to genesis).
+        // Offline edit based before a full compaction's `floor_lsn` in the same epoch (including
+        // subsequent offline edits A2 built on already-committed A1!): rebuild the historical
+        // base directly from `head_checkpoint` (which retains full causal history back to genesis
+        // PLUS all newly committed edits above `floor_lsn`).
         if room.codec == maktab_protocol::collab::Codec::LoroV1
-            && floor_checkpoint.at.epoch == base_stamp.epoch
+            && head_checkpoint.at.epoch == base_stamp.epoch
         {
-            return checkout_loro_base_checkpoint(floor_checkpoint, base_stamp);
+            return checkout_loro_base_checkpoint(head_checkpoint, base_stamp);
         }
         return Err(VerifyRejection::NeedBase);
     }
@@ -533,6 +534,11 @@ pub fn admit_offer_pair(
             return reject(code);
         }
     };
+
+    if verified.authorship.peer_end_clock <= hwm.last_clock {
+        emit_validate(room, "rejected", WireErrorCode::DuplicateConflict.as_str());
+        return reject(WireErrorCode::DuplicateConflict);
+    }
 
     // 4. Check before/after policy footprints (range locks, signature guard, policy_rev).
     let touched = touched_entity_footprint(

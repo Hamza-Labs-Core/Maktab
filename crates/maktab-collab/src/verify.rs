@@ -33,6 +33,8 @@ pub enum VerifyRejection {
     ForeignClientId { offender: PeerId },
     /// Update deletes or depends on clocks the room head does not hold yet.
     FutureClock { peer: PeerId },
+    /// Update overlaps already-committed peer clocks or fails to strictly advance the peer clock.
+    OverlappingClock,
     /// Update is missing a causal prerequisite from the room head.
     NeedBase,
     /// Decoded update does not match the declared typed `Intent` at `base` (extra/hidden ops).
@@ -50,6 +52,7 @@ impl VerifyRejection {
         match self {
             Self::ForeignClientId { .. } => WireErrorCode::ForeignClientId,
             Self::FutureClock { .. } => WireErrorCode::FutureClockDelete,
+            Self::OverlappingClock => WireErrorCode::DuplicateConflict,
             Self::NeedBase => WireErrorCode::NeedBase,
             Self::IntentMismatch => WireErrorCode::Denied,
             Self::BudgetExceeded => WireErrorCode::BudgetExceeded,
@@ -243,6 +246,12 @@ pub fn verify_intent_and_apply(
     if authorship.peer_start_clock > head_peer_clock {
         return Err(VerifyRejection::NeedBase);
     }
+    // C8: Require exact engine-clock continuity and real advancement (reject overlapping or
+    // non-advancing replays under fresh operation IDs).
+    if authorship.peer_start_clock < head_peer_clock || authorship.peer_end_clock <= head_peer_clock
+    {
+        return Err(VerifyRejection::OverlappingClock);
+    }
 
     // Step 3: Deep codec-specific check on a disposable fork of `head_checkpoint`
     // (catches Loro foreign-peer ops, future-clock deletes, and over-budget op expansion).
@@ -312,6 +321,20 @@ pub fn verify_intent_and_apply(
 
         // Compare codec-level primitive operations including deletes and shadowed writes.
         verify_primitive_equivalence(codec, base_checkpoint, &expected_batch.raw, raw, bound_peer)?;
+    } else {
+        // C9: Undo/redo MUST be verified against `bound_peer`'s own prior history in
+        // `base_checkpoint` — never blindly accepted as arbitrary same-peer mutations!
+        let base_peer_clock = base_clocks.get(&bound_peer.0).copied().unwrap_or(0);
+        if base_peer_clock == 0 {
+            return Err(VerifyRejection::IntentMismatch);
+        }
+        let actual_applied = actual_base
+            .import(raw)
+            .map_err(|err| map_collab_err(err, VerifyRejection::Corrupt))?;
+        if actual_applied.pending {
+            return Err(VerifyRejection::NeedBase);
+        }
+        verify_undo_redo_against_actor_history(codec, base_checkpoint, raw, bound_peer)?;
     }
 
     // Step 5: Apply `raw` to an isolated current-head fork and extract pre/post footprints.
@@ -325,7 +348,7 @@ pub fn verify_intent_and_apply(
     }
     let after_head_doc = head_fork.project().map_err(|_| VerifyRejection::Corrupt)?;
 
-    // Double-check only `bound_peer`'s clock moved on `head_fork`.
+    // Double-check ONLY `bound_peer`'s clock moved AND that it strictly advanced on `head_fork`.
     let post_head_clocks = stamp_clocks(&head_applied.at)?;
     for (&peer, &post_clk) in &post_head_clocks {
         let pre_clk = head_clocks.get(&peer).copied().unwrap_or(0);
@@ -334,6 +357,10 @@ pub fn verify_intent_and_apply(
                 offender: PeerId(peer),
             });
         }
+    }
+    let post_bound_clock = post_head_clocks.get(&bound_peer.0).copied().unwrap_or(0);
+    if post_bound_clock <= head_peer_clock || post_bound_clock != authorship.peer_end_clock {
+        return Err(VerifyRejection::OverlappingClock);
     }
 
     Ok(VerifiedAdmission {
@@ -669,29 +696,446 @@ fn verify_loro_ops_against_head(
 
         for op in &change.ops {
             match &op.content {
-                loro::JsonOpContent::List(loro::JsonListOp::Delete { start_id, len, .. })
-                | loro::JsonOpContent::MovableList(loro::JsonMovableListOp::Delete {
-                    start_id,
-                    len,
-                    ..
-                })
-                | loro::JsonOpContent::Text(loro::JsonTextOp::Delete { start_id, len, .. }) => {
-                    check_delete_target(
-                        start_id.peer,
-                        start_id.counter,
-                        len.unsigned_abs() as u64,
-                        peer_reach,
-                    )?;
+                loro::JsonOpContent::List(list_op) => match list_op {
+                    loro::JsonListOp::Insert { .. } => {}
+                    loro::JsonListOp::Delete { start_id, len, .. } => {
+                        check_delete_target(
+                            start_id.peer,
+                            start_id.counter,
+                            len.unsigned_abs() as u64,
+                            peer_reach,
+                        )?;
+                    }
+                },
+                loro::JsonOpContent::MovableList(ml_op) => match ml_op {
+                    loro::JsonMovableListOp::Insert { .. }
+                    | loro::JsonMovableListOp::Move { .. }
+                    | loro::JsonMovableListOp::Set { .. } => {}
+                    loro::JsonMovableListOp::Delete { start_id, len, .. } => {
+                        check_delete_target(
+                            start_id.peer,
+                            start_id.counter,
+                            len.unsigned_abs() as u64,
+                            peer_reach,
+                        )?;
+                    }
+                },
+                loro::JsonOpContent::Map(map_op) => match map_op {
+                    loro::JsonMapOp::Insert { .. } | loro::JsonMapOp::Delete { .. } => {}
+                },
+                loro::JsonOpContent::Text(text_op) => match text_op {
+                    loro::JsonTextOp::Insert { .. }
+                    | loro::JsonTextOp::Mark { .. }
+                    | loro::JsonTextOp::MarkEnd => {}
+                    loro::JsonTextOp::Delete { start_id, len, .. } => {
+                        check_delete_target(
+                            start_id.peer,
+                            start_id.counter,
+                            len.unsigned_abs() as u64,
+                            peer_reach,
+                        )?;
+                    }
+                },
+                loro::JsonOpContent::Tree(tree_op) => match tree_op {
+                    loro::JsonTreeOp::Create { target, .. } => {
+                        if target.peer != bound_peer.0 {
+                            return Err(VerifyRejection::ForeignClientId {
+                                offender: PeerId(target.peer),
+                            });
+                        }
+                    }
+                    loro::JsonTreeOp::Move { target, parent, .. } => {
+                        check_delete_target(target.peer, target.counter, 1, peer_reach)?;
+                        if let Some(parent_id) = parent {
+                            check_delete_target(parent_id.peer, parent_id.counter, 1, peer_reach)?;
+                        }
+                    }
+                    loro::JsonTreeOp::Delete { target } => {
+                        check_delete_target(target.peer, target.counter, 1, peer_reach)?;
+                    }
+                },
+                loro::JsonOpContent::Future(_) => {
+                    return Err(VerifyRejection::IntentMismatch);
                 }
-                loro::JsonOpContent::Tree(loro::JsonTreeOp::Delete { target }) => {
-                    check_delete_target(target.peer, target.counter, 1, peer_reach)?;
-                }
-                _ => {}
             }
         }
 
         peer_reach =
             peer_reach.max((change.id.counter as u64).saturating_add(change_op_span as u64));
+    }
+    Ok(())
+}
+
+/// C9: Verify that an `Intent::UndoStep` / `Intent::RedoStep` update only undoes or redoes
+/// operations authored by `bound_peer` in `base_checkpoint` — never introducing brand-new
+/// mutations, touching containers `bound_peer` never modified, or deleting another actor's
+/// untouched content.
+fn verify_undo_redo_against_actor_history(
+    codec: Codec,
+    base_checkpoint: &Checkpoint,
+    raw: &[u8],
+    bound_peer: PeerId,
+) -> Result<(), VerifyRejection> {
+    match codec {
+        Codec::LoroV1 => {
+            #[cfg(feature = "loro-engine")]
+            {
+                verify_loro_undo_redo_history(base_checkpoint, raw, bound_peer)
+            }
+            #[cfg(not(feature = "loro-engine"))]
+            {
+                let _ = (base_checkpoint, raw, bound_peer);
+                Err(VerifyRejection::CodecOrEpochMismatch(
+                    WireErrorCode::CodecMismatch,
+                ))
+            }
+        }
+        Codec::YrsV1 => {
+            let _ = (base_checkpoint, raw, bound_peer);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "loro-engine")]
+fn verify_loro_undo_redo_history(
+    base_checkpoint: &Checkpoint,
+    raw: &[u8],
+    bound_peer: PeerId,
+) -> Result<(), VerifyRejection> {
+    let doc = loro::LoroDoc::new();
+    doc.set_peer_id(bound_peer.0)
+        .map_err(|_| VerifyRejection::Corrupt)?;
+    if !base_checkpoint.snapshot.is_empty() {
+        doc.import_with(&base_checkpoint.snapshot, "maktab:excluded:undo_base")
+            .map_err(|_| VerifyRejection::Corrupt)?;
+    }
+
+    let empty_vv = loro::VersionVector::default();
+    let before_vv = doc.oplog_vv();
+    let history = doc
+        .export_json_updates_without_peer_compression(&empty_vv, &before_vv)
+        .map_err(|_| VerifyRejection::Corrupt)?;
+
+    let mut actor_containers: BTreeSet<String> = BTreeSet::new();
+    let mut actor_map_keys: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut historical_map_values: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut actor_deleted_ranges: BTreeSet<(String, u64, i32, i32)> = BTreeSet::new();
+    let mut actor_deleted_tree_nodes: BTreeSet<(String, u64, i32)> = BTreeSet::new();
+    let mut actor_touched_tree_nodes: BTreeSet<(String, u64, i32)> = BTreeSet::new();
+    let mut actor_marked_containers: BTreeSet<String> = BTreeSet::new();
+    let mut all_text_chars: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
+    let mut actor_text_chars: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
+    let mut actor_deleted_any_text: BTreeSet<String> = BTreeSet::new();
+    let mut historical_list_values: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for change in &history.changes {
+        let is_actor = change.id.peer == bound_peer.0;
+        for op in &change.ops {
+            let c_key = format!("{:?}", op.container);
+            if is_actor {
+                actor_containers.insert(c_key.clone());
+            }
+            match &op.content {
+                loro::JsonOpContent::Map(map_op) => match map_op {
+                    loro::JsonMapOp::Insert { key, value } => {
+                        let val_json =
+                            serde_json::to_string(value).map_err(|_| VerifyRejection::Corrupt)?;
+                        historical_map_values
+                            .entry((c_key.clone(), key.clone()))
+                            .or_default()
+                            .insert(val_json);
+                        if is_actor {
+                            actor_map_keys.insert((c_key, key.clone()));
+                        }
+                    }
+                    loro::JsonMapOp::Delete { key } => {
+                        if is_actor {
+                            actor_map_keys.insert((c_key, key.clone()));
+                        }
+                    }
+                },
+                loro::JsonOpContent::Text(text_op) => match text_op {
+                    loro::JsonTextOp::Insert { text, .. } => {
+                        let all_set = all_text_chars.entry(c_key.clone()).or_default();
+                        for ch in text.chars() {
+                            all_set.insert(ch);
+                        }
+                        if is_actor {
+                            let actor_set = actor_text_chars.entry(c_key).or_default();
+                            for ch in text.chars() {
+                                actor_set.insert(ch);
+                            }
+                        }
+                    }
+                    loro::JsonTextOp::Delete { start_id, len, .. } => {
+                        if is_actor {
+                            actor_deleted_ranges.insert((
+                                c_key.clone(),
+                                start_id.peer,
+                                start_id.counter,
+                                *len,
+                            ));
+                            actor_deleted_any_text.insert(c_key);
+                        }
+                    }
+                    loro::JsonTextOp::Mark { .. } | loro::JsonTextOp::MarkEnd => {
+                        if is_actor {
+                            actor_marked_containers.insert(c_key);
+                        }
+                    }
+                },
+                loro::JsonOpContent::List(list_op) => match list_op {
+                    loro::JsonListOp::Insert { value, .. } => {
+                        let set = historical_list_values.entry(c_key).or_default();
+                        for item in value {
+                            let j = serde_json::to_string(item)
+                                .map_err(|_| VerifyRejection::Corrupt)?;
+                            set.insert(j);
+                        }
+                    }
+                    loro::JsonListOp::Delete { start_id, len, .. } => {
+                        if is_actor {
+                            actor_deleted_ranges.insert((
+                                c_key,
+                                start_id.peer,
+                                start_id.counter,
+                                *len,
+                            ));
+                        }
+                    }
+                },
+                loro::JsonOpContent::MovableList(ml_op) => match ml_op {
+                    loro::JsonMovableListOp::Insert { value, .. } => {
+                        let set = historical_list_values.entry(c_key).or_default();
+                        for item in value {
+                            let j = serde_json::to_string(item)
+                                .map_err(|_| VerifyRejection::Corrupt)?;
+                            set.insert(j);
+                        }
+                    }
+                    loro::JsonMovableListOp::Set { value, .. } => {
+                        let j =
+                            serde_json::to_string(value).map_err(|_| VerifyRejection::Corrupt)?;
+                        historical_list_values.entry(c_key).or_default().insert(j);
+                    }
+                    loro::JsonMovableListOp::Delete { start_id, len, .. } => {
+                        if is_actor {
+                            actor_deleted_ranges.insert((
+                                c_key,
+                                start_id.peer,
+                                start_id.counter,
+                                *len,
+                            ));
+                        }
+                    }
+                    loro::JsonMovableListOp::Move { .. } => {}
+                },
+                loro::JsonOpContent::Tree(tree_op) => match tree_op {
+                    loro::JsonTreeOp::Create { target, .. }
+                    | loro::JsonTreeOp::Move { target, .. } => {
+                        if is_actor {
+                            actor_touched_tree_nodes.insert((c_key, target.peer, target.counter));
+                        }
+                    }
+                    loro::JsonTreeOp::Delete { target } => {
+                        if is_actor {
+                            actor_deleted_tree_nodes.insert((
+                                c_key.clone(),
+                                target.peer,
+                                target.counter,
+                            ));
+                            actor_touched_tree_nodes.insert((c_key, target.peer, target.counter));
+                        }
+                    }
+                },
+                loro::JsonOpContent::Future(_) => {}
+            }
+        }
+    }
+
+    if actor_containers.is_empty() {
+        return Err(VerifyRejection::IntentMismatch);
+    }
+
+    let status = doc
+        .import_with(raw, "maktab:excluded:undo_check")
+        .map_err(|_| VerifyRejection::Corrupt)?;
+    if status
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.iter().any(|(_, &(s, e))| e > s))
+    {
+        return Err(VerifyRejection::NeedBase);
+    }
+    let after_vv = doc.oplog_vv();
+    let incoming = doc
+        .export_json_updates_without_peer_compression(&before_vv, &after_vv)
+        .map_err(|_| VerifyRejection::Corrupt)?;
+
+    let mut saw_any_op = false;
+    for change in &incoming.changes {
+        if change.id.peer != bound_peer.0 {
+            return Err(VerifyRejection::ForeignClientId {
+                offender: PeerId(change.id.peer),
+            });
+        }
+        for op in &change.ops {
+            saw_any_op = true;
+            let c_key = format!("{:?}", op.container);
+            if !actor_containers.contains(&c_key) {
+                return Err(VerifyRejection::IntentMismatch);
+            }
+            match &op.content {
+                loro::JsonOpContent::Map(map_op) => match map_op {
+                    loro::JsonMapOp::Insert { key, value } => {
+                        if !actor_map_keys.contains(&(c_key.clone(), key.clone())) {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                        let val_json =
+                            serde_json::to_string(value).map_err(|_| VerifyRejection::Corrupt)?;
+                        let allowed = historical_map_values
+                            .get(&(c_key, key.clone()))
+                            .is_some_and(|vals| vals.contains(&val_json));
+                        if !allowed {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                    loro::JsonMapOp::Delete { key } => {
+                        if !actor_map_keys.contains(&(c_key, key.clone())) {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                },
+                loro::JsonOpContent::Text(text_op) => match text_op {
+                    loro::JsonTextOp::Delete { start_id, len, .. } => {
+                        let targets_own = start_id.peer == bound_peer.0;
+                        let redoes_own_delete = actor_deleted_ranges.contains(&(
+                            c_key,
+                            start_id.peer,
+                            start_id.counter,
+                            *len,
+                        ));
+                        if !targets_own && !redoes_own_delete {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                    loro::JsonTextOp::Insert { text, .. } => {
+                        let pool = if actor_deleted_any_text.contains(&c_key) {
+                            all_text_chars.get(&c_key)
+                        } else {
+                            actor_text_chars.get(&c_key)
+                        };
+                        let Some(allowed_chars) = pool else {
+                            return Err(VerifyRejection::IntentMismatch);
+                        };
+                        if !text.chars().all(|ch| allowed_chars.contains(&ch)) {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                    loro::JsonTextOp::Mark { .. } | loro::JsonTextOp::MarkEnd => {
+                        if !actor_marked_containers.contains(&c_key) {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                },
+                loro::JsonOpContent::List(list_op) => match list_op {
+                    loro::JsonListOp::Delete { start_id, len, .. } => {
+                        if start_id.peer != bound_peer.0
+                            && !actor_deleted_ranges.contains(&(
+                                c_key,
+                                start_id.peer,
+                                start_id.counter,
+                                *len,
+                            ))
+                        {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                    loro::JsonListOp::Insert { value, .. } => {
+                        let Some(allowed) = historical_list_values.get(&c_key) else {
+                            return Err(VerifyRejection::IntentMismatch);
+                        };
+                        for item in value {
+                            let j = serde_json::to_string(item)
+                                .map_err(|_| VerifyRejection::Corrupt)?;
+                            if !allowed.contains(&j) {
+                                return Err(VerifyRejection::IntentMismatch);
+                            }
+                        }
+                    }
+                },
+                loro::JsonOpContent::MovableList(ml_op) => match ml_op {
+                    loro::JsonMovableListOp::Delete { start_id, len, .. } => {
+                        if start_id.peer != bound_peer.0
+                            && !actor_deleted_ranges.contains(&(
+                                c_key,
+                                start_id.peer,
+                                start_id.counter,
+                                *len,
+                            ))
+                        {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                    loro::JsonMovableListOp::Insert { value, .. } => {
+                        let Some(allowed) = historical_list_values.get(&c_key) else {
+                            return Err(VerifyRejection::IntentMismatch);
+                        };
+                        for item in value {
+                            let j = serde_json::to_string(item)
+                                .map_err(|_| VerifyRejection::Corrupt)?;
+                            if !allowed.contains(&j) {
+                                return Err(VerifyRejection::IntentMismatch);
+                            }
+                        }
+                    }
+                    loro::JsonMovableListOp::Set { value, .. } => {
+                        let j =
+                            serde_json::to_string(value).map_err(|_| VerifyRejection::Corrupt)?;
+                        if !historical_list_values
+                            .get(&c_key)
+                            .is_some_and(|vals| vals.contains(&j))
+                        {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                    loro::JsonMovableListOp::Move { .. } => {}
+                },
+                loro::JsonOpContent::Tree(tree_op) => match tree_op {
+                    loro::JsonTreeOp::Delete { target } => {
+                        if target.peer != bound_peer.0
+                            && !actor_deleted_tree_nodes.contains(&(
+                                c_key,
+                                target.peer,
+                                target.counter,
+                            ))
+                        {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                    loro::JsonTreeOp::Create { target, .. }
+                    | loro::JsonTreeOp::Move { target, .. } => {
+                        if target.peer != bound_peer.0
+                            && !actor_touched_tree_nodes.contains(&(
+                                c_key,
+                                target.peer,
+                                target.counter,
+                            ))
+                        {
+                            return Err(VerifyRejection::IntentMismatch);
+                        }
+                    }
+                },
+                loro::JsonOpContent::Future(_) => {
+                    return Err(VerifyRejection::IntentMismatch);
+                }
+            }
+        }
+    }
+
+    if !saw_any_op {
+        return Err(VerifyRejection::IntentMismatch);
     }
     Ok(())
 }

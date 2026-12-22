@@ -3462,3 +3462,714 @@ fn postgres_deleted_drive_item_cuts_off_idle_reader_and_denies_access() {
         .iter()
         .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Error(e)) if e.code == WireErrorCode::Denied)));
 }
+
+#[test]
+fn c14_full_checkpoint_publication_requires_unexpired_lease_even_when_fence_matches() {
+    let (sc, _key, wal, _blobs, mut room) = create_room_world(140);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(sc, 1, 141);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: Digest([0x77; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = eng
+        .transact(
+            LocalOrigin {
+                doc_id: sc.doc_id,
+                account_id: s1.actor_id,
+                peer: s1.bound_peer,
+                action_group: Uuid::from_u128(0x1401),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("k1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap();
+    assert!(matches!(
+        room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom)
+            .first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // Case A: Wrong lease_owner with matching writer_fence and unexpired lease -> MUST reject LeaseLost!
+    let mut prepared = room.prepare_full_compaction().unwrap();
+    prepared.lease_owner = Uuid::from_u128(0xDEAD_1401);
+    let wrong_owner_res = maktab_server::collab::publish_prepared_full_snapshot(
+        &wal,
+        &_blobs,
+        &_key,
+        &OsRandom,
+        prepared,
+        CompactionConfig::default(),
+    );
+    assert_eq!(
+        wrong_owner_res.err(),
+        Some(WireErrorCode::LeaseLost),
+        "C14: wrong lease_owner MUST fail full checkpoint publication even when writer_fence matches"
+    );
+
+    // Case B: Expire lease WITHOUT bumping writer_fence (no new owner acquired lease yet)!
+    wal.advance_clock_ms(20_000);
+    let res = room.compact_full(&OsRandom, CompactionConfig::default());
+    assert_eq!(
+        res.err(),
+        Some(WireErrorCode::LeaseLost),
+        "C14: full checkpoint publication MUST reject expired lease even when writer_fence still matches"
+    );
+}
+
+#[test]
+fn c15_fallback_compaction_preserves_last_verified_checkpoint_not_corrupt_one() {
+    let (sc, key, wal, blobs, mut room) = create_room_world(150);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s1 = make_session(sc, 1, 151);
+    let _ = room.handle_hello(
+        s1.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: s1.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: s1.bound_peer,
+            manifest: Digest([0x77; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let mut commit_meta = |room: &mut RoomActor<_, _, _>, i: u64| {
+        let b = eng
+            .transact(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: s1.actor_id,
+                    peer: s1.bound_peer,
+                    action_group: Uuid::from_u128(0x1500 + u128::from(i)),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: format!("k{i}"),
+                    value: Some(format!("v{i}")),
+                },
+            )
+            .unwrap();
+        let o = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap();
+        assert!(matches!(
+            room.handle_client_offer(s1.session_id, &o, &b.raw, i, &OsRandom)
+                .first(),
+            Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == i
+        ));
+    };
+
+    // Edit 1 + compact -> cp1 (verified). Edit 2 + compact -> cp2 (will corrupt!).
+    commit_meta(&mut room, 1);
+    let cp1 = room
+        .compact_full(&OsRandom, CompactionConfig::default())
+        .unwrap()
+        .checkpoint;
+    commit_meta(&mut room, 2);
+    let cp2 = room
+        .compact_full(&OsRandom, CompactionConfig::default())
+        .unwrap()
+        .checkpoint;
+    commit_meta(&mut room, 3);
+
+    // Corrupt cp2 blob, reopen room via fallback to cp1!
+    blobs.corrupt_blob(&cp2.blob_handle);
+    drop(room);
+    wal.advance_clock_ms(20_000);
+    let mut recovered = RoomActor::open(
+        sc,
+        Uuid::from_u128(0x9152),
+        wal.clone(),
+        blobs.clone(),
+        TestRoomPolicyGuard::permissive(),
+        key.clone(),
+        caps,
+    )
+    .expect("fallback to cp1 succeeds");
+    assert!(recovered.recovered_from_fallback());
+
+    // Run next full compaction -> publishes cp3. Its prev_checkpoint_id MUST be cp1, NOT corrupt cp2!
+    let cp3 = recovered
+        .compact_full(&OsRandom, CompactionConfig::default())
+        .unwrap()
+        .checkpoint;
+    let stored = wal.load_room(sc).unwrap().unwrap();
+    assert_eq!(
+        stored.prev_checkpoint_id,
+        Some(cp1.checkpoint_id),
+        "C15: prev_checkpoint_id after fallback compaction MUST stay verified cp1, not corrupt cp2"
+    );
+
+    // Prove fallback STILL works if cp3 is later corrupted too!
+    blobs.corrupt_blob(&cp3.blob_handle);
+    drop(recovered);
+    wal.advance_clock_ms(20_000);
+    let recovered2 = RoomActor::open(
+        sc,
+        Uuid::from_u128(0x9153),
+        wal,
+        blobs,
+        TestRoomPolicyGuard::permissive(),
+        key,
+        caps,
+    )
+    .expect("C15: fallback from corrupt cp3 to verified cp1 MUST succeed");
+    assert_eq!(recovered2.room().head_lsn, 3);
+}
+
+#[test]
+fn lease_fencing_single_variable_owner_expiry_and_fence_isolation() {
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let make_commit_input = |sc: RoomScope, owner: Uuid, fence: u64, seq: u64| {
+        let mut eng = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(201),
+                manifest: Digest([0x77; 32]),
+            },
+            caps,
+        )
+        .unwrap();
+        let b = eng
+            .transact(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: ActorId(Uuid::from_u128(0xA201)),
+                    peer: PeerId(201),
+                    action_group: Uuid::from_u128(0x2000 + u128::from(seq)),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: format!("k{seq}"),
+                    value: Some(String::from("v")),
+                },
+            )
+            .unwrap();
+        maktab_server::collab::WalCommitInput {
+            scope: sc,
+            lease_owner: owner,
+            expected_fence: fence,
+            expected_head_lsn: 0,
+            expected_epoch: 1,
+            expected_acl_generation: 1,
+            expected_restore_generation: Uuid::nil(),
+            expected_policy_rev: 1,
+            op_id: b.op_id,
+            actor_id: ActorId(Uuid::from_u128(0xA201)),
+            auth_session: None,
+            peer: b.peer,
+            peer_counter: seq,
+            peer_clock: 1,
+            base_vector: b.base.vector,
+            base_frontier: b.base.frontier,
+            intent_json: serde_json::to_vec(&b.intent).unwrap(),
+            raw_sha256: Digest(maktab_crypto::sha256(&b.raw)),
+            request_hash: Digest([seq as u8; 32]),
+            ack_vector: Vec::new(),
+            outbox_event_id: Uuid::from_u128(0xE200 + u128::from(seq)),
+            outbox_payload: b"{}".to_vec(),
+            raw: b.raw,
+        }
+    };
+
+    // Case 1: Vary ONLY lease_owner (fence matches, lease NOT expired) -> MUST reject LeaseLost!
+    {
+        let (sc, key, wal, _blobs, room) = create_room_world(161);
+        let fence = room.lease().writer_fence;
+        let wrong_owner = Uuid::from_u128(0xDEAD_0001);
+        assert_ne!(wrong_owner, room.lease().owner);
+        let err = wal
+            .commit_change_atomic(
+                make_commit_input(sc, wrong_owner, fence, 1),
+                &key,
+                &OsRandom,
+            )
+            .unwrap_err();
+        assert_eq!(err, WireErrorCode::LeaseLost, "wrong owner alone must fail");
+    }
+
+    // Case 2: Vary ONLY lease expiry (owner matches, fence matches, clock past TTL) -> MUST reject LeaseLost!
+    {
+        let (sc, key, wal, _blobs, room) = create_room_world(162);
+        let owner = room.lease().owner;
+        let fence = room.lease().writer_fence;
+        wal.advance_clock_ms(20_000);
+        let err = wal
+            .commit_change_atomic(make_commit_input(sc, owner, fence, 2), &key, &OsRandom)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            WireErrorCode::LeaseLost,
+            "expired lease alone must fail"
+        );
+    }
+
+    // Case 3: Vary ONLY writer_fence (owner matches, lease NOT expired, stale fence) -> MUST reject LeaseLost!
+    {
+        let (sc, key, wal, _blobs, room) = create_room_world(163);
+        let owner = room.lease().owner;
+        let stale_fence = room.lease().writer_fence.saturating_sub(1);
+        let err = wal
+            .commit_change_atomic(
+                make_commit_input(sc, owner, stale_fence, 3),
+                &key,
+                &OsRandom,
+            )
+            .unwrap_err();
+        assert_eq!(err, WireErrorCode::LeaseLost, "stale fence alone must fail");
+    }
+}
+
+#[test]
+fn postgres_c8_overlapping_peer_clock_under_fresh_op_id_rejected() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_c8", 220) else {
+        return;
+    };
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9220), fx.key.clone())
+        .unwrap();
+    let ed = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 120);
+    let _ = room.handle_hello(
+        ed.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: ed.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: ed.bound_peer,
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = eng
+        .transact(
+            LocalOrigin {
+                doc_id: fx.scope.doc_id,
+                account_id: ed.actor_id,
+                peer: ed.bound_peer,
+                action_group: Uuid::from_u128(0xC801),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("k1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    assert!(matches!(
+        room.handle_client_offer(ed.session_id, &o1, &b1.raw, 1, &OsRandom)
+            .first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // Resubmit identical Loro raw bytes with fresh op_id & higher counter -> rejected!
+    let mut o_dup = o1.clone();
+    o_dup.op_id = maktab_protocol::OperationId(Uuid::from_u128(0xC802));
+    o_dup.peer_counter = Some(2);
+    let r_dup = room.handle_client_offer(ed.session_id, &o_dup, &b1.raw, 2, &OsRandom);
+    assert!(
+        matches!(
+            r_dup.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(_)))
+        ),
+        "Postgres C8: overlapping clock replay under fresh op_id MUST be rejected, got {r_dup:?}"
+    );
+
+    // Also test direct PostgresRoomWalStore::commit_change_atomic enforcing strict last_clock < new_clock!
+    let wal = PostgresRoomWalStore::new(Client::connect(&fx.collab_url, NoTls).unwrap());
+    let hwm = wal.load_peer_hwm(fx.scope, ed.bound_peer).unwrap();
+    let direct_err = wal
+        .commit_change_atomic(
+            maktab_server::collab::WalCommitInput {
+                scope: fx.scope,
+                lease_owner: room.lease().owner,
+                expected_fence: room.lease().writer_fence,
+                expected_head_lsn: 1,
+                expected_epoch: 1,
+                expected_acl_generation: 1,
+                expected_restore_generation: Uuid::nil(),
+                expected_policy_rev: 1,
+                op_id: maktab_protocol::OperationId(Uuid::from_u128(0xC803)),
+                actor_id: ed.actor_id,
+                auth_session: None,
+                peer: ed.bound_peer,
+                peer_counter: hwm.last_counter + 1,
+                peer_clock: hwm.last_clock, // NOT strictly advancing!
+                base_vector: b1.base.vector,
+                base_frontier: b1.base.frontier,
+                intent_json: b"{}".to_vec(),
+                raw: b1.raw.clone(),
+                raw_sha256: Digest(maktab_crypto::sha256(&b1.raw)),
+                request_hash: Digest([0x88; 32]),
+                ack_vector: Vec::new(),
+                outbox_event_id: Uuid::from_u128(0xC8E3),
+                outbox_payload: b"{}".to_vec(),
+            },
+            &fx.key,
+            &OsRandom,
+        )
+        .unwrap_err();
+    assert_eq!(
+        direct_err,
+        WireErrorCode::DuplicateConflict,
+        "Postgres C8: commit_change_atomic MUST reject non-advancing peer_clock"
+    );
+
+    let mut admin = fx.admin_db();
+    let wal_count: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM collab_changes WHERE doc_id = $1",
+            &[&fx.scope.doc_id.0],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(wal_count, 1);
+}
+
+#[test]
+fn postgres_c14_full_checkpoint_publication_enforces_lease_owner_and_db_clock_expiry() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_c14", 221) else {
+        return;
+    };
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9221), fx.key.clone())
+        .unwrap();
+    let ed = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 121);
+    let _ = room.handle_hello(
+        ed.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: ed.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: ed.bound_peer,
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = eng
+        .transact(
+            LocalOrigin {
+                doc_id: fx.scope.doc_id,
+                account_id: ed.actor_id,
+                peer: ed.bound_peer,
+                action_group: Uuid::from_u128(0xC141),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("k1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    assert!(matches!(
+        room.handle_client_offer(ed.session_id, &o1, &b1.raw, 1, &OsRandom)
+            .first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // Expire `lease_until` in Postgres WITHOUT changing `writer_fence`!
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE collab_rooms SET lease_until = now() - interval '10 seconds' WHERE doc_id = $1",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap();
+    }
+    let exp_res = room.compact_full(&OsRandom, CompactionConfig::default());
+    assert_eq!(
+        exp_res.err(),
+        Some(WireErrorCode::LeaseLost),
+        "Postgres C14: expired lease_until MUST block full checkpoint publication even when writer_fence matches"
+    );
+
+    // Restore lease_until, but change ONLY `lease_owner` in Postgres while keeping `writer_fence` identical!
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE collab_rooms \
+                    SET lease_owner = $2, lease_until = now() + interval '60 seconds' \
+                  WHERE doc_id = $1",
+                &[&fx.scope.doc_id.0, &Uuid::from_u128(0xDEAD_C140)],
+            )
+            .unwrap();
+    }
+    let owner_res = room.compact_full(&OsRandom, CompactionConfig::default());
+    assert_eq!(
+        owner_res.err(),
+        Some(WireErrorCode::LeaseLost),
+        "Postgres C14: wrong lease_owner MUST block full checkpoint publication even when writer_fence matches"
+    );
+}
+
+#[test]
+fn postgres_c15_fallback_compaction_retains_verified_prev_checkpoint() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_c15", 222) else {
+        return;
+    };
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9222), fx.key.clone())
+        .unwrap();
+    let ed = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 122);
+    let _ = room.handle_hello(
+        ed.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: ed.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: ed.bound_peer,
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let mut commit = |room: &mut RoomActor<_, _, _>, i: u64| {
+        let b = eng
+            .transact(
+                LocalOrigin {
+                    doc_id: fx.scope.doc_id,
+                    account_id: ed.actor_id,
+                    peer: ed.bound_peer,
+                    action_group: Uuid::from_u128(0xC150 + u128::from(i)),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: format!("k{i}"),
+                    value: Some(format!("v{i}")),
+                },
+            )
+            .unwrap();
+        let o = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(i);
+        assert!(matches!(
+            room.handle_client_offer(ed.session_id, &o, &b.raw, i, &OsRandom)
+                .first(),
+            Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == i
+        ));
+    };
+
+    commit(&mut room, 1);
+    let cp1 = room
+        .compact_full(&OsRandom, CompactionConfig::default())
+        .unwrap()
+        .checkpoint;
+    commit(&mut room, 2);
+    let cp2 = room
+        .compact_full(&OsRandom, CompactionConfig::default())
+        .unwrap()
+        .checkpoint;
+    commit(&mut room, 3);
+
+    // Corrupt cp2, expire lease, reopen via fallback to cp1, then run next full compaction -> cp3!
+    fx.blobs.corrupt_blob(&cp2.blob_handle);
+    drop(room);
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE collab_rooms SET lease_until = now() - interval '10 seconds' WHERE doc_id = $1",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap();
+    }
+    let mut recovered = fx
+        .open_room(Uuid::from_u128(0x9223), fx.key.clone())
+        .expect("Postgres fallback to cp1 succeeds");
+    assert!(recovered.recovered_from_fallback());
+
+    let cp3 = recovered
+        .compact_full(&OsRandom, CompactionConfig::default())
+        .unwrap()
+        .checkpoint;
+
+    let mut admin = fx.admin_db();
+    let prev_id: Option<Uuid> = admin
+        .query_one(
+            "SELECT prev_checkpoint_id FROM collab_rooms WHERE doc_id = $1",
+            &[&fx.scope.doc_id.0],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        prev_id,
+        Some(cp1.checkpoint_id),
+        "Postgres C15: prev_checkpoint_id MUST remain verified cp1, NOT corrupt cp2"
+    );
+
+    // Corrupt cp3 too -> reopen MUST still recover via verified cp1!
+    fx.blobs.corrupt_blob(&cp3.blob_handle);
+    drop(recovered);
+    admin
+        .execute(
+            "UPDATE collab_rooms SET lease_until = now() - interval '10 seconds' WHERE doc_id = $1",
+            &[&fx.scope.doc_id.0],
+        )
+        .unwrap();
+    let recovered2 = fx
+        .open_room(Uuid::from_u128(0x9224), fx.key.clone())
+        .expect("Postgres C15: fallback from corrupt cp3 to verified cp1 MUST succeed");
+    assert_eq!(recovered2.room().head_lsn, 3);
+}

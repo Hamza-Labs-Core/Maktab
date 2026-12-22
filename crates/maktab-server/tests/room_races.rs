@@ -1567,3 +1567,582 @@ fn permanently_deleted_item_cuts_off_idle_readers_and_denies_all_operations() {
     let (_, reconn_out) = connect_hello(&mut room, viewer, Codec::LoroV1, 0);
     assert!(reconn_out.contains(&WsMessage::Close));
 }
+
+#[test]
+fn c8_overlapping_loro_peer_clock_under_fresh_op_id_rejected() {
+    let (scope, _key, wal, mut room) =
+        setup_room(80, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let ed = make_session(scope, 1, 1, 81, DocumentRole::Editor);
+    let (_sock, _) = connect_hello(&mut room, ed.clone(), Codec::LoroV1, 0);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: ed.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = eng
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: ed.actor_id,
+                peer: ed.bound_peer,
+                action_group: Uuid::from_u128(0x8101),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("k1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let r1 = room.handle_client_offer(ed.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        r1.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // Resubmit the EXACT same raw Loro bytes under a FRESH op_id and HIGHER peer_counter=2!
+    let mut o_replay = o1.clone();
+    o_replay.op_id = maktab_protocol::OperationId(Uuid::from_u128(0x8102));
+    o_replay.peer_counter = Some(2);
+    let r_replay = room.handle_client_offer(ed.session_id, &o_replay, &b1.raw, 2, &OsRandom);
+    assert!(
+        matches!(
+            r_replay.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(_)))
+        ),
+        "C8: resubmitting overlapping Loro clock bytes under fresh op_id MUST be rejected, got {r_replay:?}"
+    );
+    assert_eq!(
+        room.room().head_lsn,
+        1,
+        "C8: rejected overlapping replay must not create a second WAL row"
+    );
+    assert_eq!(
+        wal.receipt_count(scope),
+        1,
+        "C8: rejected overlapping replay must not create a second receipt"
+    );
+}
+
+#[test]
+fn c9_undo_redo_equivalence_and_future_op_fail_closed() {
+    let (scope, _key, _wal, mut room) =
+        setup_room(81, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let alice = make_session(scope, 1, 1, 91, DocumentRole::Editor);
+    let bob = make_session(scope, 2, 2, 92, DocumentRole::Editor);
+    let (_sa, _) = connect_hello(&mut room, alice.clone(), Codec::LoroV1, 0);
+    let (_sb, _) = connect_hello(&mut room, bob.clone(), Codec::LoroV1, 0);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    let mut eng_a = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: alice.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let mut eng_b = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: bob.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+
+    // Bob creates a paragraph with "BobSecret".
+    let node_id = EntityId(Uuid::from_u128(0xE901));
+    let b_create = eng_b
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: bob.actor_id,
+                peer: bob.bound_peer,
+                action_group: Uuid::from_u128(0x9201),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::Compound(vec![
+                Intent::CreateNode {
+                    id: node_id,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+                Intent::TextInsert {
+                    target: node_id,
+                    pos: 0,
+                    text: String::from("BobSecret"),
+                },
+            ]),
+        )
+        .unwrap();
+    let o_b = OfferMetadata::from_parts(
+        b_create.op_id,
+        b_create.peer,
+        b_create.base.clone(),
+        serde_json::to_vec(&b_create.intent).unwrap(),
+        b_create.raw.len(),
+        Digest(maktab_crypto::sha256(&b_create.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    assert!(matches!(
+        room.handle_client_offer(bob.session_id, &o_b, &b_create.raw, 1, &OsRandom)
+            .first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+    eng_a.import(&b_create.raw).unwrap();
+
+    // Attack A: Alice has NO prior edits yet, declares Intent::UndoStep, and sends SetMetadata!
+    let mut evil_eng_a = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: alice.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    evil_eng_a.import(&b_create.raw).unwrap();
+    let fake_meta = evil_eng_a
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: alice.actor_id,
+                peer: alice.bound_peer,
+                action_group: Uuid::from_u128(0x9101),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("hijacked"),
+                value: Some(String::from("yes")),
+            },
+        )
+        .unwrap();
+    let forged_undo_meta = OfferMetadata::from_parts(
+        fake_meta.op_id,
+        fake_meta.peer,
+        fake_meta.base.clone(),
+        serde_json::to_vec(&Intent::UndoStep {
+            group: Uuid::from_u128(0x9101),
+        })
+        .unwrap(),
+        fake_meta.raw.len(),
+        Digest(maktab_crypto::sha256(&fake_meta.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let r_forged_meta = room.handle_client_offer(
+        alice.session_id,
+        &forged_undo_meta,
+        &fake_meta.raw,
+        1,
+        &OsRandom,
+    );
+    assert!(
+        matches!(
+            r_forged_meta.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::Denied
+        ),
+        "C9: forged UndoStep carrying arbitrary SetMetadata MUST be denied, got {r_forged_meta:?}"
+    );
+    assert_eq!(room.room().head_lsn, 1);
+
+    // Alice makes ONE legitimate edit ("AliceText") so she has real undo history.
+    let a_edit = eng_a
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: alice.actor_id,
+                peer: alice.bound_peer,
+                action_group: Uuid::from_u128(0x9102),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::TextInsert {
+                target: node_id,
+                pos: 9,
+                text: String::from("AliceText"),
+            },
+        )
+        .unwrap();
+    let o_a1 = OfferMetadata::from_parts(
+        a_edit.op_id,
+        a_edit.peer,
+        a_edit.base.clone(),
+        serde_json::to_vec(&a_edit.intent).unwrap(),
+        a_edit.raw.len(),
+        Digest(maktab_crypto::sha256(&a_edit.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    assert!(matches!(
+        room.handle_client_offer(alice.session_id, &o_a1, &a_edit.raw, 1, &OsRandom)
+            .first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 2
+    ));
+
+    // Attack B: Alice now has undo history, declares UndoStep, but tries to delete BOB's text!
+    let mut evil_del = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: alice.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    evil_del.import(&b_create.raw).unwrap();
+    evil_del.import(&a_edit.raw).unwrap();
+    let del_bob = evil_del
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: alice.actor_id,
+                peer: alice.bound_peer,
+                action_group: Uuid::from_u128(0x9103),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::TextDelete {
+                target: node_id,
+                pos: 0,
+                len: 9,
+            },
+        )
+        .unwrap();
+    let forged_undo_del = OfferMetadata::from_parts(
+        del_bob.op_id,
+        del_bob.peer,
+        del_bob.base.clone(),
+        serde_json::to_vec(&Intent::UndoStep {
+            group: Uuid::from_u128(0x9102),
+        })
+        .unwrap(),
+        del_bob.raw.len(),
+        Digest(maktab_crypto::sha256(&del_bob.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let r_forged_del = room.handle_client_offer(
+        alice.session_id,
+        &forged_undo_del,
+        &del_bob.raw,
+        2,
+        &OsRandom,
+    );
+    assert!(
+        matches!(
+            r_forged_del.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::Denied
+        ),
+        "C9: forged UndoStep deleting another actor's text MUST be denied, got {r_forged_del:?}"
+    );
+    assert_eq!(room.room().head_lsn, 2);
+
+    // Attack C: Send a Loro Future op (`LoroCounter` -> `JsonOpContent::Future`) under UndoStep!
+    let base_cp = eng_a
+        .checkpoint(maktab_protocol::collab::Cut::Full)
+        .unwrap();
+    let future_doc = loro::LoroDoc::new();
+    future_doc.set_peer_id(alice.bound_peer.0).unwrap();
+    future_doc.import(&base_cp.snapshot).unwrap();
+    let before_vv = future_doc.oplog_vv();
+    future_doc
+        .get_counter("sneaky_counter")
+        .increment(1.0)
+        .unwrap();
+    future_doc.commit();
+    let future_raw = future_doc
+        .export(loro::ExportMode::updates(&before_vv))
+        .unwrap();
+    let future_offer = OfferMetadata::from_parts(
+        maktab_protocol::OperationId(Uuid::from_u128(0x910F)),
+        alice.bound_peer,
+        base_cp.at.clone(),
+        serde_json::to_vec(&Intent::UndoStep {
+            group: Uuid::from_u128(0x9102),
+        })
+        .unwrap(),
+        future_raw.len(),
+        Digest(maktab_crypto::sha256(&future_raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let r_future =
+        room.handle_client_offer(alice.session_id, &future_offer, &future_raw, 2, &OsRandom);
+    assert!(
+        matches!(
+            r_future.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(_)))
+        ),
+        "C9: unsupported Loro Future op MUST fail closed, got {r_future:?}"
+    );
+    assert_eq!(room.room().head_lsn, 2);
+
+    // Positive case: Alice's REAL UndoStep AND RedoStep of her own "AliceText" MUST succeed!
+    let undo_prep = eng_a
+        .prepare_undo(LocalOrigin {
+            doc_id: scope.doc_id,
+            account_id: alice.actor_id,
+            peer: alice.bound_peer,
+            action_group: Uuid::from_u128(0x9102),
+            source: ActionSource::Undo,
+            role: DocumentRole::Editor,
+        })
+        .unwrap();
+    let undo_batch = eng_a.commit_prepared(undo_prep).unwrap();
+    let undo_offer = OfferMetadata::from_parts(
+        undo_batch.op_id,
+        undo_batch.peer,
+        undo_batch.base.clone(),
+        serde_json::to_vec(&undo_batch.intent).unwrap(),
+        undo_batch.raw.len(),
+        Digest(maktab_crypto::sha256(&undo_batch.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let r_undo =
+        room.handle_client_offer(alice.session_id, &undo_offer, &undo_batch.raw, 2, &OsRandom);
+    assert!(
+        matches!(
+            r_undo.first(),
+            Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 3
+        ),
+        "C9: legitimate actor-scoped UndoStep must succeed, got {r_undo:?}"
+    );
+
+    let redo_prep = eng_a
+        .prepare_redo(LocalOrigin {
+            doc_id: scope.doc_id,
+            account_id: alice.actor_id,
+            peer: alice.bound_peer,
+            action_group: Uuid::from_u128(0x9102),
+            source: ActionSource::Redo,
+            role: DocumentRole::Editor,
+        })
+        .unwrap();
+    let redo_batch = eng_a.commit_prepared(redo_prep).unwrap();
+    let redo_offer = OfferMetadata::from_parts(
+        redo_batch.op_id,
+        redo_batch.peer,
+        redo_batch.base.clone(),
+        serde_json::to_vec(&redo_batch.intent).unwrap(),
+        redo_batch.raw.len(),
+        Digest(maktab_crypto::sha256(&redo_batch.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(3);
+    let r_redo =
+        room.handle_client_offer(alice.session_id, &redo_offer, &redo_batch.raw, 3, &OsRandom);
+    assert!(
+        matches!(
+            r_redo.first(),
+            Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 4
+        ),
+        "C9: legitimate actor-scoped RedoStep must succeed, got {r_redo:?}"
+    );
+}
+
+#[test]
+fn c13_two_offline_edits_after_full_compaction_both_commit_via_head_history() {
+    let (scope, _key, _wal, mut room) =
+        setup_room(82, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let alice = make_session(scope, 1, 1, 101, DocumentRole::Editor);
+    let bob = make_session(scope, 2, 2, 102, DocumentRole::Editor);
+    let (_sa, _) = connect_hello(&mut room, alice.clone(), Codec::LoroV1, 0);
+    let (_sb, _) = connect_hello(&mut room, bob.clone(), Codec::LoroV1, 0);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    // Alice authors TWO offline edits A1 and A2 BEFORE Bob edits and BEFORE full compaction.
+    let mut eng_a = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: alice.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let a1 = eng_a
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: alice.actor_id,
+                peer: alice.bound_peer,
+                action_group: Uuid::from_u128(0xA101),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("a1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let a2 = eng_a
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: alice.actor_id,
+                peer: alice.bound_peer,
+                action_group: Uuid::from_u128(0xA102),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("a2"),
+                value: Some(String::from("v2")),
+            },
+        )
+        .unwrap();
+
+    // Bob commits an edit while Alice is offline, and the room runs FULL compaction at LSN 1.
+    let mut eng_b = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: bob.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = eng_b
+        .transact(
+            LocalOrigin {
+                doc_id: scope.doc_id,
+                account_id: bob.actor_id,
+                peer: bob.bound_peer,
+                action_group: Uuid::from_u128(0xB101),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("b1"),
+                value: Some(String::from("vb")),
+            },
+        )
+        .unwrap();
+    let o_b1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    assert!(matches!(
+        room.handle_client_offer(bob.session_id, &o_b1, &b1.raw, 1, &OsRandom)
+            .first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+    room.compact_full(
+        &OsRandom,
+        maktab_server::collab::CompactionConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(room.room().floor_lsn, 1);
+
+    // Alice reconnects and submits A1 (base = empty) -> commits at LSN 2.
+    let o_a1 = OfferMetadata::from_parts(
+        a1.op_id,
+        a1.peer,
+        a1.base.clone(),
+        serde_json::to_vec(&a1.intent).unwrap(),
+        a1.raw.len(),
+        Digest(maktab_crypto::sha256(&a1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    assert!(matches!(
+        room.handle_client_offer(alice.session_id, &o_a1, &a1.raw, 1, &OsRandom)
+            .first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 2
+    ));
+
+    // Alice submits A2 (base = {A1}, which does NOT include floor's B1, and floor does NOT include A1!)
+    // MUST reconstruct A2's base from full head_checkpoint (which holds {B1, A1}) and commit at LSN 3!
+    let o_a2 = OfferMetadata::from_parts(
+        a2.op_id,
+        a2.peer,
+        a2.base.clone(),
+        serde_json::to_vec(&a2.intent).unwrap(),
+        a2.raw.len(),
+        Digest(maktab_crypto::sha256(&a2.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let r_a2 = room.handle_client_offer(alice.session_id, &o_a2, &a2.raw, 2, &OsRandom);
+    assert!(
+        matches!(
+            r_a2.first(),
+            Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 3
+        ),
+        "C13: second offline edit A2 after full compaction MUST commit (not NeedBase), got {r_a2:?}"
+    );
+}

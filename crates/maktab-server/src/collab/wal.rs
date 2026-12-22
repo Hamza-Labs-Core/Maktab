@@ -207,6 +207,19 @@ pub enum WalFault {
     FailNextRead,
 }
 
+/// Input for [`RoomWalStore::cas_publish_full_checkpoint`], binding publication to the live
+/// lease owner, fence, DB-clock expiry, and the last verified rollback checkpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FullCheckpointPublishInput {
+    pub scope: RoomScope,
+    pub lease_owner: Uuid,
+    pub expected_epoch: u32,
+    pub expected_fence: u64,
+    pub prev_verified_checkpoint_id: Option<Uuid>,
+    pub checkpoint_id: Uuid,
+    pub new_floor_lsn: u64,
+}
+
 /// Storage boundary for collaboration room state, encrypted WAL, receipts, checkpoints,
 /// outbox, and database-clock leases.
 pub trait RoomWalStore: Send + Sync {
@@ -305,15 +318,12 @@ pub trait RoomWalStore: Send + Sync {
     ) -> Result<Option<CheckpointRecord>, WireErrorCode>;
 
     /// Compare-and-swap the room's active full checkpoint pointer and floor for the captured
-    /// `(epoch, writer_fence)`, preserving rows above `at_lsn` and keeping the previous
-    /// verified checkpoint for rollback. Never increments `epoch`.
+    /// `(lease_owner, epoch, writer_fence)` while the lease is still unexpired against the
+    /// database clock, preserving rows above `at_lsn` and keeping the last verified checkpoint
+    /// (`prev_verified_checkpoint_id`) for rollback. Never increments `epoch`.
     fn cas_publish_full_checkpoint(
         &self,
-        scope: RoomScope,
-        expected_epoch: u32,
-        expected_fence: u64,
-        checkpoint_id: Uuid,
-        new_floor_lsn: u64,
+        input: FullCheckpointPublishInput,
     ) -> Result<(), WireErrorCode>;
 
     /// Guarded pruning of hot `collab_changes` rows `<= up_to_lsn` (`<= floor_lsn`).
@@ -899,12 +909,13 @@ impl RoomWalStore for InMemoryRoomWalStore {
             return Err(WireErrorCode::DuplicateConflict);
         }
 
-        // Prevent re-appending a trimmed operation under a fresh ID using durable peer HWM.
+        // Prevent re-appending a trimmed or overlapping operation under a fresh ID using
+        // durable peer HWM (strictly advancing peer counter AND engine clock).
         let hwm = st.peer_hwm.get(&input.peer.0).copied().unwrap_or_default();
         if input.peer_counter > 0 && input.peer_counter <= hwm.last_counter {
             return Err(WireErrorCode::DuplicateConflict);
         }
-        if input.peer_clock > 0 && input.peer_clock < hwm.last_clock {
+        if input.peer_clock == 0 || input.peer_clock <= hwm.last_clock {
             return Err(WireErrorCode::DuplicateConflict);
         }
 
@@ -1170,39 +1181,54 @@ impl RoomWalStore for InMemoryRoomWalStore {
 
     fn cas_publish_full_checkpoint(
         &self,
-        scope: RoomScope,
-        expected_epoch: u32,
-        expected_fence: u64,
-        checkpoint_id: Uuid,
-        new_floor_lsn: u64,
+        input: FullCheckpointPublishInput,
     ) -> Result<(), WireErrorCode> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let fault = g.fault.take();
         if matches!(fault, Some(WalFault::FailBeforeCas)) {
             return Err(WireErrorCode::LeaseLost);
         }
+        let now = g.now_ms;
         let st = g
             .rooms
-            .get_mut(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
+            .get_mut(&(
+                input.scope.tenant_id.0,
+                input.scope.workspace_id.0,
+                input.scope.doc_id.0,
+            ))
             .ok_or(WireErrorCode::Denied)?;
-        if st.row.epoch != expected_epoch || st.row.writer_fence != expected_fence {
+        if st.row.lease_owner != Some(input.lease_owner)
+            || st.row.lease_until_ms.is_none_or(|until| until <= now)
+            || st.row.epoch != input.expected_epoch
+            || st.row.writer_fence != input.expected_fence
+        {
             return Err(WireErrorCode::LeaseLost);
         }
-        if new_floor_lsn > st.row.head_lsn || new_floor_lsn < st.row.floor_lsn {
+        if input.new_floor_lsn > st.row.head_lsn || input.new_floor_lsn < st.row.floor_lsn {
             return Err(WireErrorCode::InvalidFrame);
+        }
+        if let Some(prev_id) = input.prev_verified_checkpoint_id {
+            let prev_ok = st.checkpoints.get(&prev_id).is_some_and(|c| {
+                matches!(
+                    c.status,
+                    CheckpointStatus::Verified | CheckpointStatus::Archived
+                )
+            });
+            if !prev_ok {
+                return Err(WireErrorCode::CorruptCheckpoint);
+            }
         }
         let cp = st
             .checkpoints
-            .get_mut(&checkpoint_id)
+            .get_mut(&input.checkpoint_id)
             .ok_or(WireErrorCode::CorruptCheckpoint)?;
-        if cp.epoch != expected_epoch || cp.cut_kind != CheckpointCutKind::Full {
+        if cp.epoch != input.expected_epoch || cp.cut_kind != CheckpointCutKind::Full {
             return Err(WireErrorCode::CorruptCheckpoint);
         }
         cp.status = CheckpointStatus::Verified;
-        let prev = st.row.checkpoint_id;
-        st.row.prev_checkpoint_id = prev;
-        st.row.checkpoint_id = Some(checkpoint_id);
-        st.row.floor_lsn = new_floor_lsn;
+        st.row.prev_checkpoint_id = input.prev_verified_checkpoint_id.or(st.row.checkpoint_id);
+        st.row.checkpoint_id = Some(input.checkpoint_id);
+        st.row.floor_lsn = input.new_floor_lsn;
         if matches!(fault, Some(WalFault::CommitThenFailReturn)) {
             return Err(WireErrorCode::Unavailable);
         }
@@ -1952,6 +1978,36 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let committed_at_ms = u_row.get::<_, i64>(0).max(0) as u64;
             let active_dek = cipher_key.dek_id.0;
 
+            // C8: Enforce strictly advancing durable peer counter AND engine clock inside the
+            // Postgres commit transaction so overlapping replays under fresh op_ids fail closed.
+            if input.peer_clock == 0 {
+                return Err(WireErrorCode::DuplicateConflict);
+            }
+            let hwm_row = tx
+                .query_opt(
+                    "SELECT last_counter, last_clock \
+                       FROM collab_peer_hwm \
+                      WHERE tenant_id = $1 AND workspace_id = $2 \
+                        AND doc_id = $3 AND peer_id = $4 \
+                      FOR UPDATE",
+                    &[
+                        &input.scope.tenant_id.0,
+                        &input.scope.workspace_id.0,
+                        &input.scope.doc_id.0,
+                        &peer_i64,
+                    ],
+                )
+                .map_err(|e| map_pg_err(&e))?;
+            if let Some(hr) = hwm_row {
+                let prev_counter = hr.get::<_, i64>(0).max(0) as u64;
+                let prev_clock = hr.get::<_, i64>(1).max(0) as u64;
+                if (input.peer_counter > 0 && input.peer_counter <= prev_counter)
+                    || input.peer_clock <= prev_clock
+                {
+                    return Err(WireErrorCode::DuplicateConflict);
+                }
+            }
+
             tx.execute(
                 "INSERT INTO collab_changes \
                     (tenant_id, workspace_id, doc_id, lsn, epoch, op_id, peer_id, actor_id, \
@@ -2321,20 +2377,34 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
 
         fn cas_publish_full_checkpoint(
             &self,
-            scope: RoomScope,
-            expected_epoch: u32,
-            expected_fence: u64,
-            checkpoint_id: Uuid,
-            new_floor_lsn: u64,
+            input: FullCheckpointPublishInput,
         ) -> Result<(), WireErrorCode> {
             let epoch_i32 =
-                i32::try_from(expected_epoch).map_err(|_| WireErrorCode::InvalidFrame)?;
+                i32::try_from(input.expected_epoch).map_err(|_| WireErrorCode::InvalidFrame)?;
             let fence_i64 =
-                i64::try_from(expected_fence).map_err(|_| WireErrorCode::InvalidFrame)?;
+                i64::try_from(input.expected_fence).map_err(|_| WireErrorCode::InvalidFrame)?;
             let floor_i64 =
-                i64::try_from(new_floor_lsn).map_err(|_| WireErrorCode::InvalidFrame)?;
+                i64::try_from(input.new_floor_lsn).map_err(|_| WireErrorCode::InvalidFrame)?;
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-            let mut tx = begin_tx(&mut client, scope)?;
+            let mut tx = begin_tx(&mut client, input.scope)?;
+            if let Some(prev_id) = input.prev_verified_checkpoint_id {
+                let prev_exists = tx
+                    .query_opt(
+                        "SELECT 1 FROM collab_checkpoints \
+                          WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
+                            AND checkpoint_id = $4 AND status IN ('verified', 'archived')",
+                        &[
+                            &input.scope.tenant_id.0,
+                            &input.scope.workspace_id.0,
+                            &input.scope.doc_id.0,
+                            &prev_id,
+                        ],
+                    )
+                    .map_err(|e| map_pg_err(&e))?;
+                if prev_exists.is_none() {
+                    return Err(WireErrorCode::CorruptCheckpoint);
+                }
+            }
             let cp_updated = tx
                 .execute(
                     "UPDATE collab_checkpoints SET status = 'verified' \
@@ -2342,10 +2412,10 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                         AND checkpoint_id = $4 AND epoch = $5 AND cut_kind = 'full' \
                         AND at_lsn = $6",
                     &[
-                        &scope.tenant_id.0,
-                        &scope.workspace_id.0,
-                        &scope.doc_id.0,
-                        &checkpoint_id,
+                        &input.scope.tenant_id.0,
+                        &input.scope.workspace_id.0,
+                        &input.scope.doc_id.0,
+                        &input.checkpoint_id,
                         &epoch_i32,
                         &floor_i64,
                     ],
@@ -2357,19 +2427,23 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let count = tx
                 .execute(
                     "UPDATE collab_rooms \
-                        SET prev_checkpoint_id = checkpoint_id, \
+                        SET prev_checkpoint_id = coalesce($8, checkpoint_id), \
                             checkpoint_id = $6, \
                             floor_lsn = $7 \
                       WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
-                        AND epoch = $4 AND writer_fence = $5 AND head_lsn >= $7",
+                        AND epoch = $4 AND writer_fence = $5 AND head_lsn >= $7 \
+                        AND lease_owner = $9 \
+                        AND lease_until > pg_catalog.clock_timestamp()",
                     &[
-                        &scope.tenant_id.0,
-                        &scope.workspace_id.0,
-                        &scope.doc_id.0,
+                        &input.scope.tenant_id.0,
+                        &input.scope.workspace_id.0,
+                        &input.scope.doc_id.0,
                         &epoch_i32,
                         &fence_i64,
-                        &checkpoint_id,
+                        &input.checkpoint_id,
                         &floor_i64,
+                        &input.prev_verified_checkpoint_id,
+                        &input.lease_owner,
                     ],
                 )
                 .map_err(|e| map_pg_err(&e))?;

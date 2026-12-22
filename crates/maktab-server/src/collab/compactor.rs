@@ -31,7 +31,7 @@ use crate::collab::checkpoint::{
     CheckpointStatus, RoomScope,
 };
 use crate::collab::crypto::RoomCipherKey;
-use crate::collab::wal::{RoomRow, RoomWalStore};
+use crate::collab::wal::{FullCheckpointPublishInput, RoomRow, RoomWalStore};
 use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::open_engine;
 use maktab_crypto::SecureRandom;
@@ -83,9 +83,11 @@ pub struct ShallowTransitionResult {
 #[derive(Clone, Debug)]
 pub struct PreparedFullSnapshot {
     pub scope: RoomScope,
+    pub lease_owner: Uuid,
     pub epoch: u32,
     pub writer_fence: u64,
     pub at_lsn: u64,
+    pub prev_verified_checkpoint_id: Option<Uuid>,
     pub prev_rollback_at_lsn: u64,
     pub peer_hwm: BTreeMap<u64, u64>,
     pub checkpoint: Checkpoint,
@@ -103,8 +105,11 @@ pub fn should_run_full_compaction(
 
 /// Phase 1 (inside exclusive room section): export and restore-verify the full snapshot
 /// at `at_lsn` without doing any blob-store I/O.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_full_compaction_snapshot(
     room: &RoomRow,
+    lease_owner: Uuid,
+    prev_verified_checkpoint_id: Option<Uuid>,
     prev_rollback_at_lsn: u64,
     frozen_engine: &mut dyn CollabEngine,
     at_lsn: u64,
@@ -137,9 +142,11 @@ pub fn prepare_full_compaction_snapshot(
 
     Ok(PreparedFullSnapshot {
         scope: room.scope,
+        lease_owner,
         epoch: room.epoch,
         writer_fence: room.writer_fence,
         at_lsn,
+        prev_verified_checkpoint_id,
         prev_rollback_at_lsn,
         peer_hwm,
         checkpoint: cp,
@@ -174,13 +181,15 @@ pub fn publish_prepared_full_snapshot(
 
     wal.stage_checkpoint(prepared.scope, record.clone())?;
 
-    if let Err(err) = wal.cas_publish_full_checkpoint(
-        prepared.scope,
-        prepared.epoch,
-        prepared.writer_fence,
-        cp_id,
-        prepared.at_lsn,
-    ) {
+    if let Err(err) = wal.cas_publish_full_checkpoint(FullCheckpointPublishInput {
+        scope: prepared.scope,
+        lease_owner: prepared.lease_owner,
+        expected_epoch: prepared.epoch,
+        expected_fence: prepared.writer_fence,
+        prev_verified_checkpoint_id: prepared.prev_verified_checkpoint_id,
+        checkpoint_id: cp_id,
+        new_floor_lsn: prepared.at_lsn,
+    }) {
         // NEVER delete a blob blindly on an uncertain CAS error: reread authoritative DB
         // state first and delete ONLY if provably unreachable.
         cleanup_if_provably_unreachable(wal, blob_store, prepared.scope, &record);
@@ -241,8 +250,11 @@ pub fn run_full_compaction(
             .unwrap_or(0),
         None => 0,
     };
+    let lease_owner = room.lease_owner.ok_or(WireErrorCode::LeaseLost)?;
     let prepared = prepare_full_compaction_snapshot(
         room,
+        lease_owner,
+        room.checkpoint_id,
         prev_rollback_at_lsn,
         frozen_engine,
         at_lsn,
