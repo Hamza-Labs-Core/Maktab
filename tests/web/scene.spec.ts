@@ -300,13 +300,13 @@ for (const engine of [chromium, firefox, webkit]) {
     const arabicLabel = "مُدْخَل A → ٢";
     await page.locator("#rosoomLabelInput").fill(arabicLabel);
     await page.locator("#rosoomLabelApply").click();
-    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel, { exact: true }).waitFor();
 
     // One-step undo reverts the label, redo restores it.
     await page.locator("#rosoomUndo").click();
     await page.waitForFunction(lbl => !document.querySelector("#rosoomOutlineList")?.textContent?.includes(lbl), arabicLabel);
     await page.locator("#rosoomRedo").click();
-    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel, { exact: true }).waitFor();
 
     // Connect node 2 -> node 3 via keyboard-accessible port button too.
     await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(1).locator("button").click();
@@ -339,7 +339,7 @@ for (const engine of [chromium, firefox, webkit]) {
       buffer: savedDrawio,
     });
     await page.locator('#rosoomEditor[data-rosoom-nodes="3"][data-rosoom-edges="3"]').waitFor();
-    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel, { exact: true }).waitFor();
     await closeDoc(page);
 
     // Security: inert SVG with remote image loads read-only with zero external fetches.
