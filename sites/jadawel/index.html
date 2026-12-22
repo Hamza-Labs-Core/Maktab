@@ -9,18 +9,20 @@
   <link rel="stylesheet" href="app.css">
   <script src="app.js" defer></script>
 </head>
-<body>
+<body class="jadawel">
 <a class="skip" href="#main">Skip to content</a>
 <header class="wrap">
   <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en"><img src="icons/maktab.svg" alt="" width="36" height="36">Maktab</a>
+  <a class="jump" href="#downloads">Downloads</a>
   <a class="switch" lang="ar" href="ar/">العربية</a>
   <button id="theme" hidden><span class="dark">Light mode</span><span class="light">Dark mode</span></button>
 </header>
 <main id="main">
-<div class="band" style="--dark:#07513c;--light:#d5f5e7"><div class="wrap">
-      <div class="opening"><div><div class="brand"><img src="icons/jadawel.svg" alt="" width="36" height="36">Jadawel</div>
-      <h1>Track sales by Hijri date</h1></div><div><p>Set each sheet’s direction independently, even when the menus are in English.</p>
-      <a id="primary" class="btn" href="#downloads">Download Jadawel ↓</a></div></div>
+<div class="hero app-hero"><div class="wrap opening">
+      <div class="intro"><div class="brand"><img src="icons/jadawel.svg" alt="" width="36" height="36">Jadawel</div>
+      <h1>Track sales by Hijri date</h1><p>Set each sheet’s direction independently, even when the menus are in English.</p>
+      <div class="actions"><a id="primary" class="btn" href="#downloads">Download Jadawel ↓</a>
+      <a href="#measurements">Linux timings</a></div></div>
       <div class="photos jadawel en"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="757" height="168" src="dark.webp" alt="Branch sales by Hijri date in Jadawel"></a>
 <a class="picture light" href="light.webp"><img loading="lazy" width="757" height="168" src="light.webp" alt="Branch sales by Hijri date in Jadawel"></a></div></div></div></div>
     <div id="measurements" class="wrap measurements jadawel">
@@ -43,25 +45,24 @@
     <section class="wrap row section"><div><h2>Hijri dates built in</h2><p>Show the dates in your cells in the Umm al-Qura calendar.</p></div><div><h2>Find a command by name</h2><p>Press Ctrl+K and type the command you want.</p></div></section>
     <section class="wrap keys"><h2>Keyboard shortcuts</h2>
       <ul><li><kbd dir="ltr">Ctrl+K</kbd>Find a command</li><li><kbd dir="ltr">F2</kbd>Edit cell</li><li><kbd dir="ltr">Tab</kbd>Next column</li></ul></section>
-    <section class="band" style="--dark:#07513c;--light:#d5f5e7" id="downloads"><div class="wrap row">
+    <section class="band downloads" id="downloads"><div class="wrap row">
       <div><h2>Download Jadawel</h2><p class="formats">Save an XLSX copy. CSV and TSV include only the active sheet’s values.</p>
-      <a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/tag/v0.1.9">Release notes</a></div>
-      <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.9/JadawelSetup-0.1.9-windows-x64.exe">
+      <a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/tag/v0.1.10">Release notes</a></div>
+      <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.10/JadawelSetup-0.1.10-windows-x64.exe">
           <span class="sr">Download Jadawel</span><strong dir="ltr">Windows x64</strong>
           <span dir="ltr">EXE · 39.2 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.9/Jadawel-0.1.9-macos-arm64.tar.gz">
+<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.10/Jadawel-0.1.10-macos-arm64.tar.gz">
           <span class="sr">Download Jadawel</span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 17.0 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.9/Jadawel-0.1.9-linux-x64.tar.gz">
+          <span dir="ltr">tar.gz · 17.1 MB ↓</span></a>
+<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.10/Jadawel-0.1.10-linux-x64.tar.gz">
           <span class="sr">Download Jadawel</span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 20.3 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.9/SHA256SUMS.txt">Jadawel checksums <bdi>SHA-256 · v0.1.9</bdi></a></div></div></section>
+          <span dir="ltr">tar.gz · 20.4 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.10/SHA256SUMS.txt">Jadawel checksums <bdi>SHA-256 · v0.1.10</bdi></a></div></div></section>
     <section class="wrap row section">
       <div><h2>No account needed</h2><p>Open local files offline without signing in.</p></div>
       <div><h2>Open source</h2>
-      <a href="https://github.com/Hamza-Labs-Core/Jadawel">Read the Jadawel source · <bdi>MPL-2.0</bdi></a></div>
+      <a href="https://github.com/Hamza-Labs-Core/Jadawel">Read the Jadawel source · <bdi class="license" dir="ltr">MPL-2.0</bdi></a></div>
     </section>
     <nav class="wrap section"><a href="https://nosos.hamzalabs.dev/"><img src="icons/nosos.svg" alt="" width="36" height="36">Nosos</a><a href="https://shara2e7.hamzalabs.dev/"><img src="icons/shara2e7.svg" alt="" width="36" height="36">Shara2e7</a><a href="https://rosoom.hamzalabs.dev/"><img src="icons/rosoom.svg" alt="" width="36" height="36">Rosoom</a><a href="https://wathaeq.hamzalabs.dev/"><img src="icons/wathaeq.svg" alt="" width="36" height="36">Wathaeq</a><a href="https://bareed.hamzalabs.dev/"><img src="icons/bareed.svg" alt="" width="36" height="36">Bareed</a></nav>
-<!-- Comparison stays unpublished until the entries have supporting evidence. -->
 </main>
 <footer class="wrap"><a href="#main">Back to top ↑</a></footer>
 </body>

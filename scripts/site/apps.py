@@ -9,6 +9,8 @@ from downloads import APPS, BASE, DATA, SITE, bilingual, platforms, render
 
 HERE = Path(__file__).resolve().parent
 OUTPUT = SITE.parent / "sites"
+# The first full import adds the four home hero images together.
+FINISHED = (HERE / "assets/hero/nosos-ar-dark.webp").is_file()
 
 # Each entry pairs English and Arabic for the window description, headline, intro, illustrated task and short features.
 COPY = {
@@ -55,14 +57,14 @@ COPY = {
 }
 
 
-# Opus stage colours, in display order.
+# Close-up descriptions in switcher order.
 APPS_UI = {
-    "Nosos": ("#163781", "#dfe9ff", "Write", "اكتب", "Paragraph direction", "اتجاه الفقرة"),
-    "Jadawel": ("#07513c", "#d5f5e7", "Calculate", "احسب", "Sales by Hijri date", "المبيعات بالتاريخ الهجري"),
-    "Shara2e7": ("#792f0b", "#ffe8d6", "Present", "اعرض", "Arabic title and right-to-left list", "عنوان عربي وقائمة من اليمين إلى اليسار"),
-    "Rosoom": ("#074858", "#d3f4fa", "Draw", "ارسم", "Decision branches", "مسارات القرار"),
-    "Wathaeq": ("#781335", "#ffe1e6", "Review", "راجع", "Watermark controls", "أدوات العلامة المائية"),
-    "Bareed": ("#462280", "#ebe3ff", "Email", "راسل", "A flight confirmation beside the inbox list", "تأكيد حجز الرحلة بجوار قائمة الرسائل"),
+    "Nosos": ("Paragraph direction", "اتجاه الفقرة"),
+    "Jadawel": ("Sales by Hijri date", "المبيعات بالتاريخ الهجري"),
+    "Shara2e7": ("Arabic title and right-to-left list", "عنوان عربي وقائمة من اليمين إلى اليسار"),
+    "Rosoom": ("Decision branches", "مسارات القرار"),
+    "Wathaeq": ("Watermark controls", "أدوات العلامة المائية"),
+    "Bareed": ("A flight confirmation beside the inbox list", "تأكيد حجز الرحلة بجوار قائمة الرسائل"),
 }
 
 TASKS = {
@@ -87,13 +89,18 @@ TASKS = {
 }
 
 
+# Captions for the finished samples replace the temporary panel descriptions.
+SAMPLES = {
+    "Nosos": ("A report with a table and a summary", "تقرير يضمّ جدولًا وملخّصًا"),
+    "Jadawel": ("Monthly figures by branch", "الأرقام الشهرية لكل فرع"),
+    "Shara2e7": ("Quarterly results on one slide", "نتائج الربع في شريحة واحدة"),
+    "Rosoom": ("The complete approval workflow", "مسار الموافقة كاملًا"),
+    "Wathaeq": ("An equipment contract with the itemized total", "عقد توريد يبيّن أسعار الأجهزة والمجموع"),
+}
+
+
 def isolate(value):
     return re.sub(r'[.]?[A-Za-z][A-Za-z0-9.+]*(?<!\.)', r'<bdi dir="ltr">\g<0></bdi>', value)
-
-
-def colors(app):
-    dark, light = APPS_UI[app][:2]
-    return f'--dark:{dark};--light:{light}'
 
 
 def icon(app, root=""):
@@ -115,14 +122,19 @@ KEYS = {
 
 def picture(app, lang, folder, home=False):
     slug = app.lower()
-    label = APPS_UI[app][4:]
+    label = APPS_UI[app]
     if folder == "extra":
         label = ("Paragraph direction in the report toolbar", "اتجاه الفقرة في شريط أدوات التقرير")
     elif folder == "ui" and app in COPY:
         label = COPY[app][0]
+    if FINISHED and app in SAMPLES:
+        label = SAMPLES[app]
+        if folder in ("hero", "extra"):
+            label = ("Opening of the quarterly report", "بداية التقرير الفصلي")
     alt = label[lang == "ar"]
     images = []
-    sources = {"ui": SITE / "assets/ui", "detail": HERE / "assets", "extra": HERE / "assets/extra"}
+    sources = {"ui": SITE / "assets/ui", "detail": HERE / "assets", "extra": HERE / "assets/extra",
+               "hero": HERE / "assets/hero"}
     for mode in ("dark", "light"):
         if app == "Bareed" and lang == "ar" and mode == "dark":
             continue
@@ -140,19 +152,20 @@ def picture(app, lang, folder, home=False):
 
 
 def photo(app, lang, home=False):
-    window = picture(app, lang, "ui", home)
+    folder = "hero" if FINISHED and home and app == "Nosos" else "ui"
+    window = picture(app, lang, folder, home)
     if app != "Bareed":
         window = f'<div class="window">{window}</div>'
         if home:
             compact = "extra" if app == "Nosos" else "detail"
             window += f'<div class="compact">{picture(app, lang, compact, True)}</div>'
-        if app == "Wathaeq":
-            window += f'<div class="organizer">{picture(app, lang, "detail", home)}</div>'
+    else:
+        window += f'<div class="ar dark fallback">{icon(app)}</div>' if lang == "ar" else ""
     return f'<div class="photos {app.lower()} {lang}">{window}</div>'
 
 
 def band_picture(app):
-    folder = {"Bareed": "ui", "Jadawel": "ui"}.get(app, "detail")
+    folder = "ui" if app == "Bareed" else "detail"
     return "".join(f'<div class="close {lang}">{picture(app, lang, folder, True)}</div>'
                    for lang in ("ar", "en"))
 
@@ -173,6 +186,7 @@ def shell(app, lang, content, footer, tr):
     return Template((HERE / "app.html").read_text(encoding="utf8")).substitute(
         lang=lang, direction="rtl" if ar else "ltr", root=root, slug=name.lower(),
         title=title, description=description, language=language,
+        jump=tr("Downloads", "التنزيل"),
         home=("https://maktab.hamzalabs.dev/" + ("" if ar else "?lang=en")) if app else "#main",
         brand=icon("Maktab", root) + tr("Maktab", "مكتب"), skip=tr("Skip to content", "تخطّي إلى المحتوى"),
         light=tr("Light mode", "مظهر فاتح"), dark=tr("Dark mode", "مظهر داكن"),
@@ -264,42 +278,53 @@ def measurements(app, tr):
 
 def home_page(data):
     tr = bilingual
-    tabs, panels, bands = [], [], []
-    for app, (_, _, verb, arabic, *_) in APPS_UI.items():
+    tabs, panels, bands, actions = [], [], [], []
+    for app in APPS_UI:
         slug = app.lower()
         name = tr(app, APPS[app])
         headline, ar_headline, limit, ar_limit = TASKS[app]
+        if FINISHED and app in SAMPLES:
+            headline, ar_headline = SAMPLES[app]
+            if app == "Nosos":
+                headline, ar_headline = "Quarterly sales report", "تقرير المبيعات الفصلي"
         selected = app == "Nosos"
-        tabs.append(f'''<button role="tab" id="tab-{slug}" aria-controls="show-{slug}"
-          tabindex="{0 if selected else -1}" aria-selected="{str(selected).lower()}" style="{colors(app)}">
-          <strong>{tr(verb, arabic)}</strong><small>{icon(app)}{name}</small></button>''')
+        hidden = "" if selected else "hidden"
+        tabs.append(f'''<button role="tab" id="tab-{slug}" aria-controls="show-{slug}" class="{slug}"
+          tabindex="{0 if selected else -1}" aria-selected="{str(selected).lower()}">{icon(app)}{name}</button>''')
+        download = tr(f"Download {app}", f"تنزيل تطبيق {APPS[app]}")
+        actions.append(f'<a class="btn" href="#get-{slug}" {hidden}>{download} ↓</a>')
         panels.append(f'''<div role="tabpanel" tabindex="0" id="show-{slug}" aria-labelledby="tab-{slug}"
-          style="{colors(app)}" {"" if selected else "hidden"}>
-          <div class="wrap"><div class="caption"><h2>{tr(headline, isolate(ar_headline))}</h2>
-          <a href="#get-{slug}">{tr("Download", "تنزيل")} {name} ↓</a></div>
-          {photo(app, "ar", True)}{photo(app, "en", True)}</div></div>''')
-        links = tr(f'<a href="{site(app, False)}">Explore {app}</a>',
-                   f'<a href="{site(app, True)}">تعرّف على تطبيق {APPS[app]}</a>')
+          class="{slug}" {hidden}>
+          {photo(app, "ar", True)}{photo(app, "en", True)}
+          <p class="caption">{tr(headline, isolate(ar_headline))}</p></div>''')
+        def link(suffix, en, arabic):
+            return tr(f'<a href="{site(app, False)}{suffix}">{en}</a>',
+                      f'<a href="{site(app, True)}{suffix}">{arabic}</a>')
+        product = link("", app, APPS[app])
+        speed = link("#measurements", "Linux timings", "نتائج القياس على لينكس") if app in COPY else ""
         benefit = tr(*COPY[app][1]) if app in COPY else tr(headline, ar_headline)
-        bands.append(f'''<section class="band" id="get-{slug}" style="{colors(app)}"><div class="wrap product">
-          <div class="pitch"><div class="brand">{icon(app)}{name}</div><h3>{benefit}</h3>{links}</div>
-          {band_picture(app)}
-          <div class="packages"><p class="formats">{tr(limit, isolate(ar_limit))}</p>
-          <!-- {app} --><!-- /{app} --></div></div></section>''')
-    results = "".join(tr(f'<a href="{site(app, False)}#measurements">{app}</a>',
-                         f'<a href="{site(app, True)}#measurements">{APPS[app]}</a>') for app in COPY)
-    content = f'''<div class="wrap opening">
-      <h1>{tr("One office for Arabic and English", "مكتبك يبدأ من اليمين")}</h1>
-      <div><p>{tr("Six desktop apps for documents, sheets, slides, diagrams, PDFs and mail in Arabic and English.", "ستة تطبيقات على جهازك للمستندات والجداول والعروض والمخططات وملفات <bdi>PDF</bdi> والبريد، بالعربية والإنجليزية.")}</p>
-      <a class="btn" href="#downloads">{tr("Download the apps", "تنزيل التطبيقات")} ↓</a></div></div>
-    <div class="wrap verbs" role="tablist" aria-labelledby="tasks" hidden>
-      {"".join(tabs)}</div>
-    <span id="tasks" class="sr">{tr("Choose a task", "اختيار مهمة")}</span>
-    {"".join(panels)}
-    <div class="wrap directory"><h2 id="downloads">{tr("The Maktab apps", "تطبيقات مكتب")}</h2><p>{tr("Download each app separately.", "نزّل كل تطبيق على حدة.")}</p><!-- setup --><!-- /setup --></div>
-    <div class="wrap results-links"><strong>{tr("Linux timing comparisons", "مقارنة الأزمنة على لينكس")}</strong>{results}</div>
-    {"".join(bands)}'''
+        bands.append(f'''<section class="band {slug}" id="get-{slug}"><div class="wrap product">
+          <div class="pitch"><div class="brand">{icon(app)}{product}</div><h2>{benefit}</h2>
+          <p class="formats">{tr(limit, isolate(ar_limit))}</p>
+          <div class="actions"><details class="packages" open>
+          <summary class="btn">{download} ↓</summary>
+          <!-- {app} --><!-- /{app} --></details>
+          <span class="results-links">{speed}</span></div></div>
+          {band_picture(app)}</div></section>''')
+    content = f'''<div class="hero"><div class="wrap opening">
+      <div class="intro"><h1>{tr("Your office in <em>Arabic and English</em>", "مكتبك يبدأ <em>من اليمين</em>")}</h1>
+      <p>{tr("Six desktop apps for documents, spreadsheets, slides, diagrams, PDFs and mail. Download each separately.", "ستة تطبيقات على جهازك للمستندات والجداول والعروض والمخططات وملفات <bdi>PDF</bdi> والبريد. نزّل كل تطبيق على حدة.")}</p>
+      <div class="actions" id="choices">{"".join(actions)}<a href="#downloads">{tr("All apps", "كل التطبيقات")}</a></div>
+      <small dir="ltr">Windows · macOS · Linux</small></div>
+      <div class="showcase">
+        <div class="tabs" role="tablist" aria-labelledby="tasks" hidden>{"".join(tabs)}</div>
+        <span id="tasks" class="sr">{tr("Preview an app", "معاينة تطبيق")}</span>
+        {"".join(panels)}
+      </div></div></div>
+    <div id="downloads"><!-- setup --><!-- /setup -->
+    {"".join(bands)}</div>'''
     return render(shell(None, "ar", content, '<a href="#main">' + tr("Back to top", "العودة إلى الأعلى") + ' ↑</a>', tr), data)
+
 
 
 def page(app, info, ar):
@@ -327,24 +352,25 @@ def page(app, info, ar):
     siblings = "".join(f'<a href="{site(other, ar)}">{icon(other, root)}{tr(other, APPS[other])}</a>'
                        for other in APPS_UI if other != app)
     repo = BASE + app
-    content = f'''<div class="band" style="{colors(app)}"><div class="wrap">
-      <div class="opening"><div><div class="brand">{icon(app, root)}{name}</div>
-      <h1>{headline}</h1></div><div><p>{isolate(intro) if ar else intro}</p>
-      <a id="primary" class="btn" href="#downloads">{action} ↓</a></div></div>
+    content = f'''<div class="hero app-hero"><div class="wrap opening">
+      <div class="intro"><div class="brand">{icon(app, root)}{name}</div>
+      <h1>{headline}</h1><p>{isolate(intro) if ar else intro}</p>
+      <div class="actions"><a id="primary" class="btn" href="#downloads">{action} ↓</a>
+      <a href="#measurements">{tr("Linux timings", "نتائج القياس على لينكس")}</a></div></div>
       {photo(app, lang)}</div></div>
     {measurements(app, tr)}
     <div class="stories">{features[0]}</div>
     <section class="wrap row section">{"".join(features[1:])}</section>
     <section class="wrap keys"><h2>{tr("Keyboard shortcuts", "اختصارات لوحة المفاتيح")}</h2>
       <ul>{keys}</ul></section>
-    <section class="band" style="{colors(app)}" id="downloads"><div class="wrap row">
+    <section class="band downloads" id="downloads"><div class="wrap row">
       <div><h2>{action}</h2><p class="formats">{isolate(limit) if ar else limit}</p>
       <a href="{repo}/releases/tag/{info['tag']}">{tr("Release notes", "ملاحظات الإصدار")}</a></div>
       <div>{platforms(app, info, tr)}</div></div></section>
     <section class="wrap row section">
       <div><h2>{tr("No account needed", "بلا حساب")}</h2><p>{offline}</p></div>
       <div><h2>{tr("Open source", "مفتوح المصدر")}</h2>
-      <a href="{repo}">{tr(f"Read the {app} source", f"الشفرة المصدرية لتطبيق «{name}»")} · <bdi>MPL-2.0</bdi></a></div>
+      <a href="{repo}">{tr(f"Read the {app} source", f"الشفرة المصدرية لتطبيق «{name}»")} · <bdi class="license" dir="ltr">MPL-2.0</bdi></a></div>
     </section>
     <nav class="wrap section">{siblings}</nav>'''
     return shell(app, lang, content, '<a href="#main">' + tr("Back to top", "العودة إلى الأعلى") + ' ↑</a>' , tr)
@@ -368,6 +394,8 @@ def build(check=False):
         for source in (HERE / "assets").glob(app.lower() + "-*.webp"):
             home["assets/detail/" + source.name] = source
             if app == "Nosos":
+                if FINISHED:
+                    home["assets/hero/" + source.name] = HERE / "assets/hero" / source.name
                 home["assets/extra/" + source.name] = HERE / "assets/extra" / source.name
     write_files(SITE, home, check)
     for name in APPS:

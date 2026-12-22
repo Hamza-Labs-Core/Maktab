@@ -24,6 +24,16 @@ if (language) {
   language.hidden = false;
   language.onclick = () => localize(root.lang === "ar" ? "en" : "ar");
 
+  const choosers = document.querySelectorAll(".packages");
+  for (const details of choosers) details.open = false;
+  function reveal(id) {
+    const details = document.getElementById(id.slice(1))?.querySelector(".packages");
+    if (details) details.open = true;
+  }
+  reveal(location.hash);
+  addEventListener("hashchange", () => reveal(location.hash));
+  const actions = document.querySelectorAll("#choices .btn");
+  for (const action of actions) action.onclick = () => reveal(action.hash);
   const tabs = [...document.querySelectorAll('[role="tab"]')];
   document.querySelector('[role="tablist"]').hidden = false;
   function select(active) {
@@ -32,6 +42,7 @@ if (language) {
       tab.setAttribute("aria-selected", tab === active);
       document.getElementById(tab.getAttribute("aria-controls")).hidden = tab !== active;
     }
+    actions.forEach((a, i) => a.hidden = tabs[i] !== active);
     active.focus();
   }
   tabs.forEach((tab, i) => {

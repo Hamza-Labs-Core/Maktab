@@ -9,21 +9,22 @@
   <link rel="stylesheet" href="../app.css">
   <script src="../app.js" defer></script>
 </head>
-<body>
+<body class="wathaeq">
 <a class="skip" href="#main">تخطّي إلى المحتوى</a>
 <header class="wrap">
   <a class="brand" href="https://maktab.hamzalabs.dev/"><img src="../icons/maktab.svg" alt="" width="36" height="36">مكتب</a>
+  <a class="jump" href="#downloads">التنزيل</a>
   <a class="switch" lang="en" href="../">English</a>
   <button id="theme" hidden><span class="dark">مظهر فاتح</span><span class="light">مظهر داكن</span></button>
 </header>
 <main id="main">
-<div class="band" style="--dark:#781335;--light:#ffe1e6"><div class="wrap">
-      <div class="opening"><div><div class="brand"><img src="../icons/wathaeq.svg" alt="" width="36" height="36">وثائق</div>
-      <h1>أضف علامة مائية إلى نسخة من العقد</h1></div><div><p>ابحث في ملف <bdi dir="ltr">PDF</bdi> عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل.</p>
-      <a id="primary" class="btn" href="#downloads">تنزيل تطبيق وثائق ↓</a></div></div>
+<div class="hero app-hero"><div class="wrap opening">
+      <div class="intro"><div class="brand"><img src="../icons/wathaeq.svg" alt="" width="36" height="36">وثائق</div>
+      <h1>أضف علامة مائية إلى نسخة من العقد</h1><p>ابحث في ملف <bdi dir="ltr">PDF</bdi> عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل.</p>
+      <div class="actions"><a id="primary" class="btn" href="#downloads">تنزيل تطبيق وثائق ↓</a>
+      <a href="#measurements">نتائج القياس على لينكس</a></div></div>
       <div class="photos wathaeq ar"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="740" src="dark.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a>
-<a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="740" src="light.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a></div><div class="organizer"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="300" height="420" src="detail-dark.webp" alt="أدوات العلامة المائية"></a>
-<a class="picture light" href="detail-light.webp"><img loading="lazy" width="300" height="420" src="detail-light.webp" alt="أدوات العلامة المائية"></a></div></div></div></div>
+<a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="740" src="light.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a></div></div></div></div>
     <div id="measurements" class="wrap measurements wathaeq">
       <section class="timing">
           <h2>ظهر أول محتوى من ملف <bdi>PDF</bdi> التجريبي <span class="quantity">(<bdi>2,000</bdi> صفحة)</span> بعد <span class="duration"><bdi>0.1</bdi> ثانية</span></h2>
@@ -51,7 +52,7 @@
     <section class="wrap row section"><div><h2>أخفِ الهوامش الواسعة</h2><p>اقتصّ الصفحة إلى الجزء الذي تريده. يُخفى الباقي ولا يُحذف.</p></div><div><h2>ابحث بالعربية</h2><p>اعثر على كلمة في ملف <bdi dir="ltr">PDF</bdi> يمكن تحديد نصّه.</p></div></section>
     <section class="wrap keys"><h2>اختصارات لوحة المفاتيح</h2>
       <ul><li><kbd dir="ltr">Ctrl+F</kbd>بحث</li><li><kbd dir="ltr">Ctrl+0</kbd>ملاءمة العرض</li><li><kbd dir="ltr">Ctrl++</kbd>تكبير</li></ul></section>
-    <section class="band" style="--dark:#781335;--light:#ffe1e6" id="downloads"><div class="wrap row">
+    <section class="band downloads" id="downloads"><div class="wrap row">
       <div><h2>تنزيل تطبيق وثائق</h2><p class="formats">احفظ نسخة <bdi dir="ltr">PDF</bdi> مستقلة. يخفي الاقتصاص المحتوى دون حذفه، فلا تستخدمه لطمس المعلومات الحساسة.</p>
       <a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/tag/v0.1.8">ملاحظات الإصدار</a></div>
       <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/WathaeqSetup-0.1.8-windows-x64.exe">
@@ -66,10 +67,9 @@
     <section class="wrap row section">
       <div><h2>بلا حساب</h2><p>افتح ملفاتك على جهازك بلا اتصال بالإنترنت أو تسجيل دخول.</p></div>
       <div><h2>مفتوح المصدر</h2>
-      <a href="https://github.com/Hamza-Labs-Core/Wathaeq">الشفرة المصدرية لتطبيق «وثائق» · <bdi>MPL-2.0</bdi></a></div>
+      <a href="https://github.com/Hamza-Labs-Core/Wathaeq">الشفرة المصدرية لتطبيق «وثائق» · <bdi class="license" dir="ltr">MPL-2.0</bdi></a></div>
     </section>
     <nav class="wrap section"><a href="https://nosos.hamzalabs.dev/ar/"><img src="../icons/nosos.svg" alt="" width="36" height="36">نصوص</a><a href="https://jadawel.hamzalabs.dev/ar/"><img src="../icons/jadawel.svg" alt="" width="36" height="36">جداول</a><a href="https://shara2e7.hamzalabs.dev/ar/"><img src="../icons/shara2e7.svg" alt="" width="36" height="36">شرائح</a><a href="https://rosoom.hamzalabs.dev/ar/"><img src="../icons/rosoom.svg" alt="" width="36" height="36">رسوم</a><a href="https://bareed.hamzalabs.dev/"><img src="../icons/bareed.svg" alt="" width="36" height="36">بريد</a></nav>
-<!-- Comparison stays unpublished until the entries have supporting evidence. -->
 </main>
 <footer class="wrap"><a href="#main">العودة إلى الأعلى ↑</a></footer>
 </body>

@@ -9,18 +9,20 @@
   <link rel="stylesheet" href="../app.css">
   <script src="../app.js" defer></script>
 </head>
-<body>
+<body class="nosos">
 <a class="skip" href="#main">تخطّي إلى المحتوى</a>
 <header class="wrap">
   <a class="brand" href="https://maktab.hamzalabs.dev/"><img src="../icons/maktab.svg" alt="" width="36" height="36">مكتب</a>
+  <a class="jump" href="#downloads">التنزيل</a>
   <a class="switch" lang="en" href="../">English</a>
   <button id="theme" hidden><span class="dark">مظهر فاتح</span><span class="light">مظهر داكن</span></button>
 </header>
 <main id="main">
-<div class="band" style="--dark:#163781;--light:#dfe9ff"><div class="wrap">
-      <div class="opening"><div><div class="brand"><img src="../icons/nosos.svg" alt="" width="36" height="36">نصوص</div>
-      <h1>اكتب بلغتين في صفحة واحدة</h1></div><div><p>اكتب تقريرك بالعربية وأضف إليه فقرة بالإنجليزية، واختر لكل فقرة اتجاهها.</p>
-      <a id="primary" class="btn" href="#downloads">تنزيل تطبيق نصوص ↓</a></div></div>
+<div class="hero app-hero"><div class="wrap opening">
+      <div class="intro"><div class="brand"><img src="../icons/nosos.svg" alt="" width="36" height="36">نصوص</div>
+      <h1>اكتب بلغتين في صفحة واحدة</h1><p>اكتب تقريرك بالعربية وأضف إليه فقرة بالإنجليزية، واختر لكل فقرة اتجاهها.</p>
+      <div class="actions"><a id="primary" class="btn" href="#downloads">تنزيل تطبيق نصوص ↓</a>
+      <a href="#measurements">نتائج القياس على لينكس</a></div></div>
       <div class="photos nosos ar"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="900" src="dark.webp" alt="تقرير عربي في محرّر نصوص"></a>
 <a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="900" src="light.webp" alt="تقرير عربي في محرّر نصوص"></a></div></div></div></div>
     <div id="measurements" class="wrap measurements nosos">
@@ -43,25 +45,24 @@
     <section class="wrap row section"><div><h2>القوائم باللغة التي تفضّلها</h2><p>بدّل بين العربية والإنجليزية، ويبقى مستندك كما كتبته.</p></div><div><h2>تصدير النص بصيغة <bdi dir="ltr">Markdown</bdi> أو <bdi dir="ltr">HTML</bdi></h2><p>استخرج نصّ التقرير من دون تخطيط الصفحات.</p></div></section>
     <section class="wrap keys"><h2>اختصارات لوحة المفاتيح</h2>
       <ul><li><kbd dir="ltr">F12</kbd>حفظ باسم</li><li><kbd dir="ltr">Ctrl+B</kbd>خط عريض</li><li><kbd dir="ltr">Ctrl+Z</kbd>تراجع</li></ul></section>
-    <section class="band" style="--dark:#163781;--light:#dfe9ff" id="downloads"><div class="wrap row">
+    <section class="band downloads" id="downloads"><div class="wrap row">
       <div><h2>تنزيل تطبيق نصوص</h2><p class="formats">افتح <bdi dir="ltr">DOCX</bdi> و<bdi dir="ltr">ODT</bdi> واحفظ بصيغة <bdi dir="ltr">DOCX</bdi>. قد يتعذّر تحويل بعض ملفات <bdi dir="ltr">ODT</bdi>. صدّر النص وحده بصيغة <bdi dir="ltr">Markdown</bdi> أو <bdi dir="ltr">HTML</bdi> أو كنص عادي.</p>
-      <a href="https://github.com/Hamza-Labs-Core/Nosos/releases/tag/v0.1.8">ملاحظات الإصدار</a></div>
-      <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.8/NososSetup-0.1.8-windows-x64.exe">
+      <a href="https://github.com/Hamza-Labs-Core/Nosos/releases/tag/v0.1.9">ملاحظات الإصدار</a></div>
+      <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.9/NososSetup-0.1.9-windows-x64.exe">
           <span class="sr">تنزيل تطبيق نصوص</span><strong dir="ltr">Windows x64</strong>
           <span dir="ltr">EXE · 39.3 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.8/Nosos-0.1.8-macos-arm64.tar.gz">
+<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.9/Nosos-0.1.9-macos-arm64.tar.gz">
           <span class="sr">تنزيل تطبيق نصوص</span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 17.5 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.8/Nosos-0.1.8-linux-x64.tar.gz">
+          <span dir="ltr">tar.gz · 17.6 MB ↓</span></a>
+<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.9/Nosos-0.1.9-linux-x64.tar.gz">
           <span class="sr">تنزيل تطبيق نصوص</span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 21.3 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.8/SHA256SUMS.txt">بصمات تطبيق نصوص <bdi>SHA-256 · v0.1.8</bdi></a></div></div></section>
+          <span dir="ltr">tar.gz · 21.4 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.9/SHA256SUMS.txt">بصمات تطبيق نصوص <bdi>SHA-256 · v0.1.9</bdi></a></div></div></section>
     <section class="wrap row section">
       <div><h2>بلا حساب</h2><p>افتح ملفاتك على جهازك بلا اتصال بالإنترنت أو تسجيل دخول.</p></div>
       <div><h2>مفتوح المصدر</h2>
-      <a href="https://github.com/Hamza-Labs-Core/Nosos">الشفرة المصدرية لتطبيق «نصوص» · <bdi>MPL-2.0</bdi></a></div>
+      <a href="https://github.com/Hamza-Labs-Core/Nosos">الشفرة المصدرية لتطبيق «نصوص» · <bdi class="license" dir="ltr">MPL-2.0</bdi></a></div>
     </section>
     <nav class="wrap section"><a href="https://jadawel.hamzalabs.dev/ar/"><img src="../icons/jadawel.svg" alt="" width="36" height="36">جداول</a><a href="https://shara2e7.hamzalabs.dev/ar/"><img src="../icons/shara2e7.svg" alt="" width="36" height="36">شرائح</a><a href="https://rosoom.hamzalabs.dev/ar/"><img src="../icons/rosoom.svg" alt="" width="36" height="36">رسوم</a><a href="https://wathaeq.hamzalabs.dev/ar/"><img src="../icons/wathaeq.svg" alt="" width="36" height="36">وثائق</a><a href="https://bareed.hamzalabs.dev/"><img src="../icons/bareed.svg" alt="" width="36" height="36">بريد</a></nav>
-<!-- Comparison stays unpublished until the entries have supporting evidence. -->
 </main>
 <footer class="wrap"><a href="#main">العودة إلى الأعلى ↑</a></footer>
 </body>

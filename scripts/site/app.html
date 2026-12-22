@@ -9,16 +9,16 @@
   <link rel="stylesheet" href="${root}app.css">
   <script src="${root}app.js" defer></script>
 </head>
-<body>
+<body class="$slug">
 <a class="skip" href="#main">$skip</a>
 <header class="wrap">
   <a class="brand" href="$home">$brand</a>
+  <a class="jump" href="#downloads">$jump</a>
   $language
   <button id="theme" hidden><span class="dark">$light</span><span class="light">$dark</span></button>
 </header>
 <main id="main">
 $content
-<!-- Comparison stays unpublished until the entries have supporting evidence. -->
 </main>
 <footer class="wrap">$footer</footer>
 </body>
