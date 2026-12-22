@@ -721,6 +721,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-partial="true"]').waitFor();
     await page.locator("#pdfPartialBanner").waitFor();
     assert.match(await page.locator("#pdfPartialBanner").innerText(), /Partial preview/);
+    await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Partial readable content/).waitFor();
     await setLang(page, "ar");
     assert.match(await page.locator("#pdfPartialBanner").innerText(), /عرض جزئي/);
@@ -766,6 +767,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfPasswordSubmit").click();
     await page.locator('#wathaeqViewer[data-pdf-locked="false"][data-pdf-pages="1"]').waitFor();
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-can-export"), "false");
+    await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Encrypted body/).waitFor();
     await page.locator("#pdfSaveCopy").click();
     await page.locator("#statusFile").getByText(/Export refused/).waitFor();
@@ -783,6 +785,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await openPdf(page, "restricted.pdf", restrictedBytes);
     await page.locator('#wathaeqViewer[data-pdf-restricted="true"][data-pdf-can-export="false"]').waitFor();
     await page.locator("#pdfSecurityBanner").waitFor();
+    await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Owner restricted view/).waitFor();
     await page.locator("#pdfSaveCopy").click();
     await page.locator("#statusFile").getByText(/Export refused/).waitFor();
