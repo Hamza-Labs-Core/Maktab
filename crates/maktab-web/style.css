@@ -2384,13 +2384,14 @@ html[dir="rtl"] .icon-flip .icon-dir {
   border-radius: 50%;
   background: var(--status-valid-ink);
 }
-.titlebar .mode-chip.dirty { background: var(--status-warn-ink); }
+.titlebar .mode-chip.dirty { background: var(--status-warn-ink); border-radius: 0; transform: rotate(45deg); }
+@media (forced-colors: active) {
+  .titlebar .mode-chip { border: 2px solid CanvasText; }
+  .titlebar .mode-chip.dirty { border: 4px solid Highlight; }
+}
+#btnKeepTop[hidden] { display: none; }
 .titlebar .mode-chip svg, .titlebar:has(.has-file) #btnOpenTop kbd { display: none; }
 .titlebar #themeToggle, .titlebar #langToggle { display: inline-flex; align-items: center; font-size: 11px; width: auto; padding-inline: 7px; gap: 5px; }
-#themeToggle::after { content: "Appearance"; }
-:lang(ar) #themeToggle::after { content: "المظهر"; }
-#langToggle::after { content: "English"; }
-:lang(ar) #langToggle::after { content: "عربي"; }
 body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden; }
 .shell:has(.editor-view.active) {
   display: flex;
@@ -2465,20 +2466,24 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   overflow: hidden;
 }
 .engine-panel .engine-stage.rich .engine-canvas { height: 100%; border: 0; }
+@media screen {
 .engine-panel[data-paper]:not([data-paper="white"]) .caret-overlay {
   background: #30343b;
   color: #f5f7fa;
   color-scheme: dark;
+}
 }
 /* The editing overlay uses page coordinates. Pan both layers together on narrow screens. */
 @media (max-width: 900px) {
   .engine-panel .engine-stage.rich { overflow-x: auto; }
   .engine-panel .engine-stage.rich :is(.engine-canvas, .engine-overlay) { min-width: 816px; }
 }
+@media screen {
 [data-theme="dark"] [data-paper="graphite"] .engine-canvas { filter: invert(1) hue-rotate(180deg) contrast(.72) brightness(1.2); }
 [data-theme="dark"] [data-paper="slate"] .engine-canvas { filter: invert(1) hue-rotate(180deg) sepia(.32) hue-rotate(165deg) contrast(.77); }
 [data-theme="dark"] [data-paper="warm"] .engine-canvas { filter: invert(1) hue-rotate(180deg) contrast(.77) sepia(.45); }
 
+}
 /* A single status row keeps live announcements and recovery commands mounted. */
 .document-status {
   display: flex; align-items: center; flex: none; min-height: 32px;
@@ -2576,11 +2581,11 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 #rosoomToolbar .icon-btn:hover { border-color: var(--accent-rosoom); }
 .scene-canvas-stage:not(.slide-stage) { flex: 1; min-height: 0; }
 .scene-canvas-stage:not(.slide-stage) .engine-canvas { height: 100%; border: 0; border-radius: 0; }
-[data-theme="dark"] .scene-canvas-stage:not(.slide-stage) .engine-canvas { filter: invert(1) hue-rotate(180deg) contrast(.8); }
+
 
 @media (max-width: 1200px) {
   .titlebar { grid-template-columns: minmax(0, 1fr) minmax(150px, 23vw) auto; }
-  #themeToggle::after, #langToggle::after, .titlebar #btnOpenTop kbd { display: none; }
+  .tb-action-label, .titlebar #btnOpenTop kbd { display: none; }
 }
 @media (max-width: 850px) {
   .titlebar { grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px; }

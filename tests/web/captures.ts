@@ -177,6 +177,15 @@ async function main() {
         await checkCommands(page, "shell");
         await page.screenshot({ path: join(outDir, `web-launcher-${tag}.png`) });
 
+        if (tag === "en-dark") {
+          for (const app of ["wathaeq", "jadawel", "sign"]) {
+            await page.locator(`.app-card[data-app="${app}"]`).click();
+            await page.locator("#editorView.active").waitFor();
+            assert.equal(await page.locator("header.titlebar").getAttribute("data-suite"), app === "sign" ? "wathaeq" : app);
+            await closeIfOpen(page);
+          }
+        }
+
         // 2. Nosos DOCX
         await page.locator("#fileInput").setInputFiles({
           name: lang === "ar" ? "دار-الخزف.docx" : "Loom-Yard.docx",
@@ -185,10 +194,15 @@ async function main() {
         });
         await page.locator("#richToolbar").waitFor({ timeout: 20_000 });
         await checkCommands(page, "nosos");
+        assert.equal(await page.locator(".document-outline").getAttribute("aria-labelledby"), "outlineTitle");
         if (theme === "dark") {
           assert.equal(await page.locator("#enginePanel").getAttribute("data-paper"), "white");
           await page.keyboard.press("Control+Shift+9");
           await page.locator('[data-paper="graphite"]').waitFor();
+          await page.emulateMedia({ media: "print" });
+          assert.equal(await page.locator("#engineCanvas").evaluate(el => getComputedStyle(el).filter), "none");
+          assert.notEqual(await page.locator("#caretOverlay").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(48, 52, 59)");
+          await page.emulateMedia({ media: "screen" });
         }
         await page.mouse.move(0, 0);
         await page.waitForTimeout(700);
@@ -238,12 +252,19 @@ async function main() {
         await page.locator("#fileInput").setInputFiles({
           name: lang === "ar" ? "اعتماد-العقود.drawio" : "contract-approval.drawio",
           mimeType: "application/vnd.jgraph.mxfile",
-          buffer: desktopSample(lang === "ar" ? "اعتماد_العقود.drawio" : "Contract_approval.drawio"),
+          buffer: desktopSample((lang === "ar" ? "اعتماد_العقود" : "Contract_approval") + (theme === "dark" ? "-dark" : "") + ".drawio"),
         });
         await page.locator("#rosoomEditor").waitFor({ timeout: 20_000 });
         await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
         await checkCommands(page, "rosoom");
+        assert.equal(await page.locator("#diagramProperties").getAttribute("aria-labelledby"), "propTitle");
+        for (const media of ["print", "screen"] as const) {
+          await page.emulateMedia({ media });
+          assert.equal(await page.locator("#engineCanvas").evaluate(el => getComputedStyle(el).filter), "none");
+        }
+        await page.locator("#btnKeepTop").click();
+        await page.locator("#pdfViewport:focus").waitFor();
         await page.locator("#rosoomFitPage").click();
         await page.mouse.move(0, 0);
         await page.waitForTimeout(350);

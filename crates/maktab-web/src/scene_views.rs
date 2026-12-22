@@ -543,6 +543,7 @@ pub fn RosoomEditorView(
                 let b_apply = icon_btn(&d, bag, &form, BTN_PRI, "rosoomLabelApply", || {});
                 attr(&b_apply, "type", "submit");
                 let panel = mk(&d, "aside", "inspector", "diagramProperties");
+                attr(&panel, "aria-labelledby", "propTitle");
                 let _ = panel.append_child(&mk(&d, "h3", "panel-title", "propTitle"));
                 let _ = panel.append_child(&mk(&d, "div", "selection-info", "diagramBounds"));
                 let _ = panel.append_child(&form);

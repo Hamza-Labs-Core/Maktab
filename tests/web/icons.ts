@@ -11,7 +11,7 @@ export async function auditIcons(page: Page, lang: string) {
       : [...node.childNodes].map(words).join("");
     const anchors = [...document.querySelectorAll("button, a[href], [role=img]")].filter(el => {
       const box = (el as HTMLElement).getBoundingClientRect();
-      return box.width > 0 && box.height > 0 && !words(el).trim();
+      return box.width > 0 && box.height > 0 && (!words(el).trim() || el.querySelector(".tb-action-label"));
     });
     return anchors.map(el => {
       const tipId = el.getAttribute("data-tip");
@@ -19,6 +19,7 @@ export async function auditIcons(page: Page, lang: string) {
       return {
         id: el.id || el.getAttribute("data-app") || el.className,
         label: el.getAttribute("aria-label") ?? "",
+        caption: el.querySelector(".tb-action-label")?.textContent,
         title: el.hasAttribute("title"),
         describedBy: el.getAttribute("aria-describedby"),
         tipId,
@@ -27,15 +28,16 @@ export async function auditIcons(page: Page, lang: string) {
       };
     });
   });
-  assert.ok(report.length >= 8, "expected icon-only controls, found " + report.length);
+  assert.ok(report.length >= 8, "expected icon controls, found " + report.length);
   for (const item of report) {
     assert.ok(item.label.trim(), "accessible name missing on " + item.id);
     assert.equal(item.title, false, "bare title attribute on " + item.id);
     assert.ok(item.tipId, "tooltip missing on " + item.id);
     assert.equal(item.describedBy, item.tipId, "aria-describedby must name the tooltip on " + item.id);
     assert.equal(item.tipRole, "tooltip", item.id);
-    assert.equal(item.tipText, item.label, "tooltip text must match the accessible name on " + item.id);
-    assert.equal(/[\u0600-\u06FF]/.test(item.label), lang === "ar", lang + " label on " + item.id + ": " + item.label);
+    const accessible = item.caption ? item.caption + " · " + item.tipText : item.tipText;
+    assert.equal(accessible, item.label, "tooltip text must match the accessible name on " + item.id);
+    assert.equal(/[\u0600-\u06FF]/.test(item.tipText ?? ""), lang === "ar", lang + " label on " + item.id + ": " + item.label);
   }
   return report;
 }

@@ -23,6 +23,24 @@ const secrets = /TOP_SECRET_DOCUMENT_BODY|VAULT_KEY_XYZ|مُحَمَّدٌ|Secon
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
+  test(name + " shortening a paragraph inserts it in document order in the outline", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    const body = "Long body paragraph ".repeat(4);
+    await openFile(page, "outline.docx", docx(paragraph("First") + paragraph(body) + paragraph("Last")));
+    await rich(page);
+    await overlay(page).focus();
+    await selectEnd(page);
+    await page.keyboard.press("ArrowDown");
+    await at(page, 1);
+    await select(page, 0, body.length);
+    await page.keyboard.insertText("Middle");
+    await page.locator("#outline-1").waitFor({ state: "attached" });
+    assert.deepEqual(await page.locator("#documentOutline p").allTextContents(), ["First", "Middle", "Last"]);
+  });
+
   test(name + " edits a DOCX in place, saves what the engine writes and reopens it", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();

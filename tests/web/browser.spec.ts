@@ -148,7 +148,13 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const lang of ["ar", "en"]) {
       await setLang(page, lang);
       const icons = (await auditIcons(page, lang)).map(item => item.id);
-      for (const id of ["themeToggle", "langToggle", "btnSaveTop", "btnKeepTop", "btnKeepMain", "stateNoSignIn", "stateNotUploaded", "nosos"]) {
+      for (const [id, label] of [["themeToggle", lang === "ar" ? "المظهر" : "Appearance"],
+        ["langToggle", lang === "ar" ? "English" : "العربية"]]) {
+        const control = page.locator("#" + id);
+        assert.equal((await control.textContent())?.trim(), label);
+        assert.ok((await control.getAttribute("aria-label"))?.includes(label));
+      }
+      for (const id of ["btnSaveTop", "btnKeepTop", "btnKeepMain", "stateNoSignIn", "stateNotUploaded", "nosos"]) {
         assert.ok(icons.includes(id), id + " should be an icon with a tooltip");
       }
       // Hover shows the tooltip, with the shortcut.
@@ -185,9 +191,10 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const zoom of [1, 2]) {
         await page.evaluate(z => { document.documentElement.style.zoom = String(z); }, zoom);
         assert.equal((await page.locator("#docFilename bdi").innerText()).trim(), mixed);
-        const buttons = await page.getByRole("toolbar").locator("button").evaluateAll(nodes =>
+        const buttons = await page.getByRole("toolbar").locator("button:visible").evaluateAll(nodes =>
           nodes.map(node => ({ id: node.id, x: node.getBoundingClientRect().x })));
-        assert.deepEqual(buttons.map(b => b.id), ["btnOpenTop", "btnSaveTop", "btnKeepTop"]);
+        assert.deepEqual(buttons.map(b => b.id), ["btnOpenTop", "btnSaveTop"]);
+        assert.equal(await page.locator("#btnKeepTop").isVisible(), false);
         const sign = lang === "ar" ? -1 : 1;
         assert.ok(buttons.slice(1).every((b, i) => sign * (b.x - buttons[i].x) > 0));
       }
@@ -249,8 +256,13 @@ for (const engine of [chromium, firefox, webkit]) {
     await queued.waitFor({ state: "detached" });
     await page.locator("#editorSurface:focus").waitFor();
     assert.equal(await editor.inputValue(), "third");
+    const chipShape = () => page.locator("#modeChip").evaluate(el => getComputedStyle(el).borderRadius);
+    if (engine.name() === "chromium") await page.emulateMedia({ forcedColors: "active" });
+    const cleanShape = await chipShape();
     await editor.fill("discard this draft");
     await page.locator("#modeChip.dirty").waitFor();
+    assert.notEqual(await chipShape(), cleanShape);
+    if (engine.name() === "chromium") await page.emulateMedia({ forcedColors: "none" });
     await page.locator("#btnCloseDoc").click();
     await dialog.getByText("Discard edits").click();
     await page.locator("#dropzone").waitFor();

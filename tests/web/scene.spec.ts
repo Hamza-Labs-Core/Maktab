@@ -349,6 +349,10 @@ for (const engine of [chromium, firefox, webkit]) {
       buffer: INERT_REMOTE_SVG,
     });
     await page.locator("#rosoomReadOnlySvgBanner").waitFor();
+    assert.equal(await page.locator("#btnKeepTop").isVisible(), false);
+    const [svgCopy] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    assert.deepEqual(await readDownload(svgCopy), INERT_REMOTE_SVG);
+    assert.match(svgCopy.suggestedFilename(), /\.svg$/);
     await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
     await closeDoc(page);
 

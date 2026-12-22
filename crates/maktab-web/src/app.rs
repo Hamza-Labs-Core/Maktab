@@ -1908,7 +1908,23 @@ pub fn AppShell() -> impl IntoView {
             host.recover_edits();
         }
     };
+    let can_resume = Memo::new(move |_| {
+        if is_pdf_document.get() {
+            pdf_viewer.with(WathaeqViewerState::can_organize)
+        } else if is_sheet_document.get() {
+            sheet_grid.with(JadawelGridState::is_editable)
+        } else if is_rosoom_document.get() {
+            rosoom_state.with(RosoomEditorState::can_edit)
+        } else if is_shara2e7_document.get() {
+            shara2e7_state.with(Shara2e7EditorState::is_editing_mode)
+        } else {
+            filename.get().is_none() || editable.get() || engine_view.get().rich
+        }
+    });
     let enabled = move |cmd| {
+        if cmd == CommandId::KeepEditing && !can_resume.get_untracked() {
+            return false;
+        }
         // An edit still on its way to the engine is not in the file yet.
         let unsettled = cmd == CommandId::SaveCopy && {
             let view = engine_view.get_untracked();
@@ -2412,7 +2428,12 @@ pub fn AppShell() -> impl IntoView {
             return;
         }
         if is_rosoom_document.get_untracked() {
-            export_scene.with_value(|f| f(LocalFormat::Drawio));
+            let format = supervisor
+                .read_value()
+                .active_source()
+                .filter(|s| s.format == LocalFormat::Svg)
+                .map_or(LocalFormat::Drawio, |s| s.format);
+            export_scene.with_value(|f| f(format));
             return;
         }
         if is_shara2e7_document.get_untracked() {
@@ -2500,7 +2521,14 @@ pub fn AppShell() -> impl IntoView {
         }
         // After the editor is on screen: a surface that is not shown takes no focus.
         request_animation_frame(move || {
-            if engine_view.get_untracked().rich {
+            if is_sheet_document.get_untracked() {
+                focus_sheet_grid();
+            } else if is_pdf_document.get_untracked()
+                || is_shara2e7_document.get_untracked()
+                || is_rosoom_document.get_untracked()
+            {
+                focus_by_id("pdfViewport");
+            } else if engine_view.get_untracked().rich {
                 rich.focus();
             } else if let Some(area) = editor_ref.get_untracked() {
                 let _ = area.focus();
@@ -2779,6 +2807,7 @@ pub fn AppShell() -> impl IntoView {
         busy.track();
         queued.track();
         palette_open.track();
+        can_resume.track();
         let s = strings.get();
         let query = palette_query.get();
         let mut items = Vec::new();
@@ -3014,20 +3043,13 @@ pub fn AppShell() -> impl IntoView {
     };
 
     let is_editor_open = move || filename.get().is_some();
-    let current_app = move || {
-        if !is_editor_open() {
-            SuiteApp::Maktab
-        } else if is_pdf_document.get() {
-            SuiteApp::Wathaeq
-        } else if is_sheet_document.get() {
-            SuiteApp::Jadawel
-        } else if is_rosoom_document.get() {
-            SuiteApp::Rosoom
-        } else if is_shara2e7_document.get() {
-            SuiteApp::Shara2e7
-        } else {
-            SuiteApp::Nosos
-        }
+    let current_app = move || match route.get() {
+        Route::Local(WebEngine::Jadawel) => SuiteApp::Jadawel,
+        Route::Local(WebEngine::Wathaeq) => SuiteApp::Wathaeq,
+        Route::Local(WebEngine::Shara2e7) => SuiteApp::Shara2e7,
+        Route::Local(WebEngine::Rosoom) => SuiteApp::Rosoom,
+        Route::Local(WebEngine::Nosos) => SuiteApp::Nosos,
+        _ => SuiteApp::Maktab,
     };
     let ar = move || locale.get() == Locale::Ar;
     let dark_paper = RwSignal::new(false);
@@ -3287,6 +3309,7 @@ pub fn AppShell() -> impl IntoView {
                         type="button"
                         class="icon-btn"
                         id="btnKeepTop"
+                        hidden=move || !can_resume.get()
                         aria-label=move || strings.get().keep_editing
                         aria-keyshortcuts="Control+E Meta+E"
                         aria-describedby="tip-keep-top"
@@ -3380,25 +3403,23 @@ pub fn AppShell() -> impl IntoView {
                     type="button"
                     class="icon-btn tb-icon-btn"
                     id="themeToggle"
-                    aria-label=theme_label
+                    aria-label=move || format!("{} · {}", if ar() { "المظهر" } else { "Appearance" }, theme_label())
                     aria-describedby="tip-theme"
                     data-tip="tip-theme"
-                    inner_html=icons::THEME
                     on:click=move |_| toggle_theme()
-                ></button>
+                ><span inner_html=icons::THEME></span><span class="tb-action-label">{move || if ar() { "المظهر" } else { "Appearance" }}</span></button>
                 {tip("tip-theme", theme_label, None)}
                 <button
                     type="button"
                     class="icon-btn tb-icon-btn"
                     id="langToggle"
                     data-lang=move || locale.get().toggle().as_str()
-                    aria-label=move || strings.get().switch_lang
+                    aria-label=move || format!("{} · {}", if ar() { "English" } else { "العربية" }, strings.get().switch_lang)
                     aria-keyshortcuts="Control+L Meta+L"
                     aria-describedby="tip-lang"
                     data-tip="tip-lang"
-                    inner_html=icons::LANGUAGE
                     on:click=move |_| toggle_locale_action(locale.get_untracked().toggle())
-                ></button>
+                ><span inner_html=icons::LANGUAGE></span><span class="tb-action-label" lang=move || locale.get().toggle().as_str()>{move || if ar() { "English" } else { "العربية" }}</span></button>
                 {tip("tip-lang", move || strings.get().switch_lang, shortcut_label(CommandId::SwitchLanguage))}
             </div>
         </header>
@@ -3773,8 +3794,8 @@ pub fn AppShell() -> impl IntoView {
                                 on_discard=discard_draft
                                 strings=strings
                             />
-                            <aside class="document-outline" hidden=move || !engine_view.get().rich>
-                                <h2>{move || if ar() { "مخطط المستند" } else { "Outline" }}</h2>
+                            <aside class="document-outline" aria-labelledby="outlineTitle" hidden=move || !engine_view.get().rich>
+                                <h2 id="outlineTitle">{move || if ar() { "مخطط المستند" } else { "Outline" }}</h2>
                                 <div id="documentOutline"></div>
                             </aside>
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>

@@ -390,7 +390,20 @@ fn project(patch: &Patch) {
             let Some(row) = row.or_else(|| {
                 let row = document.create_element("p").ok()?;
                 row.set_id(&id);
-                list.append_child(&row).ok()?;
+                let mut next = list.first_element_child();
+                while let Some(child) = &next {
+                    if child
+                        .id()
+                        .strip_prefix("outline-")
+                        .and_then(|id| id.parse::<u64>().ok())
+                        .is_some_and(|id| id > node.id)
+                    {
+                        break;
+                    }
+                    next = child.next_element_sibling();
+                }
+                list.insert_before(&row, next.as_ref().map(|el| el.as_ref()))
+                    .ok()?;
                 Some(row)
             }) else {
                 continue;
