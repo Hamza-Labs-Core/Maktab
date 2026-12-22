@@ -672,10 +672,10 @@ APP_PAGES = [
             ("رخصة MPL-2.0", "MPL-2.0 open source"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
-        "hero_alt_ar": "تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع المخطط وأدوات التنسيق",
-        "hero_alt_en": "Nosos editing the Loom Yard workshop sales report with outline and formatting panel",
-        "hero_cap_ar": "تحرير تقرير مبيعات دار الخزف في «نصوص»",
-        "hero_cap_en": "Editing the Loom Yard quarterly report in Nosos",
+        "hero_alt_ar": "تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار اتجاه الفقرة والمحاذاة",
+        "hero_alt_en": "Nosos editing the Loom Yard workshop sales report with the numbered outline and paragraph direction and alignment buttons",
+        "hero_cap_ar": "تقرير «دار الخزف» في «نصوص» مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة",
+        "hero_cap_en": "Loom Yard report in Nosos with numbered outline, direction, and alignment buttons",
         "splits": [
             {
                 "k_ar": "صفحة منسّقة باللغتين",
@@ -686,7 +686,7 @@ APP_PAGES = [
                 "p_en": "Start an Arabic paragraph on the right and an English note on the left on the same page, with clean tables, callouts, and bullet lists.",
                 "bullets": [
                     ("اتجاه مستقل لكل فقرة بين اليمين واليسار دون إفساد بقية الصفحة.", "Switch RTL and LTR paragraph by paragraph without shifting other blocks."),
-                    ("مخطط عناوين جانبي ومصغّرات صفحات للتنقّل السريع في التقارير الطويلة.", "Sidebar outline and page thumbnails to jump across long reports."),
+                    ("مخطط مستند مرقّم ومصغّرات صفحات للتنقّل بين أقسام التقرير.", "Numbered document outline and page thumbnails to jump across report sections."),
                     ("ورقة داكنة مريحة للقراءة ليلًا مع زر للتبديل إلى صفحة بيضاء عند الحاجة.", "Dark page view in dark mode, plus a one-click white page toggle."),
                 ],
                 "shot": "nosos-report",
@@ -1413,10 +1413,10 @@ def render_home_html(dl: dict) -> str:
               <a class="stage-app-link" id="stage-link" href="{ctx.app_href('nosos')}" data-app-site="nosos">{tr("تعرّف على نصوص", "Explore Nosos", False)}</a>
             </div>
             <div class="stage-screen">
-              <img id="stage-img" src="img/nosos-ar-dark.webp" width="1280" height="800" alt="نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف" />
+              <img id="stage-img" src="img/nosos-ar-dark.webp" width="1280" height="800" alt="نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة" />
             </div>
             <figcaption class="stage-caption" id="stage-caption">
-              مستندات DOCX وODT مع اتجاه مستقل لكل فقرة، ومخطط عناوين وجداول.
+              مستندات DOCX وODT بمخطط مرقّم وأزرار مستقلة لاتجاه الفقرة والمحاذاة والجداول.
             </figcaption>
           </figure>
 

@@ -7,7 +7,7 @@
   const APP_SLUGS = ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq", "bareed"];
   const APP_KEYS = ["Nosos", "Jadawel", "Shara2e7", "Rosoom", "Wathaeq", "Bareed"];
   const OS_KEYS = ["windows", "macos", "linux"];
-  const JOB_KEYS = ["report", "sheet", "deck", "pdf"];
+  const JOB_KEYS = ["report", "sales", "deck", "contract"];
   const SHOT_NAMES = [
     "nosos", "nosos-report", "jadawel",
     "shara2e7", "shara2e7-slide2", "shara2e7-slide3", "shara2e7-slide4",
@@ -42,10 +42,10 @@
       enTitle: "Nosos · Documents",
       arLink: "تعرّف على نصوص",
       enLink: "Explore Nosos",
-      arCap: "مستندات DOCX وODT مع اتجاه مستقل لكل فقرة، ومخطط عناوين وجداول.",
-      enCap: "DOCX and ODT documents with independent paragraph direction, outline, and tables.",
-      arAlt: "نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف",
-      enAlt: "Full window of Nosos editing the Loom Yard quarterly report"
+      arCap: "مستندات DOCX وODT بمخطط مرقّم وأزرار مستقلة لاتجاه الفقرة والمحاذاة والجداول.",
+      enCap: "DOCX and ODT documents with a numbered outline, independent paragraph direction and alignment buttons, and tables.",
+      arAlt: "نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة",
+      enAlt: "Full window of Nosos editing the Loom Yard report with the numbered outline and direction and alignment buttons"
     },
     jadawel: {
       color: "var(--app-jadawel)",
