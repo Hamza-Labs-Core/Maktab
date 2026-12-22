@@ -8,6 +8,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from playwright.sync_api import sync_playwright
+from crops import bounds
 from downloads import APPS, DATA, PAGE, SYSTEMS, render
 
 html = PAGE.read_text(encoding="utf8")
@@ -35,9 +36,35 @@ def pictures(browser):
     assets = Path(__file__).with_name("assets")
     paths.extend(assets.glob("*-??-*.webp"))
     paths.extend((assets / "extra").glob("*.webp"))
+    paths.extend((assets / "hero").glob("*.webp"))
+    finished = (assets / "hero/nosos-ar-dark.webp").is_file()
     for path in sorted(paths):
         app, lang, mode = path.stem.split("-")
         detail = path.parent == assets
+        if finished and path.parent.name != "ui" and app in ("nosos", "shara2e7", "wathaeq"):
+            # Prove the paper or slide came from the matching theme and language.
+            # Test the chrome on that full window below, not white paper or slide art.
+            parent = PAGE.parent / "assets/ui" / path.name
+            kind = "detail" if detail else path.parent.name
+            box = bounds(app.capitalize(), lang, kind)
+            assert page.evaluate("""async ([sources, [x,y,w,h]]) => {
+              const canvas = document.createElement("canvas");
+              canvas.width = w; canvas.height = h;
+              const context = canvas.getContext("2d");
+              const [original, crop] = await Promise.all(sources.map(async data => {
+                const img = new Image();
+                img.src = "data:image/webp;base64," + data;
+                await img.decode();
+                return img;
+              }));
+              if (crop.width !== w || crop.height !== h) return false;
+              context.drawImage(original,-x,-y);
+              const pixels = context.getImageData(0,0,w,h).data;
+              context.drawImage(crop,0,0);
+              const actual = context.getImageData(0,0,w,h).data;
+              return pixels.every((v,i) => v === actual[i]);
+            }""", [[base64.b64encode(f.read_bytes()).decode() for f in (parent, path)], box]), path
+            continue
         # Measure the real window chrome around paper, never the paper itself.
         region = "all"
         if app == "shara2e7" or (app == "nosos" and not detail):
@@ -248,6 +275,8 @@ def browser_checks(browser):
                         else:
                             assert page.locator(".story .picture:visible").count() == 1
                             assert page.locator("kbd").count() == 3
+                            assert page.locator(".license").evaluate("""el =>
+                              getComputedStyle(el).direction === 'ltr' && el.getClientRects().length === 1""")
                             if width in (1280, 1440):
                                 lines = page.locator("h1").evaluate("h => h.offsetHeight / parseFloat(getComputedStyle(h).lineHeight)")
                                 assert lines < 2.1, (path, width, lines)

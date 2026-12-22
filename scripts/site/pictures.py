@@ -9,17 +9,10 @@ from zipfile import ZipFile
 
 from PIL import Image, ImageStat
 
+from crops import DETAIL, bounds
 from downloads import SITE
 
 HERE = Path(__file__).resolve().parent
-# Left coordinate in Arabic and English, top, width, height on a 1440 × 900 capture.
-CROPS = {
-    "Nosos": (0, 1190, 0, 245, 334),
-    "Jadawel": (760, 760, 100, 410, 255),
-    "Shara2e7": (240, 290, 0, 900, 735),
-    "Rosoom": (240, 240, 80, 960, 715),
-    "Wathaeq": (1220, 0, 88, 220, 240),
-}
 
 
 def artifact(app, number):
@@ -40,21 +33,17 @@ def capture(archive, name):
         return image.convert("RGB")
 
 
-def crop(image, box, lang):
-    ar, en, y, w, h = box
-    x = ar if lang == "ar" else en
-    return image.crop((x, y, x + w, y + h))
-
-
 def encode(image, app, lang, mode, kind):
+    # Validate paper and slide crops against the theme of their parent window.
     sample = image
-    if app == "Shara2e7" or (app == "Nosos" and kind != "detail"):
+    if app in ("Shara2e7", "Nosos") and kind == "ui":
         sample = image.crop((0, 0, image.width, 80))
     if app == "Wathaeq" and kind == "ui":
         x = image.width - 85 if lang == "ar" else 0
         sample = image.crop((x, 0, x + 85, 34))
     mean = ImageStat.Stat(sample.convert("L")).mean[0]
-    if (mode == "dark" and mean >= 70) or (mode == "light" and mean <= 200):
+    check_theme = kind == "ui" or app in ("Jadawel", "Rosoom")
+    if check_theme and ((mode == "dark" and mean >= 70) or (mode == "light" and mean <= 200)):
         raise ValueError(f"{app} {lang} {mode} {kind} unexpected brightness {mean:.2f}")
     output = BytesIO()
     image.save(output, "WEBP", lossless=True)
@@ -71,11 +60,12 @@ def main():
     parser.add_argument("--artifact", action="append", default=[], metavar="App=ID")
     args = parser.parse_args()
     pins = dict(pair.split("=", 1) for pair in args.artifact)
-    if pins.keys() - CROPS.keys() or not all(n.isdecimal() for n in pins.values()):
+    if pins.keys() - DETAIL.keys() or not all(n.isdecimal() for n in pins.values()):
         parser.error("Use an app name and numeric ID, e.g. --artifact Nosos=123")
-    targets = {"ui": SITE / "assets/ui", "detail": HERE / "assets", "extra": HERE / "assets/extra"}
+    targets = {"ui": SITE / "assets/ui", "detail": HERE / "assets", "extra": HERE / "assets/extra",
+               "hero": HERE / "assets/hero"}
     pending = {}
-    for app, box in CROPS.items():
+    for app in DETAIL:
         with artifact(app, pins.get(app)) as archive:
             for lang in ("ar", "en"):
                 for mode in ("dark", "light"):
@@ -83,15 +73,18 @@ def main():
                     suffix = f"-{lang}-{mode}.png"
                     pdf = app == "Wathaeq"
                     window = capture(archive, ("viewer" if pdf else "editor") + suffix)
-                    source = capture(archive, "detail" + suffix) if pdf else window
-                    images = {"ui": window, "detail": crop(source, box, lang)}
-                    if app == "Nosos":
-                        images["extra"] = crop(window, (748, 342, 0, 380, 336), lang)
+                    images = {"ui": window}
+                    for kind in (["detail", "hero", "extra"] if app == "Nosos" else ["detail"]):
+                        x, y, w, h = bounds(app, lang, kind)
+                        if not (0 <= x < x + w <= window.width and 0 <= y < y + h <= window.height):
+                            raise ValueError(f"Invalid {app} {lang} {kind} crop")
+                        images[kind] = window.crop((x, y, x + w, y + h))
                     for kind, image in images.items():
                         pending[targets[kind] / key] = encode(image, app, lang, mode, kind)
 
     if not args.check:
         for path, data in pending.items():
+            path.parent.mkdir(exist_ok=True)
             path.write_bytes(data)
         subprocess.run([sys.executable, "-B", HERE / "apps.py"], check=True)
 

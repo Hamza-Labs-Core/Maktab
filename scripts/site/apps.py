@@ -9,6 +9,8 @@ from downloads import APPS, BASE, DATA, SITE, bilingual, platforms, render
 
 HERE = Path(__file__).resolve().parent
 OUTPUT = SITE.parent / "sites"
+# The first full import adds the four home hero images together.
+FINISHED = (HERE / "assets/hero/nosos-ar-dark.webp").is_file()
 
 # Each entry pairs English and Arabic for the window description, headline, intro, illustrated task and short features.
 COPY = {
@@ -87,6 +89,16 @@ TASKS = {
 }
 
 
+# Captions for the finished samples replace the temporary panel descriptions.
+SAMPLES = {
+    "Nosos": ("A report with a table and a summary", "تقرير يضمّ جدولًا وملخّصًا"),
+    "Jadawel": ("Monthly figures by branch", "الأرقام الشهرية لكل فرع"),
+    "Shara2e7": ("Quarterly results on one slide", "نتائج الربع في شريحة واحدة"),
+    "Rosoom": ("The complete approval workflow", "مسار الموافقة كاملًا"),
+    "Wathaeq": ("An equipment contract with the itemized total", "عقد توريد يبيّن أسعار الأجهزة والمجموع"),
+}
+
+
 def isolate(value):
     return re.sub(r'[.]?[A-Za-z][A-Za-z0-9.+]*(?<!\.)', r'<bdi dir="ltr">\g<0></bdi>', value)
 
@@ -115,9 +127,14 @@ def picture(app, lang, folder, home=False):
         label = ("Paragraph direction in the report toolbar", "اتجاه الفقرة في شريط أدوات التقرير")
     elif folder == "ui" and app in COPY:
         label = COPY[app][0]
+    if FINISHED and app in SAMPLES:
+        label = SAMPLES[app]
+        if folder in ("hero", "extra"):
+            label = ("Opening of the quarterly report", "بداية التقرير الفصلي")
     alt = label[lang == "ar"]
     images = []
-    sources = {"ui": SITE / "assets/ui", "detail": HERE / "assets", "extra": HERE / "assets/extra"}
+    sources = {"ui": SITE / "assets/ui", "detail": HERE / "assets", "extra": HERE / "assets/extra",
+               "hero": HERE / "assets/hero"}
     for mode in ("dark", "light"):
         if app == "Bareed" and lang == "ar" and mode == "dark":
             continue
@@ -135,7 +152,8 @@ def picture(app, lang, folder, home=False):
 
 
 def photo(app, lang, home=False):
-    window = picture(app, lang, "ui", home)
+    folder = "hero" if FINISHED and home and app == "Nosos" else "ui"
+    window = picture(app, lang, folder, home)
     if app != "Bareed":
         window = f'<div class="window">{window}</div>'
         if home:
@@ -265,6 +283,10 @@ def home_page(data):
         slug = app.lower()
         name = tr(app, APPS[app])
         headline, ar_headline, limit, ar_limit = TASKS[app]
+        if FINISHED and app in SAMPLES:
+            headline, ar_headline = SAMPLES[app]
+            if app == "Nosos":
+                headline, ar_headline = "Quarterly sales report", "تقرير المبيعات الفصلي"
         selected = app == "Nosos"
         hidden = "" if selected else "hidden"
         tabs.append(f'''<button role="tab" id="tab-{slug}" aria-controls="show-{slug}" class="{slug}"
@@ -348,7 +370,7 @@ def page(app, info, ar):
     <section class="wrap row section">
       <div><h2>{tr("No account needed", "بلا حساب")}</h2><p>{offline}</p></div>
       <div><h2>{tr("Open source", "مفتوح المصدر")}</h2>
-      <a href="{repo}">{tr(f"Read the {app} source", f"الشفرة المصدرية لتطبيق «{name}»")} · <bdi>MPL-2.0</bdi></a></div>
+      <a href="{repo}">{tr(f"Read the {app} source", f"الشفرة المصدرية لتطبيق «{name}»")} · <bdi class="license" dir="ltr">MPL-2.0</bdi></a></div>
     </section>
     <nav class="wrap section">{siblings}</nav>'''
     return shell(app, lang, content, '<a href="#main">' + tr("Back to top", "العودة إلى الأعلى") + ' ↑</a>' , tr)
@@ -372,6 +394,8 @@ def build(check=False):
         for source in (HERE / "assets").glob(app.lower() + "-*.webp"):
             home["assets/detail/" + source.name] = source
             if app == "Nosos":
+                if FINISHED:
+                    home["assets/hero/" + source.name] = HERE / "assets/hero" / source.name
                 home["assets/extra/" + source.name] = HERE / "assets/extra" / source.name
     write_files(SITE, home, check)
     for name in APPS:

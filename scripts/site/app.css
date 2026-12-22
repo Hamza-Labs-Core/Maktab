@@ -159,7 +159,7 @@ nav a { padding:6px; gap:8px }
 
 .measurements { padding-block:32px; border-bottom:1px solid var(--line) }
 .timing h2 { font-size:clamp(23px,2vw,30px); font-variant-numeric:tabular-nums }
-.timing .duration,.timing .quantity,.elapsed bdi { white-space:nowrap }
+.license,.timing .duration,.timing .quantity,.elapsed bdi { white-space:nowrap }
 .measurements.nosos { --bar:light-dark(#2056bd,#78abff) }
 .measurements.jadawel { --bar:light-dark(#08734f,#49d5a2) }
 .measurements.shara2e7 { --bar:light-dark(#ae460e,#ffa36b) }
