@@ -104,6 +104,12 @@ export async function saveMatrix(browser: Browser, origin: string) {
   const grid = "#jadawelWorkspace[data-sheet-active]";
   const deck = "#shara2e7Editor[data-deck-slides]:not([data-deck-slides='0'])";
   const rows: Case[] = [
+    ...[undefined, async (page: Page) => {
+      await page.locator("#pdfOrganizerList summary").first().click();
+      await page.locator("#pdfOrganizerList .pdf-rotate-cw").first().click();
+    }]
+      .map(edit => ({ name: "agreement.pdf", bytes: fixture("desktop/agreement-en.pdf"),
+        ready: '#wathaeqViewer:not([data-pdf-tiles="0"])', edit })),
     { name: "note.odt", bytes: odf("text", "<text><p>Notes</p></text>"), ready: "#editorView.active" },
     { name: "large.xlsx", bytes: truncated, ready: grid + '[data-sheet-truncated="true"]' },
     { name: "Sheet1.csv", app: "jadawel", ready: "#editorSurface" },
@@ -132,6 +138,9 @@ export async function saveMatrix(browser: Browser, origin: string) {
     { name: "Diagram.mktb", app: "rosoom", ready: "#rosoomAddRect" },
     { name: "Document.pdf", app: "wathaeq", ready: "#editorView.active", reason: "binaryDraft" },
   ];
+  for (const row of rows) {
+    row.readOnly = !row.edit && ["view.mktb", "map.svg", "large.xlsx", "slides.odp", "notes.pptx", "note.odt"].includes(row.name);
+  }
   for (const lang of ["en", "ar"] as const) {
     for (const row of rows) {
       const { page } = await open(browser, origin);

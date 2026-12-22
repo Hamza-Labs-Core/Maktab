@@ -8,6 +8,7 @@
  * Chromium, Firefox and WebKit.
  */
 
+import { checkSave } from "./save-matrix.ts";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { once } from "node:events";
@@ -778,6 +779,15 @@ for (const engine of [chromium, firefox, webkit]) {
     assertPdfTelemetryRedacted(log);
   });
 
+  // A source copy must not invoke the PDF writer or disclose an unlocked representation.
+  async function originalPdf(page: Page, name: string, bytes: Buffer) {
+    for (const lang of ["ar", "en"] as const) {
+      await setLang(page, lang);
+      await checkSave(page, { name, bytes, readOnly: true, ready: "#wathaeqViewer" }, lang);
+      assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-can-export"), "false");
+    }
+  }
+
   test(name + " Wathaeq security, partial previews, ObjStm signatures, real AES-256 R6 unlock/P-bit restriction and 32 MP tiling", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
@@ -805,11 +815,10 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.match(await page.locator("#pdfSignatureBanner").innerText(), /تعذّر التحقق/);
     await setLang(page, "en");
     assert.equal(await page.locator("#pdfOrganizerList .pdf-rotate-cw").first().isDisabled(), true);
-    await page.locator("#btnSaveTop").click();
-    await page.locator("#statusFile").getByText(/Export refused/).waitFor();
+    await originalPdf(page, "signed.pdf", signedPdf);
     await closeDoc(page);
 
-    // 3. Real AES-256 R6 encrypted PDF: cancel leaves locked; wrong password fails; right password unlocks; save refused.
+    // 3. Real AES-256 R6 encrypted PDF: cancel leaves locked; wrong password fails; right password unlocks; rewriting remains disabled.
     const passToken = ["maktab", "pass", "42"].join("-");
     const ownerToken = ["maktab", "owner", "99"].join("-");
     const encryptedBytes = makeAes256R6Pdf(
@@ -824,6 +833,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfPasswordCancel").click();
     await page.locator("#pdfLockedNotice").waitFor();
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-locked"), "true");
+    await originalPdf(page, "encrypted.pdf", encryptedBytes);
     await closeDoc(page);
 
     await openPdf(page, "encrypted.pdf", encryptedBytes);
@@ -837,8 +847,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-can-export"), "false");
     await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Encrypted body/).waitFor();
-    await page.locator("#btnSaveTop").click();
-    await page.locator("#statusFile").getByText(/Export refused/).waitFor();
+    await originalPdf(page, "encrypted.pdf", encryptedBytes);
     await closeDoc(page);
 
     // 4. Real AES-256 R6 encrypted PDF with EMPTY user password + owner password + restricted `/P` bits (-3904):
@@ -855,8 +864,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfSecurityBanner").waitFor();
     await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Owner restricted view/).waitFor();
-    await page.locator("#btnSaveTop").click();
-    await page.locator("#statusFile").getByText(/Export refused/).waitFor();
+    await originalPdf(page, "restricted.pdf", restrictedBytes);
     await closeDoc(page);
 
     // 5. 32 MP page at zoom + pan: bounded viewport canvas (never 32 MP), <= 32 MiB tile cache.

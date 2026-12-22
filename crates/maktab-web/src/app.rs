@@ -322,7 +322,7 @@ pub fn AppShell() -> impl IntoView {
             buf.clear();
         });
     };
-    let pdf_edit_pending = StoredValue::new_local(false);
+    let pdf_edit_pending = RwSignal::new(false);
     let is_sheet_document = RwSignal::new(false);
     let sheet_grid = RwSignal::new(JadawelGridState::default());
     let sheet_formula = RwSignal::new(FormulaBarState::default());
@@ -519,7 +519,7 @@ pub fn AppShell() -> impl IntoView {
                         engine_host.get_value().pdf_page_meta_by_slot(slot);
                     }
                     SummaryFollowup::None => {
-                        pdf_edit_pending.set_value(false);
+                        pdf_edit_pending.set(false);
                         if let Some(idx) =
                             pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
                         {
@@ -534,7 +534,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::InspectFailed(_) => {
-                pdf_edit_pending.set_value(false);
+                pdf_edit_pending.set(false);
             }
             PdfHostEvent::PageMeta { index, page } => {
                 let (selected, still_resolving) = pdf_viewer
@@ -544,7 +544,7 @@ pub fn AppShell() -> impl IntoView {
                     })
                     .unwrap_or((false, false));
                 if !still_resolving {
-                    pdf_edit_pending.set_value(false);
+                    pdf_edit_pending.set(false);
                 }
                 if selected {
                     pdf_page_input.set(format_localized_count(
@@ -555,7 +555,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::PageMetaFailed(_) => {
-                pdf_edit_pending.set_value(false);
+                pdf_edit_pending.set(false);
                 let outcome = pdf_viewer
                     .try_update(WathaeqViewerState::on_page_meta_failed)
                     .unwrap_or(PageNavOutcome::Unchanged);
@@ -591,7 +591,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::EditRejected(code) => {
-                pdf_edit_pending.set_value(false);
+                pdf_edit_pending.set(false);
                 if code == WebErrorCode::Permission {
                     announce_error(strings.get_untracked().pdf_save_refused);
                 }
@@ -637,7 +637,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::WorkerRestarted => {
-                pdf_edit_pending.set_value(false);
+                pdf_edit_pending.set(false);
                 pdf_viewer.update(WathaeqViewerState::on_worker_restarted);
                 scrub_pdf_unlock_value();
             }
@@ -1725,13 +1725,13 @@ pub fn AppShell() -> impl IntoView {
         }
     }) as Box<dyn Fn()>);
     let apply_pdf_edit = move |edit: PdfEdit| {
-        if pdf_edit_pending.get_value()
+        if pdf_edit_pending.get_untracked()
             || !pdf_viewer.with_untracked(WathaeqViewerState::can_organize)
         {
             return;
         }
         match engine_host.get_value().pdf_edit(edit) {
-            Ok(()) => pdf_edit_pending.set_value(true),
+            Ok(()) => pdf_edit_pending.set(true),
             Err(WebErrorCode::Permission) => {
                 announce_error(strings.get_untracked().pdf_save_refused);
             }
@@ -1839,7 +1839,7 @@ pub fn AppShell() -> impl IntoView {
                     && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
                 if engine_session.get_value() != Some(st.session) {
                     engine_session.set_value(Some(st.session));
-                    pdf_edit_pending.set_value(false);
+                    pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
                     pdf_semantics.update(PdfSemanticsStore::clear);
@@ -1903,7 +1903,7 @@ pub fn AppShell() -> impl IntoView {
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
-                    pdf_edit_pending.set_value(false);
+                    pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
                     pdf_semantics.update(PdfSemanticsStore::clear);
@@ -1955,6 +1955,7 @@ pub fn AppShell() -> impl IntoView {
     enum SavePlan {
         Unavailable,
         NoWriter,
+        RestrictedPdf,
         TruncatedSheet,
         TruncatedDeck,
         ExcelCopy,
@@ -2005,7 +2006,21 @@ pub fn AppShell() -> impl IntoView {
             });
         }
         if is_pdf_document.get() {
-            return Pdf;
+            if pdf_edit_pending.get() {
+                return Unavailable;
+            }
+            return pdf_viewer.with(|v| {
+                // Copying the source never accesses decrypted content. Only a
+                // changed PDF must pass the organizer and writer permissions.
+                if original && sup.state().rev == 0 && !v.summary.as_ref().is_some_and(|s| s.dirty)
+                {
+                    Original
+                } else if v.can_organize() && v.can_export_copy() {
+                    Pdf
+                } else {
+                    RestrictedPdf
+                }
+            });
         }
         if is_sheet_document.get() {
             return sheet_grid.with(|g| {
@@ -2050,6 +2065,7 @@ pub fn AppShell() -> impl IntoView {
             save_plan.get(),
             SavePlan::Unavailable
                 | SavePlan::NoWriter
+                | SavePlan::RestrictedPdf
                 | SavePlan::TruncatedSheet
                 | SavePlan::TruncatedDeck
         )
@@ -2366,7 +2382,7 @@ pub fn AppShell() -> impl IntoView {
         let loose = (is_sheet_document.get_untracked()
             && sheet_grid
                 .with_untracked(|g| sheet_formula.with_untracked(|f| g.has_unfinished_input(f))))
-            || pdf_edit_pending.get_value()
+            || pdf_edit_pending.get_untracked()
             || is_composing.get_untracked()
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
@@ -2522,6 +2538,7 @@ pub fn AppShell() -> impl IntoView {
         let ar = locale.get() == Locale::Ar;
         match save_plan.get() {
             SavePlan::NoWriter => Some(s.binary_draft),
+            SavePlan::RestrictedPdf => Some(s.pdf_save_refused),
             SavePlan::TruncatedSheet => Some(s.sheet_export_refused),
             SavePlan::TruncatedDeck => Some(
                 if ar {
@@ -2570,11 +2587,6 @@ pub fn AppShell() -> impl IntoView {
                 return;
             }
             SavePlan::Pdf => {
-                if !pdf_viewer.with_untracked(WathaeqViewerState::can_export_copy) {
-                    pdf_viewer.update(|v| v.save_refused = true);
-                    announce_error(strings.get_untracked().pdf_save_refused);
-                    return;
-                }
                 if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
                     announce_error(strings.get_untracked().save_failed);
                 }
