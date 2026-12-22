@@ -27,7 +27,7 @@ use jadawel_core::edit::{EditSession, FillDirection, MERGE_SIZE_MESSAGE};
 use jadawel_core::error::JadawelError;
 use jadawel_core::formula::{EvalLimits, RecalcReport};
 use jadawel_core::layout::GridLayout;
-use jadawel_core::model::{CellValue, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
+use jadawel_core::model::{CellValue, Color, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
 use jadawel_core::parser::parse_bytes;
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::write::{write_delimited, write_xlsx, CsvExportOptions};
@@ -844,10 +844,26 @@ impl EngineSession for JadawelSession {
         core_vp.width = view.w as f32 / dpr;
         core_vp.height = view.h as f32 / dpr;
 
-        let theme = if self.active_viewport.dark {
-            RenderTheme::dark()
-        } else {
-            RenderTheme::light()
+        // Match Jadawel's desktop selection without changing workbook styles.
+        let dark = self.active_viewport.dark;
+        let theme = RenderTheme {
+            header_selected_bg: if dark {
+                Color::rgb(23, 57, 49)
+            } else {
+                Color::rgb(214, 246, 235)
+            },
+            header_selected_ink: if dark {
+                Color::rgb(121, 236, 194)
+            } else {
+                Color::rgb(0, 99, 70)
+            },
+            accent: Color::rgb(16, 185, 129),
+            selection_fill: Color::rgba(16, 185, 129, 31),
+            ..if dark {
+                RenderTheme::dark()
+            } else {
+                RenderTheme::light()
+            }
         };
 
         let (dl, pixmap) = {
