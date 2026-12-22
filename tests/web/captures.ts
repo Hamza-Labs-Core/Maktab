@@ -292,10 +292,11 @@ async function main() {
         // 5. Rosoom .drawio
         await page.locator("#fileInput").setInputFiles({
           name: lang === "ar" ? "اعتماد-العقود.drawio" : "contract-approval.drawio",
-          mimeType: "application/xml",
+          mimeType: "application/vnd.jgraph.mxfile",
           buffer: sampleDrawio(lang),
         });
-        await page.locator("#rosoomLabelInput:enabled").waitFor({ timeout: 20_000 });
+        await page.locator("#rosoomEditor").waitFor({ timeout: 20_000 });
+        await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(outDir, `web-rosoom-${tag}.png`) });
         await closeIfOpen(page);
@@ -306,7 +307,7 @@ async function main() {
           mimeType: "application/pdf",
           buffer: pdfBytes,
         });
-        await page.locator("#wathaeqViewer").waitFor({ timeout: 20_000 });
+        await page.locator('#wathaeqViewer:not([data-pdf-tiles="0"])').waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(outDir, `web-wathaeq-${tag}.png`) });
         await closeIfOpen(page);
