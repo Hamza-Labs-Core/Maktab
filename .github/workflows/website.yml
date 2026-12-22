@@ -3,7 +3,7 @@ name: Publish website
 on:
   push:
     branches: [main]
-    paths: ['website/**', '.github/workflows/website.yml']
+    paths: ['website/**', 'sites/**']
   workflow_dispatch:
 
 permissions:
@@ -14,8 +14,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  changes:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      sites: ${{ steps.diff.outputs.sites }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          sites=()
+          for dir in website sites/{nosos,jadawel,shara2e7,rosoom,wathaeq}; do
+            if [[ "$MANUAL" != true && -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]] && git diff --quiet "$BEFORE" HEAD -- "$dir"; then
+              continue
+            fi
+            sites+=("$dir")
+          done
+          echo "sites=$(jq -cn '$ARGS.positional' --args "${sites[@]}")" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: changes
+    if: needs.changes.outputs.sites != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        site: ${{ fromJSON(needs.changes.outputs.sites) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -35,10 +64,15 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4.76.0"
-          # Not run inside website/: the action installs Wrangler where it runs,
-          # and everything in that folder is published.
-          command: deploy --config website/wrangler.jsonc
+          # Install Wrangler at the repository root, outside every assets directory.
+          command: deploy --config ${{ matrix.site }}/wrangler.jsonc
       - name: Check the live site
         run: |
-          curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors https://maktab.hamzalabs.dev/ -o live.html
-          cmp live.html website/index.html
+          dir="${{ matrix.site }}"
+          host=${dir##*/}
+          if [[ "$dir" == website ]]; then host=maktab; fi
+          for path in "" ar/; do
+            [[ -f "$dir/${path}index.html" ]] || continue
+            curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors "https://$host.hamzalabs.dev/$path" -o live.html
+            cmp live.html "$dir/${path}index.html"
+          done

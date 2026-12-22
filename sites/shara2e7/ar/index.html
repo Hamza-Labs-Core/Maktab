@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ar" dir="rtl" style="--accent:#F97316; --button-text:#101114">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>شرائح · صمّم شرائحك وقدّم عرضك | Hamza Labs</title>
+  <meta name="description" content="أنشئ عرضًا أو افتح عرضًا سابقًا في وضع التحرير للعمل على نسخة منه.">
+  <link rel="icon" href="../icons/shara2e7.svg">
+  <link rel="stylesheet" href="../app.css">
+</head>
+<body>
+<header class="container site-header">
+  <a class="brand" href="#top"><img width="32" height="32" src="../icons/shara2e7.svg" alt="">شرائح</a>
+  <div class="header-actions">
+    <label class="theme-btn">
+      <input type="checkbox" id="theme" aria-label="تبديل المظهر">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+    </label>
+    <a class="lang-btn" href="../" lang="en">English</a>
+  </div>
+</header>
+<main id="top">
+  <section class="container hero">
+    <h1 class="hero-title">صمّم شرائحك وقدّم عرضك</h1>
+    <p class="hero-lead">أنشئ عرضًا أو افتح عرضًا سابقًا في وضع التحرير للعمل على نسخة منه.</p>
+    <div class="hero-buttons">
+      <a class="btn btn-primary" id="primary" href="#downloads">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+        </svg>
+        <span>تنزيل شرائح</span>
+      </a>
+      <a class="btn btn-outline" href="#downloads">كل الأنظمة</a>
+    </div>
+    <div class="hero-editor-wrap editor-frame">
+      <img class="dark" src="../dark.png" alt="شريحة النتائج وملاحظات المتحدث في شرائح">
+      <img class="light" src="../light.png" alt="شريحة النتائج وملاحظات المتحدث في شرائح">
+    </div>
+  </section>
+  <section class="container features-section features-grid">
+    <div><h2 class="feature-title">اختر التخطيط</h2>
+      <p class="feature-copy">حدّد ترتيب العناصر عند إضافة كل شريحة.</p></div>
+    <div><h2 class="feature-title">رتّب العناصر</h2>
+      <p class="feature-copy">اسحب الأشكال إلى مواضعها وغيّر حجمها من الزوايا.</p></div>
+    <div><h2 class="feature-title">استعن بملاحظاتك</h2>
+      <p class="feature-copy">اضغط F5 لتبدأ العرض وتابع ملاحظاتك والشريحة التالية في نافذتك.</p></div>
+  </section>
+  <section class="container filetypes-section">
+    <h2 class="section-heading">صيغ الملفات</h2>
+    <div class="filetypes-rule"></div>
+    <div class="filetypes-grid">
+      <p class="filetype-text"><strong class="filetype-name">فتح</strong>PPTX وODP. تظهر شرائح ODP والشرائح غير المدعومة كصور عند التحرير.</p>
+      <p class="filetype-text"><strong class="filetype-name">الحفظ والتصدير</strong>احفظ العرض في ملف PPTX جديد.</p>
+    </div>
+  </section>
+  <section class="container arabic-section">
+    <a class="arabic-tile" href="#downloads"><img width="72" height="72" src="../icons/shara2e7.svg" alt="تنزيل شرائح"></a>
+    <div class="arabic-content">
+      <h2 class="section-heading">دعم العربية</h2>
+      <p class="arabic-copy">اكتب نصوص الشرائح بالعربية من اليمين إلى اليسار.</p>
+    </div>
+  </section>
+  <section class="container downloads-section" id="downloads">
+    <h2 class="section-heading">تنزيل شرائح</h2>
+    <div class="platform-grid">
+      <div class="platform-col">
+        <h3 class="platform-title">Windows</h3>
+        <p class="platform-copy"><bdi dir="ltr">x64 · exe</bdi></p>
+        <a class="btn btn-primary platform-btn" id="windows" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/Shara2e7Setup-0.1.7-windows-x64.exe">تنزيل لنظام <bdi>Windows</bdi></a>
+        <p class="platform-meta" dir="ltr">v0.1.7 · 38.8 MB</p>
+      </div>
+      <div class="platform-col">
+        <h3 class="platform-title">macOS</h3>
+        <p class="platform-copy"><bdi dir="ltr">Apple Silicon · tar.gz</bdi></p>
+        <a class="btn btn-primary platform-btn" id="macos" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/Shara2e7-0.1.7-macos-arm64.tar.gz">تنزيل لنظام <bdi>macOS</bdi></a>
+        <p class="platform-meta" dir="ltr">v0.1.7 · 17.1 MB</p>
+      </div>
+      <div class="platform-col">
+        <h3 class="platform-title">Linux</h3>
+        <p class="platform-copy"><bdi dir="ltr">x64 · tar.gz</bdi></p>
+        <a class="btn btn-primary platform-btn" id="linux" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/Shara2e7-0.1.7-linux-x64.tar.gz">تنزيل لنظام <bdi>Linux</bdi></a>
+        <p class="platform-meta" dir="ltr">v0.1.7 · 20.2 MB</p>
+      </div>
+    </div>
+    <div class="links">
+      <a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/SHA256SUMS.txt">SHA256SUMS</a>
+      <a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/tag/v0.1.7">ملاحظات الإصدار</a>
+      <a href="https://github.com/Hamza-Labs-Core/Shara2e7">الشيفرة المصدرية</a>
+    </div>
+  </section>
+  <section class="container apps-section">
+    <h2 class="section-heading apps-heading">ضمن حزمة <a href="https://maktab.hamzalabs.dev/">مكتب</a></h2>
+    <div class="apps-grid">
+      <a class="app-card" href="https://nosos.hamzalabs.dev/ar/">
+        <span class="app-tile"><img width="52" height="52" src="../icons/nosos.svg" alt=""></span>
+        <span class="app-name">نصوص</span>
+        <span class="app-desc">المستندات</span>
+      </a>
+      <a class="app-card" href="https://jadawel.hamzalabs.dev/ar/">
+        <span class="app-tile"><img width="52" height="52" src="../icons/jadawel.svg" alt=""></span>
+        <span class="app-name">جداول</span>
+        <span class="app-desc">الجداول</span>
+      </a>
+      <a class="app-card" href="https://wathaeq.hamzalabs.dev/ar/">
+        <span class="app-tile"><img width="52" height="52" src="../icons/wathaeq.svg" alt=""></span>
+        <span class="app-name">وثائق</span>
+        <span class="app-desc">ملفات PDF</span>
+      </a>
+      <a class="app-card" href="https://rosoom.hamzalabs.dev/ar/">
+        <span class="app-tile"><img width="52" height="52" src="../icons/rosoom.svg" alt=""></span>
+        <span class="app-name">رسوم</span>
+        <span class="app-desc">المخططات</span>
+      </a>
+      <a class="app-card" href="https://bareed.hamzalabs.dev/">
+        <span class="app-tile"><img width="52" height="52" src="../icons/bareed.svg" alt=""></span>
+        <span class="app-name">بريد</span>
+        <span class="app-desc">البريد</span>
+      </a>
+    </div>
+  </section>
+</main>
+<footer class="container site-footer footer-top">
+  <p class="footer-note">شرائح من مختبرات حمزة</p>
+  <a class="badge" href="https://slint.dev/"><img width="88" height="40" src="../MadeWithSlint-logo-dark.svg" alt="#MadeWithSlint"></a>
+</footer>
+<script src="../app.js"></script>
+</body>
+</html>
