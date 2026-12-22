@@ -1,0 +1,49 @@
+import time
+from PIL import ImageGrab
+from common import binary, metadata, out, package, save, sp, versions
+import fixtures
+
+versions['LibreOffice'] = sp.check_output(['libreoffice', '--version'], text=True).strip()
+save('environment.json', metadata())
+files = dict(docx='Nosos', odt='Nosos', pptx='Shara2e7', xlsx='Jadawel', pdf='Wathaeq', drawio='Rosoom')
+bins = {}
+
+
+def picture(name, cmd, delay=4):
+    proc = sp.Popen(cmd)
+    time.sleep(delay)
+    sp.run(['xdotool', 'getactivewindow', 'getwindowname'])
+    ImageGrab.grab().save(out / (name + '.png'))
+    sp.run(['xdotool', 'key', 'alt+F4'])
+    time.sleep(1)
+    print(name, proc.poll(), flush=True)
+
+
+for ext, app in files.items():
+    src = out / ('audit.' + ext)
+    if app not in bins:
+        bins[app] = binary(app)
+    picture(app + '-' + ext, [bins[app], src])
+    if ext == 'drawio':
+        continue
+    folder = out / ('LibreOffice-' + ext)
+    folder.mkdir()
+    if ext == 'pdf':
+        picture('LibreOffice-pdf', ['libreoffice', '--draw', src], 6)
+        continue
+    sp.run(['libreoffice', '--headless', '--convert-to', 'pdf', '--outdir', folder, src], check=True)
+    pdf = folder / 'audit.pdf'
+    sp.run(['pdftoppm', '-r', '120', '-png', pdf, folder / 'page'], check=True)
+    sp.run(['pdftotext', pdf, folder / 'copy.txt'], check=True)
+
+draw, _ = package('drawio-desktop')
+exe = next(draw.rglob('drawio'))
+print(exe)
+picture('drawio-desktop-drawio', [exe, '--disable-gpu', out / 'audit.drawio'], 8)
+oo, _ = package('DesktopEditors')
+exe = next(oo.rglob('DesktopEditors'))
+print(exe, flush=True)
+sp.run(['ldd', exe])
+for ext in files:
+    if ext != 'drawio':
+        picture('DesktopEditors-' + ext, [exe, out / ('audit.' + ext)], 10)
