@@ -7,7 +7,7 @@ os.environ.setdefault('GITHUB_RUN_ID', '0')
 from unittest.mock import patch, Mock
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from capture import Client, Display, selected
 from timing import bounds, mask, colors, commands, shown, window, deadline
@@ -90,6 +90,23 @@ class TimingTests(unittest.TestCase):
                     page.paste('white', box, dark)
                 frame.paste(page, area)
                 self.assertFalse(shown(frame, app, ext))
+
+    def test_empty_grid(self):
+        for app in ('Jadawel', 'LibreOffice', 'DesktopEditors'):
+            with self.subTest(app=app):
+                with Image.open(f'results/frames/xlsx/{app}-very-large-0.png') as source:
+                    frame = source.convert('RGB')
+                area = bounds[app, 'xlsx']
+                page = frame.crop(area)
+                l, _, r, b = mask(page, (208, 33, 122)).getbbox()
+                page.paste('white', (0, b, page.width, page.height))
+                grid = ImageDraw.Draw(page)
+                for x in range(l, page.width, r-l):
+                    grid.line((x, b, x, page.height), fill='black')
+                for y in range(b, page.height, 20):
+                    grid.line((0, y, page.width, y), fill='black')
+                frame.paste(page, area)
+                self.assertFalse(shown(frame, app, 'xlsx'))
 
     def test_cli_glyphs_required(self):
         for app in ('MuPDF', 'Poppler', 'Wathaeq'):

@@ -1,7 +1,7 @@
 {
   "runner": "GitHub-hosted ubuntu-24.04 x64",
   "image": "20261129.29.1",
-  "cpu": "\t: Intel(R) Xeon(R) 6973P-C",
+  "cpu": "\t: INTEL(R) XEON(R) PLATINUM 8573C",
   "versions": {
     "Rosoom": "v0.1.5",
     "DesktopEditors": "v10.0.0",
@@ -15,7 +15,7 @@
     "MuPDF": "1.23.10+ds1-1build3",
     "qpdfview": "0.5.0+ds-4build4"
   },
-  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51029527139",
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51033639581",
   "checked_on": "2026-12-22",
   "hashes": {
     "small": "9762ead5f740c8bcf460169e6948dfc5ab72654b2880a89637724548fbb2d92b",
@@ -26,29 +26,29 @@
     {
       "size": "small",
       "app": "Wathaeq",
-      "page 1 PNG ms": 17.106178999995336
+      "page 1 PNG ms": 19.033811999975114
     },
     {
       "size": "small",
       "app": "MuPDF",
-      "page 1 PNG ms": 10.836298999997496
+      "page 1 PNG ms": 14.863155999933042
     },
     {
       "size": "small",
       "app": "Poppler",
-      "page 1 PNG ms": 44.01952799999975
+      "page 1 PNG ms": 53.012635000072805
     },
     {
       "size": "small",
       "app": "qpdfview",
-      "open ms": 406.06504000000143,
-      "PSS bytes": 43701248
+      "open ms": 353.90960400002314,
+      "PSS bytes": 43507712
     },
     {
       "size": "small",
       "app": "Wathaeq",
-      "open ms": 109.53741499999836,
-      "PSS bytes": 42260480
+      "open ms": 103.78458200000296,
+      "PSS bytes": 42254336
     }
   ],
   "samples": [
@@ -56,961 +56,961 @@
       "size": "small",
       "app": "MuPDF",
       "trial": 0,
-      "page 1 PNG ms": 11.12856799999662
+      "page 1 PNG ms": 13.322088999984771
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 0,
-      "page 1 PNG ms": 44.19092399999869
+      "page 1 PNG ms": 50.384455999960664
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 0,
-      "page 1 PNG ms": 15.841794000003517
+      "page 1 PNG ms": 17.84662600005049
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 0,
-      "page 1 PNG ms": 19.664720000001523
+      "page 1 PNG ms": 23.50399700003436
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 0,
-      "page 1 PNG ms": 45.79711800000297
+      "page 1 PNG ms": 52.501738999922054
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 0,
-      "page 1 PNG ms": 36.950328000003196
+      "page 1 PNG ms": 41.50642000001881
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 0,
-      "page 1 PNG ms": 11.745756999999912
+      "page 1 PNG ms": 14.77442299994891
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 0,
-      "page 1 PNG ms": 17.78815299999792
+      "page 1 PNG ms": 19.371981000062988
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 0,
-      "page 1 PNG ms": 44.67122399999823
+      "page 1 PNG ms": 50.98495799995817
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 1,
-      "page 1 PNG ms": 44.36665300000442
+      "page 1 PNG ms": 50.88475499997003
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 1,
-      "page 1 PNG ms": 11.829517999998984
+      "page 1 PNG ms": 14.206483999942066
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 1,
-      "page 1 PNG ms": 18.14283699999919
+      "page 1 PNG ms": 18.913733999966098
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 1,
-      "page 1 PNG ms": 44.467508000003875
+      "page 1 PNG ms": 50.77731500000482
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 1,
-      "page 1 PNG ms": 15.850764999996159
+      "page 1 PNG ms": 17.123572999935277
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 1,
-      "page 1 PNG ms": 10.950437999994733
+      "page 1 PNG ms": 13.167844999998124
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 1,
-      "page 1 PNG ms": 18.983794000000387
+      "page 1 PNG ms": 23.359875999972246
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 1,
-      "page 1 PNG ms": 45.47277600000399
+      "page 1 PNG ms": 52.37214600003881
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 1,
-      "page 1 PNG ms": 36.59807700000073
+      "page 1 PNG ms": 40.770299999962845
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 2,
-      "page 1 PNG ms": 17.586280999999815
+      "page 1 PNG ms": 18.750707999970473
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 2,
-      "page 1 PNG ms": 44.07997999999935
+      "page 1 PNG ms": 51.10418800006755
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 2,
-      "page 1 PNG ms": 12.044226000000435
+      "page 1 PNG ms": 14.416407999988223
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 2,
-      "page 1 PNG ms": 35.891057000000615
+      "page 1 PNG ms": 41.35640600009083
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 2,
-      "page 1 PNG ms": 18.855892000004815
+      "page 1 PNG ms": 23.672957000030692
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 2,
-      "page 1 PNG ms": 45.85306599999939
+      "page 1 PNG ms": 52.49370900003214
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 2,
-      "page 1 PNG ms": 15.87999699999898
+      "page 1 PNG ms": 17.078339999898162
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 2,
-      "page 1 PNG ms": 44.50422800000098
+      "page 1 PNG ms": 50.57537000004686
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 2,
-      "page 1 PNG ms": 11.084316000001593
+      "page 1 PNG ms": 13.10798600002272
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 3,
-      "page 1 PNG ms": 45.01982499999713
+      "page 1 PNG ms": 50.23783100000401
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 3,
-      "page 1 PNG ms": 16.331448999999054
+      "page 1 PNG ms": 17.378765000103158
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 3,
-      "page 1 PNG ms": 11.288853000003485
+      "page 1 PNG ms": 13.055690999976832
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 3,
-      "page 1 PNG ms": 19.876150000001758
+      "page 1 PNG ms": 23.243245999992723
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 3,
-      "page 1 PNG ms": 46.1627809999996
+      "page 1 PNG ms": 52.54262899995865
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 3,
-      "page 1 PNG ms": 37.545580999996275
+      "page 1 PNG ms": 40.93209300003764
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 3,
-      "page 1 PNG ms": 17.641217999994296
+      "page 1 PNG ms": 19.474323000054028
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 3,
-      "page 1 PNG ms": 44.534849999998016
+      "page 1 PNG ms": 51.15452799998366
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 3,
-      "page 1 PNG ms": 11.963796999999943
+      "page 1 PNG ms": 14.091558000018267
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 4,
-      "page 1 PNG ms": 43.99687699999788
+      "page 1 PNG ms": 50.69554499993956
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 4,
-      "page 1 PNG ms": 15.677818000000343
+      "page 1 PNG ms": 17.297679999956017
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 4,
-      "page 1 PNG ms": 10.925599000003672
+      "page 1 PNG ms": 13.013362999913625
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 4,
-      "page 1 PNG ms": 37.100240000000895
+      "page 1 PNG ms": 40.85112899997512
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 4,
-      "page 1 PNG ms": 46.1861980000009
+      "page 1 PNG ms": 52.839894000044296
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 4,
-      "page 1 PNG ms": 19.694069999999897
+      "page 1 PNG ms": 23.60551700007818
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 4,
-      "page 1 PNG ms": 17.373034999998538
+      "page 1 PNG ms": 18.985463000035452
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 4,
-      "page 1 PNG ms": 11.736204999998279
+      "page 1 PNG ms": 14.20681299998705
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 4,
-      "page 1 PNG ms": 44.50062199999394
+      "page 1 PNG ms": 50.71271700001034
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 5,
-      "page 1 PNG ms": 44.33941500000316
+      "page 1 PNG ms": 50.80099099996005
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 5,
-      "page 1 PNG ms": 11.908530999996003
+      "page 1 PNG ms": 14.101965000008931
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 5,
-      "page 1 PNG ms": 17.688416999995127
+      "page 1 PNG ms": 19.295430000056513
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 5,
-      "page 1 PNG ms": 36.17094399999843
+      "page 1 PNG ms": 40.449831999922026
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 5,
-      "page 1 PNG ms": 19.37258600000291
+      "page 1 PNG ms": 23.717685000065103
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 5,
-      "page 1 PNG ms": 45.09864799999974
+      "page 1 PNG ms": 52.51757199994245
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 5,
-      "page 1 PNG ms": 16.332159000000956
+      "page 1 PNG ms": 17.113783000013427
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 5,
-      "page 1 PNG ms": 43.55618700000008
+      "page 1 PNG ms": 50.623169000004964
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 5,
-      "page 1 PNG ms": 11.05654399999878
+      "page 1 PNG ms": 13.177185000017744
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 6,
-      "page 1 PNG ms": 15.189579000001174
+      "page 1 PNG ms": 16.805181999984597
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 6,
-      "page 1 PNG ms": 10.887576000001786
+      "page 1 PNG ms": 13.12279400008265
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 6,
-      "page 1 PNG ms": 43.55222699999928
+      "page 1 PNG ms": 50.37402200002816
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 6,
-      "page 1 PNG ms": 17.966323999999645
+      "page 1 PNG ms": 19.225831999960974
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 6,
-      "page 1 PNG ms": 44.346219000004794
+      "page 1 PNG ms": 51.10777200002303
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 6,
-      "page 1 PNG ms": 11.974305000002516
+      "page 1 PNG ms": 14.109342999972796
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 6,
-      "page 1 PNG ms": 36.459440000001564
+      "page 1 PNG ms": 40.84650300001158
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 6,
-      "page 1 PNG ms": 19.384664000000384
+      "page 1 PNG ms": 23.95718200000374
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 6,
-      "page 1 PNG ms": 46.32006899999652
+      "page 1 PNG ms": 53.497096000000965
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 7,
-      "page 1 PNG ms": 19.69438100000076
+      "page 1 PNG ms": 23.888252000006105
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 7,
-      "page 1 PNG ms": 45.61720699999938
+      "page 1 PNG ms": 52.925396000091496
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 7,
-      "page 1 PNG ms": 147.79145400000004
+      "page 1 PNG ms": 50.26049000002786
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 7,
-      "page 1 PNG ms": 12.296684000006053
+      "page 1 PNG ms": 14.40974600006939
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 7,
-      "page 1 PNG ms": 44.51641899999714
+      "page 1 PNG ms": 50.840341000025546
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 7,
-      "page 1 PNG ms": 18.27518500000025
+      "page 1 PNG ms": 19.6672929999977
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 7,
-      "page 1 PNG ms": 11.140308000001653
+      "page 1 PNG ms": 13.416175999964253
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 7,
-      "page 1 PNG ms": 44.41735199999641
+      "page 1 PNG ms": 50.43678800007001
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 7,
-      "page 1 PNG ms": 16.294863999995357
+      "page 1 PNG ms": 17.05034400004024
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 8,
-      "page 1 PNG ms": 44.350498000000016
+      "page 1 PNG ms": 50.406087999931515
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 8,
-      "page 1 PNG ms": 11.727260000000683
+      "page 1 PNG ms": 14.069924000068568
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 8,
-      "page 1 PNG ms": 17.580009999996093
+      "page 1 PNG ms": 19.002494000005754
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 8,
-      "page 1 PNG ms": 14.951242999998726
+      "page 1 PNG ms": 17.162020000000666
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 8,
-      "page 1 PNG ms": 44.38517399999853
+      "page 1 PNG ms": 50.31453200001579
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 8,
-      "page 1 PNG ms": 11.301966999994306
+      "page 1 PNG ms": 13.272243999949751
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 8,
-      "page 1 PNG ms": 36.80322799999658
+      "page 1 PNG ms": 41.98152300000402
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 8,
-      "page 1 PNG ms": 19.433391999996275
+      "page 1 PNG ms": 23.80243100003554
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 8,
-      "page 1 PNG ms": 45.3339700000015
+      "page 1 PNG ms": 52.72429399997236
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 9,
-      "page 1 PNG ms": 17.58277199999725
+      "page 1 PNG ms": 19.517723000035403
     },
     {
       "size": "large",
       "app": "Poppler",
       "trial": 9,
-      "page 1 PNG ms": 44.169605000000445
+      "page 1 PNG ms": 51.033031999963896
     },
     {
       "size": "large",
       "app": "MuPDF",
       "trial": 9,
-      "page 1 PNG ms": 11.974342999998555
+      "page 1 PNG ms": 14.434020999942732
     },
     {
       "size": "small",
       "app": "MuPDF",
       "trial": 9,
-      "page 1 PNG ms": 10.770632999999918
+      "page 1 PNG ms": 13.413897000077668
     },
     {
       "size": "small",
       "app": "Poppler",
       "trial": 9,
-      "page 1 PNG ms": 43.925078999997424
+      "page 1 PNG ms": 51.013084000032904
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 9,
-      "page 1 PNG ms": 15.918532000000596
+      "page 1 PNG ms": 17.65321200002745
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 9,
-      "page 1 PNG ms": 36.34286200000503
+      "page 1 PNG ms": 42.28344500006642
     },
     {
       "size": "very-large",
       "app": "Poppler",
       "trial": 9,
-      "page 1 PNG ms": 45.75571800000233
+      "page 1 PNG ms": 53.03266800001438
     },
     {
       "size": "very-large",
       "app": "MuPDF",
       "trial": 9,
-      "page 1 PNG ms": 19.586741000004793
+      "page 1 PNG ms": 24.290823000001183
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 0,
-      "open ms": 206.03885500000274,
-      "PSS bytes": 45622272
+      "open ms": 203.8652329999877,
+      "PSS bytes": 45593600
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 0,
-      "open ms": 110.72736199999156,
-      "PSS bytes": 43594752
+      "open ms": 103.8435620000655,
+      "PSS bytes": 43152384
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 0,
-      "open ms": 155.61158299999533,
-      "PSS bytes": 43659264
+      "open ms": 204.03498600001058,
+      "PSS bytes": 43540480
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 0,
-      "open ms": 107.79980099999875,
-      "PSS bytes": 42003456
+      "open ms": 103.83473599995341,
+      "PSS bytes": 41863168
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 0,
-      "open ms": 111.81775500000413,
-      "PSS bytes": 51162112
+      "open ms": 103.78086800005804,
+      "PSS bytes": 50520064
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 0,
-      "open ms": 255.78763599999377,
-      "PSS bytes": 64838656
+      "open ms": 303.89323800000057,
+      "PSS bytes": 64844800
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 1,
-      "open ms": 107.98806799999738,
-      "PSS bytes": 42039296
+      "open ms": 103.91146900008152,
+      "PSS bytes": 42254336
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 1,
-      "open ms": 156.07247300000893,
-      "PSS bytes": 43715584
+      "open ms": 204.5037540000294,
+      "PSS bytes": 43550720
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 1,
-      "open ms": 205.19823400000803,
-      "PSS bytes": 45617152
+      "open ms": 203.81040300003406,
+      "PSS bytes": 45592576
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 1,
-      "open ms": 109.84510100000477,
-      "PSS bytes": 43082752
+      "open ms": 104.08759899996767,
+      "PSS bytes": 43369472
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 1,
-      "open ms": 108.04588199999898,
-      "PSS bytes": 51260416
+      "open ms": 103.91328900004737,
+      "PSS bytes": 50999296
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 1,
-      "open ms": 255.23744000000193,
-      "PSS bytes": 64986112
+      "open ms": 304.17524899996806,
+      "PSS bytes": 64850944
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 2,
-      "open ms": 109.85073700000214,
-      "PSS bytes": 43269120
+      "open ms": 103.95549500003654,
+      "PSS bytes": 43553792
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 2,
-      "open ms": 205.771526999996,
-      "PSS bytes": 45702144
+      "open ms": 203.87998700005028,
+      "PSS bytes": 45509632
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 2,
-      "open ms": 110.742762000001,
-      "PSS bytes": 41760768
+      "open ms": 103.76439300000584,
+      "PSS bytes": 41686016
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 2,
-      "open ms": 156.0355479999913,
-      "PSS bytes": 43683840
+      "open ms": 204.2036670000016,
+      "PSS bytes": 43693056
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 2,
-      "open ms": 110.92739000000051,
-      "PSS bytes": 51036160
+      "open ms": 104.09592400003476,
+      "PSS bytes": 50990080
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 2,
-      "open ms": 255.52025999999728,
-      "PSS bytes": 64886784
+      "open ms": 303.96664499994586,
+      "PSS bytes": 64871424
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 3,
-      "open ms": 109.69824200000744,
-      "PSS bytes": 43359232
+      "open ms": 104.2418810000072,
+      "PSS bytes": 43051008
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 3,
-      "open ms": 205.71939900000302,
-      "PSS bytes": 45586432
+      "open ms": 203.9460930000132,
+      "PSS bytes": 45687808
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 3,
-      "open ms": 110.06917099999214,
-      "PSS bytes": 50717696
+      "open ms": 103.82942899991576,
+      "PSS bytes": 51300352
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 3,
-      "open ms": 255.0549689999997,
-      "PSS bytes": 64939008
+      "open ms": 304.03174000002764,
+      "PSS bytes": 64712704
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 3,
-      "open ms": 155.45547099999624,
-      "PSS bytes": 43729920
+      "open ms": 204.13036500008275,
+      "PSS bytes": 43708416
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 3,
-      "open ms": 110.36766300000522,
-      "PSS bytes": 42006528
+      "open ms": 103.95217400002821,
+      "PSS bytes": 42183680
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 4,
-      "open ms": 155.27578600000425,
-      "PSS bytes": 43655168
+      "open ms": 204.06161099992914,
+      "PSS bytes": 43529216
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 4,
-      "open ms": 112.36961500000575,
-      "PSS bytes": 41793536
+      "open ms": 103.88440500003071,
+      "PSS bytes": 41972736
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 4,
-      "open ms": 110.46149899999591,
-      "PSS bytes": 50609152
+      "open ms": 103.77248400004646,
+      "PSS bytes": 50881536
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 4,
-      "open ms": 255.62674599999013,
-      "PSS bytes": 64787456
+      "open ms": 303.92377400005444,
+      "PSS bytes": 64813056
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 4,
-      "open ms": 205.0031090000033,
-      "PSS bytes": 45702144
+      "open ms": 204.10092200006602,
+      "PSS bytes": 45639680
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 4,
-      "open ms": 110.28872300001069,
-      "PSS bytes": 43680768
+      "open ms": 103.87976600009097,
+      "PSS bytes": 43325440
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 5,
-      "open ms": 109.29686200000788,
-      "PSS bytes": 51287040
+      "open ms": 104.22359500000766,
+      "PSS bytes": 50663424
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 5,
-      "open ms": 255.72007499999927,
-      "PSS bytes": 64877568
+      "open ms": 304.3276180000021,
+      "PSS bytes": 64818176
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 5,
-      "open ms": 108.08886600000278,
-      "PSS bytes": 43160576
+      "open ms": 104.1501629999857,
+      "PSS bytes": 43143168
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 5,
-      "open ms": 205.74326100000917,
-      "PSS bytes": 45746176
+      "open ms": 203.8383999999951,
+      "PSS bytes": 45679616
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 5,
-      "open ms": 155.27365100000168,
-      "PSS bytes": 43696128
+      "open ms": 204.26948400006495,
+      "PSS bytes": 43614208
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 5,
-      "open ms": 107.89693399999578,
-      "PSS bytes": 42437632
+      "open ms": 104.13015200003883,
+      "PSS bytes": 41977856
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 6,
-      "open ms": 205.71224600000448,
-      "PSS bytes": 45500416
+      "open ms": 204.00347800000418,
+      "PSS bytes": 45670400
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 6,
-      "open ms": 109.68438699998728,
-      "PSS bytes": 43133952
+      "open ms": 103.8765460000377,
+      "PSS bytes": 43204608
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 6,
-      "open ms": 109.35086300000307,
-      "PSS bytes": 51271680
+      "open ms": 103.74468299994533,
+      "PSS bytes": 51310592
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 6,
-      "open ms": 255.83883299999854,
-      "PSS bytes": 64946176
+      "open ms": 304.2574620000096,
+      "PSS bytes": 64774144
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 6,
-      "open ms": 110.0357609999918,
-      "PSS bytes": 42055680
+      "open ms": 104.03330300005109,
+      "PSS bytes": 42511360
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 6,
-      "open ms": 155.44292499998846,
-      "PSS bytes": 43640832
+      "open ms": 203.87617500000488,
+      "PSS bytes": 43705344
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 7,
-      "open ms": 255.20180699999173,
-      "PSS bytes": 64841728
+      "open ms": 303.85184699991896,
+      "PSS bytes": 64576512
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 7,
-      "open ms": 109.03282300000683,
-      "PSS bytes": 50632704
+      "open ms": 103.82174300002589,
+      "PSS bytes": 51062784
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 7,
-      "open ms": 155.318512000008,
-      "PSS bytes": 43718656
+      "open ms": 604.0400840000757,
+      "PSS bytes": 43646976
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 7,
-      "open ms": 112.60431800000958,
-      "PSS bytes": 42586112
+      "open ms": 104.00413900003969,
+      "PSS bytes": 41925632
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 7,
-      "open ms": 107.86230099999727,
-      "PSS bytes": 43057152
+      "open ms": 104.18027899993376,
+      "PSS bytes": 43604992
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 7,
-      "open ms": 205.76803599999494,
-      "PSS bytes": 45662208
+      "open ms": 203.9842059999728,
+      "PSS bytes": 45674496
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 8,
-      "open ms": 205.78242799999202,
-      "PSS bytes": 45574144
+      "open ms": 203.754498999956,
+      "PSS bytes": 45675520
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 8,
-      "open ms": 109.82337899997674,
-      "PSS bytes": 43177984
+      "open ms": 104.10154999999577,
+      "PSS bytes": 43159552
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 8,
-      "open ms": 61.12274500000581,
-      "PSS bytes": 41882624
+      "open ms": 104.06932000000779,
+      "PSS bytes": 41890816
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 8,
-      "open ms": 155.49493899999334,
-      "PSS bytes": 43760640
+      "open ms": 204.31829799997558,
+      "PSS bytes": 43516928
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 8,
-      "open ms": 112.13017199997921,
-      "PSS bytes": 51305472
+      "open ms": 103.82128200001262,
+      "PSS bytes": 56516608
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 8,
-      "open ms": 255.57785600000216,
-      "PSS bytes": 64736256
+      "open ms": 303.9036779999833,
+      "PSS bytes": 64932864
     },
     {
       "size": "very-large",
       "app": "qpdfview",
       "trial": 9,
-      "open ms": 255.55649899999366,
-      "PSS bytes": 64928768
+      "open ms": 303.9441230000648,
+      "PSS bytes": 64859136
     },
     {
       "size": "very-large",
       "app": "Wathaeq",
       "trial": 9,
-      "open ms": 107.98859600001265,
-      "PSS bytes": 51039232
+      "open ms": 103.84240299993053,
+      "PSS bytes": 50650112
     },
     {
       "size": "small",
       "app": "qpdfview",
       "trial": 9,
-      "open ms": 205.85743099999831,
-      "PSS bytes": 43715584
+      "open ms": 204.071372000044,
+      "PSS bytes": 43577344
     },
     {
       "size": "small",
       "app": "Wathaeq",
       "trial": 9,
-      "open ms": 109.54548099999784,
-      "PSS bytes": 42137600
+      "open ms": 104.16002800002389,
+      "PSS bytes": 41639936
     },
     {
       "size": "large",
       "app": "Wathaeq",
       "trial": 9,
-      "open ms": 108.60725699998852,
-      "PSS bytes": 43565056
+      "open ms": 103.88564400000178,
+      "PSS bytes": 43366400
     },
     {
       "size": "large",
       "app": "qpdfview",
       "trial": 9,
-      "open ms": 206.07605200001444,
-      "PSS bytes": 45785088
+      "open ms": 203.83339799991518,
+      "PSS bytes": 45626368
     }
   ]
 }

@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
 from copy_order import compare
-from report import comparison, first_runs, performance
+from report import transfer_times, public_summary, comparison, first_runs, performance
 
 
 def read(path):
@@ -62,6 +62,8 @@ for raw in Path('results/raw').glob('office-*.json'):
         stem = f"{ext}/{sample['app']}-{sample['size']}-{sample.get('trial', 'first')}"
         client = clients.pop(stem)
         assert client['captured_ms'] == sample['open ms']
+        assert client['captured_ms'] < client['capture_end_ms'] < client['settled_ms']
+        assert client['settled_ms'] < client['settled_end_ms']
         assert client['settled_ms'] >= sample['open ms'] + 999
         assert min(client[k] for k in ('owner', 'launcher', 'xid')) > 0
     for sample in data['samples']:
@@ -80,9 +82,18 @@ for row in read(Path('results/performance.json')):
 assert not groups and not clients
 
 report = Path('results/report.md').read_text(encoding='utf8')
-table = report.split('## Performance\n', 1)[1].strip().split('\n\n', 1)[0]
+summary = report.split('\n\n', 1)[1].split('\n\n## Technical measurements')[0]
+assert public_summary(Path('results/raw')) == summary
+assert 'opened' not in report.lower()
+gui, cli = summary.split('### PDF to PNG')
+assert not re.search(r'\d+\.\d+ (ms|MiB)', summary)
+assert all(int(n.replace(',', '')) % 50 == 0 for n in re.findall(r'([\d,]+) ms', gui))
+assert not re.search(r'\| 50 ms,', gui)
+
+table = report.split('## Technical measurements\n', 1)[1].strip().split('\n\n', 1)[0]
 
 assert table == performance(read(Path('results/performance.json')))
+assert transfer_times(Path('results/frames/clients.json')) in report
 assert comparison(Path('results/raw')) in report
 assert first_runs(Path('results/raw')) == report.split('## First observations')[1].split('\n\n')[2]
 

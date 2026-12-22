@@ -1,8 +1,67 @@
 """Update only the performance sections after reviewing the frames."""
 from pathlib import Path
+import re
 from statistics import median
 
 from collect import read
+
+
+def public_summary(folder):
+    values = {}
+    for path in sorted(folder.glob('office-*.json')):
+        ext = path.stem.split('-')[1]
+        for sample in read(path)['samples']:
+            for key in sample.keys() - {'app', 'trial', 'size'}:
+                values.setdefault((ext, sample['app'], sample['size'], key), []).append(sample[key])
+
+    def value(*key):
+        return median(values[key])
+
+    labels = {'DesktopEditors': 'ONLYOFFICE', 'drawio-desktop': 'draw.io Desktop'}
+    sizes = ('small', 'large', 'very-large')
+    lines = [
+        '## Public summary', '',
+        'Each median covers ten warm launches with synthetic files on a GitHub-hosted '
+        'Ubuntu 24.04 runner. We sampled every 50 ms to see when each program showed '
+        'the first content in the main document area. LibreOffice ran in view mode. '
+        'Default zoom and window sizes differ. Memory is process-tree proportional '
+        'set size (PSS) about one second after first content. We timed PDF to PNG '
+        'separately at 72 dpi.', '',
+        '### First content and memory', '',
+        'Times are rounded to the nearest 50 ms and memory to whole MiB. '
+        'A first-sample result gives no finer timing. Compare within a format only.', '',
+        '| Format | Program | Small | Large | Very large |',
+        '|---|---|---|---|---|'
+    ]
+    for ext in ('docx', 'xlsx', 'pptx', 'drawio', 'pdf'):
+        apps = sorted({app for fmt, app, _, metric in values if fmt == ext and metric == 'open ms'})
+        for app in apps:
+            row = [ext.upper(), labels.get(app, app)]
+            for size in sizes:
+                ms = 50 * round(value(ext, app, size, 'open ms') / 50)
+                mib = round(value(ext, app, size, 'PSS bytes') / 2**20)
+                label = 'at the first 50 ms sample' if ms == 50 else f'{ms:,} ms'
+                row.append(f'{label}, {mib} MiB')
+            lines.append('| ' + ' | '.join(row) + ' |')
+    gap = abs(value('pdf', 'Wathaeq', 'small', 'open ms')
+              - value('pdf', 'qpdfview', 'small', 'open ms'))
+    if gap < 50:
+        lines.extend(['', 'Wathaeq and qpdfview differ by less than one sampling step on the small PDF. '
+                      'This test cannot reliably distinguish their first-content times there.'])
+    else:
+        lines.extend(['', 'In the [preceding run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51029527139), '
+                      'Wathaeq and qpdfview differed by less than one sampling step on the small PDF. '
+                      'The latest run recorded a larger gap.'])
+    lines.extend(['', '### PDF to PNG', '',
+                  'The first three timings cover the first page only. The batch includes every page. '
+                  'Times include command startup, encoding, writing and exit.', '',
+                  '| Program | 1-page file | 200-page file | 2,000-page file | 20-page batch |',
+                  '|---|---:|---:|---:|---:|'])
+    for app in ('MuPDF', 'Poppler', 'Wathaeq'):
+        times = [value('pdf', app, size, 'page 1 PNG ms') for size in sizes]
+        times.append(value('allpages', app, '20-page', 'all pages PNG ms'))
+        lines.append('| ' + app + ' | ' + ' | '.join(f'{round(t):,} ms' for t in times) + ' |')
+    return '\n'.join(lines)
 
 
 def performance(rows):
@@ -13,6 +72,22 @@ def performance(rows):
           .replace(' open ms |', ' first content ms |')
           for row in rows]
     ])
+
+
+def transfer_times(path):
+    groups = {}
+    for label, frame in read(path).items():
+        if label.endswith('-first'):
+            continue
+        ext, name = label.split('/')
+        app = re.fullmatch(r'(.+?)-(?:small|large|very-large)-[0-9]+', name)[1]
+        groups.setdefault((ext.upper(), app), []).append(frame['capture_end_ms'] - frame['captured_ms'])
+    rows = ['| Format | Program | Median pixel read (ms) | Range (ms) |',
+            '|---|---|---:|---:|']
+    for (ext, app), times in sorted(groups.items()):
+        assert len(times) == 30
+        rows.append(f'| {ext} | {app} | {median(times):.2f} | {min(times):.2f} to {max(times):.2f} |')
+    return '\n'.join(rows)
 
 
 def first_runs(folder):
@@ -58,14 +133,19 @@ if __name__ == '__main__':
     root = Path('results')
     report = root / 'report.md'
     text = report.read_text(encoding='utf8')
-    before = text.split('\n', 1)[0] + (
-        '\n\nGitHub-hosted Ubuntu 24.04 x64. A measurement indicates an observation, '
-        'not a win. Compare only programs in the same job and operation. '
-        'See the [protocol](../README.md) and [sample stop frames](frames/).')
+    before = text.split('\n', 1)[0]
     after = text.split('## Arabic rendering')[1]
-    parts = [before.rstrip(), '## Performance', performance(read(root / 'performance.json')),
-             f"The [manual run]({read(root / 'raw/packages.json')['evidence_url']}) supplied "
-             'all 510 warm observations, [client records](frames/clients.json) and package counts.',
+    run = read(root / 'raw/packages.json')['evidence_url']
+    batch = read(root / 'raw/office-allpages.json')['evidence_url']
+    source = (f'The [manual run]({run}) supplied all 510 warm observations, '
+              '[client records](frames/clients.json) and package counts.')
+    if run != batch:
+        source = (f'The [manual run]({run}) supplied 480 warm observations, '
+                  '[client records](frames/clients.json) and package counts. '
+                  f'The [independent batch job]({batch}) supplied the remaining 30 '
+                  'observations with the same CLI code and release pins.')
+    parts = [before.rstrip(), public_summary(root / 'raw'), '## Technical measurements', performance(read(root / 'performance.json')),
+             source,
              'Each warm median uses ten launches. See [raw samples](raw/) for the order, '
              'input hashes, CPU, image and versions. The largest inputs have 6,000 paragraphs, '
              '99,000 rows, 500 slides, 60 diagram pages or 2,000 PDF pages.',
@@ -74,6 +154,12 @@ if __name__ == '__main__':
              'process-tree snapshot one second later. CLI timings include PNG encoding and exit. '
              'Package counts exclude system dependencies. LibreOffice unpacking stops at the '
              'bundled DEBs, so do not rank installed sizes.',
+             '### Pixel transfer excluded from GUI timing',
+             'We timestamped each frozen client immediately before requesting its pixels. '
+             'These durations cover only the image read that followed, across the 30 warm '
+             'captures per program and format. Earlier samples can still affect the running '
+             'application while the display server is held.',
+             transfer_times(root / 'frames/clients.json'),
              '## First observations', 'One observation per program and operation before warmup. '
              'Setup, including LibreOffice welcome dismissal, may affect this observation. '
              'Shared caches persist and the PDF CLI runs before the viewers. '
@@ -86,8 +172,7 @@ if __name__ == '__main__':
              'Process CPU and detector elapsed time overlap. These launches are excluded '
              'from the warm benchmark. The two historical runs cannot isolate a cause.',
              comparison(root / 'raw'),
-             'The paired test did not reproduce the 124 ms increase. Both methods recorded '
-             '540 ms median Jadawel process CPU. A separate [pilot](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51028935445/job/157547686364) '
+             'A separate [pilot](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51028935445/job/157547686364) '
              'on an EPYC 9V45 recorded 330 and 340 ms of process CPU. Its detector timestamps '
              'included final analysis for both methods. The evidence points to substantial '
              'runner variation. It does not locate a regression in a particular import stage.',

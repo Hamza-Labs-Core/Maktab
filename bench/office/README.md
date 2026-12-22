@@ -11,6 +11,15 @@ export checks every page and retains one representative PNG per trial. Release a
 Ubuntu updates can change distro packages. See packages.json and raw.json
 for the versions actually measured. The jobs use public, synthetic data.
 
+## Reading the results
+
+The public table rounds GUI medians to the nearest 50 ms and PSS to
+whole MiB. A median at the first 50 ms sample gives no information on
+the order in which two programs reached that sample. CLI medians use
+whole milliseconds. The technical section retains the raw precision
+for verification, alongside a table of excluded pixel transfer times.
+The GUI time still includes scheduling and window eligibility checks.
+
 ## Timing protocol
 
 * Each program gets a separate first opening of the small input (the
@@ -22,7 +31,10 @@ for the versions actually measured. The jobs use public, synthetic data.
   Report median and full range within each job, never pool runners.
 * Launch a fresh process on Xvfb at 1600 by 1200 with Openbox. Schedule
   captures at multiples of 50 ms from launch for every program. Skip
-  missed deadlines. Timestamp the X image reply before pixel conversion.
+  missed deadlines. Under the X server grab, record captured_ms immediately
+  before requesting pixels and capture_end_ms on reply. The first stamp
+  supplies the elapsed time. Record settled_ms and settled_end_ms in
+  the same way for the second frame. All four are relative to launch.
   A worker analyses frames in order while the sampler continues on its
   original schedule. The first passing frame supplies the time. A single
   tick can account for small differences. At one second after capture, sum process
@@ -53,14 +65,18 @@ for the versions actually measured. The jobs use public, synthetic data.
   widths, at least 80% fill within seven RGB levels, gaps at most 32%
   of one band, and the expected aspect ratio (spreadsheet cells are
   squarer). Allow the last band to be clipped at the viewport edge
-  if half remains. Compare the nearby text, grid rows, slide title or
-  diagram nodes against the corresponding reviewed small trial-zero patch
-  from [the previous run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421).
-  Use band-relative coordinates, normalized grayscale at 160 by 72,
-  a one-pixel Gaussian blur and absolute error below 55% of reference ink.
-  The title crop stays inside the slide even as its side pane resizes.
-  For partially clipped spreadsheet headers, estimate row height from
-  band width. CLI PDF checks use the marker and ink on the complete page.
+  if half remains. Isolate glyphs before resampling with luminance below
+  145. Remove long spreadsheet rules, crop diagram labels inside their
+  borders and compare the title or document lines outside the marker.
+  CLI checks use the invariant row prefix to allow different page numbers.
+  Normalize by band size to 160 by 72, blur with a 1.5 pixel Gaussian and
+  require a soft Dice score of at least 0.65 for every program. Allow
+  two pixels of horizontal rounding error. Reference masks come from the
+  reviewed small trial-zero images in [the previous run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51029527139).
+  The command line tools share one reference. Use unscaled, lossless Xvfb
+  images. Postprocessing such as blurring can change marker edges and
+  cause false negatives even if the glyphs still look legible. Spreadsheet headers clipped
+  by an infobar use band width to estimate row height.
   This measures visible content at default
   zoom, with different window sizes and controls. It cannot establish
   editing readiness or completion of background layout.

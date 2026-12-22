@@ -1,7 +1,7 @@
 {
   "runner": "GitHub-hosted ubuntu-24.04 x64",
   "image": "20261129.29.1",
-  "cpu": "\t: AMD EPYC 9V45 96-Core Processor",
+  "cpu": "\t: Intel(R) Xeon(R) 6973P-C",
   "versions": {
     "Rosoom": "v0.1.5",
     "DesktopEditors": "v10.0.0",
@@ -12,7 +12,7 @@
     "Jadawel": "v0.1.8",
     "Shara2e7": "v0.1.7"
   },
-  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51029527139",
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51033639581",
   "checked_on": "2026-12-22",
   "hashes": {
     "small": "ce45a39d0a0668ca7d93246da85aa8b12241126ab299fa610413d7d75d93af5a",
@@ -23,14 +23,14 @@
     {
       "size": "small",
       "app": "Rosoom",
-      "open ms": 107.4459589999961,
-      "PSS bytes": 58449920
+      "open ms": 103.52721499998552,
+      "PSS bytes": 59152384
     },
     {
       "size": "small",
       "app": "drawio-desktop",
-      "open ms": 2106.0750319999997,
-      "PSS bytes": 537284608
+      "open ms": 3153.287557999988,
+      "PSS bytes": 531900416
     }
   ],
   "samples": [
@@ -38,421 +38,421 @@
       "size": "large",
       "app": "Rosoom",
       "trial": 0,
-      "open ms": 54.63920700000813,
-      "PSS bytes": 53115904
+      "open ms": 103.91064500001335,
+      "PSS bytes": 53383168
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 0,
-      "open ms": 1356.629392000002,
-      "PSS bytes": 510723072
+      "open ms": 1303.008367000018,
+      "PSS bytes": 505320448
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 0,
-      "open ms": 57.06597199998953,
-      "PSS bytes": 54091776
+      "open ms": 102.61839499997905,
+      "PSS bytes": 53972992
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 0,
-      "open ms": 1406.6283929999913,
-      "PSS bytes": 528016384
+      "open ms": 1402.8265949999934,
+      "PSS bytes": 508817408
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 0,
-      "open ms": 54.5327650000047,
-      "PSS bytes": 52939776
+      "open ms": 53.2038989999819,
+      "PSS bytes": 52917248
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 0,
-      "open ms": 1355.6522120000095,
-      "PSS bytes": 507728896
+      "open ms": 1452.922620999999,
+      "PSS bytes": 507570176
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 1,
-      "open ms": 54.62902299998973,
-      "PSS bytes": 52395008
+      "open ms": 52.98850099998731,
+      "PSS bytes": 52901888
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 1,
-      "open ms": 1406.6189300000076,
-      "PSS bytes": 512035840
+      "open ms": 1303.8559489999955,
+      "PSS bytes": 503212032
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 1,
-      "open ms": 54.49605700000859,
-      "PSS bytes": 54097920
+      "open ms": 53.29070599998431,
+      "PSS bytes": 53854208
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 1,
-      "open ms": 1407.4889150000017,
-      "PSS bytes": 532325376
+      "open ms": 1303.428413000006,
+      "PSS bytes": 530979840
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 1,
-      "open ms": 54.59593700000198,
-      "PSS bytes": 53362688
+      "open ms": 53.03424799998879,
+      "PSS bytes": 53316608
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 1,
-      "open ms": 1407.2898980000018,
-      "PSS bytes": 504003584
+      "open ms": 1252.754250999999,
+      "PSS bytes": 509052928
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 2,
-      "open ms": 104.96470500000044,
-      "PSS bytes": 53915648
+      "open ms": 53.183327999988705,
+      "PSS bytes": 54016000
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 2,
-      "open ms": 1556.2351269999936,
-      "PSS bytes": 505847808
+      "open ms": 1303.604216999986,
+      "PSS bytes": 516286464
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 2,
-      "open ms": 1357.6202160000007,
-      "PSS bytes": 505734144
+      "open ms": 1303.7455879999982,
+      "PSS bytes": 501134336
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 2,
-      "open ms": 57.868178000006765,
-      "PSS bytes": 52845568
+      "open ms": 103.45650800002204,
+      "PSS bytes": 52496384
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 2,
-      "open ms": 1356.724762000013,
-      "PSS bytes": 509458432
+      "open ms": 1302.736971999991,
+      "PSS bytes": 510031872
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 2,
-      "open ms": 55.26120100000753,
-      "PSS bytes": 53282816
+      "open ms": 52.76482499999702,
+      "PSS bytes": 52841472
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 3,
-      "open ms": 1456.7052230000002,
-      "PSS bytes": 530092032
+      "open ms": 1302.8937770000084,
+      "PSS bytes": 530296832
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 3,
-      "open ms": 54.62090899999339,
-      "PSS bytes": 54349824
+      "open ms": 52.62908800000332,
+      "PSS bytes": 53955584
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 3,
-      "open ms": 54.45146799999634,
-      "PSS bytes": 52549632
+      "open ms": 53.15340699999638,
+      "PSS bytes": 52446208
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 3,
-      "open ms": 1356.0734400000028,
-      "PSS bytes": 499607552
+      "open ms": 1253.2970139999975,
+      "PSS bytes": 501150720
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 3,
-      "open ms": 58.19331600000055,
-      "PSS bytes": 53460992
+      "open ms": 53.10111000000006,
+      "PSS bytes": 53438464
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 3,
-      "open ms": 1355.808824999997,
-      "PSS bytes": 514331648
+      "open ms": 1302.7155889999733,
+      "PSS bytes": 508576768
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 4,
-      "open ms": 104.78670900000964,
-      "PSS bytes": 53340160
+      "open ms": 103.22286999999619,
+      "PSS bytes": 52852736
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 4,
-      "open ms": 1407.6216859999988,
-      "PSS bytes": 507766784
+      "open ms": 1252.773368000021,
+      "PSS bytes": 506194944
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 4,
-      "open ms": 56.46180300000481,
-      "PSS bytes": 53918720
+      "open ms": 53.5789649999856,
+      "PSS bytes": 54255616
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 4,
-      "open ms": 1406.7600529999993,
-      "PSS bytes": 526724096
+      "open ms": 1303.7656770000012,
+      "PSS bytes": 518736896
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 4,
-      "open ms": 56.1642250000034,
-      "PSS bytes": 52407296
+      "open ms": 53.304810999975416,
+      "PSS bytes": 52545536
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 4,
-      "open ms": 1356.2148550000047,
-      "PSS bytes": 503396352
+      "open ms": 1253.0736399999967,
+      "PSS bytes": 507031552
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 5,
-      "open ms": 1455.805140999999,
-      "PSS bytes": 512279552
+      "open ms": 1252.704644000005,
+      "PSS bytes": 506338304
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 5,
-      "open ms": 56.78183700001682,
-      "PSS bytes": 52733952
+      "open ms": 53.33386500001325,
+      "PSS bytes": 53373952
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 5,
-      "open ms": 1306.0588520000067,
-      "PSS bytes": 507420672
+      "open ms": 1252.7761779999764,
+      "PSS bytes": 501039104
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 5,
-      "open ms": 54.61182499999495,
-      "PSS bytes": 52846592
+      "open ms": 53.19052299995519,
+      "PSS bytes": 52874240
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 5,
-      "open ms": 55.31181000000629,
-      "PSS bytes": 54316032
+      "open ms": 52.84703299997773,
+      "PSS bytes": 53561344
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 5,
-      "open ms": 1405.8028619999732,
-      "PSS bytes": 524659712
+      "open ms": 1302.7868030000036,
+      "PSS bytes": 529400832
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 6,
-      "open ms": 1407.6859480000223,
-      "PSS bytes": 527451136
+      "open ms": 1303.3151160000216,
+      "PSS bytes": 515129344
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 6,
-      "open ms": 55.369502999980114,
-      "PSS bytes": 53916672
+      "open ms": 52.96229300000732,
+      "PSS bytes": 54406144
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 6,
-      "open ms": 1357.083541999998,
-      "PSS bytes": 509022208
+      "open ms": 1353.7896459999956,
+      "PSS bytes": 503344128
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 6,
-      "open ms": 54.67323400000623,
-      "PSS bytes": 53156864
+      "open ms": 53.084802000000764,
+      "PSS bytes": 52859904
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 6,
-      "open ms": 1305.6469189999973,
-      "PSS bytes": 509661184
+      "open ms": 1253.7708009999733,
+      "PSS bytes": 504753152
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 6,
-      "open ms": 54.391280999993796,
-      "PSS bytes": 52459520
+      "open ms": 53.429064999988896,
+      "PSS bytes": 52442112
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 7,
-      "open ms": 55.09435000001872,
-      "PSS bytes": 53262336
+      "open ms": 53.15346499997986,
+      "PSS bytes": 53413888
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 7,
-      "open ms": 1356.0772860000156,
-      "PSS bytes": 506706944
+      "open ms": 1304.8512270000288,
+      "PSS bytes": 507180032
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 7,
-      "open ms": 54.437976000002664,
-      "PSS bytes": 54417408
+      "open ms": 53.3477239999911,
+      "PSS bytes": 54375424
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 7,
-      "open ms": 1355.8504840000012,
-      "PSS bytes": 527470592
+      "open ms": 1302.8287250000403,
+      "PSS bytes": 526838784
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 7,
-      "open ms": 54.45346599998402,
-      "PSS bytes": 52560896
+      "open ms": 52.96252200002982,
+      "PSS bytes": 52595712
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 7,
-      "open ms": 1356.6110070000263,
-      "PSS bytes": 505365504
+      "open ms": 1252.7799379999465,
+      "PSS bytes": 501562368
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 8,
-      "open ms": 1356.3718640000104,
-      "PSS bytes": 504382464
+      "open ms": 1253.0854099999829,
+      "PSS bytes": 500379648
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 8,
-      "open ms": 57.40018100001976,
-      "PSS bytes": 52344832
+      "open ms": 53.13687200003869,
+      "PSS bytes": 52825088
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 8,
-      "open ms": 1455.7316400000104,
-      "PSS bytes": 518545408
+      "open ms": 1303.1994039999972,
+      "PSS bytes": 515781632
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 8,
-      "open ms": 54.88573099998462,
-      "PSS bytes": 54023168
+      "open ms": 52.60072600003696,
+      "PSS bytes": 54308864
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 8,
-      "open ms": 54.538938999996844,
-      "PSS bytes": 52998144
+      "open ms": 53.182370999991235,
+      "PSS bytes": 53341184
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 8,
-      "open ms": 1356.1250369999982,
-      "PSS bytes": 510892032
+      "open ms": 1302.7591869999924,
+      "PSS bytes": 503922688
     },
     {
       "size": "small",
       "app": "Rosoom",
       "trial": 9,
-      "open ms": 56.47791199999119,
-      "PSS bytes": 52840448
+      "open ms": 53.4333219999894,
+      "PSS bytes": 52721664
     },
     {
       "size": "small",
       "app": "drawio-desktop",
       "trial": 9,
-      "open ms": 1406.0452279999822,
-      "PSS bytes": 505457664
+      "open ms": 1303.780479000011,
+      "PSS bytes": 506979328
     },
     {
       "size": "large",
       "app": "Rosoom",
       "trial": 9,
-      "open ms": 54.4785869999771,
-      "PSS bytes": 53415936
+      "open ms": 52.902302000006785,
+      "PSS bytes": 52826112
     },
     {
       "size": "large",
       "app": "drawio-desktop",
       "trial": 9,
-      "open ms": 1357.8628709999805,
-      "PSS bytes": 510747648
+      "open ms": 1302.8777100000184,
+      "PSS bytes": 529611776
     },
     {
       "size": "very-large",
       "app": "drawio-desktop",
       "trial": 9,
-      "open ms": 1405.575644999999,
-      "PSS bytes": 530822144
+      "open ms": 1303.8978810000117,
+      "PSS bytes": 529392640
     },
     {
       "size": "very-large",
       "app": "Rosoom",
       "trial": 9,
-      "open ms": 55.06398200000717,
-      "PSS bytes": 54082560
+      "open ms": 53.36380799997187,
+      "PSS bytes": 54368256
     }
   ]
 }

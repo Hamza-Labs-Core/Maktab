@@ -45,6 +45,8 @@ def verify_samples(task, folder, data):
         if key == 'open ms':
             capture = read(folder / f'{name}-{trial}.json')
             if (capture['captured_ms'] != sample[key]
+                    or not sample[key] < capture['capture_end_ms'] < capture['settled_ms']
+                    or not capture['settled_ms'] < capture['settled_end_ms']
                     or capture['settled_ms'] < sample[key] + 999
                     or min(capture[k] for k in ('owner', 'launcher', 'xid')) <= 0):
                 raise ValueError((task, name, trial, 'capture metadata mismatch'))
