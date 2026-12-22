@@ -1,5 +1,5 @@
 //! S05-01 & S05-02 PostgreSQL 16 migration, RLS, published-upload genesis gate, and
-//! production `PostgresGenesisStore` tests (`0501_collab_genesis.sql` + `0502_collab_log.sql`).
+//! production `PostgresGenesisStore` tests (`0501_collab_genesis.sql` + `0803_collab_log.sql`).
 //!
 //! Enforces:
 //! - Runtime login created `NOINHERIT`, member of exactly one service role (`maktab_collab`)

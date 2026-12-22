@@ -1,5 +1,5 @@
--- Assertions for 0502_collab_log.sql, run by the `migrations-postgres` CI job right
--- after 0502_collab_log.sql is applied (every earlier migration of MIGRATIONS is in
+-- Assertions for 0803_collab_log.sql, run by the `migrations-postgres` CI job right
+-- after 0803_collab_log.sql is applied (every earlier migration of MIGRATIONS is in
 -- place). Everything runs in one transaction that is rolled back. Synthetic rows only.
 
 \set ON_ERROR_STOP on

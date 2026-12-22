@@ -41,7 +41,7 @@ use uuid::Uuid;
 pub const SEALED_MANIFEST_MARKER_JSON: &str = r#"{"sealed":true,"version":1}"#;
 
 /// Parameterized SQL statements executed inside one PostgreSQL transaction by a regional
-/// `GenesisStore` adapter (`0501_collab_genesis.sql` + `0502_collab_log.sql`).
+/// `GenesisStore` adapter (`0501_collab_genesis.sql` + `0803_collab_log.sql`).
 pub const INSERT_COLLAB_SOURCE_SQL: &str = "\
 INSERT INTO collab_sources \
     (tenant_id, workspace_id, blob_id, native_kind, sha256, byte_len, storage_key, \

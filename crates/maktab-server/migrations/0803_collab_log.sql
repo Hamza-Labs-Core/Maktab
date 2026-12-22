@@ -1,4 +1,4 @@
--- 0502_collab_log.sql - S05-02 collaboration rooms, WAL changes, idempotency receipts,
+-- 0803_collab_log.sql - S05-02 collaboration rooms, WAL changes, idempotency receipts,
 -- verified checkpoints, outbox, peer high-water marks, restore-fence gating, and
 -- genesis published-original enforcement.
 --

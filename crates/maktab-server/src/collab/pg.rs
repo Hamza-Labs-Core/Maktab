@@ -1,12 +1,12 @@
 //! Production PostgreSQL 16 `GenesisStore` backed by `0501_collab_genesis.sql` and
-//! `0502_collab_log.sql` (`S05-01` & `S05-02`).
+//! `0803_collab_log.sql` (`S05-01` & `S05-02`).
 //!
 //! - Uses a `NOINHERIT` runtime login whose single membership is `maktab_collab`.
 //! - Every transaction switches to `maktab_collab` (`SET_COLLAB_ROLE_SQL`), pins
 //!   `search_path` to `'pg_catalog, public, pg_temp'` (`PIN_SEARCH_PATH_SQL`), and binds
 //!   `maktab.tenant_id`, `maktab.workspace_id`, and `maktab.region` via parameterized
 //!   `pg_catalog.set_config`.
-//! - Enforces the `0502_collab_log.sql` published-upload trigger in the same transaction
+//! - Enforces the `0803_collab_log.sql` published-upload trigger in the same transaction
 //!   so an unscanned, rejected, missing, Vault, or cross-workspace upload can never
 //!   produce a genesis, manifest, or source row.
 

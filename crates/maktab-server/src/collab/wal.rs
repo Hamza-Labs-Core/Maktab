@@ -7,7 +7,7 @@
 //!
 //! Provides both an in-memory transactional store with chaos fault injection and a
 //! production PostgreSQL 16 adapter (`PostgresRoomWalStore`, `#[cfg(not(target_arch = "wasm32"))]`)
-//! backed by `0502_collab_log.sql`.
+//! backed by `0803_collab_log.sql`.
 
 use crate::collab::admission::AuthSessionRef;
 use crate::collab::checkpoint::{CheckpointCutKind, CheckpointRecord, CheckpointStatus, RoomScope};
@@ -445,7 +445,7 @@ struct InMemoryWalInner {
     touch_session_calls: u64,
 }
 
-/// Thread-safe in-memory [`RoomWalStore`] mirroring `0502_collab_log.sql` semantics,
+/// Thread-safe in-memory [`RoomWalStore`] mirroring `0803_collab_log.sql` semantics,
 /// storing ONLY encrypted WAL/outbox ciphertexts (never plaintext document bytes).
 #[derive(Clone, Default)]
 pub struct InMemoryRoomWalStore {
@@ -1491,7 +1491,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
 }
 
 // ---------------------------------------------------------------------------
-// Production PostgreSQL 16 WAL store (`0502_collab_log.sql`)
+// Production PostgreSQL 16 WAL store (`0803_collab_log.sql`)
 // ---------------------------------------------------------------------------
 
 fn eval_in_memory_actor_access(
