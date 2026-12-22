@@ -50,7 +50,7 @@ APPS_META = [
         "formats": ["XLSX", "CSV", "TSV"],
         "ar_card_desc": "ابدأ بالعمود A من اليمين، واعرض التواريخ بتقويم أم القرى، واحفظ مصنّفات XLSX.",
         "en_card_desc": "Start column A on the right, display Umm al-Qura dates, and save XLSX workbooks.",
-        "shots": ["jadawel", "jadawel-detail"],
+        "shots": ["jadawel", "jadawel-hijri"],
     },
     {
         "key": "Shara2e7",
@@ -825,7 +825,7 @@ APP_PAGES = [
             {"h_ar": "القوائم باللغة التي تفضّلها", "h_en": "Menus in the language you prefer", "p_ar": "بدّل قوائم التطبيق بين العربية والإنجليزية في أي وقت، ويبقى مستندك واتجاه فقراته كما كتبته.", "p_en": "Switch the app's menus between Arabic and English anytime. Your document stays as you wrote it."},
             {"h_ar": "تصدير النص بصيغة Markdown أو HTML", "h_en": "Export text as Markdown or HTML", "p_ar": "استخرج كلمات التقرير وحدها بصيغة Markdown أو HTML أو كنص عادي دون تخطيط الصفحات.", "p_en": "Take just the words from a report as Markdown, HTML, or plain text without page layout."},
             {"h_ar": "أوامر سريعة عبر Ctrl+K", "h_en": "Find any command with Ctrl+K", "p_ar": "اضغط Ctrl+K وابحث عن الأمر الذي تريده، واستخدم F12 للحفظ باسم مع اختصارات التنسيق المعتادة.", "p_en": "Press Ctrl+K to run commands by name, and use F12 for Save As alongside standard text shortcuts."},
-            {"h_ar": "ملفاتك تبقى على جهازك", "h_en": "Your documents stay on your device", "p_ar": "لا حاجة لتسجيل الدخول أو رفع ملفاتك إلى الإنترنت؛ افتح المستند وعدّله واحفظه مباشرة على جهازك.", "p_en": "No account or upload needed. Open, edit, and save files straight on your own device."},
+            {"h_ar": "تحرير المستندات دون اتصال", "h_en": "Edit documents offline", "p_ar": "لا حاجة لتسجيل الدخول أو رفع ملفاتك إلى الإنترنت؛ افتح المستند وعدّله واحفظه مباشرة على جهازك.", "p_en": "No account or upload needed. Open, edit, and save files straight on your own device."},
         ],
         "fmt_h_ar": "ما يفتحه «نصوص» وما يحفظه",
         "fmt_h_en": "What Nosos opens and saves",
@@ -870,10 +870,10 @@ APP_PAGES = [
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
         "hero_arabic_claim": True,
-        "hero_alt_ar": "نافذة تطبيق جداول تعرض جدول مبيعات الفروع من اليمين إلى اليسار مع تحديد أخضر للخلية E15 وشريط الصيغة وأزرار صيغة وتنسيق الرقم وتاريخ هجري ومجموع التحديد ومتوسطه",
-        "hero_alt_en": "Arabic right-to-left branch sales sheet in Jadawel with column A on the right, green selection on E15, the =SUM(E4:E14) formula bar, Hijri date button, and sum and average below",
-        "hero_cap_ar": "مبيعات الفروع من اليمين إلى اليسار في «جداول» مع التحديد الأخضر وأزرار التنسيق ومجموع التحديد ومتوسطه",
-        "hero_cap_en": "Arabic right-to-left branch sales sheet in Jadawel with column A on the right, green selection, named toolbar buttons, and sum and average below",
+        "hero_alt_ar": "ورقة مبيعات الفروع بالعربية مع العمود A على اليمين وتحديد خلية الإجمالي E15",
+        "hero_alt_en": "Arabic sales sheet with column A on the right and the total in E15 selected",
+        "hero_cap_ar": "تجمع الصيغة في E15 مبيعات الفروع خلال الربع الأول.",
+        "hero_cap_en": "The formula in E15 adds up first-quarter sales across branches.",
         "more_h_ar": "الأعمدة والتاريخ الهجري والبحث",
         "more_h_en": "Columns, Hijri dates, and search",
         "cards": [
@@ -884,25 +884,23 @@ APP_PAGES = [
         ],
         "splits": [
             {
-                "k_ar": "الصيغ والتحديد والتنسيق",
-                "k_en": "Formulas, selection & formatting",
-                "h_ar": "اكتب الصيغ وراقب مجموع التحديد ومتوسطه في الشريط السفلي",
-                "h_en": "Write formulas and read the sum and average of your selection",
-                "p_ar": "اكتب الصيغ في شريط الصيغة، واستخدم الأزرار الواضحة بالأعلى لتنسيق الأرقام والتاريخ الهجري والريال السعودي، مع تحديد أخضر للخلية النشطة وملخص المجموع والمتوسط في الشريط السفلي.",
-                "p_en": "Enter formulas in the formula bar and use the named toolbar buttons for number format, Hijri dates, and SAR currency, with green cell selection and live sum and average in the status bar.",
+                "k_ar": "تقويم أم القرى",
+                "k_en": "Umm al-Qura calendar",
+                "h_ar": "اعرض موعد سداد الفاتورة بالهجري والميلادي",
+                "h_en": "See each invoice deadline in both calendars",
+                "p_ar": "في ورقة الفواتير العربية، يعرض العمود C تاريخ الاستحقاق بالهجري ويعرض العمود D اليوم نفسه بالميلادي.",
+                "p_en": "In this Arabic invoice sheet, column C shows the Hijri due date. Column D shows the same day in the Gregorian calendar.",
                 "bullets": [
-                    ("تحديد أخضر واضح للخلية والعمود والصف النشط مع شريط الصيغة بالأعلى.", "Green highlight on the active cell, column, and row with the formula bar above."),
-                    ("مجموع التحديد ومتوسطه يظهران مباشرة في الشريط السفلي أثناء العمل.", "Sum and average of your selection appear in the status bar as you work."),
-                    ("أزرار واضحة للتنسيق والتاريخ الهجري والعملة، مع اتجاه مستقل لكل ورقة.", "Named buttons for number format, Hijri dates, and currency, with independent sheet direction."),
+                    ("حدّد خلية تاريخ واختر «تاريخ هجري» من شريط الأدوات.", "Select a date cell and choose Hijri date in the toolbar."),
+                    ("عدّل التاريخ الميلادي في شريط الصيغة لتحديث التاريخ الهجري في الخلية.", "Edit the Gregorian date in the formula bar to update the Hijri date in the cell."),
                 ],
-                "shot": "jadawel-detail",
-                "w": 1024,
-                "h": 700,
-                "alt_ar": "النافذة المدمجة لتطبيق جداول وتُظهر أزرار صيغة وتنسيق الرقم وتاريخ هجري والعملة وشريط الصيغة والخلية الخضراء E15 والمجموع والمتوسط",
-                "alt_en": "Compact window of Jadawel showing the Formula, Number format, Hijri date, and SAR buttons, =SUM(E4:E14) formula bar, green E15 cell, and sum and average below",
-                "cap_ar": "الأزرار المسمّاة وشريط صيغة الجمع والخلية الخضراء E15 والمجموع والمتوسط في نافذة «جداول» المدمجة",
-                "cap_en": "Named buttons, =SUM(E4:E14) formula bar, green E15 cell, and sum and average in Jadawel",
-                "cap_tag": "Jadawel · Compact view",
+                "shot": "jadawel-hijri",
+                "arabic_claim": True,
+                "alt_ar": "جدول فواتير عربي يعرض تاريخ الاستحقاق الهجري في الخلية C3 والتاريخ الميلادي في شريط الصيغة",
+                "alt_en": "Arabic invoice sheet with a Hijri date selected in C3 and its Gregorian date in the formula bar",
+                "cap_ar": "تاريخ واحد بتنسيقين في ورقة الفواتير",
+                "cap_en": "One due date, two calendar formats",
+                "cap_tag": "Jadawel · XLSX",
             },
         ],
         "fmt_h_ar": "ما يفتحه «جداول» وما يحفظه",
@@ -1115,7 +1113,7 @@ APP_PAGES = [
         "faqs": [
             ("هل يحفظ «رسوم» كل صفحات المخطط؟", "Does Rosoom save every page in a multi-page diagram?", "نعم عند الحفظ بصيغة .drawio. أما التصدير إلى SVG أو PNG فيحفظ الصفحة الحالية فقط.", "Yes when saving as .drawio. SVG and PNG export one page at a time."),
             ("هل أستطيع فتح ملفاتي من draw.io؟", "Can I open files made in draw.io?", "نعم، يفتح التطبيق ملفات .drawio ذات الأشكال المدعومة محليًا على جهازك دون اتصال.", "Yes. Supported .drawio diagrams open locally offline."),
-            ("ما أسرع طريقة لرسم مخطط قرار؟", "How do I draw a flowchart quickly?", "اضغط R لإضافة مستطيل، وD لإضافة مُعيّن قرار، وC لتوصيلهما.", "Press R for a rectangle, D for a decision diamond, and C to connect them."),
+            ("كيف أرسم مخطط قرار؟", "How do I draw a flowchart?", "اضغط R لإضافة مستطيل، وD لإضافة مُعيّن قرار، وC لتوصيلهما.", "Press R for a rectangle, D for a decision diamond, and C to connect them."),
         ],
     },
     {
@@ -1233,7 +1231,7 @@ APP_PAGES = [
                 "p_en": "Bareed shows everyday mail as sent and holds pictures back on real evidence—junk, blocked sender, failed sender checks, or spoofing—or whenever you turn on Ask before downloading pictures.",
                 "bullets": [
                     ("تبويبا «المركَّز» و«أخرى»، وتنظيف رسائل المرسِل، وتثبيت المهم، وتأجيل الرسائل.", "Focused and Other tabs, Sweep, Pin, Flag, Snooze, and Undo recent moves."),
-                    ("الرسائل وبيانات الدخول مشفّرة على جهازك بمفتاح يحميه نظام التشغيل.", "Messages and sign-ins stay encrypted on your device with an OS-protected key."),
+                    ("حدّد متى يطلب «بريد» إذنك قبل تنزيل الصور.", "Choose when Bareed asks before downloading pictures."),
                     ("للتفاصيل الكاملة وجولة التقويم والقواعد زر bareed.hamzalabs.dev.", "Visit bareed.hamzalabs.dev for the full tour of calendar, rules, and sender checks."),
                 ],
                 "shot": "bareed-detail",
@@ -1249,7 +1247,7 @@ APP_PAGES = [
         "fmt_h_en": "Supported accounts and what to know",
         "supported": [
             ("الحسابات", "Accounts", "Outlook.com وMicrosoft 365 وGmail وProton وأي صندوق IMAP/SMTP.", "Outlook.com, Microsoft 365, Gmail, Proton, and any IMAP/SMTP mailbox."),
-            ("التخزين والبحث", "Offline access", "تُحفظ الرسائل مشفّرة على جهازك ويعمل البحث والقواعد على البريد المحفوظ دون اتصال.", "Cached mail stays encrypted locally so search and rules work offline."),
+            ("البحث دون اتصال", "Offline search", "ابحث في البريد المحفوظ وشغّل القواعد دون اتصال.", "Search cached messages and run local rules offline."),
             ("المرفقات", "Attachments", "المستندات والصور تُفتح كالمعتاد؛ البرامج وملفات الماكرو تُحفظ فقط ولا تُشغَّل مباشرة.", "Documents and photos open normally; executables and macro files can only be saved."),
         ],
         "limits": [
@@ -1283,7 +1281,42 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
     win_mb = mb_str(dl["apps"][key]["files"]["windows"]["bytes"])
 
     splits_html = []
-    for idx, sp in enumerate(cfg["splits"]):
+    splits = cfg["splits"]
+    if slug == "bareed" and (IMG_SRC / "bareed-calendar-ar-dark@2x.webp").is_file():
+        # The four whole-window captures replace the legacy inbox and its crop together.
+        splits = [
+            {
+                "shot": "bareed-calendar", "cap_tag": "Bareed · Calendar",
+                "k_ar": "التقويم", "k_en": "Calendar",
+                "h_ar": "راجع مواعيد الأسبوع", "h_en": "Review the week’s appointments",
+                "p_ar": "اعرض مواعيد العمل في أسبوع كامل أو اقتصر على أيام الدوام.",
+                "p_en": "Switch between a full week and the work week to see appointments across days.",
+                "bullets": [("انتقل إلى عرض اليوم للاطلاع على مواعيده.", "Use Day view to focus on one day.")],
+                "alt_ar": "تقويم بريد في عرض الأسبوع", "alt_en": "Bareed calendar in Week view",
+                "cap_ar": "مواعيد الأسبوع", "cap_en": "Week view",
+            },
+            {
+                "shot": "bareed-rules", "cap_tag": "Bareed · Rules",
+                "k_ar": "القواعد", "k_en": "Rules",
+                "h_ar": "افرز البريد حسب المرسِل", "h_en": "Sort incoming mail by sender",
+                "p_ar": "اختر المرسِل وحدّد المجلد الذي تنتقل إليه رسائله.",
+                "p_en": "Choose a sender and the folder that should receive matching messages.",
+                "bullets": [("أضف شرطًا لمطابقة موضوع الرسالة.", "Add a condition to match the subject line.")],
+                "alt_ar": "نافذة القواعد في بريد", "alt_en": "Mail rules in Bareed",
+                "cap_ar": "شروط القاعدة وإجراءاتها", "cap_en": "Rule conditions and actions",
+            },
+            {
+                "shot": "bareed-compose", "cap_tag": "Bareed · Compose", "arabic_claim": True,
+                "k_ar": "كتابة الرسائل", "k_en": "Compose",
+                "h_ar": "اكتب بالعربية والإنجليزية في رسالة واحدة", "h_en": "Write in Arabic and English in one message",
+                "p_ar": "افتح المسودة في نافذة مستقلة لتراجع النصين معًا.",
+                "p_en": "Open a draft in a separate window to review both versions together.",
+                "bullets": [("أبقِ البريد الوارد ظاهرًا أثناء الكتابة.", "Keep the inbox in view as you write.")],
+                "alt_ar": "مسودة رسالة بالعربية والإنجليزية في بريد", "alt_en": "Arabic and English paragraphs in a Bareed draft",
+                "cap_ar": "مسودة ثنائية اللغة", "cap_en": "Bilingual draft",
+            },
+        ]
+    for idx, sp in enumerate(splits):
         band = "section-band" if idx % 2 == 0 else "section-base"
         flip = " flip" if idx % 2 == 1 else ""
         bullets = "".join(f"<li>{tr(b_ar, b_en)}</li>" for b_ar, b_en in sp["bullets"])
@@ -1310,7 +1343,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
     </section>"""
         )
 
-    cards_band = "section-band" if len(cfg["splits"]) % 2 == 0 else "section-base"
+    cards_band = "section-band" if len(splits) % 2 == 0 else "section-base"
     card_cols = "cards-2" if len(cfg["cards"]) in (2, 4) else "cards-3"
     feat_cards_html = "".join(
         f"""<article class="info-card">
@@ -1451,12 +1484,8 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
     for a in APPS_META:
         tag = dl["apps"][a["key"]]["tag"]
         fmts = "".join(f'<span class="format-tag code"><bdi dir="ltr">{f}</bdi></span>' for f in a["formats"])
-        h_attr = 803 if a["slug"] == "bareed" else 800
         app_cards.append(
             f"""<a class="app-hub-card" href="{ctx.app_href(a['slug'])}"{ctx.app_link_attrs(a['slug'])} style="--app-color: {a['color']}; --app-text: {a['text_color']};">
-              <div class="app-hub-thumb">
-                {img_tag(ctx, a['slug'], f"نافذة تطبيق {a['ar']}", f"{a['en']} window", lazy=True, slot="card")}
-              </div>
               <div class="app-hub-body">
                 <div class="app-hub-top">
                   <div class="app-hub-id">
@@ -1481,11 +1510,11 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
          "اضبط اتجاه كل فقرة على حدة، وأضف الجداول والاقتباسات والعناوين الجانبية في «نصوص» ثم احفظه بصيغة DOCX.",
          "Set direction per paragraph, add tables and callouts in Nosos, and save straight to DOCX.",
          "صفحة تقرير دار الخزف بالعربية والإنجليزية في تطبيق نصوص", "Arabic right-to-left report with English subtitle rendered in Nosos", "Nosos · DOCX"),
-        ("sales", "jadawel", "jadawel-detail", True, "جدول مبيعات الفروع", "A branch sales sheet",
-         "مبيعات الفروع من اليمين إلى اليسار مع الصيغ والمجاميع", "Branch sales laid out right to left with formulas and totals",
-         "يبدأ العمود A من اليمين مع صيغ الجمع والأزرار الواضحة للتنسيق والتاريخ الهجري والعملة، وتحديد أخضر يوضح الخلية النشطة ومجموع التحديد ومتوسطه.",
-         "Column A starts on the right with SUM formulas, named buttons for formatting, Hijri dates, and currency, green selection, and selection sum and average below.",
-         "النافذة المدمجة لجدول مبيعات الفروع بالعربية في تطبيق جداول مع شريط الصيغة والخلية الخضراء E15 والمجموع والمتوسط", "Arabic right-to-left branch sales sheet in Jadawel showing column A on the right, the SUM formula bar, green E15 cell, and sum and average", "Jadawel · XLSX"),
+        ("sales", "jadawel", "jadawel-hijri-detail", True, "مواعيد الفواتير", "Invoice deadlines",
+         "تاريخ الاستحقاق بالهجري والميلادي", "Hijri and Gregorian due dates side by side",
+         "تجمع الورقة العربية 8 فواتير. قارن تاريخي الاستحقاق في كل صف وتابع حالة السداد في العمود الأخير.",
+         "Compare the same deadline in two calendars for each of 8 invoices. The last column shows which invoices are paid.",
+         "جدول عربي يعرض مبالغ الفواتير وتواريخها بتقويم أم القرى والتقويم الميلادي وحالة السداد", "Arabic invoice amounts, Umm al-Qura and Gregorian dates, and payment status", "Jadawel · XLSX"),
         ("deck", "shara2e7", "shara2e7-slide2", True, "عرض تقديمي للنتائج", "A quarterly results deck",
          "شرائح عربية للأرقام والنتائج من اليمين إلى اليسار", "Arabic data slides laid out right to left",
          "ابنِ شرائحك بالعربية ورتّب بطاقات الأرقام والقوائم من اليمين، ثم اضغط F5 ليرى الجمهور الشريحة وحدها.",
@@ -1599,7 +1628,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
         <div class="section-head">
           <span class="section-kicker">{tr("من داخل التطبيقات", "Inside the apps", False)}</span>
           <h2>{tr("أربعة ملفات من داخل التطبيقات", "Four documents inside the apps", False)}</h2>
-          <p>{tr("شاهد كيف تظهر التقارير وجداول المبيعات والشرائح والعقود بوضوح كامل داخل التطبيقات.", "See how reports, Hijri sales sheets, slide decks, and contracts look at full size inside the apps.", False)}</p>
+          <p>{tr("تصفّح تقريرًا وجدول فواتير وعرضًا تقديميًا وعقدًا من داخل التطبيقات.", "Explore a report, an invoice schedule, a slide deck, and a contract in the apps.", False)}</p>
         </div>
         <div class="job-tabs" role="tablist" aria-label="أمثلة لأعمال يومية" data-aria-ar="أمثلة لأعمال يومية" data-aria-en="Real tasks across apps">{''.join(job_tabs_html)}</div>
         {''.join(job_panels_html)}
@@ -1612,8 +1641,8 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           <div>
             <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
             <h2>{tr("مكتب على الويب: حرّر في المتصفح وشارك مستندك", "Maktab on the web: edit in your browser and share a document", False)}</h2>
-            <p>{tr("افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف PDF في المتصفح دون تثبيت شيء، وقدّم شرائحك في نافذة مستقلة، وشارك مستندًا واحدًا برابط محمي بكلمة مرور وتاريخ انتهاء، وابحث بالعربية والإنجليزية، وابدأ من قالب جاهز.", "Edit documents, spreadsheets, decks, diagrams, and PDFs in a browser without installing anything, present to a separate audience window, share a document by password-protected expiring link, search in Arabic or English, and start from a template.")}</p>
-            <p>{tr("تبقى ملفاتك على جهازك؛ «مكتب على الويب» مخصص لمشاركة المستندات لا للتخزين السحابي.", "Your files stay on your device; Maktab on the web is for sharing documents, not online storage.", False)}</p>
+            <p>{tr("افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف PDF في المتصفح دون تثبيت شيء، وقدّم شرائحك في نافذة مستقلة، وشارك مستندًا واحدًا برابط محمي بكلمة مرور، وابحث بالعربية والإنجليزية، وابدأ من قالب جاهز.", "Edit documents, spreadsheets, decks, diagrams, and PDFs in a browser without installing anything, present to a separate audience window, share a document by password-protected link, search in Arabic or English, and start from a template.")}</p>
+
             <a class="btn btn-secondary btn-dl" href="{ctx.web_href}">{tr('<span class="btn-label">مزايا مكتب على الويب</span> <span class="btn-size">(قيد\u00a0التطوير)</span>', '<span class="btn-label">Explore Maktab on the web</span> <span class="btn-size">(In\u00a0development)</span>', False)}</a>
           </div>
           <div class="web-status-box">
@@ -1656,13 +1685,13 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("على جهازك · مفتوح المصدر", "Local-first & open source", False)}</span>
-          <h2>{tr("ملفاتك على جهازك والشفرة مفتوحة للجميع", "Your files stay on your device, open source", False)}</h2>
+          <h2>{tr("تطبيقات سطح المكتب مفتوحة المصدر", "Open-source desktop apps", False)}</h2>
           <p>{tr("نزّل ما تحتاجه على Windows أو macOS أو Linux. تطبيقات الملفات الخمسة لا تطلب حسابًا، و«بريد» يحفظ رسائلك مشفّرة على جهازك.", "Download Maktab for Windows, macOS, or Linux. The five document apps need no account, and Bareed keeps your mail encrypted on your device.")}</p>
         </div>
         <div class="cards-3" style="margin-bottom: 24px;">
           <article class="info-card">
             <span class="info-card-num">01</span>
-            <h3>{tr("ملفاتك لا تغادر جهازك", "Files stay on your device", False)}</h3>
+            <h3>{tr("العمل دون اتصال", "Work offline", False)}</h3>
             <p>{tr("افتح مستنداتك وجداولك وعروضك ومخططاتك وملفات PDF وعدّلها دون حساب ودون اتصال. لا يلزم الاتصال إلا للتحديثات أو لمزامنة البريد.", "Open and edit documents, sheets, slides, diagrams, and PDFs offline with no account. A connection is only needed for updates or syncing mail.")}</p>
           </article>
           <article class="info-card">
@@ -1700,7 +1729,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يمكنني تجربة «مكتب على الويب» الآن؟", "Can I use Maktab on the web now?", False)}</summary>
-            <div class="faq-body">{tr("ليس بعد، «مكتب على الويب» قيد التطوير وغير متاح للتسجيل. يمكنك الاطلاع على المزايا التي نعمل عليها في صفحة ", "Not yet—Maktab on the web is in development and not open yet. See what is planned for the browser on ", False)}<a href="{ctx.web_href}">{tr("مكتب على الويب (قيد التطوير)", "Maktab on the web (In development)", False)}</a>.</div>
+            <div class="faq-body">{tr("«مكتب على الويب» قيد التطوير، غير متاح بعد. يمكنك الاطلاع على المزايا التي نعمل عليها في صفحة ", "In development, not open yet. See what is planned for the browser on ", False)}<a href="{ctx.web_href}">{tr("مكتب على الويب (قيد التطوير)", "Maktab on the web (In development)", False)}</a>.</div>
           </details>
           <details class="faq-item">
             <summary>{tr("أين أجد اختصارات لوحة المفاتيح وبقية الأسئلة؟", "Where can I find shortcuts and more help?", False)}</summary>
@@ -1737,10 +1766,10 @@ def render_web_html(preview: bool = False) -> str:
       <div class="container hero-single">
         <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
         <h1>{tr("مكتب على الويب — حرّر في متصفحك وشارك مستندك.", "Maktab on the web — edit in your browser and share a document.", False)}</h1>
-        <p class="hero-lead">{tr("افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف PDF في المتصفح دون تثبيت شيء، وشارك وثيقة واحدة برابط محمي عندما تحتاج إلى مراجعة الآخرين. لا يمكن لأحد التسجيل بعد.", "Open a document, sheet, deck, diagram, or PDF in your browser without installing anything, and share one document by link when others need to review it. Nobody can sign up yet.")}</p>
+        <p class="hero-lead">{tr("نعمل على محررات للمستندات والجداول والعروض والمخططات وملفات PDF في المتصفح، مع روابط لمراجعة مستند واحد.", "We’re building browser editors for documents, spreadsheets, slides, diagrams, and PDFs, with links for reviewing a single document.")}</p>
         <ul class="hero-facts">
           <li>{tr("لا حاجة للتثبيت لفتح الملفات", "Edit in a browser without installing")}</li>
-          <li>{tr("مشاركة مستندات لا تخزين سحابي", "Share documents, not a cloud drive")}</li>
+          <li>{tr("روابط لمراجعة مستند واحد", "Review links for individual documents")}</li>
           <li>{tr("قيد التطوير، غير متاح بعد", "In development, not open yet")}</li>
         </ul>
       </div>
@@ -1750,8 +1779,8 @@ def render_web_html(preview: bool = False) -> str:
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("تحرير في المتصفح", "Edit in your browser", False)}</span>
-          <h2>{tr("خمسة محررات تعمل محليًا في المتصفح دون تثبيت", "Five editors that open your files locally in the browser", False)}</h2>
-          <p>{tr("أسقط ملفك في المتصفح ليُفتح على جهازك دون رفعه إلى الإنترنت، ثم احفظ نسخة جديدة بعد التعديل.", "Drop a file into your browser to open it on your device without uploading it, then save a copy when you finish.", False)}</p>
+          <h2>{tr("خمسة محررات للمتصفح", "Five browser editors", False)}</h2>
+          <p>{tr("اختر نوع الملف لمعرفة أدوات التحرير التي نطوّرها لكل تطبيق.", "The table lists the editing tools in development for each file type.", False)}</p>
         </div>
         <div class="web-table-wrap">
           <table class="web-table">
@@ -1793,8 +1822,8 @@ def render_web_html(preview: bool = False) -> str:
         </div>
         <div class="cards-2" style="margin-top: 20px;">
           <article class="info-card">
-            <h3>{tr("الاستعادة في ذاكرة التبويب", "In-memory tab recovery", False)}</h3>
-            <p>{tr("يحتفظ التبويب بالملف الأصلي وبسجل للتعديلات حتى 8 ميجابايت في الذاكرة ما دام التبويب مفتوحًا لإعادة تطبيقها إذا توقف المحرك، ويتيح تنزيل ملف استعادة محلي عند الحاجة. إغلاق التبويب أو تحديثه يمسح هذه الذاكرة.", "While the tab stays open, the page keeps the original file and up to 8 MB of acknowledged edits in memory to replay them if an engine restarts, and can download a local recovery bundle. Closing or reloading the tab clears it.", False)}</p>
+            <h3>{tr("استعادة التعديلات", "Recovering edits", False)}</h3>
+            <p>{tr("نعمل على إعادة تطبيق التعديلات عند إعادة تشغيل محرّك المستند داخل التبويب.", "We’re working on replaying edits if the document engine restarts in an open tab.", False)}</p>
           </article>
           <article class="info-card">
             <h3>{tr("التواقيع في ملفات PDF", "Signatures in PDF files")}</h3>
@@ -1837,7 +1866,7 @@ def render_web_html(preview: bool = False) -> str:
         <div class="section-head">
           <span class="section-kicker">{tr("مشاركة مستند برابط", "Share a document by link", False)}</span>
           <h2>{tr("صلاحيات الرابط وخيارات الحماية", "Link roles and protection choices", False)}</h2>
-          <p>{tr("«مكتب» مخصص لمشاركة المستندات لا للتخزين السحابي: ملفاتك تبقى على جهازك ولا تُنسخ إلا الوثيقة التي تختار مشاركتها.", "Maktab is for sharing documents, not a cloud drive: your files stay on your device, and only a document you choose to share is copied.", False)}</p>
+          <p>{tr("تحدد صلاحية الرابط ما يمكن للمراجع فعله بالمستند، من القراءة إلى التعليق والتحرير.", "The link role determines whether a reviewer can read, comment on, or edit a document.", False)}</p>
         </div>
         <div class="web-table-wrap">
           <table class="web-table">
@@ -1900,8 +1929,8 @@ def render_web_html(preview: bool = False) -> str:
           </article>
           <article class="info-card">
             <span class="info-card-num">03</span>
-            <h3>{tr("تاريخ انتهاء وحدود واضحة", "End date and boundaries", False)}</h3>
-            <p>{tr("كل رابط يحمل تاريخ انتهاء. روابط «أي شخص لديه الرابط» تقتصر على العرض، ولا تمنح الروابط حذف الملف أو إدارة الصلاحيات أو سجل الإصدارات أو التوقيع.", "Every link has an expiry date. “Anyone with the link” is capped to View, and links never grant delete, access management, version history, or signing.", False)}</p>
+            <h3>{tr("حدود صلاحيات الرابط", "Link permissions", False)}</h3>
+            <p>{tr("روابط «أي شخص لديه الرابط» تقتصر على العرض، ولا تمنح الروابط حذف الملف أو إدارة الصلاحيات أو سجل الإصدارات أو التوقيع.", "“Anyone with the link” is capped to View, and links never grant delete, access management, version history, or signing.", False)}</p>
           </article>
         </div>
       </div>

@@ -21,7 +21,7 @@ from PIL import Image, ImageStat
 
 HERE = Path(__file__).resolve().parent
 IMG_DIR = HERE / "img"
-APPS = ("Nosos", "Jadawel", "Shara2e7", "Rosoom", "Wathaeq")
+APPS = ("Bareed", "Nosos", "Jadawel", "Shara2e7", "Rosoom", "Wathaeq")
 WEB_SLOTS = ("web-launcher", "web-nosos", "web-jadawel", "web-shara2e7", "web-presenter", "web-rosoom", "web-wathaeq")
 WEBP_QUALITY = 95
 
@@ -34,6 +34,8 @@ PICTURES: dict[str, dict] = {
     "nosos":           {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "nosos-report":    {"w": 1240, "h": 1200, "always_ar": True,  "closeup": True,  "max_display_w": 800},
     "jadawel":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
+    "jadawel-hijri":   {"w": 1440, "h": 900, "always_ar": True, "closeup": False},
+    "jadawel-hijri-detail": {"w": 1314, "h": 716, "always_ar": True, "closeup": False},
     "jadawel-detail":  {"w": 1024, "h": 700,  "always_ar": False, "closeup": True,  "max_display_w": 840},
     "shara2e7":        {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "shara2e7-slide2": {"w": 1280, "h": 720,  "always_ar": True,  "closeup": False},
@@ -44,12 +46,16 @@ PICTURES: dict[str, dict] = {
     "wathaeq":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "wathaeq-detail":  {"w": 1280, "h": 800,  "always_ar": True,  "closeup": False},
     "bareed":          {"w": 1280, "h": 803,  "always_ar": False, "closeup": False},
+    "bareed-calendar": {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
+    "bareed-rules":    {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
+    "bareed-compose":  {"w": 1280, "h": 800, "always_ar": True, "closeup": False},
     "bareed-detail":   {"w": 970,  "h": 606,  "always_ar": False, "closeup": True,  "max_display_w": 760},
 }
 
 # Shots still awaiting real 2x sources (removed from this set as each app lands 2x).
 PENDING_2X = {
-    "bareed", "bareed-detail",
+    shot for shot in ("bareed", "bareed-detail")
+    if not (IMG_DIR / f"{shot}-ar-dark@2x.webp").is_file()
 }
 
 # Single source-and-rectangle table for every cropped detail picture.
@@ -156,6 +162,15 @@ def import_app_images(
     slug = app.lower()
     for lang in ("ar", "en"):
         for mode in ("dark", "light"):
+            if app == "Bareed":
+                for view in ("inbox", "calendar", "rules", "compose"):
+                    name = f"{view}-{lang}-{mode}.png"
+                    image = getter((name,))
+                    if image is None or image.size != (2880, 1800):
+                        raise ValueError(f"Expected {name} at 2880x1800")
+                    shot = "bareed" if view == "inbox" else f"bareed-{view}"
+                    queue_pair(pending, shot, lang, mode, None, image)
+                continue
             if app == "Wathaeq":
                 im_2x = getter((f"viewer-{lang}-{mode}@2x.png", f"retina-{lang}-{mode}.png"))
                 im_1x = getter((f"viewer-{lang}-{mode}.png",))
@@ -165,6 +180,16 @@ def import_app_images(
             else:
                 im_2x = getter((f"editor-{lang}-{mode}@2x.png", f"retina-{lang}-{mode}.png"))
                 im_1x = getter((f"editor-{lang}-{mode}.png",))
+            if app == "Jadawel":
+                for view, shot in (("retina", "jadawel-hijri"), ("detail", "jadawel-hijri-detail")):
+                    image = getter((f"{view}-hijri-{lang}-{mode}.png",))
+                    if image is not None:
+                        meta = PICTURES[shot]
+                        if image.size != (2 * meta["w"], 2 * meta["h"]):
+                            raise ValueError(f"Unexpected {shot} size {image.size}")
+                        queue_pair(pending, shot, lang, mode, None, image, meta["w"], image.width)
+                if im_1x is None and im_2x is None:
+                    continue
             queue_pair(pending, slug, lang, mode, im_1x, im_2x, max_w_1x=1280, max_w_2x=2560)
 
             if app == "Nosos":
@@ -241,10 +266,8 @@ def main() -> None:
                     lambda cands, a=archive: next((x for name in cands if (x := extract_image(a, name)) is not None), None),
                 )
 
-    if args.details or "Wathaeq" in selected:
+    if args.details:
         for name, (src_stem, rect, base_w) in DETAIL_CROPS.items():
-            if not args.details and not name.startswith("wathaeq-"):
-                continue
             mode = "dark" if name.endswith("-dark") else "light"
             crop_w_1x = rect[2] - rect[0]
             p2 = IMG_DIR / f"{src_stem}@2x.webp"
@@ -266,6 +289,8 @@ def main() -> None:
                 c1 = crop_detail(im_1x, rect, base_w=base_w, max_w=crop_w_1x)
                 pending[IMG_DIR / f"{name}.webp"] = encode_verified(c1, name, mode, max_w=crop_w_1x)
 
+    if not pending:
+        raise ValueError("No matching website captures found")
     if not args.check:
         IMG_DIR.mkdir(parents=True, exist_ok=True)
         for path, data in pending.items():

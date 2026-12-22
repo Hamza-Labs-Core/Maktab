@@ -482,7 +482,19 @@ def browser_checks() -> None:
 
                 # Interactive 2x srcset + always-Arabic toggle check on home at 1440@2x
                 if width == 1440 and dpr == 2:
-                    page.goto(f"{suite_base}/?lang=en&theme=dark", wait_until="load")
+                    # Both languages keep the complete Arabic invoice grid after a theme change.
+                    for lang in ("ar", "en"):
+                        page.goto(f"{suite_base}/?lang={lang}&theme=dark", wait_until="load")
+                        page.click('[data-job="sales"]')
+                        invoice = page.locator('[data-job-panel="sales"] img[data-shot]')
+                        for mode in ("dark", "light"):
+                            if mode == "light":
+                                page.click("#theme-toggle")
+                            invoice.evaluate("img => img.decode()")
+                            src = invoice.evaluate("img => img.currentSrc")
+                            assert src.endswith(f"/jadawel-hijri-detail-ar-{mode}@2x.webp"), src
+                            assert file_widths[src.split("/")[-1]] == 2628, src
+                    page.click("#theme-toggle")
                     # Switch stage to Rosoom (which has real 2x) -> verify srcset & currentSrc load @2x
                     page.click('.dock-tab[data-stage-app="rosoom"]')
                     stage_info = page.evaluate("""async () => {

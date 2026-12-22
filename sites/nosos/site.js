@@ -177,6 +177,18 @@
     "w2": 2560,
     "alwaysAr": false
   },
+  "jadawel-hijri": {
+    "w1": 1440,
+    "h1": 900,
+    "w2": 2880,
+    "alwaysAr": true
+  },
+  "jadawel-hijri-detail": {
+    "w1": 1314,
+    "h1": 716,
+    "w2": 2628,
+    "alwaysAr": true
+  },
   "jadawel-detail": {
     "w1": 1024,
     "h1": 700,
@@ -238,6 +250,24 @@
     "w2": null,
     "alwaysAr": false
   },
+  "bareed-calendar": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": null,
+    "alwaysAr": false
+  },
+  "bareed-rules": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": null,
+    "alwaysAr": false
+  },
+  "bareed-compose": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": null,
+    "alwaysAr": true
+  },
   "bareed-detail": {
     "w1": 970,
     "h1": 606,
@@ -253,9 +283,9 @@
   const OS_KEYS = ["windows", "macos", "linux"];
   const JOB_KEYS = ["report", "sales", "deck", "contract"];
   const SHOT_NAMES = [
-    "nosos", "nosos-report", "jadawel", "jadawel-detail",
+    "nosos", "nosos-report", "jadawel", "jadawel-detail", "jadawel-hijri", "jadawel-hijri-detail",
     "shara2e7", "shara2e7-slide2", "shara2e7-slide3", "shara2e7-slide4",
-    "rosoom", "rosoom-detail", "wathaeq", "wathaeq-detail", "bareed", "bareed-detail",
+    "rosoom", "rosoom-detail", "wathaeq", "wathaeq-detail", "bareed", "bareed-detail", "bareed-calendar", "bareed-rules", "bareed-compose",
     "web-launcher", "web-nosos", "web-jadawel", "web-shara2e7",
     "web-presenter", "web-rosoom", "web-wathaeq"
   ];
@@ -304,10 +334,10 @@
       enTitle: "Jadawel · Spreadsheets",
       arLink: "تعرّف على جداول",
       enLink: "Explore Jadawel",
-      arCap: "عمود A على اليمين، شريط صيغ، تحديد أخضر، أزرار واضحة للتنسيق والتاريخ الهجري، ومجموع التحديد ومتوسطه.",
-      enCap: "Column A on the right, formula bar, green selection, named formatting and Hijri buttons, and selection sum and average.",
-      arAlt: "نافذة تطبيق جداول تعرض مبيعات الفروع مع التحديد الأخضر والمجموع والمتوسط",
-      enAlt: "Full window of Jadawel showing branch sales with green selection and selection sum and average"
+      arCap: "مبيعات كل فرع في ثلاثة أشهر، مع صيغة جمع الإجمالي في شريط الصيغة.",
+      enCap: "Three months of sales by branch, with the total formula in the formula bar.",
+      arAlt: "ورقة مبيعات الفروع في جداول مع تحديد خلية الإجمالي",
+      enAlt: "Jadawel branch sales sheet with the total cell selected"
     },
     shara2e7: {
       color: "var(--app-shara2e7)",
@@ -646,7 +676,7 @@
     link.setAttribute("href", appSiteUrl(app.slug, state.lang));
     link.setAttribute("data-app-site", app.slug);
     link.textContent = state.lang === "ar" ? app.arLink : app.enLink;
-    applyShot(img, app.slug, state.lang, state.theme);
+    applyShot(img, app.slug, ["jadawel", "shara2e7", "rosoom", "wathaeq"].includes(app.slug) ? "ar" : state.lang, state.theme);
     img.alt = state.lang === "ar" ? app.arAlt : app.enAlt;
     setBidiText(cap, state.lang === "ar" ? app.arCap : app.enCap, state.lang === "ar");
 
