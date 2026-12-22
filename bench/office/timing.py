@@ -32,7 +32,12 @@ def window(app, file, trial):
             elapsed = time.perf_counter() - start
             time.sleep(1)
             root = psutil.Process(proc.pid)
-            memory = sum(p.memory_full_info().pss for p in [root, *root.children(recursive=True)])
+            memory = root.memory_full_info().pss
+            for child in root.children(recursive=True):
+                try:
+                    memory += child.memory_full_info().pss
+                except psutil.NoSuchProcess:
+                    continue  # Child exited during the snapshot.
             if trial == 0:
                 ImageGrab.grab().save(out / f'{app}-{file.stem}.png')
             break

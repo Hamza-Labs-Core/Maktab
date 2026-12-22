@@ -54,7 +54,11 @@ picture('drawio-desktop-drawio', [exe, '--disable-gpu', out / 'audit.drawio'], 8
 oo, _ = package('DesktopEditors')
 exe = next(p for p in oo.rglob('DesktopEditors') if p.is_file())
 print(exe, flush=True)
-sp.run(['ldd', exe])
+for plugin in oo.rglob('libqxcb.so'):
+    sp.run(['ldd', plugin])
+import os
+os.environ['LD_LIBRARY_PATH'] = str(exe.parent)
+os.chdir(exe.parent)
 for ext in files:
     if ext != 'drawio':
         picture('DesktopEditors-' + ext, [exe, out / ('audit.' + ext)], 10)
