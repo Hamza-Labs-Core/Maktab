@@ -327,7 +327,7 @@ fn language_switch_preserves_session_dirty_edits_and_landmarks() {
 fn launcher_disables_only_unsaveable_binary_drafts() {
     for (engine, name, saveable) in [
         (WebEngine::Wathaeq, "Document.pdf", false),
-        (WebEngine::Shara2e7, "Deck.pptx", false),
+        (WebEngine::Shara2e7, "Deck.pptx", true),
         (WebEngine::Nosos, "Untitled.txt", true),
         (WebEngine::Jadawel, "Sheet1.csv", true),
         (WebEngine::Rosoom, "Diagram.mktb", true),

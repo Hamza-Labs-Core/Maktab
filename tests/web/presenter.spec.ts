@@ -698,7 +698,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(await at(), [x, y, w, h]);
     assert.deepEqual(errors, []);
   });
-  test(name + " a view-only ODP saves exactly and a truncated deck explains why Save is disabled", async t => {
+  test(name + " view-only and truncated ODP copies preserve every byte", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
     t.after(() => browser.close());
@@ -712,16 +712,12 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator("#fileInput").setInputFiles({ name: "view.odp", mimeType, buffer });
       await page.locator(`#shara2e7Editor[data-deck-slides="1"][data-deck-truncated="${truncated}"]`).waitFor();
       const save = page.locator("#btnSaveTop");
-      assert.equal(await save.isDisabled(), truncated);
-      if (truncated) {
-        assert.match(await save.getAttribute("aria-label") ?? "", /part of the deck|بالكامل/);
-      } else {
-        const [file] = await Promise.all([page.waitForEvent("download"), save.click()]);
-        assert.deepEqual(await readDownload(file), buffer);
-        assert.match(file.suggestedFilename(), /\.odp$/);
-        await page.locator("#btnCloseDoc").click();
-        await page.locator("#btnOpenMain").waitFor();
-      }
+      assert.ok(await save.isEnabled());
+      const [file] = await Promise.all([page.waitForEvent("download"), save.click()]);
+      assert.deepEqual(await readDownload(file), buffer);
+      assert.equal(file.suggestedFilename(), "view.odp");
+      await page.locator("#btnCloseDoc").click();
+      await page.locator("#btnOpenMain").waitFor();
     }
   });
 

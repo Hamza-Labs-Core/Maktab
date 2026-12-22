@@ -1018,7 +1018,14 @@ pub fn AppShell() -> impl IntoView {
                     .active_source()
                     .map(suggested_name)
                     .unwrap_or_else(|| format!("maktab-copy.{}", format.extension()));
-                let name = crate::files::sanitize_download_name(&base_name, format);
+                let stem = if format == LocalFormat::Xlsx
+                    && base_name.to_ascii_lowercase().ends_with(".ods")
+                {
+                    &base_name[..base_name.len() - 4]
+                } else {
+                    &base_name
+                };
+                let name = crate::files::sanitize_download_name(stem, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
                     let msg = strings.get_untracked().toast_download_offered;
                     set_status_live.set(msg.clone());
@@ -1925,6 +1932,9 @@ pub fn AppShell() -> impl IntoView {
     enum SavePlan {
         Unavailable,
         NoWriter,
+        TruncatedSheet,
+        TruncatedDeck,
+        ExcelCopy,
         Original,
         Session,
         Scene(LocalFormat),
@@ -1975,14 +1985,34 @@ pub fn AppShell() -> impl IntoView {
             return Pdf;
         }
         if is_sheet_document.get() {
-            return Sheet(if source.format == LocalFormat::Csv {
-                LocalFormat::Csv
-            } else {
-                LocalFormat::Xlsx
+            return sheet_grid.with(|g| {
+                let pending = sheet_formula.with(|f| g.has_unfinished_input(f));
+                if original && sup.state().rev == 0 && !pending {
+                    Original
+                } else if g.is_truncated() {
+                    TruncatedSheet
+                } else if source.format == LocalFormat::Ods {
+                    ExcelCopy
+                } else {
+                    Sheet(source.format)
+                }
             });
         }
-        if is_shara2e7_document.get() && ctx.can_export {
-            return Scene(LocalFormat::Pptx);
+        if is_shara2e7_document.get() {
+            return shara2e7_state.with(|st| {
+                if original
+                    && !st.has_unsaved_work()
+                    && !st.summary.as_ref().is_some_and(|s| s.dirty)
+                {
+                    Original
+                } else if st.is_truncated() {
+                    TruncatedDeck
+                } else if st.summary.as_ref().is_some_and(|s| s.editing) {
+                    Scene(LocalFormat::Pptx)
+                } else {
+                    NoWriter
+                }
+            });
         }
         if ctx.can_export {
             Session
@@ -1992,8 +2022,15 @@ pub fn AppShell() -> impl IntoView {
             NoWriter
         }
     });
-    let save_enabled =
-        move || !matches!(save_plan.get(), SavePlan::Unavailable | SavePlan::NoWriter);
+    let save_enabled = move || {
+        !matches!(
+            save_plan.get(),
+            SavePlan::Unavailable
+                | SavePlan::NoWriter
+                | SavePlan::TruncatedSheet
+                | SavePlan::TruncatedDeck
+        )
+    };
     let enabled = move |cmd| {
         if cmd == CommandId::SaveCopy {
             return untrack(save_enabled);
@@ -2457,6 +2494,31 @@ pub fn AppShell() -> impl IntoView {
         });
     };
 
+    let save_reason = move || {
+        let s = strings.get();
+        let ar = locale.get() == Locale::Ar;
+        match save_plan.get() {
+            SavePlan::NoWriter => Some(s.binary_draft),
+            SavePlan::TruncatedSheet => Some(s.sheet_export_refused),
+            SavePlan::TruncatedDeck => Some(
+                if ar {
+                    "تعذر حفظ العرض المعدّل لأنه لم يُفتح بالكامل"
+                } else {
+                    "Only part of the presentation opened. Saving changes would lose content."
+                }
+                .to_owned(),
+            ),
+            SavePlan::ExcelCopy => Some(
+                if ar {
+                    "ستُحفظ النسخة المعدّلة كملف Excel ‏(.xlsx)."
+                } else {
+                    "The edited copy will be saved as an Excel file (.xlsx)."
+                }
+                .to_owned(),
+            ),
+            _ => None,
+        }
+    };
     let trigger_save_copy = move || {
         if !enabled(CommandId::SaveCopy) {
             return;
@@ -2492,6 +2554,16 @@ pub fn AppShell() -> impl IntoView {
                 }
                 if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
                     announce_error(strings.get_untracked().save_failed);
+                }
+                return;
+            }
+            SavePlan::ExcelCopy => {
+                if let Some(message) = untrack(save_reason) {
+                    if web_sys::window().and_then(|w| w.confirm_with_message(&message).ok())
+                        == Some(true)
+                    {
+                        sheet_input(SheetInput::Save(LocalFormat::Xlsx));
+                    }
                 }
                 return;
             }
@@ -3228,15 +3300,15 @@ pub fn AppShell() -> impl IntoView {
     };
 
     let save_description = move || {
-        let s = strings.get();
-        match save_plan.get() {
-            SavePlan::NoWriter => format!("{} · {}", s.save_copy, s.binary_draft),
-            _ => s.save_copy,
+        let label = strings.get().save_copy;
+        match save_reason() {
+            Some(reason) => format!("{label} · {reason}"),
+            None => label,
         }
     };
     let mode_label = move || {
-        if save_plan.get() == SavePlan::NoWriter {
-            strings.get().binary_draft
+        if let Some(reason) = save_reason() {
+            reason
         } else if is_dirty.get() {
             strings.get().status_dirty
         } else {

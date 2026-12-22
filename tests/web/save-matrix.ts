@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Browser, Page } from "playwright";
-import { locales, open, setLang } from "./nosos-kit.ts";
+import { locales, open, setLang, unzip, zip } from "./nosos-kit.ts";
 
 interface Case {
   name: string;
@@ -63,7 +63,7 @@ export async function checkSave(page: Page, row: Case, lang: "ar" | "en") {
   }
   const [file] = await Promise.all([page.waitForEvent("download"), button.click()]);
   if (excel) assert.equal(prompt, chip);
-  assert.equal(file.suggestedFilename(), row.name);
+  assert.equal(file.suggestedFilename(), excel ? "book.xlsx" : row.name);
   const bytes = readFileSync(await file.path());
   if (row.bytes && !row.edit) assert.ok(bytes.equals(row.bytes), "original bytes changed");
   else if (row.bytes) assert.ok(bytes.length && !bytes.equals(row.bytes), "edit missing");
@@ -75,7 +75,52 @@ export async function saveMatrix(browser: Browser, origin: string) {
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="50" height="40"/></svg>');
   const addRect = async (page: Page) => page.locator("#rosoomAddRect").click();
   const text = Buffer.from("hello\r\n");
+  const addSlide = async (page: Page) => {
+    if (await page.locator("#shara2e7BeginEdit").isVisible()) await page.locator("#shara2e7BeginEdit").click();
+    await page.locator("#shara2e7AddSlide").click();
+  };
+  const cell = async (page: Page) => {
+    await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+    await page.locator("#sheetNameBox").fill("B2");
+    await page.locator("#sheetNameBox").press("Enter");
+    await page.locator('#jadawelWorkspace[data-sheet-active="B2"]').waitFor();
+    await page.locator("#jadawelGrid").focus();
+    await page.locator("#sheetFormulaInput").fill("321");
+    await page.locator("#sheetFormulaInput").press("Enter");
+  };
+  const odf = (kind: string, body: string) => zip([
+    ["mimetype", Buffer.from("application/vnd.oasis.opendocument." + kind)],
+    ["styles.xml", Buffer.from("<document-styles/>")],
+    ["content.xml", Buffer.from("<document-content><body>" + body + "</body></document-content>")],
+  ]);
+  const ods = odf("spreadsheet", '<spreadsheet><table name="Data"><table-row><table-cell value-type="float" value="1"><p>1</p></table-cell></table-row></table></spreadsheet>');
+  const xlsx = fixture("rtl-frozen.xlsx");
+  // A range exceeding the hyperlink budget marks the workbook as truncated.
+  const parts = unzip(xlsx);
+  const sheet = "xl/worksheets/sheet1.xml";
+  parts.set(sheet, Buffer.from(parts.get(sheet)!.toString().replace("</worksheet>",
+    '<hyperlinks><hyperlink ref="A10:A5010" location="A1"/></hyperlinks></worksheet>')));
+  const truncated = zip([...parts]);
+  const grid = "#jadawelWorkspace[data-sheet-active]";
+  const deck = "#shara2e7Editor[data-deck-slides]:not([data-deck-slides='0'])";
   const rows: Case[] = [
+    { name: "note.odt", bytes: odf("text", "<text><p>Notes</p></text>"), ready: "#editorView.active" },
+    { name: "large.xlsx", bytes: truncated, ready: grid + '[data-sheet-truncated="true"]' },
+    { name: "Sheet1.csv", app: "jadawel", ready: "#editorSurface" },
+    ...[undefined, cell].flatMap(edit => [
+      { name: "data.csv", bytes: Buffer.from("Item,Price\nBook,5\n"), ready: grid, edit },
+      { name: "book.xlsx", bytes: xlsx, ready: grid, edit },
+      { name: "book.ods", bytes: ods, ready: grid, edit, reason: edit ? "excel" as const : undefined },
+    ]),
+    ...[undefined, addSlide].flatMap(edit => [
+      { name: "Deck.pptx", app: "shara2e7", ready: deck, edit },
+      { name: "notes.pptx", bytes: fixture("desktop/Tideline.pptx"), ready: deck, edit },
+    ]),
+    ...[0, 14].map(depth => ({
+      name: "slides.odp", ready: deck + '[data-deck-truncated="' + !!depth + '"]',
+      bytes: odf("presentation", '<presentation><page name="One">' + "<g>".repeat(depth)
+        + '<rect width="3cm" height="2cm"/>' + "</g>".repeat(depth) + "</page></presentation>"),
+    })),
     ...["txt", "md"].flatMap(ext => [undefined, async (page: Page) => page.locator("#editorSurface").fill("edited")]
       .map(edit => ({ name: "notes." + ext, bytes: text, ready: "#editorSurface", edit }))),
     { name: "letter.docx", bytes: fixture("desktop/Loom Yard.docx"), ready: "#richToolbar" },
@@ -97,13 +142,17 @@ export async function saveMatrix(browser: Browser, origin: string) {
           name: row.name, mimeType: "application/octet-stream", buffer: row.bytes!,
         });
         await page.locator(row.ready).waitFor();
+        if (/\.(?:odt|ods|xlsx|svg|mktb|csv)$/.test(row.name) && row.app !== "jadawel") {
+          await page.locator('#enginePanel[data-engine-status="ready"]').waitFor();
+        }
+        if (row.name === "large.xlsx") assert.ok(!(await page.locator("#sheetFormulaInput").isEditable()));
         if (row.edit) {
           await row.edit(page);
           await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
         }
         await checkSave(page, row, lang);
       } catch (cause) {
-        throw new Error([lang, row.name, row.app ? "new" : "opened", row.edit ? "edited" : "original"].join(" "), { cause });
+        throw new Error([lang, row.name, row.app ? "new" : "opened", row.edit ? "edited" : "original"].join(" ") + ": " + String(cause), { cause });
       } finally {
         await page.context().close();
       }

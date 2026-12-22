@@ -265,10 +265,12 @@ impl<P: SessionPort> SessionSupervisor<P> {
         CommandContext {
             has_document: self.active_source.is_some(),
             can_export: !self.engine_draft_stale()
-                && self
-                    .active_source
-                    .as_ref()
-                    .is_some_and(|source| source.can_export() || self.engine_writer),
+                && self.active_source.as_ref().is_some_and(|source| {
+                    // A new deck has a worker writer, never an empty session download.
+                    source.can_export()
+                        || self.engine_writer
+                        || source.engine == WebEngine::Shara2e7
+                }),
             is_dirty: self.has_unsaved(),
             is_saving: self.state.phase == Phase::Saving,
             is_recovering: self.state.phase == Phase::Recovering,
