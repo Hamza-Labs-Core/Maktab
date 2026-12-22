@@ -56,7 +56,7 @@
       }
     },
     "Shara2e7": {
-      "tag": "v0.1.8",
+      "tag": "v0.1.9",
       "color": "var(--app-shara2e7)",
       "btnColor": "var(--btn-shara2e7)",
       "icon": "img/shara2e7.svg",
@@ -64,19 +64,19 @@
       "enName": "Shara2e7",
       "arRole": "العروض التقديمية",
       "enRole": "Presentations",
-      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.8/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.8/Shara2e7Setup-0.1.8-windows-x64.exe",
-          "bytes": 38842816
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe",
+          "bytes": 39110592
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.8/Shara2e7-0.1.8-macos-arm64.tar.gz",
-          "bytes": 17159671
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-macos-arm64.tar.gz",
+          "bytes": 17423513
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.8/Shara2e7-0.1.8-linux-x64.tar.gz",
-          "bytes": 20228642
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-linux-x64.tar.gz",
+          "bytes": 20497368
         }
       }
     },
@@ -212,10 +212,10 @@
       enTitle: "Jadawel · Spreadsheets",
       arLink: "تعرّف على جداول",
       enLink: "Explore Jadawel",
-      arCap: "عمود A على اليمين، تقويم أم القرى، شريط صيغ، تجميد أجزاء، ولوحة أوامر Ctrl+K.",
-      enCap: "Column A on the right, Umm al-Qura dates, formula bar, frozen panes, and Ctrl+K command palette.",
-      arAlt: "نافذة تطبيق جداول يعرض مبيعات الفروع بالتاريخ الهجري",
-      enAlt: "Full window of Jadawel showing branch sales with Hijri dates"
+      arCap: "عمود A على اليمين، شريط صيغ، تحديد أخضر، أزرار واضحة للتنسيق والتاريخ الهجري، ومجموع التحديد ومتوسطه.",
+      enCap: "Column A on the right, formula bar, green selection, named formatting and Hijri buttons, and selection sum and average.",
+      arAlt: "نافذة تطبيق جداول تعرض مبيعات الفروع مع التحديد الأخضر والمجموع والمتوسط",
+      enAlt: "Full window of Jadawel showing branch sales with green selection and selection sum and average"
     },
     shara2e7: {
       color: "var(--app-shara2e7)",

@@ -87,10 +87,15 @@ def main() -> None:
         with artifact(app, pins.get(app)) as archive:
             for lang in ("ar", "en"):
                 for mode in ("dark", "light"):
-                    base_name = ("viewer" if app == "Wathaeq" else "editor") + f"-{lang}-{mode}.png"
-                    im = extract_image(archive, base_name)
+                    if app == "Wathaeq":
+                        candidates = (f"viewer-{lang}-{mode}.png",)
+                    elif app == "Jadawel":
+                        candidates = (f"retina-{lang}-{mode}.png", f"editor-{lang}-{mode}.png")
+                    else:
+                        candidates = (f"editor-{lang}-{mode}.png",)
+                    im = next((x for name in candidates if (x := extract_image(archive, name)) is not None), None)
                     if im is None:
-                        raise ValueError(f"{app}: missing {base_name}")
+                        raise ValueError(f"{app}: missing {candidates[0]}")
                     pending[IMG_DIR / f"{slug}-{lang}-{mode}.webp"] = encode_verified(
                         im, f"{slug}-{lang}-{mode}", mode
                     )

@@ -57,10 +57,10 @@
       enTitle: "Jadawel · Spreadsheets",
       arLink: "تعرّف على جداول",
       enLink: "Explore Jadawel",
-      arCap: "عمود A على اليمين، تقويم أم القرى، شريط صيغ، تجميد أجزاء، ولوحة أوامر Ctrl+K.",
-      enCap: "Column A on the right, Umm al-Qura dates, formula bar, frozen panes, and Ctrl+K command palette.",
-      arAlt: "نافذة تطبيق جداول يعرض مبيعات الفروع بالتاريخ الهجري",
-      enAlt: "Full window of Jadawel showing branch sales with Hijri dates"
+      arCap: "عمود A على اليمين، شريط صيغ، تحديد أخضر، أزرار واضحة للتنسيق والتاريخ الهجري، ومجموع التحديد ومتوسطه.",
+      enCap: "Column A on the right, formula bar, green selection, named formatting and Hijri buttons, and selection sum and average.",
+      arAlt: "نافذة تطبيق جداول تعرض مبيعات الفروع مع التحديد الأخضر والمجموع والمتوسط",
+      enAlt: "Full window of Jadawel showing branch sales with green selection and selection sum and average"
     },
     shara2e7: {
       color: "var(--app-shara2e7)",
