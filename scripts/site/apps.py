@@ -759,7 +759,7 @@ APP_PAGES = [
             {"h_ar": "العمود A على اليمين لكل ورقة عربية", "h_en": "Column A on the right for Arabic sheets", "p_ar": "ضع أسماء الفروع على اليمين واقرأ المبيعات والهوامش إلى يسارها، مع إبقاء أوراق أخرى من اليسار إلى اليمين في المصنّف نفسه.", "p_en": "Keep Arabic branch names on the right and figures to their left, while keeping LTR sheets in the same workbook."},
             {"h_ar": "التاريخ الهجري جزء من التطبيق", "h_en": "Umm al-Qura dates built in", "p_ar": "نسّق تواريخ الخلايا بتقويم أم القرى مباشرة دون إضافات خارجية أو اتصال بالإنترنت.", "p_en": "Format dates in the Umm al-Qura calendar directly with no add-ins or internet needed."},
             {"h_ar": "البحث عن أي أمر بـ Ctrl+K", "h_en": "Find any command with Ctrl+K", "p_ar": "اضغط Ctrl+K واكتب اسم الأمر الذي تريده بدل البحث في القوائم.", "p_en": "Press Ctrl+K and type the command name instead of hunting through menus."},
-            {"h_ar": "تصدير سريع إلى CSV وTSV", "h_en": "Export clean CSV and TSV", "p_ar": "احفظ مصنّف XLSX كاملًا، أو صدّر قيم الورقة النشطة إلى CSV أو TSV عند نقل البيانات.", "p_en": "Save complete XLSX workbooks, or export the active sheet's values to CSV or TSV."},
+            {"h_ar": "تصدير إلى CSV وTSV", "h_en": "Export CSV and TSV", "p_ar": "احفظ مصنّف XLSX كاملًا، أو صدّر قيم الورقة النشطة إلى CSV أو TSV عند نقل البيانات.", "p_en": "Save complete XLSX workbooks, or export the active sheet's values to CSV or TSV."},
         ],
         "splits": [
             {
@@ -1564,29 +1564,26 @@ def render_home_html(dl: dict) -> str:
     )
 
 
+# Named web capture slots populated from the web-captures CI artifact once the
+# redesigned web editors are ready:
+#   web-launcher, web-nosos, web-jadawel, web-shara2e7, web-presenter, web-rosoom, web-wathaeq
+WEB_SHOT_SLOTS = ("web-launcher", "web-nosos", "web-jadawel", "web-shara2e7", "web-presenter", "web-rosoom", "web-wathaeq")
+
+
 def render_web_html() -> str:
     ctx = RouteCtx("web", prefix="../")
     tr = ctx.tr
     main_html = f"""
     <section class="hero">
-      <div class="container hero-grid">
-        <div>
-          <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
-          <h1>{tr("مكتب على الويب — حرّر في متصفحك وشارك مستندك.", "Maktab on the web — edit in your browser and share a document.", False)}</h1>
-          <p class="hero-lead">{tr("افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف PDF في المتصفح دون تثبيت شيء، وشارك وثيقة واحدة برابط محمي عندما تحتاج إلى مراجعة الآخرين. لا يمكن لأحد التسجيل بعد.", "Open a document, sheet, deck, diagram, or PDF in your browser without installing anything, and share one document by link when others need to review it. Nobody can sign up yet.")}</p>
-          <ul class="hero-facts">
-            <li>{tr("لا حاجة للتثبيت لفتح الملفات", "Edit in a browser without installing")}</li>
-            <li>{tr("مشاركة مستندات لا تخزين سحابي", "Share documents, not a cloud drive")}</li>
-            <li>{tr("قيد التطوير، غير متاح بعد", "In development, not open yet")}</li>
-          </ul>
-        </div>
-        <figure class="shot-frame" style="--frame-accent: var(--suite-accent);">
-          {img_tag(ctx, "web-launcher", "واجهة مكتب على الويب لفتح الملفات محليًا في المتصفح", "Maktab on the web launcher for opening files locally in the browser", 1280, 800, False)}
-          <figcaption>
-            <span>{tr("نافذة «مكتب على الويب» الحالية لفتح الملفات محليًا في المتصفح", "Current Maktab on the web launcher for opening local files in the browser", False)}</span>
-            <span class="mono">maktab-web</span>
-          </figcaption>
-        </figure>
+      <div class="container hero-single">
+        <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
+        <h1>{tr("مكتب على الويب — حرّر في متصفحك وشارك مستندك.", "Maktab on the web — edit in your browser and share a document.", False)}</h1>
+        <p class="hero-lead">{tr("افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف PDF في المتصفح دون تثبيت شيء، وشارك وثيقة واحدة برابط محمي عندما تحتاج إلى مراجعة الآخرين. لا يمكن لأحد التسجيل بعد.", "Open a document, sheet, deck, diagram, or PDF in your browser without installing anything, and share one document by link when others need to review it. Nobody can sign up yet.")}</p>
+        <ul class="hero-facts">
+          <li>{tr("لا حاجة للتثبيت لفتح الملفات", "Edit in a browser without installing")}</li>
+          <li>{tr("مشاركة مستندات لا تخزين سحابي", "Share documents, not a cloud drive")}</li>
+          <li>{tr("قيد التطوير، غير متاح بعد", "In development, not open yet")}</li>
+        </ul>
       </div>
     </section>
 

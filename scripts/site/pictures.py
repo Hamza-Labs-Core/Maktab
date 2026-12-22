@@ -16,6 +16,7 @@ from PIL import Image, ImageStat
 HERE = Path(__file__).resolve().parent
 IMG_DIR = HERE / "img"
 APPS = ("Nosos", "Jadawel", "Shara2e7", "Rosoom", "Wathaeq")
+WEB_SLOTS = ("web-launcher", "web-nosos", "web-jadawel", "web-shara2e7", "web-presenter", "web-rosoom", "web-wathaeq")
 
 
 def artifact(app: str, number: str | None) -> ZipFile:
@@ -61,11 +62,25 @@ def main() -> None:
     parser.add_argument("--check", action="store_true", help="Validate without writing files")
     parser.add_argument("--app", action="append", choices=APPS, help="Limit to specific app(s)")
     parser.add_argument("--artifact", action="append", default=[], metavar="App=ID")
+    parser.add_argument("--web-artifact", metavar="ID", help="Import web-captures CI artifact from Hamza-Labs-Core/Maktab")
+    parser.add_argument("--web-slot", action="append", choices=WEB_SLOTS, help="Limit web capture import to specific slot(s)")
     args = parser.parse_args()
 
     pins = dict(pair.split("=", 1) for pair in args.artifact)
-    selected = args.app or list(pins.keys()) or list(APPS)
+    selected = args.app or list(pins.keys()) or ([] if args.web_artifact else list(APPS))
     pending: dict[Path, bytes] = {}
+
+    if args.web_artifact:
+        url = f"repos/Hamza-Labs-Core/Maktab/actions/artifacts/{args.web_artifact}/zip"
+        with ZipFile(BytesIO(subprocess.check_output(["gh", "api", url]))) as archive:
+            for slot in (args.web_slot or list(WEB_SLOTS)):
+                for lang in ("ar", "en"):
+                    for mode in ("dark", "light"):
+                        im = extract_image(archive, f"{slot}-{lang}-{mode}.png")
+                        if im is not None:
+                            pending[IMG_DIR / f"{slot}-{lang}-{mode}.webp"] = encode_verified(
+                                im, f"{slot}-{lang}-{mode}", mode
+                            )
 
     for app in selected:
         slug = app.lower()
