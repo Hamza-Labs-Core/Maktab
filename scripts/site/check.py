@@ -154,6 +154,35 @@ IMG_CHECK_JS = """async ([theme, dpr, pending2x, fileWidths]) => {
 }"""
 
 
+MOBILE_LAYOUT_JS = """() => {
+  const issues = [];
+  const grid = document.querySelector('.hero-grid');
+  if (grid && grid.children.length >= 2) {
+    const gr = grid.getBoundingClientRect();
+    const r0 = grid.children[0].getBoundingClientRect();
+    const r1 = grid.children[1].getBoundingClientRect();
+    if (r1.top < r0.bottom - 2) {
+      issues.push(`hero-not-stacked: r0.bottom=${r0.bottom.toFixed(1)} r1.top=${r1.top.toFixed(1)}`);
+    }
+    if (r0.width < gr.width * 0.85 || r1.width < gr.width * 0.85) {
+      issues.push(`hero-child-narrow: grid=${gr.width.toFixed(1)} r0=${r0.width.toFixed(1)} r1=${r1.width.toFixed(1)}`);
+    }
+  }
+  for (const pill of document.querySelectorAll('.eyebrow, .dev-pill, .version-pill, .nav-dev-tag, .status-tag')) {
+    const st = getComputedStyle(pill);
+    if (st.display === 'none' || st.visibility === 'hidden' || !pill.getClientRects().length || pill.closest('[hidden]')) continue;
+    const pr = pill.getBoundingClientRect();
+    const lh = parseFloat(st.lineHeight) || (parseFloat(st.fontSize) * 1.4);
+    const padY = (parseFloat(st.paddingTop) || 0) + (parseFloat(st.paddingBottom) || 0) + (parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.borderBottomWidth) || 0);
+    const maxH = lh * 2.25 + padY + 2;
+    if (pr.height > maxH) {
+      issues.push(`pill-too-tall:${pill.className} h=${pr.height.toFixed(1)} > max=${maxH.toFixed(1)} text=${pill.innerText.trim().slice(0, 40)}`);
+    }
+  }
+  return issues;
+}"""
+
+
 def head(url: str) -> None:
     status = subprocess.check_output(
         [
@@ -223,6 +252,7 @@ def check_iso() -> None:
     assert apps.iso("على bareed.hamzalabs.dev.") == 'على <bdi dir="ltr">bareed.hamzalabs.dev</bdi>.'
     assert apps.iso("سيظهر مثبّت Maktab Setup هنا.") == 'سيظهر مثبّت <bdi dir="ltr">Maktab Setup</bdi> هنا.'
     assert apps.iso("يدعم Microsoft 365 وProton Mail Bridge.") == 'يدعم <bdi dir="ltr">Microsoft 365</bdi> و<bdi dir="ltr">Proton Mail Bridge</bdi>.'
+    assert apps.iso("بأنماط مثل *reservation* أو invoice-??.pdf.") == 'بأنماط مثل <bdi dir="ltr">*reservation*</bdi> أو <bdi dir="ltr">invoice-??.pdf</bdi>.'
     hostile = "A+" + "++" * 50_000 + "!"
     t0 = time.perf_counter()
     out = apps.iso(hostile)
@@ -232,9 +262,10 @@ def check_iso() -> None:
 
 
 def check_arabic_bidi() -> None:
-    """Ensure Arabic pages wrap leading-dot extensions and multi-word Latin names in <bdi dir='ltr'>."""
+    """Ensure Arabic pages wrap leading-dot extensions, wildcard patterns, and multi-word Latin names in <bdi dir='ltr'>."""
     dot_re = re.compile(r"(?<![A-Za-z0-9_])\.[A-Za-z]{2,}")
     multi_latin_re = re.compile(r"\b[A-Za-z][A-Za-z0-9._+-]*(?:\s+[A-Za-z0-9][A-Za-z0-9._+-]*)+\b")
+    wildcard_re = re.compile(r"[*?]")
 
     class BidiScanner(HTMLParser):
         def __init__(self, is_bilingual: bool):
@@ -277,6 +308,9 @@ def check_arabic_bidi() -> None:
             m2 = multi_latin_re.search(txt)
             if m2:
                 self.hits.append(f"unwrapped-latin:{m2.group(0)!r} in {txt!r}")
+            m3 = wildcard_re.search(txt)
+            if m3:
+                self.hits.append(f"unwrapped-wildcard:{m3.group(0)!r} in {txt!r}")
 
     ar_pages = [p for p in SITES_DIR.rglob("ar/index.html")] + list(SITE.rglob("*.html"))
     for p in ar_pages:
@@ -373,6 +407,9 @@ def browser_checks() -> None:
                             assert resp.status == 200, (route, resp.status)
                             assert not errors, (route, errors)
                             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (route, lang, theme, width, dpr)
+                            if dpr == 1 and width in (390, 768):
+                                m_issues = page.evaluate(MOBILE_LAYOUT_JS)
+                                assert not m_issues, (route, lang, theme, width, m_issues)
                             bad_imgs = page.evaluate(IMG_CHECK_JS, [theme, dpr, pending_list, file_widths])
                             assert not bad_imgs, (route, lang, theme, width, f"@{dpr}x", bad_imgs)
                             if dpr == 1 and width in (1440, 390):
@@ -447,6 +484,9 @@ def browser_checks() -> None:
                             assert not errors, (slug, sub, errors)
                             assert page.locator("html").get_attribute("lang") == lang
                             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (slug, lang, theme, width, dpr)
+                            if dpr == 1 and width in (390, 768):
+                                m_issues = page.evaluate(MOBILE_LAYOUT_JS)
+                                assert not m_issues, (slug, lang, theme, width, m_issues)
                             bad_imgs = page.evaluate(IMG_CHECK_JS, [theme, dpr, pending_list, file_widths])
                             assert not bad_imgs, (slug, lang, theme, width, f"@{dpr}x", bad_imgs)
                             if dpr == 1 and width in (1440, 390):

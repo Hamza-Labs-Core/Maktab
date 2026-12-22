@@ -126,9 +126,9 @@ APPS_BY_SLUG = {a["slug"]: a for a in APPS_META}
 STANDALONE_SLUGS = ("nosos", "jadawel", "shara2e7", "rosoom", "wathaeq")
 
 
-_LATIN_TOKEN = r"\.?[A-Za-z](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*"
-_CONT_TOKEN = r"[A-Za-z0-9](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*"
-_LATIN_RUN_RE = re.compile(rf"(?<![A-Za-z0-9_])({_LATIN_TOKEN}(?:(?: | · ){_CONT_TOKEN})*)")
+_LATIN_TOKEN = r"(?:\*|\.)?[A-Za-z](?:[A-Za-z0-9+/_:*?-]|\.(?=[A-Za-z0-9+/_:*?-]))*"
+_CONT_TOKEN = r"[A-Za-z0-9](?:[A-Za-z0-9+/_:*?-]|\.(?=[A-Za-z0-9+/_:*?-]))*"
+_LATIN_RUN_RE = re.compile(rf"(?<![A-Za-z0-9_*?])({_LATIN_TOKEN}(?:(?: | · ){_CONT_TOKEN})*)")
 
 
 def iso(ar_text: str) -> str:

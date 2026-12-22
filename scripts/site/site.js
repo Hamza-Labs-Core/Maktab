@@ -187,7 +187,7 @@
     return "https://" + safeSlug + ".hamzalabs.dev/" + (lang === "ar" ? "ar/" : "") + "?theme=" + state.theme;
   }
 
-  const LATIN_RUN_RE = /(\.?[A-Za-z](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*(?:(?: | · )[A-Za-z0-9](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*)*)/g;
+  const LATIN_RUN_RE = /((?:\*|\.)?[A-Za-z](?:[A-Za-z0-9+/_:*?-]|\.(?=[A-Za-z0-9+/_:*?-]))*(?:(?: | · )[A-Za-z0-9](?:[A-Za-z0-9+/_:*?-]|\.(?=[A-Za-z0-9+/_:*?-]))*)*)/g;
 
   function setBidiText(el, text, isAr) {
     if (!isAr) {
