@@ -335,7 +335,7 @@ fn pdf_thumbnail(
     let target = canvas_by_id(&format!("pdf-thumb-{}", slot.to_hex()))?;
     target.set_width(region.width);
     target.set_height(region.height);
-    target.set_attribute("data-painted", "true").ok()?;
+    target.remove_attribute("data-painted").ok()?;
     Some(target)
 }
 
@@ -1042,17 +1042,20 @@ impl EngineHost {
         let cache_stats = {
             let mut inner = self.0.borrow_mut();
             for tile in tiles {
-                let thumb = tile
-                    .thumbnail
-                    .then(|| pdf_thumbnail(tile.key.slot, tile.region))
-                    .flatten();
-                let canvas = if tile.thumbnail { &thumb } else { &canvas };
                 let key = TileCacheKey::new(tile.key, tile.region);
-                if let (Some(canvas), Some(cached)) =
-                    (canvas.as_ref(), inner.pdf_tile_cache.get_mut(&key))
-                {
-                    if compositor::draw_cached(canvas, cached, tile.canvas_x, tile.canvas_y).is_ok()
-                    {
+                if let Some(cached) = inner.pdf_tile_cache.get_mut(&key) {
+                    let target = if tile.thumbnail {
+                        pdf_thumbnail(tile.key.slot, tile.region)
+                    } else {
+                        canvas.clone()
+                    };
+                    if let Some(canvas) = target.filter(|canvas| {
+                        compositor::draw_cached(canvas, cached, tile.canvas_x, tile.canvas_y)
+                            .is_ok()
+                    }) {
+                        if tile.thumbnail {
+                            let _ = canvas.set_attribute("data-painted", "true");
+                        }
                         hits_drawn = hits_drawn.saturating_add(1);
                         continue;
                     }
@@ -1639,6 +1642,12 @@ impl EngineHost {
                                 match compositor::draw_and_retain(&canvas, &frame, payload, dx, dy)
                                 {
                                     Ok(cached) => {
+                                        if key.options
+                                            & maktab_protocol::web::pdf::TILE_OPT_THUMBNAIL
+                                            != 0
+                                        {
+                                            let _ = canvas.set_attribute("data-painted", "true");
+                                        }
                                         let bytes = (frame.stride as usize)
                                             .saturating_mul(frame.h as usize);
                                         let (live_bytes, peak_bytes, hits) = {

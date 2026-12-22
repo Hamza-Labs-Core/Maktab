@@ -258,10 +258,13 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await editor.inputValue(), "third");
     const chipShape = () => page.locator("#modeChip").evaluate(el => getComputedStyle(el).borderRadius);
     if (engine.name() === "chromium") await page.emulateMedia({ forcedColors: "active" });
+    const warnsOnLeave = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    assert.equal(await warnsOnLeave(), false);
     const cleanShape = await chipShape();
     await editor.fill("discard this draft");
     await page.locator("#modeChip.dirty").waitFor();
     assert.notEqual(await chipShape(), cleanShape);
+    assert.equal(await warnsOnLeave(), true);
     if (engine.name() === "chromium") await page.emulateMedia({ forcedColors: "none" });
     await page.locator("#btnCloseDoc").click();
     await dialog.getByText("Discard edits").click();

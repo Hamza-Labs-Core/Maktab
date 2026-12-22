@@ -358,6 +358,7 @@ for (const engine of [chromium, firefox, webkit]) {
     });
     await page.locator("#rosoomReadOnlySvgBanner").waitFor();
     assert.equal(await page.locator("#btnKeepTop").isVisible(), false);
+    assert.doesNotMatch(await page.locator("#modeChip").getAttribute("aria-label") ?? "", /Editing in your browser|التحرير في متصفحك/);
     const [svgCopy] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     assert.deepEqual(await readDownload(svgCopy), INERT_REMOTE_SVG);
     assert.match(svgCopy.suggestedFilename(), /\.svg$/);

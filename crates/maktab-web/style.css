@@ -2813,6 +2813,16 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
   height: auto;
   border: 0;
 }
+/* Fit the initial view. At an explicit zoom the tile surface uses CSS pixels. */
+.editor-view:has(#wathaeqViewer) #pdfViewport.pdf-zoomed {
+  max-width: none;
+  width: var(--pdf-width);
+}
+.editor-view:has(#wathaeqViewer) #pdfViewport.pdf-zoomed #engineCanvas {
+  max-height: none;
+  width: 100%;
+}
+.pdf-overlay { overflow: clip; }
 .editor-view:has(#wathaeqViewer) .editor-footer-bar { grid-area: 3 / 1 / 4 / -1; }
 
 /* Launcher */

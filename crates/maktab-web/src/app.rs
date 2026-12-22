@@ -458,6 +458,7 @@ pub fn AppShell() -> impl IntoView {
             let (pw, ph) = viewer.active_page_device_size();
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);
+            viewer.pan_by(0, 0);
             tiles = viewer.plan_active_tiles();
             viewer.append_thumbnails(&mut tiles);
             if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
@@ -473,13 +474,31 @@ pub fn AppShell() -> impl IntoView {
             pdf_page_live.set(msg);
         }
         if !tiles.is_empty() {
+            pdf_viewer.with_untracked(crate::wathaeq::views::mount_previews);
             engine_host.get_value().pdf_render_tiles(tiles, cw, ch);
         }
     };
     let handle_page_nav = move |outcome: PageNavOutcome| match outcome {
         PageNavOutcome::Selected(idx) => {
             pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
-            render_pdf_tiles();
+            pdf_viewer.update(|v| {
+                v.thumbnail_start = idx.saturating_sub(2).min(v.pages().len().saturating_sub(9));
+            });
+            request_animation_frame(move || {
+                if !is_pdf_document.get_untracked() {
+                    return;
+                }
+                if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                    if let Ok(Some(item)) = doc.query_selector("#pdfOrganizerList .active") {
+                        item.scroll_into_view();
+                    }
+                    if let Some(panel) = doc.get_element_by_id("enginePanel") {
+                        panel.set_scroll_top(0);
+                        panel.set_scroll_left(0);
+                    }
+                }
+                render_pdf_tiles();
+            });
         }
         PageNavOutcome::NeedPageMeta(idx) => {
             engine_host.get_value().pdf_page_meta(idx as u32);
@@ -2151,8 +2170,7 @@ pub fn AppShell() -> impl IntoView {
             || (is_rosoom_document.get() && rosoom_state.with(RosoomEditorState::can_edit))
             || (is_shara2e7_document.get()
                 && shara2e7_state.with(Shara2e7EditorState::is_editing_mode))
-            || (is_sheet_document.get()
-                && sheet_grid.with(|g| g.summary.as_ref().is_some_and(|s| s.editable)));
+            || (is_sheet_document.get() && sheet_grid.with(JadawelGridState::is_editable));
         semantics::mode(view.active, editing, editable.get())
     };
     let on_canvas_click = move |ev: ev::MouseEvent| {
@@ -3311,11 +3329,24 @@ pub fn AppShell() -> impl IntoView {
             None => label,
         }
     };
+    // Register only while a local draft would be lost on navigation.
+    Effect::new(move |_| {
+        if is_dirty.get() {
+            let handle = window_event_listener(ev::beforeunload, move |ev| {
+                if is_dirty.get_untracked() {
+                    ev.prevent_default();
+                }
+            });
+            on_cleanup(move || handle.remove());
+        }
+    });
     let mode_label = move || {
         if let Some(reason) = save_reason() {
             reason
         } else if is_dirty.get() {
             strings.get().status_dirty
+        } else if !can_resume.get() {
+            strings.get().read_only
         } else {
             strings.get().local_only
         }
@@ -3827,6 +3858,7 @@ pub fn AppShell() -> impl IntoView {
                                 class:scene-canvas-stage=move || is_rosoom_document.get() || is_shara2e7_document.get()
                                 class:slide-stage=move || is_shara2e7_document.get()
                                 id="pdfViewport"
+                                class:pdf-zoomed=move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON)
                                 dir="ltr"
                                 tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
                                 on:pointerdown=move |ev: ev::PointerEvent| {

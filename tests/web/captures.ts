@@ -283,6 +283,18 @@ async function main() {
         }
         await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-wathaeq-${tag}.png`) });
+        if (theme === "dark") {
+          await page.emulateMedia({ media: "print" });
+          for (const selector of ["#engineCanvas", ".pdf-thumbnail"]) {
+            assert.equal(await page.locator(selector).first().evaluate(el => getComputedStyle(el).filter), "none");
+          }
+          await page.emulateMedia({ media: "screen" });
+        }
+        await page.locator("#pdfZoomIn").click();
+        await page.locator("#pdfViewport.pdf-zoomed").waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: join(outDir, `web-wathaeq-zoom-${tag}.png`) });
         await closeIfOpen(page);
 
         await comparisons(await context.newPage(), tag, theme);

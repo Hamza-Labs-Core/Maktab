@@ -61,6 +61,46 @@ pub struct WathaeqViewActions {
     pub scrub_pdf_unlock_value: StoredValue<Box<dyn Fn()>, LocalStorage>,
 }
 
+/// Keep buttons, focus and open menus stable while moving the bounded preview window.
+pub fn mount_previews(viewer: &WathaeqViewerState) {
+    let Some(d) = doc() else { return };
+    let Some(list) = d.get_element_by_id("pdfOrganizerList") else {
+        return;
+    };
+    let start = viewer.thumbnail_start;
+    let previous = list
+        .get_attribute("data-window")
+        .and_then(|s| s.parse::<usize>().ok());
+    if previous == Some(start) {
+        return;
+    }
+    if let Some(old) = previous {
+        for (index, page) in viewer.pages().iter().enumerate().skip(old).take(9) {
+            if !(start..start + 9).contains(&index) {
+                if let Some(canvas) =
+                    d.get_element_by_id(&format!("pdf-thumb-{}", page.slot.to_hex()))
+                {
+                    canvas.remove();
+                }
+            }
+        }
+    }
+    for page in viewer.pages().iter().skip(start).take(9) {
+        let key = page.slot.to_hex();
+        let id = format!("pdf-thumb-{key}");
+        if d.get_element_by_id(&id).is_none() {
+            if let Ok(Some(button)) =
+                list.query_selector(&format!(r#"[data-slot-id="{key}"] .pdf-page-select"#))
+            {
+                let canvas = mk(&d, "canvas", "pdf-thumbnail", &id);
+                attr(&canvas, "aria-hidden", "true");
+                let _ = button.insert_before(&canvas, button.first_child().as_ref());
+            }
+        }
+    }
+    attr(&list, "data-window", &start.to_string());
+}
+
 fn doc() -> Option<Document> {
     web_sys::window()?.document()
 }
@@ -911,7 +951,6 @@ pub fn WathaeqViewerView(
                         v.active_slot,
                         v.pages().to_vec(),
                         v.total_pages() as usize,
-                        v.thumbnail_start,
                     )
                 })
             });
@@ -921,7 +960,9 @@ pub fn WathaeqViewerView(
                 };
                 let s = strings.get();
                 let loc = locale.get();
-                let (can_org, active_slot, pages, total, start) = organizer_state.get();
+                let (can_org, active_slot, pages, total) = organizer_state.get();
+                let start = pdf_viewer.with_untracked(|v| v.thumbnail_start);
+                attr(&org_list, "data-window", &start.to_string());
                 let mut previews: std::collections::BTreeMap<_, _> = pages
                     .iter()
                     .skip(start)
@@ -1180,6 +1221,41 @@ pub fn PdfOverlayView(
             return;
         };
         let host_el: Element = host.into();
+        let (pw, ph, x, y, cw, ch, dpr) = pdf_viewer.with(|v| {
+            let (pw, ph) = v.active_page_device_size();
+            (
+                pw,
+                ph,
+                v.scroll_x,
+                v.scroll_y,
+                pw.min(v.viewport_w).max(1),
+                ph.min(v.viewport_h).max(1),
+                v.dpr.max(1.),
+            )
+        });
+        if let Some(stage) = d
+            .get_element_by_id("pdfViewport")
+            .and_then(|el| el.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = stage
+                .style()
+                .set_property("--pdf-width", &format!("{}px", f64::from(cw) / dpr));
+        }
+        // Overlay coordinates are full-page percentages. The canvas contains only a bounded slice.
+        let project = |left: f64, top: f64, width: f64, height: f64| {
+            let l = (left * f64::from(pw) - 100. * f64::from(x)) / f64::from(cw);
+            let t = (top * f64::from(ph) - 100. * f64::from(y)) / f64::from(ch);
+            let w = width * f64::from(pw) / f64::from(cw);
+            let h = height * f64::from(ph) / f64::from(ch);
+            (l < 100. && t < 100. && l + w > 0. && t + h > 0.).then(|| {
+                (
+                    format!("{l:.3}%"),
+                    format!("{t:.3}%"),
+                    format!("{w:.3}%"),
+                    format!("{h:.3}%"),
+                )
+            })
+        };
         let (slot, rot, links) = pdf_viewer.with(|v| {
             (
                 v.active_slot,
@@ -1197,10 +1273,11 @@ pub fn PdfOverlayView(
         let mut bag = Listeners::default();
 
         for b in boxes {
-            let left = format!("{:.3}%", b.left_pct);
-            let top = format!("{:.3}%", b.top_pct);
-            let width = format!("{:.3}%", b.width_pct);
-            let height = format!("{:.3}%", b.height_pct);
+            let Some((left, top, width, height)) =
+                project(b.left_pct, b.top_pct, b.width_pct, b.height_pct)
+            else {
+                continue;
+            };
             let sp = mk(
                 &d,
                 "span",
@@ -1219,10 +1296,11 @@ pub fn PdfOverlayView(
 
         for link in links {
             let (x0, y0, x1, y1) = link.rect.rotated_unit(rot);
-            let left = format!("{:.3}%", (x0 * 100.0).clamp(0.0, 100.0));
-            let top = format!("{:.3}%", (y0 * 100.0).clamp(0.0, 100.0));
-            let width = format!("{:.3}%", ((x1 - x0) * 100.0).clamp(4.0, 100.0));
-            let height = format!("{:.3}%", ((y1 - y0) * 100.0).clamp(3.0, 100.0));
+            let Some((left, top, width, height)) =
+                project(x0 * 100., y0 * 100., (x1 - x0) * 100., (y1 - y0) * 100.)
+            else {
+                continue;
+            };
             let link_id = link.id.to_string();
 
             match link.kind {

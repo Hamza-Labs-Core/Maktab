@@ -551,6 +551,40 @@ function assertPdfTelemetryRedacted(log: string[]) {
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
+  test(name + " zoom and pan project PDF highlights and links into the same tile slice", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await openApp(browser, origin);
+    await page.setViewportSize({width:1440, height:900});
+    await openPdf(page, "zoom.pdf", makeFlatePdf([{ content: asciiTextOps(90, 460, 18, "Agreement"),
+      extraDict: "/Annots [7 0 R]" }], [[7, Buffer.from("<< /Type /Annot /Subtype /Link /Rect [90 390 190 415] /A << /S /URI /URI (https://example.org/) >> >>")]]));
+    await page.locator('#wathaeqViewer[data-pdf-pages="1"]:not([data-pdf-tiles="0"])').waitFor();
+    await page.locator("#pdfSearchInput").fill("Agreement");
+    await page.locator(".pdf-highlight").first().waitFor();
+    await page.locator(".pdf-link-safe").first().waitFor();
+    const geometry = () => page.evaluate(() => {
+      const canvas = document.querySelector("#engineCanvas")!.getBoundingClientRect();
+      const y = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().top - canvas.top;
+      return { width: canvas.width, mark: y(".pdf-highlight"), link: y(".pdf-link-safe") };
+    });
+    const initial = await geometry();
+    await page.locator("#pdfZoomIn").click();
+    await page.locator('#engineCanvas[width="765"]').waitFor();
+    const zoom = await geometry();
+    assert.ok(zoom.width > initial.width * 1.2);
+    for (const key of ["mark", "link"] as const)
+      assert.ok(Math.abs(zoom[key] / zoom.width - initial[key] / initial.width) < 0.01);
+    await page.locator("#pdfZoomIn").click();
+    await page.locator("#pdfZoomIn").click();
+    await page.locator('#engineCanvas[height="1280"]').waitFor();
+    const before = await geometry();
+    await page.locator("#pdfViewport").press("ArrowDown");
+    const after = await geometry();
+    for (const key of ["mark", "link"] as const)
+      assert.ok(Math.abs(before[key] - after[key] - 256) < 2, key);
+  });
+
   test(name + " Wathaeq viewer: Arabic IME search, RTL axes, page jump, organizer, save/reopen and RGBA fallback", async t => {
     const { state, origin } = await serve(t);
     const browser = await engine.launch();
@@ -567,9 +601,29 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-pages="12"]:not([data-pdf-tiles="0"])').waitFor();
     const organizer = page.locator("#pdfOrganizer");
     await organizer.locator('[data-page-index="0"] canvas[data-painted]').waitFor();
+    const first = organizer.locator('[data-page-index="0"] canvas');
+    assert.ok(await first.evaluate((c: HTMLCanvasElement) => {
+      const pixels = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+      return new Set(new Uint32Array(pixels.data.buffer)).size > 1;
+    }));
+    await organizer.evaluate(el => {
+      new MutationObserver(changes => {
+        for (const {target} of changes) {
+          const canvas = target as HTMLCanvasElement;
+          if (!canvas.hasAttribute("data-painted")) continue;
+          const rgba = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+          if (!rgba.some(x => x !== 0)) el.setAttribute("data-blank", "true");
+        }
+      }).observe(el, { attributes: true, subtree: true, attributeFilter: ["data-painted"] });
+    });
+    const toggle = organizer.locator('[data-page-index="0"] summary');
+    await toggle.click();
+    await toggle.focus();
     await organizer.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await organizer.locator('[data-page-index="11"] canvas[data-painted]').waitFor();
     assert.ok(await organizer.locator("canvas").count() <= 9);
+    assert.ok(await toggle.evaluate(el => el === document.activeElement && el.parentElement!.hasAttribute("open")));
+    await toggle.evaluate(el => el.parentElement!.removeAttribute("open"));
     await organizer.evaluate(el => { el.scrollTop = 0; });
     await organizer.locator('[data-page-index="0"] canvas[data-painted]').waitFor();
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-label"), "A-1");
@@ -618,6 +672,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await pageInput.fill("١٢");
     await pageInput.press("Enter");
     await page.locator('#wathaeqViewer[data-pdf-page="12"]').waitFor();
+    await organizer.locator('[data-page-index="11"] canvas[data-painted]').waitFor();
+    assert.ok(await organizer.evaluate(el => el.scrollTop > 0));
     await pageInput.fill("12");
     await pageInput.press("Enter");
     await page.locator('#wathaeqViewer[data-pdf-page="12"]').waitFor();
@@ -646,6 +702,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"] .pdf-rotate-cw').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"][data-rotation="180"]').waitFor();
+    await organizer.locator('[data-page-index="1"] canvas[data-painted]').waitFor();
+    assert.equal(await organizer.getAttribute("data-blank"), null);
 
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] .pdf-delete-page').click();
