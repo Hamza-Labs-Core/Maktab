@@ -23,7 +23,33 @@ use maktab_protocol::{ActorId, DocumentRole, HomeRegion};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// Authenticated session context verified on socket upgrade and rechecked on every admission.
+/// Reference to the backing login session whose logout, revocation, or expiry must cut off
+/// an open collaboration socket immediately on recheck and inside commit transactions.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AuthSessionRef {
+    /// Web session backed by `web_sessions.session_id` (S04-01).
+    WebSession(Uuid),
+    /// Native device grant family backed by `grant_families.id` + `devices` (S04-02).
+    NativeFamily(Uuid),
+}
+
+impl AuthSessionRef {
+    pub const fn kind_str(self) -> &'static str {
+        match self {
+            Self::WebSession(_) => "web",
+            Self::NativeFamily(_) => "native",
+        }
+    }
+
+    pub const fn id(self) -> Uuid {
+        match self {
+            Self::WebSession(id) | Self::NativeFamily(id) => id,
+        }
+    }
+}
+
+/// Authenticated session context verified on socket upgrade and rechecked on every admission
+/// and periodic idle tick.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthenticatedSession {
     pub session_id: Uuid,
@@ -34,6 +60,14 @@ pub struct AuthenticatedSession {
     pub bound_peer: PeerId,
     pub acl_generation: u64,
     pub restore_generation: Uuid,
+    /// Authoritative earliest access deadline in Unix milliseconds (minimum of
+    /// `workspace_members.expires_at` and login-session `idle_until`/`absolute_until`).
+    /// Matches `drive/acl.rs` `MemberRow::is_current`: valid strictly while `now_ms < expires_at_ms`.
+    pub expires_at_ms: Option<u64>,
+    /// Optional backing login session (`web_sessions` or `grant_families`) verified against
+    /// PostgreSQL on periodic rechecks and inside atomic WAL commits so logout or device
+    /// revocation cuts off open sockets promptly.
+    pub auth_session: Option<AuthSessionRef>,
     /// True for watermarked view-only link sessions (disallowed from CRDT rooms).
     pub tile_only: bool,
     /// True if the session has been explicitly revoked.
@@ -45,6 +79,25 @@ impl AuthenticatedSession {
         matches!(self.role, DocumentRole::Owner | DocumentRole::Editor)
             && !self.tile_only
             && !self.revoked
+    }
+
+    /// Returns `true` when `now_ms` has reached or passed `expires_at_ms` (matching
+    /// `drive/acl.rs` `MemberRow::is_current` where `now < expires_at`).
+    pub const fn is_expired_at(&self, now_ms: u64) -> bool {
+        match self.expires_at_ms {
+            Some(exp) => now_ms >= exp,
+            None => false,
+        }
+    }
+
+    /// Tighten the session's access deadline if a stricter deadline is observed from the DB.
+    pub fn tighten_deadline(&mut self, deadline_ms: Option<u64>) {
+        if let Some(d) = deadline_ms {
+            self.expires_at_ms = Some(match self.expires_at_ms {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        }
     }
 }
 
@@ -130,11 +183,13 @@ pub struct AdmissionOutcome {
     pub outbox_event_id: Option<Uuid>,
 }
 
-/// Check that `session` is currently authorized for `room` (read or write).
-pub fn authorize_session_for_room(
+/// Check that `session` is currently authorized for `room` (read or write), optionally
+/// enforcing `session.expires_at_ms` against `now_ms`.
+pub fn authorize_session_for_room_at(
     session: &AuthenticatedSession,
     room: &RoomRow,
     require_write: bool,
+    now_ms: Option<u64>,
 ) -> Result<(), WireErrorCode> {
     if session.request_region != room.scope.region || session.scope.region != room.scope.region {
         return Err(WireErrorCode::RegionMismatch);
@@ -152,6 +207,7 @@ pub fn authorize_session_for_room(
         return Err(WireErrorCode::Denied);
     }
     if session.revoked
+        || now_ms.is_some_and(|t| session.is_expired_at(t))
         || session.acl_generation != room.acl_generation
         || session.restore_generation != room.restore_generation
     {
@@ -161,6 +217,15 @@ pub fn authorize_session_for_room(
         return Err(WireErrorCode::Denied);
     }
     Ok(())
+}
+
+/// Check that `session` is currently authorized for `room` (read or write).
+pub fn authorize_session_for_room(
+    session: &AuthenticatedSession,
+    room: &RoomRow,
+    require_write: bool,
+) -> Result<(), WireErrorCode> {
+    authorize_session_for_room_at(session, room, require_write, None)
 }
 
 /// Reconstruct a disposable checkpoint at `base_stamp` from the room's base checkpoint +
@@ -295,8 +360,27 @@ pub fn admit_offer_pair(
         outbox_event_id: None,
     };
 
-    // 1. Session, workspace, region, role, peer binding, restore-fence, and codec/epoch checks.
-    if let Err(code) = authorize_session_for_room(session, room, true) {
+    // 1. Session, workspace, region, role, peer binding, deadline, live actor/login-session
+    //    check, restore-fence, and codec/epoch checks — all BEFORE receipt deduplication so
+    //    expired or logged-out sessions are denied even on duplicate-receipt retries!
+    let actor_access =
+        match wal.check_actor_access(room.scope, session.actor_id, session.auth_session) {
+            Ok(st) => st,
+            Err(code) => {
+                emit_validate(room, "rejected", code.as_str());
+                return reject(code);
+            }
+        };
+    if !actor_access.allowed
+        || actor_access
+            .effective_expires_at_ms
+            .is_some_and(|exp| actor_access.now_ms >= exp)
+    {
+        emit_validate(room, "rejected", WireErrorCode::Revoked.as_str());
+        return reject(WireErrorCode::Revoked);
+    }
+    if let Err(code) = authorize_session_for_room_at(session, room, true, Some(actor_access.now_ms))
+    {
         emit_validate(room, "rejected", code.as_str());
         return reject(code);
     }
@@ -507,6 +591,7 @@ pub fn admit_offer_pair(
             expected_policy_rev: current_policy_rev,
             op_id: offer.op_id,
             actor_id: session.actor_id,
+            auth_session: session.auth_session,
             peer: offer.peer,
             peer_counter: effective_counter,
             peer_clock: verified.authorship.peer_end_clock,

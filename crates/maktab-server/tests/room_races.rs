@@ -16,10 +16,11 @@ use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, KeyId, OperationId, TenantId, WorkspaceId,
 };
 use maktab_server::collab::{
-    upload_and_verify_checkpoint, validate_ws_upgrade, AuthenticatedSession, CheckpointCutKind,
-    CollabSocketSession, CompactionConfig, InMemoryCheckpointBlobStore, InMemoryRoomWalStore,
-    RoomActor, RoomCipherKey, RoomOutbound, RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard,
-    UpgradeAuth, WalFault, WsMessage, WsUpgradeRequest, ACCESS_RECHECK_INTERVAL_MS,
+    upload_and_verify_checkpoint, validate_ws_upgrade, validate_ws_upgrade_at, AuthSessionRef,
+    AuthenticatedSession, CheckpointCutKind, CollabSocketSession, CompactionConfig,
+    InMemoryCheckpointBlobStore, InMemoryRoomWalStore, RoomActor, RoomCipherKey, RoomOutbound,
+    RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, UpgradeAuth, WalFault, WsMessage,
+    WsUpgradeRequest, ACCESS_RECHECK_INTERVAL_MS,
 };
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -152,6 +153,8 @@ fn make_session(
         bound_peer: PeerId(peer),
         acl_generation: 1,
         restore_generation: Uuid::nil(),
+        expires_at_ms: None,
+        auth_session: None,
         tile_only: false,
         revoked: false,
     }
@@ -1364,4 +1367,203 @@ fn bounded_subscriber_and_room_memory_paged_replay_and_socket_unregister() {
     let _ = sock1.on_message(WsMessage::Close, 10_200, &mut room, &OsRandom);
     assert_eq!(room.subscriber_count(), 0);
     assert_eq!(room.room_queued_bytes(), 0);
+}
+
+#[test]
+fn guest_expiry_and_login_session_revocation_cut_off_idle_sockets_and_deny_retries_and_commits() {
+    let (scope, _key, wal, mut room) =
+        setup_room(41, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    // Unexpired editor (no expiry), time-limited guest (expires at t = 15_000), and web-session user.
+    let mut editor = make_session(scope, 1, 1, 41, DocumentRole::Editor);
+    let mut guest = make_session(scope, 2, 2, 42, DocumentRole::Editor);
+    let mut web_user = make_session(scope, 3, 3, 43, DocumentRole::Editor);
+    let web_sid = Uuid::from_u128(0xABCD_0001);
+    guest.expires_at_ms = Some(15_000);
+    web_user.auth_session = Some(AuthSessionRef::WebSession(web_sid));
+    editor.expires_at_ms = None;
+
+    wal.set_member_access(scope, editor.actor_id, true, None);
+    wal.set_member_access(scope, guest.actor_id, true, Some(15_000));
+    wal.set_member_access(scope, web_user.actor_id, true, None);
+    wal.set_auth_session_deadline(AuthSessionRef::WebSession(web_sid), 50_000);
+
+    let (mut editor_sock, _) = connect_hello(&mut room, editor.clone(), Codec::LoroV1, 0);
+    let (mut guest_sock, _) = connect_hello(&mut room, guest.clone(), Codec::LoroV1, 0);
+    let (mut web_sock, _) = connect_hello(&mut room, web_user.clone(), Codec::LoroV1, 0);
+
+    // 1. Before expiry (t = 12_000): guest commits edit 1 cleanly!
+    let mut guest_eng = open_engine(
+        EngineConfig {
+            doc_id: scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: guest.bound_peer,
+            manifest: Digest([0x44; 32]),
+        },
+        caps,
+    )
+    .unwrap();
+    let g_origin = LocalOrigin {
+        doc_id: scope.doc_id,
+        account_id: guest.actor_id,
+        peer: guest.bound_peer,
+        action_group: Uuid::from_u128(1),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    let b1 = guest_eng
+        .transact(
+            g_origin,
+            Intent::SetMetadata {
+                key: String::from("guest_ok"),
+                value: Some(String::from("before_expiry")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let r1 = room.handle_client_offer(guest.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        r1.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // 2. Expiry between validation and commit (`ExpireActorBeforeCommit`) writes ZERO WAL/receipt/outbox rows!
+    let b2 = guest_eng
+        .transact(
+            g_origin,
+            Intent::SetMetadata {
+                key: String::from("guest_raced"),
+                value: Some(String::from("must_not_commit")),
+            },
+        )
+        .unwrap();
+    let o2 = OfferMetadata::from_parts(
+        b2.op_id,
+        b2.peer,
+        b2.base.clone(),
+        serde_json::to_vec(&b2.intent).unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    wal.set_fault(Some(WalFault::ExpireActorBeforeCommit));
+    let r_race = room.handle_client_offer(guest.session_id, &o2, &b2.raw, 2, &OsRandom);
+    assert!(matches!(
+        r_race.first(),
+        Some(RoomOutbound::Control(FrameBody::Error(e)))
+            if e.code == WireErrorCode::Revoked
+    ));
+    assert_eq!(room.room().head_lsn, 1);
+    assert_eq!(wal.receipt_count(scope), 1);
+
+    // 3. Advance clock past guest expiry WITHOUT bumping acl_epoch:
+    //    idle guest socket is cut off within ACCESS_RECHECK_INTERVAL_MS (1 s), while unexpired
+    //    editor stays open and healthy!
+    wal.advance_clock_ms(6_000); // now = 16_000 >= 15_000
+    let guest_tick = guest_sock.on_tick(15_000 + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+    assert!(guest_tick.contains(&WsMessage::Close));
+    assert!(guest_sock.is_closed());
+    assert!(room.subscriber(guest.session_id).is_none());
+
+    // Unexpired editor stays open!
+    let editor_tick = editor_sock.on_tick(15_000 + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+    assert!(!editor_tick.contains(&WsMessage::Close));
+    assert!(!editor_sock.is_closed());
+
+    // 4. After expiry: upgrade, HELLO, NEED, PRESENCE, OFFER, AND duplicate-receipt retry ALL denied!
+    let expired_upgrade = WsUpgradeRequest {
+        tls: true,
+        host_region: HomeRegion::MeKsa,
+        subprotocol: String::from(COLLAB_SUBPROTOCOL),
+        auth: UpgradeAuth::NativeDpop {
+            dpop_verified: true,
+        },
+        session: guest.clone(),
+    };
+    assert_eq!(
+        validate_ws_upgrade_at(&expired_upgrade, room.room(), Some(16_000)),
+        Err(WireErrorCode::Revoked)
+    );
+    let hello_denied = room.handle_hello(
+        guest.clone(),
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: guest.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    assert!(hello_denied.iter().any(|m| matches!(
+        m,
+        RoomOutbound::Control(FrameBody::Error(e)) if e.code == WireErrorCode::Revoked
+    )));
+    // Duplicate-receipt retry of already-committed `o1` MUST be denied after expiry!
+    let retry_denied = room.handle_client_offer(guest.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        retry_denied.first(),
+        Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::Revoked
+    ));
+
+    // 5. Web session logout cuts off idle `web_sock` on the 1 s recheck even without acl_epoch bump!
+    wal.revoke_auth_session(AuthSessionRef::WebSession(web_sid));
+    let web_tick = web_sock.on_tick(15_000 + ACCESS_RECHECK_INTERVAL_MS * 2, &mut room);
+    assert!(web_tick.contains(&WsMessage::Close));
+    assert!(web_sock.is_closed());
+    assert!(room.subscriber(web_user.session_id).is_none());
+    assert!(!editor_sock.is_closed());
+}
+
+#[test]
+fn permanently_deleted_item_cuts_off_idle_readers_and_denies_all_operations() {
+    let (scope, _key, wal, mut room) =
+        setup_room(42, Codec::LoroV1, TestRoomPolicyGuard::permissive());
+    let viewer = make_session(scope, 1, 1, 51, DocumentRole::Viewer);
+    let (mut viewer_sock, _) = connect_hello(&mut room, viewer.clone(), Codec::LoroV1, 0);
+    assert!(!viewer_sock.is_closed());
+
+    // Permanently delete backing Drive item while viewer is idle -> 1 s tick MUST cut off with Denied!
+    wal.delete_item(scope);
+    let tick_out = viewer_sock.on_tick(10_000 + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+    assert!(tick_out.contains(&WsMessage::Close));
+    assert!(viewer_sock.is_closed());
+    assert!(room.subscriber(viewer.session_id).is_none());
+
+    let has_denied = tick_out.iter().any(|m| {
+        if let WsMessage::Binary(b) = m {
+            matches!(
+                decode_frame(b, Some(scope.doc_id)).map(|f| f.body),
+                Ok(FrameBody::Error(e)) if e.code == WireErrorCode::Denied
+            )
+        } else {
+            false
+        }
+    });
+    assert!(has_denied, "deleted item must emit ERROR(Denied)");
+
+    // Reconnect attempt fails closed with Denied.
+    let (_, reconn_out) = connect_hello(&mut room, viewer, Codec::LoroV1, 0);
+    assert!(reconn_out.contains(&WsMessage::Close));
 }

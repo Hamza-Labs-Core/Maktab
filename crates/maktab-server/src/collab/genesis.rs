@@ -9,6 +9,9 @@
 //! 5. Commits `(source, manifest, genesis_checkpoint, projection_digest)` atomically;
 //!    refuses partial publication if any stage fails or is interrupted.
 
+use crate::collab::crypto::{
+    open_collab_payload_with_dek, seal_collab_payload, CollabPayloadKind, RoomCipherKey,
+};
 use maktab_collab::engine::{EngineCapabilities, EngineConfig};
 use maktab_collab::identity::GENESIS_PEER_ID;
 use maktab_collab::open_engine;
@@ -17,13 +20,23 @@ use maktab_collab::preservation::manifest::manifest_digest;
 use maktab_collab::preservation::projection::{build_export, plan_export, ProjectionRequest};
 use maktab_collab::preservation::verify::verify_export;
 use maktab_collab::semantic::SemanticDoc;
+use maktab_crypto::{OsRandom, SecureRandom};
 use maktab_protocol::collab::{
     ActionSource, Artifact, BlobId, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest,
-    Intent, LocalOrigin, Manifest, NativeKind, COLLAB_SCHEMA_VERSION,
+    Intent, LocalOrigin, Manifest, NativeKind, Stamp, COLLAB_SCHEMA_VERSION,
 };
-use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, TenantId, WorkspaceId};
+use maktab_protocol::{
+    ActorId, DocumentId, DocumentRole, HomeRegion, KeyId, TenantId, WorkspaceId,
+};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
+
+/// Redacted non-sensitive placeholder written to `collab_manifests.manifest_json` (which was
+/// created `jsonb NOT NULL` in merged migration `0501_collab_genesis.sql`) while the real
+/// manifest payload (which can include user-authored native ZIP part/sheet paths) is sealed
+/// in `collab_manifests.encrypted_manifest` under `dek_id`.
+pub const SEALED_MANIFEST_MARKER_JSON: &str = r#"{"sealed":true,"version":1}"#;
 
 /// Parameterized SQL statements executed inside one PostgreSQL transaction by a regional
 /// `GenesisStore` adapter (`0501_collab_genesis.sql` + `0502_collab_log.sql`).
@@ -43,26 +56,26 @@ SELECT native_kind, sha256, byte_len, storage_key, \
 pub const INSERT_COLLAB_MANIFEST_SQL: &str = "\
 INSERT INTO collab_manifests \
     (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, \
-     manifest_ver, baseline_digest, manifest_json) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, ($8::text)::jsonb) \
+     manifest_ver, baseline_digest, manifest_json, dek_id, encrypted_manifest) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, ($8::text)::jsonb, $9, $10) \
 ON CONFLICT (tenant_id, workspace_id, doc_id, manifest_digest) DO NOTHING";
 
 pub const SELECT_COLLAB_MANIFEST_SQL: &str = "\
-SELECT source_blob_id, manifest_ver, baseline_digest \
+SELECT source_blob_id, manifest_ver, baseline_digest, dek_id \
   FROM collab_manifests \
  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND manifest_digest = $4";
 
 pub const INSERT_COLLAB_GENESIS_SQL: &str = "\
 INSERT INTO collab_genesis \
     (tenant_id, workspace_id, doc_id, epoch, codec, schema_ver, \
-     manifest_digest, projection_digest, checkpoint_bytes, \
+     manifest_digest, projection_digest, dek_id, checkpoint_bytes, \
      stamp_vector, stamp_frontier) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
 
 pub const SELECT_COLLAB_GENESIS_SQL: &str = "\
 SELECT g.codec, g.schema_ver, g.manifest_digest, g.projection_digest, \
-       g.checkpoint_bytes, g.stamp_vector, g.stamp_frontier, \
-       m.manifest_json::text, \
+       g.dek_id, g.checkpoint_bytes, g.stamp_vector, g.stamp_frontier, \
+       m.dek_id, m.encrypted_manifest, \
        s.blob_id, s.native_kind, s.sha256, s.byte_len, s.storage_key, \
        s.source_item_id, s.source_version_seq, s.source_upload_id, s.source_final_ref \
   FROM collab_genesis g \
@@ -185,19 +198,179 @@ pub trait GenesisStore {
     ) -> Result<Option<GenesisCommit>, CollabError>;
 }
 
-/// In-memory transactional `GenesisStore` with published-upload gating and fault injection.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug)]
+struct StoredSealedGenesis {
+    scope: GenesisScope,
+    actor_id: ActorId,
+    published_source: PublishedUploadSource,
+    storage_key: String,
+    source: Artifact,
+    manifest_digest: Digest,
+    manifest_dek_id: Option<KeyId>,
+    encrypted_manifest: Option<Vec<u8>>,
+    manifest_marker: String,
+    codec: Codec,
+    schema: u16,
+    epoch: u32,
+    stamp_vector: Vec<u8>,
+    stamp_frontier: Vec<u8>,
+    genesis_dek_id: Option<KeyId>,
+    encrypted_checkpoint: Vec<u8>,
+    projection_digest: Digest,
+}
+
+/// In-memory transactional `GenesisStore` with published-upload gating, envelope encryption
+/// of both genesis checkpoint and preservation manifest, DEK rotation, and fault injection.
 pub struct InMemoryGenesisStore {
+    cipher_key: RoomCipherKey,
+    rng: Arc<dyn SecureRandom>,
     uploads: BTreeMap<(Uuid, Uuid, Uuid, Uuid), UploadScanState>,
     item_readers: BTreeMap<(Uuid, Uuid, Uuid), std::collections::BTreeSet<ActorId>>,
     sources: BTreeMap<(Uuid, Uuid, Uuid), (Artifact, String, PublishedUploadSource)>,
-    records: BTreeMap<(Uuid, Uuid, Uuid, u32), GenesisCommit>,
+    records: BTreeMap<(Uuid, Uuid, Uuid, u32), StoredSealedGenesis>,
     pub fail_stage: Option<GenesisFailureStage>,
+}
+
+impl Default for InMemoryGenesisStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InMemoryGenesisStore {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_cipher_key(RoomCipherKey::new(
+            HomeRegion::MeKsa,
+            KeyId(Uuid::from_u128(0xD501)),
+            [0x5Au8; 32],
+        ))
+    }
+
+    pub fn with_cipher_key(cipher_key: RoomCipherKey) -> Self {
+        Self {
+            cipher_key,
+            rng: Arc::new(OsRandom),
+            uploads: BTreeMap::new(),
+            item_readers: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            records: BTreeMap::new(),
+            fail_stage: None,
+        }
+    }
+
+    /// Replace the active key ring (e.g., after workspace DEK rotation, retaining old DEKs).
+    pub fn rotate_cipher_key(&mut self, new_key: RoomCipherKey) {
+        self.cipher_key = new_key;
+    }
+
+    /// Replace the cipher key completely (without retaining prior DEKs) to test wrong-key failure.
+    pub fn replace_cipher_key(&mut self, key: RoomCipherKey) {
+        self.cipher_key = key;
+    }
+
+    /// Inspect raw stored bytes (encrypted checkpoint + encrypted manifest + marker) for
+    /// canary-absence tests.
+    pub fn raw_stored_bytes(
+        &self,
+        scope: GenesisScope,
+        epoch: u32,
+    ) -> Option<(Vec<u8>, Vec<u8>, String)> {
+        self.records
+            .get(&(
+                scope.tenant_id.0,
+                scope.workspace_id.0,
+                scope.doc_id.0,
+                epoch,
+            ))
+            .map(|r| {
+                (
+                    r.encrypted_checkpoint.clone(),
+                    r.encrypted_manifest.clone().unwrap_or_default(),
+                    r.manifest_marker.clone(),
+                )
+            })
+    }
+
+    /// Test helper: tamper with the stored sealed checkpoint bytes.
+    pub fn tamper_checkpoint_bytes(&mut self, scope: GenesisScope, epoch: u32) {
+        if let Some(r) = self.records.get_mut(&(
+            scope.tenant_id.0,
+            scope.workspace_id.0,
+            scope.doc_id.0,
+            epoch,
+        )) {
+            if let Some(last) = r.encrypted_checkpoint.last_mut() {
+                *last ^= 0xFF;
+            }
+        }
+    }
+
+    /// Test helper: tamper with the stored sealed manifest bytes.
+    pub fn tamper_manifest_bytes(&mut self, scope: GenesisScope, epoch: u32) {
+        if let Some(r) = self.records.get_mut(&(
+            scope.tenant_id.0,
+            scope.workspace_id.0,
+            scope.doc_id.0,
+            epoch,
+        )) {
+            if let Some(ref mut m) = r.encrypted_manifest {
+                if let Some(last) = m.last_mut() {
+                    *last ^= 0xFF;
+                }
+            }
+        }
+    }
+
+    /// Test helper: simulate a pre-existing unsealed plaintext row (NULL `dek_id`) to prove
+    /// `load_genesis` fails closed and never silently reads plaintext.
+    pub fn inject_legacy_plaintext_row(
+        &mut self,
+        scope: GenesisScope,
+        epoch: u32,
+        plaintext: Vec<u8>,
+    ) {
+        if let Some(r) = self.records.get_mut(&(
+            scope.tenant_id.0,
+            scope.workspace_id.0,
+            scope.doc_id.0,
+            epoch,
+        )) {
+            r.genesis_dek_id = None;
+            r.encrypted_checkpoint = plaintext;
+        }
+    }
+
+    /// Test helper: transplant a sealed genesis row under a different `(doc_id, epoch)` to prove
+    /// AAD binding rejects cross-doc and cross-epoch substitution.
+    pub fn transplant_row(
+        &mut self,
+        from_scope: GenesisScope,
+        from_epoch: u32,
+        to_scope: GenesisScope,
+        to_epoch: u32,
+    ) {
+        if let Some(mut row) = self
+            .records
+            .get(&(
+                from_scope.tenant_id.0,
+                from_scope.workspace_id.0,
+                from_scope.doc_id.0,
+                from_epoch,
+            ))
+            .cloned()
+        {
+            row.scope = to_scope;
+            row.epoch = to_epoch;
+            self.records.insert(
+                (
+                    to_scope.tenant_id.0,
+                    to_scope.workspace_id.0,
+                    to_scope.doc_id.0,
+                    to_epoch,
+                ),
+                row,
+            );
+        }
     }
 
     /// Register an upload's scan/publication state in `(tenant_id, workspace_id, item_id, upload_id)`.
@@ -324,6 +497,33 @@ impl GenesisStore for InMemoryGenesisStore {
         if self.fail_stage.take().is_some() {
             return Err(CollabError::StorageFailed);
         }
+        let manifest_plain =
+            serde_json::to_vec(&commit.manifest).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidManifest,
+            })?;
+        let encrypted_manifest = seal_collab_payload(
+            &self.cipher_key,
+            self.rng.as_ref(),
+            commit.scope.tenant_id,
+            commit.scope.workspace_id,
+            commit.scope.doc_id,
+            1,
+            1,
+            CollabPayloadKind::GenesisManifest,
+            &manifest_plain,
+        )?;
+        let encrypted_checkpoint = seal_collab_payload(
+            &self.cipher_key,
+            self.rng.as_ref(),
+            commit.scope.tenant_id,
+            commit.scope.workspace_id,
+            commit.scope.doc_id,
+            commit.checkpoint.at.epoch,
+            1,
+            CollabPayloadKind::GenesisCheckpoint,
+            &commit.checkpoint.snapshot,
+        )?;
+        let active_dek = self.cipher_key.dek_id;
         self.sources.entry(source_key).or_insert_with(|| {
             (
                 commit.source.clone(),
@@ -331,7 +531,28 @@ impl GenesisStore for InMemoryGenesisStore {
                 commit.published_source,
             )
         });
-        self.records.insert(key, commit);
+        self.records.insert(
+            key,
+            StoredSealedGenesis {
+                scope: commit.scope,
+                actor_id: commit.actor_id,
+                published_source: commit.published_source,
+                storage_key: commit.storage_key,
+                source: commit.source,
+                manifest_digest: commit.manifest_digest,
+                manifest_dek_id: Some(active_dek),
+                encrypted_manifest: Some(encrypted_manifest),
+                manifest_marker: String::from(SEALED_MANIFEST_MARKER_JSON),
+                codec: commit.checkpoint.at.codec,
+                schema: commit.checkpoint.at.schema,
+                epoch: commit.checkpoint.at.epoch,
+                stamp_vector: commit.checkpoint.at.vector,
+                stamp_frontier: commit.checkpoint.at.frontier,
+                genesis_dek_id: Some(active_dek),
+                encrypted_checkpoint,
+                projection_digest: commit.projection_digest,
+            },
+        );
         Ok(())
     }
 
@@ -340,15 +561,81 @@ impl GenesisStore for InMemoryGenesisStore {
         scope: GenesisScope,
         epoch: u32,
     ) -> Result<Option<GenesisCommit>, CollabError> {
-        Ok(self
-            .records
-            .get(&(
-                scope.tenant_id.0,
-                scope.workspace_id.0,
-                scope.doc_id.0,
-                epoch,
-            ))
-            .cloned())
+        let Some(row) = self.records.get(&(
+            scope.tenant_id.0,
+            scope.workspace_id.0,
+            scope.doc_id.0,
+            epoch,
+        )) else {
+            return Ok(None);
+        };
+        // Fail closed on any pre-existing unsealed/plaintext row (never read silently).
+        let genesis_dek = row.genesis_dek_id.ok_or(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch,
+        })?;
+        let manifest_dek = row.manifest_dek_id.ok_or(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch,
+        })?;
+        let enc_manifest = row
+            .encrypted_manifest
+            .as_deref()
+            .ok_or(CollabError::CorruptInput {
+                code: CorruptInputCode::DigestMismatch,
+            })?;
+        let snapshot = open_collab_payload_with_dek(
+            &self.cipher_key,
+            genesis_dek,
+            scope.tenant_id,
+            scope.workspace_id,
+            scope.doc_id,
+            epoch,
+            1,
+            CollabPayloadKind::GenesisCheckpoint,
+            &row.encrypted_checkpoint,
+        )?;
+        let manifest_bytes = open_collab_payload_with_dek(
+            &self.cipher_key,
+            manifest_dek,
+            scope.tenant_id,
+            scope.workspace_id,
+            scope.doc_id,
+            1,
+            1,
+            CollabPayloadKind::GenesisManifest,
+            enc_manifest,
+        )?;
+        let manifest: Manifest =
+            serde_json::from_slice(&manifest_bytes).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidManifest,
+            })?;
+        if manifest_digest(&manifest) != row.manifest_digest {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::DigestMismatch,
+            });
+        }
+        Ok(Some(GenesisCommit {
+            scope: row.scope,
+            actor_id: row.actor_id,
+            published_source: row.published_source,
+            storage_key: row.storage_key.clone(),
+            source: row.source.clone(),
+            source_bytes: Vec::new(),
+            manifest,
+            manifest_digest: row.manifest_digest,
+            checkpoint: Checkpoint {
+                at: Stamp {
+                    codec: row.codec,
+                    schema: row.schema,
+                    epoch: row.epoch,
+                    vector: row.stamp_vector.clone(),
+                    frontier: row.stamp_frontier.clone(),
+                },
+                snapshot,
+                pending: None,
+                manifest: row.manifest_digest,
+            },
+            projection_digest: row.projection_digest,
+        }))
     }
 }
 

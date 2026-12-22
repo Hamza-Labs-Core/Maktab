@@ -13,8 +13,9 @@ pub mod socket;
 pub mod wal;
 
 pub use admission::{
-    admit_offer_pair, authorize_session_for_room, validate_uploaded_checkpoint, AdmissionOutcome,
-    AuthenticatedSession, RoomPolicyGuard, TestRoomPolicyGuard,
+    admit_offer_pair, authorize_session_for_room, authorize_session_for_room_at,
+    validate_uploaded_checkpoint, AdmissionOutcome, AuthSessionRef, AuthenticatedSession,
+    RoomPolicyGuard, TestRoomPolicyGuard,
 };
 pub use checkpoint::{
     checkpoint_blob_handle, load_and_verify_checkpoint, load_verified_with_fallback,
@@ -35,7 +36,8 @@ pub use genesis::{
     GenesisCommit, GenesisFailureStage, GenesisImportRequest, GenesisScope, GenesisService,
     GenesisStore, InMemoryGenesisStore, PublishedGenesis, PublishedUploadSource, UploadScanState,
     INSERT_COLLAB_GENESIS_SQL, INSERT_COLLAB_MANIFEST_SQL, INSERT_COLLAB_SOURCE_SQL,
-    SELECT_COLLAB_GENESIS_SQL, SELECT_COLLAB_MANIFEST_SQL, SELECT_COLLAB_SOURCE_SQL,
+    SEALED_MANIFEST_MARKER_JSON, SELECT_COLLAB_GENESIS_SQL, SELECT_COLLAB_MANIFEST_SQL,
+    SELECT_COLLAB_SOURCE_SQL,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use pg::PostgresGenesisStore;
@@ -45,12 +47,13 @@ pub use room::{
     DEFAULT_ROOM_MAX_OUTBOUND_BYTES, DEFAULT_SUBSCRIBER_MAX_BYTES, DEFAULT_SUBSCRIBER_QUEUE_CAP,
 };
 pub use socket::{
-    validate_ws_upgrade, CollabSocketSession, UpgradeAuth, WsMessage, WsUpgradeRequest,
+    validate_ws_upgrade, validate_ws_upgrade_at, CollabSocketSession, UpgradeAuth, WsMessage,
+    WsUpgradeRequest,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use wal::pg_wal::PostgresRoomWalStore;
 pub use wal::{
-    canonical_request_hash, AcquiredLease, InMemoryRoomWalStore, OutboxRow, PeerHighWater,
-    ReceiptRow, RenewedLease, RoomRow, RoomWalStore, WalChangeRow, WalCommitInput, WalCommitResult,
-    WalFault,
+    canonical_request_hash, AcquiredLease, ActorAccessState, InMemoryRoomWalStore, OutboxRow,
+    PeerHighWater, ReceiptRow, RenewedLease, RoomRow, RoomWalStore, WalChangeRow, WalCommitInput,
+    WalCommitResult, WalFault,
 };

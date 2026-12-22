@@ -9,6 +9,7 @@
 //! production PostgreSQL 16 adapter (`PostgresRoomWalStore`, `#[cfg(not(target_arch = "wasm32"))]`)
 //! backed by `0502_collab_log.sql`.
 
+use crate::collab::admission::AuthSessionRef;
 use crate::collab::checkpoint::{CheckpointCutKind, CheckpointRecord, CheckpointStatus, RoomScope};
 use crate::collab::crypto::{
     open_collab_payload_with_dek, seal_collab_payload, CollabPayloadKind, RoomCipherKey,
@@ -112,6 +113,15 @@ pub struct RenewedLease {
     pub restore_generation: Uuid,
 }
 
+/// Live actor membership & login-session authorization snapshot evaluated against the
+/// authoritative database clock (`collab_actor_access_state`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActorAccessState {
+    pub allowed: bool,
+    pub effective_expires_at_ms: Option<u64>,
+    pub now_ms: u64,
+}
+
 /// Input to an atomic WAL commit under lock & lease fence.
 #[derive(Clone, Debug)]
 pub struct WalCommitInput {
@@ -125,6 +135,7 @@ pub struct WalCommitInput {
     pub expected_policy_rev: u64,
     pub op_id: OperationId,
     pub actor_id: ActorId,
+    pub auth_session: Option<AuthSessionRef>,
     pub peer: PeerId,
     pub peer_counter: u64,
     pub peer_clock: u64,
@@ -190,6 +201,8 @@ pub enum WalFault {
     /// Commits the checkpoint CAS durably, then returns `Err(Unavailable)` (uncertain outcome).
     CommitThenFailReturn,
     ExpireLeaseOnCommit,
+    /// Simulates actor membership/session expiry between validation and atomic commit.
+    ExpireActorBeforeCommit,
     /// Simulates a database read outage on the next `load_room` call.
     FailNextRead,
 }
@@ -205,7 +218,18 @@ pub trait RoomWalStore: Send + Sync {
     ) -> Result<(), WireErrorCode>;
 
     /// Load the current room row (including live ACL/restore-fence state).
+    /// Fails closed with `Denied` if the backing Drive item was permanently deleted.
     fn load_room(&self, scope: RoomScope) -> Result<Option<RoomRow>, WireErrorCode>;
+
+    /// Evaluate the actor's live workspace membership (active + `expires_at > now`) and
+    /// optional backing login session (`web_sessions` / `grant_families` + `devices`)
+    /// against the authoritative database clock.
+    fn check_actor_access(
+        &self,
+        scope: RoomScope,
+        actor_id: ActorId,
+        auth_session: Option<AuthSessionRef>,
+    ) -> Result<ActorAccessState, WireErrorCode>;
 
     /// Acquire a database-clock writer lease (`ttl_ms`, default 15,000 ms), advancing `writer_fence`.
     fn acquire_lease(
@@ -351,9 +375,16 @@ struct StoredOutboxEntry {
     dispatched_at_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct InMemoryMemberAccess {
+    active: bool,
+    expires_at_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 struct InMemoryRoomState {
     row: RoomRow,
+    deleted: bool,
     changes: BTreeMap<u64, StoredWalEntry>,
     receipts: BTreeMap<Uuid, ReceiptRow>,
     checkpoints: BTreeMap<Uuid, CheckpointRecord>,
@@ -366,6 +397,9 @@ struct InMemoryWalInner {
     now_ms: u64,
     identity_fenced: bool,
     rooms: BTreeMap<(Uuid, Uuid, Uuid), InMemoryRoomState>,
+    members: BTreeMap<(Uuid, Uuid, Uuid), InMemoryMemberAccess>,
+    auth_deadlines: BTreeMap<AuthSessionRef, u64>,
+    revoked_auth_sessions: std::collections::BTreeSet<AuthSessionRef>,
     fault: Option<WalFault>,
 }
 
@@ -383,8 +417,52 @@ impl InMemoryRoomWalStore {
                 now_ms: initial_clock_ms,
                 identity_fenced: false,
                 rooms: BTreeMap::new(),
+                members: BTreeMap::new(),
+                auth_deadlines: BTreeMap::new(),
+                revoked_auth_sessions: std::collections::BTreeSet::new(),
                 fault: None,
             })),
+        }
+    }
+
+    /// Configure a workspace member's live active/expiry state (`workspace_members`).
+    pub fn set_member_access(
+        &self,
+        scope: RoomScope,
+        actor_id: ActorId,
+        active: bool,
+        expires_at_ms: Option<u64>,
+    ) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.members.insert(
+            (scope.tenant_id.0, scope.workspace_id.0, actor_id.0),
+            InMemoryMemberAccess {
+                active,
+                expires_at_ms,
+            },
+        );
+    }
+
+    /// Configure an expiry deadline for a backing login session (`web_sessions` / `grant_families`).
+    pub fn set_auth_session_deadline(&self, auth: AuthSessionRef, expires_at_ms: u64) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.auth_deadlines.insert(auth, expires_at_ms);
+    }
+
+    /// Revoke a backing login session (logout or native device/grant-family revocation).
+    pub fn revoke_auth_session(&self, auth: AuthSessionRef) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.revoked_auth_sessions.insert(auth);
+    }
+
+    /// Simulate permanent deletion of the backing `drive_items` row (purge sweeper).
+    pub fn delete_item(&self, scope: RoomScope) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) =
+            g.rooms
+                .get_mut(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
+        {
+            st.deleted = true;
         }
     }
 
@@ -526,6 +604,7 @@ impl RoomWalStore for InMemoryRoomWalStore {
             key,
             InMemoryRoomState {
                 row: room,
+                deleted: false,
                 changes: BTreeMap::new(),
                 receipts: BTreeMap::new(),
                 checkpoints,
@@ -551,9 +630,72 @@ impl RoomWalStore for InMemoryRoomWalStore {
         if st.row.scope.region != scope.region {
             return Err(WireErrorCode::RegionMismatch);
         }
+        if st.deleted {
+            return Err(WireErrorCode::Denied);
+        }
         let mut row = st.row.clone();
         row.restore_fenced |= g.identity_fenced;
         Ok(Some(row))
+    }
+
+    fn check_actor_access(
+        &self,
+        scope: RoomScope,
+        actor_id: ActorId,
+        auth_session: Option<AuthSessionRef>,
+    ) -> Result<ActorAccessState, WireErrorCode> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(g.fault, Some(WalFault::FailNextRead)) {
+            g.fault = None;
+            return Err(WireErrorCode::Unavailable);
+        }
+        let now = g.now_ms;
+        if let Some(st) = g
+            .rooms
+            .get(&(scope.tenant_id.0, scope.workspace_id.0, scope.doc_id.0))
+        {
+            if st.deleted {
+                return Err(WireErrorCode::Denied);
+            }
+        }
+        let mut eff_exp: Option<u64> = None;
+        if let Some(m) = g
+            .members
+            .get(&(scope.tenant_id.0, scope.workspace_id.0, actor_id.0))
+        {
+            if !m.active || m.expires_at_ms.is_some_and(|exp| now >= exp) {
+                return Ok(ActorAccessState {
+                    allowed: false,
+                    effective_expires_at_ms: m.expires_at_ms,
+                    now_ms: now,
+                });
+            }
+            eff_exp = m.expires_at_ms;
+        }
+        if let Some(auth) = auth_session {
+            if g.revoked_auth_sessions.contains(&auth) {
+                return Ok(ActorAccessState {
+                    allowed: false,
+                    effective_expires_at_ms: eff_exp,
+                    now_ms: now,
+                });
+            }
+            if let Some(&auth_exp) = g.auth_deadlines.get(&auth) {
+                if now >= auth_exp {
+                    return Ok(ActorAccessState {
+                        allowed: false,
+                        effective_expires_at_ms: Some(auth_exp),
+                        now_ms: now,
+                    });
+                }
+                eff_exp = Some(eff_exp.map_or(auth_exp, |cur| cur.min(auth_exp)));
+            }
+        }
+        Ok(ActorAccessState {
+            allowed: true,
+            effective_expires_at_ms: eff_exp,
+            now_ms: now,
+        })
     }
 
     fn acquire_lease(
@@ -688,7 +830,28 @@ impl RoomWalStore for InMemoryRoomWalStore {
         if matches!(fault, Some(WalFault::ExpireLeaseOnCommit)) {
             return Err(WireErrorCode::LeaseLost);
         }
+        if matches!(fault, Some(WalFault::ExpireActorBeforeCommit)) {
+            return Err(WireErrorCode::Revoked);
+        }
         let now = g.now_ms;
+        // Recheck live workspace membership and login session against the store clock
+        // inside the commit critical section before writing any WAL/receipt/outbox row.
+        if let Some(m) = g.members.get(&(
+            input.scope.tenant_id.0,
+            input.scope.workspace_id.0,
+            input.actor_id.0,
+        )) {
+            if !m.active || m.expires_at_ms.is_some_and(|exp| now >= exp) {
+                return Err(WireErrorCode::Revoked);
+            }
+        }
+        if let Some(auth) = input.auth_session {
+            if g.revoked_auth_sessions.contains(&auth)
+                || g.auth_deadlines.get(&auth).is_some_and(|&exp| now >= exp)
+            {
+                return Err(WireErrorCode::Revoked);
+            }
+        }
         let st = g
             .rooms
             .get_mut(&(
@@ -700,6 +863,9 @@ impl RoomWalStore for InMemoryRoomWalStore {
 
         if st.row.scope.region != input.scope.region {
             return Err(WireErrorCode::RegionMismatch);
+        }
+        if st.deleted {
+            return Err(WireErrorCode::Denied);
         }
         if st.row.restore_fenced {
             return Err(WireErrorCode::Unavailable);
@@ -1442,6 +1608,12 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 .map_err(|e| map_pg_err(&e))?;
             tx.commit().map_err(|e| map_pg_err(&e))?;
 
+            // P2-3: a missing `collab_room_access_state` row means the backing `drive_items`
+            // row (or workspace in this region) was permanently deleted -> fail closed!
+            let Some(a) = access else {
+                return Err(WireErrorCode::Denied);
+            };
+
             let codec_str: String = row.get(0);
             let codec = Codec::from_code(&codec_str).ok_or(WireErrorCode::CodecMismatch)?;
             let schema_i16: i16 = row.get(1);
@@ -1451,25 +1623,18 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let checkpoint_id: Option<Uuid> = row.get(5);
             let prev_checkpoint_id: Option<Uuid> = row.get(6);
             let manifest_digest = parse_digest(row.get(7))?;
-            let mut acl_gen = row.get::<_, i64>(8) as u64;
-            let mut restore_gen: Uuid = row.get(9);
             let policy_rev = row.get::<_, i64>(10) as u64;
             let writer_fence = row.get::<_, i64>(11) as u64;
             let lease_owner: Option<Uuid> = row.get(12);
             let lease_until_ms: Option<i64> = row.get(13);
-            let mut restore_fenced = false;
-            let mut is_vault = false;
-            let mut trashed = false;
-            if let Some(a) = access {
-                acl_gen = a.get::<_, i64>(0) as u64;
-                restore_gen = a.get(1);
-                let rec_pend: bool = a.get(2);
-                let id_fenced: bool = a.get(3);
-                let mode: String = a.get(4);
-                restore_fenced = rec_pend || id_fenced;
-                is_vault = mode != "standard";
-                trashed = a.get(5);
-            }
+            let acl_gen = a.get::<_, i64>(0) as u64;
+            let restore_gen: Uuid = a.get(1);
+            let rec_pend: bool = a.get(2);
+            let id_fenced: bool = a.get(3);
+            let mode: String = a.get(4);
+            let restore_fenced = rec_pend || id_fenced;
+            let is_vault = mode != "standard";
+            let trashed: bool = a.get(5);
 
             Ok(Some(RoomRow {
                 scope,
@@ -1491,6 +1656,36 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 is_vault,
                 trashed,
             }))
+        }
+
+        fn check_actor_access(
+            &self,
+            scope: RoomScope,
+            actor_id: ActorId,
+            auth_session: Option<AuthSessionRef>,
+        ) -> Result<ActorAccessState, WireErrorCode> {
+            let auth_kind: Option<&str> = auth_session.map(AuthSessionRef::kind_str);
+            let auth_id: Option<Uuid> = auth_session.map(AuthSessionRef::id);
+            let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tx = begin_tx(&mut client, scope)?;
+            let row = tx
+                .query_one(
+                    "SELECT allowed, \
+                            floor(extract(epoch FROM effective_expires_at) * 1000)::bigint, \
+                            floor(extract(epoch FROM db_now) * 1000)::bigint \
+                       FROM collab_actor_access_state($1, $2, $3)",
+                    &[&actor_id.0, &auth_kind, &auth_id],
+                )
+                .map_err(|e| map_pg_err(&e))?;
+            tx.commit().map_err(|e| map_pg_err(&e))?;
+            let allowed: bool = row.get(0);
+            let eff_exp: Option<i64> = row.get(1);
+            let db_now: i64 = row.get(2);
+            Ok(ActorAccessState {
+                allowed,
+                effective_expires_at_ms: eff_exp.map(|v| v.max(0) as u64),
+                now_ms: db_now.max(0) as u64,
+            })
         }
 
         fn acquire_lease(
@@ -1704,6 +1899,22 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             if live_acl as u64 != input.expected_acl_generation
                 || live_restore != input.expected_restore_generation
             {
+                return Err(WireErrorCode::Revoked);
+            }
+
+            // P1-1: Check the actor's live workspace membership (active + `expires_at > clock_timestamp()`)
+            // and optional backing login session (`web_sessions` / `grant_families` + `devices`)
+            // against the DATABASE clock inside this same transaction AFTER the workspace FOR SHARE lock.
+            let auth_kind: Option<&str> = input.auth_session.map(AuthSessionRef::kind_str);
+            let auth_id: Option<Uuid> = input.auth_session.map(AuthSessionRef::id);
+            let actor_row = tx
+                .query_one(
+                    "SELECT allowed FROM collab_actor_access_state($1, $2, $3)",
+                    &[&input.actor_id.0, &auth_kind, &auth_id],
+                )
+                .map_err(|e| map_pg_err(&e))?;
+            let actor_allowed: bool = actor_row.get(0);
+            if !actor_allowed {
                 return Err(WireErrorCode::Revoked);
             }
 

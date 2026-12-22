@@ -14,11 +14,12 @@ use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, HomeRegion, KeyId, TenantId, WorkspaceId,
 };
 use maktab_server::collab::{
-    serve_authenticated_checkpoint_download, upload_and_verify_checkpoint, AuthenticatedSession,
-    CheckpointCutKind, CheckpointDownloadRequest, CollabSocketSession, CompactionConfig,
-    InMemoryCheckpointBlobStore, InMemoryOutboxConsumer, InMemoryRoomWalStore,
-    PostgresRoomWalStore, RoomActor, RoomCipherKey, RoomOutbound, RoomRow, RoomScope, RoomWalStore,
-    TestRoomPolicyGuard, WalFault, WsMessage,
+    seal_collab_payload, serve_authenticated_checkpoint_download, upload_and_verify_checkpoint,
+    AuthSessionRef, AuthenticatedSession, CheckpointCutKind, CheckpointDownloadRequest,
+    CollabPayloadKind, CollabSocketSession, CompactionConfig, InMemoryCheckpointBlobStore,
+    InMemoryOutboxConsumer, InMemoryRoomWalStore, PostgresRoomWalStore, RoomActor, RoomCipherKey,
+    RoomOutbound, RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, WalFault, WsMessage,
+    ACCESS_RECHECK_INTERVAL_MS, SEALED_MANIFEST_MARKER_JSON,
 };
 use maktab_server::db::{COLLAB_SERVICE_ROLE, PIN_SEARCH_PATH_SQL, SET_COLLAB_ROLE_SQL};
 use maktab_server::MIGRATIONS;
@@ -53,19 +54,30 @@ fn cipher_key(region: HomeRegion) -> RoomCipherKey {
     RoomCipherKey::new(region, KeyId(Uuid::from_u128(0xD502)), [0xA5u8; 32])
 }
 
-fn make_session(scope: RoomScope, id: u128, peer: u64) -> AuthenticatedSession {
+fn make_actor_session(
+    scope: RoomScope,
+    id: u128,
+    actor_id: ActorId,
+    peer: u64,
+) -> AuthenticatedSession {
     AuthenticatedSession {
         session_id: Uuid::from_u128(0x6000 + id),
         scope,
         request_region: scope.region,
-        actor_id: ActorId(Uuid::from_u128(0x7000 + id)),
+        actor_id,
         role: DocumentRole::Editor,
         bound_peer: PeerId(peer),
         acl_generation: 1,
         restore_generation: Uuid::nil(),
+        expires_at_ms: None,
+        auth_session: None,
         tile_only: false,
         revoked: false,
     }
+}
+
+fn make_session(scope: RoomScope, id: u128, peer: u64) -> AuthenticatedSession {
+    make_actor_session(scope, id, ActorId(Uuid::from_u128(0x7000 + id)), peer)
 }
 
 fn create_room_world(
@@ -683,6 +695,46 @@ fn shallow_transition_advances_epoch_and_fence_and_resets_old_sessions_and_prese
 // ---------------------------------------------------------------------------
 
 const LOGIN_ROLE: &str = "maktab_test_collab_wal_login";
+const PG_SETUP_ADVISORY_KEY: i64 = 5_568_621_401_980_123_456;
+static PG_DB_SETUP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn seed_sealed_manifest(
+    tx: &mut postgres::Transaction<'_>,
+    sc: RoomScope,
+    manifest_digest: Digest,
+    src_blob_id: Uuid,
+    key: &RoomCipherKey,
+) {
+    let enc_manifest = seal_collab_payload(
+        key,
+        &OsRandom,
+        sc.tenant_id,
+        sc.workspace_id,
+        sc.doc_id,
+        1,
+        1,
+        CollabPayloadKind::GenesisManifest,
+        b"{}",
+    )
+    .expect("seal dummy manifest for test fixture");
+    tx.execute(
+        "INSERT INTO collab_manifests \
+            (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, \
+             manifest_ver, baseline_digest, manifest_json, dek_id, encrypted_manifest) \
+         VALUES ($1, $2, $3, $4, $5, 1, $4, ($6::text)::jsonb, $7, $8)",
+        &[
+            &sc.tenant_id.0,
+            &sc.workspace_id.0,
+            &sc.doc_id.0,
+            &manifest_digest.0.as_slice(),
+            &src_blob_id,
+            &SEALED_MANIFEST_MARKER_JSON,
+            &key.dek_id.0,
+            &enc_manifest.as_slice(),
+        ],
+    )
+    .unwrap();
+}
 
 fn base_database_url() -> Option<String> {
     match std::env::var("DATABASE_URL") {
@@ -724,44 +776,50 @@ fn login_url(base_url: &str, db_name: &str) -> String {
 
 #[test]
 fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
-    static SETUP: OnceLock<Mutex<()>> = OnceLock::new();
-    let _guard = SETUP
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
     let Some(base_url) = base_database_url() else {
         return;
     };
 
     let db_name = "maktab_s05_02_wal";
-    let mut admin = Client::connect(&base_url, NoTls).expect("connect admin");
-    admin
-        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
-        .unwrap();
-    admin
-        .batch_execute(&format!("CREATE DATABASE {db_name}"))
-        .unwrap();
     let db_url = with_db_name(&base_url, db_name);
-    let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
-    for m in MIGRATIONS {
+    let (mut admin, mut migrator) = {
+        let _guard = PG_DB_SETUP_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut admin = Client::connect(&base_url, NoTls).expect("connect admin");
+        admin
+            .execute("SELECT pg_advisory_lock($1)", &[&PG_SETUP_ADVISORY_KEY])
+            .expect("acquire postgres setup advisory lock");
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
+            .unwrap();
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db_name}"))
+            .unwrap();
+        let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
+        for m in MIGRATIONS {
+            migrator
+                .batch_execute(m.sql)
+                .unwrap_or_else(|e| panic!("apply {}: {e}", m.id));
+        }
         migrator
-            .batch_execute(m.sql)
-            .unwrap_or_else(|e| panic!("apply {}: {e}", m.id));
-    }
-    migrator
-        .batch_execute(&format!(
-            "DO $$ BEGIN \
-                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{LOGIN_ROLE}') THEN \
-                     CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
-                 END IF; \
-             END $$; \
-             ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{pw}'; \
-             GRANT {COLLAB_SERVICE_ROLE} TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
-             GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
-             GRANT USAGE ON SCHEMA public TO {COLLAB_SERVICE_ROLE};",
-            pw = login_pass()
-        ))
-        .unwrap();
+            .batch_execute(&format!(
+                "DO $$ BEGIN \
+                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{LOGIN_ROLE}') THEN \
+                         CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
+                     END IF; \
+                 END $$; \
+                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{pw}'; \
+                 GRANT {COLLAB_SERVICE_ROLE} TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
+                 GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
+                 GRANT USAGE ON SCHEMA public TO {COLLAB_SERVICE_ROLE};",
+                pw = login_pass()
+            ))
+            .unwrap();
+        let _ = admin.execute("SELECT pg_advisory_unlock($1)", &[&PG_SETUP_ADVISORY_KEY]);
+        (admin, migrator)
+    };
 
     let sc = scope(99);
     let actor_id = Uuid::from_u128(0xAA99);
@@ -907,12 +965,8 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
             &[&sc.tenant_id.0, &sc.workspace_id.0, &src_blob_id, &final_ref.as_slice(), &sc.doc_id.0, &upload_id, &final_ref.as_slice()],
         )
         .unwrap();
-        tx.execute(
-            "INSERT INTO collab_manifests (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, manifest_ver, baseline_digest, manifest_json) \
-             VALUES ($1, $2, $3, $4, $5, 1, $4, '{}'::jsonb)",
-            &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &manifest_digest.0.as_slice(), &src_blob_id],
-        )
-        .unwrap();
+        let seed_key = cipher_key(sc.region);
+        seed_sealed_manifest(&mut tx, sc, manifest_digest, src_blob_id, &seed_key);
         tx.commit().unwrap();
     }
 
@@ -997,8 +1051,8 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
     room.renew_lease().expect("renew DB-clock lease");
 
     // Admit one real edit atomically into Postgres WAL + receipt + outbox.
-    let s1 = make_session(sc, 1, 25);
-    let _ = room.handle_hello(
+    let s1 = make_actor_session(sc, 1, ActorId(actor_id), 25);
+    let hello_out = room.handle_hello(
         s1.clone(),
         0,
         &HelloPayload {
@@ -1012,6 +1066,9 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
             capabilities: 1,
         },
     );
+    assert!(hello_out
+        .iter()
+        .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Welcome(_)))));
     let mut client = open_engine(
         EngineConfig {
             doc_id: sc.doc_id,
@@ -1691,40 +1748,46 @@ struct PgCollabFixture {
 
 impl PgCollabFixture {
     fn create(db_name: &str, seed: u128) -> Option<Self> {
-        static SETUP: OnceLock<Mutex<()>> = OnceLock::new();
-        let _guard = SETUP
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let base_url = base_database_url()?;
-        let mut admin = Client::connect(&base_url, NoTls).expect("connect admin");
-        admin
-            .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
-            .unwrap();
-        admin
-            .batch_execute(&format!("CREATE DATABASE {db_name}"))
-            .unwrap();
         let db_url = with_db_name(&base_url, db_name);
-        let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
-        for m in MIGRATIONS {
+        let mut migrator = {
+            let _guard = PG_DB_SETUP_LOCK
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut admin = Client::connect(&base_url, NoTls).expect("connect admin");
+            admin
+                .execute("SELECT pg_advisory_lock($1)", &[&PG_SETUP_ADVISORY_KEY])
+                .expect("acquire postgres setup advisory lock");
+            admin
+                .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
+                .unwrap();
+            admin
+                .batch_execute(&format!("CREATE DATABASE {db_name}"))
+                .unwrap();
+            let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
+            for m in MIGRATIONS {
+                migrator
+                    .batch_execute(m.sql)
+                    .unwrap_or_else(|e| panic!("apply {}: {e}", m.id));
+            }
             migrator
-                .batch_execute(m.sql)
-                .unwrap_or_else(|e| panic!("apply {}: {e}", m.id));
-        }
-        migrator
-            .batch_execute(&format!(
-                "DO $$ BEGIN \
-                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{LOGIN_ROLE}') THEN \
-                         CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
-                     END IF; \
-                 END $$; \
-                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{pw}'; \
-                 GRANT {COLLAB_SERVICE_ROLE} TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
-                 GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
-                 GRANT USAGE ON SCHEMA public TO {COLLAB_SERVICE_ROLE};",
-                pw = login_pass()
-            ))
-            .unwrap();
+                .batch_execute(&format!(
+                    "DO $$ BEGIN \
+                         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{LOGIN_ROLE}') THEN \
+                             CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
+                         END IF; \
+                     END $$; \
+                     ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{pw}'; \
+                     GRANT {COLLAB_SERVICE_ROLE} TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
+                     GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
+                     GRANT USAGE ON SCHEMA public TO {COLLAB_SERVICE_ROLE};",
+                    pw = login_pass()
+                ))
+                .unwrap();
+            let _ = admin.execute("SELECT pg_advisory_unlock($1)", &[&PG_SETUP_ADVISORY_KEY]);
+            migrator
+        };
 
         let sc = scope(seed);
         let actor_id = Uuid::from_u128(0xAA00 + seed);
@@ -1878,12 +1941,8 @@ impl PgCollabFixture {
                 &[&sc.tenant_id.0, &sc.workspace_id.0, &src_blob_id, &final_ref.as_slice(), &sc.doc_id.0, &upload_id, &final_ref.as_slice()],
             )
             .unwrap();
-            tx.execute(
-                "INSERT INTO collab_manifests (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, manifest_ver, baseline_digest, manifest_json) \
-                 VALUES ($1, $2, $3, $4, $5, 1, $4, '{}'::jsonb)",
-                &[&sc.tenant_id.0, &sc.workspace_id.0, &sc.doc_id.0, &manifest_digest.0.as_slice(), &src_blob_id],
-            )
-            .unwrap();
+            let seed_key = cipher_key(sc.region);
+            seed_sealed_manifest(&mut tx, sc, manifest_digest, src_blob_id, &seed_key);
             tx.commit().unwrap();
         }
 
@@ -2019,8 +2078,8 @@ fn postgres_acl_and_restore_generation_change_allows_reconnected_editor_and_bloc
     };
 
     // Connect editor at acl_generation = 1.
-    let s_old = make_session(fx.scope, 1, 21);
-    let _ = room.handle_hello(
+    let s_old = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 21);
+    let h_old = room.handle_hello(
         s_old.clone(),
         0,
         &HelloPayload {
@@ -2034,6 +2093,9 @@ fn postgres_acl_and_restore_generation_change_allows_reconnected_editor_and_bloc
             capabilities: 1,
         },
     );
+    assert!(h_old
+        .iter()
+        .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Welcome(_)))));
 
     // 1. Unrelated sharing change bumps workspaces.acl_epoch to 2 in Postgres!
     {
@@ -2094,7 +2156,7 @@ fn postgres_acl_and_restore_generation_change_allows_reconnected_editor_and_bloc
     ));
 
     // Reconnected editor with live acl_generation = 2 saves IMMEDIATELY on the SAME lease (same writer_fence)!
-    let mut s_reconn = make_session(fx.scope, 2, 21);
+    let mut s_reconn = make_actor_session(fx.scope, 2, ActorId(fx.actor_id), 21);
     s_reconn.acl_generation = 2;
     let hello2 = room.handle_hello(
         s_reconn.clone(),
@@ -2135,10 +2197,10 @@ fn postgres_acl_and_restore_generation_change_allows_reconnected_editor_and_bloc
         .expect("renew updates restore_generation");
     assert_eq!(room.room().restore_generation, new_restore_gen);
 
-    let mut s_post_restore = make_session(fx.scope, 3, 21);
+    let mut s_post_restore = make_actor_session(fx.scope, 3, ActorId(fx.actor_id), 21);
     s_post_restore.acl_generation = 2;
     s_post_restore.restore_generation = new_restore_gen;
-    let _ = room.handle_hello(
+    let h_post = room.handle_hello(
         s_post_restore.clone(),
         1,
         &HelloPayload {
@@ -2152,6 +2214,9 @@ fn postgres_acl_and_restore_generation_change_allows_reconnected_editor_and_bloc
             capabilities: 1,
         },
     );
+    assert!(h_post
+        .iter()
+        .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Welcome(_)))));
     let b2 = client
         .transact(
             LocalOrigin {
@@ -2211,7 +2276,7 @@ fn postgres_socket_reconnect_preserves_continuous_peer_counter_and_replays_unack
         caps,
     )
     .unwrap();
-    let s1 = make_session(fx.scope, 1, 31);
+    let s1 = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 31);
     let origin = LocalOrigin {
         doc_id: fx.scope.doc_id,
         account_id: s1.actor_id,
@@ -2219,6 +2284,15 @@ fn postgres_socket_reconnect_preserves_continuous_peer_counter_and_replays_unack
         action_group: Uuid::from_u128(1),
         source: ActionSource::UserEdit,
         role: DocumentRole::Editor,
+    };
+
+    let has_welcome = |msgs: &[WsMessage]| {
+        msgs.iter().any(|m| {
+            matches!(m, WsMessage::Binary(b) if matches!(
+                maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+                Ok(FrameBody::Welcome(_))
+            ))
+        })
     };
 
     // Connection 1: HELLO + edit 1 (journaled counter = 1).
@@ -2239,7 +2313,8 @@ fn postgres_socket_reconnect_preserves_continuous_peer_counter_and_replays_unack
         }),
     )
     .unwrap();
-    let _ = sock1.on_message(WsMessage::Binary(h1), 1_000, &mut room, &OsRandom);
+    let w1 = sock1.on_message(WsMessage::Binary(h1), 1_000, &mut room, &OsRandom);
+    assert!(has_welcome(&w1), "HELLO 1 must return WELCOME, got {w1:?}");
 
     let b1 = eng
         .transact(
@@ -2274,8 +2349,8 @@ fn postgres_socket_reconnect_preserves_continuous_peer_counter_and_replays_unack
     // Disconnect connection 1 cleanly.
     let _ = sock1.on_message(WsMessage::Close, 1_020, &mut room, &OsRandom);
 
-    // Connection 2: RECONNECT with the SAME peer!
-    let s2 = make_session(fx.scope, 2, 31);
+    // Connection 2: RECONNECT with the SAME actor and SAME peer on a fresh session_id!
+    let s2 = make_actor_session(fx.scope, 2, s1.actor_id, 31);
     let mut sock2 = CollabSocketSession::new(s2.clone(), 2_000);
     let h2 = encode_frame(
         fx.scope.doc_id,
@@ -2293,11 +2368,12 @@ fn postgres_socket_reconnect_preserves_continuous_peer_counter_and_replays_unack
         }),
     )
     .unwrap();
-    let _ = sock2.on_message(WsMessage::Binary(h2), 2_000, &mut room, &OsRandom);
+    let w2 = sock2.on_message(WsMessage::Binary(h2), 2_000, &mut room, &OsRandom);
+    assert!(has_welcome(&w2), "HELLO 2 must return WELCOME, got {w2:?}");
 
     // 1. Replay unacknowledged edit 1 on the new socket -> original ACK (lsn=1), no duplicate row!
-    let r1o = encode_frame(fx.scope.doc_id, 1, 2, &FrameBody::Offer(o1)).unwrap();
-    let r1u = encode_frame(fx.scope.doc_id, 1, 3, &FrameBody::Update(b1.raw)).unwrap();
+    let r1o = encode_frame(fx.scope.doc_id, 1, 2, &FrameBody::Offer(o1.clone())).unwrap();
+    let r1u = encode_frame(fx.scope.doc_id, 1, 3, &FrameBody::Update(b1.raw.clone())).unwrap();
     let _ = sock2.on_message(WsMessage::Binary(r1o), 2_010, &mut room, &OsRandom);
     let replay_res = sock2.on_message(WsMessage::Binary(r1u), 2_011, &mut room, &OsRandom);
     assert!(replay_res
@@ -2307,6 +2383,61 @@ fn postgres_socket_reconnect_preserves_continuous_peer_counter_and_replays_unack
             Ok(FrameBody::Ack(a)) if a.lsn == 1
         ))));
     assert_eq!(room.room().head_lsn, 1);
+
+    // 1b. Negative case (T2): a DIFFERENT actor resending the same op_id MUST get DuplicateConflict
+    //     with zero ACK and zero new WAL/receipt row!
+    let other_actor = Uuid::from_u128(0xAA00_9999);
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "INSERT INTO workspace_members (tenant_id, workspace_id, principal_id, kind, active) \
+                 VALUES ($1, $2, $3, 'member', true)",
+                &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0, &other_actor],
+            )
+            .unwrap();
+    }
+    let s_other = make_actor_session(fx.scope, 99, ActorId(other_actor), 31);
+    let mut sock_other = CollabSocketSession::new(s_other, 2_012);
+    let h_other = encode_frame(
+        fx.scope.doc_id,
+        1,
+        1,
+        &FrameBody::Hello(HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        }),
+    )
+    .unwrap();
+    let w_other = sock_other.on_message(WsMessage::Binary(h_other), 2_012, &mut room, &OsRandom);
+    assert!(
+        has_welcome(&w_other),
+        "other actor HELLO must return WELCOME"
+    );
+    let o_dup_o = encode_frame(fx.scope.doc_id, 1, 2, &FrameBody::Offer(o1)).unwrap();
+    let o_dup_u = encode_frame(fx.scope.doc_id, 1, 3, &FrameBody::Update(b1.raw)).unwrap();
+    let _ = sock_other.on_message(WsMessage::Binary(o_dup_o), 2_013, &mut room, &OsRandom);
+    let other_res = sock_other.on_message(WsMessage::Binary(o_dup_u), 2_014, &mut room, &OsRandom);
+    assert!(other_res
+        .iter()
+        .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+            maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+            Ok(FrameBody::Error(e)) if e.code == WireErrorCode::DuplicateConflict
+        ))));
+    assert!(!other_res
+        .iter()
+        .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+            maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+            Ok(FrameBody::Ack(_))
+        ))));
+    assert_eq!(room.room().head_lsn, 1);
+    let _ = sock_other.on_message(WsMessage::Close, 2_015, &mut room, &OsRandom);
 
     // 2. Refused edit (wrong policy_rev or bad intent) MUST NOT bump peer counter!
     let b2 = eng
@@ -2394,6 +2525,7 @@ fn postgres_two_connection_commit_blocks_on_workspace_lock_and_rejects_after_acl
         expected_policy_rev: 1,
         op_id: maktab_protocol::OperationId(Uuid::from_u128(0x0505)),
         actor_id: ActorId(fx.actor_id),
+        auth_session: None,
         peer: PeerId(55),
         peer_counter: 1,
         peer_clock: 1,
@@ -2475,8 +2607,8 @@ fn postgres_trashed_item_and_trashed_parent_block_collab_until_restored() {
         loro_enabled: true,
         yrs_enabled: false,
     };
-    let s1 = make_session(fx.scope, 1, 71);
-    let _ = room.handle_hello(
+    let s1 = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 71);
+    let h1 = room.handle_hello(
         s1.clone(),
         0,
         &HelloPayload {
@@ -2490,6 +2622,9 @@ fn postgres_trashed_item_and_trashed_parent_block_collab_until_restored() {
             capabilities: 1,
         },
     );
+    assert!(h1
+        .iter()
+        .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Welcome(_)))));
     let mut client = open_engine(
         EngineConfig {
             doc_id: fx.scope.doc_id,
@@ -2661,8 +2796,8 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
         loro_enabled: true,
         yrs_enabled: false,
     };
-    let s1 = make_session(fx.scope, 1, 81);
-    let _ = room.handle_hello(
+    let s1 = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 81);
+    let h1 = room.handle_hello(
         s1.clone(),
         0,
         &HelloPayload {
@@ -2676,6 +2811,9 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
             capabilities: 1,
         },
     );
+    assert!(h1
+        .iter()
+        .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Welcome(_)))));
     let mut client = open_engine(
         EngineConfig {
             doc_id: fx.scope.doc_id,
@@ -2771,8 +2909,8 @@ fn postgres_dek_rotation_reopens_pre_rotation_log_and_commits_under_new_dek() {
         loro_enabled: true,
         yrs_enabled: false,
     };
-    let s1 = make_session(fx.scope, 1, 91);
-    let _ = room.handle_hello(
+    let s1 = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 91);
+    let h1 = room.handle_hello(
         s1.clone(),
         0,
         &HelloPayload {
@@ -2786,6 +2924,9 @@ fn postgres_dek_rotation_reopens_pre_rotation_log_and_commits_under_new_dek() {
             capabilities: 1,
         },
     );
+    assert!(h1
+        .iter()
+        .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Welcome(_)))));
     let mut client = open_engine(
         EngineConfig {
             doc_id: fx.scope.doc_id,
@@ -2955,4 +3096,369 @@ fn postgres_collab_role_cannot_bypass_lease_functions_via_direct_update() {
         );
         tx.rollback().unwrap();
     }
+}
+
+#[test]
+fn postgres_guest_expiry_and_web_session_logout_cut_off_idle_and_commit_tx() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_p1_1", 212) else {
+        return;
+    };
+    let guest_id = Uuid::from_u128(0xAA00_2121);
+    let web_sid = Uuid::from_u128(0x5E55_2121);
+    {
+        let mut admin = fx.admin_db();
+        // Seed time-limited guest (valid for 5 minutes) + org/identity/web_session for logout test.
+        admin
+            .execute(
+                "INSERT INTO workspace_members \
+                    (tenant_id, workspace_id, principal_id, kind, active, expires_at) \
+                 VALUES ($1, $2, $3, 'guest', true, pg_catalog.clock_timestamp() + interval '5 minutes')",
+                &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0, &guest_id],
+            )
+            .unwrap();
+        admin
+            .execute(
+                "INSERT INTO org_identity_bindings \
+                    (tenant_id, org_handle, region, environment, identity_mode, enabled) \
+                 VALUES ($1, 'org-p1-1', 'me-ksa', 'qa', 'default_hamza_sso', true)",
+                &[&fx.scope.tenant_id.0],
+            )
+            .unwrap();
+        admin
+            .execute(
+                "INSERT INTO identities (id, iss, sub) \
+                 VALUES ($1, 'https://auth.example', 'sub-member-p1-1')",
+                &[&fx.actor_id],
+            )
+            .unwrap();
+        admin
+            .execute(
+                "INSERT INTO org_members (tenant_id, actor_id, role, status) \
+                 VALUES ($1, $2, 'member', 'active')",
+                &[&fx.scope.tenant_id.0, &fx.actor_id],
+            )
+            .unwrap();
+        let h_mac = [0x11u8; 32];
+        let s_mac = [0x22u8; 32];
+        let c_mac = [0x33u8; 32];
+        admin
+            .execute(
+                "INSERT INTO web_sessions \
+                    (handle_mac, session_id, tenant_id, actor_id, issuer, sid_mac, csrf_mac, \
+                     assurance, auth_time, binding_ver, idle_until, absolute_until) \
+                 VALUES ($1, $2, $3, $4, 'https://auth.example', $5, $6, 2, now(), 1, \
+                         now() + interval '30 minutes', now() + interval '2 hours')",
+                &[
+                    &h_mac.as_slice(),
+                    &web_sid,
+                    &fx.scope.tenant_id.0,
+                    &fx.actor_id,
+                    &s_mac.as_slice(),
+                    &c_mac.as_slice(),
+                ],
+            )
+            .unwrap();
+    }
+
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9212), fx.key.clone())
+        .unwrap();
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+    let s_guest = make_actor_session(fx.scope, 1, ActorId(guest_id), 112);
+    let mut s_member = make_actor_session(fx.scope, 2, ActorId(fx.actor_id), 113);
+    s_member.auth_session = Some(AuthSessionRef::WebSession(web_sid));
+
+    let mut guest_sock = CollabSocketSession::new(s_guest.clone(), 1_000);
+    let mut member_sock = CollabSocketSession::new(s_member.clone(), 1_000);
+    for (sock, peer) in [
+        (&mut guest_sock, PeerId(112)),
+        (&mut member_sock, PeerId(113)),
+    ] {
+        let h = encode_frame(
+            fx.scope.doc_id,
+            1,
+            1,
+            &FrameBody::Hello(HelloPayload {
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                peer,
+                vector: Vec::new(),
+                frontier: Vec::new(),
+                last_lsn: 0,
+                generation: 1,
+                capabilities: 1,
+            }),
+        )
+        .unwrap();
+        let res = sock.on_message(WsMessage::Binary(h), 1_000, &mut room, &OsRandom);
+        assert!(res
+            .iter()
+            .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+                maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+                Ok(FrameBody::Welcome(_))
+            ))));
+    }
+
+    // 1. Unexpired guest commits edit 1 cleanly.
+    let mut g_eng = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(112),
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let b1 = g_eng
+        .transact(
+            LocalOrigin {
+                doc_id: fx.scope.doc_id,
+                account_id: ActorId(guest_id),
+                peer: PeerId(112),
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::SetMetadata {
+                key: String::from("g1"),
+                value: Some(String::from("ok")),
+            },
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    let r1 = room.handle_client_offer(s_guest.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        r1.first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // 2. Guest's `workspace_members.expires_at` passes WITHOUT bumping `workspaces.acl_epoch`!
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE workspace_members \
+                    SET expires_at = pg_catalog.clock_timestamp() - interval '1 second' \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND principal_id = $3",
+                &[&fx.scope.tenant_id.0, &fx.scope.workspace_id.0, &guest_id],
+            )
+            .unwrap();
+    }
+
+    // Direct Postgres commit_change_atomic (expiry between validation and commit!) MUST fail
+    // with Revoked against the DB clock and write ZERO WAL, receipt, or outbox rows!
+    let commit_err = room.wal().commit_change_atomic(
+        maktab_server::collab::WalCommitInput {
+            scope: fx.scope,
+            lease_owner: room.room().lease_owner.unwrap(),
+            expected_fence: room.room().writer_fence,
+            expected_head_lsn: 1,
+            expected_epoch: 1,
+            expected_acl_generation: 1,
+            expected_restore_generation: Uuid::nil(),
+            expected_policy_rev: 1,
+            op_id: maktab_protocol::OperationId(Uuid::from_u128(0x0E12)),
+            actor_id: ActorId(guest_id),
+            auth_session: None,
+            peer: PeerId(112),
+            peer_counter: 2,
+            peer_clock: 2,
+            base_vector: Vec::new(),
+            base_frontier: Vec::new(),
+            intent_json: b"{}".to_vec(),
+            raw: vec![1, 2, 3],
+            raw_sha256: Digest([0xCC; 32]),
+            request_hash: Digest([0xDD; 32]),
+            ack_vector: Vec::new(),
+            outbox_event_id: Uuid::from_u128(0x0F12),
+            outbox_payload: vec![7],
+        },
+        &fx.key,
+        &OsRandom,
+    );
+    assert_eq!(commit_err.err(), Some(WireErrorCode::Revoked));
+    {
+        let mut admin = fx.admin_db();
+        let (wal_cnt, rec_cnt, out_cnt): (i64, i64, i64) = (
+            admin
+                .query_one(
+                    "SELECT count(*) FROM collab_changes WHERE doc_id = $1",
+                    &[&fx.scope.doc_id.0],
+                )
+                .unwrap()
+                .get(0),
+            admin
+                .query_one(
+                    "SELECT count(*) FROM collab_receipts WHERE doc_id = $1",
+                    &[&fx.scope.doc_id.0],
+                )
+                .unwrap()
+                .get(0),
+            admin
+                .query_one(
+                    "SELECT count(*) FROM collab_outbox WHERE doc_id = $1",
+                    &[&fx.scope.doc_id.0],
+                )
+                .unwrap()
+                .get(0),
+        );
+        assert_eq!((wal_cnt, rec_cnt, out_cnt), (1, 1, 1));
+    }
+
+    // Idle guest socket is cut off on the 1 s recheck; unexpired member stays open!
+    let g_tick = guest_sock.on_tick(1_000 + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+    assert!(g_tick.contains(&WsMessage::Close));
+    assert!(guest_sock.is_closed());
+    assert!(!member_sock.is_closed());
+
+    // Duplicate-receipt retry by expired guest is also denied!
+    let dup_denied = room.handle_client_offer(s_guest.session_id, &o1, &b1.raw, 1, &OsRandom);
+    assert!(matches!(
+        dup_denied.first(),
+        Some(RoomOutbound::Control(FrameBody::Error(e))) if e.code == WireErrorCode::Revoked
+    ));
+
+    // 3. Logout (`web_sessions.revoked_at`) cuts off idle member socket on the next 1 s tick!
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE web_sessions SET revoked_at = pg_catalog.clock_timestamp() \
+                  WHERE tenant_id = $1 AND session_id = $2",
+                &[&fx.scope.tenant_id.0, &web_sid],
+            )
+            .unwrap();
+    }
+    let m_tick = member_sock.on_tick(1_000 + ACCESS_RECHECK_INTERVAL_MS * 2, &mut room);
+    assert!(m_tick.contains(&WsMessage::Close));
+    assert!(member_sock.is_closed());
+}
+
+#[test]
+fn postgres_deleted_drive_item_cuts_off_idle_reader_and_denies_access() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_p2_3", 213) else {
+        return;
+    };
+    let mut room = fx
+        .open_room(Uuid::from_u128(0x9213), fx.key.clone())
+        .unwrap();
+    let mut viewer = make_actor_session(fx.scope, 1, ActorId(fx.actor_id), 114);
+    viewer.role = DocumentRole::Viewer;
+    let mut sock = CollabSocketSession::new(viewer.clone(), 1_000);
+    let h = encode_frame(
+        fx.scope.doc_id,
+        1,
+        1,
+        &FrameBody::Hello(HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: viewer.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        }),
+    )
+    .unwrap();
+    let w = sock.on_message(WsMessage::Binary(h), 1_000, &mut room, &OsRandom);
+    assert!(w
+        .iter()
+        .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+            maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+            Ok(FrameBody::Welcome(_))
+        ))));
+
+    // Permanently delete the `drive_items` row in one transaction (matching drive/pg.rs:1272-1292)
+    // while the reader socket is idle.
+    {
+        let mut admin = fx.admin_db();
+        let mut tx = admin.transaction().unwrap();
+        tx.execute(
+            "DELETE FROM versions WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+            &[
+                &fx.scope.tenant_id.0,
+                &fx.scope.workspace_id.0,
+                &fx.scope.doc_id.0,
+            ],
+        )
+        .unwrap();
+        tx.execute(
+            "DELETE FROM uploads WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+            &[
+                &fx.scope.tenant_id.0,
+                &fx.scope.workspace_id.0,
+                &fx.scope.doc_id.0,
+            ],
+        )
+        .unwrap();
+        tx.execute(
+            "DELETE FROM item_ancestors \
+              WHERE tenant_id = $1 AND workspace_id = $2 \
+                AND (descendant_id = $3 OR ancestor_id = $3)",
+            &[
+                &fx.scope.tenant_id.0,
+                &fx.scope.workspace_id.0,
+                &fx.scope.doc_id.0,
+            ],
+        )
+        .unwrap();
+        tx.execute(
+            "DELETE FROM drive_items WHERE tenant_id = $1 AND workspace_id = $2 AND item_id = $3",
+            &[
+                &fx.scope.tenant_id.0,
+                &fx.scope.workspace_id.0,
+                &fx.scope.doc_id.0,
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    // Idle reader MUST be cut off on the 1 s recheck with ERROR(Denied) + Close!
+    let tick_out = sock.on_tick(1_000 + ACCESS_RECHECK_INTERVAL_MS, &mut room);
+    assert!(tick_out.contains(&WsMessage::Close));
+    assert!(sock.is_closed());
+    assert!(room.subscriber(viewer.session_id).is_none());
+    assert!(tick_out
+        .iter()
+        .any(|m| matches!(m, WsMessage::Binary(b) if matches!(
+            maktab_protocol::collab::decode_frame(b, Some(fx.scope.doc_id)).map(|f| f.body),
+            Ok(FrameBody::Error(e)) if e.code == WireErrorCode::Denied
+        ))));
+
+    // Reconnect fails closed with Denied.
+    let reconn = room.handle_hello(
+        viewer,
+        1,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: PeerId(114),
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    assert!(reconn
+        .iter()
+        .any(|m| matches!(m, RoomOutbound::Control(FrameBody::Error(e)) if e.code == WireErrorCode::Denied)));
 }

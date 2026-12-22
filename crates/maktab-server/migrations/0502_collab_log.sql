@@ -96,7 +96,8 @@ GRANT USAGE ON SCHEMA public TO maktab_collab, maktab_collab_definer;
 GRANT EXECUTE ON FUNCTION drive_scope(uuid, uuid) TO maktab_collab, maktab_collab_definer;
 GRANT EXECUTE ON FUNCTION auth_restore_pending() TO maktab_collab_definer;
 GRANT SELECT ON workspaces, drive_items, item_ancestors, versions, quarantine_uploads,
-    workspace_members, group_members, acl_entries TO maktab_collab_definer;
+    workspace_members, group_members, acl_entries,
+    org_members, web_sessions, devices, grant_families TO maktab_collab_definer;
 -- PostgreSQL requires column UPDATE privilege on `workspaces` for `SELECT ... FOR SHARE OF w`.
 -- `maktab_collab_definer` never updates `workspaces`; it only takes `FOR SHARE` row locks
 -- to serialize room commits and lease checks against concurrent sharing/revocation mutations.
@@ -108,6 +109,22 @@ CREATE POLICY quarantine_uploads_collab_read ON quarantine_uploads
         drive_scope(tenant_id, workspace_id)
         AND EXISTS (SELECT 1 FROM workspaces w WHERE drive_scope(w.tenant_id, w.workspace_id))
     );
+
+CREATE POLICY org_members_collab_read ON org_members
+    FOR SELECT TO maktab_collab_definer
+    USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid);
+
+CREATE POLICY web_sessions_collab_read ON web_sessions
+    FOR SELECT TO maktab_collab_definer
+    USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid);
+
+CREATE POLICY devices_collab_read ON devices
+    FOR SELECT TO maktab_collab_definer
+    USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid);
+
+CREATE POLICY grant_families_collab_read ON grant_families
+    FOR SELECT TO maktab_collab_definer
+    USING (tenant_id = nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid);
 
 -- ---------------------------------------------------------------------------
 -- 1. Genesis published-original gate on `collab_sources` + `doc_id = source_item_id` FK
@@ -122,12 +139,69 @@ ALTER TABLE collab_sources
         UNIQUE (tenant_id, workspace_id, blob_id, source_item_id);
 
 -- Ties `collab_manifests.doc_id` (and transitively `collab_genesis.doc_id`) directly to
--- `collab_sources.source_item_id` so document X can never be created from file Y.
+-- `collab_sources.source_item_id` so document X can never be created from file Y, and adds
+-- envelope encryption columns (`dek_id`, `encrypted_manifest`) so no plaintext genesis
+-- snapshot or user-controlled manifest part paths enter PostgreSQL.
+-- Pre-existing unsealed rows (if any) have NULL `dek_id`/`encrypted_manifest` and are
+-- rejected fail-closed on read; all new inserts MUST be sealed (`MKS1` envelope).
 ALTER TABLE collab_manifests
+    ADD COLUMN dek_id             uuid,
+    ADD COLUMN encrypted_manifest bytea CHECK (encrypted_manifest IS NULL OR octet_length(encrypted_manifest) > 0),
     ADD CONSTRAINT collab_manifests_source_doc_fk
         FOREIGN KEY (tenant_id, workspace_id, source_blob_id, doc_id)
         REFERENCES collab_sources (tenant_id, workspace_id, blob_id, source_item_id)
         ON DELETE RESTRICT;
+
+ALTER TABLE collab_genesis
+    ADD COLUMN dek_id uuid;
+
+CREATE FUNCTION collab_manifests_require_sealed()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    -- Standard MKS1 envelope starts with CBOR array(7) + text(4) + "MKS1" (0x87 64 4d 4b 53 31).
+    IF NEW.dek_id IS NULL
+       OR NEW.encrypted_manifest IS NULL
+       OR octet_length(NEW.encrypted_manifest) < 48
+       OR substring(NEW.encrypted_manifest FROM 1 FOR 6) <> E'\\x87644d4b5331'::bytea
+       OR NEW.manifest_json <> '{"sealed":true,"version":1}'::jsonb THEN
+        RAISE EXCEPTION 'collab_manifests must store an MKS1-sealed manifest payload with dek_id and redacted marker'
+            USING ERRCODE = 'MK409';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+REVOKE ALL ON FUNCTION collab_manifests_require_sealed() FROM PUBLIC;
+
+CREATE TRIGGER collab_manifests_sealed_guard
+    BEFORE INSERT ON collab_manifests
+    FOR EACH ROW EXECUTE FUNCTION collab_manifests_require_sealed();
+
+CREATE FUNCTION collab_genesis_require_sealed()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NEW.dek_id IS NULL
+       OR NEW.checkpoint_bytes IS NULL
+       OR octet_length(NEW.checkpoint_bytes) < 48
+       OR substring(NEW.checkpoint_bytes FROM 1 FOR 6) <> E'\\x87644d4b5331'::bytea THEN
+        RAISE EXCEPTION 'collab_genesis.checkpoint_bytes must be MKS1-sealed with dek_id'
+            USING ERRCODE = 'MK409';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+REVOKE ALL ON FUNCTION collab_genesis_require_sealed() FROM PUBLIC;
+
+CREATE TRIGGER collab_genesis_sealed_guard
+    BEFORE INSERT ON collab_genesis
+    FOR EACH ROW EXECUTE FUNCTION collab_genesis_require_sealed();
 
 -- Enforces in the same transaction that every new `collab_sources` row links to a Standard
 -- upload that passed scanning (`state = 'published'`, `verdict = 'complete'`), was published
@@ -1064,8 +1138,119 @@ BEGIN
 END
 $$;
 
+-- Check an actor's live workspace membership (matching `drive/acl.rs` `MemberRow::is_current`,
+-- i.e. `active AND (expires_at IS NULL OR expires_at > clock_timestamp())`) and optional
+-- login session (`web_sessions` or `grant_families` + `devices` + `org_members`) against the
+-- authoritative DATABASE clock. Used both on periodic idle socket rechecks and inside the
+-- WAL commit transaction right after `collab_room_access_state_locked` (`FOR SHARE`).
+CREATE FUNCTION collab_actor_access_state(
+    p_actor_id  uuid,
+    p_auth_kind text,
+    p_auth_id   uuid
+)
+RETURNS TABLE (
+    allowed              boolean,
+    effective_expires_at timestamptz,
+    db_now               timestamptz
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_now      timestamptz := pg_catalog.clock_timestamp();
+    v_tenant   uuid;
+    v_ws       uuid;
+    v_mem_exp  timestamptz;
+    v_sess_exp timestamptz;
+    v_eff_exp  timestamptz;
+BEGIN
+    v_tenant := nullif(pg_catalog.current_setting('maktab.tenant_id', true), '')::uuid;
+    v_ws := nullif(pg_catalog.current_setting('maktab.workspace_id', true), '')::uuid;
+    IF p_actor_id IS NULL OR v_tenant IS NULL OR v_ws IS NULL
+       OR NOT public.drive_scope(v_tenant, v_ws) THEN
+        RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+        RETURN;
+    END IF;
+
+    SELECT m.expires_at
+      INTO v_mem_exp
+      FROM public.workspace_members m
+     WHERE m.tenant_id = v_tenant
+       AND m.workspace_id = v_ws
+       AND m.principal_id = p_actor_id
+       AND m.active
+       AND (m.expires_at IS NULL OR m.expires_at > v_now);
+
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+        RETURN;
+    END IF;
+
+    v_eff_exp := v_mem_exp;
+
+    IF p_auth_kind IS NOT NULL THEN
+        IF p_auth_id IS NULL THEN
+            RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+            RETURN;
+        END IF;
+
+        IF p_auth_kind = 'web' THEN
+            SELECT least(ws.idle_until, ws.absolute_until)
+              INTO v_sess_exp
+              FROM public.web_sessions ws
+              JOIN public.org_members om
+                ON om.tenant_id = ws.tenant_id
+               AND om.actor_id = ws.actor_id
+             WHERE ws.tenant_id = v_tenant
+               AND ws.session_id = p_auth_id
+               AND ws.actor_id = p_actor_id
+               AND ws.revoked_at IS NULL
+               AND ws.idle_until > v_now
+               AND ws.absolute_until > v_now
+               AND om.status = 'active';
+            IF NOT FOUND THEN
+                RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+                RETURN;
+            END IF;
+        ELSIF p_auth_kind = 'native' THEN
+            SELECT gf.absolute_until
+              INTO v_sess_exp
+              FROM public.grant_families gf
+              JOIN public.devices d
+                ON d.tenant_id = gf.tenant_id
+               AND d.device_id = gf.device_id
+              JOIN public.org_members om
+                ON om.tenant_id = d.tenant_id
+               AND om.actor_id = d.actor_id
+             WHERE gf.tenant_id = v_tenant
+               AND gf.id = p_auth_id
+               AND d.actor_id = p_actor_id
+               AND gf.revoked_at IS NULL
+               AND gf.absolute_until > v_now
+               AND d.status = 'active'
+               AND d.revoked_at IS NULL
+               AND om.status = 'active';
+            IF NOT FOUND THEN
+                RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+                RETURN;
+            END IF;
+        ELSE
+            RETURN QUERY SELECT false, NULL::timestamptz, v_now;
+            RETURN;
+        END IF;
+
+        IF v_eff_exp IS NULL OR v_sess_exp < v_eff_exp THEN
+            v_eff_exp := v_sess_exp;
+        END IF;
+    END IF;
+
+    RETURN QUERY SELECT true, v_eff_exp, v_now;
+END
+$$;
+
 ALTER FUNCTION collab_room_access_state(uuid) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_room_access_state_locked(uuid) OWNER TO maktab_collab_definer;
+ALTER FUNCTION collab_actor_access_state(uuid, text, uuid) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_room_acquire_lease(uuid, uuid, integer) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_room_renew_lease(uuid, uuid, bigint, integer) OWNER TO maktab_collab_definer;
 ALTER FUNCTION collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid)
@@ -1075,6 +1260,7 @@ ALTER FUNCTION collab_prune_covered_changes(uuid, bigint, bigint) OWNER TO makta
 REVOKE ALL ON FUNCTION
     collab_room_access_state(uuid),
     collab_room_access_state_locked(uuid),
+    collab_actor_access_state(uuid, text, uuid),
     collab_room_acquire_lease(uuid, uuid, integer),
     collab_room_renew_lease(uuid, uuid, bigint, integer),
     collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid),
@@ -1084,6 +1270,7 @@ FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
     collab_room_access_state(uuid),
     collab_room_access_state_locked(uuid),
+    collab_actor_access_state(uuid, text, uuid),
     collab_room_acquire_lease(uuid, uuid, integer),
     collab_room_renew_lease(uuid, uuid, bigint, integer),
     collab_room_publish_shallow_epoch(uuid, uuid, integer, bigint, bigint, uuid, uuid),

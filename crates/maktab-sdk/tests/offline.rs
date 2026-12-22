@@ -1925,6 +1925,8 @@ fn three_real_sdk_clients_over_encoded_sockets_with_reconnects_converge_and_surv
             bound_peer: peer,
             acl_generation: 1,
             restore_generation: Uuid::nil(),
+            expires_at_ms: None,
+            auth_session: None,
             tile_only: false,
             revoked: false,
         };

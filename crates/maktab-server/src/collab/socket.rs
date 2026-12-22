@@ -5,7 +5,9 @@
 //! compiles natively and for `wasm32-unknown-unknown` and drives both integration tests
 //! and production TLS WebSocket adapters.
 
-use crate::collab::admission::{authorize_session_for_room, AuthenticatedSession, RoomPolicyGuard};
+use crate::collab::admission::{
+    authorize_session_for_room_at, AuthenticatedSession, RoomPolicyGuard,
+};
 use crate::collab::checkpoint::CheckpointBlobStore;
 use crate::collab::crypto::sha256_digest;
 use crate::collab::room::{RoomActor, RoomOutbound};
@@ -46,7 +48,11 @@ pub struct WsUpgradeRequest {
 /// - workspace home region matches ingress host
 /// - web Origin matches expected home origin OR native DPoP proof verified
 /// - session authorized for room (not Vault, not trashed, not tile-only, not revoked, not restore-fenced).
-pub fn validate_ws_upgrade(req: &WsUpgradeRequest, room: &RoomRow) -> Result<(), WireErrorCode> {
+pub fn validate_ws_upgrade_at(
+    req: &WsUpgradeRequest,
+    room: &RoomRow,
+    now_ms: Option<u64>,
+) -> Result<(), WireErrorCode> {
     if !req.tls {
         return Err(WireErrorCode::Denied);
     }
@@ -71,7 +77,11 @@ pub fn validate_ws_upgrade(req: &WsUpgradeRequest, room: &RoomRow) -> Result<(),
             }
         }
     }
-    authorize_session_for_room(&req.session, room, false)
+    authorize_session_for_room_at(&req.session, room, false, now_ms)
+}
+
+pub fn validate_ws_upgrade(req: &WsUpgradeRequest, room: &RoomRow) -> Result<(), WireErrorCode> {
+    validate_ws_upgrade_at(req, room, None)
 }
 
 /// One WebSocket wire message (text frames are strictly forbidden in `maktab.collab.v1`).
@@ -200,6 +210,10 @@ impl CollabSocketSession {
         if self.is_closed() {
             room.disconnect_subscriber(self.session.session_id);
             return vec![WsMessage::Close];
+        }
+        if self.session.is_expired_at(now_ms) {
+            room.disconnect_subscriber(self.session.session_id);
+            return self.fail_and_close(WireErrorCode::Revoked);
         }
         self.last_activity_ms = now_ms;
 

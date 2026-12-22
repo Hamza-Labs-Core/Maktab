@@ -5,11 +5,12 @@
 use maktab_collab::engine::EngineCapabilities;
 use maktab_collab::preservation::inventory::{sha256_bytes, SandboxBudgets};
 use maktab_collab::preservation::zip_sandbox::build_zip_archive;
-use maktab_protocol::collab::{BlobId, Codec, CollabError, Digest, NativeKind};
-use maktab_protocol::{ActorId, DocumentId, HomeRegion, TenantId, WorkspaceId};
+use maktab_protocol::collab::{BlobId, Codec, CollabError, CorruptInputCode, Digest, NativeKind};
+use maktab_protocol::{ActorId, DocumentId, HomeRegion, KeyId, TenantId, WorkspaceId};
 use maktab_server::collab::{
     GenesisFailureStage, GenesisImportRequest, GenesisScope, GenesisService, GenesisStore,
-    InMemoryGenesisStore, PublishedUploadSource, UploadScanState,
+    InMemoryGenesisStore, PublishedUploadSource, RoomCipherKey, UploadScanState,
+    SEALED_MANIFEST_MARKER_JSON,
 };
 use uuid::Uuid;
 
@@ -276,4 +277,147 @@ fn genesis_rejects_mismatched_doc_id_and_unauthorized_source_reader() {
         budgets: SandboxBudgets::default(),
     })
     .expect("authorized reader with matching doc_id must succeed");
+}
+
+#[test]
+fn genesis_seals_checkpoint_and_manifest_rejects_tamper_wrong_scope_key_and_supports_rotation() {
+    let body_canary = "CANARY_GENESIS_BODY_تَقْرِير_SECRET_99";
+    let part_canary = "CANARY_CUSTOM_PART_NAME_99";
+    let doc_xml =
+        format!("<w:document><w:body><w:p><w:t>{body_canary}</w:t></w:p></w:body></w:document>");
+    let part_path = format!("word/customXml/{part_canary}.xml");
+    let bytes = build_zip_archive(&[
+        (
+            "[Content_Types].xml",
+            br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#
+                .as_slice(),
+        ),
+        ("word/document.xml", doc_xml.as_bytes()),
+        (part_path.as_str(), b"<custom/>"),
+    ])
+    .unwrap();
+    let digest = sha256_bytes(&bytes);
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: false,
+    };
+
+    let k1 = RoomCipherKey::new(
+        HomeRegion::MeKsa,
+        KeyId(Uuid::from_u128(0xD601)),
+        [0x31; 32],
+    );
+    let k2 = k1.rotate(KeyId(Uuid::from_u128(0xD602)), [0x42; 32]);
+    let wrong_key = RoomCipherKey::new(
+        HomeRegion::MeKsa,
+        KeyId(Uuid::from_u128(0xD601)),
+        [0x99; 32],
+    );
+
+    let sc = scope(40);
+    let src = pub_source(40);
+    let mut store = InMemoryGenesisStore::with_cipher_key(k1.clone());
+    store.register_published_upload(sc.tenant_id, sc.workspace_id, src);
+    let mut svc = GenesisService::new(store, caps);
+
+    let published = svc
+        .import_source(GenesisImportRequest {
+            scope: sc,
+            actor_id: ActorId(Uuid::from_u128(0xA40)),
+            blob_id: BlobId(Uuid::from_u128(0xB40)),
+            published_source: src,
+            kind: NativeKind::Docx,
+            codec: Codec::LoroV1,
+            expected_sha256: digest,
+            expected_bytes: bytes.len() as u64,
+            source_bytes: &bytes,
+            budgets: SandboxBudgets::default(),
+        })
+        .expect("sealed genesis import");
+
+    // 1. Neither the body canary nor the custom part path canary appears in raw stored bytes or marker.
+    let (raw_cp, raw_manifest, marker) = svc.store().raw_stored_bytes(sc, 1).unwrap();
+    assert_eq!(marker, SEALED_MANIFEST_MARKER_JSON);
+    assert!(raw_cp.starts_with(b"\x87dMKS1"));
+    assert!(raw_manifest.starts_with(b"\x87dMKS1"));
+    assert!(
+        !raw_cp
+            .windows(body_canary.len())
+            .any(|w| w == body_canary.as_bytes()),
+        "sealed genesis checkpoint leaked document text"
+    );
+    assert!(
+        !raw_manifest
+            .windows(part_canary.len())
+            .any(|w| w == part_canary.as_bytes()),
+        "sealed manifest leaked custom part path"
+    );
+    assert!(!marker.contains(part_canary));
+
+    // 2. Clean load succeeds and matches published snapshot + manifest.
+    let loaded = svc.store().load_genesis(sc, 1).unwrap().unwrap();
+    assert_eq!(loaded.checkpoint.snapshot, published.checkpoint.snapshot);
+    assert_eq!(loaded.manifest, published.manifest);
+
+    // 3. Reads still succeed after workspace DEK rotation (k2 retains k1).
+    svc.store_mut().rotate_cipher_key(k2.clone());
+    let loaded_rot = svc.store().load_genesis(sc, 1).unwrap().unwrap();
+    assert_eq!(
+        loaded_rot.checkpoint.snapshot,
+        published.checkpoint.snapshot
+    );
+
+    // 4. Wrong key fails closed.
+    svc.store_mut().replace_cipher_key(wrong_key);
+    assert_eq!(
+        svc.store().load_genesis(sc, 1).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
+    svc.store_mut().rotate_cipher_key(k2);
+
+    // 5. Cross-doc and cross-epoch substitution fails closed (AAD binding).
+    let wrong_doc = scope(41);
+    svc.store_mut().transplant_row(sc, 1, wrong_doc, 1);
+    assert_eq!(
+        svc.store().load_genesis(wrong_doc, 1).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
+    svc.store_mut().transplant_row(sc, 1, sc, 2);
+    assert_eq!(
+        svc.store().load_genesis(sc, 2).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
+
+    // 6. Tampering either checkpoint or manifest ciphertext fails closed.
+    svc.store_mut().tamper_manifest_bytes(sc, 1);
+    assert_eq!(
+        svc.store().load_genesis(sc, 1).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
+    svc.store_mut().tamper_manifest_bytes(sc, 1); // undo bit flip
+    svc.store_mut().tamper_checkpoint_bytes(sc, 1);
+    assert_eq!(
+        svc.store().load_genesis(sc, 1).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
+
+    // 7. Legacy pre-existing unsealed plaintext row (NULL dek_id) fails closed, never silently read.
+    svc.store_mut()
+        .inject_legacy_plaintext_row(sc, 1, published.checkpoint.snapshot);
+    assert_eq!(
+        svc.store().load_genesis(sc, 1).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
 }

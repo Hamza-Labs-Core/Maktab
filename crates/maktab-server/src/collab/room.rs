@@ -17,8 +17,8 @@
 //! - Marks durable outbox events dispatched ONLY after an [`OutboxConsumer`] accepts them.
 
 use crate::collab::admission::{
-    admit_offer_pair, authorize_session_for_room, validate_uploaded_checkpoint, AdmissionOutcome,
-    AuthenticatedSession, RoomPolicyGuard,
+    admit_offer_pair, authorize_session_for_room_at, validate_uploaded_checkpoint,
+    AdmissionOutcome, AuthenticatedSession, RoomPolicyGuard,
 };
 use crate::collab::checkpoint::{
     load_verified_with_fallback, CheckpointBlobStore, CheckpointRecord, RoomScope,
@@ -526,14 +526,22 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         Ok(renewed)
     }
 
-    /// Refresh live room ACL/restore-fence/trash state from the WAL store and immediately
-    /// cut off any open subscriber whose authorization, restore generation, or item state is
-    /// no longer valid. Fails closed on any store read error.
+    /// Refresh live room ACL/restore-fence/trash/deletion state from the WAL store and
+    /// immediately cut off any open subscriber whose authorization, restore generation,
+    /// item state, or deleted-item status is no longer valid. Fails closed on any store
+    /// read error or permanently deleted item, cutting off all open sessions immediately.
     pub fn sync_access_from_store(&mut self) -> Result<usize, WireErrorCode> {
-        let fresh = self
-            .wal
-            .load_room(self.scope)?
-            .ok_or(WireErrorCode::Denied)?;
+        let fresh = match self.wal.load_room(self.scope) {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                self.cut_off_all(WireErrorCode::Denied);
+                return Err(WireErrorCode::Denied);
+            }
+            Err(code) => {
+                self.cut_off_all(code);
+                return Err(code);
+            }
+        };
         let acl_changed = fresh.acl_generation != self.room.acl_generation;
         let restore_changed = fresh.restore_generation != self.room.restore_generation;
         let fenced = fresh.restore_fenced;
@@ -556,12 +564,87 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         Ok(0)
     }
 
+    /// Verify one subscriber's live membership deadline and backing login session against
+    /// the database clock; cuts off that subscriber immediately if expired or revoked, and
+    /// fails closed on any database error.
+    fn verify_subscriber_actor_access(
+        &mut self,
+        session_id: Uuid,
+        local_now_ms: Option<u64>,
+    ) -> Result<(), WireErrorCode> {
+        let (actor_id, auth_session, local_expired) = {
+            let Some(sub) = self.subscribers.get(&session_id) else {
+                return Err(WireErrorCode::Revoked);
+            };
+            if sub.closed {
+                return Err(sub.close_reason.unwrap_or(WireErrorCode::Revoked));
+            }
+            (
+                sub.session.actor_id,
+                sub.session.auth_session,
+                local_now_ms.is_some_and(|t| sub.session.is_expired_at(t)),
+            )
+        };
+        if local_expired {
+            self.revoke_single_subscriber(session_id, WireErrorCode::Revoked);
+            return Err(WireErrorCode::Revoked);
+        }
+        let state = match self
+            .wal
+            .check_actor_access(self.scope, actor_id, auth_session)
+        {
+            Ok(st) => st,
+            Err(code) => {
+                self.cut_off_all(code);
+                return Err(code);
+            }
+        };
+        let db_expired = !state.allowed
+            || state
+                .effective_expires_at_ms
+                .is_some_and(|exp| state.now_ms >= exp)
+            || self
+                .subscribers
+                .get(&session_id)
+                .is_some_and(|s| s.session.is_expired_at(state.now_ms));
+        if db_expired {
+            self.revoke_single_subscriber(session_id, WireErrorCode::Revoked);
+            return Err(WireErrorCode::Revoked);
+        }
+        if let Some(sub) = self.subscribers.get_mut(&session_id) {
+            sub.session.tighten_deadline(state.effective_expires_at_ms);
+        }
+        Ok(())
+    }
+
+    fn revoke_single_subscriber(&mut self, session_id: Uuid, code: WireErrorCode) -> bool {
+        let delta = if let Some(sub) = self.subscribers.get_mut(&session_id) {
+            if sub.closed {
+                return false;
+            }
+            sub.session.revoked = true;
+            sub.force_close(
+                code,
+                Some(FrameBody::Error(ErrorPayload {
+                    op_id: None,
+                    code,
+                    retryable: code == WireErrorCode::Unavailable,
+                    policy_rev: Some(self.room.policy_rev),
+                })),
+            )
+        } else {
+            return false;
+        };
+        self.apply_room_bytes_delta(delta);
+        true
+    }
+
     /// Server event-loop hook called periodically with monotonic `now_ms`.
     ///
     /// Guarantees that even completely idle open connections are rechecked against the
     /// regional primary within `access_recheck_interval_ms` (default 1 s) and immediately
-    /// cut off on revocation, restore fence, item/folder trash, or database read outage
-    /// (failing closed).
+    /// cut off on membership expiry, login-session logout/revocation, ACL/restore change,
+    /// restore fence, item/folder trash, permanent item deletion, or DB read outage.
     pub fn tick_access_recheck(&mut self, now_ms: u64) -> Result<usize, WireErrorCode> {
         if self.last_access_recheck_ms != 0
             && now_ms.saturating_sub(self.last_access_recheck_ms) < self.access_recheck_interval_ms
@@ -569,14 +652,25 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             return Ok(0);
         }
         self.last_access_recheck_ms = now_ms;
-        match self.sync_access_from_store() {
-            Ok(closed) => Ok(closed),
-            Err(code) => {
-                // Fail closed: cut off open sessions when authoritative access cannot be read.
-                self.cut_off_all(code);
-                Err(code)
+        let mut closed = self.sync_access_from_store()?;
+        let open_ids: Vec<Uuid> = self
+            .subscribers
+            .iter()
+            .filter(|(_, s)| !s.closed)
+            .map(|(&id, _)| id)
+            .collect();
+        for sid in open_ids {
+            match self.verify_subscriber_actor_access(sid, Some(now_ms)) {
+                Ok(()) => {}
+                Err(WireErrorCode::Revoked) => {
+                    closed += 1;
+                }
+                Err(code) => {
+                    return Err(code);
+                }
             }
         }
+        Ok(closed)
     }
 
     /// Immediately cut off open sessions affected by an ACL or permission revocation.
@@ -695,7 +789,35 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 },
             ];
         }
-        if let Err(code) = authorize_session_for_room(&session, &self.room, false) {
+        let mut session = session;
+        let actor_state =
+            match self
+                .wal
+                .check_actor_access(self.scope, session.actor_id, session.auth_session)
+            {
+                Ok(st) => st,
+                Err(code) => {
+                    return vec![
+                        RoomOutbound::Control(FrameBody::Error(ErrorPayload {
+                            op_id: None,
+                            code,
+                            retryable: code == WireErrorCode::Unavailable,
+                            policy_rev: Some(self.room.policy_rev),
+                        })),
+                        RoomOutbound::Close {
+                            code,
+                            resumable_lsn: hello.last_lsn,
+                        },
+                    ];
+                }
+            };
+        session.tighten_deadline(actor_state.effective_expires_at_ms);
+        let auth_check = if !actor_state.allowed {
+            Err(WireErrorCode::Revoked)
+        } else {
+            authorize_session_for_room_at(&session, &self.room, false, Some(actor_state.now_ms))
+        };
+        if let Err(code) = auth_check {
             tracing::warn!(
                 name: "ws.negotiate",
                 codec = self.room.codec.as_str(),
@@ -869,6 +991,14 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         rng: &dyn SecureRandom,
     ) -> Vec<RoomOutbound> {
         if let Err(code) = self.sync_access_from_store() {
+            return vec![RoomOutbound::Control(FrameBody::Error(ErrorPayload {
+                op_id: Some(offer.op_id),
+                code,
+                retryable: code == WireErrorCode::Unavailable,
+                policy_rev: Some(self.room.policy_rev),
+            }))];
+        }
+        if let Err(code) = self.verify_subscriber_actor_access(session_id, None) {
             return vec![RoomOutbound::Control(FrameBody::Error(ErrorPayload {
                 op_id: Some(offer.op_id),
                 code,
@@ -1063,6 +1193,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         uploaded_bytes: &[u8],
     ) -> Result<(), WireErrorCode> {
         self.sync_access_from_store()?;
+        self.verify_subscriber_actor_access(session_id, None)?;
         let sub = self
             .subscribers
             .get(&session_id)
@@ -1078,9 +1209,18 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
     }
 
     /// Respond to a client `NEED` frame with either `SNAPSHOT` (when behind `floor_lsn`) or
-    /// a bounded page of missing committed pairs in LSN order. Fails closed on store error.
+    /// a bounded page of missing committed pairs in LSN order. Fails closed on store error
+    /// or expired/revoked actor/login session.
     pub fn handle_need(&mut self, session_id: Uuid, need: &NeedPayload) -> Vec<RoomOutbound> {
         if let Err(code) = self.sync_access_from_store() {
+            return vec![RoomOutbound::Control(FrameBody::Error(ErrorPayload {
+                op_id: None,
+                code,
+                retryable: code == WireErrorCode::Unavailable,
+                policy_rev: Some(self.room.policy_rev),
+            }))];
+        }
+        if let Err(code) = self.verify_subscriber_actor_access(session_id, None) {
             return vec![RoomOutbound::Control(FrameBody::Error(ErrorPayload {
                 op_id: None,
                 code,
@@ -1166,7 +1306,12 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
     /// congestion and failing closed if access state cannot be verified or sender is closed.
     pub fn handle_presence(&mut self, sender_session: Uuid, presence: PresencePayload) {
         if self.sync_access_from_store().is_err() {
-            self.cut_off_all(WireErrorCode::Unavailable);
+            return;
+        }
+        if self
+            .verify_subscriber_actor_access(sender_session, None)
+            .is_err()
+        {
             return;
         }
         if self.room.restore_fenced || self.room.trashed {

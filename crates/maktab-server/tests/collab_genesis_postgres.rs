@@ -23,10 +23,10 @@ use maktab_collab::preservation::inventory::{sha256_bytes, SandboxBudgets};
 use maktab_collab::preservation::zip_sandbox::build_zip_archive;
 use maktab_crypto::{OsRandom, SecureRandom};
 use maktab_protocol::collab::{BlobId, Codec, CollabError, CorruptInputCode, Digest, NativeKind};
-use maktab_protocol::{ActorId, DocumentId, HomeRegion, TenantId, WorkspaceId};
+use maktab_protocol::{ActorId, DocumentId, HomeRegion, KeyId, TenantId, WorkspaceId};
 use maktab_server::collab::{
     GenesisImportRequest, GenesisScope, GenesisService, GenesisStore, PostgresGenesisStore,
-    PublishedUploadSource, INSERT_COLLAB_SOURCE_SQL,
+    PublishedUploadSource, RoomCipherKey, INSERT_COLLAB_SOURCE_SQL, SEALED_MANIFEST_MARKER_JSON,
 };
 use maktab_server::db::{
     BEGIN_COLLAB_TRANSACTION_SQL, COLLAB_SERVICE_ROLE, PIN_SEARCH_PATH_SQL, SET_COLLAB_ROLE_SQL,
@@ -99,6 +99,12 @@ struct TestDb {
     collab_url: String,
 }
 
+const PG_SETUP_ADVISORY_KEY: i64 = 5_568_621_401_980_123_456;
+
+fn test_cipher_key(region: HomeRegion) -> RoomCipherKey {
+    RoomCipherKey::new(region, KeyId(Uuid::from_u128(0xD501_0001)), [0xA1u8; 32])
+}
+
 impl TestDb {
     fn create(suffix: &str) -> Option<Self> {
         static SETUP: OnceLock<Mutex<()>> = OnceLock::new();
@@ -109,6 +115,9 @@ impl TestDb {
         let base_url = base_database_url()?;
         let db_name = format!("maktab_s05_01_{suffix}");
         let mut admin = Client::connect(&base_url, NoTls).expect("connect admin");
+        admin
+            .execute("SELECT pg_advisory_lock($1)", &[&PG_SETUP_ADVISORY_KEY])
+            .expect("acquire postgres setup advisory lock");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
             .unwrap();
@@ -136,6 +145,7 @@ impl TestDb {
                 password = login_pass()
             ))
             .expect("create NOINHERIT collab login role");
+        let _ = admin.execute("SELECT pg_advisory_unlock($1)", &[&PG_SETUP_ADVISORY_KEY]);
         let collab_url = login_url(&base_url, &db_name);
         Some(Self {
             admin_url: base_url,
@@ -415,7 +425,7 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
     let mut client = db.collab();
 
     // 0. Production PostgresGenesisStore verifies platform NOINHERIT single-service-role posture.
-    let pg_store = PostgresGenesisStore::new(db.collab(), HomeRegion::MeKsa);
+    let pg_store = PostgresGenesisStore::new(db.collab(), test_cipher_key(HomeRegion::MeKsa));
     pg_store
         .verify_role_posture()
         .expect("collab login role posture");
@@ -824,17 +834,18 @@ fn collab_genesis_enforces_noinherit_posture_rls_published_gate_and_atomic_txns(
         tx.rollback().unwrap();
     }
 
-    // 8. Tampered `manifest_json` in Postgres MUST fail closed on `load_genesis` with `DigestMismatch`.
+    // 8. Tampered sealed `encrypted_manifest` in Postgres MUST fail closed on `load_genesis` with `DigestMismatch`.
     {
         let mut admin = db.admin_db();
         admin
             .execute(
                 "UPDATE collab_manifests \
-                    SET manifest_json = jsonb_set(manifest_json, '{fonts}', '\"tampered-fonts\"'::jsonb) \
+                    SET encrypted_manifest = set_byte(encrypted_manifest, octet_length(encrypted_manifest) - 1, \
+                        (get_byte(encrypted_manifest, octet_length(encrypted_manifest) - 1) # 255)) \
                   WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
                 &[&tenant_a, &ws_a, &doc_a],
             )
-            .expect("admin tamper manifest_json");
+            .expect("admin tamper encrypted_manifest");
     }
     assert_eq!(
         svc.store().load_genesis(scope_a, 1),
@@ -937,7 +948,7 @@ fn postgres_genesis_enforces_doc_source_item_binding_and_drive_read_acl() {
 
     let bytes = sample_docx("ACL check");
     let sha = sha256_bytes(&bytes);
-    let pg_store = PostgresGenesisStore::new(db.collab(), HomeRegion::MeKsa);
+    let pg_store = PostgresGenesisStore::new(db.collab(), test_cipher_key(HomeRegion::MeKsa));
     let mut svc = GenesisService::new(
         pg_store,
         EngineCapabilities {
@@ -1022,15 +1033,245 @@ fn postgres_genesis_enforces_doc_source_item_binding_and_drive_read_acl() {
     let mut raw_client = db.collab();
     let mut tx = bind_scope_tx(&mut raw_client, tenant, ws);
     let dig = [0x77u8; 32];
+    let dummy_dek = Uuid::from_u128(0xD501_0001);
+    let mut dummy_sealed = b"\x87dMKS1".to_vec();
+    dummy_sealed.extend_from_slice(&[0x55u8; 64]);
     let fk_err = tx.execute(
         "INSERT INTO collab_manifests \
-            (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, manifest_ver, baseline_digest, manifest_json) \
-         VALUES ($1, $2, $3, $4, $5, 1, $4, '{}'::jsonb)",
-        &[&tenant, &ws, &item_y, &dig.as_slice(), &blob_x],
+            (tenant_id, workspace_id, doc_id, manifest_digest, source_blob_id, manifest_ver, \
+             baseline_digest, manifest_json, dek_id, encrypted_manifest) \
+         VALUES ($1, $2, $3, $4, $5, 1, $4, ($6::text)::jsonb, $7, $8)",
+        &[
+            &tenant,
+            &ws,
+            &item_y,
+            &dig.as_slice(),
+            &blob_x,
+            &SEALED_MANIFEST_MARKER_JSON,
+            &dummy_dek,
+            &dummy_sealed.as_slice(),
+        ],
     );
     assert!(
         fk_err.is_err(),
         "collab_manifests_source_doc_fk must reject doc_id != source_item_id"
     );
     tx.rollback().unwrap();
+}
+
+#[test]
+fn postgres_genesis_seals_snapshot_and_manifest_rejects_plaintext_tamper_and_supports_dek_rotation()
+{
+    let Some(db) = TestDb::create("sealed_genesis") else {
+        return;
+    };
+    let tenant = Uuid::from_u128(0x7101);
+    let ws = Uuid::from_u128(0x7201);
+    let owner = Uuid::from_u128(0x7A01);
+    let doc_id = Uuid::from_u128(0x7301);
+    let upload_id = Uuid::from_u128(0x7701);
+    let blob_id = Uuid::from_u128(0x7401);
+    let final_ref = [0x91u8; 32];
+
+    {
+        let mut admin = db.admin_db();
+        seed_drive_upload(
+            &mut admin,
+            tenant,
+            ws,
+            owner,
+            doc_id,
+            upload_id,
+            final_ref,
+            "published",
+            71,
+        );
+    }
+
+    let body_canary = "CANARY_PG_GENESIS_تَقْرِير_SECRET_77";
+    let part_canary = "CANARY_PG_SHEET_NAME_77";
+    let doc_xml =
+        format!("<w:document><w:body><w:p><w:t>{body_canary}</w:t></w:p></w:body></w:document>");
+    let part_path = format!("word/customXml/{part_canary}.xml");
+    let bytes = build_zip_archive(&[
+        (
+            "[Content_Types].xml",
+            br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#
+                .as_slice(),
+        ),
+        ("word/document.xml", doc_xml.as_bytes()),
+        (part_path.as_str(), b"<custom/>"),
+    ])
+    .unwrap();
+    let sha = sha256_bytes(&bytes);
+
+    let k1 = RoomCipherKey::new(
+        HomeRegion::MeKsa,
+        KeyId(Uuid::from_u128(0xD701)),
+        [0x33; 32],
+    );
+    let k2 = k1.rotate(KeyId(Uuid::from_u128(0xD702)), [0x44; 32]);
+    let wrong_key = RoomCipherKey::new(
+        HomeRegion::MeKsa,
+        KeyId(Uuid::from_u128(0xD701)),
+        [0x88; 32],
+    );
+
+    let pg_store = PostgresGenesisStore::new(db.collab(), k1.clone());
+    let mut svc = GenesisService::new(
+        pg_store,
+        EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: false,
+        },
+    );
+    let sc = GenesisScope {
+        tenant_id: TenantId(tenant),
+        workspace_id: WorkspaceId(ws),
+        doc_id: DocumentId(doc_id),
+    };
+    let published = svc
+        .import_source(GenesisImportRequest {
+            scope: sc,
+            actor_id: ActorId(owner),
+            blob_id: BlobId(blob_id),
+            published_source: PublishedUploadSource {
+                item_id: doc_id,
+                version_seq: 1,
+                upload_id,
+                final_ref: Digest(final_ref),
+                home_region: HomeRegion::MeKsa,
+            },
+            kind: NativeKind::Docx,
+            codec: Codec::LoroV1,
+            expected_sha256: sha,
+            expected_bytes: bytes.len() as u64,
+            source_bytes: &bytes,
+            budgets: SandboxBudgets::default(),
+        })
+        .expect("sealed postgres genesis publish");
+
+    // 1. Raw PostgreSQL columns MUST NOT contain either canary and MUST store dek_id + MKS1.
+    {
+        let mut admin = db.admin_db();
+        let g_row = admin
+            .query_one(
+                "SELECT dek_id, checkpoint_bytes FROM collab_genesis \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND epoch = 1",
+                &[&tenant, &ws, &doc_id],
+            )
+            .unwrap();
+        let g_dek: Option<Uuid> = g_row.get(0);
+        let g_bytes: Vec<u8> = g_row.get(1);
+        assert_eq!(g_dek, Some(k1.dek_id.0));
+        assert!(g_bytes.starts_with(b"\x87dMKS1"));
+        assert!(
+            !g_bytes
+                .windows(body_canary.len())
+                .any(|w| w == body_canary.as_bytes()),
+            "collab_genesis.checkpoint_bytes leaked plaintext document body"
+        );
+
+        let m_row = admin
+            .query_one(
+                "SELECT dek_id, manifest_json::text, encrypted_manifest FROM collab_manifests \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3",
+                &[&tenant, &ws, &doc_id],
+            )
+            .unwrap();
+        let m_dek: Option<Uuid> = m_row.get(0);
+        let m_json_text: String = m_row.get(1);
+        let m_enc: Vec<u8> = m_row.get(2);
+        assert_eq!(m_dek, Some(k1.dek_id.0));
+        assert!(m_enc.starts_with(b"\x87dMKS1"));
+        assert!(!m_json_text.contains(part_canary));
+        assert!(!m_json_text.contains(body_canary));
+        assert!(
+            !m_enc
+                .windows(part_canary.len())
+                .any(|w| w == part_canary.as_bytes()),
+            "collab_manifests.encrypted_manifest leaked custom part path"
+        );
+
+        // Unsealed plaintext INSERT into collab_genesis is rejected by DB trigger with MK409.
+        let mut raw_c = db.collab();
+        let mut tx = bind_scope_tx(&mut raw_c, tenant, ws);
+        let err = tx
+            .execute(
+                "INSERT INTO collab_genesis \
+                    (tenant_id, workspace_id, doc_id, epoch, codec, schema_ver, \
+                     manifest_digest, projection_digest, checkpoint_bytes, stamp_vector, stamp_frontier) \
+                 VALUES ($1, $2, $3, 2, 'loro_v1', 1, $4, $5, $6, '\\x00'::bytea, '\\x00'::bytea)",
+                &[
+                    &tenant,
+                    &ws,
+                    &doc_id,
+                    &published.manifest_digest.0.as_slice(),
+                    &published.projection_digest.0.as_slice(),
+                    &b"PLAINTEXT_SHOULD_FAIL".as_slice(),
+                ],
+            )
+            .unwrap_err();
+        assert_eq!(err.as_db_error().map(|d| d.code().code()), Some("MK409"));
+        tx.rollback().unwrap();
+    }
+
+    // 2. Read succeeds after workspace DEK rotation (k2 retains k1).
+    svc.store().rotate_cipher_key(k2.clone());
+    let loaded = svc.store().load_genesis(sc, 1).unwrap().unwrap();
+    assert_eq!(loaded.checkpoint.snapshot, published.checkpoint.snapshot);
+    assert_eq!(loaded.manifest, published.manifest);
+
+    // 3. Wrong key fails closed.
+    svc.store().rotate_cipher_key(wrong_key);
+    assert_eq!(
+        svc.store().load_genesis(sc, 1).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
+    svc.store().rotate_cipher_key(k2);
+
+    // 4. Tampering `collab_genesis.checkpoint_bytes` fails closed.
+    {
+        let mut admin = db.admin_db();
+        admin
+            .execute(
+                "UPDATE collab_genesis \
+                    SET checkpoint_bytes = set_byte(checkpoint_bytes, octet_length(checkpoint_bytes) - 1, \
+                        (get_byte(checkpoint_bytes, octet_length(checkpoint_bytes) - 1) # 255)) \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND epoch = 1",
+                &[&tenant, &ws, &doc_id],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        svc.store().load_genesis(sc, 1).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
+
+    // 5. Legacy pre-existing unsealed row (dek_id IS NULL) fails closed, never silently read.
+    {
+        let mut admin = db.admin_db();
+        admin
+            .execute(
+                "UPDATE collab_genesis SET dek_id = NULL, checkpoint_bytes = $4 \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 AND epoch = 1",
+                &[
+                    &tenant,
+                    &ws,
+                    &doc_id,
+                    &published.checkpoint.snapshot.as_slice(),
+                ],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        svc.store().load_genesis(sc, 1).err(),
+        Some(CollabError::CorruptInput {
+            code: CorruptInputCode::DigestMismatch
+        })
+    );
 }

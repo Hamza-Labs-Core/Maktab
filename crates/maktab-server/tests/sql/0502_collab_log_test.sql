@@ -87,6 +87,7 @@ BEGIN
                'collab_sources_published_gate',
                'collab_room_access_state',
                'collab_room_access_state_locked',
+               'collab_actor_access_state',
                'collab_room_acquire_lease',
                'collab_room_renew_lease',
                'collab_room_publish_shallow_epoch',
@@ -108,8 +109,8 @@ BEGIN
             RAISE EXCEPTION 'PUBLIC must not execute %', f.proname;
         END IF;
     END LOOP;
-    IF v_count <> 7 THEN
-        RAISE EXCEPTION 'expected 7 S05-02 SECURITY DEFINER functions, found %', v_count;
+    IF v_count <> 8 THEN
+        RAISE EXCEPTION 'expected 8 S05-02 SECURITY DEFINER functions, found %', v_count;
     END IF;
 END
 $$;
@@ -153,6 +154,40 @@ BEGIN
     END;
     IF NOT rejected THEN
         RAISE EXCEPTION 'unlinked collab_sources insert must fail closed with MK409';
+    END IF;
+END
+$$;
+
+-- 6. Sealed genesis & manifest columns and BEFORE INSERT triggers exist on 0501 tables.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+        WHERE c.relname = 'collab_genesis' AND a.attname = 'dek_id' AND NOT a.attisdropped
+    ) THEN
+        RAISE EXCEPTION 'collab_genesis.dek_id column missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+        WHERE c.relname = 'collab_manifests' AND a.attname = 'encrypted_manifest' AND NOT a.attisdropped
+    ) THEN
+        RAISE EXCEPTION 'collab_manifests.encrypted_manifest column missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+        WHERE c.relname = 'collab_genesis' AND t.tgname = 'collab_genesis_sealed_guard'
+    ) THEN
+        RAISE EXCEPTION 'collab_genesis_sealed_guard trigger missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+        WHERE c.relname = 'collab_manifests' AND t.tgname = 'collab_manifests_sealed_guard'
+    ) THEN
+        RAISE EXCEPTION 'collab_manifests_sealed_guard trigger missing';
     END IF;
 END
 $$;

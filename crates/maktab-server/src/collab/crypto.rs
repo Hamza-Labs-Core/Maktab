@@ -95,6 +95,8 @@ pub enum CollabPayloadKind {
     OutboxEvent,
     CheckpointSnapshot,
     CheckpointPending,
+    GenesisCheckpoint,
+    GenesisManifest,
 }
 
 impl CollabPayloadKind {
@@ -105,13 +107,18 @@ impl CollabPayloadKind {
             Self::OutboxEvent => b"maktab.collab.outbox.v1",
             Self::CheckpointSnapshot => b"maktab.collab.checkpoint.snapshot.v1",
             Self::CheckpointPending => b"maktab.collab.checkpoint.pending.v1",
+            Self::GenesisCheckpoint => b"maktab.collab.genesis.checkpoint.v1",
+            Self::GenesisManifest => b"maktab.collab.genesis.manifest.v1",
         }
     }
 
     const fn purpose(self) -> Purpose {
         match self {
             Self::WalIntent | Self::WalRaw | Self::OutboxEvent => Purpose::CrdtUpdate,
-            Self::CheckpointSnapshot | Self::CheckpointPending => Purpose::Snapshot,
+            Self::CheckpointSnapshot
+            | Self::CheckpointPending
+            | Self::GenesisCheckpoint
+            | Self::GenesisManifest => Purpose::Snapshot,
         }
     }
 }
