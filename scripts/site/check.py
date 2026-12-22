@@ -77,12 +77,14 @@ def check_measurements(page, app, lang, width):
     cases = source["apps"][app]
     maximum = max(ms for case in cases for ms in case["ms"].values())
     charts = page.locator(".timing:visible").evaluate_all("""sections => sections.map(s => ({
-      workload: s.querySelector("strong").innerText,
+      title: s.querySelector("h2").innerText,
       method: s.querySelector(".method")?.innerText,
       rows: [...s.querySelectorAll("li")].map(row => {
         const track = row.querySelector(".track"), bar = track.firstElementChild.getBoundingClientRect();
         const frame = track.getBoundingClientRect();
+        const bold = [".program", ".elapsed"].every(sel => Number(getComputedStyle(row.querySelector(sel)).fontWeight) >= 700);
         return [row.querySelector(".program").innerText, row.querySelector(".elapsed").innerText,
+                bold, getComputedStyle(track.firstElementChild).backgroundColor,
                 track.clientWidth, bar.width, bar.left - frame.left, frame.right - bar.right];
       })
     }))""")
@@ -90,8 +92,13 @@ def check_measurements(page, app, lang, width):
     assert page.locator(".method:visible").count() == len(cases)
     scales = set()
     for chart, case in zip(charts, cases):
-        assert case["format"] in chart["workload"]
-        assert re.findall(r"[0-9,]+", chart["workload"]) == [f'{case["count"]:,}']
+        title = chart["title"]
+        assert case["format"] in title
+        assert re.findall(r"[0-9]+(?:[,.][0-9]+)*", title.removeprefix(app)) == [
+            f'{case["count"]:,}', f'{case["ms"][app] / 1000:g}']
+        assert f'{case["ms"][app] / 1000:g}' + (" ثانية" if ar else " s") in title
+        if case.get("first_sample"):
+            assert ("أول قياس" if ar else "first check") in title
         method = chart["method"]
         if "export" in case:
             terms = ["مستقلة", "الوسيط"] if ar else ["Separate", "median"]
@@ -104,16 +111,20 @@ def check_measurements(page, app, lang, width):
                 terms += ["LibreOffice", "وضع العرض" if ar else "view mode"]
         assert method and all(term in method for term in terms), (app, method)
         assert len(chart["rows"]) == len(case["ms"])
+        colors = set()
         for row, (name, value) in zip(chart["rows"], case["ms"].items()):
-            label, elapsed, span, length, left, right = row
+            label, elapsed, bold, color, span, length, left, right = row
             assert label == (APPS.get(name, name) if ar else name)
-            assert re.findall(r"[0-9,]+", elapsed) == [f"{value:,}"], (name, elapsed)
-            assert ("مللي ثانية" if ar else "ms") in elapsed
+            assert bold == (name == app)
+            colors.add(color)
+            expected = f"{value / 1000:g}" + (" ثانية" if ar else " s")
             if name == case.get("first_sample"):
-                assert ("أول قياس" if ar else "first sample") in elapsed
+                expected = ("عند أول قياس، " if ar else "At the first check, ") + expected
+            assert elapsed == expected, (name, elapsed)
             assert span > 0 and abs(length - span * value / maximum) < 1
             assert abs((right if ar else left) - 2) < 1
             scales.add(span)
+        assert len(colors) == 2
     assert len(scales) == 1
     if width == 390:
         summary = page.locator("#measurements summary")

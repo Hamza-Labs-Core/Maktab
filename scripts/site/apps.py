@@ -182,6 +182,32 @@ def shell(app, lang, content, footer, tr):
 MEASUREMENTS = json.loads((HERE / "measurements.json").read_text(encoding="utf8"))
 
 
+def seconds(ms, tr):
+    value = f"{ms / 1000:.3f}".rstrip("0").rstrip(".")
+    return tr(f'<bdi>{value} s</bdi>', f'<bdi>{value}</bdi> ثانية')
+
+
+def result_title(app, case, tr):
+    count = f'{case["count"]:,}'
+    fmt = case["format"]
+    time = f'<span class="duration">{seconds(case["ms"][app], tr)}</span>'
+    unit, arabic = case["unit"]
+    quantity = f'<span class="quantity">{count}-{unit.removesuffix("s")}</span>'
+    size = f'<span class="quantity">(<bdi>{count}</bdi> {arabic})</span>'
+    if "export" in case:
+        target = case["export"]
+        return tr(f'{app} exported our {quantity} {fmt} to {target} in {time}',
+                  f'صدّر تطبيق «{APPS[app]}» ملف <bdi>{fmt}</bdi> التجريبي كاملًا {size} إلى <bdi>{target}</bdi> في {time}')
+    file = f'{quantity} {fmt}'
+    sample = f'ملف <bdi>{fmt}</bdi> التجريبي {size}'
+    if case.get("first_sample") == app:
+        return tr(f'{app} showed the first content of our {file} diagram at the first check ({time})',
+                  f'ظهر أول محتوى من {sample} عند أول قياس ({time})')
+    return tr(f'{app} showed the first content of our {file} in {time}',
+              f'ظهر أول محتوى من {sample} بعد {time}')
+
+
+
 def measurements(app, tr):
     data = MEASUREMENTS
     cases = data["apps"][app]
@@ -191,13 +217,11 @@ def measurements(app, tr):
     charts = []
     for case in cases:
         count = f'<bdi>{case["count"]:,}</bdi>'
-        workload = f'<bdi>{case["format"]}</bdi> · {count} {tr(*case["unit"])}'
+        title = result_title(app, case, tr)
         if "export" in case:
-            title = tr(f'Export to {case["export"]}', f'التصدير إلى <bdi>{case["export"]}</bdi>')
             method = tr(f"Separate Linux job measuring the median time to export all {count} pages of a synthetic PDF.",
                         f"الزمن الوسيط لتصدير الملف التجريبي كاملًا ({count} صفحة) في مهمة مستقلة على لينكس.")
         else:
-            title = tr("Time to first visible content", "الوقت حتى ظهور أول محتوى")
             method = tr(f"Median of {runs} warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready.",
                         f"بعد تشغيل تمهيدي، شغّلنا كل برنامج {runs} مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير.")
             if "LibreOffice" in case["ms"]:
@@ -205,15 +229,16 @@ def measurements(app, tr):
         rows = []
         for program, ms in case["ms"].items():
             name = tr(program, APPS.get(program, program))
-            value = tr(f'<bdi>{ms:,} ms</bdi>', f'<bdi>{ms:,}</bdi> مللي ثانية')
+            value = seconds(ms, tr)
+            highlight = ' class="own"' if program == app else ""
             if program == case.get("first_sample"):
                 assert ms == sample
-                value = tr(f'At first sample ({value})', f'عند أول قياس ({value})')
-            rows.append(f'''<li><bdi class="program">{name}</bdi>
+                value = tr(f'At the first check, {value}', f'عند أول قياس، {value}')
+            rows.append(f'''<li{highlight}><bdi class="program">{name}</bdi>
               <span class="track" aria-hidden="true"><span style="width:{100 * ms / maximum:.6f}%"></span></span>
               <span class="elapsed">{value}</span></li>''')
         charts.append(f'''<section class="timing{" sample" if case.get("first_sample") else ""}">
-          <div class="metric"><h2>{title}</h2><strong>{workload}</strong></div>
+          <h2>{title}</h2>
           <ul>{"".join(rows)}</ul>
           <p class="method">{method}</p></section>''')
 
@@ -228,7 +253,7 @@ def measurements(app, tr):
                       f" وشمل قياس تصدير صور <bdi>PNG</bdi> بدقة {dpi} نقطة في البوصة بدء الأمر وترميز الصور وكتابتها وانتهاء الأمر.")
     if caveat:
         charts.insert(1, f'<p class="context">{caveat}</p>')
-    return f'''<div id="measurements" class="wrap measurements">
+    return f'''<div id="measurements" class="wrap measurements {app.lower()}">
       {"".join(charts)}
       <details><summary>{tr("How we measured", "كيف قِسنا الوقت؟")}</summary>
         <p>{details}</p>

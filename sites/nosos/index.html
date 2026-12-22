@@ -23,16 +23,16 @@
       <a id="primary" class="btn" href="#downloads">Download Nosos ↓</a></div></div>
       <div class="photos nosos en"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="900" src="dark.webp" alt="Nosos editing an Arabic report"></a>
 <a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="900" src="light.webp" alt="Nosos editing an Arabic report"></a></div></div></div></div>
-    <div id="measurements" class="wrap measurements">
+    <div id="measurements" class="wrap measurements nosos">
       <section class="timing">
-          <div class="metric"><h2>Time to first visible content</h2><strong><bdi>DOCX</bdi> · <bdi>6,000</bdi> paragraphs</strong></div>
-          <ul><li><bdi class="program">Nosos</bdi>
+          <h2>Nosos showed the first content of our <span class="quantity">6,000-paragraph</span> DOCX in <span class="duration"><bdi>0.4 s</bdi></span></h2>
+          <ul><li class="own"><bdi class="program">Nosos</bdi>
               <span class="track" aria-hidden="true"><span style="width:14.285714%"></span></span>
-              <span class="elapsed"><bdi>400 ms</bdi></span></li><li><bdi class="program">LibreOffice</bdi>
+              <span class="elapsed"><bdi>0.4 s</bdi></span></li><li><bdi class="program">LibreOffice</bdi>
               <span class="track" aria-hidden="true"><span style="width:39.285714%"></span></span>
-              <span class="elapsed"><bdi>1,100 ms</bdi></span></li><li><bdi class="program">ONLYOFFICE</bdi>
+              <span class="elapsed"><bdi>1.1 s</bdi></span></li><li><bdi class="program">ONLYOFFICE</bdi>
               <span class="track" aria-hidden="true"><span style="width:100.000000%"></span></span>
-              <span class="elapsed"><bdi>2,800 ms</bdi></span></li></ul>
+              <span class="elapsed"><bdi>2.8 s</bdi></span></li></ul>
           <p class="method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready. LibreOffice ran in view mode.</p></section>
       <details><summary>How we measured</summary>
         <p>On a GitHub-hosted Ubuntu 24.04 runner, we sampled the main document area every 50 ms. Times to first content are rounded to the nearest sample. A result at the first sample gives no finer timing. Window sizes and default zoom varied. Compare only programs showing the same file.</p>

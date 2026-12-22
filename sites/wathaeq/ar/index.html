@@ -24,23 +24,23 @@
       <div class="photos wathaeq ar"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="740" src="dark.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a>
 <a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="740" src="light.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a></div><div class="organizer"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="300" height="420" src="detail-dark.webp" alt="أدوات العلامة المائية"></a>
 <a class="picture light" href="detail-light.webp"><img loading="lazy" width="300" height="420" src="detail-light.webp" alt="أدوات العلامة المائية"></a></div></div></div></div>
-    <div id="measurements" class="wrap measurements">
+    <div id="measurements" class="wrap measurements wathaeq">
       <section class="timing">
-          <div class="metric"><h2>الوقت حتى ظهور أول محتوى</h2><strong><bdi>PDF</bdi> · <bdi>2,000</bdi> صفحة</strong></div>
-          <ul><li><bdi class="program">وثائق</bdi>
+          <h2>ظهر أول محتوى من ملف <bdi>PDF</bdi> التجريبي <span class="quantity">(<bdi>2,000</bdi> صفحة)</span> بعد <span class="duration"><bdi>0.1</bdi> ثانية</span></h2>
+          <ul><li class="own"><bdi class="program">وثائق</bdi>
               <span class="track" aria-hidden="true"><span style="width:12.626263%"></span></span>
-              <span class="elapsed"><bdi>100</bdi> مللي ثانية</span></li><li><bdi class="program">qpdfview</bdi>
+              <span class="elapsed"><bdi>0.1</bdi> ثانية</span></li><li><bdi class="program">qpdfview</bdi>
               <span class="track" aria-hidden="true"><span style="width:37.878788%"></span></span>
-              <span class="elapsed"><bdi>300</bdi> مللي ثانية</span></li></ul>
+              <span class="elapsed"><bdi>0.3</bdi> ثانية</span></li></ul>
           <p class="method">بعد تشغيل تمهيدي، شغّلنا كل برنامج 10 مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير.</p></section><p class="context">في اختبار سابق لملف <bdi>PDF</bdi> من صفحة واحدة، كان الفارق بين «وثائق» و<bdi>qpdfview</bdi> أقل من فترة قياس واحدة (50 مللي ثانية).</p><section class="timing">
-          <div class="metric"><h2>التصدير إلى <bdi>PNG</bdi></h2><strong><bdi>PDF</bdi> · <bdi>20</bdi> صفحة</strong></div>
+          <h2>صدّر تطبيق «وثائق» ملف <bdi>PDF</bdi> التجريبي كاملًا <span class="quantity">(<bdi>20</bdi> صفحة)</span> إلى <bdi>PNG</bdi> في <span class="duration"><bdi>0.184</bdi> ثانية</span></h2>
           <ul><li><bdi class="program">MuPDF</bdi>
               <span class="track" aria-hidden="true"><span style="width:19.823232%"></span></span>
-              <span class="elapsed"><bdi>157</bdi> مللي ثانية</span></li><li><bdi class="program">وثائق</bdi>
+              <span class="elapsed"><bdi>0.157</bdi> ثانية</span></li><li class="own"><bdi class="program">وثائق</bdi>
               <span class="track" aria-hidden="true"><span style="width:23.232323%"></span></span>
-              <span class="elapsed"><bdi>184</bdi> مللي ثانية</span></li><li><bdi class="program">Poppler</bdi>
+              <span class="elapsed"><bdi>0.184</bdi> ثانية</span></li><li><bdi class="program">Poppler</bdi>
               <span class="track" aria-hidden="true"><span style="width:100.000000%"></span></span>
-              <span class="elapsed"><bdi>792</bdi> مللي ثانية</span></li></ul>
+              <span class="elapsed"><bdi>0.792</bdi> ثانية</span></li></ul>
           <p class="method">الزمن الوسيط لتصدير الملف التجريبي كاملًا (<bdi>20</bdi> صفحة) في مهمة مستقلة على لينكس.</p></section>
       <details><summary>كيف قِسنا الوقت؟</summary>
         <p>أجرينا الاختبار على جهاز يستضيفه <bdi>GitHub</bdi> بنظام <bdi>Ubuntu 24.04</bdi>. فحصنا مساحة المستند الرئيسية كل 50 مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط. وشمل قياس تصدير صور <bdi>PNG</bdi> بدقة 72 نقطة في البوصة بدء الأمر وترميز الصور وكتابتها وانتهاء الأمر.</p>

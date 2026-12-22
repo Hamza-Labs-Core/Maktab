@@ -55,6 +55,6 @@ The check measures mean luma on a 0–255 scale. Dark captures must fall below 7
 
 ## Timing comparisons
 
-`measurements.json` holds the reviewed public summary values, the report revision and the link to the report on main. Use the largest synthetic file for each editor. Keep the first-sample flag for results at the sampling limit. The PNG export is a separate job, so it has its own method line. Each app uses a linear scale from zero to its largest time, including both jobs on the PDF page.
+`measurements.json` holds the reviewed public summary values, the report revision and the link to the report on main. Use the largest synthetic file for each editor. Keep the first-sample flag for results at the sampling limit. The PNG export is a separate job, so it has its own method line. Store times in milliseconds. Headings and rows show exact seconds, including three decimal places when needed for the export times. Each app uses a linear scale from zero to its largest time, including both jobs on the PDF page.
 
 After changing the data, regenerate the sites and run the full check. It compares each rendered program, workload and time against the data, checks visible method text and disclosure links, and measures the bars in both directions. Publish only when the linked report is available on main.

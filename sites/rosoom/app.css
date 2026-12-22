@@ -175,15 +175,21 @@ nav a { padding:6px }
 
 .results-links { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 20px; padding-bottom:22px; font-size:16px }
 .measurements { padding-block:32px; border-bottom:1px solid var(--line) }
-.metric { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px 18px }
-.metric h2 { font-size:clamp(23px,2vw,30px) }
-.metric strong,.elapsed { font-variant-numeric:tabular-nums }
+.timing h2 { font-size:clamp(23px,2vw,30px); font-variant-numeric:tabular-nums }
+.timing .duration,.timing .quantity,.elapsed bdi { white-space:nowrap }
+.measurements.nosos { --bar:light-dark(#2056bd,#78abff) }
+.measurements.jadawel { --bar:light-dark(#08734f,#49d5a2) }
+.measurements.shara2e7 { --bar:light-dark(#ae460e,#ffa36b) }
+.measurements.rosoom { --bar:light-dark(#006d83,#53d4e9) }
+.measurements.wathaeq { --bar:light-dark(#b0184a,#ff779b) }
+.timing .own { font-weight:700 }
+.timing .own .track span { background:var(--bar) }
 .timing ul { display:grid; gap:10px; margin-block:20px 14px; padding:0; list-style:none }
 .timing li { display:grid; grid-template-columns:10em 1fr var(--value-space,8em); align-items:center; gap:16px }
-.elapsed { justify-self:end }
+.elapsed { justify-self:end; font-variant-numeric:tabular-nums }
 .timing.sample { --value-space:14em }
 .track { display:block; border-inline-start:2px solid var(--line) }
-.track span { display:block; height:14px; background:var(--ink) }
+.track span { display:block; height:14px; background:light-dark(#737d8a,#8994a4) }
 .measurements p { max-width:none; font-size:16px; margin:6px 0 }
 .measurements summary { cursor:pointer; font-weight:700; width:fit-content; padding-block:8px }
 .measurements details p { max-width:86ch }
