@@ -2520,6 +2520,15 @@ fn randomized_convergence_reviewer_regression_seeds() {
     }
 }
 
+/// Concurrent deletes must retire only after the committed mirror covers every range.
+#[test]
+fn yrs_concurrent_delete_soak_regressions() {
+    for seed in [0x7000_000c, 0x7000_004e, 0x8000_004f] {
+        let mut h = Harness::new(seed, Codec::YrsV1, if seed & 3 == 0 { 2 } else { 3 });
+        h.run_randomized_scenario(24, false);
+    }
+}
+
 /// Extended local seed set (run explicitly before pushing via `-- --ignored`):
 /// defaults to 100 fresh seeds per engine (`0x7000_0001..=0x7000_0064`) = 200 multi-client runs,
 /// and supports `MAKTAB_SOAK_CODEC` (`loro` | `yrs`), `MAKTAB_SOAK_START` (hex `0x...` or dec),

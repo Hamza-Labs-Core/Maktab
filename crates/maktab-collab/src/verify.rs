@@ -1268,7 +1268,7 @@ pub fn yrs_update_covered_by_checkpoint(
 ///
 /// Returns `true` ONLY iff ALL of the following hold:
 /// 1. `raw` is a well-formed, acyclic pure deletion-only update (`covered.is_empty()`,
-///    `item_count == 0`, `required.is_empty()`, `acyclic`, `!deletes.is_empty()`) carrying
+///    `item_count == 0`, `acyclic`, `!deletes.is_empty()`) carrying
 ///    ZERO inserted blocks, metadata/mark mutations, or dangling causal dependencies.
 /// 2. `base_stamp` matches `committed_cp`'s codec/schema/epoch and decodes to a valid Yrs
 ///    snapshot whose delete set did NOT already cover every delete range in `raw` (so a
@@ -1296,7 +1296,6 @@ pub fn yrs_update_is_superseded_pure_delete(
         .map_err(|e| map_collab_err(e, VerifyRejection::Corrupt))?;
     if !upd.covered.is_empty()
         || upd.item_count != 0
-        || !upd.required.is_empty()
         || !upd.acyclic
         || upd.deletes.is_empty()
     {
@@ -1309,6 +1308,18 @@ pub fn yrs_update_is_superseded_pure_delete(
     let Ok(base_snap) = yrs::Snapshot::decode_v1(&base_stamp.frontier) else {
         return Ok(false);
     };
+    // A pure delete references existing clocks without supplying any items itself.
+    // Every referenced clock must have existed when this edit was made.
+    let Ok(base_vector) = yrs::StateVector::decode_v1(&base_stamp.vector) else {
+        return Ok(false);
+    };
+    if base_snap.state_map != base_vector
+        || upd.required.iter().any(|(&client, &end)| {
+            base_vector.get(&yrs::ClientID::new(client)) < end
+        })
+    {
+        return Ok(false);
+    }
     let mut base_deletes: BTreeMap<u64, Vec<(u32, u32)>> = BTreeMap::new();
     for (client, ranges) in base_snap.delete_set.iter() {
         let mut rlist: Vec<(u32, u32)> = ranges

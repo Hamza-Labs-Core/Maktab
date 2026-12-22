@@ -3426,6 +3426,7 @@ mod tests {
         );
         // Wrong peer must also be rejected even if digest matched.
         tampered.digest = del_digest;
+        assert!(client.is_superseded_yrs_pure_delete(&tampered, &committed_cp));
         tampered.peer = PeerId(peer.0 ^ 1);
         assert!(
             !client.is_superseded_yrs_pure_delete(&tampered, &committed_cp),
