@@ -28,7 +28,7 @@ COPY = {
     ),
     "Jadawel": (
         "#10B981",
-        ("A right-to-left worksheet in Jadawel", "ورقة عمل من اليمين إلى اليسار في جداول"),
+        ("Branch sales by Hijri date in Jadawel", "مبيعات الفروع بالتاريخ الهجري في جداول"),
         ("Make sense of your monthly figures", "راجع أرقام الشهر في ورقة واحدة"),
         ("Compare sales, calculate totals and read Hijri dates in the same spreadsheet.", "قارن المبيعات واحسب المجاميع واقرأ التواريخ الهجرية في جدول واحد."),
         ("Find a command|Search for an action by name to run it without looking through the toolbar.", "ابحث عن أمر|اكتب اسم الأمر ونفّذه من قائمة النتائج بدلًا من البحث في شريط الأدوات."),
@@ -70,7 +70,7 @@ COPY = {
     ),
     "Wathaeq": (
         "#E11D48",
-        ("A PDF with page thumbnails in Wathaeq", "مستند PDF ومصغّرات الصفحات في وثائق"),
+        ("A sample supply contract and page thumbnails in Wathaeq", "نموذج عقد توريد ومصغّرات الصفحات في وثائق"),
         ("Find the right page and prepare a copy", "اعثر على الصفحة المطلوبة وجهّز نسخة"),
         ("Search an Arabic PDF, rotate sideways pages and mark a copy for review while keeping the original.", "ابحث في ملف PDF عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل."),
         ("Mark a draft|Apply a text watermark and adjust its opacity so the page stays readable.", "ميّز المسوّدة|أضف علامة مائية نصية واضبط شفافيتها ليبقى النص واضحًا."),
@@ -185,7 +185,7 @@ def page(app, info, ar):
         platforms.append(f'''      <div class="platform-col">
         <h3 class="platform-title">{os}</h3>
         <p class="platform-copy"><bdi dir="ltr">{arch} · {suffix.split(".", 1)[1]}</bdi></p>
-        <a class="btn btn-primary platform-btn" id="{system}" href="{file['url']}">{labels["platform"]} <bdi>{os}</bdi></a>
+        <a class="btn btn-primary platform-btn" id="{system}" href="{file['url']}"><span>{labels["platform"]} <bdi>{os}</bdi></span></a>
         <p class="platform-meta" dir="ltr">{info['tag']} · {size:.1f} MB</p>
       </div>''')
     cards = []
