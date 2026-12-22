@@ -227,9 +227,9 @@ for (const engine of [chromium, firefox, webkit]) {
     await note.page.keyboard.type("Note");
     await note.page.waitForFunction(
       () => (document.querySelector("#editorSurface") as HTMLTextAreaElement).value === "Note");
-    await note.page.locator("#btnSaveDoc:not([disabled])").waitFor();
+    await note.page.locator("#btnSaveTop:not([disabled])").waitFor();
     const [download] = await Promise.all([
-      note.page.waitForEvent("download"), note.page.locator("#btnSaveDoc").click(),
+      note.page.waitForEvent("download"), note.page.locator("#btnSaveTop").click(),
     ]);
     assert.equal(await download.failure(), null);
     await note.page.locator("#editorSurface:focus").waitFor();
@@ -275,7 +275,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await select(page, 0, 2);
     await page.keyboard.press("Control+b");
     await unchanged(0, fixture.base);
-    assert.equal(await page.locator("#btnSaveDoc").isDisabled(), true, "saving waits for the composition");
+    assert.equal(await page.locator("#btnSaveTop").isDisabled(), true, "saving waits for the composition");
 
     // `compositionend` before the final `input`: one commit, and the repeat is ignored.
     await setValue(page, fixture.composed);
@@ -490,7 +490,7 @@ for (const engine of [chromium, firefox, webkit]) {
     // Shortcuts of the shell work under an Arabic layout: Ctrl and the key marked S.
     await at(page, 0, "Alpha beta gamma ");
     await page.locator("#enginePanel[data-engine-saved=\"true\"]").waitFor();
-    await page.locator("#btnSaveDoc:not([disabled])").waitFor();
+    await page.locator("#btnSaveTop:not([disabled])").waitFor();
     const [download] = await Promise.all([
       page.waitForEvent("download"),
       overlay(page).dispatchEvent("keydown", { key: "س", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }),

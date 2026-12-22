@@ -214,7 +214,7 @@ for (const engine of [chromium, firefox, webkit]) {
         el.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: key !== "Enter", bubbles: true }));
       }
     });
-    await page.locator("#btnSaveDoc:disabled").waitFor();
+    await page.locator("#btnSaveTop:disabled").waitFor();
     await page.locator("#btnCloseDoc").dispatchEvent("click");
     assert.equal(await page.getByRole("alertdialog").count(), 0);
     assert.equal(await page.evaluate(() => window.audit.picks), 0);
@@ -228,7 +228,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await setLang(page, lang);
       assert.equal(await editor.inputValue(), "تَقْرِير");
     }
-    assert.deepEqual(await download(page, "#btnSaveDoc"), Buffer.from("تَقْرِير"));
+    assert.deepEqual(await download(page, "#btnSaveTop"), Buffer.from("تَقْرِير"));
     await page.locator("#statusFile").getByText("Download offered", { exact: true }).waitFor();
     const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
     for (const trigger of ["#btnCloseDoc", ".brand"]) {
@@ -265,7 +265,6 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator('[data-app="' + app + '"]').click();
       await editor.waitFor();
       await page.locator("#btnSaveTop:disabled").waitFor();
-      await page.locator("#btnSaveDoc:disabled").waitFor();
       await page.locator("#btnCloseDoc").click();
       await page.locator("#btnOpenTop:focus").waitFor();
     }
@@ -282,7 +281,7 @@ for (const engine of [chromium, firefox, webkit]) {
       el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
       el.dispatchEvent(new InputEvent("input", { bubbles: true }));
     });
-    assert.deepEqual(await download(page, "#btnSaveDoc"), Buffer.from(crlf));
+    assert.deepEqual(await download(page, "#btnSaveTop"), Buffer.from(crlf));
     assert.equal(await page.locator("#modeChip.dirty").count(), 0);
     await page.locator("#btnCloseDoc").click();
     await page.locator("#btnOpenTop:focus").waitFor();
@@ -421,9 +420,9 @@ async function exerciseHandles(page: Page, log: string[]) {
       window.state.race = false;
       window.state.failure = fail;
     }, failure);
-    await page.locator("#btnSaveDoc").click();
+    await page.locator("#btnSaveTop").click();
     await page.waitForFunction(fail => fail ? window.state.calls.includes("abort") : window.state.data === "beta", failure);
-    await page.locator("#btnSaveDoc:enabled").waitFor();
+    await page.locator("#btnSaveTop:enabled").waitFor();
     await page.locator(failure ? "#modeChip.dirty" : "#modeChip:not(.dirty)").waitFor();
     const calls = await page.evaluate(() => window.state.calls);
     const sequence = ["query:readwrite", "request:readwrite"];

@@ -251,8 +251,8 @@ export const selection = (page: Page) =>
 /** Save through the shell once the engine has written the current revision. */
 export async function save(page: Page) {
   await page.locator(panel({ saved: "true" })).waitFor();
-  await page.locator("#btnSaveDoc:not([disabled])").waitFor();
-  const [result] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveDoc").click()]);
+  await page.locator("#btnSaveTop:not([disabled])").waitFor();
+  const [result] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
   assert.equal(await result.failure(), null);
   return { name: result.suggestedFilename(), bytes: readFileSync(await result.path()) };
 }

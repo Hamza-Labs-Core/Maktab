@@ -318,7 +318,7 @@ for (const engine of [chromium, firefox, webkit]) {
     // Save .drawio copy and single-page .svg export.
     const [drawioDl] = await Promise.all([
       page.waitForEvent("download"),
-      page.locator("#rosoomSaveDrawio").click(),
+      page.locator("#btnSaveTop").click(),
     ]);
     const savedDrawio = await readDownload(drawioDl);
     assert.match(savedDrawio.toString("utf8"), /<mxfile/);
@@ -409,7 +409,7 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const lang of ["ar", "en"]) {
       await setLang(page, lang);
       const ids = (await auditIcons(page, lang)).map(i => i.id);
-      for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomSaveDrawio", "rosoomResizeHandle-nw", "rosoomRotateHandle"]) {
+      for (const id of ["rosoomAddRect", "rosoomUndo", "btnSaveTop", "rosoomResizeHandle-nw", "rosoomRotateHandle"]) {
         assert.ok(ids.includes(id), id + " should be an icon with a tooltip");
       }
       const handles = await handleNames(page, box);
@@ -483,7 +483,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#rosoomLabelInput").fill("in the file");
     const [saved] = await Promise.all([
       page.waitForEvent("download"),
-      page.locator("#rosoomSaveDrawio").click(),
+      page.locator("#btnSaveTop").click(),
     ]);
     assert.match((await readDownload(saved)).toString("utf8"), /in the file/);
     assert.deepEqual(errors, []);
@@ -511,7 +511,7 @@ for (const engine of [chromium, firefox, webkit]) {
     }
     const [copy] = await Promise.all([
       page.waitForEvent("download"),
-      page.locator("#rosoomSaveDrawio").click(),
+      page.locator("#btnSaveTop").click(),
     ]);
     assert.ok((await readDownload(copy)).length > 100_000);
     // A document that fits does not keep the message.
@@ -576,7 +576,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator(edited).waitFor();
 
     // Saved as a diagram, it closes without asking.
-    await Promise.all([page.waitForEvent("download"), page.locator("#rosoomSaveDrawio").click()]);
+    await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
     await closeDoc(page);
   });

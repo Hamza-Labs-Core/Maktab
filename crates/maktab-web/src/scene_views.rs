@@ -402,7 +402,7 @@ pub fn RosoomEditorView(
                 ] {
                     icon_btn(&d, bag, &g1, BTN_SEC, id, move || add_node(kind));
                 }
-                let _ = tb.append_child(&g1);
+                attr(&g1, "id", "shapeTiles");
 
                 let g2 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g2, BTN_SEC, "rosoomConnectBtn", move || {
@@ -485,9 +485,6 @@ pub fn RosoomEditorView(
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomRedo", move || {
                     emit_op(SceneOp::Redo)
                 });
-                icon_btn(&d, bag, &g3, BTN_PRI, "rosoomSaveDrawio", move || {
-                    emit_export(LocalFormat::Drawio)
-                });
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomExportSvg", move || {
                     emit_export(LocalFormat::Svg)
                 });
@@ -500,6 +497,11 @@ pub fn RosoomEditorView(
                 let otitle = mk(&d, "div", "pdf-organizer-title", "rosoomOutlineTitle");
                 let olist = mk(&d, "ul", "pdf-organizer-list", "rosoomOutlineList");
                 attr(&olist, "role", "list");
+                let _ = aside.append_child(&mk(&d, "h3", "panel-title", "shapeTitle"));
+                let _ = aside.append_child(&g1);
+                let _ = aside.append_child(&mk(&d, "h3", "panel-title", "layerTitle"));
+                let layers = mk(&d, "div", "layer-actions", "layerActions");
+                let _ = aside.append_child(&layers);
                 let _ = aside.append_child(&otitle);
                 let _ = aside.append_child(&olist);
                 let _ = body.append_child(&aside);
@@ -540,7 +542,21 @@ pub fn RosoomEditorView(
                 // A submit button already sends the form; its own click does nothing more.
                 let b_apply = icon_btn(&d, bag, &form, BTN_PRI, "rosoomLabelApply", || {});
                 attr(&b_apply, "type", "submit");
-                let _ = body.append_child(&form);
+                let panel = mk(&d, "aside", "inspector", "diagramProperties");
+                let _ = panel.append_child(&mk(&d, "h3", "panel-title", "propTitle"));
+                let _ = panel.append_child(&mk(&d, "div", "selection-info", "diagramBounds"));
+                let _ = panel.append_child(&form);
+                let _ = body.append_child(&panel);
+                for id in ["rosoomBringFront", "rosoomSendBack"] {
+                    if let Some(wrap) = g2
+                        .query_selector(&format!("#{id}"))
+                        .ok()
+                        .flatten()
+                        .and_then(|e| e.parent_element())
+                    {
+                        let _ = layers.append_child(&wrap);
+                    }
+                }
                 let _ = sec.append_child(&body);
 
                 // Pages as tabs along the bottom, as in Visio, beside the zoom controls.
@@ -679,7 +695,6 @@ pub fn RosoomEditorView(
                     ("rosoomDelete", icons::DELETE, &s.rosoom_delete),
                     ("rosoomUndo", icons::UNDO, &s.pdf_undo),
                     ("rosoomRedo", icons::REDO, &s.pdf_redo),
-                    ("rosoomSaveDrawio", icons::SAVE, &s.save_copy),
                     ("rosoomExportSvg", icons::PICTURE, &s.rosoom_export_svg),
                     ("rosoomLabelApply", icons::CHECK, &s.rosoom_label_apply),
                     ("rosoomZoomIn", icons::ZOOM_IN, &s.rosoom_zoom_in),
@@ -838,10 +853,6 @@ pub fn RosoomEditorView(
             if let Some(el) = by_id("rosoomRedo") {
                 set_flag(&el, "disabled", !can_redo);
             }
-            if let Some(el) = by_id("rosoomSaveDrawio") {
-                let can_save = can_edit || st.inspect_failed.is_some();
-                set_flag(&el, "disabled", !can_save);
-            }
             if let Some(el) = by_id("rosoomExportSvg") {
                 set_flag(&el, "disabled", !can_svg);
             }
@@ -858,6 +869,37 @@ pub fn RosoomEditorView(
                 .map(build_outline)
                 .unwrap_or_default();
             let arabic = locale.get() == Locale::Ar;
+            for (id, en, ar) in [
+                ("shapeTitle", "Shapes", "الأشكال"),
+                ("layerTitle", "Layer order", "ترتيب الطبقات"),
+                ("propTitle", "Properties", "الخصائص"),
+            ] {
+                if let Some(el) = by_id(id) {
+                    set_text(&el, if arabic { ar } else { en });
+                }
+            }
+            if let Some(el) = by_id("diagramBounds") {
+                let text = if let Some(node) = st.selected_node() {
+                    let r = node.bounds;
+                    format!(
+                        "X  {:.0}    Y  {:.0}\nW  {:.0}    H  {:.0}",
+                        r.x(),
+                        r.y(),
+                        r.w(),
+                        r.h()
+                    )
+                } else if st.selected.is_some() {
+                    if arabic { "موصل" } else { "Connector" }.into()
+                } else {
+                    if arabic {
+                        "اختر عنصرا لتعديل خصائصه"
+                    } else {
+                        "Select an object to edit its properties"
+                    }
+                    .into()
+                };
+                set_text(&el, &text);
+            }
             let mut counts = [0, 0];
             for item in &mut items {
                 let count = &mut counts[usize::from(item.is_edge)];
@@ -871,6 +913,23 @@ pub fn RosoomEditorView(
                     };
                     item.label = format!("{label} {count}");
                     item.rtl = arabic;
+                    if item.is_edge {
+                        if let Some(page) = st.active_page_summary() {
+                            let name = |terminal: Option<(u64, ScenePort)>| {
+                                let (id, _) = terminal?;
+                                page.nodes.iter().find(|n| n.id == id)?.label.lines().next()
+                            };
+                            if let Some((a, b)) = page
+                                .edges
+                                .iter()
+                                .find(|e| e.id == item.id)
+                                .and_then(|e| name(e.from).zip(name(e.to)))
+                            {
+                                let arrow = if arabic { "←" } else { "→" };
+                                item.label = format!("{a} {arrow} {b}");
+                            }
+                        }
+                    }
                 }
             }
             let sig: OutlineSig = items

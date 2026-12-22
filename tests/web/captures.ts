@@ -71,12 +71,12 @@ function samplePdf(): Buffer {
 // command stays visible while its document/selection precondition is unmet.
 const commands = {
   shell: "suiteSwitcher btnOpenTop btnSaveTop btnKeepTop commandField themeToggle langToggle",
-  nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveDoc",
+  nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
     "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +
-    "rosoomDelete rosoomUndo rosoomRedo rosoomSaveDrawio rosoomExportSvg rosoomLabelInput " +
-    "rosoomLabelApply rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveDoc",
+    "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomLabelInput " +
+    "rosoomLabelApply rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
 };
 
 async function checkCommands(page: Page, app: keyof typeof commands) {
@@ -125,7 +125,7 @@ async function comparisons(page: Page, tag: string, theme: string) {
     await page.setContent(`<body style="margin:0;background:#555;display:flex;align-items:flex-start;gap:12px">
       ${png(approved)}${png(web)}</body>`);
     await page.evaluate(() => Promise.all(Array.from(document.images, image => image.decode())));
-    await page.screenshot({ path: join(outDir, `compare-${app}-${tag}.png`), fullPage: true });
+    await page.screenshot({ path: join(outDir, `compare-${app}-${tag}.png`), fullPage: true, scale: "css" });
   }
 }
 
@@ -160,6 +160,7 @@ async function main() {
         const context = await browser.newContext({
           locale: lang === "ar" ? "ar-SA" : "en-US",
           viewport: { width: 1440, height: 900 },
+          deviceScaleFactor: 2,
           reducedMotion: "reduce",
         });
         const page = await context.newPage();

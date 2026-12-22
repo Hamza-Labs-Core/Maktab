@@ -2030,7 +2030,13 @@ pub fn AppShell() -> impl IntoView {
     });
     let engine_mode = move || {
         let view = engine_view.get();
-        semantics::mode(view.active, view.rich, editable.get())
+        let editing = view.rich
+            || (is_rosoom_document.get() && rosoom_state.with(RosoomEditorState::can_edit))
+            || (is_shara2e7_document.get()
+                && shara2e7_state.with(Shara2e7EditorState::is_editing_mode))
+            || (is_sheet_document.get()
+                && sheet_grid.with(|g| g.summary.as_ref().is_some_and(|s| s.editable)));
+        semantics::mode(view.active, editing, editable.get())
     };
     let on_canvas_click = move |ev: ev::MouseEvent| {
         if is_sheet_document.get_untracked() {
@@ -3123,11 +3129,10 @@ pub fn AppShell() -> impl IntoView {
         let loc = locale.get();
         let s = strings.get();
         if !editable.get() {
-            return if is_dirty.get() {
-                s.status_dirty
-            } else {
-                s.local_only
-            };
+            return filename
+                .get()
+                .and_then(|file| file.rsplit_once('.').map(|(_, ext)| ext.to_uppercase()))
+                .unwrap_or_default();
         }
         let words = count_words(&editor_text.get());
         format!("{} {}", format_localized_count(loc, words), s.words_label)
@@ -3220,7 +3225,7 @@ pub fn AppShell() -> impl IntoView {
             on:change=on_file_input_change
         />
 
-        <header class="titlebar" role="banner" aria-label=move || strings.get().titlebar_label>
+        <header class="titlebar" data-suite=move || current_app().slug() role="banner" aria-label=move || strings.get().titlebar_label>
             <div class="tb-start">
                 <div class="tb-switcher" on:keydown=on_switcher_keydown>
                     <button
@@ -3265,7 +3270,16 @@ pub fn AppShell() -> impl IntoView {
                         aria-describedby="tip-save-top"
                         data-tip="tip-save-top"
                         inner_html=icons::SAVE
-                        on:click=move |_| trigger_save_copy()
+                        on:click=move |_| {
+                            trigger_save_copy();
+                            if engine_view.get_untracked().rich {
+                                rich.focus();
+                            } else if editable.get_untracked() {
+                                if let Some(surface) = editor_ref.get_untracked() {
+                                    let _ = surface.focus();
+                                }
+                            }
+                        }
                     ></button>
                     {tip("tip-save-top", move || strings.get().save_copy, shortcut_label(CommandId::SaveCopy))}
 
@@ -3331,6 +3345,19 @@ pub fn AppShell() -> impl IntoView {
             </div>
 
             <div class="tb-end">
+                <Show when=is_editor_open>
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        id="btnCloseDoc"
+                        aria-label=move || strings.get().back_to_launcher
+                        aria-describedby="tip-close-doc"
+                        data-tip="tip-close-doc"
+                        inner_html=icons::LAUNCHER
+                        on:click=on_back_to_launcher
+                    ></button>
+                    {tip("tip-close-doc", move || strings.get().back_to_launcher, None)}
+                </Show>
                 <Show when=paper_available>
                     <button type="button" id="paperToggle" class="paper-control"
                         aria-keyshortcuts="Control+Shift+9 Meta+Shift+9"
@@ -3751,50 +3778,8 @@ pub fn AppShell() -> impl IntoView {
                                 <div id="documentOutline"></div>
                             </aside>
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
-                            <EngineBarView
-                                engine_view=engine_view
-                                mode=engine_mode_sig
-                                strings=strings
-                                actions=engine_bar_actions
-                            />
                         </section>
                         </Show>
-                        <div class="editor-footer-bar">
-                            <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
-                            <div class="toolbar-right">
-                                <button
-                                    type="button"
-                                    class="icon-btn"
-                                    id="btnCloseDoc"
-                                    aria-label=move || strings.get().back_to_launcher
-                                    aria-describedby="tip-close-doc"
-                                    data-tip="tip-close-doc"
-                                    inner_html=icons::LAUNCHER
-                                    on:click=on_back_to_launcher
-                                ></button>
-                                {tip("tip-close-doc", move || strings.get().back_to_launcher, None)}
-                                <button
-                                    type="button"
-                                    class="btn btn-primary"
-                                    id="btnSaveDoc"
-                                    disabled=move || !save_enabled.get()
-                                    on:click=move |_| {
-                                        trigger_save_copy();
-                                        // A button that acts on the document gives the
-                                        // keyboard back to it, so the next key, such as
-                                        // undo, goes to the text. Tab still reaches the
-                                        // button: only activating it moves focus.
-                                        if engine_view.get_untracked().rich {
-                                            rich.focus();
-                                        } else if let Some(surface) = editor_ref.get_untracked() {
-                                            let _ = surface.focus();
-                                        }
-                                    }
-                                >
-                                    {move || strings.get().save_copy}
-                                </button>
-                            </div>
-                        </div>
                     </div>
                 </div>
 
@@ -3809,13 +3794,24 @@ pub fn AppShell() -> impl IntoView {
             <SideRailView strings=strings />
         </main>
 
-        <StatusBarView
-            filename=filename
-            status_live=status_live
-            status_assertive=status_assertive
-            strings=strings
-        />
-
+        <div class="document-status">
+            <Show when=is_editor_open>
+                <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
+            </Show>
+            <EngineBarView
+                engine_view=engine_view
+                mode=engine_mode_sig
+                strings=strings
+                actions=engine_bar_actions
+            />
+            <StatusBarView
+                filename=filename
+                status_live=status_live
+                status_assertive=status_assertive
+                strings=strings
+            />
+                
+        </div>
         <div
             class="toast"
             class:show=move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get())
