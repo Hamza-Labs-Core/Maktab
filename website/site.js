@@ -6,7 +6,7 @@
   "setupRepo": null,
   "apps": {
     "Nosos": {
-      "tag": "v0.1.9",
+      "tag": "v0.1.10",
       "color": "var(--app-nosos)",
       "btnColor": "var(--btn-nosos)",
       "icon": "img/nosos.svg",
@@ -14,24 +14,24 @@
       "enName": "Nosos",
       "arRole": "المستندات",
       "enRole": "Documents",
-      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.9/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.9/NososSetup-0.1.9-windows-x64.exe",
-          "bytes": 39343024
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/NososSetup-0.1.10-windows-x64.exe",
+          "bytes": 39610288
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.9/Nosos-0.1.9-macos-arm64.tar.gz",
-          "bytes": 17637352
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-macos-arm64.tar.gz",
+          "bytes": 17909740
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.9/Nosos-0.1.9-linux-x64.tar.gz",
-          "bytes": 21352837
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-linux-x64.tar.gz",
+          "bytes": 21637406
         }
       }
     },
     "Jadawel": {
-      "tag": "v0.1.10",
+      "tag": "v0.1.11",
       "color": "var(--app-jadawel)",
       "btnColor": "var(--btn-jadawel)",
       "icon": "img/jadawel.svg",
@@ -39,19 +39,19 @@
       "enName": "Jadawel",
       "arRole": "الجداول الحسابية",
       "enRole": "Spreadsheets",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.10/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.11/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.10/JadawelSetup-0.1.10-windows-x64.exe",
-          "bytes": 39220152
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.11/JadawelSetup-0.1.11-windows-x64.exe",
+          "bytes": 39240632
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.10/Jadawel-0.1.10-macos-arm64.tar.gz",
-          "bytes": 17054417
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.11/Jadawel-0.1.11-macos-arm64.tar.gz",
+          "bytes": 17069163
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.10/Jadawel-0.1.10-linux-x64.tar.gz",
-          "bytes": 20369370
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.11/Jadawel-0.1.11-linux-x64.tar.gz",
+          "bytes": 20386313
         }
       }
     },
