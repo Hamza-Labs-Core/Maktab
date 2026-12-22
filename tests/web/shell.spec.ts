@@ -161,8 +161,13 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
   assert.match(app, /use wasm_bindgen_futures::spawn_local/);
   assert.doesNotMatch(app, /Rc<|RefCell|close_document\(true\)/);
   assert.match(app, /let supervisor = StoredValue::new_local/);
-  assert.match(app, /let save_enabled = Memo::new/);
-  assert.equal(app.match(/!save_enabled\.get\(\)/g)?.length, 2);
+  assert.match(app, /let save_plan = Memo::new/);
+  assert.match(app, /let save_enabled =\s*move \|\|[\s\S]*?save_plan\.get\(\)/);
+  assert.equal(app.match(/!save_enabled\(\)/g)?.length, 1);
+  assert.match(app, /id="btnSaveTop"\s+disabled=move \|\| !save_enabled\(\)/);
+  assert.match(app, /if cmd == CommandId::SaveCopy \{\s*return untrack\(save_enabled\)/);
+  assert.match(app, /let trigger_save_copy = move \|\|[\s\S]*?match save_plan\.get_untracked\(\)/);
+  assert.doesNotMatch(app, /id="btnSaveDoc"/);
   assert.match(app, /if !enabled\(CommandId::SaveCopy\)/);
   assert.match(app, /prepare_recovery_copy\(\)/);
   assert.match(app, /node_ref=restart_ref/);
@@ -220,7 +225,7 @@ it("draws controls and states as icons with one accessible tooltip pattern", () 
     assert.ok(views.includes('"tip", "' + id + '"'), id);
   }
   // Former text buttons and state text are icons now; primary actions keep labels.
-  for (const id of ["btnSaveTop", "btnKeepTop", "btnKeepMain", "btnCloseDoc", "nextFile", "btnStay",
+  for (const id of ["btnSaveTop", "btnKeepTop", "btnCloseDoc", "nextFile", "btnStay",
     "btnRecoverySave", "retryDownload", "themeToggle", "langToggle", "modeChip", "tbSaved"]) {
     const inApp = new RegExp('id="' + id + '"[\\s\\S]{0,700}?inner_html=(move \\|\\| [^\\n]*)?icons::').test(app);
     const inViews = new RegExp('"' + id + '"[\\s\\S]{0,700}?set_inner_html\\(icons::').test(views);

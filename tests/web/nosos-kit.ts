@@ -25,7 +25,7 @@ export const sentinel = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 export const docxType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 /** A ZIP archive of stored entries. */
-function zip(entries: [string, Buffer][]): Buffer {
+export function zip(entries: [string, Buffer][]): Buffer {
   const parts: Buffer[] = [];
   const directory: Buffer[] = [];
   let offset = 0;
@@ -251,8 +251,8 @@ export const selection = (page: Page) =>
 /** Save through the shell once the engine has written the current revision. */
 export async function save(page: Page) {
   await page.locator(panel({ saved: "true" })).waitFor();
-  await page.locator("#btnSaveDoc:not([disabled])").waitFor();
-  const [result] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveDoc").click()]);
+  await page.locator("#btnSaveTop:not([disabled])").waitFor();
+  const [result] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
   assert.equal(await result.failure(), null);
   return { name: result.suggestedFilename(), bytes: readFileSync(await result.path()) };
 }

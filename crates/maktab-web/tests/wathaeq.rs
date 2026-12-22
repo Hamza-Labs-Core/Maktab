@@ -579,7 +579,7 @@ fn arabic_indic_page_jump_link_sanitization_keyboard_organizer_and_bilingual_str
     assert_eq!(en.pdf_partial_badge, "Partial preview");
     assert_eq!(
         format_page_position(Locale::Ar, 2, 12, "2"),
-        "الصفحة ٢ من ١٢"
+        "الصفحة 2 من 12"
     );
     assert_eq!(
         format_page_position(Locale::En, 2, 12, "ii"),

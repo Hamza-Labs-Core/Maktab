@@ -778,6 +778,8 @@ fn leaving_a_slide_or_a_shape_saves_its_text_and_notes() {
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck(1));
     state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
+    assert_eq!(state.selected_shape, None);
+    state.select_shape(Some(1100));
     assert_eq!(state.selected_shape, Some(1100));
     state.shape_text.text = "typed".into();
     state.notes.text = "said".into();
@@ -861,7 +863,7 @@ fn a_document_whose_tools_cannot_load_is_read_only_until_they_do() {
 }
 
 #[test]
-fn the_first_shape_is_selected_when_editing_starts() {
+fn editing_starts_without_selecting_a_shape() {
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck(1));
     let mut viewing = detail(11, ["a", "b"], "n");
@@ -869,6 +871,8 @@ fn the_first_shape_is_selected_when_editing_starts() {
     state.on_slide_detail(viewing, 1);
     assert_eq!(state.selected_shape, None);
     state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
+    assert_eq!(state.selected_shape, None);
+    state.select_shape(Some(1100));
     assert_eq!(state.selected_shape, Some(1100));
     assert_eq!(state.shape_text.text, "a");
     // Cleared by hand, it stays cleared.

@@ -8,6 +8,7 @@
  * Chromium, Firefox and WebKit.
  */
 
+import { checkSave } from "./save-matrix.ts";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { once } from "node:events";
@@ -551,6 +552,40 @@ function assertPdfTelemetryRedacted(log: string[]) {
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
+  test(name + " zoom and pan project PDF highlights and links into the same tile slice", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await openApp(browser, origin);
+    await page.setViewportSize({width:1440, height:900});
+    await openPdf(page, "zoom.pdf", makeFlatePdf([{ content: asciiTextOps(90, 460, 18, "Agreement"),
+      extraDict: "/Annots [7 0 R]" }], [[7, Buffer.from("<< /Type /Annot /Subtype /Link /Rect [90 390 190 415] /A << /S /URI /URI (https://example.org/) >> >>")]]));
+    await page.locator('#wathaeqViewer[data-pdf-pages="1"]:not([data-pdf-tiles="0"])').waitFor();
+    await page.locator("#pdfSearchInput").fill("Agreement");
+    await page.locator(".pdf-highlight").first().waitFor();
+    await page.locator(".pdf-link-safe").first().waitFor();
+    const geometry = () => page.evaluate(() => {
+      const canvas = document.querySelector("#engineCanvas")!.getBoundingClientRect();
+      const y = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().top - canvas.top;
+      return { width: canvas.width, mark: y(".pdf-highlight"), link: y(".pdf-link-safe") };
+    });
+    const initial = await geometry();
+    await page.locator("#pdfZoomIn").click();
+    await page.locator('#engineCanvas[width="765"]').waitFor();
+    const zoom = await geometry();
+    assert.ok(zoom.width > initial.width * 1.2);
+    for (const key of ["mark", "link"] as const)
+      assert.ok(Math.abs(zoom[key] / zoom.width - initial[key] / initial.width) < 0.01);
+    await page.locator("#pdfZoomIn").click();
+    await page.locator("#pdfZoomIn").click();
+    await page.locator('#engineCanvas[height="1280"]').waitFor();
+    const before = await geometry();
+    await page.locator("#pdfViewport").press("ArrowDown");
+    const after = await geometry();
+    for (const key of ["mark", "link"] as const)
+      assert.ok(Math.abs(before[key] - after[key] - 256) < 2, key);
+  });
+
   test(name + " Wathaeq viewer: Arabic IME search, RTL axes, page jump, organizer, save/reopen and RGBA fallback", async t => {
     const { state, origin } = await serve(t);
     const browser = await engine.launch();
@@ -565,6 +600,33 @@ for (const engine of [chromium, firefox, webkit]) {
 
     await openPdf(page, "arabic-rotated.pdf", arabicRotatedPdf);
     await page.locator('#wathaeqViewer[data-pdf-pages="12"]:not([data-pdf-tiles="0"])').waitFor();
+    const organizer = page.locator("#pdfOrganizer");
+    await organizer.locator('[data-page-index="0"] canvas[data-painted]').waitFor();
+    const first = organizer.locator('[data-page-index="0"] canvas');
+    assert.ok(await first.evaluate((c: HTMLCanvasElement) => {
+      const pixels = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+      return new Set(new Uint32Array(pixels.data.buffer)).size > 1;
+    }));
+    await organizer.evaluate(el => {
+      new MutationObserver(changes => {
+        for (const {target} of changes) {
+          const canvas = target as HTMLCanvasElement;
+          if (!canvas.hasAttribute("data-painted")) continue;
+          const rgba = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+          if (!rgba.some(x => x !== 0)) el.setAttribute("data-blank", "true");
+        }
+      }).observe(el, { attributes: true, subtree: true, attributeFilter: ["data-painted"] });
+    });
+    const toggle = organizer.locator('[data-page-index="0"] summary');
+    await toggle.click();
+    await toggle.focus();
+    await organizer.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await organizer.locator('[data-page-index="11"] canvas[data-painted]').waitFor();
+    assert.ok(await organizer.locator("canvas").count() <= 9);
+    assert.ok(await toggle.evaluate(el => el === document.activeElement && el.parentElement!.hasAttribute("open")));
+    await toggle.evaluate(el => el.parentElement!.removeAttribute("open"));
+    await organizer.evaluate(el => { el.scrollTop = 0; });
+    await organizer.locator('[data-page-index="0"] canvas[data-painted]').waitFor();
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-label"), "A-1");
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-rotation"), "90");
 
@@ -611,6 +673,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await pageInput.fill("١٢");
     await pageInput.press("Enter");
     await page.locator('#wathaeqViewer[data-pdf-page="12"]').waitFor();
+    await organizer.locator('[data-page-index="11"] canvas[data-painted]').waitFor();
+    assert.ok(await organizer.evaluate(el => el.scrollTop > 0));
     await pageInput.fill("12");
     await pageInput.press("Enter");
     await page.locator('#wathaeqViewer[data-pdf-page="12"]').waitFor();
@@ -633,11 +697,16 @@ for (const engine of [chromium, firefox, webkit]) {
 
     const originalSlot0 = await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"]').getAttribute("data-slot-id");
     assert.ok(originalSlot0);
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-move-later').click();
     await page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="1"][data-slot-id="${originalSlot0}"]`).waitFor();
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"] .pdf-rotate-cw').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="1"][data-rotation="180"]').waitFor();
+    await organizer.locator('[data-page-index="1"] canvas[data-painted]').waitFor();
+    assert.equal(await organizer.getAttribute("data-blank"), null);
 
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] .pdf-delete-page').click();
     await page.locator("#pdfDeleteConfirmDialog").waitFor();
     await page.locator("#pdfDeleteConfirmBtn").click();
@@ -650,7 +719,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-pages="11"]').waitFor();
 
     // Save organized incremental copy and reopen it.
-    const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#pdfSaveCopy").click()]);
+    const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     const savedBytes = readFileSync(await download.path());
     assert.ok(savedBytes.length > arabicRotatedPdf.length);
 
@@ -660,7 +729,8 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const digit of ["1", "2", "3", "4", "5"]) await page.keyboard.press(digit);
     await page.waitForTimeout(300);
     await page.locator('#wathaeqViewer[data-pdf-pages="11"]').waitFor();
-    await page.locator('[data-app="jadawel"]').click();
+    await page.locator("#commandField").click();
+    await page.getByRole("option", { name: /Jadawel|جداول/ }).click();
     await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
     await page.locator("#btnStay").click();
     await page.locator('#wathaeqViewer[data-pdf-pages="11"]').waitFor();
@@ -709,6 +779,15 @@ for (const engine of [chromium, firefox, webkit]) {
     assertPdfTelemetryRedacted(log);
   });
 
+  // A source copy must not invoke the PDF writer or disclose an unlocked representation.
+  async function originalPdf(page: Page, name: string, bytes: Buffer) {
+    for (const lang of ["ar", "en"] as const) {
+      await setLang(page, lang);
+      await checkSave(page, { name, bytes, readOnly: true, ready: "#wathaeqViewer" }, lang);
+      assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-can-export"), "false");
+    }
+  }
+
   test(name + " Wathaeq security, partial previews, ObjStm signatures, real AES-256 R6 unlock/P-bit restriction and 32 MP tiling", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
@@ -720,6 +799,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-partial="true"]').waitFor();
     await page.locator("#pdfPartialBanner").waitFor();
     assert.match(await page.locator("#pdfPartialBanner").innerText(), /Partial preview/);
+    await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Partial readable content/).waitFor();
     await setLang(page, "ar");
     assert.match(await page.locator("#pdfPartialBanner").innerText(), /عرض جزئي/);
@@ -735,11 +815,10 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.match(await page.locator("#pdfSignatureBanner").innerText(), /تعذّر التحقق/);
     await setLang(page, "en");
     assert.equal(await page.locator("#pdfOrganizerList .pdf-rotate-cw").first().isDisabled(), true);
-    await page.locator("#pdfSaveCopy").click();
-    await page.locator("#statusFile").getByText(/Export refused/).waitFor();
+    await originalPdf(page, "signed.pdf", signedPdf);
     await closeDoc(page);
 
-    // 3. Real AES-256 R6 encrypted PDF: cancel leaves locked; wrong password fails; right password unlocks; save refused.
+    // 3. Real AES-256 R6 encrypted PDF: cancel leaves locked; wrong password fails; right password unlocks; rewriting remains disabled.
     const passToken = ["maktab", "pass", "42"].join("-");
     const ownerToken = ["maktab", "owner", "99"].join("-");
     const encryptedBytes = makeAes256R6Pdf(
@@ -754,6 +833,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfPasswordCancel").click();
     await page.locator("#pdfLockedNotice").waitFor();
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-locked"), "true");
+    await originalPdf(page, "encrypted.pdf", encryptedBytes);
     await closeDoc(page);
 
     await openPdf(page, "encrypted.pdf", encryptedBytes);
@@ -765,9 +845,9 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfPasswordSubmit").click();
     await page.locator('#wathaeqViewer[data-pdf-locked="false"][data-pdf-pages="1"]').waitFor();
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-can-export"), "false");
+    await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Encrypted body/).waitFor();
-    await page.locator("#pdfSaveCopy").click();
-    await page.locator("#statusFile").getByText(/Export refused/).waitFor();
+    await originalPdf(page, "encrypted.pdf", encryptedBytes);
     await closeDoc(page);
 
     // 4. Real AES-256 R6 encrypted PDF with EMPTY user password + owner password + restricted `/P` bits (-3904):
@@ -782,9 +862,9 @@ for (const engine of [chromium, firefox, webkit]) {
     await openPdf(page, "restricted.pdf", restrictedBytes);
     await page.locator('#wathaeqViewer[data-pdf-restricted="true"][data-pdf-can-export="false"]').waitFor();
     await page.locator("#pdfSecurityBanner").waitFor();
+    await page.locator("#pdfReadingToggle").click();
     await page.locator("#pdfReadingSections").getByText(/Owner restricted view/).waitFor();
-    await page.locator("#pdfSaveCopy").click();
-    await page.locator("#statusFile").getByText(/Export refused/).waitFor();
+    await originalPdf(page, "restricted.pdf", restrictedBytes);
     await closeDoc(page);
 
     // 5. 32 MP page at zoom + pan: bounded viewport canvas (never 32 MP), <= 32 MiB tile cache.
@@ -829,6 +909,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(originalSlot0);
 
     // Move page 1 later -> becomes index 1, then zoom in to trigger tile messages & hit the trap.
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-move-later').click();
     await page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="1"][data-slot-id="${originalSlot0}"]`).waitFor();
     for (let i = 0; i < 6; i++) {
@@ -865,6 +946,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-page="5"]').waitFor();
     await page.locator("#pdfZoomIn").click();
     await page.locator('#wathaeqViewer[data-pdf-zoom="125"]').waitFor();
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="4"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="4"] .pdf-rotate-cw').click();
     await page.locator('#wathaeqViewer[data-pdf-rev="1"][data-pdf-page="5"][data-pdf-rotation="90"]').waitFor();
 
@@ -903,6 +985,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#wathaeqViewer[data-pdf-pages="600"]:not([data-pdf-tiles="0"])').waitFor();
     const slotPage3 = await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"]').getAttribute("data-slot-id");
     assert.ok(slotPage3);
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] summary').click();
     await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="2"] .pdf-move-later').click();
     await page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="3"][data-slot-id="${slotPage3}"]`).waitFor();
     await page.locator('#wathaeqViewer[data-pdf-rev="1"][data-pdf-pages="600"]').waitFor();

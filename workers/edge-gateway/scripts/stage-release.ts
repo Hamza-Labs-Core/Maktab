@@ -105,7 +105,9 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
   // Alexandria v5.100 (SIL OFL 1.1, Arabic + Latin, variable wght 100-900),
   // the Hamza Labs UI typeface, converted losslessly from the upstream TTF.
   const fonts = [
-    ["alexandria", "Alexandria", "ui-ar-en", "100 900"],
+    // Restrict the variable axis to the UI weights, retaining the full character map.
+    // fontTools.varLib.instancer with wght=400:700 on the original Alexandria WOFF2.
+    ["alexandria", "Alexandria", "ui-ar-en", "400 700"],
   ];
   let css = "";
   for (const [file, family, stem, weights] of fonts) {

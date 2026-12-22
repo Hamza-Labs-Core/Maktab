@@ -53,7 +53,7 @@ type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 type OutlineSig = Vec<(u64, bool, bool, bool, String)>;
 type SlideEntrySig = (u64, bool, bool, String);
 type SlidesSig = (Locale, bool, Option<u64>, Vec<SlideEntrySig>);
-type ShapesSig = (Option<u64>, Vec<(u64, bool, String)>);
+type ShapesSig = (Locale, Option<u64>, Vec<(u64, bool, String, SceneRect)>);
 
 #[derive(Default)]
 struct Listeners {
@@ -122,7 +122,7 @@ fn mk_btn(
 }
 
 /// Put `anchor` and its tooltip into `parent`, following the pattern of `tooltip.rs`.
-fn with_tip(d: &Document, parent: &Element, anchor: &Element) {
+pub(crate) fn with_tip(d: &Document, parent: &Element, anchor: &Element) {
     let tip_id = format!("tip-{}", anchor.id());
     attr(anchor, "aria-describedby", &tip_id);
     attr(anchor, "data-tip", &tip_id);
@@ -150,7 +150,7 @@ fn icon_btn(
 }
 
 /// Give a control its icon, its accessible name and the same words in its tooltip.
-fn dress(anchor: &Element, icon: &str, name: &str) {
+pub(crate) fn dress(anchor: &Element, icon: &str, name: &str) {
     if anchor.get_attribute("aria-label").as_deref() == Some(name) {
         return;
     }
@@ -402,7 +402,7 @@ pub fn RosoomEditorView(
                 ] {
                     icon_btn(&d, bag, &g1, BTN_SEC, id, move || add_node(kind));
                 }
-                let _ = tb.append_child(&g1);
+                attr(&g1, "id", "shapeTiles");
 
                 let g2 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g2, BTN_SEC, "rosoomConnectBtn", move || {
@@ -485,9 +485,6 @@ pub fn RosoomEditorView(
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomRedo", move || {
                     emit_op(SceneOp::Redo)
                 });
-                icon_btn(&d, bag, &g3, BTN_PRI, "rosoomSaveDrawio", move || {
-                    emit_export(LocalFormat::Drawio)
-                });
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomExportSvg", move || {
                     emit_export(LocalFormat::Svg)
                 });
@@ -500,6 +497,11 @@ pub fn RosoomEditorView(
                 let otitle = mk(&d, "div", "pdf-organizer-title", "rosoomOutlineTitle");
                 let olist = mk(&d, "ul", "pdf-organizer-list", "rosoomOutlineList");
                 attr(&olist, "role", "list");
+                let _ = aside.append_child(&mk(&d, "h3", "panel-title", "shapeTitle"));
+                let _ = aside.append_child(&g1);
+                let _ = aside.append_child(&mk(&d, "h3", "panel-title", "layerTitle"));
+                let layers = mk(&d, "div", "layer-actions", "layerActions");
+                let _ = aside.append_child(&layers);
                 let _ = aside.append_child(&otitle);
                 let _ = aside.append_child(&olist);
                 let _ = body.append_child(&aside);
@@ -540,7 +542,22 @@ pub fn RosoomEditorView(
                 // A submit button already sends the form; its own click does nothing more.
                 let b_apply = icon_btn(&d, bag, &form, BTN_PRI, "rosoomLabelApply", || {});
                 attr(&b_apply, "type", "submit");
-                let _ = body.append_child(&form);
+                let panel = mk(&d, "aside", "inspector", "diagramProperties");
+                attr(&panel, "aria-labelledby", "propTitle");
+                let _ = panel.append_child(&mk(&d, "h3", "panel-title", "propTitle"));
+                let _ = panel.append_child(&mk(&d, "div", "selection-info", "diagramBounds"));
+                let _ = panel.append_child(&form);
+                let _ = body.append_child(&panel);
+                for id in ["rosoomBringFront", "rosoomSendBack"] {
+                    if let Some(wrap) = g2
+                        .query_selector(&format!("#{id}"))
+                        .ok()
+                        .flatten()
+                        .and_then(|e| e.parent_element())
+                    {
+                        let _ = layers.append_child(&wrap);
+                    }
+                }
                 let _ = sec.append_child(&body);
 
                 // Pages as tabs along the bottom, as in Visio, beside the zoom controls.
@@ -679,7 +696,6 @@ pub fn RosoomEditorView(
                     ("rosoomDelete", icons::DELETE, &s.rosoom_delete),
                     ("rosoomUndo", icons::UNDO, &s.pdf_undo),
                     ("rosoomRedo", icons::REDO, &s.pdf_redo),
-                    ("rosoomSaveDrawio", icons::SAVE, &s.save_copy),
                     ("rosoomExportSvg", icons::PICTURE, &s.rosoom_export_svg),
                     ("rosoomLabelApply", icons::CHECK, &s.rosoom_label_apply),
                     ("rosoomZoomIn", icons::ZOOM_IN, &s.rosoom_zoom_in),
@@ -838,10 +854,6 @@ pub fn RosoomEditorView(
             if let Some(el) = by_id("rosoomRedo") {
                 set_flag(&el, "disabled", !can_redo);
             }
-            if let Some(el) = by_id("rosoomSaveDrawio") {
-                let can_save = can_edit || st.inspect_failed.is_some();
-                set_flag(&el, "disabled", !can_save);
-            }
             if let Some(el) = by_id("rosoomExportSvg") {
                 set_flag(&el, "disabled", !can_svg);
             }
@@ -853,11 +865,75 @@ pub fn RosoomEditorView(
                 }
             }
 
-            let items = st
+            let mut items = st
                 .active_page_summary()
                 .map(build_outline)
                 .unwrap_or_default();
-            let sig: Vec<(u64, bool, bool, bool, String)> = items
+            let arabic = locale.get() == Locale::Ar;
+            for (id, en, ar) in [
+                ("shapeTitle", "Shapes", "الأشكال"),
+                ("layerTitle", "Layer order", "ترتيب الطبقات"),
+                ("propTitle", "Properties", "الخصائص"),
+            ] {
+                if let Some(el) = by_id(id) {
+                    set_text(&el, if arabic { ar } else { en });
+                }
+            }
+            if let Some(el) = by_id("diagramBounds") {
+                let text = if let Some(node) = st.selected_node() {
+                    let r = node.bounds;
+                    format!(
+                        "X  {:.0}    Y  {:.0}\nW  {:.0}    H  {:.0}",
+                        r.x(),
+                        r.y(),
+                        r.w(),
+                        r.h()
+                    )
+                } else if st.selected.is_some() {
+                    if arabic { "موصل" } else { "Connector" }.into()
+                } else {
+                    if arabic {
+                        "اختر عنصرا لتعديل خصائصه"
+                    } else {
+                        "Select an object to edit its properties"
+                    }
+                    .into()
+                };
+                set_text(&el, &text);
+            }
+            let mut counts = [0, 0];
+            for item in &mut items {
+                let count = &mut counts[usize::from(item.is_edge)];
+                *count += 1;
+                if item.label.is_empty() {
+                    let label = match (arabic, item.is_edge) {
+                        (true, true) => "موصل",
+                        (true, false) => "شكل",
+                        (false, true) => "Connector",
+                        (false, false) => "Shape",
+                    };
+                    item.label = format!("{label} {count}");
+                    item.rtl = arabic;
+                    if item.is_edge {
+                        if let Some(page) = st.active_page_summary() {
+                            let name = |terminal: Option<(u64, ScenePort)>| {
+                                let (id, _) = terminal?;
+                                page.nodes.iter().find(|n| n.id == id)?.label.lines().next()
+                            };
+                            if let Some((a, b)) = page
+                                .edges
+                                .iter()
+                                .find(|e| e.id == item.id)
+                                .and_then(|e| name(e.from).zip(name(e.to)))
+                            {
+                                let arrow = if arabic { "←" } else { "→" };
+                                item.label = format!("{a} {arrow} {b}");
+                            }
+                        }
+                    }
+                }
+            }
+            let sig: OutlineSig = items
                 .iter()
                 .map(|it| {
                     (
@@ -879,11 +955,7 @@ pub fn RosoomEditorView(
                             let is_sel = st.selected == Some(item.target);
                             let dir = if item.rtl { "rtl" } else { "ltr" };
                             let kind = if item.is_edge { "edge" } else { "node" };
-                            let text = if item.label.is_empty() {
-                                format!("#{kind}-{}", item.id)
-                            } else {
-                                item.label
-                            };
+                            let text = item.label;
                             let li_cls = if is_sel {
                                 "pdf-org-item scene-outline-item active"
                             } else {
@@ -929,14 +1001,17 @@ pub fn Shara2e7EditorView(
     locale: ReadSignal<Locale>,
     strings: Memo<LocaleStrings>,
     on_op: LocalCb<SceneOp>,
+    on_previews: LocalCb<Vec<u64>>,
     on_select_slide: LocalCb<u64>,
     on_select_shape: LocalCb<u64>,
     on_commit_text: LocalVoidCb,
-    on_export: LocalCb<LocalFormat>,
+    on_save: LocalVoidCb,
+    can_save: Signal<bool>,
     on_start_present: LocalVoidCb,
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
     let static_listeners = StoredValue::new_local(Listeners::default());
+    let dragging = StoredValue::new_local(None::<u64>);
     let slide_listeners = StoredValue::new_local(Listeners::default());
     let shape_listeners = StoredValue::new_local(Listeners::default());
     let shape_composing = RwSignal::new(false);
@@ -949,13 +1024,53 @@ pub fn Shara2e7EditorView(
     });
 
     let emit_op = move |op: SceneOp| on_op.with_value(|f| f(op));
-    let emit_export = move |fmt: LocalFormat| on_export.with_value(|f| f(fmt));
+    let last_window = StoredValue::new_local(None);
+    let refresh_previews = move || {
+        let by_id = |id: &str| doc()?.get_element_by_id(id);
+        let Some(rail) = by_id("shara2e7SlideRail") else {
+            return;
+        };
+        let Some(first) = by_id("shara2e7SlideList").and_then(|el| el.first_element_child()) else {
+            return;
+        };
+        let height = first
+            .next_element_sibling()
+            .map_or(1., |second| {
+                second.get_bounding_client_rect().top() - first.get_bounding_client_rect().top()
+            })
+            .max(1.);
+        let start = (((rail.get_bounding_client_rect().top()
+            - first.get_bounding_client_rect().top())
+            / height) as usize)
+            .saturating_sub(2);
+        deck.with_untracked(|state| {
+            let Some(summary) = &state.summary else {
+                return;
+            };
+            let key = (start, summary.rev, state.active_slide);
+            if last_window.get_value() == Some(key) {
+                return;
+            }
+            last_window.set_value(Some(key));
+            let mut ids: Vec<_> = summary
+                .slides
+                .iter()
+                .skip(start)
+                .take(12)
+                .map(|s| s.id)
+                .collect();
+            if let Some(active) = state.active_slide.filter(|id| !ids.contains(id)) {
+                ids.push(active);
+            }
+            on_previews.with_value(|f| f(ids));
+        });
+    };
     let emit_select = move |sid: u64| on_select_slide.with_value(|f| f(sid));
 
     let mounted = Rc::new(RefCell::new(false));
     let slides_sig: Rc<RefCell<SlidesSig>> =
         Rc::new(RefCell::new((Locale::En, false, None, Vec::new())));
-    let shapes_sig: Rc<RefCell<ShapesSig>> = Rc::new(RefCell::new((None, Vec::new())));
+    let shapes_sig: Rc<RefCell<ShapesSig>> = Rc::new(RefCell::new((Locale::En, None, Vec::new())));
 
     Effect::new(move |_| {
         let Some(host) = host_ref.get() else {
@@ -980,10 +1095,7 @@ pub fn Shara2e7EditorView(
                     &b_flat,
                     BTN_SEC,
                     "shara2e7SaveSeparateCopy",
-                    move || {
-                        deck.update(|st| st.simplified_copy_acknowledged = true);
-                        emit_export(LocalFormat::Pptx);
-                    },
+                    move || on_save.with_value(|f| f()),
                 );
                 let (b_only, _) = mk_banner(&d, "pdf-banner", "shara2e7ViewOnlyBanner", "status");
                 let (b_large, _) = mk_banner(&d, "pdf-banner", "shara2e7SlideTooLarge", "status");
@@ -1115,14 +1227,13 @@ pub fn Shara2e7EditorView(
                 icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Redo", move || {
                     emit_op(SceneOp::Redo)
                 });
-                icon_btn(&d, bag, &g3, BTN_PRI, "shara2e7SavePptx", move || {
-                    emit_export(LocalFormat::Pptx)
-                });
+
                 let _ = tb.append_child(&g3);
                 let _ = sec.append_child(&tb);
 
                 let grid = mk(&d, "div", "scene-deck-grid", "");
                 let rail = mk(&d, "aside", "scene-slide-rail", "shara2e7SlideRail");
+                bag.on(&rail, "scroll", move |_| refresh_previews());
                 attr(&rail, "role", "region");
                 let rtitle = mk(&d, "div", "pdf-organizer-title", "shara2e7SlideRailTitle");
                 let slist = mk(&d, "ul", "pdf-organizer-list", "shara2e7SlideList");
@@ -1178,8 +1289,17 @@ pub fn Shara2e7EditorView(
                     },
                 );
                 let _ = shp.append_child(&sh_title);
-                let _ = shp.append_child(&sh_list);
+                let _ = shp.append_child(&mk(&d, "div", "selection-info", "slideSelection"));
                 let _ = shp.append_child(&sh_form);
+                let objects = mk(&d, "details", "", "slideObjects");
+                let _ = objects.append_child(&mk(
+                    &d,
+                    "summary",
+                    "pdf-organizer-title",
+                    "slideObjectsTitle",
+                ));
+                let _ = objects.append_child(&sh_list);
+                let _ = shp.append_child(&objects);
                 let _ = col.append_child(&shp);
 
                 let nsec = mk(&d, "div", "scene-subpanel", "shara2e7NotesSection");
@@ -1238,6 +1358,16 @@ pub fn Shara2e7EditorView(
                 set_text(&el, &s.shara2e7_slide_rail_label);
             }
             if let Some(el) = by_id("shara2e7ShapesTitle") {
+                set_text(
+                    &el,
+                    if loc == Locale::Ar {
+                        "الخصائص"
+                    } else {
+                        "Properties"
+                    },
+                );
+            }
+            if let Some(el) = by_id("slideObjectsTitle") {
                 set_text(&el, &s.shara2e7_shapes_label);
             }
             if let Some(el) = by_id("shara2e7ShapeText") {
@@ -1302,7 +1432,6 @@ pub fn Shara2e7EditorView(
                     ("shara2e7DeleteShape", icons::DELETE, &s.rosoom_delete),
                     ("shara2e7Undo", icons::UNDO, &s.pdf_undo),
                     ("shara2e7Redo", icons::REDO, &s.pdf_redo),
-                    ("shara2e7SavePptx", icons::SAVE, &s.save_copy),
                     ("shara2e7ShapeApply", icons::CHECK, &s.shara2e7_shape_apply),
                     ("shara2e7NotesApply", icons::CHECK, &s.rosoom_label_apply),
                 ],
@@ -1311,6 +1440,27 @@ pub fn Shara2e7EditorView(
 
         deck.with(|st| {
             let editing = st.is_editing_mode();
+            if let Some(el) = by_id("slideSelection") {
+                let info = st.selected_shape_summary().map(|sh| {
+                    let r = sh.bounds;
+                    format!(
+                        "{} × {}  ·  X {} Y {}  ·  {}°",
+                        r.w(),
+                        r.h(),
+                        r.x(),
+                        r.y(),
+                        sh.angle.degrees()
+                    )
+                });
+                set_text(
+                    &el,
+                    info.as_deref().unwrap_or(if loc == Locale::Ar {
+                        "حدّد عنصرًا لتعديل خصائصه"
+                    } else {
+                        "Select an object to edit its properties"
+                    }),
+                );
+            }
             let has_slide = editing && st.active_slide.is_some();
             let can_del_slide = editing && st.summary.as_ref().is_some_and(|s| s.slides.len() > 1);
             let has_shape = editing && st.selected_shape.is_some();
@@ -1356,6 +1506,10 @@ pub fn Shara2e7EditorView(
             }
             if let Some(el) = by_id("shara2e7FlattenedBanner") {
                 set_flag(&el, "hidden", !st.needs_separate_copy_warning());
+            }
+            if let Some(el) = by_id("shara2e7SaveSeparateCopy") {
+                set_flag(&el, "disabled", !can_save.get());
+                attr(&el, "aria-describedby", "shara2e7FlattenedBanner");
             }
             sync_view_only(&d, "shara2e7ViewOnlyBanner", st.inspect_failed, strings);
             if let Some(el) = by_id("shara2e7SlideTooLarge") {
@@ -1417,9 +1571,7 @@ pub fn Shara2e7EditorView(
             if let Some(el) = by_id("shara2e7Redo") {
                 set_flag(&el, "disabled", !can_redo);
             }
-            if let Some(el) = by_id("shara2e7SavePptx") {
-                set_flag(&el, "disabled", st.is_truncated());
-            }
+
             if let Some(inp) =
                 by_id("shara2e7ShapeText").and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
             {
@@ -1459,11 +1611,26 @@ pub fn Shara2e7EditorView(
                             s.shara2e7_slide_hidden_badge.clone(),
                         )
                     });
+                    // Changing selection, locale or editing mode rebuilds the controls.
+                    // Move the existing bitmap with its slide instead of blanking it.
+                    let previews: Vec<_> = slides
+                        .iter()
+                        .map(|slide| by_id(&format!("slide-thumb-{}", slide.id)))
+                        .collect();
                     let total = slides.len();
+                    let focused = d
+                        .active_element()
+                        .and_then(|el| {
+                            el.closest("#shara2e7SlideList [data-slide-id]")
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(|el| el.get_attribute("data-slide-id"));
                     slide_listeners.update_value(|bag| {
                         bag.clear();
                         ul.set_text_content(None);
-                        for (idx, slide) in slides.into_iter().enumerate() {
+                        for (idx, (slide, preview)) in slides.into_iter().zip(previews).enumerate()
+                        {
                             let sid = slide.id;
                             let is_active = st.active_slide == Some(sid);
                             let num = format_localized_count(loc, idx + 1);
@@ -1472,7 +1639,7 @@ pub fn Shara2e7EditorView(
                             } else {
                                 slide.title
                             };
-                            let dir = if slide.rtl { "rtl" } else { "ltr" };
+
                             let li_cls = if is_active {
                                 "pdf-org-item slide-sorter-item active"
                             } else {
@@ -1486,16 +1653,18 @@ pub fn Shara2e7EditorView(
 
                             let twrap = mk(&d, "div", "slide-thumb-wrap", "");
                             attr(&twrap, "dir", "ltr");
-                            let tcv = mk(
-                                &d,
-                                "canvas",
-                                "slide-thumb-canvas",
-                                &format!("slide-thumb-{sid}"),
-                            );
-                            attr(&tcv, "width", "160");
-                            attr(&tcv, "height", "90");
+                            let tcv = preview.unwrap_or_else(|| {
+                                let canvas = mk(
+                                    &d,
+                                    "canvas",
+                                    "slide-thumb-canvas",
+                                    &format!("slide-thumb-{sid}"),
+                                );
+                                attr(&canvas, "width", "160");
+                                attr(&canvas, "height", "90");
+                                canvas
+                            });
                             let _ = twrap.append_child(&tcv);
-                            let _ = li.append_child(&twrap);
 
                             let head = mk(&d, "div", "pdf-org-head", "");
                             let sel_btn = mk_btn(
@@ -1508,12 +1677,51 @@ pub fn Shara2e7EditorView(
                             attr(&sel_btn, "aria-pressed", &is_active.to_string());
                             let bdi_num = mk(&d, "bdi", "slide-counter", "");
                             set_text(&bdi_num, &num);
-                            let bdi_title = mk(&d, "bdi", "", "");
-                            attr(&bdi_title, "dir", dir);
-                            set_text(&bdi_title, &title);
+                            attr(&sel_btn, "aria-label", &format!("{num} · {title}"));
                             let _ = sel_btn.append_child(&bdi_num);
-                            let _ = sel_btn.append_child(&d.create_text_node(" · "));
-                            let _ = sel_btn.append_child(&bdi_title);
+                            let _ = sel_btn.append_child(&twrap);
+                            if editing {
+                                attr(&sel_btn, "draggable", "true");
+                                attr(&sel_btn, "aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+                                bag.on(&sel_btn, "dragstart", move |_| {
+                                    dragging.set_value(Some(sid))
+                                });
+                                bag.on(&sel_btn, "dragend", move |_| dragging.set_value(None));
+                                bag.on(&li, "dragover", move |ev| {
+                                    if dragging.get_value().is_some() {
+                                        ev.prevent_default();
+                                    }
+                                });
+                                bag.on(&li, "drop", move |ev| {
+                                    if let Some(slide) = dragging.get_value() {
+                                        ev.prevent_default();
+                                        dragging.set_value(None);
+                                        if slide != sid {
+                                            emit_op(SceneOp::MoveSlide {
+                                                slide,
+                                                to_index: idx as u32,
+                                            });
+                                        }
+                                    }
+                                });
+                                bag.on(&sel_btn, "keydown", move |ev| {
+                                    let Some(k) = ev.dyn_ref::<web_sys::KeyboardEvent>() else {
+                                        return;
+                                    };
+                                    if !k.alt_key() {
+                                        return;
+                                    }
+                                    let op = deck.with_untracked(|x| match k.key().as_str() {
+                                        "ArrowUp" => move_slide_earlier(x.summary.as_ref()?, sid),
+                                        "ArrowDown" => move_slide_later(x.summary.as_ref()?, sid),
+                                        _ => None,
+                                    });
+                                    if let Some(op) = op {
+                                        k.prevent_default();
+                                        emit_op(op);
+                                    }
+                                });
+                            }
                             let _ = head.append_child(&sel_btn);
                             if slide.hidden {
                                 let badge = mk(
@@ -1552,23 +1760,44 @@ pub fn Shara2e7EditorView(
                             });
                             attr(&b_dn, "data-slide-move-later", &sid.to_string());
                             set_flag(&b_dn, "disabled", !editing || idx + 1 >= total);
+
                             dress(&b_dn, icons::ARROW_DOWN, &down_lbl);
-                            let _ = li.append_child(&acts);
+                            if editing && total > 1 {
+                                let menu = mk(&d, "details", "item-menu", "");
+                                let toggle = mk(&d, "summary", "", "");
+                                attr(&toggle, "aria-label", &format!("{up_lbl} / {down_lbl}"));
+                                set_text(&toggle, "⋯");
+                                let _ = menu.append_child(&toggle);
+                                let _ = menu.append_child(&acts);
+                                let _ = li.append_child(&menu);
+                            }
                             let _ = ul.append_child(&li);
                         }
                     });
+                    if let Some(id) = focused {
+                        if let Ok(Some(btn)) = ul
+                            .query_selector(&format!(r#"[data-slide-id="{id}"] .slide-select-btn"#))
+                        {
+                            if let Some(btn) = btn.dyn_ref::<HtmlElement>() {
+                                let _ = btn.focus();
+                            }
+                        }
+                    }
+                    last_window.set_value(None);
                 }
             }
+            refresh_previews();
 
             let shapes = st
                 .active_slide_detail()
                 .map(|x| x.shapes.clone())
                 .unwrap_or_default();
             let sh_sig = (
+                loc,
                 st.selected_shape,
                 shapes
                     .iter()
-                    .map(|sh| (sh.id, sh.rtl, sh.text.clone()))
+                    .map(|sh| (sh.id, sh.rtl, sh.text.clone(), sh.bounds))
                     .collect::<Vec<_>>(),
             );
             if *shapes_sig.borrow() != sh_sig {
@@ -1581,7 +1810,8 @@ pub fn Shara2e7EditorView(
                             let is_sel = st.selected_shape == Some(sh.id);
                             let dir = if sh.rtl { "rtl" } else { "ltr" };
                             let label = if sh.text.is_empty() {
-                                format!("#{}", sh.id)
+                                let r = sh.bounds;
+                                format!("{} × {}  ·  X {} Y {}", r.w(), r.h(), r.x(), r.y())
                             } else {
                                 sh.text
                             };
@@ -2509,6 +2739,9 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
                 let (w, h) = slide_size(st);
                 if let Some(canvas) = scene_canvas() {
                     set_css(&canvas, "--slide-ratio", &format!("{w} / {h}"));
+                    if let Some(stage) = canvas.parent_element() {
+                        set_css(&stage, "--slide-ratio", &format!("{w} / {h}"));
+                    }
                 }
                 let Some(shape) = st
                     .selected_shape_summary()

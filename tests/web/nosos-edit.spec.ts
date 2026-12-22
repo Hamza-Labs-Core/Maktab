@@ -23,6 +23,24 @@ const secrets = /TOP_SECRET_DOCUMENT_BODY|VAULT_KEY_XYZ|مُحَمَّدٌ|Secon
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
+  test(name + " shortening a paragraph inserts it in document order in the outline", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    const body = "Long body paragraph ".repeat(4);
+    await openFile(page, "outline.docx", docx(paragraph("First") + paragraph(body) + paragraph("Last")));
+    await rich(page);
+    await overlay(page).focus();
+    await selectEnd(page);
+    await page.keyboard.press("ArrowDown");
+    await at(page, 1);
+    await select(page, 0, body.length);
+    await page.keyboard.insertText("Middle");
+    await page.locator("#outline-1").waitFor({ state: "attached" });
+    assert.deepEqual(await page.locator("#documentOutline p").allTextContents(), ["First", "Middle", "Last"]);
+  });
+
   test(name + " edits a DOCX in place, saves what the engine writes and reopens it", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
@@ -216,7 +234,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
     // A quick note is still plain text in the shell's own surface.
     const note = await open(browser, origin);
-    await note.page.locator("#btnKeepMain").click();
+    await note.page.locator("#btnKeepTop").click();
     await note.page.locator("#editorSurface:focus").waitFor();
     await presented(note.page, { rich: "false" });
     assert.equal(await note.page.getByRole("textbox").count(), 1);
@@ -227,9 +245,9 @@ for (const engine of [chromium, firefox, webkit]) {
     await note.page.keyboard.type("Note");
     await note.page.waitForFunction(
       () => (document.querySelector("#editorSurface") as HTMLTextAreaElement).value === "Note");
-    await note.page.locator("#btnSaveDoc:not([disabled])").waitFor();
+    await note.page.locator("#btnSaveTop:not([disabled])").waitFor();
     const [download] = await Promise.all([
-      note.page.waitForEvent("download"), note.page.locator("#btnSaveDoc").click(),
+      note.page.waitForEvent("download"), note.page.locator("#btnSaveTop").click(),
     ]);
     assert.equal(await download.failure(), null);
     await note.page.locator("#editorSurface:focus").waitFor();
@@ -275,7 +293,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await select(page, 0, 2);
     await page.keyboard.press("Control+b");
     await unchanged(0, fixture.base);
-    assert.equal(await page.locator("#btnSaveDoc").isDisabled(), true, "saving waits for the composition");
+    assert.equal(await page.locator("#btnSaveTop").isDisabled(), true, "saving waits for the composition");
 
     // `compositionend` before the final `input`: one commit, and the repeat is ignored.
     await setValue(page, fixture.composed);
@@ -490,7 +508,7 @@ for (const engine of [chromium, firefox, webkit]) {
     // Shortcuts of the shell work under an Arabic layout: Ctrl and the key marked S.
     await at(page, 0, "Alpha beta gamma ");
     await page.locator("#enginePanel[data-engine-saved=\"true\"]").waitFor();
-    await page.locator("#btnSaveDoc:not([disabled])").waitFor();
+    await page.locator("#btnSaveTop:not([disabled])").waitFor();
     const [download] = await Promise.all([
       page.waitForEvent("download"),
       overlay(page).dispatchEvent("keydown", { key: "س", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }),
@@ -658,9 +676,9 @@ for (const engine of [chromium, firefox, webkit]) {
     // The whole page has the one textbox too.
     assert.equal(await page.getByRole("textbox").count(), 1);
 
-    // In Arabic the names follow, in Arabic digits, and the paragraph is kept.
+    // In Arabic the names follow, with Western digits, and the paragraph is kept.
     await setLang(page, "ar");
-    assert.equal(await page.getByRole("textbox", { name: "الفقرة ١ من ٧٢", exact: true }).count(), 1);
+    assert.equal(await page.getByRole("textbox", { name: "الفقرة 1 من 72", exact: true }).count(), 1);
     assert.equal(await page.getByRole("toolbar", { name: locales.ar.richToolbarLabel }).count(), 1);
     assert.equal(await overlay(page).inputValue(), fixture.mixedLine);
     assert.equal(await overlay(page).getAttribute("data-block"), "0");
@@ -668,7 +686,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await selectEnd(page);
     await page.keyboard.press("ArrowDown");
     await at(page, 1, fixture.latinLine);
-    assert.equal(await page.getByRole("textbox", { name: "الفقرة ٢ من ٧٢", exact: true }).count(), 1);
+    assert.equal(await page.getByRole("textbox", { name: "الفقرة 2 من 72", exact: true }).count(), 1);
     assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.ar.richModeEditing);
   });
 }
@@ -704,7 +722,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await revIs(page, 3);
 
     // Another app asks first; staying keeps the edit.
-    await page.locator('[data-app="jadawel"]').click();
+    await page.locator("#commandField").click();
+    await page.getByRole("option", { name: /Jadawel|جداول/ }).click();
     await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
     await page.locator("#btnStay").click();
     assert.equal(await page.locator("#docFilename").innerText(), filename);

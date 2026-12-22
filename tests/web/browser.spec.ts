@@ -148,13 +148,19 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const lang of ["ar", "en"]) {
       await setLang(page, lang);
       const icons = (await auditIcons(page, lang)).map(item => item.id);
-      for (const id of ["themeToggle", "langToggle", "btnSaveTop", "btnKeepTop", "btnKeepMain", "stateNoSignIn", "stateNotUploaded", "nosos"]) {
+      for (const [id, label] of [["themeToggle", lang === "ar" ? "المظهر" : "Appearance"],
+        ["langToggle", lang === "ar" ? "English" : "العربية"]]) {
+        const control = page.locator("#" + id);
+        assert.equal((await control.textContent())?.trim(), label);
+        assert.ok((await control.getAttribute("aria-label"))?.includes(label));
+      }
+      for (const id of ["btnSaveTop", "btnKeepTop", "stateNoSignIn", "stateNotUploaded", "nosos"]) {
         assert.ok(icons.includes(id), id + " should be an icon with a tooltip");
       }
       // Hover shows the tooltip, with the shortcut.
       await page.locator("#btnKeepTop").hover();
       await page.locator("#tip-keep-top.open").waitFor();
-      assert.match(await page.locator("#tip-keep-top").textContent() ?? "", /⌘E/);
+      assert.match(await page.locator("#tip-keep-top").textContent() ?? "", /Ctrl\+E/);
       await page.mouse.move(1, 1000);
       await page.locator("#tip-keep-top:not(.open)").waitFor({ state: "attached" });
       // Keyboard focus shows it too, and Escape dismisses it.
@@ -185,9 +191,10 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const zoom of [1, 2]) {
         await page.evaluate(z => { document.documentElement.style.zoom = String(z); }, zoom);
         assert.equal((await page.locator("#docFilename bdi").innerText()).trim(), mixed);
-        const buttons = await page.getByRole("toolbar").locator("button").evaluateAll(nodes =>
+        const buttons = await page.getByRole("toolbar").locator("button:visible").evaluateAll(nodes =>
           nodes.map(node => ({ id: node.id, x: node.getBoundingClientRect().x })));
-        assert.deepEqual(buttons.map(b => b.id), ["btnOpenTop", "btnSaveTop", "btnKeepTop"]);
+        assert.deepEqual(buttons.map(b => b.id), ["btnOpenTop", "btnSaveTop"]);
+        assert.equal(await page.locator("#btnKeepTop").isVisible(), false);
         const sign = lang === "ar" ? -1 : 1;
         assert.ok(buttons.slice(1).every((b, i) => sign * (b.x - buttons[i].x) > 0));
       }
@@ -214,7 +221,7 @@ for (const engine of [chromium, firefox, webkit]) {
         el.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: key !== "Enter", bubbles: true }));
       }
     });
-    await page.locator("#btnSaveDoc:disabled").waitFor();
+    await page.locator("#btnSaveTop:disabled").waitFor();
     await page.locator("#btnCloseDoc").dispatchEvent("click");
     assert.equal(await page.getByRole("alertdialog").count(), 0);
     assert.equal(await page.evaluate(() => window.audit.picks), 0);
@@ -228,7 +235,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await setLang(page, lang);
       assert.equal(await editor.inputValue(), "تَقْرِير");
     }
-    assert.deepEqual(await download(page, "#btnSaveDoc"), Buffer.from("تَقْرِير"));
+    assert.deepEqual(await download(page, "#btnSaveTop"), Buffer.from("تَقْرِير"));
     await page.locator("#statusFile").getByText("Download offered", { exact: true }).waitFor();
     const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
     for (const trigger of ["#btnCloseDoc", ".brand"]) {
@@ -249,8 +256,16 @@ for (const engine of [chromium, firefox, webkit]) {
     await queued.waitFor({ state: "detached" });
     await page.locator("#editorSurface:focus").waitFor();
     assert.equal(await editor.inputValue(), "third");
+    const chipShape = () => page.locator("#modeChip").evaluate(el => getComputedStyle(el).borderRadius);
+    if (engine.name() === "chromium") await page.emulateMedia({ forcedColors: "active" });
+    const warnsOnLeave = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    assert.equal(await warnsOnLeave(), false);
+    const cleanShape = await chipShape();
     await editor.fill("discard this draft");
     await page.locator("#modeChip.dirty").waitFor();
+    assert.notEqual(await chipShape(), cleanShape);
+    assert.equal(await warnsOnLeave(), true);
+    if (engine.name() === "chromium") await page.emulateMedia({ forcedColors: "none" });
     await page.locator("#btnCloseDoc").click();
     await dialog.getByText("Discard edits").click();
     await page.locator("#dropzone").waitFor();
@@ -263,9 +278,13 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#btnOpenTop:focus").waitFor();
     for (const app of ["wathaeq", "shara2e7"]) {
       await page.locator('[data-app="' + app + '"]').click();
-      await editor.waitFor();
+      if (app === "shara2e7") {
+        await page.locator('#shara2e7Toolbar[role="toolbar"]').waitFor();
+        assert.equal(await editor.isVisible(), false);
+      } else {
+        await editor.waitFor();
+      }
       await page.locator("#btnSaveTop:disabled").waitFor();
-      await page.locator("#btnSaveDoc:disabled").waitFor();
       await page.locator("#btnCloseDoc").click();
       await page.locator("#btnOpenTop:focus").waitFor();
     }
@@ -282,7 +301,7 @@ for (const engine of [chromium, firefox, webkit]) {
       el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
       el.dispatchEvent(new InputEvent("input", { bubbles: true }));
     });
-    assert.deepEqual(await download(page, "#btnSaveDoc"), Buffer.from(crlf));
+    assert.deepEqual(await download(page, "#btnSaveTop"), Buffer.from(crlf));
     assert.equal(await page.locator("#modeChip.dirty").count(), 0);
     await page.locator("#btnCloseDoc").click();
     await page.locator("#btnOpenTop:focus").waitFor();
@@ -421,9 +440,9 @@ async function exerciseHandles(page: Page, log: string[]) {
       window.state.race = false;
       window.state.failure = fail;
     }, failure);
-    await page.locator("#btnSaveDoc").click();
+    await page.locator("#btnSaveTop").click();
     await page.waitForFunction(fail => fail ? window.state.calls.includes("abort") : window.state.data === "beta", failure);
-    await page.locator("#btnSaveDoc:enabled").waitFor();
+    await page.locator("#btnSaveTop:enabled").waitFor();
     await page.locator(failure ? "#modeChip.dirty" : "#modeChip:not(.dirty)").waitFor();
     const calls = await page.evaluate(() => window.state.calls);
     const sequence = ["query:readwrite", "request:readwrite"];

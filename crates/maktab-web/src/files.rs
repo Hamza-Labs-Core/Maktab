@@ -264,10 +264,8 @@ pub fn sanitize_download_name(raw: &str, format: LocalFormat) -> String {
         return format!("maktab-copy.{ext}");
     }
     let suffix = format!(".{ext}");
-    if trimmed
-        .to_ascii_lowercase()
-        .ends_with(&suffix.to_ascii_lowercase())
-    {
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(&suffix) || (format == LocalFormat::PlainText && lower.ends_with(".md")) {
         trimmed.to_string()
     } else {
         format!("{trimmed}{suffix}")

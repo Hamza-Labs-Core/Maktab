@@ -24,6 +24,7 @@ import {
   stagedDocument,
   stagedLauncher,
 } from "./measure-transfer.ts";
+import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import { digitsKeepTheFile, dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
 
@@ -177,6 +178,13 @@ function assertSceneTelemetryRedacted(log: string[]) {
   }
 }
 
+test("chromium Save matrix across editors in both languages", async t => {
+  const { origin } = await serve(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  await saveMatrix(browser, origin);
+});
+
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
@@ -300,13 +308,13 @@ for (const engine of [chromium, firefox, webkit]) {
     const arabicLabel = "مُدْخَل A → ٢";
     await page.locator("#rosoomLabelInput").fill(arabicLabel);
     await page.locator("#rosoomLabelApply").click();
-    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel, { exact: true }).waitFor();
 
     // One-step undo reverts the label, redo restores it.
     await page.locator("#rosoomUndo").click();
     await page.waitForFunction(lbl => !document.querySelector("#rosoomOutlineList")?.textContent?.includes(lbl), arabicLabel);
     await page.locator("#rosoomRedo").click();
-    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel, { exact: true }).waitFor();
 
     // Connect node 2 -> node 3 via keyboard-accessible port button too.
     await page.locator('#rosoomOutlineList .scene-outline-item[data-target-kind="node"]').nth(1).locator("button").click();
@@ -318,7 +326,7 @@ for (const engine of [chromium, firefox, webkit]) {
     // Save .drawio copy and single-page .svg export.
     const [drawioDl] = await Promise.all([
       page.waitForEvent("download"),
-      page.locator("#rosoomSaveDrawio").click(),
+      page.locator("#btnSaveTop").click(),
     ]);
     const savedDrawio = await readDownload(drawioDl);
     assert.match(savedDrawio.toString("utf8"), /<mxfile/);
@@ -339,7 +347,7 @@ for (const engine of [chromium, firefox, webkit]) {
       buffer: savedDrawio,
     });
     await page.locator('#rosoomEditor[data-rosoom-nodes="3"][data-rosoom-edges="3"]').waitFor();
-    await page.locator("#rosoomOutlineList").getByText(arabicLabel).waitFor();
+    await page.locator("#rosoomOutlineList").getByText(arabicLabel, { exact: true }).waitFor();
     await closeDoc(page);
 
     // Security: inert SVG with remote image loads read-only with zero external fetches.
@@ -349,6 +357,11 @@ for (const engine of [chromium, firefox, webkit]) {
       buffer: INERT_REMOTE_SVG,
     });
     await page.locator("#rosoomReadOnlySvgBanner").waitFor();
+    assert.equal(await page.locator("#btnKeepTop").isVisible(), false);
+    assert.doesNotMatch(await page.locator("#modeChip").getAttribute("aria-label") ?? "", /Editing in your browser|التحرير في متصفحك/);
+    const [svgCopy] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    assert.deepEqual(await readDownload(svgCopy), INERT_REMOTE_SVG);
+    assert.match(svgCopy.suggestedFilename(), /\.svg$/);
     await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
     await closeDoc(page);
 
@@ -409,7 +422,7 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const lang of ["ar", "en"]) {
       await setLang(page, lang);
       const ids = (await auditIcons(page, lang)).map(i => i.id);
-      for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomSaveDrawio", "rosoomResizeHandle-nw", "rosoomRotateHandle"]) {
+      for (const id of ["rosoomAddRect", "rosoomUndo", "btnSaveTop", "rosoomResizeHandle-nw", "rosoomRotateHandle"]) {
         assert.ok(ids.includes(id), id + " should be an icon with a tooltip");
       }
       const handles = await handleNames(page, box);
@@ -483,7 +496,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#rosoomLabelInput").fill("in the file");
     const [saved] = await Promise.all([
       page.waitForEvent("download"),
-      page.locator("#rosoomSaveDrawio").click(),
+      page.locator("#btnSaveTop").click(),
     ]);
     assert.match((await readDownload(saved)).toString("utf8"), /in the file/);
     assert.deepEqual(errors, []);
@@ -511,7 +524,7 @@ for (const engine of [chromium, firefox, webkit]) {
     }
     const [copy] = await Promise.all([
       page.waitForEvent("download"),
-      page.locator("#rosoomSaveDrawio").click(),
+      page.locator("#btnSaveTop").click(),
     ]);
     assert.ok((await readDownload(copy)).length > 100_000);
     // A document that fits does not keep the message.
@@ -576,9 +589,76 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator(edited).waitFor();
 
     // Saved as a diagram, it closes without asking.
-    await Promise.all([page.waitForEvent("download"), page.locator("#rosoomSaveDrawio").click()]);
+    await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
     await closeDoc(page);
+  });
+
+  test(name + " Rosoom keeps the workspace transparent and the file background intact", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    for (const fallback of [false, true]) {
+      const { page, context } = await openApp(browser, origin, fallback);
+      await setLang(page, fallback ? "ar" : "en");
+      await page.setViewportSize(fallback ? {width: 390, height: 844} : {width: 1024, height: 700});
+      if (await page.locator("html").getAttribute("data-theme") !== "dark") await page.locator("#themeToggle").click();
+      const canvas = page.locator("#engineCanvas");
+      for (const color of ["#1C1F24", "#FFFFFF", ""]) {
+        const bg = color ? `background="${color}"` : "";
+        const source = Buffer.from(`<mxfile><diagram name="Page"><mxGraphModel pageWidth="280" pageHeight="180" ${bg}>
+          <root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" vertex="1" parent="1" style="fillColor=#119988;"><mxGeometry x="12" y="12" width="30" height="20" as="geometry"/></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`);
+        await page.locator("#fileInput").setInputFiles({name:"page.drawio", mimeType:"application/vnd.jgraph.mxfile", buffer:source});
+        await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+        await page.locator("#rosoomFitPage").click();
+        const expected = color === "#1C1F24" ? [28,31,36,255] : [255,255,255,255];
+        const checkPage = async () => {
+          await page.waitForFunction(expected => {
+            const c = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+            const ctx = c.getContext("2d")!;
+            const center = ctx.getImageData(c.width >> 1, c.height >> 1, 1, 1).data;
+            return expected.every((v,i) => center[i] === v) &&
+              [[0,0],[c.width-1,0],[0,c.height-1],[c.width-1,c.height-1]]
+                .every(([x,y]) => ctx.getImageData(x,y,1,1).data[3] === 0);
+          }, expected);
+          assert.equal(await canvas.evaluate(c => getComputedStyle(c).backgroundColor), "rgba(0, 0, 0, 0)");
+        };
+        await checkPage();
+        // Shrinking the page must erase the previous frame, including on the bitmap path.
+        await page.locator("#rosoomZoomLevel").selectOption("50");
+        await page.waitForFunction(() => {
+          const c = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+          const row = c.getContext("2d")!.getImageData(0, c.height >> 1, c.width, 1).data;
+          let width = 0;
+          for (let i = 3; i < row.length; i += 4) if (row[i]) width++;
+          return Math.abs(width * c.clientWidth / c.width - 140) < 3;
+        });
+        await checkPage();
+        const stage = page.locator("#pdfViewport");
+        const backdrop = () => stage.evaluate(el => getComputedStyle(el).backgroundColor);
+        const dark = await backdrop();
+        await page.locator("#themeToggle").click();
+        await page.locator('html[data-theme="light"]').waitFor();
+        assert.notEqual(await backdrop(), dark);
+        await checkPage();
+        await page.locator("#themeToggle").click();
+        await page.locator('html[data-theme="dark"]').waitFor();
+        await page.emulateMedia({media:"print"});
+        assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundImage), "none");
+        await checkPage();
+        await page.emulateMedia({media:"screen"});
+        const download = async (id: string) => {
+          const [file] = await Promise.all([page.waitForEvent("download"), page.locator(id).click()]);
+          return readDownload(file);
+        };
+        assert.deepEqual(await download("#btnSaveTop"), source);
+        if (color) assert.ok((await download("#rosoomExportSvg")).toString().toUpperCase().includes(color));
+        await closeDoc(page);
+      }
+      await context.close();
+    }
   });
 
   test(name + " diagram pages as tabs, zoom by buttons, list, Ctrl+wheel and pinch, and fit", async t => {

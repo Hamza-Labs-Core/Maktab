@@ -328,6 +328,17 @@ fn canvas_by_id(id: &str) -> Option<HtmlCanvasElement> {
         .ok()
 }
 
+fn pdf_thumbnail(
+    slot: PageSlotId,
+    region: maktab_protocol::web::pdf::RegionPx,
+) -> Option<HtmlCanvasElement> {
+    let target = canvas_by_id(&format!("pdf-thumb-{}", slot.to_hex()))?;
+    target.set_width(region.width);
+    target.set_height(region.height);
+    target.remove_attribute("data-painted").ok()?;
+    Some(target)
+}
+
 fn canvas() -> Option<HtmlCanvasElement> {
     canvas_by_id(CANVAS_ID)
 }
@@ -340,7 +351,16 @@ fn project(patch: &Patch) {
     let Some(mirror) = document.get_element_by_id(SEMANTICS_ID) else {
         return;
     };
+    let outline = document.get_element_by_id("documentOutline").filter(|_| {
+        patch
+            .upserts
+            .iter()
+            .any(|n| n.role == maktab_protocol::web::patch::Role::Paragraph)
+    });
     for id in &patch.removed {
+        if let Some(row) = document.get_element_by_id(&format!("outline-{id}")) {
+            row.remove();
+        }
         if let Some(node) = document.get_element_by_id(&format!("engine-node-{id}")) {
             node.remove();
         }
@@ -362,10 +382,56 @@ fn project(patch: &Patch) {
         };
         let _ = element.set_attribute("dir", if node.rtl { "rtl" } else { "ltr" });
         element.set_text_content(Some(&node.text));
+        // Short paragraphs form the outline. Keep long body text in the accessible mirror.
+        if let Some(list) = &outline {
+            let id = format!("outline-{}", node.id);
+            let row = document.get_element_by_id(&id);
+            let text = node.text.trim();
+            if node.role != maktab_protocol::web::patch::Role::Paragraph
+                || text.is_empty()
+                || text.starts_with(['•', '“', '«'])
+                || text.ends_with(['.', '!', '?', '؟'])
+                || text.chars().count() > 56
+            {
+                if let Some(row) = row {
+                    row.remove();
+                }
+                continue;
+            }
+            let Some(row) = row.or_else(|| {
+                let row = document.create_element("p").ok()?;
+                row.set_id(&id);
+                let mut next = list.first_element_child();
+                while let Some(child) = &next {
+                    if child
+                        .id()
+                        .strip_prefix("outline-")
+                        .and_then(|id| id.parse::<u64>().ok())
+                        .is_some_and(|id| id > node.id)
+                    {
+                        break;
+                    }
+                    next = child.next_element_sibling();
+                }
+                list.insert_before(&row, next.as_ref().map(|el| el.as_ref()))
+                    .ok()?;
+                Some(row)
+            }) else {
+                continue;
+            };
+            let _ = row.set_attribute("dir", "auto");
+            row.set_text_content(Some(&node.text));
+        }
     }
 }
 
 fn clear_surface() {
+    if let Some(list) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("documentOutline"))
+    {
+        list.set_text_content(None);
+    }
     if let Some(mirror) = web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.get_element_by_id(SEMANTICS_ID))
@@ -820,6 +886,11 @@ impl EngineHost {
         self.run(actions, None);
     }
 
+    pub fn sorter_previews(&self, slides: Vec<u64>) {
+        let actions = self.with_supervisor(|supervisor| supervisor.sorter_previews(slides));
+        self.run(actions, None);
+    }
+
     /// Request a bounded raster render of a specific Shara2e7 slide (full or thumbnail).
     pub fn scene_render_slide(&self, slide: u64, long_edge: u32, thumbnail: bool) {
         let actions = self.with_supervisor(|supervisor| {
@@ -972,11 +1043,19 @@ impl EngineHost {
             let mut inner = self.0.borrow_mut();
             for tile in tiles {
                 let key = TileCacheKey::new(tile.key, tile.region);
-                if let (Some(canvas), Some(cached)) =
-                    (canvas.as_ref(), inner.pdf_tile_cache.get_mut(&key))
-                {
-                    if compositor::draw_cached(canvas, cached, tile.canvas_x, tile.canvas_y).is_ok()
-                    {
+                if let Some(cached) = inner.pdf_tile_cache.get_mut(&key) {
+                    let target = if tile.thumbnail {
+                        pdf_thumbnail(tile.key.slot, tile.region)
+                    } else {
+                        canvas.clone()
+                    };
+                    if let Some(canvas) = target.filter(|canvas| {
+                        compositor::draw_cached(canvas, cached, tile.canvas_x, tile.canvas_y)
+                            .is_ok()
+                    }) {
+                        if tile.thumbnail {
+                            let _ = canvas.set_attribute("data-painted", "true");
+                        }
                         hits_drawn = hits_drawn.saturating_add(1);
                         continue;
                     }
@@ -1552,11 +1631,23 @@ impl EngineHost {
                 } => {
                     if let Some(payload) = payload.filter(|_| !consumed) {
                         consumed = true;
-                        match canvas() {
+                        let target =
+                            if key.options & maktab_protocol::web::pdf::TILE_OPT_THUMBNAIL != 0 {
+                                pdf_thumbnail(key.slot, region)
+                            } else {
+                                canvas()
+                            };
+                        match target {
                             Some(canvas) => {
                                 match compositor::draw_and_retain(&canvas, &frame, payload, dx, dy)
                                 {
                                     Ok(cached) => {
+                                        if key.options
+                                            & maktab_protocol::web::pdf::TILE_OPT_THUMBNAIL
+                                            != 0
+                                        {
+                                            let _ = canvas.set_attribute("data-painted", "true");
+                                        }
                                         let bytes = (frame.stride as usize)
                                             .saturating_mul(frame.h as usize);
                                         let (live_bytes, peak_bytes, hits) = {

@@ -7,6 +7,7 @@
 //! the 750 KiB cold transfer budget without hundreds of `tachys` monomorphizations.
 
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
+use crate::scene_views::{dress, with_tip};
 use crate::wathaeq::organizer::{
     delete_slot_count, handle_organizer_key_at, move_slot_earlier_at, move_slot_later_at,
     move_slot_to, redo_edit, rotate_slot_cw, undo_edit, OrganizerIntent,
@@ -55,9 +56,49 @@ pub struct WathaeqViewActions {
     pub render_pdf_tiles: StoredValue<Box<dyn Fn()>, LocalStorage>,
     pub run_pdf_search: StoredValue<Box<dyn Fn(String)>, LocalStorage>,
     pub apply_pdf_edit: StoredValue<Box<dyn Fn(PdfEdit)>, LocalStorage>,
-    pub trigger_save_copy: StoredValue<Box<dyn Fn()>, LocalStorage>,
+
     pub unlock_pdf: StoredValue<Box<dyn Fn(UnlockInput)>, LocalStorage>,
     pub scrub_pdf_unlock_value: StoredValue<Box<dyn Fn()>, LocalStorage>,
+}
+
+/// Keep buttons, focus and open menus stable while moving the bounded preview window.
+pub fn mount_previews(viewer: &WathaeqViewerState) {
+    let Some(d) = doc() else { return };
+    let Some(list) = d.get_element_by_id("pdfOrganizerList") else {
+        return;
+    };
+    let start = viewer.thumbnail_start;
+    let previous = list
+        .get_attribute("data-window")
+        .and_then(|s| s.parse::<usize>().ok());
+    if previous == Some(start) {
+        return;
+    }
+    if let Some(old) = previous {
+        for (index, page) in viewer.pages().iter().enumerate().skip(old).take(9) {
+            if !(start..start + 9).contains(&index) {
+                if let Some(canvas) =
+                    d.get_element_by_id(&format!("pdf-thumb-{}", page.slot.to_hex()))
+                {
+                    canvas.remove();
+                }
+            }
+        }
+    }
+    for page in viewer.pages().iter().skip(start).take(9) {
+        let key = page.slot.to_hex();
+        let id = format!("pdf-thumb-{key}");
+        if d.get_element_by_id(&id).is_none() {
+            if let Ok(Some(button)) =
+                list.query_selector(&format!(r#"[data-slot-id="{key}"] .pdf-page-select"#))
+            {
+                let canvas = mk(&d, "canvas", "pdf-thumbnail", &id);
+                attr(&canvas, "aria-hidden", "true");
+                let _ = button.insert_before(&canvas, button.first_child().as_ref());
+            }
+        }
+    }
+    attr(&list, "data-window", &start.to_string());
 }
 
 fn doc() -> Option<Document> {
@@ -219,10 +260,10 @@ pub fn WathaeqViewerView(
                 actions.handle_page_nav.with_value(|f| f(outcome));
             },
         );
-        let _ = g1.append_child(&prev_btn);
+        with_tip(&d, &g1, &prev_btn);
         let _ = g1.append_child(&jump_form);
         let _ = g1.append_child(&page_count);
-        let _ = g1.append_child(&next_btn);
+        with_tip(&d, &g1, &next_btn);
         let _ = toolbar.append_child(&g1);
 
         // Group 2: zoom & view rotation
@@ -258,10 +299,10 @@ pub fn WathaeqViewerView(
                 actions.render_pdf_tiles.with_value(|f| f());
             },
         );
-        let _ = g2.append_child(&zoom_out);
+        with_tip(&d, &g2, &zoom_out);
         let _ = g2.append_child(&zoom_level);
-        let _ = g2.append_child(&zoom_in);
-        let _ = g2.append_child(&rotate_view);
+        with_tip(&d, &g2, &zoom_in);
+        with_tip(&d, &g2, &rotate_view);
         let _ = toolbar.append_child(&g2);
 
         // Group 3: search
@@ -335,8 +376,8 @@ pub fn WathaeqViewerView(
         attr(&search_status, "role", "status");
         attr(&search_status, "aria-live", "polite");
         let _ = g3.append_child(&search_input);
-        let _ = g3.append_child(&search_prev);
-        let _ = g3.append_child(&search_next);
+        with_tip(&d, &g3, &search_prev);
+        with_tip(&d, &g3, &search_next);
         let _ = g3.append_child(&search_status);
         let _ = toolbar.append_child(&g3);
 
@@ -368,18 +409,20 @@ pub fn WathaeqViewerView(
                 }
             },
         );
-        let save_btn = mk_btn(
-            &d,
-            &mut bag,
-            "btn btn-primary btn-xs",
-            "pdfSaveCopy",
-            move || {
-                actions.trigger_save_copy.with_value(|f| f());
-            },
-        );
-        let _ = g4.append_child(&undo_btn);
-        let _ = g4.append_child(&redo_btn);
-        let _ = g4.append_child(&save_btn);
+
+        with_tip(&d, &g4, &undo_btn);
+        with_tip(&d, &g4, &redo_btn);
+
+        let reading = mk(&d, "button", "btn btn-secondary btn-xs", "pdfReadingToggle");
+        attr(&reading, "type", "button");
+        attr(&reading, "aria-controls", "pdfReadingSections");
+        attr(&reading, "aria-pressed", "false");
+        let toggle = reading.clone();
+        bag.on(&reading, "click", move |_| {
+            let open = toggle.get_attribute("aria-pressed").as_deref() == Some("true");
+            attr(&toggle, "aria-pressed", if open { "false" } else { "true" });
+        });
+        let _ = g4.append_child(&reading);
         let _ = toolbar.append_child(&g4);
         let _ = root_el.append_child(&toolbar);
 
@@ -555,10 +598,37 @@ pub fn WathaeqViewerView(
         let org_title = mk(&d, "div", "pdf-organizer-title", "");
         let org_list = mk(&d, "ul", "pdf-organizer-list", "pdfOrganizerList");
         attr(&org_list, "role", "list");
+        // Keep only the visible rows and a small margin rasterized, even for very long PDFs.
+        let rail = organizer.clone();
+        let rows = org_list.clone();
+        bag.on(&organizer, "scroll", move |_| {
+            let Some(first) = rows.first_element_child() else {
+                return;
+            };
+            let Some(second) = first.next_element_sibling() else {
+                return;
+            };
+            let top = first.get_bounding_client_rect().top();
+            let stride = second.get_bounding_client_rect().top() - top;
+            if stride <= 0.0 {
+                return;
+            }
+            let visible =
+                ((rail.get_bounding_client_rect().top() - top) / stride).max(0.0) as usize;
+            let start = pdf_viewer.with_untracked(|v| {
+                visible
+                    .saturating_sub(2)
+                    .min(v.pages().len().saturating_sub(9))
+            });
+            if pdf_viewer.with_untracked(|v| v.thumbnail_start != start) {
+                pdf_viewer.update(|v| v.thumbnail_start = start);
+                actions.render_pdf_tiles.with_value(|f| f());
+            }
+        });
         let _ = organizer.append_child(&org_title);
         let _ = organizer.append_child(&org_list);
 
-        let reading_col = mk(&d, "div", "", "");
+        let reading_col = mk(&d, "div", "pdf-reading-column", "");
         let page_live = mk(&d, "div", "pdf-meta-chip", "pdfPageLive");
         attr(&page_live, "role", "status");
         attr(&page_live, "aria-live", "polite");
@@ -588,23 +658,23 @@ pub fn WathaeqViewerView(
                 let loc = locale.get();
                 attr(&root_el, "aria-label", &s.pdf_viewer_label);
                 attr(&toolbar, "aria-label", &s.pdf_toolbar_label);
-                set_text(&prev_btn, &s.pdf_prev_page);
+                dress(&prev_btn, crate::icons::ARROW_UP, &s.pdf_prev_page);
                 attr(&page_input, "aria-label", &s.pdf_page_jump_label);
-                set_text(&next_btn, &s.pdf_next_page);
-                set_text(&zoom_out, &s.pdf_zoom_out);
-                set_text(&zoom_in, &s.pdf_zoom_in);
-                set_text(&rotate_view, &s.pdf_rotate_view);
+                dress(&next_btn, crate::icons::ARROW_DOWN, &s.pdf_next_page);
+                dress(&zoom_out, crate::icons::ZOOM_OUT, &s.pdf_zoom_out);
+                dress(&zoom_in, crate::icons::ZOOM_IN, &s.pdf_zoom_in);
+                dress(&rotate_view, crate::icons::ROTATE, &s.pdf_rotate_view);
                 attr(&search_input, "aria-label", &s.pdf_search_label);
                 attr(&search_input, "placeholder", &s.pdf_search_placeholder);
-                set_text(&search_prev, &s.pdf_search_prev);
-                set_text(&search_next, &s.pdf_search_next);
-                set_text(&undo_btn, &s.pdf_undo);
-                set_text(&redo_btn, &s.pdf_redo);
-                set_text(&save_btn, &s.save_copy);
+                dress(&search_prev, crate::icons::ARROW_UP, &s.pdf_search_prev);
+                dress(&search_next, crate::icons::ARROW_DOWN, &s.pdf_search_next);
+                dress(&undo_btn, crate::icons::UNDO, &s.pdf_undo);
+                dress(&redo_btn, crate::icons::REDO, &s.pdf_redo);
 
                 attr(&organizer, "aria-label", &s.pdf_organizer_label);
                 set_text(&org_title, &s.pdf_organizer_label);
                 attr(&reading_sections, "aria-label", &s.pdf_reading_label);
+                set_text(&reading, &s.pdf_reading_label);
 
                 set_text(&pwd_title, &s.pdf_password_title);
                 set_text(&pwd_hint, &s.pdf_password_hint);
@@ -872,20 +942,38 @@ pub fn WathaeqViewerView(
 
         // Effect C: organizer list items
         {
-            Effect::new(move |_| {
-                let Some(d) = doc() else {
-                    return;
-                };
-                let s = strings.get();
-                let loc = locale.get();
-                let (can_org, active_slot, pages, total) = pdf_viewer.with(|v| {
+            // Tile statistics change after each paint. Keep the focused page and its
+            // menu mounted until the actual organizer state changes.
+            let organizer_state = Memo::new(move |_| {
+                pdf_viewer.with(|v| {
                     (
                         v.can_organize(),
                         v.active_slot,
                         v.pages().to_vec(),
                         v.total_pages() as usize,
                     )
-                });
+                })
+            });
+            Effect::new(move |_| {
+                let Some(d) = doc() else {
+                    return;
+                };
+                let s = strings.get();
+                let loc = locale.get();
+                let (can_org, active_slot, pages, total) = organizer_state.get();
+                let start = pdf_viewer.with_untracked(|v| v.thumbnail_start);
+                attr(&org_list, "data-window", &start.to_string());
+                let mut previews: std::collections::BTreeMap<_, _> = pages
+                    .iter()
+                    .skip(start)
+                    .take(9)
+                    .map(|p| {
+                        let key = p.slot.to_hex();
+                        let id = format!("pdf-thumb-{key}");
+                        let preview = d.get_element_by_id(&id);
+                        (key, (id, preview))
+                    })
+                    .collect();
                 org_listeners.update_value(Listeners::clear);
                 org_list.set_inner_html("");
                 let mut item_bag = Listeners::default();
@@ -952,12 +1040,26 @@ pub fn WathaeqViewerView(
                         },
                     );
                     let bdi = mk(&d, "bdi", "", "");
-                    set_text(&bdi, &format!("{pos_text} · {}", page.label));
+                    let label = if page.label.is_empty() || page.label == pos_text {
+                        pos_text.clone()
+                    } else {
+                        format!("{pos_text} · {}", page.label)
+                    };
+                    set_text(&bdi, &label);
+                    attr(&sel_btn, "aria-pressed", &is_active.to_string());
+                    if let Some((id, preview)) = previews.remove(&slot.to_hex()) {
+                        let thumb =
+                            preview.unwrap_or_else(|| mk(&d, "canvas", "pdf-thumbnail", &id));
+                        attr(&thumb, "aria-hidden", "true");
+                        let _ = sel_btn.append_child(&thumb);
+                    }
                     let _ = sel_btn.append_child(&bdi);
                     let rot_chip = mk(&d, "span", "pdf-meta-chip", "");
                     set_text(&rot_chip, &format!("{eff_rot}°"));
                     let _ = head.append_child(&sel_btn);
-                    let _ = head.append_child(&rot_chip);
+                    if eff_rot != 0 {
+                        let _ = head.append_child(&rot_chip);
+                    }
 
                     let act_row = mk(&d, "div", "pdf-org-actions", "");
                     let up_btn = mk_btn(
@@ -1026,7 +1128,17 @@ pub fn WathaeqViewerView(
                     let _ = act_row.append_child(&del_btn);
 
                     let _ = li.append_child(&head);
-                    let _ = li.append_child(&act_row);
+                    let menu = mk(&d, "details", "item-menu", "");
+                    let toggle = mk(&d, "summary", "", "");
+                    attr(
+                        &toggle,
+                        "aria-label",
+                        &format!("{} {pos_text}", s.pdf_organizer_label),
+                    );
+                    set_text(&toggle, "⋯");
+                    let _ = menu.append_child(&toggle);
+                    let _ = menu.append_child(&act_row);
+                    let _ = li.append_child(&menu);
                     let _ = org_list.append_child(&li);
                 }
                 org_listeners.set_value(item_bag);
@@ -1109,6 +1221,41 @@ pub fn PdfOverlayView(
             return;
         };
         let host_el: Element = host.into();
+        let (pw, ph, x, y, cw, ch, dpr) = pdf_viewer.with(|v| {
+            let (pw, ph) = v.active_page_device_size();
+            (
+                pw,
+                ph,
+                v.scroll_x,
+                v.scroll_y,
+                pw.min(v.viewport_w).max(1),
+                ph.min(v.viewport_h).max(1),
+                v.dpr.max(1.),
+            )
+        });
+        if let Some(stage) = d
+            .get_element_by_id("pdfViewport")
+            .and_then(|el| el.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = stage
+                .style()
+                .set_property("--pdf-width", &format!("{}px", f64::from(cw) / dpr));
+        }
+        // Overlay coordinates are full-page percentages. The canvas contains only a bounded slice.
+        let project = |left: f64, top: f64, width: f64, height: f64| {
+            let l = (left * f64::from(pw) - 100. * f64::from(x)) / f64::from(cw);
+            let t = (top * f64::from(ph) - 100. * f64::from(y)) / f64::from(ch);
+            let w = width * f64::from(pw) / f64::from(cw);
+            let h = height * f64::from(ph) / f64::from(ch);
+            (l < 100. && t < 100. && l + w > 0. && t + h > 0.).then(|| {
+                (
+                    format!("{l:.3}%"),
+                    format!("{t:.3}%"),
+                    format!("{w:.3}%"),
+                    format!("{h:.3}%"),
+                )
+            })
+        };
         let (slot, rot, links) = pdf_viewer.with(|v| {
             (
                 v.active_slot,
@@ -1126,10 +1273,11 @@ pub fn PdfOverlayView(
         let mut bag = Listeners::default();
 
         for b in boxes {
-            let left = format!("{:.3}%", b.left_pct);
-            let top = format!("{:.3}%", b.top_pct);
-            let width = format!("{:.3}%", b.width_pct);
-            let height = format!("{:.3}%", b.height_pct);
+            let Some((left, top, width, height)) =
+                project(b.left_pct, b.top_pct, b.width_pct, b.height_pct)
+            else {
+                continue;
+            };
             let sp = mk(
                 &d,
                 "span",
@@ -1148,10 +1296,11 @@ pub fn PdfOverlayView(
 
         for link in links {
             let (x0, y0, x1, y1) = link.rect.rotated_unit(rot);
-            let left = format!("{:.3}%", (x0 * 100.0).clamp(0.0, 100.0));
-            let top = format!("{:.3}%", (y0 * 100.0).clamp(0.0, 100.0));
-            let width = format!("{:.3}%", ((x1 - x0) * 100.0).clamp(4.0, 100.0));
-            let height = format!("{:.3}%", ((y1 - y0) * 100.0).clamp(3.0, 100.0));
+            let Some((left, top, width, height)) =
+                project(x0 * 100., y0 * 100., (x1 - x0) * 100., (y1 - y0) * 100.)
+            else {
+                continue;
+            };
             let link_id = link.id.to_string();
 
             match link.kind {

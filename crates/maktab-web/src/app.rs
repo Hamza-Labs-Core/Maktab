@@ -302,6 +302,11 @@ pub fn AppShell() -> impl IntoView {
     let export_pending = StoredValue::new_local(None::<u32>);
     let export_tick = RwSignal::new(0u32);
     let engine_saved = RwSignal::new(true);
+    let worker_content_changed = move |dirty: bool| {
+        let mut sup = supervisor.write_value();
+        sup.worker_content_changed(dirty);
+        set_is_dirty.set(sup.has_unsaved());
+    };
     let is_pdf_document = RwSignal::new(false);
     let is_rosoom_document = RwSignal::new(false);
     let is_shara2e7_document = RwSignal::new(false);
@@ -322,7 +327,7 @@ pub fn AppShell() -> impl IntoView {
             buf.clear();
         });
     };
-    let pdf_edit_pending = StoredValue::new_local(false);
+    let pdf_edit_pending = RwSignal::new(false);
     let is_sheet_document = RwSignal::new(false);
     let sheet_grid = RwSignal::new(JadawelGridState::default());
     let sheet_formula = RwSignal::new(FormulaBarState::default());
@@ -452,10 +457,15 @@ pub fn AppShell() -> impl IntoView {
             if viewer.is_locked() || viewer.total_pages() == 0 {
                 return;
             }
+            // Keep ordinary pages together and retain the bounded tile planner for scans.
+            viewer.viewport_w = (1024.0 * viewer.dpr).min(2048.0) as u32;
+            viewer.viewport_h = (1280.0 * viewer.dpr).min(2048.0) as u32;
             let (pw, ph) = viewer.active_page_device_size();
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);
+            viewer.pan_by(0, 0);
             tiles = viewer.plan_active_tiles();
+            viewer.append_thumbnails(&mut tiles);
             if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
                 announcement = Some(format_page_position(
                     loc,
@@ -469,13 +479,31 @@ pub fn AppShell() -> impl IntoView {
             pdf_page_live.set(msg);
         }
         if !tiles.is_empty() {
+            pdf_viewer.with_untracked(crate::wathaeq::views::mount_previews);
             engine_host.get_value().pdf_render_tiles(tiles, cw, ch);
         }
     };
     let handle_page_nav = move |outcome: PageNavOutcome| match outcome {
         PageNavOutcome::Selected(idx) => {
             pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
-            render_pdf_tiles();
+            pdf_viewer.update(|v| {
+                v.thumbnail_start = idx.saturating_sub(2).min(v.pages().len().saturating_sub(9));
+            });
+            request_animation_frame(move || {
+                if !is_pdf_document.get_untracked() {
+                    return;
+                }
+                if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                    if let Ok(Some(item)) = doc.query_selector("#pdfOrganizerList .active") {
+                        item.scroll_into_view();
+                    }
+                    if let Some(panel) = doc.get_element_by_id("enginePanel") {
+                        panel.set_scroll_top(0);
+                        panel.set_scroll_left(0);
+                    }
+                }
+                render_pdf_tiles();
+            });
         }
         PageNavOutcome::NeedPageMeta(idx) => {
             engine_host.get_value().pdf_page_meta(idx as u32);
@@ -486,6 +514,7 @@ pub fn AppShell() -> impl IntoView {
         .get_value()
         .set_pdf_listener(move |event| match event {
             PdfHostEvent::Document(summary) => {
+                worker_content_changed(summary.dirty);
                 let followup = pdf_viewer
                     .try_update(|viewer| viewer.on_summary(summary))
                     .unwrap_or(SummaryFollowup::None);
@@ -496,7 +525,7 @@ pub fn AppShell() -> impl IntoView {
                         engine_host.get_value().pdf_page_meta_by_slot(slot);
                     }
                     SummaryFollowup::None => {
-                        pdf_edit_pending.set_value(false);
+                        pdf_edit_pending.set(false);
                         if let Some(idx) =
                             pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
                         {
@@ -511,7 +540,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::InspectFailed(_) => {
-                pdf_edit_pending.set_value(false);
+                pdf_edit_pending.set(false);
             }
             PdfHostEvent::PageMeta { index, page } => {
                 let (selected, still_resolving) = pdf_viewer
@@ -521,7 +550,7 @@ pub fn AppShell() -> impl IntoView {
                     })
                     .unwrap_or((false, false));
                 if !still_resolving {
-                    pdf_edit_pending.set_value(false);
+                    pdf_edit_pending.set(false);
                 }
                 if selected {
                     pdf_page_input.set(format_localized_count(
@@ -532,7 +561,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::PageMetaFailed(_) => {
-                pdf_edit_pending.set_value(false);
+                pdf_edit_pending.set(false);
                 let outcome = pdf_viewer
                     .try_update(WathaeqViewerState::on_page_meta_failed)
                     .unwrap_or(PageNavOutcome::Unchanged);
@@ -568,7 +597,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::EditRejected(code) => {
-                pdf_edit_pending.set_value(false);
+                pdf_edit_pending.set(false);
                 if code == WebErrorCode::Permission {
                     announce_error(strings.get_untracked().pdf_save_refused);
                 }
@@ -614,7 +643,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::WorkerRestarted => {
-                pdf_edit_pending.set_value(false);
+                pdf_edit_pending.set(false);
                 pdf_viewer.update(WathaeqViewerState::on_worker_restarted);
                 scrub_pdf_unlock_value();
             }
@@ -922,6 +951,7 @@ pub fn AppShell() -> impl IntoView {
         .get_value()
         .set_sheet_listener(move |event| match event {
             SheetHostEvent::Workbook(summary) => {
+                worker_content_changed(summary.dirty);
                 let loc = locale.get_untracked();
                 let recalc_msg = announce_recalc_status(loc, summary.recalc);
                 sheet_grid.update(|g| g.on_summary(summary));
@@ -1018,7 +1048,14 @@ pub fn AppShell() -> impl IntoView {
                     .active_source()
                     .map(suggested_name)
                     .unwrap_or_else(|| format!("maktab-copy.{}", format.extension()));
-                let name = crate::files::sanitize_download_name(&base_name, format);
+                let stem = if format == LocalFormat::Xlsx
+                    && base_name.to_ascii_lowercase().ends_with(".ods")
+                {
+                    &base_name[..base_name.len() - 4]
+                } else {
+                    &base_name
+                };
+                let name = crate::files::sanitize_download_name(stem, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
                     let msg = strings.get_untracked().toast_download_offered;
                     set_status_live.set(msg.clone());
@@ -1399,7 +1436,6 @@ pub fn AppShell() -> impl IntoView {
                 rosoom_state.update(|st| st.on_summary(summary));
             }
             SceneHostEvent::Deck(summary) => {
-                let slide_ids: Vec<u64> = summary.slides.iter().take(12).map(|s| s.id).collect();
                 shara2e7_state.update(|st| st.on_summary(summary));
                 let detail_target = shara2e7_state.with_untracked(|d| {
                     if d.presenter.is_presenting() {
@@ -1413,9 +1449,6 @@ pub fn AppShell() -> impl IntoView {
                     host.scene_slide_detail(sid);
                 }
                 sync_presenter_host_slides();
-                for sid in slide_ids {
-                    host.scene_render_slide(sid, 180, true);
-                }
             }
             SceneHostEvent::SlideDetail { rev, detail } => {
                 shara2e7_state.update(|st| st.on_slide_detail(detail, rev));
@@ -1464,7 +1497,9 @@ pub fn AppShell() -> impl IntoView {
                 let name = sanitize_download_name(&raw_name, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
                     // Saved in its own format: nothing is lost by closing it now.
-                    if format == LocalFormat::Drawio && is_rosoom_document.get_untracked() {
+                    if matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram)
+                        && is_rosoom_document.get_untracked()
+                    {
                         rosoom_state.update(|st| {
                             st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
                         });
@@ -1697,13 +1732,13 @@ pub fn AppShell() -> impl IntoView {
         }
     }) as Box<dyn Fn()>);
     let apply_pdf_edit = move |edit: PdfEdit| {
-        if pdf_edit_pending.get_value()
+        if pdf_edit_pending.get_untracked()
             || !pdf_viewer.with_untracked(WathaeqViewerState::can_organize)
         {
             return;
         }
         match engine_host.get_value().pdf_edit(edit) {
-            Ok(()) => pdf_edit_pending.set_value(true),
+            Ok(()) => pdf_edit_pending.set(true),
             Err(WebErrorCode::Permission) => {
                 announce_error(strings.get_untracked().pdf_save_refused);
             }
@@ -1771,12 +1806,12 @@ pub fn AppShell() -> impl IntoView {
         }
         if !is_composing.get_untracked() {
             let text = if sup.editable() || st.phase == Phase::Recovering {
-                std::str::from_utf8(sup.draft_bytes()).unwrap_or_default()
+                sup.textarea_value()
             } else {
-                ""
+                String::new()
             };
             if editor_text.with_untracked(|last| last.as_str() != text) {
-                set_editor_text.set(text.to_owned());
+                set_editor_text.set(text);
                 text_rev.set_value(text_rev.get_value().wrapping_add(1));
             }
         }
@@ -1811,7 +1846,7 @@ pub fn AppShell() -> impl IntoView {
                     && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
                 if engine_session.get_value() != Some(st.session) {
                     engine_session.set_value(Some(st.session));
-                    pdf_edit_pending.set_value(false);
+                    pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
                     pdf_semantics.update(PdfSemanticsStore::clear);
@@ -1875,7 +1910,7 @@ pub fn AppShell() -> impl IntoView {
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
-                    pdf_edit_pending.set_value(false);
+                    pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
                     pdf_semantics.update(PdfSemanticsStore::clear);
@@ -1908,14 +1943,151 @@ pub fn AppShell() -> impl IntoView {
             host.recover_edits();
         }
     };
-    let enabled = move |cmd| {
-        // An edit still on its way to the engine is not in the file yet.
-        let unsettled = cmd == CommandId::SaveCopy && {
-            let view = engine_view.get_untracked();
-            view.rich && (view.busy || rich.busy.get_untracked())
+    let can_resume = Memo::new(move |_| {
+        if is_pdf_document.get() {
+            pdf_viewer.with(WathaeqViewerState::can_organize)
+        } else if is_sheet_document.get() {
+            sheet_grid.with(JadawelGridState::is_editable)
+        } else if is_rosoom_document.get() {
+            rosoom_state.with(RosoomEditorState::can_edit)
+        } else if is_shara2e7_document.get() {
+            shara2e7_state.with(Shara2e7EditorState::is_editing_mode)
+        } else {
+            filename.get().is_none() || editable.get() || engine_view.get().rich
+        }
+    });
+    // The toolbar, shortcut, palette, status and action share this decision. A copy
+    // of the source requires no writer. Pending input must go through its editor.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SavePlan {
+        Unavailable,
+        NoWriter,
+        RestrictedPdf,
+        TruncatedSheet,
+        TruncatedDeck,
+        FlattenedDeck,
+        ExcelCopy,
+        Original,
+        Session,
+        Scene(LocalFormat),
+        Sheet(LocalFormat),
+        Pdf,
+    }
+    let save_plan = Memo::new(move |_| {
+        use SavePlan::*;
+        export_tick.track();
+        phase.track();
+        filename.track();
+        has_dirty_prompt.track();
+        is_dirty.track();
+        let sup = supervisor.read_value();
+        let Some(source) = sup.active_source() else {
+            return Unavailable;
         };
+        let view = engine_view.get();
+        let ctx = sup.command_context(is_composing.get());
+        if busy.get()
+            || (view.rich && (view.busy || rich.busy.get()))
+            || !is_command_enabled(
+                CommandId::SaveCopy,
+                crate::commands::CommandContext {
+                    can_export: true,
+                    ..ctx
+                },
+            )
+        {
+            return Unavailable;
+        }
+        let original = !source.original_bytes.is_empty();
+        if is_rosoom_document.get() {
+            return rosoom_state.with(|st| {
+                if original
+                    && !st.has_unsaved_work()
+                    && !st.summary.as_ref().is_some_and(|s| s.dirty)
+                {
+                    Original
+                } else if st.can_edit() {
+                    Scene(source.format)
+                } else {
+                    NoWriter
+                }
+            });
+        }
+        if is_pdf_document.get() {
+            if pdf_edit_pending.get() {
+                return Unavailable;
+            }
+            return pdf_viewer.with(|v| {
+                // Copying the source never accesses decrypted content. Only a
+                // changed PDF must pass the organizer and writer permissions.
+                if original && sup.at_original() && !v.summary.as_ref().is_some_and(|s| s.dirty) {
+                    Original
+                } else if v.can_organize() && v.can_export_copy() {
+                    Pdf
+                } else {
+                    RestrictedPdf
+                }
+            });
+        }
+        if is_sheet_document.get() {
+            return sheet_grid.with(|g| {
+                let pending = sheet_formula.with(|f| g.has_unfinished_input(f));
+                if original && sup.at_original() && !pending {
+                    Original
+                } else if g.is_truncated() {
+                    TruncatedSheet
+                } else if source.format == LocalFormat::Ods {
+                    ExcelCopy
+                } else {
+                    Sheet(source.format)
+                }
+            });
+        }
+        if is_shara2e7_document.get() {
+            return shara2e7_state.with(|st| {
+                if original
+                    && !st.has_unsaved_work()
+                    && !st.summary.as_ref().is_some_and(|s| s.dirty)
+                {
+                    Original
+                } else if st.is_truncated() {
+                    TruncatedDeck
+                } else if st.needs_separate_copy_warning() {
+                    FlattenedDeck
+                } else if st.summary.as_ref().is_some_and(|s| s.editing) {
+                    Scene(LocalFormat::Pptx)
+                } else {
+                    NoWriter
+                }
+            });
+        }
+        if ctx.can_export {
+            Session
+        } else if sup.engine_draft_stale() {
+            Unavailable
+        } else {
+            NoWriter
+        }
+    });
+    let save_enabled = move || {
+        !matches!(
+            save_plan.get(),
+            SavePlan::Unavailable
+                | SavePlan::NoWriter
+                | SavePlan::RestrictedPdf
+                | SavePlan::TruncatedSheet
+                | SavePlan::FlattenedDeck
+                | SavePlan::TruncatedDeck
+        )
+    };
+    let enabled = move |cmd| {
+        if cmd == CommandId::SaveCopy {
+            return untrack(save_enabled);
+        }
+        if cmd == CommandId::KeepEditing && !can_resume.get_untracked() {
+            return false;
+        }
         !busy.get_untracked()
-            && !unsettled
             && is_command_enabled(
                 cmd,
                 supervisor
@@ -1923,17 +2095,6 @@ pub fn AppShell() -> impl IntoView {
                     .command_context(is_composing.get_untracked()),
             )
     };
-    let save_enabled = Memo::new(move |_| {
-        export_tick.track();
-        engine_view.track();
-        rich.busy.track();
-        phase.track();
-        filename.track();
-        has_dirty_prompt.track();
-        busy.track();
-        is_composing.track();
-        enabled(CommandId::SaveCopy)
-    });
 
     // Ask the engine for the file whenever the kept one is older than the document.
     let ensure_export = move || {
@@ -1970,6 +2131,7 @@ pub fn AppShell() -> impl IntoView {
                 if let Some(rev) = export_pending.write_value().take() {
                     // A file of an older revision is dropped and asked for again.
                     let _ = supervisor.write_value().record_engine_draft(rev, bytes);
+                    set_is_dirty.set(supervisor.read_value().has_unsaved());
                 }
                 ensure_export();
             }
@@ -2030,7 +2192,13 @@ pub fn AppShell() -> impl IntoView {
     });
     let engine_mode = move || {
         let view = engine_view.get();
-        semantics::mode(view.active, view.rich, editable.get())
+        let editing = view.rich
+            || (is_pdf_document.get() && pdf_viewer.with(WathaeqViewerState::can_organize))
+            || (is_rosoom_document.get() && rosoom_state.with(RosoomEditorState::can_edit))
+            || (is_shara2e7_document.get()
+                && shara2e7_state.with(Shara2e7EditorState::is_editing_mode))
+            || (is_sheet_document.get() && sheet_grid.with(JadawelGridState::is_editable));
+        semantics::mode(view.active, editing, editable.get())
     };
     let on_canvas_click = move |ev: ev::MouseEvent| {
         if is_sheet_document.get_untracked() {
@@ -2225,7 +2393,7 @@ pub fn AppShell() -> impl IntoView {
         let loose = (is_sheet_document.get_untracked()
             && sheet_grid
                 .with_untracked(|g| sheet_formula.with_untracked(|f| g.has_unfinished_input(f))))
-            || pdf_edit_pending.get_value()
+            || pdf_edit_pending.get_untracked()
             || is_composing.get_untracked()
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
@@ -2376,42 +2544,86 @@ pub fn AppShell() -> impl IntoView {
         });
     };
 
+    let save_reason = move || {
+        let s = strings.get();
+        let ar = locale.get() == Locale::Ar;
+        match save_plan.get() {
+            SavePlan::NoWriter => Some(s.binary_draft),
+            SavePlan::RestrictedPdf => Some(s.pdf_save_refused),
+            SavePlan::TruncatedSheet => Some(s.sheet_export_refused),
+            SavePlan::FlattenedDeck => Some(s.shara2e7_flattened_warning),
+            SavePlan::TruncatedDeck => Some(
+                if ar {
+                    "تعذر حفظ العرض المعدّل لأنه لم يُفتح بالكامل"
+                } else {
+                    "Only part of the presentation opened. Saving changes would lose content."
+                }
+                .to_owned(),
+            ),
+            SavePlan::ExcelCopy => Some(
+                if ar {
+                    "ستُحفظ النسخة المعدّلة كملف Excel ‏(.xlsx)."
+                } else {
+                    "The edited copy will be saved as an Excel file (.xlsx)."
+                }
+                .to_owned(),
+            ),
+            _ => None,
+        }
+    };
     let trigger_save_copy = move || {
         if !enabled(CommandId::SaveCopy) {
             return;
         }
         remember_focus();
-        if is_pdf_document.get_untracked() {
-            if !pdf_viewer.with_untracked(WathaeqViewerState::can_export_copy) {
-                pdf_viewer.update(|v| v.save_refused = true);
-                announce_error(strings.get_untracked().pdf_save_refused);
+        match save_plan.get_untracked() {
+            SavePlan::Original => {
+                let sup = supervisor.read_value();
+                if let Some(source) = sup.active_source() {
+                    if downloads
+                        .offer(
+                            &source.original_bytes,
+                            &suggested_name(source),
+                            source.format.mime_type(),
+                        )
+                        .is_ok()
+                    {
+                        let msg = strings.get_untracked().toast_download_offered;
+                        set_status_live.set(msg.clone());
+                        set_status_assertive.set(false);
+                        set_toast_message.set(Some(msg));
+                    } else {
+                        announce_error(strings.get_untracked().save_failed);
+                    }
+                }
                 return;
             }
-            if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
-                announce_error(strings.get_untracked().save_failed);
+            SavePlan::Pdf => {
+                if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
+                    announce_error(strings.get_untracked().save_failed);
+                }
+                return;
             }
-            return;
-        }
-        if is_sheet_document.get_untracked() {
-            let fmt = sheet_grid
-                .with_untracked(|g| g.summary.as_ref().map(|s| s.source_format))
-                .unwrap_or(LocalFormat::Xlsx);
-            let export_fmt = if fmt == LocalFormat::Csv {
-                LocalFormat::Csv
-            } else {
-                LocalFormat::Xlsx
-            };
-            // After everything typed before it.
-            sheet_input(SheetInput::Save(export_fmt));
-            return;
-        }
-        if is_rosoom_document.get_untracked() {
-            export_scene.with_value(|f| f(LocalFormat::Drawio));
-            return;
-        }
-        if is_shara2e7_document.get_untracked() {
-            export_scene.with_value(|f| f(LocalFormat::Pptx));
-            return;
+            SavePlan::ExcelCopy => {
+                if let Some(message) = untrack(save_reason) {
+                    if web_sys::window().and_then(|w| w.confirm_with_message(&message).ok())
+                        == Some(true)
+                    {
+                        sheet_input(SheetInput::Save(LocalFormat::Xlsx));
+                    }
+                }
+                return;
+            }
+            SavePlan::Sheet(format) => {
+                sheet_input(SheetInput::Save(format));
+                return;
+            }
+            SavePlan::Scene(format) => {
+                export_scene.with_value(|f| f(format));
+                return;
+            }
+            SavePlan::Session => {}
+            _ => return,
         }
         let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
             return;
@@ -2494,7 +2706,14 @@ pub fn AppShell() -> impl IntoView {
         }
         // After the editor is on screen: a surface that is not shown takes no focus.
         request_animation_frame(move || {
-            if engine_view.get_untracked().rich {
+            if is_sheet_document.get_untracked() {
+                focus_sheet_grid();
+            } else if is_pdf_document.get_untracked()
+                || is_shara2e7_document.get_untracked()
+                || is_rosoom_document.get_untracked()
+            {
+                focus_by_id("pdfViewport");
+            } else if engine_view.get_untracked().rich {
                 rich.focus();
             } else if let Some(area) = editor_ref.get_untracked() {
                 let _ = area.focus();
@@ -2773,6 +2992,8 @@ pub fn AppShell() -> impl IntoView {
         busy.track();
         queued.track();
         palette_open.track();
+        can_resume.track();
+        save_plan.track();
         let s = strings.get();
         let query = palette_query.get();
         let mut items = Vec::new();
@@ -3007,6 +3228,21 @@ pub fn AppShell() -> impl IntoView {
         true
     };
 
+    let is_editor_open = move || filename.get().is_some();
+    let current_app = move || match route.get() {
+        Route::Local(WebEngine::Jadawel) => SuiteApp::Jadawel,
+        Route::Local(WebEngine::Wathaeq) => SuiteApp::Wathaeq,
+        Route::Local(WebEngine::Shara2e7) => SuiteApp::Shara2e7,
+        Route::Local(WebEngine::Rosoom) => SuiteApp::Rosoom,
+        Route::Local(WebEngine::Nosos) => SuiteApp::Nosos,
+        _ => SuiteApp::Maktab,
+    };
+    let ar = move || locale.get() == Locale::Ar;
+    let dark_paper = RwSignal::new(false);
+    let paper_tone = RwSignal::new(String::from("graphite"));
+    let paper_available =
+        move || theme.get() == Theme::Dark && (engine_view.get().rich || is_pdf_document.get());
+
     // Global keyboard shortcut listener respecting IME `isComposing`.
     {
         let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
@@ -3019,6 +3255,17 @@ pub fn AppShell() -> impl IntoView {
             let composing = ev.is_composing()
                 || is_composing.get_untracked()
                 || pdf_search.with_untracked(|s| s.is_composing);
+            if !composing
+                && (ev.ctrl_key() || ev.meta_key())
+                && ev.shift_key()
+                && !ev.alt_key()
+                && ev.code() == "Digit9"
+                && untrack(paper_available)
+            {
+                ev.prevent_default();
+                dark_paper.update(|dark| *dark = !*dark);
+                return;
+            }
             let in_editor = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
@@ -3082,7 +3329,6 @@ pub fn AppShell() -> impl IntoView {
         on_cleanup(move || handle.remove());
     }
 
-    let is_editor_open = move || filename.get().is_some();
     let app_grid_launch = StoredValue::new_local(Box::new(move |engine: WebEngine| {
         launch_engine_action(engine);
     }) as Box<dyn Fn(WebEngine)>);
@@ -3090,13 +3336,41 @@ pub fn AppShell() -> impl IntoView {
     let word_meta_text = move || {
         let loc = locale.get();
         let s = strings.get();
+        if !editable.get() {
+            return filename
+                .get()
+                .and_then(|file| file.rsplit_once('.').map(|(_, ext)| ext.to_uppercase()))
+                .unwrap_or_default();
+        }
         let words = count_words(&editor_text.get());
         format!("{} {}", format_localized_count(loc, words), s.words_label)
     };
 
-    let mode_label = move || {
+    let save_description = move || {
+        let label = strings.get().save_copy;
+        match save_reason() {
+            Some(reason) => format!("{label} · {reason}"),
+            None => label,
+        }
+    };
+    // Register only while a local draft would be lost on navigation.
+    Effect::new(move |_| {
         if is_dirty.get() {
+            let handle = window_event_listener(ev::beforeunload, move |ev| {
+                if is_dirty.get_untracked() {
+                    ev.prevent_default();
+                }
+            });
+            on_cleanup(move || handle.remove());
+        }
+    });
+    let mode_label = move || {
+        if let Some(reason) = save_reason() {
+            reason
+        } else if is_dirty.get() {
             strings.get().status_dirty
+        } else if !can_resume.get() {
+            strings.get().read_only
         } else {
             strings.get().local_only
         }
@@ -3118,7 +3392,6 @@ pub fn AppShell() -> impl IntoView {
         render_pdf_tiles: StoredValue::new_local(Box::new(render_pdf_tiles)),
         run_pdf_search: StoredValue::new_local(Box::new(run_pdf_search)),
         apply_pdf_edit: StoredValue::new_local(Box::new(apply_pdf_edit)),
-        trigger_save_copy: StoredValue::new_local(Box::new(trigger_save_copy)),
         unlock_pdf: StoredValue::new_local(Box::new(move |input: UnlockInput| {
             let _ = engine_host.get_value().pdf_unlock(input);
         })),
@@ -3167,7 +3440,7 @@ pub fn AppShell() -> impl IntoView {
     });
 
     view! {
-        <a class="skip-link" href="#main-workspace">
+        <a class="skip-link" href="#main-workspace" tabindex="0">
             {move || strings.get().skip_to_main}
         </a>
 
@@ -3181,7 +3454,7 @@ pub fn AppShell() -> impl IntoView {
             on:change=on_file_input_change
         />
 
-        <header class="titlebar" role="banner" aria-label=move || strings.get().titlebar_label>
+        <header class="titlebar" data-suite=move || current_app().slug() role="banner" aria-label=move || strings.get().titlebar_label>
             <div class="tb-start">
                 <div class="tb-switcher" on:keydown=on_switcher_keydown>
                     <button
@@ -3197,7 +3470,7 @@ pub fn AppShell() -> impl IntoView {
                         data-tip="tip-suite"
                         on:click=move |_| switcher_open.update(|open| *open = !*open)
                     >
-                        <span class="tb-app-icon" inner_html=SuiteApp::Maktab.icon_svg()></span>
+                        <span class="tb-app-icon" inner_html=move || current_app().icon_svg()></span>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_CHEVRON></span>
                     </button>
                     {tip("tip-suite", move || strings.get().suite_switcher_label, None)}
@@ -3206,13 +3479,68 @@ pub fn AppShell() -> impl IntoView {
                     </Show>
                 </div>
                 <a class="brand" href="/" on:click=on_back_to_launcher aria-describedby="tip-brand" data-tip="tip-brand">
-                    <span class="wordmark">{move || strings.get().brand}</span>
+                    <span class="wordmark">{move || current_app().name(&strings.get())}</span>
                 </a>
-                {tip("tip-brand", move || strings.get().host_tag, None)}
+                {tip("tip-brand", move || strings.get().back_to_launcher, None)}
+                <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
+                    <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
+                        <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
+                        <span>{move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file }}</span>
+                        <kbd class="kbd hide-sm">"Ctrl+O"</kbd>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        id="btnSaveTop"
+                        disabled=move || !save_enabled()
+                        aria-label=move || strings.get().save_copy
+                        aria-keyshortcuts="Control+S Meta+S"
+                        aria-describedby="tip-save-top"
+                        data-tip="tip-save-top"
+                        inner_html=icons::SAVE
+                        on:click=move |_| {
+                            trigger_save_copy();
+                            if engine_view.get_untracked().rich {
+                                rich.focus();
+                            } else if editable.get_untracked() {
+                                if let Some(surface) = editor_ref.get_untracked() {
+                                    let _ = surface.focus();
+                                }
+                            }
+                        }
+                    ></button>
+                    {tip("tip-save-top", save_description, shortcut_label(CommandId::SaveCopy))}
+
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        id="btnKeepTop"
+                        hidden=move || !can_resume.get()
+                        aria-label=move || strings.get().keep_editing
+                        aria-keyshortcuts="Control+E Meta+E"
+                        aria-describedby="tip-keep-top"
+                        data-tip="tip-keep-top"
+                        inner_html=icons::EDIT
+                        on:click=move |_| keep_editing_action()
+                    ></button>
+                    {tip("tip-keep-top", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
+                </nav>
                 <span class="tb-divider" aria-hidden="true"></span>
                 <span class="tb-doc-title" class:has-file=is_editor_open id="tbDocTitle">
-                    <bdi>{move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}</bdi>
+                    <span id="docFilename"><bdi>{move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}</bdi></span>
                 </span>
+                <span
+                    class="state-icon mode-chip"
+                    class:dirty=move || is_dirty.get()
+                    id="modeChip"
+                    role="img"
+                    aria-label=mode_label
+                    aria-describedby="tip-mode"
+                    data-tip="tip-mode"
+                    inner_html=move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER }
+                ></span>
+                {tip("tip-mode", mode_label, None)}
                 <Show when=move || saved_on_device.get() && !is_dirty.get()>
                     <span
                         class="state-icon state-ok"
@@ -3247,67 +3575,63 @@ pub fn AppShell() -> impl IntoView {
             </div>
 
             <div class="tb-end">
+                <Show when=is_editor_open>
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        id="btnCloseDoc"
+                        aria-label=move || strings.get().back_to_launcher
+                        aria-describedby="tip-close-doc"
+                        data-tip="tip-close-doc"
+                        inner_html=icons::LAUNCHER
+                        on:click=on_back_to_launcher
+                    ></button>
+                    {tip("tip-close-doc", move || strings.get().back_to_launcher, None)}
+                </Show>
+                <Show when=paper_available>
+                    <button type="button" id="paperToggle" class="paper-control"
+                        aria-keyshortcuts="Control+Shift+9 Meta+Shift+9"
+                        on:click=move |_| dark_paper.update(|v| *v = !*v)>
+                        {move || match (ar(),dark_paper.get()) {
+                            (true,true) => "صفحة بيضاء", (true,false) => "صفحة داكنة",
+                            (false,true) => "White page", (false,false) => "Dark page",
+                        }}
+                    </button>
+                    <select id="paperTone" class="paper-control"
+                        aria-label=move || if ar() { "لون الصفحة" } else { "Page colour" }
+                        prop:value=move || paper_tone.get()
+                        on:change=move |ev| { paper_tone.set(event_target_value(&ev)); dark_paper.set(true); }>
+                        <option value="graphite">{move || if ar() {"غرافيت"} else {"Graphite"}}</option>
+                        <option value="slate">{move || if ar() {"أردوازي"} else {"Slate"}}</option>
+                        <option value="warm">{move || if ar() {"فحمي دافئ"} else {"Warm charcoal"}}</option>
+                    </select>
+                </Show>
                 <button
                     type="button"
                     class="icon-btn tb-icon-btn"
                     id="themeToggle"
-                    aria-label=theme_label
+                    aria-label=move || format!("{} · {}", if ar() { "المظهر" } else { "Appearance" }, theme_label())
                     aria-describedby="tip-theme"
                     data-tip="tip-theme"
-                    inner_html=icons::THEME
                     on:click=move |_| toggle_theme()
-                ></button>
+                ><span inner_html=icons::THEME></span><span class="tb-action-label">{move || if ar() { "المظهر" } else { "Appearance" }}</span></button>
                 {tip("tip-theme", theme_label, None)}
                 <button
                     type="button"
                     class="icon-btn tb-icon-btn"
                     id="langToggle"
                     data-lang=move || locale.get().toggle().as_str()
-                    aria-label=move || strings.get().switch_lang
+                    aria-label=move || format!("{} · {}", if ar() { "English" } else { "العربية" }, strings.get().switch_lang)
                     aria-keyshortcuts="Control+L Meta+L"
                     aria-describedby="tip-lang"
                     data-tip="tip-lang"
-                    inner_html=icons::LANGUAGE
                     on:click=move |_| toggle_locale_action(locale.get_untracked().toggle())
-                ></button>
+                ><span inner_html=icons::LANGUAGE></span><span class="tb-action-label" lang=move || locale.get().toggle().as_str()>{move || if ar() { "English" } else { "العربية" }}</span></button>
                 {tip("tip-lang", move || strings.get().switch_lang, shortcut_label(CommandId::SwitchLanguage))}
             </div>
         </header>
 
-        <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
-            <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
-                <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                <span>{move || strings.get().open_file}</span>
-                <kbd class="kbd hide-sm">"⌘O"</kbd>
-            </button>
 
-            <button
-                type="button"
-                class="icon-btn"
-                id="btnSaveTop"
-                disabled=move || !save_enabled.get()
-                aria-label=move || strings.get().save_copy
-                aria-keyshortcuts="Control+S Meta+S"
-                aria-describedby="tip-save-top"
-                data-tip="tip-save-top"
-                inner_html=icons::SAVE
-                on:click=move |_| trigger_save_copy()
-            ></button>
-            {tip("tip-save-top", move || strings.get().save_copy, shortcut_label(CommandId::SaveCopy))}
-
-            <button
-                type="button"
-                class="icon-btn"
-                id="btnKeepTop"
-                aria-label=move || strings.get().keep_editing
-                aria-keyshortcuts="Control+E Meta+E"
-                aria-describedby="tip-keep-top"
-                data-tip="tip-keep-top"
-                inner_html=icons::EDIT
-                on:click=move |_| keep_editing_action()
-            ></button>
-            {tip("tip-keep-top", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
-        </nav>
 
         <Show when=move || palette_open.get()>
             <CommandPaletteView
@@ -3321,33 +3645,9 @@ pub fn AppShell() -> impl IntoView {
             />
         </Show>
 
-        <main class="shell" id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
+        <main class="shell" data-editor=move || current_app().slug() id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
             <section class="main-col" aria-label=move || strings.get().workspace_label>
                 <div class="workspace-window">
-                    <div class="window-toolbar">
-                        <div class="toolbar-left">
-                            <span class="doc-badge" aria-hidden="true">"M"</span>
-                            <span class="doc-filename" class:has-file=is_editor_open id="docFilename">
-                                <bdi>
-                                    {move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}
-                                </bdi>
-                            </span>
-                        </div>
-                        <div class="toolbar-right">
-                            <span
-                                class="state-icon mode-chip"
-                                class:dirty=move || is_dirty.get()
-                                id="modeChip"
-                                role="img"
-                                aria-label=mode_label
-                                aria-describedby="tip-mode"
-                                data-tip="tip-mode"
-                                inner_html=move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER }
-                            ></span>
-                            {tip("tip-mode", mode_label, None)}
-                        </div>
-                    </div>
-
                     <Show when=move || downloads.available.get()>
                         <a
                             id="retryDownload"
@@ -3460,18 +3760,6 @@ pub fn AppShell() -> impl IntoView {
                                 <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
                                 <span>{move || strings.get().open_file}</span>
                             </button>
-                            <button
-                                type="button"
-                                class="icon-btn icon-btn-lg"
-                                id="btnKeepMain"
-                                aria-label=move || strings.get().keep_editing
-                                aria-keyshortcuts="Control+E Meta+E"
-                                aria-describedby="tip-keep-main"
-                                data-tip="tip-keep-main"
-                                inner_html=icons::EDIT
-                                on:click=move |_| keep_editing_action()
-                            ></button>
-                            {tip("tip-keep-main", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
                         </div>
                         <p class="drop-formats">".pdf · .docx · .xlsx · .pptx · .drawio · .svg · .mktb · .txt"</p>
                     </div>
@@ -3489,6 +3777,8 @@ pub fn AppShell() -> impl IntoView {
                             // has the caret overlay.
                             hidden=move || {
                                 is_pdf_document.get()
+                                    || is_rosoom_document.get()
+                                    || is_shara2e7_document.get()
                                     || is_sheet_document.get()
                                     || engine_view.get().rich
                             }
@@ -3520,10 +3810,12 @@ pub fn AppShell() -> impl IntoView {
                                 locale=locale
                                 strings=strings
                                 on_op=apply_scene_op
+                                on_previews=StoredValue::new_local(Box::new(move |ids| engine_host.get_value().sorter_previews(ids)) as Box<dyn Fn(Vec<u64>)>)
                                 on_select_slide=select_shara2e7_slide
                                 on_select_shape=select_slide_shape
                                 on_commit_text=commit_scene_text
-                                on_export=export_scene
+                                on_save=StoredValue::new_local(Box::new(trigger_save_copy) as Box<dyn Fn()>)
+                                can_save=Signal::derive(save_enabled)
                                 on_start_present=start_presentation
                             />
                         </Show>
@@ -3579,6 +3871,7 @@ pub fn AppShell() -> impl IntoView {
                         <section
                             class="engine-panel"
                             id="enginePanel"
+                            data-paper=move || if paper_available() && dark_paper.get() {paper_tone.get()} else {"white".to_string()}
                             node_ref=engine_panel_ref
                         >
                             <div hidden=move || !engine_view.get().rich>
@@ -3590,6 +3883,7 @@ pub fn AppShell() -> impl IntoView {
                                 class:scene-canvas-stage=move || is_rosoom_document.get() || is_shara2e7_document.get()
                                 class:slide-stage=move || is_shara2e7_document.get()
                                 id="pdfViewport"
+                                class:pdf-zoomed=move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON)
                                 dir="ltr"
                                 tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
                                 on:pointerdown=move |ev: ev::PointerEvent| {
@@ -3699,51 +3993,13 @@ pub fn AppShell() -> impl IntoView {
                                 on_discard=discard_draft
                                 strings=strings
                             />
+                            <aside class="document-outline" aria-labelledby="outlineTitle" hidden=move || !engine_view.get().rich>
+                                <h2 id="outlineTitle">{move || if ar() { "مخطط المستند" } else { "Outline" }}</h2>
+                                <div id="documentOutline"></div>
+                            </aside>
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
-                            <EngineBarView
-                                engine_view=engine_view
-                                mode=engine_mode_sig
-                                strings=strings
-                                actions=engine_bar_actions
-                            />
                         </section>
                         </Show>
-                        <div class="editor-footer-bar">
-                            <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
-                            <div class="toolbar-right">
-                                <button
-                                    type="button"
-                                    class="icon-btn"
-                                    id="btnCloseDoc"
-                                    aria-label=move || strings.get().back_to_launcher
-                                    aria-describedby="tip-close-doc"
-                                    data-tip="tip-close-doc"
-                                    inner_html=icons::LAUNCHER
-                                    on:click=on_back_to_launcher
-                                ></button>
-                                {tip("tip-close-doc", move || strings.get().back_to_launcher, None)}
-                                <button
-                                    type="button"
-                                    class="btn btn-primary"
-                                    id="btnSaveDoc"
-                                    disabled=move || !save_enabled.get()
-                                    on:click=move |_| {
-                                        trigger_save_copy();
-                                        // A button that acts on the document gives the
-                                        // keyboard back to it, so the next key, such as
-                                        // undo, goes to the text. Tab still reaches the
-                                        // button: only activating it moves focus.
-                                        if engine_view.get_untracked().rich {
-                                            rich.focus();
-                                        } else if let Some(surface) = editor_ref.get_untracked() {
-                                            let _ = surface.focus();
-                                        }
-                                    }
-                                >
-                                    {move || strings.get().save_copy}
-                                </button>
-                            </div>
-                        </div>
                     </div>
                 </div>
 
@@ -3758,16 +4014,26 @@ pub fn AppShell() -> impl IntoView {
             <SideRailView strings=strings />
         </main>
 
-        <StatusBarView
-            filename=filename
-            status_live=status_live
-            status_assertive=status_assertive
-            strings=strings
-        />
-
+        <div class="document-status">
+            <Show when=is_editor_open>
+                <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
+            </Show>
+            <EngineBarView
+                engine_view=engine_view
+                mode=engine_mode_sig
+                strings=strings
+                actions=engine_bar_actions
+            />
+            <StatusBarView
+                filename=filename
+                status_live=status_live
+                status_assertive=status_assertive
+                strings=strings
+            />
+        </div>
         <div
             class="toast"
-            class:show=move || toast_message.get().is_some()
+            class:show=move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get())
             id="toast"
             role="status"
             aria-live="polite"

@@ -257,7 +257,7 @@
   "shara2e7ShapeTextLabel": "نص الشكل",
   "shara2e7ShapeTextPlaceholder": "حرّر نص الشكل المحدد…",
   "shara2e7ShapeApply": "تطبيق النص",
-  "shara2e7FlattenedWarning": "فُتحت بعض الشرائح كصور عند الاستيراد · احفظ نسخة منفصلة بدل الكتابة فوق الأصل.",
+  "shara2e7FlattenedWarning": "سيحوّل حفظ التغييرات محتوى الشرائح القابل للتحرير إلى صور. تراجع عن التغييرات لحفظ الملف الأصلي.",
   "shara2e7SaveSeparateCopy": "حفظ نسخة منفصلة",
   "shara2e7SlideHiddenBadge": "مخفية",
   "shara2e7ShapesLabel": "أشكال الشريحة",

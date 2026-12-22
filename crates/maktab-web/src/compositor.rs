@@ -309,6 +309,14 @@ mod dom {
                     (Ok(context), Ok(bitmap))
                         if bitmap.width() == frame.w && bitmap.height() == frame.h =>
                     {
+                        // A viewport tile replaces its old pixels, including transparent
+                        // workspace outside the diagram. Match putImageData on the RGBA path.
+                        context.clear_rect(
+                            f64::from(dx),
+                            f64::from(dy),
+                            f64::from(frame.w),
+                            f64::from(frame.h),
+                        );
                         context
                             .draw_image_with_image_bitmap(bitmap, f64::from(dx), f64::from(dy))
                             .map_err(|_| WebErrorCode::Unsupported)
