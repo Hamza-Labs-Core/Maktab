@@ -2149,13 +2149,18 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
     assert_eq!(trigger_path, "search_path=pg_catalog, public, pg_temp");
 
     // The locator role: unprivileged, owns nothing, reachable only by SET ROLE.
+    // Since PostgreSQL 16 a non-superuser that creates a role gets an ADMIN-only grant on it,
+    // which neither inherits nor allows SET ROLE. Only that grant is let through.
     let posture = superuser
         .query_one(
             "SELECT r.rolcanlogin OR r.rolsuper OR r.rolbypassrls OR r.rolcreaterole \
                     OR r.rolcreatedb OR r.rolreplication, \
                     (SELECT count(*) FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid), \
                     (SELECT count(*) FROM pg_catalog.pg_auth_members m \
-                      WHERE m.roleid = r.oid AND (m.inherit_option OR NOT m.set_option)), \
+                      JOIN pg_catalog.pg_roles mr ON mr.oid = m.member \
+                      WHERE m.roleid = r.oid AND (m.inherit_option OR NOT m.set_option) \
+                        AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option \
+                                 AND mr.rolcreaterole)), \
                     (SELECT count(*) FROM pg_catalog.pg_shdepend d \
                       WHERE d.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass \
                         AND d.refobjid = r.oid AND d.deptype = 'o') \

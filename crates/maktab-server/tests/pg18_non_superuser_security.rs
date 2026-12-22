@@ -252,7 +252,7 @@ fn bypassrls_owner_secdef_functions_and_direct_queries_enforce_strict_isolation(
     // Workspace 1 (Tenant 1, me-ksa): Alice (owner) has a private secret document;
     // Bob (member, no grant on Alice's doc) has his own document.
     let alice = world.owner;
-    let bob = world.add_member(0xB0B_01);
+    let bob = world.add_member(0x000B_0B01);
     let (alice_doc, _, _) = world.create_doc(
         world.root,
         ItemKind::Nosos,
