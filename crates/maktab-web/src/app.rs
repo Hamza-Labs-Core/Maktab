@@ -2147,6 +2147,7 @@ pub fn AppShell() -> impl IntoView {
     let engine_mode = move || {
         let view = engine_view.get();
         let editing = view.rich
+            || (is_pdf_document.get() && pdf_viewer.with(WathaeqViewerState::can_organize))
             || (is_rosoom_document.get() && rosoom_state.with(RosoomEditorState::can_edit))
             || (is_shara2e7_document.get()
                 && shara2e7_state.with(Shara2e7EditorState::is_editing_mode))

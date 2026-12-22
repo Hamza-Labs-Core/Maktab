@@ -2481,9 +2481,13 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   .engine-panel .engine-stage.rich :is(.engine-canvas, .engine-overlay) { min-width: 816px; }
 }
 @media screen {
-[data-theme="dark"] [data-paper="graphite"] .engine-canvas { filter: invert(1) hue-rotate(180deg) contrast(.72) brightness(1.2); }
-[data-theme="dark"] [data-paper="slate"] .engine-canvas { filter: invert(1) hue-rotate(180deg) sepia(.32) hue-rotate(165deg) contrast(.77); }
-[data-theme="dark"] [data-paper="warm"] .engine-canvas { filter: invert(1) hue-rotate(180deg) contrast(.77) sepia(.45); }
+[data-theme="dark"] [data-paper="graphite"] .engine-canvas,
+[data-theme="dark"] .editor-view:has([data-paper="graphite"]) .pdf-thumbnail { filter: invert(1) hue-rotate(180deg) contrast(.72) brightness(1.2); }
+[data-theme="dark"] [data-paper="slate"] .engine-canvas,
+[data-theme="dark"] .editor-view:has([data-paper="slate"]) .pdf-thumbnail { filter: invert(1) hue-rotate(180deg) sepia(.32) hue-rotate(165deg) contrast(.77); }
+[data-theme="dark"] [data-paper="warm"] .engine-canvas,
+[data-theme="dark"] .editor-view:has([data-paper="warm"]) .pdf-thumbnail { filter: invert(1) hue-rotate(180deg) contrast(.77) sepia(.45); }
+
 
 }
 /* A single status row keeps live announcements and recovery commands mounted. */
@@ -2748,8 +2752,8 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
   background: var(--bg-pane);
 }
 #pdfToolbar .pdf-toolbar-group { flex: none; }
-#pdfRotateView::after, #sheetToolbar button:has(svg)::after { content: attr(aria-label); }
-:is(#pdfToolbar, #sheetToolbar) button svg { width: 16px; height: 16px; flex: none; }
+#pdfRotateView::after { content: attr(aria-label); }
+#pdfToolbar button svg { width: 16px; height: 16px; flex: none; }
 #pdfReadingToggle[aria-pressed="true"], #pdfOrganizer .active { border-color: var(--accent-wathaeq); }
 #wathaeqViewer .pdf-workspace-grid {
   grid-area: 2 / 1;
