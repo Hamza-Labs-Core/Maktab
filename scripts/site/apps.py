@@ -47,7 +47,7 @@ APPS_META = [
         "formats": ["XLSX", "CSV", "TSV"],
         "ar_card_desc": "ابدأ بالعمود A من اليمين، واعرض التواريخ بتقويم أم القرى، واحفظ مصنّفات XLSX.",
         "en_card_desc": "Start column A on the right, display Umm al-Qura dates, and save XLSX workbooks.",
-        "shots": ["jadawel"],
+        "shots": ["jadawel", "jadawel-detail"],
     },
     {
         "key": "Shara2e7",
@@ -98,7 +98,7 @@ APPS_META = [
         "formats": ["PDF"],
         "ar_card_desc": "ابحث في النص العربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة PDF مستقلة تحفظ الأصل.",
         "en_card_desc": "Search Arabic text, rotate sideways pages, and watermark a separate PDF copy while keeping the original.",
-        "shots": ["wathaeq"],
+        "shots": ["wathaeq", "wathaeq-detail"],
     },
     {
         "key": "Bareed",
@@ -115,7 +115,7 @@ APPS_META = [
         "formats": ["Outlook", "Gmail", "Proton", "IMAP"],
         "ar_card_desc": "تطبيق بريد وتقويم لحسابات Outlook وGmail وProton وIMAP مع قواعد محلية وتقويم هجري.",
         "en_card_desc": "Desktop mail and calendar for Outlook, Gmail, Proton, and IMAP with local rules and Hijri dates.",
-        "shots": ["bareed"],
+        "shots": ["bareed", "bareed-detail"],
     },
 ]
 
@@ -774,12 +774,14 @@ APP_PAGES = [
                     ("مجموع التحديد ومتوسطه يظهران مباشرة في الشريط السفلي أثناء العمل.", "Sum and average of your selection appear in the status bar as you work."),
                     ("أزرار واضحة للتنسيق والتاريخ الهجري والعملة، مع اتجاه مستقل لكل ورقة.", "Named buttons for number format, Hijri dates, and currency, with independent sheet direction."),
                 ],
-                "shot": "jadawel",
-                "alt_ar": "مبيعات الفروع للربع الأول في جداول مع صيغة الجمع والتحديد الأخضر والمجموع والمتوسط",
-                "alt_en": "Q1 branch sales in Jadawel with SUM formula, green selection, and status bar sum and average",
-                "cap_ar": "صيغة الجمع في الخلية E15 مع التحديد الأخضر والمجموع والمتوسط في «جداول»",
-                "cap_en": "SUM formula in E15 with green selection, named buttons, and selection sum and average in Jadawel",
-                "cap_tag": "Jadawel · XLSX",
+                "shot": "jadawel-detail",
+                "w": 1280,
+                "h": 740,
+                "alt_ar": "لقطة مقرّبة في جداول تُظهر أزرار صيغة وتنسيق الرقم وتاريخ هجري والعملة وشريط الصيغة والخلية الخضراء E15 والمجموع والمتوسط",
+                "alt_en": "Close-up of Jadawel showing the Formula, Number format, Hijri date, and SAR buttons, =SUM(E4:E14) formula bar, green E15 cell, and sum and average below",
+                "cap_ar": "الأزرار المسمّاة وشريط صيغة الجمع والخلية الخضراء E15 والمجموع والمتوسط في «جداول»",
+                "cap_en": "Named buttons, =SUM(E4:E14) formula bar, green E15 cell, and sum and average in Jadawel",
+                "cap_tag": "Jadawel · Detail",
             },
         ],
         "fmt_h_ar": "ما يفتحه «جداول» وما يحفظه",
@@ -1023,23 +1025,23 @@ APP_PAGES = [
         ],
         "splits": [
             {
-                "k_ar": "المصغّرات والبحث والقراءة المريحة",
-                "k_en": "Thumbnails, search & night reading",
-                "h_ar": "تنقّل بين الصفحات واقرأ براحة في المظهر الداكن والفاتح",
-                "h_en": "Jump across pages and read comfortably day or night",
-                "p_ar": "تصفّح الصفحات عبر المصغّرات الجانبية، وكبّر أو لائم العرض بـ Ctrl+0، وبدّل بين الورقة الداكنة والصفحة البيضاء بنقرة واحدة.",
-                "p_en": "Browse pages via thumbnails, fit width with Ctrl+0, and toggle between dark pages and white paper with one click.",
+                "k_ar": "البحث والقراءة المريحة",
+                "k_en": "Search & night reading",
+                "h_ar": "ابحث بالعربية واقرأ النص بوضوح في المظهر الداكن والفاتح",
+                "h_en": "Search in Arabic and read clearly day or night",
+                "p_ar": "ابحث داخل ملف PDF بـ Ctrl+F، وكبّر أو لائم العرض بـ Ctrl+0، وبدّل بين الورقة الداكنة والصفحة البيضاء بنقرة واحدة.",
+                "p_en": "Search inside any PDF with Ctrl+F, zoom or fit width with Ctrl+0, and toggle between dark pages and white paper with one click.",
                 "bullets": [
                     ("تدوير الصفحات الممسوحة بالعرض بسهولة.", "Rotate sideways scanned pages effortlessly."),
                     ("منظّم صفحات لترتيب الصفحات وحذف الصفحات الزائدة في النسخة الجديدة.", "Page organizer to reorder or remove extra pages in the saved copy."),
                     ("يعمل على جهازك دون رفع عقودك أو ملفاتك إلى الإنترنت.", "Runs locally on your device without uploading contracts."),
                 ],
-                "shot": "wathaeq",
-                "alt_ar": "عارض PDF في تطبيق وثائق مع المصغّرات وشريط البحث العربي",
-                "alt_en": "Wathaeq PDF viewer with thumbnails and Arabic search bar",
-                "cap_ar": "عارض «وثائق» مع المصغّرات وشريط البحث",
-                "cap_en": "Wathaeq viewer with thumbnails and search bar",
-                "cap_tag": "Wathaeq · PDF",
+                "shot": "wathaeq-detail",
+                "alt_ar": "لقطة مقرّبة لشريط البحث العربي وأدوات التكبير ونص المستند في تطبيق وثائق",
+                "alt_en": "Close-up of the Arabic search bar, zoom controls, and document page in Wathaeq",
+                "cap_ar": "شريط البحث العربي وأدوات التكبير ونص المستند المقرّب في «وثائق»",
+                "cap_en": "Zoomed search bar, controls, and document text in Wathaeq",
+                "cap_tag": "Wathaeq · Detail",
             },
         ],
         "fmt_h_ar": "ما يفتحه «وثائق» وما يحفظه",
@@ -1109,13 +1111,13 @@ APP_PAGES = [
                     ("الرسائل وبيانات الدخول مشفّرة على جهازك بمفتاح يحميه نظام التشغيل.", "Messages and sign-ins stay encrypted on your device with an OS-protected key."),
                     ("للتفاصيل الكاملة وجولة التقويم والقواعد زر bareed.hamzalabs.dev.", "Visit bareed.hamzalabs.dev for the full tour of calendar, rules, and sender checks."),
                 ],
-                "shot": "bareed",
-                "h": 803,
-                "alt_ar": "البريد الوارد والتصنيفات وجزء القراءة في تطبيق بريد",
-                "alt_en": "Bareed inbox with labels and reading pane",
-                "cap_ar": "البريد الوارد والتصنيفات في «بريد» (لا تتوفر لقطة عربية داكنة بعد؛ تُعرض اللقطة الإنجليزية الداكنة مؤقتًا)",
-                "cap_en": "Inbox, Focused tab, and labels in Bareed",
-                "cap_tag": "Bareed · Mail",
+                "shot": "bareed-detail",
+                "h": 800,
+                "alt_ar": "لقطة مقرّبة لقائمة المركَّز وجزء القراءة في تطبيق بريد",
+                "alt_en": "Close-up of the Focused inbox list and reading pane in Bareed",
+                "cap_ar": "قائمة «المركَّز» وجزء القراءة المقرّبان في «بريد»",
+                "cap_en": "Close-up of the Focused inbox list and reading pane in Bareed",
+                "cap_tag": "Bareed · Detail",
             },
         ],
         "fmt_h_ar": "الحسابات المدعومة وما يلزم معرفته",
@@ -1339,21 +1341,21 @@ def render_home_html(dl: dict) -> str:
          "اضبط اتجاه كل فقرة على حدة، وأضف الجداول والاقتباسات والعناوين الجانبية في «نصوص» ثم احفظه بصيغة DOCX.",
          "Set direction per paragraph, add tables and callouts in Nosos, and save straight to DOCX.",
          "صفحة تقرير دار الخزف في تطبيق نصوص", "Finished report page rendered in Nosos", "Nosos · DOCX"),
-        ("sales", "jadawel", "jadawel", 1280, 800, "جدول مبيعات الفروع", "A branch sales sheet",
+        ("sales", "jadawel", "jadawel-detail", 1280, 740, "جدول مبيعات الفروع", "A branch sales sheet",
          "مبيعات الفروع من اليمين إلى اليسار مع الصيغ والمجاميع", "Branch sales laid out right to left with formulas and totals",
          "يبدأ العمود A من اليمين مع صيغ الجمع والأزرار الواضحة للتنسيق والتاريخ الهجري والعملة، وتحديد أخضر يوضح الخلية النشطة ومجموع التحديد ومتوسطه.",
          "Column A starts on the right with SUM formulas, named buttons for formatting, Hijri dates, and currency, green selection, and selection sum and average below.",
-         "جدول مبيعات الفروع في تطبيق جداول مع التحديد الأخضر والمجموع والمتوسط", "Branch sales sheet in Jadawel with green selection and selection sum and average", "Jadawel · XLSX"),
-        ("deck", "shara2e7", "shara2e7", 1280, 800, "عرض تقديمي للنتائج", "A quarterly results deck",
-         "شرائح عربية للأرقام والنتائج مع ملاحظات المتحدث", "Arabic data slides with your speaker notes below",
-         "ابنِ شرائحك بالعربية ورتّب الرسوم البيانية من اليمين، ثم اضغط F5 ليرى الجمهور الشريحة وحدها.",
-         "Build right-to-left charts and bullet lists, then press F5 so the room sees only the slide.",
-         "عرض نتائج الربع الثالث وملاحظات المتحدث في تطبيق شرائح", "Quarterly results deck with speaker notes in Shara2e7", "Shara2e7 · PPTX"),
-        ("contract", "wathaeq", "wathaeq", 1280, 800, "عقد بصيغة PDF", "A PDF contract",
+         "لقطة مقرّبة لجدول مبيعات الفروع في تطبيق جداول مع شريط الصيغة والخلية الخضراء E15 والمجموع والمتوسط", "Close-up of branch sales in Jadawel showing the SUM formula bar, green E15 cell, and sum and average", "Jadawel · XLSX"),
+        ("deck", "shara2e7", "shara2e7-slide2", 1280, 720, "عرض تقديمي للنتائج", "A quarterly results deck",
+         "شرائح عربية للأرقام والنتائج من اليمين إلى اليسار", "Arabic data slides laid out right to left",
+         "ابنِ شرائحك بالعربية ورتّب بطاقات الأرقام والقوائم من اليمين، ثم اضغط F5 ليرى الجمهور الشريحة وحدها.",
+         "Build right-to-left metric cards and bullet lists, then press F5 so the room sees only the slide.",
+         "شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام في تطبيق شرائح", "Evening service slide with three metric cards in Shara2e7", "Shara2e7 · PPTX"),
+        ("contract", "wathaeq", "wathaeq-detail", 1280, 800, "عقد بصيغة PDF", "A PDF contract",
          "راجع العقد وابحث فيه بالعربية وضع علامة مائية على نسخة", "Review a contract, search in Arabic, and watermark a copy",
          "ابحث عن أي بند عربي داخل ملف PDF، ودوّر الصفحات أو ضع علامة مائية واحفظ نسخة مستقلة تبقي الأصل كما هو.",
          "Search Arabic clauses inside any selectable PDF, rotate pages or add a watermark, and save a separate copy.",
-         "عقد توريد في تطبيق وثائق مع مصغّرات الصفحات والبحث", "Supply contract PDF with thumbnails and Arabic search in Wathaeq", "Wathaeq · PDF"),
+         "لقطة مقرّبة لشريط البحث ونص عقد التوريد في تطبيق وثائق", "Close-up of the Arabic search bar and supply contract text in Wathaeq", "Wathaeq · PDF"),
     ]
     job_tabs_html, job_panels_html = [], []
     for idx, (jid, slug, shot, sw, sh, ar_tab, en_tab, ar_h, en_h, ar_p, en_p, ar_alt, en_alt, tag) in enumerate(jobs):
@@ -1487,10 +1489,10 @@ def render_home_html(dl: dict) -> str:
           </ul>
         </div>
         <figure class="shot-frame" style="--frame-accent: var(--app-rosoom);">
-          {img_tag(ctx, "rosoom", "مخطط اعتماد العقود من اليمين إلى اليسار في تطبيق رسوم", "Contract approval workflow diagram in Rosoom", 1280, 800, True)}
+          {img_tag(ctx, "rosoom-detail", "تفاصيل مساري المراجعة وأسهم القرار بالعربية في تطبيق رسوم", "Zoomed review stages and Arabic decision connectors in Rosoom", 1280, 800, True)}
           <figcaption>
-            <span>{tr("مخطط اعتماد العقود من اليمين إلى اليسار في «رسوم»", "Contract approval workflow in Rosoom", False)}</span>
-            <span class="mono">Rosoom · .drawio</span>
+            <span>{tr("تفاصيل مساري المراجعة وأسهم القرار بالعربية في «رسوم»", "Zoomed review stages and decision connectors in Rosoom", False)}</span>
+            <span class="mono">Rosoom · 174% zoom</span>
           </figcaption>
         </figure>
       </div>

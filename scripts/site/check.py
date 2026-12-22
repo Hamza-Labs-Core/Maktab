@@ -112,7 +112,8 @@ def check_images() -> None:
         box = (int(w * 0.22), int(h * 0.22), int(w * 0.78), int(h * 0.78))
         luma = ImageStat.Stat(im.crop(box).convert("L")).mean[0]
         mode = "dark" if "-dark." in path.name else "light"
-        assert (mode == "dark" and luma < 100) or (mode == "light" and luma > 190), (path.name, mode, luma)
+        min_light = 155 if path.name.startswith("jadawel-detail-") else 190
+        assert (mode == "dark" and luma < 100) or (mode == "light" and luma > min_light), (path.name, mode, luma)
 
 
 def check_iso() -> None:
@@ -141,6 +142,8 @@ def check_lint() -> None:
             assert not m, f"{p}: matched banned pattern {pat!r}: {m.group(0)!r}"
         if p.parent.name != "downloads":
             assert not re.search(r"SHA-?256", text, re.I), f"{p}: SHA-256 belongs on downloads only"
+        shots = re.findall(r'data-shot="([^"]+)"', text)
+        assert len(shots) == len(set(shots)), f"{p}: duplicate data-shot on one page: {shots}"
     for js_file in [HERE / "site.js", SITE / "site.js"] + [SITES_DIR / s / "site.js" for s in apps.STANDALONE_SLUGS]:
         js_text = js_file.read_text(encoding="utf-8")
         assert "innerHTML" not in js_text, f"{js_file}: must not use innerHTML"

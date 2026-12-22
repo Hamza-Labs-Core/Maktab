@@ -164,9 +164,9 @@
   const OS_KEYS = ["windows", "macos", "linux"];
   const JOB_KEYS = ["report", "sales", "deck", "contract"];
   const SHOT_NAMES = [
-    "nosos", "nosos-report", "jadawel",
+    "nosos", "nosos-report", "jadawel", "jadawel-detail",
     "shara2e7", "shara2e7-slide2", "shara2e7-slide3", "shara2e7-slide4",
-    "rosoom", "rosoom-detail", "wathaeq", "bareed",
+    "rosoom", "rosoom-detail", "wathaeq", "wathaeq-detail", "bareed", "bareed-detail",
     "web-launcher", "web-nosos", "web-jadawel", "web-shara2e7",
     "web-presenter", "web-rosoom", "web-wathaeq"
   ];
