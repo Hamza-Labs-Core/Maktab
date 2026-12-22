@@ -5,7 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>بريد — بريدك وتقويمك وقواعدك على جهازك</title>
   <meta name="description" content="تطبيق بريد وتقويم لسطح المكتب يحفظ رسائلك مشفّرة على جهازك. يدعم Outlook.com وMicrosoft 365 وGmail وProton وأي صندوق بريد IMAP، بالعربية والإنجليزية." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="بريد — بريدك وتقويمك وقواعدك على جهازك" />
+  <meta property="og:description" content="تطبيق بريد وتقويم لسطح المكتب يحفظ رسائلك مشفّرة على جهازك. يدعم Outlook.com وMicrosoft 365 وGmail وProton وأي صندوق بريد IMAP، بالعربية والإنجليزية." />
+  <meta property="og:image" content="https://maktab.hamzalabs.dev/img/og-bareed-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://maktab.hamzalabs.dev/img/og-bareed-ar.png" />
   <link rel="icon" type="image/svg+xml" href="../img/bareed.svg" />
+  <link rel="preload" as="image" href="../img/bareed-ar-dark.webp" imagesrcset="../img/bareed-ar-dark.webp 1280w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var l=p.get('lang')||localStorage.getItem('maktab_lang')||'ar';var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.lang=l==='en'?'en':'ar';document.documentElement.dir=l==='en'?'ltr':'rtl';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
   <link rel="stylesheet" href="../site.css" />
 </head>
@@ -159,25 +168,28 @@
   <main id="main">
 
     <section class="hero">
-      <div class="container hero-grid">
+      <div class="container hero-grid app-hero-grid">
         <div>
-          <div class="eyebrow">
-            <span class="ar">البريد والتقويم في حزمة «مكتب» · <bdi class="ltr">v0.6.59</bdi></span><span class="en">Mail & Calendar in Maktab · v0.6.59</span>
+          <div class="app-hero-top">
+            <img class="app-hero-3d" src="../img/icon3d-bareed-320.webp" srcset="../img/icon3d-bareed-160.webp 160w, ../img/icon3d-bareed-320.webp 320w, ../img/icon3d-bareed-640.webp 640w" sizes="(max-width: 640px) 88px, 104px" width="320" height="289" alt="" />
+            <div class="eyebrow">
+              <span class="ar">البريد والتقويم في حزمة «مكتب» · <bdi dir="ltr">v0.6.59</bdi></span><span class="en">Mail & Calendar in Maktab · v0.6.59</span>
+            </div>
           </div>
           <h1><span class="ar">بريد — بريدك وتقويمك وقواعدك على جهازك.</span><span class="en">Bareed — Your mail, calendar, and rules on your device.</span></h1>
-          <p class="hero-lead"><span class="ar">تطبيق بريد وتقويم لسطح المكتب يحفظ رسائلك مشفّرة على جهازك. يدعم <bdi class="ltr">Outlook.com</bdi> و<bdi class="ltr">Microsoft</bdi> 365 و<bdi class="ltr">Gmail</bdi> و<bdi class="ltr">Proton</bdi> وأي صندوق بريد <bdi class="ltr">IMAP</bdi>، بالعربية والإنجليزية.</span><span class="en">A desktop mail and calendar app that keeps your mail encrypted on your device. Works with Outlook.com, Microsoft 365, Gmail, Proton, and any IMAP mailbox in Arabic and English.</span></p>
+          <p class="hero-lead"><span class="ar">تطبيق بريد وتقويم لسطح المكتب يحفظ رسائلك مشفّرة على جهازك. يدعم <bdi dir="ltr">Outlook.com</bdi> و<bdi dir="ltr">Microsoft 365</bdi> و<bdi dir="ltr">Gmail</bdi> و<bdi dir="ltr">Proton</bdi> وأي صندوق بريد <bdi dir="ltr">IMAP</bdi>، بالعربية والإنجليزية.</span><span class="en">A desktop mail and calendar app that keeps your mail encrypted on your device. Works with Outlook.com, Microsoft 365, Gmail, Proton, and any IMAP mailbox in Arabic and English.</span></p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Bareed" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-windows-x64.exe"><span class="ar">تنزيل بريد لنظام <bdi class="ltr">Windows</bdi> (59.5 ميجابايت)</span><span class="en">Download Bareed for Windows (59.5 MB)</span></a>
-            <a class="btn btn-secondary" href="https://bareed.hamzalabs.dev/" data-bareed-site rel="noopener noreferrer"><span class="ar">زيارة <bdi class="ltr">bareed.hamzalabs.dev</bdi></span><span class="en">Visit bareed.hamzalabs.dev</span></a>
+            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Bareed" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-windows-x64.exe"><span class="ar">تنزيل بريد لنظام <bdi dir="ltr">Windows</bdi> (59.5 ميجابايت)</span><span class="en">Download Bareed for Windows (59.5 MB)</span></a>
+            <a class="btn btn-secondary" href="https://bareed.hamzalabs.dev/" data-bareed-site rel="noopener noreferrer"><span class="ar">زيارة <bdi dir="ltr">bareed.hamzalabs.dev</bdi></span><span class="en">Visit bareed.hamzalabs.dev</span></a>
           </div>
-          <ul class="hero-facts"><li><span class="ar">رسائلك مشفّرة على جهازك</span><span class="en">Encrypted local mail cache</span></li><li><span class="ar"><bdi class="ltr">Outlook</bdi> و<bdi class="ltr">Gmail</bdi> و<bdi class="ltr">Proton</bdi> و<bdi class="ltr">IMAP</bdi></span><span class="en">Outlook, Gmail, Proton & IMAP</span></li><li><span class="ar">تقويم هجري وقواعد محلية</span><span class="en">Hijri calendar & local rules</span></li><li><span class="ar"><bdi class="ltr"><bdi class="ltr">Windows</bdi> · <bdi class="ltr">macOS</bdi> · <bdi class="ltr">Linux</bdi></bdi></span><span class="en">Windows · macOS · Linux</span></li></ul>
+          <ul class="hero-facts"><li><span class="ar">رسائلك مشفّرة على جهازك</span><span class="en">Encrypted local mail cache</span></li><li><span class="ar"><bdi dir="ltr">Outlook</bdi> و<bdi dir="ltr">Gmail</bdi> و<bdi dir="ltr">Proton</bdi> و<bdi dir="ltr">IMAP</bdi></span><span class="en">Outlook, Gmail, Proton & IMAP</span></li><li><span class="ar">تقويم هجري وقواعد محلية</span><span class="en">Hijri calendar & local rules</span></li><li><span class="ar"><bdi dir="ltr">Windows · macOS · Linux</bdi></span><span class="en">Windows · macOS · Linux</span></li></ul>
         </div>
 
         <figure class="shot-frame">
-          <img data-shot="bareed" data-alt-ar="تطبيق بريد يعرض البريد الوارد وقائمة المجلدات وجزء القراءة" data-alt-en="Bareed showing Focused inbox, folder pane, and reading pane" src="../img/bareed-ar-dark.webp" width="1280" height="803" alt="تطبيق بريد يعرض البريد الوارد وقائمة المجلدات وجزء القراءة" />
+          <img data-shot="bareed" data-alt-ar="تطبيق بريد يعرض البريد الوارد وقائمة المجلدات وجزء القراءة" data-alt-en="Bareed showing Focused inbox, folder pane, and reading pane" src="../img/bareed-ar-dark.webp" srcset="../img/bareed-ar-dark.webp 1280w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="803" fetchpriority="high" alt="تطبيق بريد يعرض البريد الوارد وقائمة المجلدات وجزء القراءة" />
           <figcaption>
             <span><span class="ar">البريد الوارد وجزء القراءة في «بريد»</span><span class="en">Focused inbox and reading pane in Bareed</span></span>
-            <span class="mono">Bareed v0.6.59</span>
+            <span class="mono"><bdi dir="ltr">Bareed v0.6.59</bdi></span>
           </figcaption>
         </figure>
       </div>
@@ -194,7 +206,7 @@
           <article class="info-card">
           <span class="info-card-num">01</span>
           <h3><span class="ar">قواعد محلية بأحرف البدل</span><span class="en">Automate your inbox with local rules</span></h3>
-          <p><span class="ar">افرز الرسائل بأنماط مثل *<bdi class="ltr">reservation</bdi>* أو <bdi class="ltr">invoice-</bdi>??<bdi class="ltr">.pdf</bdi>، أو طابق المرسِل والمستلم والفئة لنقلها تلقائيًا.</span><span class="en">File mail with wildcards like *reservation* or invoice-??.pdf, or match senders, recipients, and categories.</span></p>
+          <p><span class="ar">افرز الرسائل بأنماط مثل *<bdi dir="ltr">reservation</bdi>* أو <bdi dir="ltr">invoice-</bdi>??<bdi dir="ltr">.pdf</bdi>، أو طابق المرسِل والمستلم والفئة لنقلها تلقائيًا.</span><span class="en">File mail with wildcards like *reservation* or invoice-??.pdf, or match senders, recipients, and categories.</span></p>
         </article><article class="info-card">
           <span class="info-card-num">02</span>
           <h3><span class="ar">تقويم بخمس طرق عرض وتاريخ هجري</span><span class="en">Five calendar views with Hijri dates</span></h3>
@@ -205,8 +217,8 @@
           <p><span class="ar">ابحث في رسائلك المحفوظة بالعربية بالتشكيل أو دونه، وصفِّ النتائج حسب غير المقروءة والمرفقات والمرسِل والتاريخ.</span><span class="en">Search cached mail in airplane mode—finding Arabic words with or without diacritics—and filter by sender, dates, or attachments.</span></p>
         </article><article class="info-card">
           <span class="info-card-num">04</span>
-          <h3><span class="ar"><bdi class="ltr">Outlook</bdi> و<bdi class="ltr">Gmail</bdi> و<bdi class="ltr">Proton</bdi> معًا</span><span class="en">Outlook, Gmail, and Proton together</span></h3>
-          <p><span class="ar">أرشفة حقيقية في <bdi class="ltr">Gmail</bdi> إلى <bdi class="ltr">All</bdi> <bdi class="ltr">Mail</bdi>، وتسجيل دخول مباشر إلى <bdi class="ltr">Proton</bdi> <bdi class="ltr">Mail</bdi> (معاينة) أو عبر <bdi class="ltr">Bridge</bdi>.</span><span class="en">Real Gmail archiving into All Mail, plus direct Proton Mail sign-in (preview) alongside Proton Mail Bridge.</span></p>
+          <h3><span class="ar"><bdi dir="ltr">Outlook</bdi> و<bdi dir="ltr">Gmail</bdi> و<bdi dir="ltr">Proton</bdi> معًا</span><span class="en">Outlook, Gmail, and Proton together</span></h3>
+          <p><span class="ar">أرشفة حقيقية في <bdi dir="ltr">Gmail</bdi> إلى <bdi dir="ltr">All Mail</bdi>، وتسجيل دخول مباشر إلى <bdi dir="ltr">Proton Mail</bdi> (معاينة) أو عبر <bdi dir="ltr">Bridge</bdi>.</span><span class="en">Real Gmail archiving into All Mail, plus direct Proton Mail sign-in (preview) alongside Proton Mail Bridge.</span></p>
         </article>
         </div>
       </div>
@@ -217,10 +229,10 @@
           <span class="section-kicker"><span class="ar">البريد الوارد والخصوصية</span><span class="en">Inbox & privacy</span></span>
           <h3><span class="ar">المركَّز والتنظيف والتأجيل وحماية ذكية من الصور والانتحال</span><span class="en">Focused inbox, Sweep, Snooze, and evidence-based picture privacy</span></h3>
           <p><span class="ar">يعرض «بريد» رسائلك اليومية كما أُرسلت، ولا يحجب الصور إلا عند وجود سبب واضح (بريد عشوائي، مرسِل محظور، فشل التحقق من المرسِل، أو انتحال رابط)، مع خيار «السؤال قبل تنزيل الصور».</span><span class="en">Bareed shows everyday mail as sent and holds pictures back on real evidence—junk, blocked sender, failed sender checks, or spoofing—or whenever you turn on Ask before downloading pictures.</span></p>
-          <ul class="feat-list"><li><span class="ar">تبويبا «المركَّز» و«أخرى»، وتنظيف رسائل المرسِل، وتثبيت المهم، وتأجيل الرسائل.</span><span class="en">Focused and Other tabs, Sweep, Pin, Flag, Snooze, and Undo recent moves.</span></li><li><span class="ar">الرسائل وبيانات الدخول مشفّرة على جهازك بمفتاح يحميه نظام التشغيل.</span><span class="en">Messages and sign-ins stay encrypted on your device with an OS-protected key.</span></li><li><span class="ar">للتفاصيل الكاملة وجولة التقويم والقواعد زر <bdi class="ltr">bareed.hamzalabs.dev</bdi>.</span><span class="en">Visit bareed.hamzalabs.dev for the full tour of calendar, rules, and sender checks.</span></li></ul>
+          <ul class="feat-list"><li><span class="ar">تبويبا «المركَّز» و«أخرى»، وتنظيف رسائل المرسِل، وتثبيت المهم، وتأجيل الرسائل.</span><span class="en">Focused and Other tabs, Sweep, Pin, Flag, Snooze, and Undo recent moves.</span></li><li><span class="ar">الرسائل وبيانات الدخول مشفّرة على جهازك بمفتاح يحميه نظام التشغيل.</span><span class="en">Messages and sign-ins stay encrypted on your device with an OS-protected key.</span></li><li><span class="ar">للتفاصيل الكاملة وجولة التقويم والقواعد زر <bdi dir="ltr">bareed.hamzalabs.dev</bdi>.</span><span class="en">Visit bareed.hamzalabs.dev for the full tour of calendar, rules, and sender checks.</span></li></ul>
         </div>
-        <figure class="shot-frame feat-media">
-          <img data-shot="bareed-detail" data-alt-ar="لقطة مقرّبة لقائمة المركَّز وجزء القراءة في تطبيق بريد" data-alt-en="Close-up of the Focused inbox list and reading pane in Bareed" src="../img/bareed-detail-ar-dark.webp" width="1280" height="800" loading="lazy" alt="لقطة مقرّبة لقائمة المركَّز وجزء القراءة في تطبيق بريد" />
+        <figure class="shot-frame feat-media shot-closeup" style="--shot-max-w: 760px;">
+          <img data-shot="bareed-detail" data-max-display-w="760" data-alt-ar="لقطة مقرّبة لقائمة المركَّز وجزء القراءة في تطبيق بريد" data-alt-en="Close-up of the Focused inbox list and reading pane in Bareed" src="../img/bareed-detail-ar-dark.webp" srcset="../img/bareed-detail-ar-dark.webp 970w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="970" height="606" loading="lazy" alt="لقطة مقرّبة لقائمة المركَّز وجزء القراءة في تطبيق بريد" />
           <figcaption>
             <span><span class="ar">قائمة «المركَّز» وجزء القراءة المقرّبان في «بريد»</span><span class="en">Close-up of the Focused inbox list and reading pane in Bareed</span></span>
             <span class="mono">Bareed · Detail</span>
@@ -238,11 +250,11 @@
         <div class="spec-grid">
           <div class="spec-card supported">
             <h3><span class="ar">ما يمكنك فتحه وحفظه</span><span class="en">What you can open and save</span></h3>
-            <dl class="spec-dl"><div class="spec-row"><dt><span class="ar">الحسابات</span><span class="en">Accounts</span></dt><dd><span class="ar"><bdi class="ltr">Outlook.com</bdi> و<bdi class="ltr">Microsoft</bdi> 365 و<bdi class="ltr">Gmail</bdi> و<bdi class="ltr">Proton</bdi> وأي صندوق <bdi class="ltr">IMAP/SMTP</bdi>.</span><span class="en">Outlook.com, Microsoft 365, Gmail, Proton, and any IMAP/SMTP mailbox.</span></dd></div><div class="spec-row"><dt><span class="ar">التخزين والبحث</span><span class="en">Offline access</span></dt><dd><span class="ar">تُحفظ الرسائل مشفّرة على جهازك ويعمل البحث والقواعد على البريد المحفوظ دون اتصال.</span><span class="en">Cached mail stays encrypted locally so search and rules work offline.</span></dd></div><div class="spec-row"><dt><span class="ar">المرفقات</span><span class="en">Attachments</span></dt><dd><span class="ar">المستندات والصور تُفتح كالمعتاد؛ البرامج وملفات الماكرو تُحفظ فقط ولا تُشغَّل مباشرة.</span><span class="en">Documents and photos open normally; executables and macro files can only be saved.</span></dd></div></dl>
+            <dl class="spec-dl"><div class="spec-row"><dt><span class="ar">الحسابات</span><span class="en">Accounts</span></dt><dd><span class="ar"><bdi dir="ltr">Outlook.com</bdi> و<bdi dir="ltr">Microsoft 365</bdi> و<bdi dir="ltr">Gmail</bdi> و<bdi dir="ltr">Proton</bdi> وأي صندوق <bdi dir="ltr">IMAP/SMTP</bdi>.</span><span class="en">Outlook.com, Microsoft 365, Gmail, Proton, and any IMAP/SMTP mailbox.</span></dd></div><div class="spec-row"><dt><span class="ar">التخزين والبحث</span><span class="en">Offline access</span></dt><dd><span class="ar">تُحفظ الرسائل مشفّرة على جهازك ويعمل البحث والقواعد على البريد المحفوظ دون اتصال.</span><span class="en">Cached mail stays encrypted locally so search and rules work offline.</span></dd></div><div class="spec-row"><dt><span class="ar">المرفقات</span><span class="en">Attachments</span></dt><dd><span class="ar">المستندات والصور تُفتح كالمعتاد؛ البرامج وملفات الماكرو تُحفظ فقط ولا تُشغَّل مباشرة.</span><span class="en">Documents and photos open normally; executables and macro files can only be saved.</span></dd></div></dl>
           </div>
           <div class="spec-card limits">
             <h3><span class="ar">أمور يحسن معرفتها</span><span class="en">Good to know</span></h3>
-            <dl class="spec-dl"><div class="spec-row"><dt><span class="ar">المزامنة والإرسال</span><span class="en">Syncing & sending</span></dt><dd><span class="ar">يتطلب جلب الرسائل الجديدة وإرسال البريد اتصالًا بالإنترنت مع مزوّد بريدك.</span><span class="en">Fetching new messages and sending mail require an internet connection.</span></dd></div><div class="spec-row"><dt><span class="ar"><bdi class="ltr">Proton</bdi> المباشر</span><span class="en">Direct Proton sign-in</span></dt><dd><span class="ar">تسجيل الدخول المباشر إلى <bdi class="ltr">Proton</bdi> دون <bdi class="ltr">Bridge</bdi> ما زال معاينة، ويبقى <bdi class="ltr">Proton</bdi> <bdi class="ltr">Mail</bdi> <bdi class="ltr">Bridge</bdi> مدعومًا.</span><span class="en">Direct Proton sign-in without Bridge is a preview; Proton Mail Bridge continues to work.</span></dd></div></dl>
+            <dl class="spec-dl"><div class="spec-row"><dt><span class="ar">المزامنة والإرسال</span><span class="en">Syncing & sending</span></dt><dd><span class="ar">يتطلب جلب الرسائل الجديدة وإرسال البريد اتصالًا بالإنترنت مع مزوّد بريدك.</span><span class="en">Fetching new messages and sending mail require an internet connection.</span></dd></div><div class="spec-row"><dt><span class="ar"><bdi dir="ltr">Proton</bdi> المباشر</span><span class="en">Direct Proton sign-in</span></dt><dd><span class="ar">تسجيل الدخول المباشر إلى <bdi dir="ltr">Proton</bdi> دون <bdi dir="ltr">Bridge</bdi> ما زال معاينة، ويبقى <bdi dir="ltr">Proton Mail Bridge</bdi> مدعومًا.</span><span class="en">Direct Proton sign-in without Bridge is a preview; Proton Mail Bridge continues to work.</span></dd></div></dl>
           </div>
         </div>
       </div>
@@ -264,37 +276,37 @@
       <div class="container">
         <div class="section-head">
           <span class="section-kicker"><span class="ar">تنزيل بريد</span><span class="en">Download Bareed</span></span>
-          <h2><span class="ar">نزّل بريد على جهازك (<bdi class="ltr">v0.6.59</bdi>)</span><span class="en">Download Bareed for your device (v0.6.59)</span></h2>
+          <h2><span class="ar">نزّل بريد على جهازك (<bdi dir="ltr">v0.6.59</bdi>)</span><span class="en">Download Bareed for your device (v0.6.59)</span></h2>
           <p><span class="ar">اختر نظام تشغيل جهازك لتنزيل المثبّت مباشرة.</span><span class="en">Choose your operating system to download the app directly.</span></p>
         </div>
 
         <div class="dl-3">
           <article class="plat-card" id="card-windows">
               <div class="plat-top">
-                <span class="plat-name">Windows</span>
-                <span class="plat-arch">x64 · .exe</span>
+                <span class="plat-name"><bdi dir="ltr">Windows</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
-              <div class="plat-file mono">BareedSetup-0.6.59-windows-x64.exe</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-windows-x64.exe"><span class="ar">تنزيل لنظام <bdi class="ltr">Windows</bdi> (59.5 ميجابايت)</span><span class="en">Download for Windows (59.5 MB)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">BareedSetup-0.6.59-windows-x64.exe</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-windows-x64.exe"><span class="ar">تنزيل لنظام <bdi dir="ltr">Windows</bdi> (59.5 ميجابايت)</span><span class="en">Download for Windows (59.5 MB)</span></a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
-                <span class="plat-name">macOS</span>
-                <span class="plat-arch">arm64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">BareedSetup-0.6.59-macos-arm64.tar.gz</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-macos-arm64.tar.gz"><span class="ar">تنزيل لنظام <bdi class="ltr">macOS</bdi> (47.8 ميجابايت)</span><span class="en">Download for macOS (47.8 MB)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">BareedSetup-0.6.59-macos-arm64.tar.gz</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-macos-arm64.tar.gz"><span class="ar">تنزيل لنظام <bdi dir="ltr">macOS</bdi> (47.8 ميجابايت)</span><span class="en">Download for macOS (47.8 MB)</span></a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
-                <span class="plat-name">Linux</span>
-                <span class="plat-arch">x64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">BareedSetup-0.6.59-linux-x64.tar.gz</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-linux-x64.tar.gz"><span class="ar">تنزيل لنظام <bdi class="ltr">Linux</bdi> (56.8 ميجابايت)</span><span class="en">Download for Linux (56.8 MB)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">BareedSetup-0.6.59-linux-x64.tar.gz</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-linux-x64.tar.gz"><span class="ar">تنزيل لنظام <bdi dir="ltr">Linux</bdi> (56.8 ميجابايت)</span><span class="en">Download for Linux (56.8 MB)</span></a>
             </article>
         </div>
 
         <div class="dl-verify-bar">
-          <span><span class="ar">تحتاج التحقق من الملف أو قراءة ما تغيّر في <bdi class="ltr">v0.6.59</bdi>؟</span><span class="en">Need checksums or release notes for v0.6.59?</span></span>
+          <span><span class="ar">تحتاج التحقق من الملف أو قراءة ما تغيّر في <bdi dir="ltr">v0.6.59</bdi>؟</span><span class="en">Need checksums or release notes for v0.6.59?</span></span>
           <span>
             <a href="../downloads/#verify"><span class="ar">صفحة التنزيل والتحقق</span><span class="en">Downloads & verification</span></a>
             ·
@@ -315,11 +327,11 @@
           <summary><span class="ar">هل يعمل «بريد» في وضع الطيران؟</span><span class="en">Does Bareed work in airplane mode?</span></summary>
           <div class="faq-body"><span class="ar">نعم لقراءة رسائلك المحفوظة والبحث فيها وتشغيل القواعد المحلية؛ أما جلب الرسائل الجديدة وإرسالها فيتطلب اتصالًا.</span><span class="en">Yes for reading, searching, and organizing cached mail. Syncing and sending require a connection.</span></div>
         </details><details class="faq-item">
-          <summary><span class="ar">هل أحتاج إلى <bdi class="ltr">Proton</bdi> <bdi class="ltr">Mail</bdi> <bdi class="ltr">Bridge</bdi>؟</span><span class="en">Do I need Proton Mail Bridge?</span></summary>
-          <div class="faq-body"><span class="ar">يمكنك تسجيل الدخول مباشرة (معاينة) أو الاستمرار باستخدام <bdi class="ltr">Proton</bdi> <bdi class="ltr">Mail</bdi> <bdi class="ltr">Bridge</bdi>.</span><span class="en">You can sign in directly (preview) or keep using Proton Mail Bridge.</span></div>
+          <summary><span class="ar">هل أحتاج إلى <bdi dir="ltr">Proton Mail Bridge</bdi>؟</span><span class="en">Do I need Proton Mail Bridge?</span></summary>
+          <div class="faq-body"><span class="ar">يمكنك تسجيل الدخول مباشرة (معاينة) أو الاستمرار باستخدام <bdi dir="ltr">Proton Mail Bridge</bdi>.</span><span class="en">You can sign in directly (preview) or keep using Proton Mail Bridge.</span></div>
         </details><details class="faq-item">
           <summary><span class="ar">أين أجد الجولة الكاملة لمزايا «بريد»؟</span><span class="en">Where is the full Bareed website?</span></summary>
-          <div class="faq-body"><span class="ar">على <bdi class="ltr">bareed.hamzalabs.dev</bdi> مع تفاصيل التقويم والقواعد وفحوصات الأمان.</span><span class="en">Visit bareed.hamzalabs.dev for the full breakdown of calendar, rules, and security checks.</span></div>
+          <div class="faq-body"><span class="ar">على <bdi dir="ltr">bareed.hamzalabs.dev</bdi> مع تفاصيل التقويم والقواعد وفحوصات الأمان.</span><span class="en">Visit bareed.hamzalabs.dev for the full breakdown of calendar, rules, and security checks.</span></div>
         </details></div>
       </div>
     </section>
@@ -401,7 +413,7 @@
             <li><a href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel"><span class="ar">جداول — الجداول الحسابية</span><span class="en">Jadawel — Spreadsheets</span></a></li>
             <li><a href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7"><span class="ar">شرائح — العروض التقديمية</span><span class="en">Shara2e7 — Presentations</span></a></li>
             <li><a href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom"><span class="ar">رسوم — المخططات</span><span class="en">Rosoom — Diagrams</span></a></li>
-            <li><a href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq"><span class="ar">وثائق — ملفات <bdi class="ltr">PDF</bdi></span><span class="en">Wathaeq — PDF Viewer</span></a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq"><span class="ar">وثائق — ملفات <bdi dir="ltr">PDF</bdi></span><span class="en">Wathaeq — PDF Viewer</span></a></li>
             <li><a href="../bareed/" data-app-site="bareed"><span class="ar">بريد — البريد والتقويم</span><span class="en">Bareed — Mail & Calendar</span></a></li>
           </ul>
         </div>
@@ -419,8 +431,8 @@
           <h3><span class="ar">المساعدة والمصدر</span><span class="en">Help & Source</span></h3>
           <ul>
             <li><a href="../help/"><span class="ar">الأسئلة والاختصارات</span><span class="en">Questions & shortcuts</span></a></li>
-            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span class="ar">الشفرة المصدرية على <bdi class="ltr">GitHub</bdi></span><span class="en">Source code on GitHub</span></a></li>
-            <li><span><span class="ar">رخصة <bdi class="ltr">MPL-2.0</bdi> مفتوحة المصدر</span><span class="en">MPL-2.0 open-source license</span></span></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span class="ar">الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span><span class="en">Source code on GitHub</span></a></li>
+            <li><span><span class="ar">رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span><span class="en">MPL-2.0 open-source license</span></span></li>
           </ul>
         </div>
       </div>

@@ -157,6 +157,95 @@
     }
   }
 };
+  const SHOT_META = {
+  "nosos": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": 2560,
+    "alwaysAr": false
+  },
+  "nosos-report": {
+    "w1": 1240,
+    "h1": 1200,
+    "w2": 2480,
+    "alwaysAr": true,
+    "maxDisplayW": 800
+  },
+  "jadawel": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": 2560,
+    "alwaysAr": false
+  },
+  "jadawel-detail": {
+    "w1": 1024,
+    "h1": 700,
+    "w2": 2048,
+    "alwaysAr": false,
+    "maxDisplayW": 840
+  },
+  "shara2e7": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": 2560,
+    "alwaysAr": false
+  },
+  "shara2e7-slide2": {
+    "w1": 1280,
+    "h1": 720,
+    "w2": 2560,
+    "alwaysAr": true
+  },
+  "shara2e7-slide3": {
+    "w1": 1280,
+    "h1": 720,
+    "w2": 2560,
+    "alwaysAr": false
+  },
+  "shara2e7-slide4": {
+    "w1": 1280,
+    "h1": 720,
+    "w2": 2560,
+    "alwaysAr": false
+  },
+  "rosoom": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": 2560,
+    "alwaysAr": false
+  },
+  "rosoom-detail": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": 2560,
+    "alwaysAr": true
+  },
+  "wathaeq": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": 2560,
+    "alwaysAr": false
+  },
+  "wathaeq-detail": {
+    "w1": 1280,
+    "h1": 800,
+    "w2": 2560,
+    "alwaysAr": true
+  },
+  "bareed": {
+    "w1": 1280,
+    "h1": 803,
+    "w2": null,
+    "alwaysAr": false
+  },
+  "bareed-detail": {
+    "w1": 970,
+    "h1": 606,
+    "w2": null,
+    "alwaysAr": false,
+    "maxDisplayW": 760
+  }
+};
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const APP_SLUGS = ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq", "bareed"];
@@ -173,6 +262,9 @@
   const SAFE_ROUTES = [
     "./", "../", "ar/", "web/", "../web/", "downloads/", "../downloads/",
     "help/", "../help/", "bareed/", "../bareed/",
+    "index.html", "nosos.html", "jadawel.html", "shara2e7.html",
+    "rosoom.html", "wathaeq.html", "bareed.html", "web.html",
+    "downloads.html", "help.html",
     "https://maktab.hamzalabs.dev/",
     "https://maktab.hamzalabs.dev/web/",
     "https://maktab.hamzalabs.dev/downloads/",
@@ -301,6 +393,7 @@
   const body = document.body;
   const rawFixed = body.getAttribute("data-fixed-lang");
   const fixedLang = rawFixed === "ar" ? "ar" : (rawFixed === "en" ? "en" : null);
+  const previewMode = body.getAttribute("data-preview-mode") === "1";
   const assetPrefix = body.getAttribute("data-asset-prefix") === "../" ? "../" : "";
   const params = getParams();
 
@@ -327,11 +420,37 @@
 
   function appSiteUrl(slug, lang) {
     const safeSlug = APP_SLUGS.find((s) => s === slug);
-    if (!safeSlug) return assetPrefix || "./";
+    if (!safeSlug) return previewMode ? ("index.html?lang=" + lang + "&theme=" + state.theme) : (assetPrefix || "./");
+    if (previewMode) {
+      return safeSlug + ".html?lang=" + lang + "&theme=" + state.theme;
+    }
     if (safeSlug === "bareed") {
       return assetPrefix + "bareed/?lang=" + lang + "&theme=" + state.theme;
     }
     return "https://" + safeSlug + ".hamzalabs.dev/" + (lang === "ar" ? "ar/" : "") + "?theme=" + state.theme;
+  }
+
+  const LATIN_RUN_RE = /(\.?[A-Za-z](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*(?:(?: | · )[A-Za-z0-9](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*)*)/g;
+
+  function setBidiText(el, text, isAr) {
+    if (!isAr) {
+      el.textContent = text;
+      return;
+    }
+    const nodes = [];
+    let last = 0;
+    LATIN_RUN_RE.lastIndex = 0;
+    let m;
+    while ((m = LATIN_RUN_RE.exec(text)) !== null) {
+      if (m.index > last) nodes.push(document.createTextNode(text.slice(last, m.index)));
+      const bdi = document.createElement("bdi");
+      bdi.dir = "ltr";
+      bdi.textContent = m[0];
+      nodes.push(bdi);
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) nodes.push(document.createTextNode(text.slice(last)));
+    el.replaceChildren(...nodes);
   }
 
   function safeCarryHref(rawHref) {
@@ -447,12 +566,39 @@
     }
   }
 
+  function applyShot(img, base, lang, theme) {
+    const safeShot = SHOT_NAMES.find((n) => n === base);
+    if (!safeShot) return;
+    const safeLang = lang === "en" ? "en" : "ar";
+    const safeTheme = theme === "light" ? "light" : "dark";
+    const meta = SHOT_META[safeShot];
+    const url1 = assetPrefix + "img/" + safeShot + "-" + safeLang + "-" + safeTheme + ".webp";
+    img.src = url1;
+    if (meta && meta.w1) {
+      if (meta.w2) {
+        const url2 = assetPrefix + "img/" + safeShot + "-" + safeLang + "-" + safeTheme + "@2x.webp";
+        img.srcset = url1 + " " + meta.w1 + "w, " + url2 + " " + meta.w2 + "w";
+      } else {
+        img.srcset = url1 + " " + meta.w1 + "w";
+      }
+      img.width = meta.w1;
+      img.height = meta.h1;
+    } else {
+      img.removeAttribute("srcset");
+    }
+  }
+
   function renderImages() {
     document.querySelectorAll("img[data-shot]").forEach((img) => {
       const base = SHOT_NAMES.find((n) => n === img.getAttribute("data-shot"));
       if (base) {
-        img.src = assetPrefix + "img/" + base + "-" + state.lang + "-" + state.theme + ".webp";
+        const meta = SHOT_META[base];
+        const lockedAr = img.getAttribute("data-shot-lang") === "ar" || Boolean(meta && meta.alwaysAr);
+        const shotLang = lockedAr ? "ar" : state.lang;
+        applyShot(img, base, shotLang, state.theme);
       }
+    });
+    document.querySelectorAll("img[data-alt-ar]").forEach((img) => {
       const altAttr = state.lang === "ar" ? "data-alt-ar" : "data-alt-en";
       const alt = img.getAttribute(altAttr);
       if (alt) img.alt = alt;
@@ -480,9 +626,9 @@
     link.setAttribute("href", appSiteUrl(app.slug, state.lang));
     link.setAttribute("data-app-site", app.slug);
     link.textContent = state.lang === "ar" ? app.arLink : app.enLink;
-    img.src = assetPrefix + "img/" + app.slug + "-" + state.lang + "-" + state.theme + ".webp";
+    applyShot(img, app.slug, state.lang, state.theme);
     img.alt = state.lang === "ar" ? app.arAlt : app.enAlt;
-    cap.textContent = state.lang === "ar" ? app.arCap : app.enCap;
+    setBidiText(cap, state.lang === "ar" ? app.arCap : app.enCap, state.lang === "ar");
 
     document.querySelectorAll(".dock-tab").forEach((tab) => {
       const active = tab.getAttribute("data-stage-app") === state.stageApp;
@@ -500,7 +646,18 @@
       tab.tabIndex = active ? 0 : -1;
     });
     document.querySelectorAll(".job-panel").forEach((panel) => {
-      panel.hidden = panel.getAttribute("data-job-panel") !== state.job;
+      const isSelected = panel.getAttribute("data-job-panel") === state.job;
+      panel.hidden = !isSelected;
+      if (isSelected) {
+        panel.querySelectorAll("img[data-shot]").forEach((img) => {
+          const base = SHOT_NAMES.find((n) => n === img.getAttribute("data-shot"));
+          if (base) {
+            const meta = SHOT_META[base];
+            const lockedAr = img.getAttribute("data-shot-lang") === "ar" || Boolean(meta && meta.alwaysAr);
+            applyShot(img, base, lockedAr ? "ar" : state.lang, state.theme);
+          }
+        });
+      }
     });
   }
 
@@ -577,10 +734,16 @@
       const top = makeEl("div", "dl-card-top");
       const idBox = makeEl("div", "dl-app-id");
       const iconImg = document.createElement("img");
-      iconImg.src = assetPrefix + app.icon;
+      iconImg.className = "dl-icon-3d";
+      const icon160 = assetPrefix + "img/icon3d-" + slug + "-160.webp";
+      const icon320 = assetPrefix + "img/icon3d-" + slug + "-320.webp";
+      iconImg.src = icon160;
+      iconImg.srcset = icon160 + " 160w, " + icon320 + " 320w";
+      iconImg.sizes = "68px";
       iconImg.alt = "";
-      iconImg.width = 36;
-      iconImg.height = 36;
+      iconImg.width = 160;
+      iconImg.height = 144;
+      iconImg.loading = "lazy";
       const textWrap = document.createElement("div");
       textWrap.append(
         makeEl("div", "dl-app-name", name),

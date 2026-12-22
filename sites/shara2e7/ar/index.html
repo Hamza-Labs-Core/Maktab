@@ -5,7 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>شرائح — صمّم عروضك من اليمين وقدّمها بملاحظاتك</title>
   <meta name="description" content="اضبط اتجاه العناوين والقوائم العربية من اليمين إلى اليسار، واكتب ملاحظاتك أسفل كل شريحة، واعرض الشرائح للجمهور في نافذة مستقلة." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="شرائح — صمّم عروضك من اليمين وقدّمها بملاحظاتك" />
+  <meta property="og:description" content="اضبط اتجاه العناوين والقوائم العربية من اليمين إلى اليسار، واكتب ملاحظاتك أسفل كل شريحة، واعرض الشرائح للجمهور في نافذة مستقلة." />
+  <meta property="og:image" content="https://shara2e7.hamzalabs.dev/img/og-shara2e7-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://shara2e7.hamzalabs.dev/img/og-shara2e7-ar.png" />
   <link rel="icon" type="image/svg+xml" href="../img/shara2e7.svg" />
+  <link rel="preload" as="image" href="../img/shara2e7-ar-dark.webp" imagesrcset="../img/shara2e7-ar-dark.webp 1280w, ../img/shara2e7-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
   <link rel="stylesheet" href="../site.css" />
 </head>
@@ -158,42 +167,45 @@
   </header>
   <main id="main">
 
-    <section class="hero">
-      <div class="container hero-grid">
+    <section class="hero" data-arabic-claim="true">
+      <div class="container hero-grid app-hero-grid">
         <div>
-          <div class="eyebrow">
-            <span>العروض التقديمية في حزمة «مكتب» · <bdi class="ltr">v0.1.9</bdi></span>
+          <div class="app-hero-top">
+            <img class="app-hero-3d" src="../img/icon3d-shara2e7-320.webp" srcset="../img/icon3d-shara2e7-160.webp 160w, ../img/icon3d-shara2e7-320.webp 320w, ../img/icon3d-shara2e7-640.webp 639w" sizes="(max-width: 640px) 88px, 104px" width="320" height="288" alt="" />
+            <div class="eyebrow">
+              <span>العروض التقديمية في حزمة «مكتب» · <bdi dir="ltr">v0.1.9</bdi></span>
+            </div>
           </div>
           <h1>شرائح — صمّم عروضك وقدّمها بملاحظاتك وحدك.</h1>
           <p class="hero-lead">اضبط اتجاه العناوين والقوائم العربية من اليمين إلى اليسار، واكتب ملاحظاتك أسفل كل شريحة، واعرض الشرائح للجمهور في نافذة مستقلة.</p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Shara2e7" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe"><span>تنزيل شرائح لنظام <bdi class="ltr">Windows</bdi> (39.1 ميجابايت)</span></a>
+            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Shara2e7" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe"><span>تنزيل شرائح لنظام <bdi dir="ltr">Windows</bdi> (39.1 ميجابايت)</span></a>
             <a class="btn btn-secondary" href="#download">كل الأنظمة</a>
           </div>
-          <ul class="hero-facts"><li>التعداد العربي من اليمين</li><li>ملاحظات متحدث مستقلة</li><li><span>رخصة <bdi class="ltr">MPL-2.0</bdi></span></li><li><span><bdi class="ltr"><bdi class="ltr">Windows</bdi> · <bdi class="ltr">macOS</bdi> · <bdi class="ltr">Linux</bdi></bdi></span></li></ul>
+          <ul class="hero-facts"><li>التعداد العربي من اليمين</li><li>ملاحظات متحدث مستقلة</li><li><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></li><li><span><bdi dir="ltr">Windows · macOS · Linux</bdi></span></li></ul>
         </div>
 
         <figure class="shot-frame">
-          <img data-shot="shara2e7" src="../img/shara2e7-ar-dark.webp" width="1280" height="800" alt="تطبيق شرائح يعرض شريحة نتائج الربع الثالث مع قائمة الشرائح وملاحظات المتحدث" />
+          <img data-shot="shara2e7" data-shot-lang="ar" src="../img/shara2e7-ar-dark.webp" srcset="../img/shara2e7-ar-dark.webp 1280w, ../img/shara2e7-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="تطبيق شرائح يعرض شريحة نتائج الربع الثالث من اليمين إلى اليسار مع قائمة الشرائح وملاحظات المتحدث" />
           <figcaption>
             <span>محرّر «شرائح» مع قائمة الشرائح الست وشريط ملاحظات المتحدث</span>
-            <span class="mono">Shara2e7 v0.1.9</span>
+            <span class="mono"><bdi dir="ltr">Shara2e7 v0.1.9</bdi></span>
           </figcaption>
         </figure>
       </div>
     </section>
 
     
-    <section class="section section-band" id="features">
+    <section class="section section-band" id="features" data-arabic-claim="true">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">شرائح الأرقام والنتائج</span>
           <h3>اعرض أرقامك في بطاقات واضحة من اليمين إلى اليسار</h3>
           <p>رتّب العناوين والبطاقات والتعداد النقطي والرقمي من يمين الشريحة، وانتقل بين شرائح العرض الست من الشريط الجانبي.</p>
-          <ul class="feat-list"><li>النقاط وأرقام القائمة تظهر على يمين النص العربي تلقائيًا.</li><li>أخفِ أي شريحة غير جاهزة ليتخطاها العرض تلقائيًا.</li><li><span>احفظ عرضك بصيغة <bdi class="ltr">PPTX</bdi> على جهازك دون اتصال.</span></li></ul>
+          <ul class="feat-list"><li>النقاط وأرقام القائمة تظهر على يمين النص العربي تلقائيًا.</li><li>أخفِ أي شريحة غير جاهزة ليتخطاها العرض تلقائيًا.</li><li><span>احفظ عرضك بصيغة <bdi dir="ltr">PPTX</bdi> على جهازك دون اتصال.</span></li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="shara2e7-slide2" src="../img/shara2e7-slide2-ar-dark.webp" width="1280" height="720" loading="lazy" alt="شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام" />
+          <img data-shot="shara2e7-slide2" data-shot-lang="ar" src="../img/shara2e7-slide2-ar-dark.webp" srcset="../img/shara2e7-slide2-ar-dark.webp 1280w, ../img/shara2e7-slide2-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="720" loading="lazy" alt="شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام" />
           <figcaption>
             <span>شريحة حصيلة الرحلات المسائية في «شرائح»</span>
             <span class="mono">Shara2e7 · Slide 2</span>
@@ -206,11 +218,11 @@
         <div class="feat-copy">
           <span class="section-kicker">المراحل والجدول الزمني</span>
           <h3>خط زمني واضح يقرؤه الجمهور من اليمين إلى اليسار</h3>
-          <p><span>تدرّب من أي شريحة عبر <bdi class="ltr">Shift+F5</bdi> بدل إعادة العرض من أوله، واطّلع على ملاحظاتك في الشريط السفلي أثناء التجهيز وأثناء التقديم.</span></p>
-          <ul class="feat-list"><li><span>اضغط <bdi class="ltr">F5</bdi> لبدء العرض من أول شريحة، أو <bdi class="ltr">Shift+F5</bdi> من الشريحة الحالية.</span></li><li><span>اضغط <bdi class="ltr">Esc</bdi> لإنهاء العرض والعودة إلى التحرير.</span></li></ul>
+          <p><span>تدرّب من أي شريحة عبر <bdi dir="ltr">Shift+F5</bdi> بدل إعادة العرض من أوله، واطّلع على ملاحظاتك في الشريط السفلي أثناء التجهيز وأثناء التقديم.</span></p>
+          <ul class="feat-list"><li><span>اضغط <bdi dir="ltr">F5</bdi> لبدء العرض من أول شريحة، أو <bdi dir="ltr">Shift+F5</bdi> من الشريحة الحالية.</span></li><li><span>اضغط <bdi dir="ltr">Esc</bdi> لإنهاء العرض والعودة إلى التحرير.</span></li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="shara2e7-slide3" src="../img/shara2e7-slide3-ar-dark.webp" width="1280" height="720" loading="lazy" alt="شريحة مراحل التشغيل بخط زمني لأشهر يوليو وأغسطس وسبتمبر" />
+          <img data-shot="shara2e7-slide3" src="../img/shara2e7-slide3-ar-dark.webp" srcset="../img/shara2e7-slide3-ar-dark.webp 1280w, ../img/shara2e7-slide3-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="720" loading="lazy" alt="شريحة مراحل التشغيل بخط زمني لأشهر يوليو وأغسطس وسبتمبر" />
           <figcaption>
             <span>شريحة مراحل التشغيل في «شرائح»</span>
             <span class="mono">Shara2e7 · Slide 3</span>
@@ -224,10 +236,10 @@
           <span class="section-kicker">المقارنات البيانية</span>
           <h3>مقارنات واضحة على شاشة الجمهور وملاحظاتك على شاشتك</h3>
           <p>عند بدء العرض يرى الجمهور الشريحة وحدها في نافذة العرض، بينما ترى أنت ملاحظات المتحدث والشريحة التالية.</p>
-          <ul class="feat-list"><li>قراءة مريحة للأعمدة والنسب باللغتين وفي المظهرين الداكن والفاتح.</li><li><span>يفتح عروض <bdi class="ltr">PPTX</bdi> من جهازك مباشرة فلا يتوقف عرضك إذا انقطعت الشبكة.</span></li></ul>
+          <ul class="feat-list"><li>قراءة مريحة للأعمدة والنسب باللغتين وفي المظهرين الداكن والفاتح.</li><li><span>يفتح عروض <bdi dir="ltr">PPTX</bdi> من جهازك مباشرة فلا يتوقف عرضك إذا انقطعت الشبكة.</span></li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="shara2e7-slide4" src="../img/shara2e7-slide4-ar-dark.webp" width="1280" height="720" loading="lazy" alt="شريحة الركاب حسب الوجهة بمخطط أعمدة أفقي" />
+          <img data-shot="shara2e7-slide4" src="../img/shara2e7-slide4-ar-dark.webp" srcset="../img/shara2e7-slide4-ar-dark.webp 1280w, ../img/shara2e7-slide4-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="720" loading="lazy" alt="شريحة الركاب حسب الوجهة بمخطط أعمدة أفقي" />
           <figcaption>
             <span>شريحة مقارنة الوجهات في «شرائح»</span>
             <span class="mono">Shara2e7 · Slide 4</span>
@@ -249,11 +261,11 @@
         </article><article class="info-card">
           <span class="info-card-num">02</span>
           <h3>تدرّب من أي شريحة</h3>
-          <p><span>اضغط <bdi class="ltr">Shift+F5</bdi> لتبدأ العرض من الشريحة التي تعدّلها الآن لا من البداية.</span></p>
+          <p><span>اضغط <bdi dir="ltr">Shift+F5</bdi> لتبدأ العرض من الشريحة التي تعدّلها الآن لا من البداية.</span></p>
         </article><article class="info-card">
           <span class="info-card-num">03</span>
           <h3>يعمل دون اتصال في قاعة العرض</h3>
-          <p><span>افتح ملف <bdi class="ltr">PPTX</bdi> من جهازك وقدّمه بثقة دون الحاجة إلى إنترنت أو حساب.</span></p>
+          <p><span>افتح ملف <bdi dir="ltr">PPTX</bdi> من جهازك وقدّمه بثقة دون الحاجة إلى إنترنت أو حساب.</span></p>
         </article>
         </div>
       </div>
@@ -268,11 +280,11 @@
         <div class="spec-grid">
           <div class="spec-card supported">
             <h3>ما يمكنك فتحه وحفظه</h3>
-            <dl class="spec-dl"><div class="spec-row"><dt>الفتح</dt><dd><span>عروض <bdi class="ltr">PPTX</bdi> وملفات <bdi class="ltr">ODP</bdi> على جهازك.</span></dd></div><div class="spec-row"><dt>الحفظ</dt><dd><span>يحفظ نسخة بصيغة <bdi class="ltr">PPTX</bdi>.</span></dd></div><div class="spec-row"><dt>العرض</dt><dd><span>وضع العرض بـ <bdi class="ltr">F5</bdi> و<bdi class="ltr">Shift+F5</bdi>، تخطّي الشرائح المخفية، وملاحظات المتحدث.</span></dd></div></dl>
+            <dl class="spec-dl"><div class="spec-row"><dt>الفتح</dt><dd><span>عروض <bdi dir="ltr">PPTX</bdi> وملفات <bdi dir="ltr">ODP</bdi> على جهازك.</span></dd></div><div class="spec-row"><dt>الحفظ</dt><dd><span>يحفظ نسخة بصيغة <bdi dir="ltr">PPTX</bdi>.</span></dd></div><div class="spec-row"><dt>العرض</dt><dd><span>وضع العرض بـ <bdi dir="ltr">F5</bdi> و<bdi dir="ltr">Shift+F5</bdi>، تخطّي الشرائح المخفية، وملاحظات المتحدث.</span></dd></div></dl>
           </div>
           <div class="spec-card limits">
             <h3>أمور يحسن معرفتها</h3>
-            <dl class="spec-dl"><div class="spec-row"><dt><span>شرائح <bdi class="ltr">ODP</bdi> والشرائح غير المدعومة</span></dt><dd><span>عند التحرير تظهر شرائح <bdi class="ltr">ODP</bdi> وشرائح <bdi class="ltr">PPTX</bdi> غير المدعومة على هيئة صور، فلا تُحرّر نصوصها مباشرة.</span></dd></div></dl>
+            <dl class="spec-dl"><div class="spec-row"><dt><span>شرائح <bdi dir="ltr">ODP</bdi> والشرائح غير المدعومة</span></dt><dd><span>عند التحرير تظهر شرائح <bdi dir="ltr">ODP</bdi> وشرائح <bdi dir="ltr">PPTX</bdi> غير المدعومة على هيئة صور، فلا تُحرّر نصوصها مباشرة.</span></dd></div></dl>
           </div>
         </div>
       </div>
@@ -297,26 +309,26 @@
         </div>
         <div class="timing-stack">
           <div class="timing-card">
-              <h3><span>ظهر أول محتوى من ملف <bdi class="ltr">PPTX</bdi> التجريبي (<bdi class="ltr">500</bdi> شريحة) بعد <bdi class="ltr">0.1</bdi> ثانية</span></h3>
+              <h3><span>ظهر أول محتوى من ملف <bdi dir="ltr">PPTX</bdi> التجريبي (<bdi dir="ltr">500</bdi> شريحة) بعد <bdi dir="ltr">0.1</bdi> ثانية</span></h3>
               <ul class="timing-bars"><li class="own">
                   <span class="program">شرائح</span>
                   <span class="track" aria-hidden="true"><span style="width:2.5000%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.1</bdi> ثانية</span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.1</bdi> ثانية</span></span>
                 </li><li>
-                  <span class="program"><span><bdi class="ltr">LibreOffice</bdi></span></span>
+                  <span class="program"><span><bdi dir="ltr">LibreOffice</bdi></span></span>
                   <span class="track" aria-hidden="true"><span style="width:71.2500%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">2.85</bdi> ثانية</span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">2.85</bdi> ثانية</span></span>
                 </li><li>
-                  <span class="program"><span><bdi class="ltr">ONLYOFFICE</bdi></span></span>
+                  <span class="program"><span><bdi dir="ltr">ONLYOFFICE</bdi></span></span>
                   <span class="track" aria-hidden="true"><span style="width:100.0000%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">4</bdi> ثانية</span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">4</bdi> ثانية</span></span>
                 </li></ul>
-              <p class="timing-method"><span>بعد تشغيل تمهيدي، شغّلنا كل برنامج 10 مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير. استخدمنا وضع العرض في <bdi class="ltr">LibreOffice</bdi>.</span></p>
+              <p class="timing-method"><span>بعد تشغيل تمهيدي، شغّلنا كل برنامج 10 مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير. استخدمنا وضع العرض في <bdi dir="ltr">LibreOffice</bdi>.</span></p>
             </div>
           <details class="timing-details">
             <summary>كيف قِسنا الوقت؟</summary>
-            <p><span>أجرينا الاختبار على جهاز يستضيفه <bdi class="ltr">GitHub</bdi> بنظام <bdi class="ltr">Ubuntu 24.04</bdi>. فحصنا مساحة المستند الرئيسية كل 50 مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط.</span></p>
-            <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary" rel="noopener noreferrer"><span>تقرير القياسات على <bdi class="ltr">GitHub</bdi></span></a>
+            <p><span>أجرينا الاختبار على جهاز يستضيفه <bdi dir="ltr">GitHub</bdi> بنظام <bdi dir="ltr">Ubuntu 24.04</bdi>. فحصنا مساحة المستند الرئيسية كل 50 مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط.</span></p>
+            <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary" rel="noopener noreferrer"><span>تقرير القياسات على <bdi dir="ltr">GitHub</bdi></span></a>
           </details>
         </div>
       </div>
@@ -326,42 +338,42 @@
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">تنزيل شرائح</span>
-          <h2><span>نزّل شرائح على جهازك (<bdi class="ltr">v0.1.9</bdi>)</span></h2>
+          <h2><span>نزّل شرائح على جهازك (<bdi dir="ltr">v0.1.9</bdi>)</span></h2>
           <p>اختر نظام تشغيل جهازك لتنزيل المثبّت مباشرة.</p>
         </div>
 
         <div class="dl-3">
           <article class="plat-card" id="card-windows">
               <div class="plat-top">
-                <span class="plat-name">Windows</span>
-                <span class="plat-arch">x64 · .exe</span>
+                <span class="plat-name"><bdi dir="ltr">Windows</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
-              <div class="plat-file mono">Shara2e7Setup-0.1.9-windows-x64.exe</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe"><span>تنزيل لنظام <bdi class="ltr">Windows</bdi> (39.1 ميجابايت)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">Shara2e7Setup-0.1.9-windows-x64.exe</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe"><span>تنزيل لنظام <bdi dir="ltr">Windows</bdi> (39.1 ميجابايت)</span></a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
-                <span class="plat-name">macOS</span>
-                <span class="plat-arch">arm64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Shara2e7-0.1.9-macos-arm64.tar.gz</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-macos-arm64.tar.gz"><span>تنزيل لنظام <bdi class="ltr">macOS</bdi> (17.4 ميجابايت)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">Shara2e7-0.1.9-macos-arm64.tar.gz</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-macos-arm64.tar.gz"><span>تنزيل لنظام <bdi dir="ltr">macOS</bdi> (17.4 ميجابايت)</span></a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
-                <span class="plat-name">Linux</span>
-                <span class="plat-arch">x64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Shara2e7-0.1.9-linux-x64.tar.gz</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-linux-x64.tar.gz"><span>تنزيل لنظام <bdi class="ltr">Linux</bdi> (20.5 ميجابايت)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">Shara2e7-0.1.9-linux-x64.tar.gz</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-linux-x64.tar.gz"><span>تنزيل لنظام <bdi dir="ltr">Linux</bdi> (20.5 ميجابايت)</span></a>
             </article>
         </div>
 
         <div class="dl-verify-bar">
-          <span><span>تحتاج التحقق من الملف أو قراءة ما تغيّر في <bdi class="ltr">v0.1.9</bdi>؟</span></span>
+          <span><span>تحتاج التحقق من الملف أو قراءة ما تغيّر في <bdi dir="ltr">v0.1.9</bdi>؟</span></span>
           <span>
             <a href="https://maktab.hamzalabs.dev/downloads/#verify">صفحة التنزيل والتحقق</a>
             ·
             <a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/tag/v0.1.9" rel="noopener noreferrer">ملاحظات الإصدار</a>
-             · <a href="https://github.com/Hamza-Labs-Core/Shara2e7/blob/v0.1.9/LICENSE" rel="noopener noreferrer"><span>رخصة <bdi class="ltr">MPL-2.0</bdi></span></a>
+             · <a href="https://github.com/Hamza-Labs-Core/Shara2e7/blob/v0.1.9/LICENSE" rel="noopener noreferrer"><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></a>
           </span>
         </div>
       </div>
@@ -374,8 +386,8 @@
           <h2>إجابات مباشرة</h2>
         </div>
         <div class="faq-list"><details class="faq-item" open>
-          <summary><span>ماذا يحدث عند فتح ملف <bdi class="ltr">ODP</bdi>؟</span></summary>
-          <div class="faq-body"><span>تُستورد شرائح <bdi class="ltr">ODP</bdi> على هيئة صور في وضع التحرير لتتمكّن من عرضها وتقديمها وحفظها ضمن <bdi class="ltr">PPTX</bdi>.</span></div>
+          <summary><span>ماذا يحدث عند فتح ملف <bdi dir="ltr">ODP</bdi>؟</span></summary>
+          <div class="faq-body"><span>تُستورد شرائح <bdi dir="ltr">ODP</bdi> على هيئة صور في وضع التحرير لتتمكّن من عرضها وتقديمها وحفظها ضمن <bdi dir="ltr">PPTX</bdi>.</span></div>
         </details><details class="faq-item">
           <summary>هل تظهر ملاحظات المتحدث للجمهور؟</summary>
           <div class="faq-body">لا، تبقى الملاحظات في نافذتك وحدك بينما يرى الجمهور الشريحة فقط.</div>
@@ -463,7 +475,7 @@
             <li><a href="https://jadawel.hamzalabs.dev/ar/">جداول — الجداول الحسابية</a></li>
             <li><a href="./">شرائح — العروض التقديمية</a></li>
             <li><a href="https://rosoom.hamzalabs.dev/ar/">رسوم — المخططات</a></li>
-            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi class="ltr">PDF</bdi></span></a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi dir="ltr">PDF</bdi></span></a></li>
             <li><a href="https://maktab.hamzalabs.dev/bareed/">بريد — البريد والتقويم</a></li>
           </ul>
         </div>
@@ -481,8 +493,8 @@
           <h3>المساعدة والمصدر</h3>
           <ul>
             <li><a href="https://maktab.hamzalabs.dev/help/">الأسئلة والاختصارات</a></li>
-            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi class="ltr">GitHub</bdi></span></a></li>
-            <li><span><span>رخصة <bdi class="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span></a></li>
+            <li><span><span>رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
           </ul>
         </div>
       </div>

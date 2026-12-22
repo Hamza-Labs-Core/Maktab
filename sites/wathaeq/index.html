@@ -5,7 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wathaeq — Read PDFs, search in Arabic, and watermark a copy</title>
   <meta name="description" content="Search Arabic text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Wathaeq — Read PDFs, search in Arabic, and watermark a copy" />
+  <meta property="og:description" content="Search Arabic text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched." />
+  <meta property="og:image" content="https://wathaeq.hamzalabs.dev/img/og-wathaeq-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://wathaeq.hamzalabs.dev/img/og-wathaeq-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/wathaeq.svg" />
+  <link rel="preload" as="image" href="img/wathaeq-ar-dark.webp" imagesrcset="img/wathaeq-ar-dark.webp 1280w, img/wathaeq-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
@@ -158,11 +167,14 @@
   </header>
   <main id="main">
 
-    <section class="hero">
-      <div class="container hero-grid">
+    <section class="hero" data-arabic-claim="true">
+      <div class="container hero-grid app-hero-grid">
         <div>
-          <div class="eyebrow">
-            PDF Viewer in Maktab · v0.1.8
+          <div class="app-hero-top">
+            <img class="app-hero-3d" src="img/icon3d-wathaeq-320.webp" srcset="img/icon3d-wathaeq-160.webp 160w, img/icon3d-wathaeq-320.webp 320w, img/icon3d-wathaeq-640.webp 640w" sizes="(max-width: 640px) 88px, 104px" width="320" height="289" alt="" />
+            <div class="eyebrow">
+              PDF Viewer in Maktab · v0.1.8
+            </div>
           </div>
           <h1>Wathaeq — Read PDFs, search in Arabic, and organize pages.</h1>
           <p class="hero-lead">Search Arabic text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched.</p>
@@ -174,10 +186,10 @@
         </div>
 
         <figure class="shot-frame">
-          <img data-shot="wathaeq" src="img/wathaeq-en-dark.webp" width="1280" height="800" alt="Wathaeq displaying a PDF document with page thumbnails and search" />
+          <img data-shot="wathaeq" data-shot-lang="ar" src="img/wathaeq-ar-dark.webp" srcset="img/wathaeq-ar-dark.webp 1280w, img/wathaeq-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Wathaeq displaying an Arabic PDF document with page thumbnails and Arabic search bar" />
           <figcaption>
-            <span>Reading and searching a PDF in Wathaeq</span>
-            <span class="mono">Wathaeq v0.1.8</span>
+            <span>Reading an Arabic PDF with thumbnails and Arabic search bar in Wathaeq</span>
+            <span class="mono"><bdi dir="ltr">Wathaeq v0.1.8</bdi></span>
           </figcaption>
         </figure>
       </div>
@@ -211,7 +223,7 @@
         </div>
       </div>
     </section>
-    <section class="section section-band">
+    <section class="section section-band" data-arabic-claim="true">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">Search & night reading</span>
@@ -220,9 +232,9 @@
           <ul class="feat-list"><li>Rotate sideways scanned pages effortlessly.</li><li>Page organizer to reorder or remove extra pages in the saved copy.</li><li>Runs locally on your device without uploading contracts.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="wathaeq-detail" src="img/wathaeq-detail-en-dark.webp" width="1280" height="800" loading="lazy" alt="Close-up of the Arabic search bar, zoom controls, and document page in Wathaeq" />
+          <img data-shot="wathaeq-detail" data-shot-lang="ar" src="img/wathaeq-detail-ar-dark.webp" srcset="img/wathaeq-detail-ar-dark.webp 1280w, img/wathaeq-detail-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" loading="lazy" alt="Close-up of the Arabic search bar (بحث في المستند), zoom controls, and Arabic PDF document text in Wathaeq" />
           <figcaption>
-            <span>Zoomed search bar, controls, and document text in Wathaeq</span>
+            <span>Zoomed Arabic search bar, controls, and Arabic document text in Wathaeq</span>
             <span class="mono">Wathaeq · Detail</span>
           </figcaption>
         </figure>
@@ -267,31 +279,31 @@
         </div>
         <div class="timing-stack">
           <div class="timing-card">
-              <h3><span>Wathaeq showed the first content of our 2,000-page PDF in <bdi class="ltr">0.1 s</bdi></span></h3>
+              <h3><span>Wathaeq showed the first content of our 2,000-page PDF in <bdi dir="ltr">0.1 s</bdi></span></h3>
               <ul class="timing-bars"><li class="own">
                   <span class="program">Wathaeq</span>
                   <span class="track" aria-hidden="true"><span style="width:12.6263%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.1 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.1 s</bdi></span></span>
                 </li><li>
                   <span class="program">qpdfview</span>
                   <span class="track" aria-hidden="true"><span style="width:37.8788%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.3 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.3 s</bdi></span></span>
                 </li></ul>
               <p class="timing-method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready.</p>
             </div><p class="timing-context">In an earlier run on a one-page PDF, Wathaeq and qpdfview differed by less than one 50 ms sampling interval.</p><div class="timing-card">
-              <h3><span>Wathaeq exported our 20-page PDF to PNG in <bdi class="ltr">0.184 s</bdi></span></h3>
+              <h3><span>Wathaeq exported our 20-page PDF to PNG in <bdi dir="ltr">0.184 s</bdi></span></h3>
               <ul class="timing-bars"><li>
                   <span class="program">MuPDF</span>
                   <span class="track" aria-hidden="true"><span style="width:19.8232%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.157 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.157 s</bdi></span></span>
                 </li><li class="own">
                   <span class="program">Wathaeq</span>
                   <span class="track" aria-hidden="true"><span style="width:23.2323%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.184 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.184 s</bdi></span></span>
                 </li><li>
                   <span class="program">Poppler</span>
                   <span class="track" aria-hidden="true"><span style="width:100.0000%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.792 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.792 s</bdi></span></span>
                 </li></ul>
               <p class="timing-method">Separate Linux job measuring the median time to export all 20 pages of a synthetic PDF.</p>
             </div>
@@ -315,24 +327,24 @@
         <div class="dl-3">
           <article class="plat-card" id="card-windows">
               <div class="plat-top">
-                <span class="plat-name">Windows</span>
-                <span class="plat-arch">x64 · .exe</span>
+                <span class="plat-name"><bdi dir="ltr">Windows</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
-              <div class="plat-file mono">WathaeqSetup-0.1.8-windows-x64.exe</div>
+              <div class="plat-file mono"><bdi dir="ltr">WathaeqSetup-0.1.8-windows-x64.exe</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/WathaeqSetup-0.1.8-windows-x64.exe">Download for Windows (37.1 MB)</a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
-                <span class="plat-name">macOS</span>
-                <span class="plat-arch">arm64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Wathaeq-0.1.8-macos-arm64.tar.gz</div>
+              <div class="plat-file mono"><bdi dir="ltr">Wathaeq-0.1.8-macos-arm64.tar.gz</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/Wathaeq-0.1.8-macos-arm64.tar.gz">Download for macOS (15.0 MB)</a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
-                <span class="plat-name">Linux</span>
-                <span class="plat-arch">x64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Wathaeq-0.1.8-linux-x64.tar.gz</div>
+              <div class="plat-file mono"><bdi dir="ltr">Wathaeq-0.1.8-linux-x64.tar.gz</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/Wathaeq-0.1.8-linux-x64.tar.gz">Download for Linux (19.4 MB)</a>
             </article>
         </div>

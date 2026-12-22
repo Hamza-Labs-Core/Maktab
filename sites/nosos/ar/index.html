@@ -5,7 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>نصوص — اكتب مستنداتك بالعربية والإنجليزية</title>
   <meta name="description" content="افتح ملفات DOCX وODT على جهازك دون حساب ودون اتصال، واضبط اتجاه كل فقرة على حدة، واحفظ بصيغة DOCX أو صدّر النص." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="نصوص — اكتب مستنداتك بالعربية والإنجليزية" />
+  <meta property="og:description" content="افتح ملفات DOCX وODT على جهازك دون حساب ودون اتصال، واضبط اتجاه كل فقرة على حدة، واحفظ بصيغة DOCX أو صدّر النص." />
+  <meta property="og:image" content="https://nosos.hamzalabs.dev/img/og-nosos-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://nosos.hamzalabs.dev/img/og-nosos-ar.png" />
   <link rel="icon" type="image/svg+xml" href="../img/nosos.svg" />
+  <link rel="preload" as="image" href="../img/nosos-ar-dark.webp" imagesrcset="../img/nosos-ar-dark.webp 1280w, ../img/nosos-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
   <link rel="stylesheet" href="../site.css" />
 </head>
@@ -159,32 +168,35 @@
   <main id="main">
 
     <section class="hero">
-      <div class="container hero-grid">
+      <div class="container hero-grid app-hero-grid">
         <div>
-          <div class="eyebrow">
-            <span>المستندات في حزمة «مكتب» · <bdi class="ltr">v0.1.10</bdi></span>
+          <div class="app-hero-top">
+            <img class="app-hero-3d" src="../img/icon3d-nosos-320.webp" srcset="../img/icon3d-nosos-160.webp 160w, ../img/icon3d-nosos-320.webp 320w, ../img/icon3d-nosos-640.webp 640w" sizes="(max-width: 640px) 88px, 104px" width="320" height="289" alt="" />
+            <div class="eyebrow">
+              <span>المستندات في حزمة «مكتب» · <bdi dir="ltr">v0.1.10</bdi></span>
+            </div>
           </div>
           <h1>نصوص — اكتب بلغتين في صفحة واحدة.</h1>
-          <p class="hero-lead"><span>افتح ملفات <bdi class="ltr">DOCX</bdi> و<bdi class="ltr">ODT</bdi> على جهازك دون حساب ودون اتصال، واضبط اتجاه كل فقرة على حدة، واحفظ بصيغة <bdi class="ltr">DOCX</bdi> أو صدّر النص.</span></p>
+          <p class="hero-lead"><span>افتح ملفات <bdi dir="ltr">DOCX</bdi> و<bdi dir="ltr">ODT</bdi> على جهازك دون حساب ودون اتصال، واضبط اتجاه كل فقرة على حدة، واحفظ بصيغة <bdi dir="ltr">DOCX</bdi> أو صدّر النص.</span></p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Nosos" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/NososSetup-0.1.10-windows-x64.exe"><span>تنزيل نصوص لنظام <bdi class="ltr">Windows</bdi> (39.6 ميجابايت)</span></a>
+            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Nosos" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/NososSetup-0.1.10-windows-x64.exe"><span>تنزيل نصوص لنظام <bdi dir="ltr">Windows</bdi> (39.6 ميجابايت)</span></a>
             <a class="btn btn-secondary" href="#download">كل الأنظمة</a>
           </div>
-          <ul class="hero-facts"><li>يعمل على جهازك دون اتصال</li><li>اتجاه مستقل لكل فقرة</li><li><span>رخصة <bdi class="ltr">MPL-2.0</bdi></span></li><li><span><bdi class="ltr"><bdi class="ltr">Windows</bdi> · <bdi class="ltr">macOS</bdi> · <bdi class="ltr">Linux</bdi></bdi></span></li></ul>
+          <ul class="hero-facts"><li>يعمل على جهازك دون اتصال</li><li>اتجاه مستقل لكل فقرة</li><li><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></li><li><span><bdi dir="ltr">Windows · macOS · Linux</bdi></span></li></ul>
         </div>
 
         <figure class="shot-frame">
-          <img data-shot="nosos" src="../img/nosos-ar-dark.webp" width="1280" height="800" alt="تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار اتجاه الفقرة والمحاذاة" />
+          <img data-shot="nosos" src="../img/nosos-ar-dark.webp" srcset="../img/nosos-ar-dark.webp 1280w, ../img/nosos-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار اتجاه الفقرة والمحاذاة" />
           <figcaption>
             <span>تقرير «دار الخزف» في «نصوص» مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة</span>
-            <span class="mono">Nosos v0.1.10</span>
+            <span class="mono"><bdi dir="ltr">Nosos v0.1.10</bdi></span>
           </figcaption>
         </figure>
       </div>
     </section>
 
     
-    <section class="section section-band" id="features">
+    <section class="section section-band" id="features" data-arabic-claim="true">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">صفحة منسّقة باللغتين</span>
@@ -192,8 +204,8 @@
           <p>اكتب الفقرة العربية من اليمين وأضف إليها ملخّصًا أو عنوانًا بالإنجليزية من اليسار في الصفحة نفسها، مع جدول واضح واقتباس مميّز وتعداد نقطي.</p>
           <ul class="feat-list"><li>اتجاه مستقل لكل فقرة بين اليمين واليسار دون إفساد بقية الصفحة.</li><li>مخطط مستند مرقّم ومصغّرات صفحات للتنقّل بين أقسام التقرير.</li><li>ورقة داكنة مريحة للقراءة ليلًا مع زر للتبديل إلى صفحة بيضاء عند الحاجة.</li></ul>
         </div>
-        <figure class="shot-frame feat-media">
-          <img data-shot="nosos-report" src="../img/nosos-report-ar-dark.webp" width="1240" height="1120" loading="lazy" alt="صفحة تقرير دار الخزف النهائية بجدول المبيعات حسب الفرع" />
+        <figure class="shot-frame feat-media shot-closeup" style="--shot-max-w: 800px;">
+          <img data-shot="nosos-report" data-shot-lang="ar" data-max-display-w="800" src="../img/nosos-report-ar-dark.webp" srcset="../img/nosos-report-ar-dark.webp 1240w, ../img/nosos-report-ar-dark@2x.webp 2480w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1240" height="1200" loading="lazy" alt="صفحة تقرير دار الخزف النهائية بجدول المبيعات حسب الفرع" />
           <figcaption>
             <span>التقرير النهائي داخل «نصوص» مع الجدول والعناوين</span>
             <span class="mono">Nosos · DOCX</span>
@@ -214,12 +226,12 @@
           <p>بدّل قوائم التطبيق بين العربية والإنجليزية في أي وقت، ويبقى مستندك واتجاه فقراته كما كتبته.</p>
         </article><article class="info-card">
           <span class="info-card-num">02</span>
-          <h3><span>تصدير النص بصيغة <bdi class="ltr">Markdown</bdi> أو <bdi class="ltr">HTML</bdi></span></h3>
-          <p><span>استخرج كلمات التقرير وحدها بصيغة <bdi class="ltr">Markdown</bdi> أو <bdi class="ltr">HTML</bdi> أو كنص عادي دون تخطيط الصفحات.</span></p>
+          <h3><span>تصدير النص بصيغة <bdi dir="ltr">Markdown</bdi> أو <bdi dir="ltr">HTML</bdi></span></h3>
+          <p><span>استخرج كلمات التقرير وحدها بصيغة <bdi dir="ltr">Markdown</bdi> أو <bdi dir="ltr">HTML</bdi> أو كنص عادي دون تخطيط الصفحات.</span></p>
         </article><article class="info-card">
           <span class="info-card-num">03</span>
-          <h3><span>أوامر سريعة عبر <bdi class="ltr">Ctrl+K</bdi></span></h3>
-          <p><span>اضغط <bdi class="ltr">Ctrl+K</bdi> وابحث عن الأمر الذي تريده، واستخدم <bdi class="ltr">F12</bdi> للحفظ باسم مع اختصارات التنسيق المعتادة.</span></p>
+          <h3><span>أوامر سريعة عبر <bdi dir="ltr">Ctrl+K</bdi></span></h3>
+          <p><span>اضغط <bdi dir="ltr">Ctrl+K</bdi> وابحث عن الأمر الذي تريده، واستخدم <bdi dir="ltr">F12</bdi> للحفظ باسم مع اختصارات التنسيق المعتادة.</span></p>
         </article><article class="info-card">
           <span class="info-card-num">04</span>
           <h3>ملفاتك تبقى على جهازك</h3>
@@ -238,11 +250,11 @@
         <div class="spec-grid">
           <div class="spec-card supported">
             <h3>ما يمكنك فتحه وحفظه</h3>
-            <dl class="spec-dl"><div class="spec-row"><dt>الفتح</dt><dd><span>ملفات <bdi class="ltr">DOCX</bdi> و<bdi class="ltr">ODT</bdi> على جهازك دون اتصال.</span></dd></div><div class="spec-row"><dt>الحفظ</dt><dd><span>يحفظ المستند بصيغة <bdi class="ltr">DOCX</bdi>.</span></dd></div><div class="spec-row"><dt>تصدير النص</dt><dd><span>يصدّر النص بصيغة <bdi class="ltr">Markdown</bdi> أو <bdi class="ltr">HTML</bdi> أو نص عادي.</span></dd></div><div class="spec-row"><dt>التحديث</dt><dd>محدّث مدمج يتصل بالإنترنت عند جلب تحديث فقط.</dd></div></dl>
+            <dl class="spec-dl"><div class="spec-row"><dt>الفتح</dt><dd><span>ملفات <bdi dir="ltr">DOCX</bdi> و<bdi dir="ltr">ODT</bdi> على جهازك دون اتصال.</span></dd></div><div class="spec-row"><dt>الحفظ</dt><dd><span>يحفظ المستند بصيغة <bdi dir="ltr">DOCX</bdi>.</span></dd></div><div class="spec-row"><dt>تصدير النص</dt><dd><span>يصدّر النص بصيغة <bdi dir="ltr">Markdown</bdi> أو <bdi dir="ltr">HTML</bdi> أو نص عادي.</span></dd></div><div class="spec-row"><dt>التحديث</dt><dd>محدّث مدمج يتصل بالإنترنت عند جلب تحديث فقط.</dd></div></dl>
           </div>
           <div class="spec-card limits">
             <h3>أمور يحسن معرفتها</h3>
-            <dl class="spec-dl"><div class="spec-row"><dt><span>ملفات <bdi class="ltr">ODT</bdi></span></dt><dd><span>بعض ملفات <bdi class="ltr">ODT</bdi> المعقّدة قد لا تتحوّل كما هي؛ راجع النسخة المحفوظة بصيغة <bdi class="ltr">DOCX</bdi> قبل إرسالها.</span></dd></div><div class="spec-row"><dt>تصدير النص</dt><dd><span>تصدير <bdi class="ltr">Markdown</bdi> و<bdi class="ltr">HTML</bdi> والنص العادي يحفظ الكلمات وحدها دون تخطيط الصفحات.</span></dd></div></dl>
+            <dl class="spec-dl"><div class="spec-row"><dt><span>ملفات <bdi dir="ltr">ODT</bdi></span></dt><dd><span>بعض ملفات <bdi dir="ltr">ODT</bdi> المعقّدة قد لا تتحوّل كما هي؛ راجع النسخة المحفوظة بصيغة <bdi dir="ltr">DOCX</bdi> قبل إرسالها.</span></dd></div><div class="spec-row"><dt>تصدير النص</dt><dd><span>تصدير <bdi dir="ltr">Markdown</bdi> و<bdi dir="ltr">HTML</bdi> والنص العادي يحفظ الكلمات وحدها دون تخطيط الصفحات.</span></dd></div></dl>
           </div>
         </div>
       </div>
@@ -267,26 +279,26 @@
         </div>
         <div class="timing-stack">
           <div class="timing-card">
-              <h3><span>ظهر أول محتوى من ملف <bdi class="ltr">DOCX</bdi> التجريبي (<bdi class="ltr">6,000</bdi> فقرة) بعد <bdi class="ltr">0.4</bdi> ثانية</span></h3>
+              <h3><span>ظهر أول محتوى من ملف <bdi dir="ltr">DOCX</bdi> التجريبي (<bdi dir="ltr">6,000</bdi> فقرة) بعد <bdi dir="ltr">0.4</bdi> ثانية</span></h3>
               <ul class="timing-bars"><li class="own">
                   <span class="program">نصوص</span>
                   <span class="track" aria-hidden="true"><span style="width:14.2857%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.4</bdi> ثانية</span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.4</bdi> ثانية</span></span>
                 </li><li>
-                  <span class="program"><span><bdi class="ltr">LibreOffice</bdi></span></span>
+                  <span class="program"><span><bdi dir="ltr">LibreOffice</bdi></span></span>
                   <span class="track" aria-hidden="true"><span style="width:39.2857%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">1.1</bdi> ثانية</span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">1.1</bdi> ثانية</span></span>
                 </li><li>
-                  <span class="program"><span><bdi class="ltr">ONLYOFFICE</bdi></span></span>
+                  <span class="program"><span><bdi dir="ltr">ONLYOFFICE</bdi></span></span>
                   <span class="track" aria-hidden="true"><span style="width:100.0000%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">2.8</bdi> ثانية</span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">2.8</bdi> ثانية</span></span>
                 </li></ul>
-              <p class="timing-method"><span>بعد تشغيل تمهيدي، شغّلنا كل برنامج 10 مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير. استخدمنا وضع العرض في <bdi class="ltr">LibreOffice</bdi>.</span></p>
+              <p class="timing-method"><span>بعد تشغيل تمهيدي، شغّلنا كل برنامج 10 مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير. استخدمنا وضع العرض في <bdi dir="ltr">LibreOffice</bdi>.</span></p>
             </div>
           <details class="timing-details">
             <summary>كيف قِسنا الوقت؟</summary>
-            <p><span>أجرينا الاختبار على جهاز يستضيفه <bdi class="ltr">GitHub</bdi> بنظام <bdi class="ltr">Ubuntu 24.04</bdi>. فحصنا مساحة المستند الرئيسية كل 50 مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط.</span></p>
-            <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary" rel="noopener noreferrer"><span>تقرير القياسات على <bdi class="ltr">GitHub</bdi></span></a>
+            <p><span>أجرينا الاختبار على جهاز يستضيفه <bdi dir="ltr">GitHub</bdi> بنظام <bdi dir="ltr">Ubuntu 24.04</bdi>. فحصنا مساحة المستند الرئيسية كل 50 مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط.</span></p>
+            <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary" rel="noopener noreferrer"><span>تقرير القياسات على <bdi dir="ltr">GitHub</bdi></span></a>
           </details>
         </div>
       </div>
@@ -296,42 +308,42 @@
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">تنزيل نصوص</span>
-          <h2><span>نزّل نصوص على جهازك (<bdi class="ltr">v0.1.10</bdi>)</span></h2>
+          <h2><span>نزّل نصوص على جهازك (<bdi dir="ltr">v0.1.10</bdi>)</span></h2>
           <p>اختر نظام تشغيل جهازك لتنزيل المثبّت مباشرة.</p>
         </div>
 
         <div class="dl-3">
           <article class="plat-card" id="card-windows">
               <div class="plat-top">
-                <span class="plat-name">Windows</span>
-                <span class="plat-arch">x64 · .exe</span>
+                <span class="plat-name"><bdi dir="ltr">Windows</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
-              <div class="plat-file mono">NososSetup-0.1.10-windows-x64.exe</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/NososSetup-0.1.10-windows-x64.exe"><span>تنزيل لنظام <bdi class="ltr">Windows</bdi> (39.6 ميجابايت)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">NososSetup-0.1.10-windows-x64.exe</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/NososSetup-0.1.10-windows-x64.exe"><span>تنزيل لنظام <bdi dir="ltr">Windows</bdi> (39.6 ميجابايت)</span></a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
-                <span class="plat-name">macOS</span>
-                <span class="plat-arch">arm64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Nosos-0.1.10-macos-arm64.tar.gz</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-macos-arm64.tar.gz"><span>تنزيل لنظام <bdi class="ltr">macOS</bdi> (17.9 ميجابايت)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">Nosos-0.1.10-macos-arm64.tar.gz</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-macos-arm64.tar.gz"><span>تنزيل لنظام <bdi dir="ltr">macOS</bdi> (17.9 ميجابايت)</span></a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
-                <span class="plat-name">Linux</span>
-                <span class="plat-arch">x64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Nosos-0.1.10-linux-x64.tar.gz</div>
-              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-linux-x64.tar.gz"><span>تنزيل لنظام <bdi class="ltr">Linux</bdi> (21.6 ميجابايت)</span></a>
+              <div class="plat-file mono"><bdi dir="ltr">Nosos-0.1.10-linux-x64.tar.gz</bdi></div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-linux-x64.tar.gz"><span>تنزيل لنظام <bdi dir="ltr">Linux</bdi> (21.6 ميجابايت)</span></a>
             </article>
         </div>
 
         <div class="dl-verify-bar">
-          <span><span>تحتاج التحقق من الملف أو قراءة ما تغيّر في <bdi class="ltr">v0.1.10</bdi>؟</span></span>
+          <span><span>تحتاج التحقق من الملف أو قراءة ما تغيّر في <bdi dir="ltr">v0.1.10</bdi>؟</span></span>
           <span>
             <a href="https://maktab.hamzalabs.dev/downloads/#verify">صفحة التنزيل والتحقق</a>
             ·
             <a href="https://github.com/Hamza-Labs-Core/Nosos/releases/tag/v0.1.10" rel="noopener noreferrer">ملاحظات الإصدار</a>
-             · <a href="https://github.com/Hamza-Labs-Core/Nosos/blob/v0.1.10/LICENSE" rel="noopener noreferrer"><span>رخصة <bdi class="ltr">MPL-2.0</bdi></span></a>
+             · <a href="https://github.com/Hamza-Labs-Core/Nosos/blob/v0.1.10/LICENSE" rel="noopener noreferrer"><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></a>
           </span>
         </div>
       </div>
@@ -344,11 +356,11 @@
           <h2>إجابات مباشرة</h2>
         </div>
         <div class="faq-list"><details class="faq-item" open>
-          <summary><span>هل يفتح «نصوص» ملفات <bdi class="ltr">DOCX</bdi> و<bdi class="ltr">ODT</bdi> دون اتصال؟</span></summary>
+          <summary><span>هل يفتح «نصوص» ملفات <bdi dir="ltr">DOCX</bdi> و<bdi dir="ltr">ODT</bdi> دون اتصال؟</span></summary>
           <div class="faq-body">نعم، تفتح ملفاتك المحلية وتعدّلها وتحفظها دون حساب ودون اتصال.</div>
         </details><details class="faq-item">
-          <summary><span>هل يحفظ تصدير <bdi class="ltr">Markdown</bdi> أو <bdi class="ltr">HTML</bdi> شكل الصفحة؟</span></summary>
-          <div class="faq-body"><span>لا، هذه الصيغ تستخرج النص وحده. للاحتفاظ بتنسيق المستند كاملًا احفظه بصيغة <bdi class="ltr">DOCX</bdi>.</span></div>
+          <summary><span>هل يحفظ تصدير <bdi dir="ltr">Markdown</bdi> أو <bdi dir="ltr">HTML</bdi> شكل الصفحة؟</span></summary>
+          <div class="faq-body"><span>لا، هذه الصيغ تستخرج النص وحده. للاحتفاظ بتنسيق المستند كاملًا احفظه بصيغة <bdi dir="ltr">DOCX</bdi>.</span></div>
         </details><details class="faq-item">
           <summary>كيف أبدّل بين الصفحة الداكنة والصفحة البيضاء؟</summary>
           <div class="faq-body">في المظهر الداكن يوجد زر «صفحة بيضاء» في الشريط العلوي للتبديل بنقرة واحدة.</div>
@@ -433,7 +445,7 @@
             <li><a href="https://jadawel.hamzalabs.dev/ar/">جداول — الجداول الحسابية</a></li>
             <li><a href="https://shara2e7.hamzalabs.dev/ar/">شرائح — العروض التقديمية</a></li>
             <li><a href="https://rosoom.hamzalabs.dev/ar/">رسوم — المخططات</a></li>
-            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi class="ltr">PDF</bdi></span></a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi dir="ltr">PDF</bdi></span></a></li>
             <li><a href="https://maktab.hamzalabs.dev/bareed/">بريد — البريد والتقويم</a></li>
           </ul>
         </div>
@@ -451,8 +463,8 @@
           <h3>المساعدة والمصدر</h3>
           <ul>
             <li><a href="https://maktab.hamzalabs.dev/help/">الأسئلة والاختصارات</a></li>
-            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi class="ltr">GitHub</bdi></span></a></li>
-            <li><span><span>رخصة <bdi class="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span></a></li>
+            <li><span><span>رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
           </ul>
         </div>
       </div>

@@ -4,8 +4,10 @@ import json
 import re
 import sys
 from pathlib import Path
+from PIL import Image
 
 from downloads import DATA, SITE
+from pictures import PICTURES
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -13,6 +15,7 @@ IMG_SRC = HERE / "img"
 SITES_DIR = REPO / "sites"
 
 MEASUREMENTS = json.loads((HERE / "measurements.json").read_text(encoding="utf-8"))
+ARTWORK_3D = json.loads((HERE / "artwork3d.json").read_text(encoding="utf-8"))
 
 APPS_META = [
     {
@@ -123,23 +126,22 @@ APPS_BY_SLUG = {a["slug"]: a for a in APPS_META}
 STANDALONE_SLUGS = ("nosos", "jadawel", "shara2e7", "rosoom", "wathaeq")
 
 
+_LATIN_TOKEN = r"\.?[A-Za-z](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*"
+_CONT_TOKEN = r"[A-Za-z0-9](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*"
+_LATIN_RUN_RE = re.compile(rf"(?<![A-Za-z0-9_])({_LATIN_TOKEN}(?:(?: | · ){_CONT_TOKEN})*)")
+
+
 def iso(ar_text: str) -> str:
     parts = re.split(r"(<[^>]+>)", ar_text)
     for i, part in enumerate(parts):
         if not part or part.startswith("<"):
             continue
-        parts[i] = re.sub(
-            r"(?<![A-Za-z0-9_])(\.?[A-Za-z](?:[A-Za-z0-9+/_:-]|\.(?=[A-Za-z0-9+/_:-]))*)",
-            r'<bdi class="ltr">\1</bdi>',
-            part,
-        )
+        parts[i] = _LATIN_RUN_RE.sub(r'<bdi dir="ltr">\1</bdi>', part)
     return "".join(parts)
 
 
 def make_tr(fixed_lang: str | None):
     def tr(ar: str, en: str, isolate_ar: bool = True) -> str:
-        if isolate_ar:
-            ar = ar.replace("Windows · macOS · Linux", '<bdi class="ltr">Windows · macOS · Linux</bdi>')
         a = iso(ar) if isolate_ar else ar
         if fixed_lang == "ar":
             return f"<span>{a}</span>" if "<" in a else a
@@ -173,38 +175,56 @@ def head_script(fixed_lang: str | None) -> str:
 
 
 class RouteCtx:
-    def __init__(self, active: str, prefix: str = "", fixed_lang: str | None = None, standalone_slug: str | None = None):
+    def __init__(
+        self,
+        active: str,
+        prefix: str = "",
+        fixed_lang: str | None = None,
+        standalone_slug: str | None = None,
+        preview: bool = False,
+    ):
         self.active = active
         self.prefix = prefix
         self.fixed_lang = fixed_lang
         self.standalone_slug = standalone_slug
+        self.preview = preview
         self.tr = make_tr(fixed_lang)
 
     @property
     def home_href(self) -> str:
+        if self.preview:
+            return "index.html"
         if self.standalone_slug:
             return "https://maktab.hamzalabs.dev/" + ("?lang=en" if self.fixed_lang == "en" else "")
         return self.prefix or "./"
 
     @property
     def web_href(self) -> str:
+        if self.preview:
+            return "web.html"
         if self.standalone_slug:
             return "https://maktab.hamzalabs.dev/web/" + ("?lang=en" if self.fixed_lang == "en" else "")
         return f"{self.prefix}web/"
 
     @property
     def downloads_href(self) -> str:
+        if self.preview:
+            return "downloads.html"
         if self.standalone_slug:
             return "https://maktab.hamzalabs.dev/downloads/" + ("?lang=en" if self.fixed_lang == "en" else "")
         return f"{self.prefix}downloads/"
 
     @property
     def help_href(self) -> str:
+        if self.preview:
+            return "help.html"
         if self.standalone_slug:
             return "https://maktab.hamzalabs.dev/help/" + ("?lang=en" if self.fixed_lang == "en" else "")
         return f"{self.prefix}help/"
 
     def app_href(self, slug: str) -> str:
+        if self.preview:
+            return f"{slug}.html"
         if self.standalone_slug:
             if slug == self.standalone_slug:
                 return "./"
@@ -404,7 +424,18 @@ def render_footer(ctx: RouteCtx) -> str:
   </footer>"""
 
 
-def wrap_html(ctx: RouteCtx, body_cls: str, title_ar: str, title_en: str, desc_ar: str, desc_en: str, icon: str, main_html: str) -> str:
+def wrap_html(
+    ctx: RouteCtx,
+    body_cls: str,
+    title_ar: str,
+    title_en: str,
+    desc_ar: str,
+    desc_en: str,
+    icon: str,
+    main_html: str,
+    og_image: str | None = None,
+    preload_html: str = "",
+) -> str:
     lang = ctx.fixed_lang or "ar"
     direction = "ltr" if lang == "en" else "rtl"
     title = title_en if lang == "en" else title_ar
@@ -416,8 +447,15 @@ def wrap_html(ctx: RouteCtx, body_cls: str, title_ar: str, title_en: str, desc_a
     else:
         body_attrs.append(f'data-title-ar="{title_ar}"')
         body_attrs.append(f'data-title-en="{title_en}"')
+    if ctx.preview:
+        body_attrs.append('data-preview-mode="1"')
     if p:
         body_attrs.append(f'data-asset-prefix="{p}"')
+
+    host = f"https://{ctx.standalone_slug}.hamzalabs.dev" if ctx.standalone_slug else "https://maktab.hamzalabs.dev"
+    og_file = og_image or (f"og-{ctx.standalone_slug}-{lang}.png" if ctx.standalone_slug else "og-maktab.png")
+    og_url = f"{host}/img/{og_file}"
+    preload_line = f"\n  {preload_html}" if preload_html else ""
 
     return f"""<!DOCTYPE html>
 <html lang="{lang}" dir="{direction}" data-theme="dark">
@@ -426,7 +464,15 @@ def wrap_html(ctx: RouteCtx, body_cls: str, title_ar: str, title_en: str, desc_a
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{title}</title>
   <meta name="description" content="{desc}" />
-  <link rel="icon" type="image/svg+xml" href="{p}img/{icon}.svg" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="{title}" />
+  <meta property="og:description" content="{desc}" />
+  <meta property="og:image" content="{og_url}" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="{og_url}" />
+  <link rel="icon" type="image/svg+xml" href="{p}img/{icon}.svg" />{preload_line}
   {head_script(ctx.fixed_lang)}
   <link rel="stylesheet" href="{p}site.css" />
 </head>
@@ -444,7 +490,7 @@ def wrap_html(ctx: RouteCtx, body_cls: str, title_ar: str, title_en: str, desc_a
 
 def seconds_bi(ms: int) -> tuple[str, str]:
     val = f"{ms / 1000:.3f}".rstrip("0").rstrip(".")
-    return f'<bdi class="ltr">{val}</bdi> ثانية', f'<bdi class="ltr">{val} s</bdi>'
+    return f'<bdi dir="ltr">{val}</bdi> ثانية', f'<bdi dir="ltr">{val} s</bdi>'
 
 
 def render_measurements(ctx: RouteCtx, app_key: str) -> str:
@@ -465,15 +511,15 @@ def render_measurements(ctx: RouteCtx, app_key: str) -> str:
         ar_t, en_t = seconds_bi(c["ms"][app_key])
         unit_en, unit_ar = c["unit"]
         qty_en = f'{count}-{unit_en.removesuffix("s")}'
-        size_ar = f'(<bdi class="ltr">{count}</bdi> {unit_ar})'
+        size_ar = f'(<bdi dir="ltr">{count}</bdi> {unit_ar})'
         if "export" in c:
             target = c["export"]
-            title_ar = f'صدّر تطبيق «{ar_app[app_key]}» ملف <bdi class="ltr">{fmt}</bdi> التجريبي كاملًا {size_ar} إلى <bdi class="ltr">{target}</bdi> في {ar_t}'
+            title_ar = f'صدّر تطبيق «{ar_app[app_key]}» ملف <bdi dir="ltr">{fmt}</bdi> التجريبي كاملًا {size_ar} إلى <bdi dir="ltr">{target}</bdi> في {ar_t}'
             title_en = f'{app_key} exported our {qty_en} {fmt} to {target} in {en_t}'
-            method_ar = f'الزمن الوسيط لتصدير الملف التجريبي كاملًا (<bdi class="ltr">{count}</bdi> صفحة) في مهمة مستقلة على لينكس.'
+            method_ar = f'الزمن الوسيط لتصدير الملف التجريبي كاملًا (<bdi dir="ltr">{count}</bdi> صفحة) في مهمة مستقلة على لينكس.'
             method_en = f'Separate Linux job measuring the median time to export all {count} pages of a synthetic PDF.'
         else:
-            sample_ar = f'ملف <bdi class="ltr">{fmt}</bdi> التجريبي {size_ar}'
+            sample_ar = f'ملف <bdi dir="ltr">{fmt}</bdi> التجريبي {size_ar}'
             if c.get("first_sample") == app_key:
                 title_ar = f'ظهر أول محتوى من {sample_ar} عند أول قياس ({ar_t})'
                 title_en = f'{app_key} showed the first content of our {qty_en} {fmt} diagram at the first check ({en_t})'
@@ -483,12 +529,12 @@ def render_measurements(ctx: RouteCtx, app_key: str) -> str:
             method_ar = f'بعد تشغيل تمهيدي، شغّلنا كل برنامج {runs} مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير.'
             method_en = f'Median of {runs} warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready.'
             if "LibreOffice" in c["ms"]:
-                method_ar += ' استخدمنا وضع العرض في <bdi class="ltr">LibreOffice</bdi>.'
+                method_ar += ' استخدمنا وضع العرض في <bdi dir="ltr">LibreOffice</bdi>.'
                 method_en += ' LibreOffice ran in view mode.'
 
         rows = []
         for prog, ms in c["ms"].items():
-            p_ar = ar_app.get(prog, f'<bdi class="ltr">{prog}</bdi>')
+            p_ar = ar_app.get(prog, f'<bdi dir="ltr">{prog}</bdi>')
             p_en = prog
             v_ar, v_en = seconds_bi(ms)
             if prog == c.get("first_sample"):
@@ -512,12 +558,12 @@ def render_measurements(ctx: RouteCtx, app_key: str) -> str:
         )
 
     if app_key == "Wathaeq":
-        caveat_ar = f'في اختبار سابق لملف <bdi class="ltr">PDF</bdi> من صفحة واحدة، كان الفارق بين «وثائق» و<bdi class="ltr">qpdfview</bdi> أقل من فترة قياس واحدة ({sample} مللي ثانية).'
+        caveat_ar = f'في اختبار سابق لملف <bdi dir="ltr">PDF</bdi> من صفحة واحدة، كان الفارق بين «وثائق» و<bdi dir="ltr">qpdfview</bdi> أقل من فترة قياس واحدة ({sample} مللي ثانية).'
         caveat_en = f'In an earlier run on a one-page PDF, Wathaeq and qpdfview differed by less than one {sample} ms sampling interval.'
         blocks.insert(1, f'<p class="timing-context">{tr(caveat_ar, caveat_en, False)}</p>')
 
     details_ar = (
-        f'أجرينا الاختبار على جهاز يستضيفه <bdi class="ltr">GitHub</bdi> بنظام <bdi class="ltr">Ubuntu 24.04</bdi>. '
+        f'أجرينا الاختبار على جهاز يستضيفه <bdi dir="ltr">GitHub</bdi> بنظام <bdi dir="ltr">Ubuntu 24.04</bdi>. '
         f'فحصنا مساحة المستند الرئيسية كل {sample} مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. '
         f'إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط.'
     )
@@ -527,7 +573,7 @@ def render_measurements(ctx: RouteCtx, app_key: str) -> str:
         f'Window sizes and default zoom varied. Compare only programs showing the same file.'
     )
     if app_key == "Wathaeq":
-        details_ar += f' وشمل قياس تصدير صور <bdi class="ltr">PNG</bdi> بدقة {dpi} نقطة في البوصة بدء الأمر وترميز الصور وكتابتها وانتهاء الأمر.'
+        details_ar += f' وشمل قياس تصدير صور <bdi dir="ltr">PNG</bdi> بدقة {dpi} نقطة في البوصة بدء الأمر وترميز الصور وكتابتها وانتهاء الأمر.'
         details_en += f' The separate {dpi} dpi PNG job included command startup, encoding, writing and exit.'
 
     return f"""
@@ -566,10 +612,10 @@ def render_app_downloads(ctx: RouteCtx, app_key: str, dl: dict) -> str:
         cards.append(
             f"""<article class="plat-card" id="card-{os_key}">
               <div class="plat-top">
-                <span class="plat-name">{plat_name}</span>
-                <span class="plat-arch">{arch_label}</span>
+                <span class="plat-name"><bdi dir="ltr">{plat_name}</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">{arch_label}</bdi></span>
               </div>
-              <div class="plat-file mono">{fname}</div>
+              <div class="plat-file mono"><bdi dir="ltr">{fname}</bdi></div>
               <a class="btn btn-primary" href="{f['url']}">{tr(f"تنزيل لنظام {plat_name} ({mb} ميجابايت)", f"Download for {plat_name} ({mb} MB)")}</a>
             </article>"""
         )
@@ -648,12 +694,86 @@ def render_siblings(ctx: RouteCtx, current_slug: str, dl: dict) -> str:
     </section>"""
 
 
-def img_tag(ctx: RouteCtx, shot: str, alt_ar: str, alt_en: str, w: int = 1280, h: int = 800, lazy: bool = True) -> str:
-    lang = ctx.fixed_lang or "ar"
-    alt = alt_en if lang == "en" else alt_ar
+def build_shot_meta() -> dict[str, dict]:
+    meta: dict[str, dict] = {}
+    for shot, spec in PICTURES.items():
+        p1 = IMG_SRC / f"{shot}-ar-dark.webp"
+        if p1.is_file():
+            with Image.open(p1) as im1:
+                w1, h1 = im1.size
+        else:
+            w1, h1 = spec["w"], spec["h"]
+        p2 = IMG_SRC / f"{shot}-ar-dark@2x.webp"
+        w2 = None
+        if p2.is_file():
+            with Image.open(p2) as im2:
+                w2 = im2.size[0]
+        entry: dict = {"w1": w1, "h1": h1, "w2": w2, "alwaysAr": bool(spec["always_ar"])}
+        if spec.get("max_display_w"):
+            entry["maxDisplayW"] = spec["max_display_w"]
+        meta[shot] = entry
+    return meta
+
+
+def shot_sizes_attr(shot: str, slot: str) -> str:
+    cap = PICTURES.get(shot, {}).get("max_display_w")
+    if slot == "card":
+        return "(max-width: 640px) calc(100vw - 32px), (max-width: 1024px) calc(50vw - 36px), 390px"
+    if slot == "job":
+        job_cap = cap or 1080
+        return f"(max-width: {job_cap + 72}px) calc(100vw - 32px), {job_cap}px"
+    hero_cap = min(700, cap) if cap else 700
+    return f"(max-width: 960px) calc(100vw - 32px), {hero_cap}px"
+
+
+def frame_closeup_attrs(shot: str, base_cls: str = "shot-frame", extra_style: str = "") -> str:
+    spec = PICTURES.get(shot, {})
+    cap = spec.get("max_display_w")
+    cls = f"{base_cls} shot-closeup" if spec.get("closeup") else base_cls
+    styles = []
+    if extra_style:
+        styles.append(extra_style.rstrip(";"))
+    if cap:
+        styles.append(f"--shot-max-w: {cap}px")
+    style_attr = f' style="{"; ".join(styles)};"' if styles else ""
+    return f'class="{cls}"{style_attr}'
+
+
+def icon3d_tag(ctx: RouteCtx, slug: str, cls: str, sizes_attr: str, alt: str = "", lazy: bool = False) -> str:
+    info = ARTWORK_3D[slug]
+    p = ctx.prefix
+    srcset = ", ".join(f"{p}img/{s['file']} {s['w']}w" for s in info["sizes"])
+    default_s = info["sizes"][1]  # 320w default
     load = ' loading="lazy"' if lazy else ""
+    return f'<img class="{cls}" src="{p}img/{default_s["file"]}" srcset="{srcset}" sizes="{sizes_attr}" width="{default_s["w"]}" height="{default_s["h"]}"{load} alt="{alt}" />'
+
+
+def img_tag(
+    ctx: RouteCtx,
+    shot: str,
+    alt_ar: str,
+    alt_en: str,
+    w: int | None = None,
+    h: int | None = None,
+    lazy: bool = True,
+    slot: str = "split",
+    force_ar: bool = False,
+) -> str:
+    meta = build_shot_meta().get(shot, {"w1": w or 1280, "h1": h or 800, "w2": None, "alwaysAr": False})
+    w1, h1, w2 = meta["w1"], meta["h1"], meta["w2"]
+    locked_ar = force_ar or bool(meta["alwaysAr"])
+    page_lang = ctx.fixed_lang or "ar"
+    shot_lang = "ar" if locked_ar else page_lang
+    alt = alt_en if page_lang == "en" else alt_ar
+    load = ' loading="lazy"' if lazy else ' fetchpriority="high"'
     data_alts = "" if ctx.fixed_lang else f' data-alt-ar="{alt_ar}" data-alt-en="{alt_en}"'
-    return f'<img data-shot="{shot}"{data_alts} src="{ctx.prefix}img/{shot}-{lang}-dark.webp" width="{w}" height="{h}"{load} alt="{alt}" />'
+    lang_attr = ' data-shot-lang="ar"' if locked_ar else ""
+    cap = meta.get("maxDisplayW")
+    cap_attr = f' data-max-display-w="{cap}"' if cap else ""
+    src1 = f"{ctx.prefix}img/{shot}-{shot_lang}-dark.webp"
+    srcset = f"{src1} {w1}w, {ctx.prefix}img/{shot}-{shot_lang}-dark@2x.webp {w2}w" if w2 else f"{src1} {w1}w"
+    sizes = shot_sizes_attr(shot, slot)
+    return f'<img data-shot="{shot}"{lang_attr}{cap_attr}{data_alts} src="{src1}" srcset="{srcset}" sizes="{sizes}" width="{w1}" height="{h1}"{load} alt="{alt}" />'
 
 
 APP_PAGES = [
@@ -690,12 +810,11 @@ APP_PAGES = [
                     ("ورقة داكنة مريحة للقراءة ليلًا مع زر للتبديل إلى صفحة بيضاء عند الحاجة.", "Dark page view in dark mode, plus a one-click white page toggle."),
                 ],
                 "shot": "nosos-report",
-                "w": 1240,
-                "h": 1120,
+                "arabic_claim": True,
                 "alt_ar": "صفحة تقرير دار الخزف النهائية بجدول المبيعات حسب الفرع",
-                "alt_en": "Finished Loom Yard quarterly report page with studio bookings table",
+                "alt_en": "Finished Arabic right-to-left report page in Nosos (دار الخزف / Clay Studio) with English subtitle, table, and callout",
                 "cap_ar": "التقرير النهائي داخل «نصوص» مع الجدول والعناوين",
-                "cap_en": "Finished report page rendered in Nosos",
+                "cap_en": "Arabic right-to-left report page with English subtitle, table, and callout in Nosos",
                 "cap_tag": "Nosos · DOCX",
             },
         ],
@@ -737,10 +856,10 @@ APP_PAGES = [
         "key": "Jadawel",
         "slug": "jadawel",
         "cards_first": True,
-        "title_ar": "جداول — أوراق عمل من اليمين وتقويم أم القرى",
-        "title_en": "Jadawel — Right-to-left sheets with Umm al-Qura dates",
-        "h1_ar": "جداول — تابع الأرقام من اليمين وبالتاريخ الهجري.",
-        "h1_en": "Jadawel — Track figures right to left with Hijri dates.",
+        "title_ar": "جداول — أوراق عمل من اليمين إلى اليسار",
+        "title_en": "Jadawel — Right-to-left spreadsheets",
+        "h1_ar": "جداول — تابع الأرقام من اليمين إلى اليسار.",
+        "h1_en": "Jadawel — Track figures right to left.",
         "lead_ar": "اضبط اتجاه كل ورقة عمل على حدة، واعرض التواريخ بتقويم أم القرى، واستخدم شريط الصيغ وتجميد الأجزاء، واحفظ ملفات XLSX على جهازك.",
         "lead_en": "Set each sheet's direction independently, display dates in the Umm al-Qura calendar, use formulas and frozen panes, and save XLSX workbooks locally.",
         "facts": [
@@ -749,10 +868,11 @@ APP_PAGES = [
             ("رخصة MPL-2.0", "MPL-2.0 open source"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
-        "hero_alt_ar": "نافذة تطبيق جداول تعرض جدول مبيعات الفروع مع تحديد أخضر للخلية E15 وشريط الصيغة وأزرار صيغة وتنسيق الرقم وتاريخ هجري ومجموع التحديد ومتوسطه",
-        "hero_alt_en": "Jadawel showing branch sales with green selection on cell E15, the =SUM(E4:E14) formula bar, named toolbar buttons, and selection sum and average in the status bar",
-        "hero_cap_ar": "مبيعات الفروع في «جداول» مع التحديد الأخضر وأزرار التنسيق ومجموع التحديد ومتوسطه في الشريط السفلي",
-        "hero_cap_en": "Branch sales in Jadawel with green selection, named toolbar buttons, and selection sum and average below",
+        "hero_arabic_claim": True,
+        "hero_alt_ar": "نافذة تطبيق جداول تعرض جدول مبيعات الفروع من اليمين إلى اليسار مع تحديد أخضر للخلية E15 وشريط الصيغة وأزرار صيغة وتنسيق الرقم وتاريخ هجري ومجموع التحديد ومتوسطه",
+        "hero_alt_en": "Arabic right-to-left branch sales sheet in Jadawel with column A on the right, green selection on E15, the =SUM(E4:E14) formula bar, Hijri date button, and sum and average below",
+        "hero_cap_ar": "مبيعات الفروع من اليمين إلى اليسار في «جداول» مع التحديد الأخضر وأزرار التنسيق ومجموع التحديد ومتوسطه",
+        "hero_cap_en": "Arabic right-to-left branch sales sheet in Jadawel with column A on the right, green selection, named toolbar buttons, and sum and average below",
         "more_h_ar": "الأعمدة والتاريخ الهجري والبحث",
         "more_h_en": "Columns, Hijri dates, and search",
         "cards": [
@@ -824,10 +944,11 @@ APP_PAGES = [
             ("رخصة MPL-2.0", "MPL-2.0 open source"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
-        "hero_alt_ar": "تطبيق شرائح يعرض شريحة نتائج الربع الثالث مع قائمة الشرائح وملاحظات المتحدث",
-        "hero_alt_en": "Shara2e7 showing a quarterly results slide deck with six slides and speaker notes",
+        "hero_arabic_claim": True,
+        "hero_alt_ar": "تطبيق شرائح يعرض شريحة نتائج الربع الثالث من اليمين إلى اليسار مع قائمة الشرائح وملاحظات المتحدث",
+        "hero_alt_en": "Arabic right-to-left quarterly results slide deck in Shara2e7 with six slides and speaker notes",
         "hero_cap_ar": "محرّر «شرائح» مع قائمة الشرائح الست وشريط ملاحظات المتحدث",
-        "hero_cap_en": "Shara2e7 editor with six slides and the speaker notes bar",
+        "hero_cap_en": "Arabic right-to-left deck in Shara2e7 with six slides and the speaker notes bar",
         "splits": [
             {
                 "k_ar": "شرائح الأرقام والنتائج",
@@ -842,12 +963,11 @@ APP_PAGES = [
                     ("احفظ عرضك بصيغة PPTX على جهازك دون اتصال.", "Save your deck as PPTX locally without an internet connection."),
                 ],
                 "shot": "shara2e7-slide2",
-                "w": 1280,
-                "h": 720,
+                "arabic_claim": True,
                 "alt_ar": "شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام",
-                "alt_en": "Evening service slide with three metric cards",
+                "alt_en": "Arabic right-to-left evening service slide in Shara2e7 with three metric cards",
                 "cap_ar": "شريحة حصيلة الرحلات المسائية في «شرائح»",
-                "cap_en": "Evening service metrics slide in Shara2e7",
+                "cap_en": "Arabic right-to-left evening service metrics slide in Shara2e7",
                 "cap_tag": "Shara2e7 · Slide 2",
             },
             {
@@ -926,9 +1046,9 @@ APP_PAGES = [
         "key": "Rosoom",
         "slug": "rosoom",
         "title_ar": "رسوم — ارسم مسارات العمل والموافقات بالعربية",
-        "title_en": "Rosoom — Draw Arabic and English workflows cleanly",
+        "title_en": "Rosoom — Draw Arabic and English workflows",
         "h1_ar": "رسوم — ارسم مسارات العمل بأسهم وتسميات عربية.",
-        "h1_en": "Rosoom — Draw Arabic and English workflows cleanly.",
+        "h1_en": "Rosoom — Draw Arabic and English workflows.",
         "lead_ar": "ارسم مخططات الموافقات والإجراءات من اليمين إلى اليسار بأسهم منحنية وطبقات ومحاذاة ذكية، واحفظ ملفات .drawio أو صدّر SVG وPNG.",
         "lead_en": "Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG.",
         "facts": [
@@ -937,10 +1057,11 @@ APP_PAGES = [
             ("تصدير SVG وPNG", "SVG & PNG export"),
             ("رخصة MPL-2.0", "MPL-2.0 open source"),
         ],
+        "hero_arabic_claim": True,
         "hero_alt_ar": "تطبيق رسوم يعرض مخطط اعتماد العقود بأسهم منحنية وتسميات عربية وطبقات",
-        "hero_alt_en": "Rosoom showing a Contract approval workflow with curved connectors, layers, and properties",
+        "hero_alt_en": "Arabic right-to-left contract approval workflow in Rosoom with curved connectors, Arabic labels, and layers",
         "hero_cap_ar": "مخطط اعتماد العقود في «رسوم» مع الطبقات والمحاذاة الذكية",
-        "hero_cap_en": "Contract approval workflow in Rosoom with layers and smart guides",
+        "hero_cap_en": "Arabic right-to-left contract approval workflow in Rosoom with layers and smart guides",
         "splits": [
             {
                 "k_ar": "تسميات القرار والتفاصيل",
@@ -955,10 +1076,11 @@ APP_PAGES = [
                     ("موصلات منحنية ومحاذاة ذكية تحافظ على استقامة الأشكال تلقائيًا.", "Curved bezier connectors and smart guides keep shapes aligned."),
                 ],
                 "shot": "rosoom-detail",
+                "arabic_claim": True,
                 "alt_ar": "عرض مقرّب لمساري المراجعة القانونية والمالية وسهم القرار في تطبيق رسوم",
-                "alt_en": "Zoomed-in view of Legal review, Budget check, and decision connectors in Rosoom",
+                "alt_en": "Zoomed-in Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors",
                 "cap_ar": "تفاصيل مساري المراجعة وأسهم القرار عند التكبير في «رسوم»",
-                "cap_en": "Zoomed-in detail of review stages and decision connectors in Rosoom",
+                "cap_en": "Zoomed Arabic review stages and نعم / إعادة decision connectors in Rosoom",
                 "cap_tag": "Rosoom · 174% zoom",
             },
         ],
@@ -1011,10 +1133,11 @@ APP_PAGES = [
             ("رخصة MPL-2.0", "MPL-2.0 open source"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
+        "hero_arabic_claim": True,
         "hero_alt_ar": "تطبيق وثائق يعرض ملف PDF عربيًا مع المصغّرات وشريط البحث",
-        "hero_alt_en": "Wathaeq displaying a PDF document with page thumbnails and search",
-        "hero_cap_ar": "قراءة مستند PDF والبحث فيه داخل «وثائق»",
-        "hero_cap_en": "Reading and searching a PDF in Wathaeq",
+        "hero_alt_en": "Wathaeq displaying an Arabic PDF document with page thumbnails and Arabic search bar",
+        "hero_cap_ar": "قراءة مستند PDF والبحث فيه بالعربية داخل «وثائق»",
+        "hero_cap_en": "Reading an Arabic PDF with thumbnails and Arabic search bar in Wathaeq",
         "more_h_ar": "البحث والعلامة المائية والاقتصاص",
         "more_h_en": "Search, watermarks, and cropping",
         "cards": [
@@ -1037,10 +1160,11 @@ APP_PAGES = [
                     ("يعمل على جهازك دون رفع عقودك أو ملفاتك إلى الإنترنت.", "Runs locally on your device without uploading contracts."),
                 ],
                 "shot": "wathaeq-detail",
+                "arabic_claim": True,
                 "alt_ar": "لقطة مقرّبة لشريط البحث العربي وأدوات التكبير ونص المستند في تطبيق وثائق",
-                "alt_en": "Close-up of the Arabic search bar, zoom controls, and document page in Wathaeq",
+                "alt_en": "Close-up of the Arabic search bar (بحث في المستند), zoom controls, and Arabic PDF document text in Wathaeq",
                 "cap_ar": "شريط البحث العربي وأدوات التكبير ونص المستند المقرّب في «وثائق»",
-                "cap_en": "Zoomed search bar, controls, and document text in Wathaeq",
+                "cap_en": "Zoomed Arabic search bar, controls, and Arabic document text in Wathaeq",
                 "cap_tag": "Wathaeq · Detail",
             },
         ],
@@ -1166,7 +1290,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
         h = sp.get("h", 800)
         splits_html.append(
             f"""
-    <section class="section {band}"{' id="features"' if idx == 0 and not cfg.get('cards_first') else ''}>
+    <section class="section {band}"{' id="features"' if idx == 0 and not cfg.get('cards_first') else ''}{' data-arabic-claim="true"' if sp.get('arabic_claim') else ''}>
       <div class="container feature-split{flip}">
         <div class="feat-copy">
           <span class="section-kicker">{tr(sp['k_ar'], sp['k_en'])}</span>
@@ -1174,8 +1298,8 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
           <p>{tr(sp['p_ar'], sp['p_en'])}</p>
           <ul class="feat-list">{bullets}</ul>
         </div>
-        <figure class="shot-frame feat-media">
-          {img_tag(ctx, sp['shot'], sp['alt_ar'], sp['alt_en'], w, h, True)}
+        <figure {frame_closeup_attrs(sp['shot'], "shot-frame feat-media")}>
+          {img_tag(ctx, sp['shot'], sp['alt_ar'], sp['alt_en'], lazy=True, slot="split", force_ar=bool(sp.get('arabic_claim')))}
           <figcaption>
             <span>{tr(sp['cap_ar'], sp['cap_en'])}</span>
             <span class="mono">{sp['cap_tag']}</span>
@@ -1230,11 +1354,14 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
     hero_facts = "".join(f"<li>{tr(ar_f, en_f)}</li>" for ar_f, en_f in cfg["facts"])
 
     main_html = f"""
-    <section class="hero">
-      <div class="container hero-grid">
+    <section class="hero"{' data-arabic-claim="true"' if cfg.get('hero_arabic_claim') else ''}>
+      <div class="container hero-grid app-hero-grid">
         <div>
-          <div class="eyebrow">
-            {tr(f"{a['ar_role']} في حزمة «مكتب» · {tag}", f"{a['en_role']} in Maktab · {tag}")}
+          <div class="app-hero-top">
+            {icon3d_tag(ctx, slug, "app-hero-3d", "(max-width: 640px) 88px, 104px", alt="", lazy=False)}
+            <div class="eyebrow">
+              {tr(f"{a['ar_role']} في حزمة «مكتب» · {tag}", f"{a['en_role']} in Maktab · {tag}")}
+            </div>
           </div>
           <h1>{tr(cfg['h1_ar'], cfg['h1_en'])}</h1>
           <p class="hero-lead">{tr(cfg['lead_ar'], cfg['lead_en'])}</p>
@@ -1246,10 +1373,10 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
         </div>
 
         <figure class="shot-frame">
-          {img_tag(ctx, slug, cfg['hero_alt_ar'], cfg['hero_alt_en'], 1280, cfg.get('hero_h', 800), False)}
+          {img_tag(ctx, slug, cfg['hero_alt_ar'], cfg['hero_alt_en'], lazy=False, slot="hero", force_ar=bool(cfg.get('hero_arabic_claim')))}
           <figcaption>
             <span>{tr(cfg['hero_cap_ar'], cfg['hero_cap_en'])}</span>
-            <span class="mono">{key} {tag}</span>
+            <span class="mono"><bdi dir="ltr">{key} {tag}</bdi></span>
           </figcaption>
         </figure>
       </div>
@@ -1301,21 +1428,27 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
 
     {render_siblings(ctx, slug, dl)}"""
 
-    return wrap_html(ctx, f"app-{slug}", cfg["title_ar"], cfg["title_en"], cfg["lead_ar"], cfg["lead_en"], slug, main_html)
+    hero_meta = build_shot_meta().get(slug, {"w1": 1280, "w2": None})
+    hero_lang = "ar" if cfg.get("hero_arabic_claim") else (ctx.fixed_lang or "ar")
+    hero_src1 = f"{ctx.prefix}img/{slug}-{hero_lang}-dark.webp"
+    hero_srcset = f"{hero_src1} {hero_meta['w1']}w, {ctx.prefix}img/{slug}-{hero_lang}-dark@2x.webp {hero_meta['w2']}w" if hero_meta.get("w2") else f"{hero_src1} {hero_meta['w1']}w"
+    preload = f'<link rel="preload" as="image" href="{hero_src1}" imagesrcset="{hero_srcset}" imagesizes="{shot_sizes_attr(slug, "hero")}" />'
+    og_file = f"og-{slug}-{ctx.fixed_lang or 'ar'}.png"
+    return wrap_html(ctx, f"app-{slug}", cfg["title_ar"], cfg["title_en"], cfg["lead_ar"], cfg["lead_en"], slug, main_html, og_image=og_file, preload_html=preload)
 
 
-def render_home_html(dl: dict) -> str:
-    ctx = RouteCtx("index", prefix="")
+def render_home_html(dl: dict, preview: bool = False) -> str:
+    ctx = RouteCtx("index", prefix="", preview=preview)
     tr = ctx.tr
     app_cards = []
     for a in APPS_META:
         tag = dl["apps"][a["key"]]["tag"]
-        fmts = "".join(f'<span class="format-tag code">{f}</span>' for f in a["formats"])
+        fmts = "".join(f'<span class="format-tag code"><bdi dir="ltr">{f}</bdi></span>' for f in a["formats"])
         h_attr = 803 if a["slug"] == "bareed" else 800
         app_cards.append(
             f"""<a class="app-hub-card" href="{ctx.app_href(a['slug'])}"{ctx.app_link_attrs(a['slug'])} style="--app-color: {a['color']}; --app-text: {a['text_color']};">
               <div class="app-hub-thumb">
-                {img_tag(ctx, a['slug'], f"نافذة تطبيق {a['ar']}", f"{a['en']} window", 1280, h_attr, True)}
+                {img_tag(ctx, a['slug'], f"نافذة تطبيق {a['ar']}", f"{a['en']} window", lazy=True, slot="card")}
               </div>
               <div class="app-hub-body">
                 <div class="app-hub-top">
@@ -1336,29 +1469,29 @@ def render_home_html(dl: dict) -> str:
         )
 
     jobs = [
-        ("report", "nosos", "nosos-report", 1240, 1120, "تقرير عربي وإنجليزي", "An Arabic & English report",
+        ("report", "nosos", "nosos-report", True, "تقرير عربي وإنجليزي", "An Arabic & English report",
          "تقرير مبيعات يجمع العربية والإنجليزية في الصفحة نفسها", "A quarterly report with Arabic and English on one page",
          "اضبط اتجاه كل فقرة على حدة، وأضف الجداول والاقتباسات والعناوين الجانبية في «نصوص» ثم احفظه بصيغة DOCX.",
          "Set direction per paragraph, add tables and callouts in Nosos, and save straight to DOCX.",
-         "صفحة تقرير دار الخزف في تطبيق نصوص", "Finished report page rendered in Nosos", "Nosos · DOCX"),
-        ("sales", "jadawel", "jadawel-detail", 1024, 700, "جدول مبيعات الفروع", "A branch sales sheet",
+         "صفحة تقرير دار الخزف بالعربية والإنجليزية في تطبيق نصوص", "Arabic right-to-left report with English subtitle rendered in Nosos", "Nosos · DOCX"),
+        ("sales", "jadawel", "jadawel-detail", True, "جدول مبيعات الفروع", "A branch sales sheet",
          "مبيعات الفروع من اليمين إلى اليسار مع الصيغ والمجاميع", "Branch sales laid out right to left with formulas and totals",
          "يبدأ العمود A من اليمين مع صيغ الجمع والأزرار الواضحة للتنسيق والتاريخ الهجري والعملة، وتحديد أخضر يوضح الخلية النشطة ومجموع التحديد ومتوسطه.",
          "Column A starts on the right with SUM formulas, named buttons for formatting, Hijri dates, and currency, green selection, and selection sum and average below.",
-         "النافذة المدمجة لجدول مبيعات الفروع في تطبيق جداول مع شريط الصيغة والخلية الخضراء E15 والمجموع والمتوسط", "Compact view of branch sales in Jadawel showing the SUM formula bar, green E15 cell, and sum and average", "Jadawel · XLSX"),
-        ("deck", "shara2e7", "shara2e7-slide2", 1280, 720, "عرض تقديمي للنتائج", "A quarterly results deck",
+         "النافذة المدمجة لجدول مبيعات الفروع بالعربية في تطبيق جداول مع شريط الصيغة والخلية الخضراء E15 والمجموع والمتوسط", "Arabic right-to-left branch sales sheet in Jadawel showing column A on the right, the SUM formula bar, green E15 cell, and sum and average", "Jadawel · XLSX"),
+        ("deck", "shara2e7", "shara2e7-slide2", True, "عرض تقديمي للنتائج", "A quarterly results deck",
          "شرائح عربية للأرقام والنتائج من اليمين إلى اليسار", "Arabic data slides laid out right to left",
          "ابنِ شرائحك بالعربية ورتّب بطاقات الأرقام والقوائم من اليمين، ثم اضغط F5 ليرى الجمهور الشريحة وحدها.",
          "Build right-to-left metric cards and bullet lists, then press F5 so the room sees only the slide.",
-         "شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام في تطبيق شرائح", "Evening service slide with three metric cards in Shara2e7", "Shara2e7 · PPTX"),
-        ("contract", "wathaeq", "wathaeq-detail", 1280, 800, "عقد بصيغة PDF", "A PDF contract",
+         "شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام في تطبيق شرائح", "Arabic right-to-left evening service slide with three metric cards in Shara2e7", "Shara2e7 · PPTX"),
+        ("contract", "wathaeq", "wathaeq-detail", True, "عقد بصيغة PDF", "A PDF contract",
          "راجع العقد وابحث فيه بالعربية وضع علامة مائية على نسخة", "Review a contract, search in Arabic, and watermark a copy",
          "ابحث عن أي بند عربي داخل ملف PDF، ودوّر الصفحات أو ضع علامة مائية واحفظ نسخة مستقلة تبقي الأصل كما هو.",
          "Search Arabic clauses inside any selectable PDF, rotate pages or add a watermark, and save a separate copy.",
-         "لقطة مقرّبة لشريط البحث ونص عقد التوريد في تطبيق وثائق", "Close-up of the Arabic search bar and supply contract text in Wathaeq", "Wathaeq · PDF"),
+         "لقطة مقرّبة لشريط البحث ونص عقد التوريد بالعربية في تطبيق وثائق", "Close-up of the Arabic search bar and Arabic supply contract PDF in Wathaeq", "Wathaeq · PDF"),
     ]
     job_tabs_html, job_panels_html = [], []
-    for idx, (jid, slug, shot, sw, sh, ar_tab, en_tab, ar_h, en_h, ar_p, en_p, ar_alt, en_alt, tag) in enumerate(jobs):
+    for idx, (jid, slug, shot, arabic_claim, ar_tab, en_tab, ar_h, en_h, ar_p, en_p, ar_alt, en_alt, tag) in enumerate(jobs):
         a = APPS_BY_SLUG[slug]
         job_tabs_html.append(
             f"""<button type="button" class="job-tab" role="tab" aria-selected="{'true' if idx == 0 else 'false'}" data-job="{jid}">
@@ -1367,7 +1500,7 @@ def render_home_html(dl: dict) -> str:
             </button>"""
         )
         job_panels_html.append(
-            f"""<div class="job-panel" role="tabpanel" data-job-panel="{jid}"{'' if idx == 0 else ' hidden'}>
+            f"""<div class="job-panel" role="tabpanel" data-job-panel="{jid}"{' data-arabic-claim="true"' if arabic_claim else ''}{'' if idx == 0 else ' hidden'}>
               <div class="job-header">
                 <div class="job-copy" style="--job-color: {a['color']};">
                   <h3>{tr(ar_h, en_h)}</h3>
@@ -1375,8 +1508,8 @@ def render_home_html(dl: dict) -> str:
                 </div>
                 <a class="btn btn-app" style="--app-btn: {a['btn_color']};" href="{ctx.app_href(slug)}"{ctx.app_link_attrs(slug)}>{tr("تعرّف على " + a['ar'], "Explore " + a['en'], False)}</a>
               </div>
-              <figure class="shot-frame job-frame" style="--frame-accent: {a['color']};">
-                {img_tag(ctx, shot, ar_alt, en_alt, sw, sh, True)}
+              <figure {frame_closeup_attrs(shot, "shot-frame job-frame", f"--frame-accent: {a['color']}")}>
+                {img_tag(ctx, shot, ar_alt, en_alt, lazy=True, slot="job", force_ar=arabic_claim)}
                 <figcaption>
                   <span>{tr(ar_tab, en_tab)}</span>
                   <span class="mono">{tag}</span>
@@ -1385,6 +1518,10 @@ def render_home_html(dl: dict) -> str:
             </div>"""
         )
 
+    cluster_icons = "\n".join(
+        icon3d_tag(ctx, s, f"hero-cluster-icon ic-{s}", "(max-width: 760px) 32vw, 220px", alt="", lazy=False)
+        for s in ("shara2e7", "rosoom", "wathaeq", "nosos", "bareed", "jadawel")
+    )
     main_html = f"""
     <section class="hero">
       <div class="container hero-grid">
@@ -1395,7 +1532,7 @@ def render_home_html(dl: dict) -> str:
           <h1>{tr("ستة تطبيقات مكتبية كُتبت للعربية من البداية.", "Six desktop office apps built for Arabic from the start.", False)}</h1>
           <p class="hero-lead">{tr("اكتب التقارير، احسب الأرقام، قدّم الشرائح، ارسم المخططات، راجع ملفات PDF، وأدر بريدك. تطبيقات الملفات الخمسة تعمل على جهازك دون حساب ودون اتصال، ويتصل «بريد» بحسابات البريد التي تستخدمها.", "Write reports, track spreadsheets, present decks, draw diagrams, review PDFs, and manage email. The five document apps work offline with no account; Bareed connects to the mail accounts you already have.")}</p>
           <div class="hero-ctas">
-            <a class="btn btn-primary" href="downloads/">{tr("تنزيل تطبيقات مكتب", "Download Maktab", False)}</a>
+            <a class="btn btn-primary" href="{ctx.downloads_href}">{tr("تنزيل تطبيقات مكتب", "Download Maktab", False)}</a>
           </div>
           <ul class="hero-facts">
             <li>{tr("تطبيقات الملفات الخمسة دون حساب ودون اتصال", "Five document apps work offline, no account")}</li>
@@ -1404,7 +1541,17 @@ def render_home_html(dl: dict) -> str:
           </ul>
         </div>
 
-        <div class="stage-wrap">
+        <div class="hero-art-box">
+          <div class="hero-cluster" role="img" aria-label="أيقونات تطبيقات مكتب الستة ثلاثية الأبعاد: شرائح ورسوم ووثائق ونصوص وبريد وجداول" data-aria-ar="أيقونات تطبيقات مكتب الستة ثلاثية الأبعاد: شرائح ورسوم ووثائق ونصوص وبريد وجداول" data-aria-en="The six Maktab 3D app icons: Shara2e7, Rosoom, Wathaeq, Nosos, Bareed, and Jadawel">
+            {cluster_icons}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="live-stage">
+      <div class="container">
+        <div class="stage-wrap live-stage-wrap">
           <figure class="stage-frame" id="hero-stage" style="--stage-accent: var(--app-nosos); --stage-text: var(--text-nosos);">
             <div class="stage-bar">
               <span class="stage-app-id">
@@ -1415,7 +1562,7 @@ def render_home_html(dl: dict) -> str:
               <a class="stage-app-link" id="stage-link" href="{ctx.app_href('nosos')}" data-app-site="nosos">{tr("تعرّف على نصوص", "Explore Nosos", False)}</a>
             </div>
             <div class="stage-screen">
-              <img id="stage-img" src="img/nosos-ar-dark.webp" width="1280" height="800" alt="نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة" />
+              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 1280w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة" />
             </div>
             <figcaption class="stage-caption" id="stage-caption">
               مستندات DOCX وODT بمخطط مرقّم وأزرار مستقلة لاتجاه الفقرة والمحاذاة والجداول.
@@ -1429,7 +1576,7 @@ def render_home_html(dl: dict) -> str:
       </div>
     </section>
 
-    <section class="section section-band" id="apps">
+    <section class="section section-base" id="apps">
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("التطبيقات الستة", "Six apps", False)}</span>
@@ -1440,7 +1587,7 @@ def render_home_html(dl: dict) -> str:
       </div>
     </section>
 
-    <section class="section section-base" id="jobs">
+    <section class="section section-band" id="jobs">
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("من داخل التطبيقات", "Inside the apps", False)}</span>
@@ -1452,7 +1599,7 @@ def render_home_html(dl: dict) -> str:
       </div>
     </section>
 
-    <section class="section section-band" id="web">
+    <section class="section section-base" id="web">
       <div class="container">
         <div class="web-callout">
           <div>
@@ -1460,7 +1607,7 @@ def render_home_html(dl: dict) -> str:
             <h2>{tr("مكتب على الويب: حرّر في المتصفح وشارك مستندك", "Maktab on the web: edit in your browser and share a document", False)}</h2>
             <p>{tr("افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف PDF في المتصفح دون تثبيت شيء، وقدّم شرائحك في نافذة مستقلة، وشارك مستندًا واحدًا برابط محمي بكلمة مرور وتاريخ انتهاء، وابحث بالعربية والإنجليزية، وابدأ من قالب جاهز.", "Edit documents, spreadsheets, decks, diagrams, and PDFs in a browser without installing anything, present to a separate audience window, share a document by password-protected expiring link, search in Arabic or English, and start from a template.")}</p>
             <p>{tr("تبقى ملفاتك على جهازك؛ «مكتب على الويب» مخصص لمشاركة المستندات لا للتخزين السحابي.", "Your files stay on your device; Maktab on the web is for sharing documents, not online storage.", False)}</p>
-            <a class="btn btn-secondary" href="web/">{tr("مزايا مكتب على الويب (قيد التطوير)", "Explore Maktab on the web (In development)", False)}</a>
+            <a class="btn btn-secondary" href="{ctx.web_href}">{tr("مزايا مكتب على الويب (قيد التطوير)", "Explore Maktab on the web (In development)", False)}</a>
           </div>
           <div class="web-status-box">
             <h3>{tr("ما الذي سيتيح لك فعله في المتصفح؟", "What you will be able to do", False)}</h3>
@@ -1475,7 +1622,7 @@ def render_home_html(dl: dict) -> str:
       </div>
     </section>
 
-    <section class="section section-base" id="arabic-first">
+    <section class="section section-band" id="arabic-first" data-arabic-claim="true">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">{tr("العربية أولًا", "Arabic first", False)}</span>
@@ -1489,16 +1636,16 @@ def render_home_html(dl: dict) -> str:
           </ul>
         </div>
         <figure class="shot-frame" style="--frame-accent: var(--app-rosoom);">
-          {img_tag(ctx, "rosoom-detail", "تفاصيل مساري المراجعة وأسهم القرار بالعربية في تطبيق رسوم", "Zoomed review stages and Arabic decision connectors in Rosoom", 1280, 800, True)}
+          {img_tag(ctx, "rosoom-detail", "تفاصيل مساري المراجعة وأسهم القرار بالعربية في تطبيق رسوم", "Zoomed Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors", lazy=True, slot="split", force_ar=True)}
           <figcaption>
-            <span>{tr("تفاصيل مساري المراجعة وأسهم القرار بالعربية في «رسوم»", "Zoomed review stages and decision connectors in Rosoom", False)}</span>
+            <span>{tr("تفاصيل مساري المراجعة وأسهم القرار بالعربية في «رسوم»", "Arabic approval diagram in Rosoom: legal & financial review feeding اعتماد؟ with نعم and إعادة branches", False)}</span>
             <span class="mono">Rosoom · 174% zoom</span>
           </figcaption>
         </figure>
       </div>
     </section>
 
-    <section class="section section-band" id="trust-download">
+    <section class="section section-base" id="trust-download">
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("على جهازك · مفتوح المصدر", "Local-first & open source", False)}</span>
@@ -1524,12 +1671,12 @@ def render_home_html(dl: dict) -> str:
         </div>
         <div class="dl-verify-bar">
           <span>{tr("احصل على روابط التنزيل المباشرة لجميع الأنظمة من صفحة التنزيل:", "Get direct downloads for every app and operating system:", False)}</span>
-          <a class="btn btn-primary btn-sm" href="downloads/">{tr("فتح صفحة التنزيل", "Open Downloads", False)}</a>
+          <a class="btn btn-primary btn-sm" href="{ctx.downloads_href}">{tr("فتح صفحة التنزيل", "Open Downloads", False)}</a>
         </div>
       </div>
     </section>
 
-    <section class="section section-base" id="faq">
+    <section class="section section-band" id="faq">
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("أسئلة شائعة", "Common questions", False)}</span>
@@ -1546,23 +1693,26 @@ def render_home_html(dl: dict) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يمكنني تجربة «مكتب على الويب» الآن؟", "Can I use Maktab on the web now?", False)}</summary>
-            <div class="faq-body">{tr("ليس بعد، «مكتب على الويب» قيد التطوير وغير متاح للتسجيل. يمكنك الاطلاع على المزايا التي نعمل عليها في صفحة ", "Not yet—Maktab on the web is in development and not open yet. See what is planned for the browser on ", False)}<a href="web/">{tr("مكتب على الويب (قيد التطوير)", "Maktab on the web (In development)", False)}</a>.</div>
+            <div class="faq-body">{tr("ليس بعد، «مكتب على الويب» قيد التطوير وغير متاح للتسجيل. يمكنك الاطلاع على المزايا التي نعمل عليها في صفحة ", "Not yet—Maktab on the web is in development and not open yet. See what is planned for the browser on ", False)}<a href="{ctx.web_href}">{tr("مكتب على الويب (قيد التطوير)", "Maktab on the web (In development)", False)}</a>.</div>
           </details>
           <details class="faq-item">
             <summary>{tr("أين أجد اختصارات لوحة المفاتيح وبقية الأسئلة؟", "Where can I find shortcuts and more help?", False)}</summary>
-            <div class="faq-body">{tr("في صفحة ", "On the ", False)}<a href="help/">{tr("المساعدة", "Help page", False)}</a>{tr(" ستجد الأسئلة الكاملة واختصارات لوحة المفاتيح للتطبيقات الستة.", " you will find full answers and keyboard shortcuts for all six apps.", False)}</div>
+            <div class="faq-body">{tr("في صفحة ", "On the ", False)}<a href="{ctx.help_href}">{tr("المساعدة", "Help page", False)}</a>{tr(" ستجد الأسئلة الكاملة واختصارات لوحة المفاتيح للتطبيقات الستة.", " you will find full answers and keyboard shortcuts for all six apps.", False)}</div>
           </details>
         </div>
       </div>
     </section>"""
 
+    bareed3d = ARTWORK_3D["bareed"]
+    bareed_srcset = ", ".join(f"img/{s['file']} {s['w']}w" for s in bareed3d["sizes"])
+    preload = f'<link rel="preload" as="image" href="img/{bareed3d["sizes"][1]["file"]}" imagesrcset="{bareed_srcset}" imagesizes="(max-width: 760px) 32vw, 220px" />'
     return wrap_html(
         ctx, "page-home",
         "مكتب — ستة تطبيقات مكتبية للعربية والإنجليزية",
         "Maktab — Six desktop office apps in Arabic and English",
         "مكتب من مختبرات حمزة: ستة تطبيقات مكتبية لسطح المكتب بالعربية والإنجليزية — نصوص، جداول، شرائح، رسوم، وثائق، وبريد.",
         "Six desktop office apps by Hamza Labs in Arabic and English: Nosos, Jadawel, Shara2e7, Rosoom, Wathaeq, and Bareed.",
-        "maktab", main_html,
+        "maktab", main_html, og_image="og-maktab.png", preload_html=preload,
     )
 
 
@@ -1572,8 +1722,8 @@ def render_home_html(dl: dict) -> str:
 WEB_SHOT_SLOTS = ("web-launcher", "web-nosos", "web-jadawel", "web-shara2e7", "web-presenter", "web-rosoom", "web-wathaeq")
 
 
-def render_web_html() -> str:
-    ctx = RouteCtx("web", prefix="../")
+def render_web_html(preview: bool = False) -> str:
+    ctx = RouteCtx("web", prefix="" if preview else "../", preview=preview)
     tr = ctx.tr
     main_html = f"""
     <section class="hero">
@@ -1608,27 +1758,27 @@ def render_web_html() -> str:
             <tbody>
               <tr>
                 <th scope="row">{tr("نصوص", "Nosos", False)}</th>
-                <td><bdi class="ltr">DOCX · ODT · MD · HTML</bdi></td>
+                <td><bdi dir="ltr">DOCX · ODT · MD · HTML</bdi></td>
                 <td>{tr("تحرير الفقرات العربية والإنجليزية وتنسيق النص وحفظ نسخة جديدة.", "Edit Arabic and English paragraphs, format text, and save a copy.", False)}</td>
               </tr>
               <tr>
                 <th scope="row">{tr("جداول", "Jadawel", False)}</th>
-                <td><bdi class="ltr">XLSX · CSV</bdi></td>
+                <td><bdi dir="ltr">XLSX · CSV</bdi></td>
                 <td>{tr("تحرير الخلايا والصيغ في أوراق من اليمين إلى اليسار والتصدير إلى XLSX أو CSV.", "Edit cells and formulas in right-to-left sheets and export to XLSX or CSV.")}</td>
               </tr>
               <tr>
                 <th scope="row">{tr("شرائح", "Shara2e7", False)}</th>
-                <td><bdi class="ltr">PPTX</bdi></td>
+                <td><bdi dir="ltr">PPTX</bdi></td>
                 <td>{tr("تعديل الشرائح وترتيبها وكتابة ملاحظات المتحدث وتقديم العرض.", "Edit and reorder slides, write speaker notes, and present the deck.", False)}</td>
               </tr>
               <tr>
                 <th scope="row">{tr("رسوم", "Rosoom", False)}</th>
-                <td><bdi class="ltr">.drawio · SVG</bdi></td>
+                <td><bdi dir="ltr">.drawio · SVG</bdi></td>
                 <td>{tr("إضافة الأشكال والوصلات وتعديل التسميات العربية وحفظ .drawio أو SVG.", "Add shapes and connectors, edit Arabic labels, and save .drawio or SVG.")}</td>
               </tr>
               <tr>
                 <th scope="row">{tr("وثائق", "Wathaeq", False)}</th>
-                <td><bdi class="ltr">PDF</bdi></td>
+                <td><bdi dir="ltr">PDF</bdi></td>
                 <td>{tr("قراءة الملفات والبحث بالعربية وتدوير الصفحات وترتيبها وحفظ نسخة.", "Read PDFs, search in Arabic, rotate and reorder pages, and save a copy.", False)}</td>
               </tr>
             </tbody>
@@ -1823,7 +1973,7 @@ def render_web_html() -> str:
       <div class="container">
         <div class="dl-verify-bar">
           <span>{tr("تطبيقات سطح المكتب الستة جاهزة للاستخدام اليوم على Windows وmacOS وLinux.", "All six desktop apps are ready to use today on Windows, macOS, and Linux.")}</span>
-          <a class="btn btn-primary btn-sm" href="../downloads/">{tr("تنزيل تطبيقات سطح المكتب", "Download desktop apps", False)}</a>
+          <a class="btn btn-primary btn-sm" href="{ctx.downloads_href}">{tr("تنزيل تطبيقات سطح المكتب", "Download desktop apps", False)}</a>
         </div>
       </div>
     </section>"""
@@ -1838,8 +1988,8 @@ def render_web_html() -> str:
     )
 
 
-def render_downloads_html(dl: dict) -> str:
-    ctx = RouteCtx("downloads", prefix="../")
+def render_downloads_html(dl: dict, preview: bool = False) -> str:
+    ctx = RouteCtx("downloads", prefix="" if preview else "../", preview=preview)
     tr = ctx.tr
     rows = []
     for a in APPS_META:
@@ -1851,15 +2001,15 @@ def render_downloads_html(dl: dict) -> str:
             f"""<tr>
               <td>
                 <a href="{ctx.app_href(a['slug'])}"{ctx.app_link_attrs(a['slug'])} style="display:inline-flex;align-items:center;gap:8px;">
-                  <img src="../img/{a['slug']}.svg" alt="" width="24" height="24" />
+                  <img src="{ctx.prefix}img/{a['slug']}.svg" alt="" width="24" height="24" />
                   <span>{tr(a['ar'], a['en'], False)}</span>
                 </a>
               </td>
-              <td class="mono">{tag}</td>
-              <td><a href="{wf['url']}">.exe · {mb_str(wf['bytes'])} MB</a></td>
-              <td><a href="{mf['url']}">.tar.gz · {mb_str(mf['bytes'])} MB</a></td>
-              <td><a href="{lf['url']}">.tar.gz · {mb_str(lf['bytes'])} MB</a></td>
-              <td><a href="{info['checksums']}" rel="noopener noreferrer">SHA256SUMS.txt</a></td>
+              <td class="mono"><bdi dir="ltr">{tag}</bdi></td>
+              <td><a href="{wf['url']}"><bdi dir="ltr">.exe · {mb_str(wf['bytes'])} MB</bdi></a></td>
+              <td><a href="{mf['url']}"><bdi dir="ltr">.tar.gz · {mb_str(mf['bytes'])} MB</bdi></a></td>
+              <td><a href="{lf['url']}"><bdi dir="ltr">.tar.gz · {mb_str(lf['bytes'])} MB</bdi></a></td>
+              <td><a href="{info['checksums']}" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
             </tr>"""
         )
 
@@ -1884,9 +2034,9 @@ def render_downloads_html(dl: dict) -> str:
 
         <div class="os-bar">
           <div class="os-tabs" role="tablist" aria-label="اختر نظام التشغيل" data-aria-ar="اختر نظام التشغيل" data-aria-en="Choose operating system">
-            <button type="button" class="os-tab" role="tab" aria-selected="true" data-os="windows">Windows (x64)</button>
-            <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="macos">macOS (arm64)</button>
-            <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="linux">Linux (x64)</button>
+            <button type="button" class="os-tab" role="tab" aria-selected="true" data-os="windows"><bdi dir="ltr">Windows (x64)</bdi></button>
+            <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="macos"><bdi dir="ltr">macOS (arm64)</bdi></button>
+            <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="linux"><bdi dir="ltr">Linux (x64)</bdi></button>
           </div>
           <span class="suite-dl-note" id="setup-note">{tr("يُثبّت كل تطبيق على حدة الآن؛ سيظهر مثبّت Maktab Setup هنا تلقائيًا عند توفره.", "Each app installs individually today; Maktab Setup will appear here once published.")}</span>
         </div>
@@ -1907,9 +2057,9 @@ def render_downloads_html(dl: dict) -> str:
               <tr>
                 <th>{tr("التطبيق", "App", False)}</th>
                 <th>{tr("الإصدار", "Version", False)}</th>
-                <th>Windows x64</th>
-                <th>macOS arm64</th>
-                <th>Linux x64</th>
+                <th><bdi dir="ltr">Windows x64</bdi></th>
+                <th><bdi dir="ltr">macOS arm64</bdi></th>
+                <th><bdi dir="ltr">Linux x64</bdi></th>
                 <th>{tr("التحقق", "Checksum", False)}</th>
               </tr>
             </thead>
@@ -1928,15 +2078,15 @@ def render_downloads_html(dl: dict) -> str:
         </div>
         <div class="cards-3">
           <article class="info-card">
-            <h3>Windows (PowerShell)</h3>
+            <h3><bdi dir="ltr">Windows (PowerShell)</bdi></h3>
             <pre class="code-block">Get-FileHash .\\NososSetup-{dl['apps']['Nosos']['tag'][1:]}-windows-x64.exe -Algorithm SHA256</pre>
           </article>
           <article class="info-card">
-            <h3>macOS (Terminal)</h3>
+            <h3><bdi dir="ltr">macOS (Terminal)</bdi></h3>
             <pre class="code-block">shasum -a 256 -c SHA256SUMS.txt --ignore-missing</pre>
           </article>
           <article class="info-card">
-            <h3>Linux (Terminal)</h3>
+            <h3><bdi dir="ltr">Linux (Terminal)</bdi></h3>
             <pre class="code-block">sha256sum -c SHA256SUMS.txt --ignore-missing</pre>
           </article>
         </div>
@@ -1953,8 +2103,8 @@ def render_downloads_html(dl: dict) -> str:
     )
 
 
-def render_help_html() -> str:
-    ctx = RouteCtx("help", prefix="../")
+def render_help_html(preview: bool = False) -> str:
+    ctx = RouteCtx("help", prefix="" if preview else "../", preview=preview)
     tr = ctx.tr
     shortcut_groups = []
     for cfg in APP_PAGES:
@@ -1964,7 +2114,7 @@ def render_help_html() -> str:
             f"""<article class="spec-card" style="border-top: 3px solid {a['color']};">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
                 <div style="display:flex;align-items:center;gap:10px;">
-                  <img src="../img/{a['slug']}.svg" alt="" width="28" height="28" />
+                  <img src="{ctx.prefix}img/{a['slug']}.svg" alt="" width="28" height="28" />
                   <h3 style="margin:0;">{tr(a['ar'], a['en'], False)}</h3>
                 </div>
                 <a class="stage-app-link" style="--stage-text:{a['text_color']};" href="{ctx.app_href(a['slug'])}"{ctx.app_link_attrs(a['slug'])}>{tr("تعرّف على " + a['ar'], "Explore " + a['en'], False)}</a>
@@ -2003,15 +2153,15 @@ def render_help_html() -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يتوفر مثبّت واحد لكل الحزمة؟", "Is there a combined suite installer?", False)}</summary>
-            <div class="faq-body">{tr("يُثبّت كل تطبيق على حدة الآن، وسيظهر مثبّت «مكتب» المجمّع تلقائيًا في ", "Each app installs individually today. Maktab Setup will appear automatically on the ", False)}<a href="../downloads/">{tr("صفحة التنزيل", "Downloads page", False)}</a>{tr(" فور توفره.", " once available.", False)}</div>
+            <div class="faq-body">{tr("يُثبّت كل تطبيق على حدة الآن، وسيظهر مثبّت «مكتب» المجمّع تلقائيًا في ", "Each app installs individually today. Maktab Setup will appear automatically on the ", False)}<a href="{ctx.downloads_href}">{tr("صفحة التنزيل", "Downloads page", False)}</a>{tr(" فور توفره.", " once available.", False)}</div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل «مكتب على الويب» متاح الآن؟", "Is Maktab on the web open now?", False)}</summary>
-            <div class="faq-body">{tr("لا، «مكتب على الويب» قيد التطوير وغير متاح بعد. يمكنك قراءة مزاياه في صفحة ", "No, Maktab on the web is in development and not open yet. Read about its features on ", False)}<a href="../web/">{tr("مكتب على الويب (قيد التطوير)", "Maktab on the web (In development)", False)}</a>.</div>
+            <div class="faq-body">{tr("لا، «مكتب على الويب» قيد التطوير وغير متاح بعد. يمكنك قراءة مزاياه في صفحة ", "No, Maktab on the web is in development and not open yet. Read about its features on ", False)}<a href="{ctx.web_href}">{tr("مكتب على الويب (قيد التطوير)", "Maktab on the web (In development)", False)}</a>.</div>
           </details>
           <details class="faq-item">
             <summary>{tr("كيف أبلّغ عن مشكلة أو أراجع الشفرة المصدرية؟", "How do I report an issue or read the source?", False)}</summary>
-            <div class="faq-body">{tr("مستودعات التطبيقات متاحة على ", "The repositories are on ", False)}<a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">github.com/Hamza-Labs-Core</a>{tr("، وللمزيد حول «بريد» راجع ", ", and full Bareed details live at ", False)}<a href="https://bareed.hamzalabs.dev/" data-bareed-site rel="noopener noreferrer">bareed.hamzalabs.dev</a>.</div>
+            <div class="faq-body">{tr("مستودعات التطبيقات متاحة على ", "The repositories are on ", False)}<a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><bdi dir="ltr">github.com/Hamza-Labs-Core</bdi></a>{tr("، وللمزيد حول «بريد» راجع ", ", and full Bareed details live at ", False)}<a href="https://bareed.hamzalabs.dev/" data-bareed-site rel="noopener noreferrer"><bdi dir="ltr">bareed.hamzalabs.dev</bdi></a>.</div>
           </details>
         </div>
       </div>
@@ -2056,7 +2206,8 @@ def render_site_js(dl: dict) -> str:
         }
     dl_obj = {"web": dl["web"], "setupRepo": dl["setupRepo"], "apps": apps_js}
     tpl = (HERE / "site.js").read_text(encoding="utf-8")
-    return tpl.replace("/* DOWNLOADS_JSON */null", json.dumps(dl_obj, indent=2, ensure_ascii=False))
+    out = tpl.replace("/* DOWNLOADS_JSON */null", json.dumps(dl_obj, indent=2, ensure_ascii=False))
+    return out.replace("/* SHOT_META_JSON */{}", json.dumps(build_shot_meta(), indent=2, ensure_ascii=False))
 
 
 def write_files(directory: Path, files: dict[str, Path | str], check: bool) -> None:
@@ -2106,7 +2257,11 @@ def build(check: bool = False) -> None:
     for svg in IMG_SRC.glob("*.svg"):
         suite_files[f"img/{svg.name}"] = svg
     for webp in IMG_SRC.glob("*.webp"):
+        if webp.name.startswith("cover-3d-"):
+            continue
         suite_files[f"img/{webp.name}"] = webp
+    for png in IMG_SRC.glob("og-*.png"):
+        suite_files[f"img/{png.name}"] = png
     write_files(SITE, suite_files, check)
 
     # 2. Five standalone app sites: sites/<slug>/ (<slug>.hamzalabs.dev with / and /ar/)
@@ -2133,13 +2288,53 @@ def build(check: bool = False) -> None:
         }
         for svg in IMG_SRC.glob("*.svg"):
             files[f"img/{svg.name}"] = svg
+        for s in ARTWORK_3D[slug]["sizes"]:
+            files[f"img/{s['file']}"] = IMG_SRC / s["file"]
+        for og_lang in ("ar", "en"):
+            og_name = f"og-{slug}-{og_lang}.png"
+            files[f"img/{og_name}"] = IMG_SRC / og_name
         for shot in meta["shots"]:
             for lang in ("ar", "en"):
                 for mode in ("dark", "light"):
                     fname = f"{shot}-{lang}-{mode}.webp"
                     files[f"img/{fname}"] = IMG_SRC / fname
+                    f2 = IMG_SRC / f"{shot}-{lang}-{mode}@2x.webp"
+                    if f2.is_file():
+                        files[f"img/{f2.name}"] = f2
         write_files(SITES_DIR / slug, files, check)
 
 
+def build_preview(out_dir: Path) -> None:
+    """Build a flat clickable multi-page preview bundle (e.g., for Lawh)."""
+    dl = json.loads(DATA.read_text(encoding="utf-8"))
+    site_css = HERE / "site.css"
+    site_js_str = render_site_js(dl)
+    files: dict[str, Path | str] = {
+        "index.html": render_home_html(dl, preview=True),
+        "web.html": render_web_html(preview=True),
+        "downloads.html": render_downloads_html(dl, preview=True),
+        "help.html": render_help_html(preview=True),
+        "site.css": site_css,
+        "site.js": site_js_str,
+    }
+    for cfg in APP_PAGES:
+        slug = cfg["slug"]
+        files[f"{slug}.html"] = render_app_page_html(cfg, dl, RouteCtx(slug, prefix="", preview=True))
+    for svg in IMG_SRC.glob("*.svg"):
+        files[f"img/{svg.name}"] = svg
+    for webp in IMG_SRC.glob("*.webp"):
+        if webp.name.startswith("cover-3d-"):
+            continue
+        files[f"img/{webp.name}"] = webp
+    for png in IMG_SRC.glob("og-*.png"):
+        files[f"img/{png.name}"] = png
+    write_files(out_dir, files, check=False)
+    print(f"Built preview bundle ({len(files)} files) in {out_dir}")
+
+
 if __name__ == "__main__":
-    build("--check" in sys.argv)
+    if "--preview" in sys.argv:
+        idx = sys.argv.index("--preview")
+        build_preview(Path(sys.argv[idx + 1]))
+    else:
+        build("--check" in sys.argv)

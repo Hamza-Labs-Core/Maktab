@@ -3,9 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Rosoom — Draw Arabic and English workflows cleanly</title>
+  <title>Rosoom — Draw Arabic and English workflows</title>
   <meta name="description" content="Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Rosoom — Draw Arabic and English workflows" />
+  <meta property="og:description" content="Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG." />
+  <meta property="og:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/rosoom.svg" />
+  <link rel="preload" as="image" href="img/rosoom-ar-dark.webp" imagesrcset="img/rosoom-ar-dark.webp 1280w, img/rosoom-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
@@ -158,13 +167,16 @@
   </header>
   <main id="main">
 
-    <section class="hero">
-      <div class="container hero-grid">
+    <section class="hero" data-arabic-claim="true">
+      <div class="container hero-grid app-hero-grid">
         <div>
-          <div class="eyebrow">
-            Diagrams in Maktab · v0.1.7
+          <div class="app-hero-top">
+            <img class="app-hero-3d" src="img/icon3d-rosoom-320.webp" srcset="img/icon3d-rosoom-160.webp 160w, img/icon3d-rosoom-320.webp 320w, img/icon3d-rosoom-640.webp 640w" sizes="(max-width: 640px) 88px, 104px" width="320" height="289" alt="" />
+            <div class="eyebrow">
+              Diagrams in Maktab · v0.1.7
+            </div>
           </div>
-          <h1>Rosoom — Draw Arabic and English workflows cleanly.</h1>
+          <h1>Rosoom — Draw Arabic and English workflows.</h1>
           <p class="hero-lead">Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG.</p>
           <div class="hero-ctas">
             <a class="btn btn-primary" id="app-primary-dl" data-app-key="Rosoom" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe">Download Rosoom for Windows (38.5 MB)</a>
@@ -174,17 +186,17 @@
         </div>
 
         <figure class="shot-frame">
-          <img data-shot="rosoom" src="img/rosoom-en-dark.webp" width="1280" height="800" alt="Rosoom showing a Contract approval workflow with curved connectors, layers, and properties" />
+          <img data-shot="rosoom" data-shot-lang="ar" src="img/rosoom-ar-dark.webp" srcset="img/rosoom-ar-dark.webp 1280w, img/rosoom-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Arabic right-to-left contract approval workflow in Rosoom with curved connectors, Arabic labels, and layers" />
           <figcaption>
-            <span>Contract approval workflow in Rosoom with layers and smart guides</span>
-            <span class="mono">Rosoom v0.1.7</span>
+            <span>Arabic right-to-left contract approval workflow in Rosoom with layers and smart guides</span>
+            <span class="mono"><bdi dir="ltr">Rosoom v0.1.7</bdi></span>
           </figcaption>
         </figure>
       </div>
     </section>
 
     
-    <section class="section section-band" id="features">
+    <section class="section section-band" id="features" data-arabic-claim="true">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">Decision branches & detail</span>
@@ -193,9 +205,9 @@
           <ul class="feat-list"><li>Independent text direction per shape so Arabic steps and English terms sit cleanly together.</li><li>Separate layers for shapes and flow connectors with hide and lock controls.</li><li>Curved bezier connectors and smart guides keep shapes aligned.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="rosoom-detail" src="img/rosoom-detail-en-dark.webp" width="1280" height="800" loading="lazy" alt="Zoomed-in view of Legal review, Budget check, and decision connectors in Rosoom" />
+          <img data-shot="rosoom-detail" data-shot-lang="ar" src="img/rosoom-detail-ar-dark.webp" srcset="img/rosoom-detail-ar-dark.webp 1280w, img/rosoom-detail-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" loading="lazy" alt="Zoomed-in Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors" />
           <figcaption>
-            <span>Zoomed-in detail of review stages and decision connectors in Rosoom</span>
+            <span>Zoomed Arabic review stages and نعم / إعادة decision connectors in Rosoom</span>
             <span class="mono">Rosoom · 174% zoom</span>
           </figcaption>
         </figure>
@@ -267,15 +279,15 @@
         </div>
         <div class="timing-stack">
           <div class="timing-card">
-              <h3><span>Rosoom showed the first content of our 60-page DRAWIO diagram at the first check (<bdi class="ltr">0.05 s</bdi>)</span></h3>
+              <h3><span>Rosoom showed the first content of our 60-page DRAWIO diagram at the first check (<bdi dir="ltr">0.05 s</bdi>)</span></h3>
               <ul class="timing-bars"><li class="own">
                   <span class="program">Rosoom</span>
                   <span class="track" aria-hidden="true"><span style="width:3.8462%"></span></span>
-                  <span class="elapsed"><span>At the first check, <bdi class="ltr">0.05 s</bdi></span></span>
+                  <span class="elapsed"><span>At the first check, <bdi dir="ltr">0.05 s</bdi></span></span>
                 </li><li>
                   <span class="program">draw.io Desktop</span>
                   <span class="track" aria-hidden="true"><span style="width:100.0000%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">1.3 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">1.3 s</bdi></span></span>
                 </li></ul>
               <p class="timing-method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready.</p>
             </div>
@@ -299,24 +311,24 @@
         <div class="dl-3">
           <article class="plat-card" id="card-windows">
               <div class="plat-top">
-                <span class="plat-name">Windows</span>
-                <span class="plat-arch">x64 · .exe</span>
+                <span class="plat-name"><bdi dir="ltr">Windows</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
-              <div class="plat-file mono">RosoomSetup-0.1.7-windows-x64.exe</div>
+              <div class="plat-file mono"><bdi dir="ltr">RosoomSetup-0.1.7-windows-x64.exe</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe">Download for Windows (38.5 MB)</a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
-                <span class="plat-name">macOS</span>
-                <span class="plat-arch">arm64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Rosoom-0.1.7-macos-arm64.tar.gz</div>
+              <div class="plat-file mono"><bdi dir="ltr">Rosoom-0.1.7-macos-arm64.tar.gz</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-macos-arm64.tar.gz">Download for macOS (16.8 MB)</a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
-                <span class="plat-name">Linux</span>
-                <span class="plat-arch">x64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Rosoom-0.1.7-linux-x64.tar.gz</div>
+              <div class="plat-file mono"><bdi dir="ltr">Rosoom-0.1.7-linux-x64.tar.gz</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-linux-x64.tar.gz">Download for Linux (20.5 MB)</a>
             </article>
         </div>

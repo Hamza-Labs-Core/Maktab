@@ -5,7 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Shara2e7 — Build Arabic slides and present with private notes</title>
   <meta name="description" content="Align Arabic headings and lists right to left, keep speaker notes under each slide, and present to an audience window while your notes stay private." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Shara2e7 — Build Arabic slides and present with private notes" />
+  <meta property="og:description" content="Align Arabic headings and lists right to left, keep speaker notes under each slide, and present to an audience window while your notes stay private." />
+  <meta property="og:image" content="https://shara2e7.hamzalabs.dev/img/og-shara2e7-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://shara2e7.hamzalabs.dev/img/og-shara2e7-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/shara2e7.svg" />
+  <link rel="preload" as="image" href="img/shara2e7-ar-dark.webp" imagesrcset="img/shara2e7-ar-dark.webp 1280w, img/shara2e7-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
@@ -158,11 +167,14 @@
   </header>
   <main id="main">
 
-    <section class="hero">
-      <div class="container hero-grid">
+    <section class="hero" data-arabic-claim="true">
+      <div class="container hero-grid app-hero-grid">
         <div>
-          <div class="eyebrow">
-            Presentations in Maktab · v0.1.9
+          <div class="app-hero-top">
+            <img class="app-hero-3d" src="img/icon3d-shara2e7-320.webp" srcset="img/icon3d-shara2e7-160.webp 160w, img/icon3d-shara2e7-320.webp 320w, img/icon3d-shara2e7-640.webp 639w" sizes="(max-width: 640px) 88px, 104px" width="320" height="288" alt="" />
+            <div class="eyebrow">
+              Presentations in Maktab · v0.1.9
+            </div>
           </div>
           <h1>Shara2e7 — Build slides right to left and present with notes.</h1>
           <p class="hero-lead">Align Arabic headings and lists right to left, keep speaker notes under each slide, and present to an audience window while your notes stay private.</p>
@@ -174,17 +186,17 @@
         </div>
 
         <figure class="shot-frame">
-          <img data-shot="shara2e7" src="img/shara2e7-en-dark.webp" width="1280" height="800" alt="Shara2e7 showing a quarterly results slide deck with six slides and speaker notes" />
+          <img data-shot="shara2e7" data-shot-lang="ar" src="img/shara2e7-ar-dark.webp" srcset="img/shara2e7-ar-dark.webp 1280w, img/shara2e7-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Arabic right-to-left quarterly results slide deck in Shara2e7 with six slides and speaker notes" />
           <figcaption>
-            <span>Shara2e7 editor with six slides and the speaker notes bar</span>
-            <span class="mono">Shara2e7 v0.1.9</span>
+            <span>Arabic right-to-left deck in Shara2e7 with six slides and the speaker notes bar</span>
+            <span class="mono"><bdi dir="ltr">Shara2e7 v0.1.9</bdi></span>
           </figcaption>
         </figure>
       </div>
     </section>
 
     
-    <section class="section section-band" id="features">
+    <section class="section section-band" id="features" data-arabic-claim="true">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">Metrics & results</span>
@@ -193,9 +205,9 @@
           <ul class="feat-list"><li>Bullets and list numbers sit on the right of Arabic text.</li><li>Hide draft slides so presentation mode skips them automatically.</li><li>Save your deck as PPTX locally without an internet connection.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="shara2e7-slide2" src="img/shara2e7-slide2-en-dark.webp" width="1280" height="720" loading="lazy" alt="Evening service slide with three metric cards" />
+          <img data-shot="shara2e7-slide2" data-shot-lang="ar" src="img/shara2e7-slide2-ar-dark.webp" srcset="img/shara2e7-slide2-ar-dark.webp 1280w, img/shara2e7-slide2-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="720" loading="lazy" alt="Arabic right-to-left evening service slide in Shara2e7 with three metric cards" />
           <figcaption>
-            <span>Evening service metrics slide in Shara2e7</span>
+            <span>Arabic right-to-left evening service metrics slide in Shara2e7</span>
             <span class="mono">Shara2e7 · Slide 2</span>
           </figcaption>
         </figure>
@@ -210,7 +222,7 @@
           <ul class="feat-list"><li>Press F5 from the start, or Shift+F5 from the current slide.</li><li>Press Esc to end the show and return to your deck.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="shara2e7-slide3" src="img/shara2e7-slide3-en-dark.webp" width="1280" height="720" loading="lazy" alt="Service milestones timeline slide across three months" />
+          <img data-shot="shara2e7-slide3" src="img/shara2e7-slide3-en-dark.webp" srcset="img/shara2e7-slide3-en-dark.webp 1280w, img/shara2e7-slide3-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="720" loading="lazy" alt="Service milestones timeline slide across three months" />
           <figcaption>
             <span>Milestones timeline slide in Shara2e7</span>
             <span class="mono">Shara2e7 · Slide 3</span>
@@ -227,7 +239,7 @@
           <ul class="feat-list"><li>Readable bar charts and totals in Arabic and English, dark and light.</li><li>Opens local PPTX decks directly so weak meeting-room Wi-Fi never stops your talk.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="shara2e7-slide4" src="img/shara2e7-slide4-en-dark.webp" width="1280" height="720" loading="lazy" alt="Riders by route horizontal bar chart slide" />
+          <img data-shot="shara2e7-slide4" src="img/shara2e7-slide4-en-dark.webp" srcset="img/shara2e7-slide4-en-dark.webp 1280w, img/shara2e7-slide4-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="720" loading="lazy" alt="Riders by route horizontal bar chart slide" />
           <figcaption>
             <span>Route comparison chart slide in Shara2e7</span>
             <span class="mono">Shara2e7 · Slide 4</span>
@@ -297,19 +309,19 @@
         </div>
         <div class="timing-stack">
           <div class="timing-card">
-              <h3><span>Shara2e7 showed the first content of our 500-slide PPTX in <bdi class="ltr">0.1 s</bdi></span></h3>
+              <h3><span>Shara2e7 showed the first content of our 500-slide PPTX in <bdi dir="ltr">0.1 s</bdi></span></h3>
               <ul class="timing-bars"><li class="own">
                   <span class="program">Shara2e7</span>
                   <span class="track" aria-hidden="true"><span style="width:2.5000%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.1 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.1 s</bdi></span></span>
                 </li><li>
                   <span class="program">LibreOffice</span>
                   <span class="track" aria-hidden="true"><span style="width:71.2500%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">2.85 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">2.85 s</bdi></span></span>
                 </li><li>
                   <span class="program">ONLYOFFICE</span>
                   <span class="track" aria-hidden="true"><span style="width:100.0000%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">4 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">4 s</bdi></span></span>
                 </li></ul>
               <p class="timing-method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready. LibreOffice ran in view mode.</p>
             </div>
@@ -333,24 +345,24 @@
         <div class="dl-3">
           <article class="plat-card" id="card-windows">
               <div class="plat-top">
-                <span class="plat-name">Windows</span>
-                <span class="plat-arch">x64 · .exe</span>
+                <span class="plat-name"><bdi dir="ltr">Windows</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
-              <div class="plat-file mono">Shara2e7Setup-0.1.9-windows-x64.exe</div>
+              <div class="plat-file mono"><bdi dir="ltr">Shara2e7Setup-0.1.9-windows-x64.exe</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7Setup-0.1.9-windows-x64.exe">Download for Windows (39.1 MB)</a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
-                <span class="plat-name">macOS</span>
-                <span class="plat-arch">arm64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Shara2e7-0.1.9-macos-arm64.tar.gz</div>
+              <div class="plat-file mono"><bdi dir="ltr">Shara2e7-0.1.9-macos-arm64.tar.gz</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-macos-arm64.tar.gz">Download for macOS (17.4 MB)</a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
-                <span class="plat-name">Linux</span>
-                <span class="plat-arch">x64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Shara2e7-0.1.9-linux-x64.tar.gz</div>
+              <div class="plat-file mono"><bdi dir="ltr">Shara2e7-0.1.9-linux-x64.tar.gz</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.9/Shara2e7-0.1.9-linux-x64.tar.gz">Download for Linux (20.5 MB)</a>
             </article>
         </div>

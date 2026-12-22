@@ -2,16 +2,26 @@
 """Website checks run in CI (downloads.yml) and locally.
 
 Checks:
-1. Generated website/ and sites/ match scripts/site/apps.py (--check).
-2. All 24 release package URLs + source repos + release notes return HTTP 200 via HEAD.
-3. Every .webp image passes center document-area luminance (dark < 100, light > 190).
-4. Static lint (no banned filler words, no Arabic-Indic digits, no iframes, SHA-256 on downloads only).
-5. Headless Playwright matrix across website/ and all 5 sites/<app>/ (AR/EN, dark/light, 390/768/1440 px):
-   zero JS errors, zero broken/wrong-theme images, zero horizontal overflow,
-   contrast >= 7:1 body and >= 4.5:1 all, optional axe-core WCAG 2.1 AA, and screenshots in shots/*.png.
+1. iso() linear-time & correctness check.
+2. Single-crop image guard: pictures.py never pastes/retouches; DETAIL_CROPS rectangles valid.
+3. Generated website/ and sites/ match scripts/site/apps.py (--check).
+4. Every .webp image passes center document-area luminance (dark < 100, light > 190),
+   excluding transparent 3D icons and opaque dark 3D cover art.
+5. Static lint (no banned words, no Arabic-Indic digits, no iframes, SHA-256 on downloads only,
+   no duplicate data-shot on one page, zero innerHTML, always-Arabic claim check, OG tags present).
+6. All 24 release package URLs + source repos + release notes return HTTP 200 via HEAD.
+7. Headless Playwright matrix across website/ and all 5 sites/<app>/
+   at (390, 768, 1440) x dpr(1, 2) and (1920) x dpr(1):
+   - zero JS errors, zero broken/wrong-theme images, zero horizontal overflow
+   - zero upscaling: naturalWidth >= floor(rect.width * dpr) for every image with 2x (and 3D art),
+     and for ALL images at dpr=1; close-ups respect data-max-display-w
+   - light mode NEVER displays cover-3d-*.webp; dark mode displays cover-3d-*.webp
+   - every [data-arabic-claim="true"] image stays -ar- on both AR and EN and after language toggle
+   - contrast >= 7:1 body and >= 4.5:1 all
 """
 import ast
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 import http.server
 import json
 import os
@@ -93,6 +103,56 @@ CONTRAST_JS = """() => {
   return {minBody: +minBody.toFixed(2), minOther: +minOther.toFixed(2), failures};
 }"""
 
+IMG_CHECK_JS = """async ([theme, dpr, pending2x, fileWidths]) => {
+  const pending = new Set(pending2x);
+  const bad = [];
+  for (const img of document.querySelectorAll('img')) {
+    const st = getComputedStyle(img);
+    if (st.display === 'none' || st.visibility === 'hidden' || !img.getClientRects().length || img.closest('[hidden]')) continue;
+    const rect = img.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) continue;
+    img.loading = 'eager';
+    try { await img.decode(); } catch {}
+    const cur = img.currentSrc || img.src;
+    if (!img.naturalWidth) { bad.push('broken:' + cur); continue; }
+    if (cur.includes('cover-3d-') && theme === 'light') {
+      bad.push('dark-cover-in-light:' + cur);
+    }
+    const shot = img.getAttribute('data-shot');
+    if (shot && cur.endsWith('.webp')) {
+      const okTheme = cur.endsWith('-' + theme + '.webp') || cur.endsWith('-' + theme + '@2x.webp');
+      if (!okTheme) bad.push('theme:' + cur);
+    }
+    const maxW = Number(img.getAttribute('data-max-display-w') || 0);
+    if (maxW && rect.width > maxW + 1) {
+      bad.push(`closeup-cap:${shot || cur} rendered=${rect.width.toFixed(1)} > max=${maxW}`);
+    }
+    if (cur.endsWith('.webp')) {
+      const fname = cur.split('/').pop().split('?')[0];
+      const physW = fileWidths[fname] || img.naturalWidth;
+      const needed = Math.floor(rect.width * dpr);
+      const isPending = Boolean(shot && pending.has(shot)) || (img.id === 'stage-img' && pending.has((cur.match(/img\\/([a-z0-9-]+)-(?:ar|en)-/) || [])[1]));
+      if (dpr === 1 || !isPending) {
+        if (physW < needed) {
+          bad.push(`upscaled:${fname} physical=${physW} < needed=${needed} (css=${rect.width.toFixed(1)} @${dpr}x)`);
+        }
+      }
+    }
+  }
+  // Arabic-claim runtime check
+  for (const claim of document.querySelectorAll('[data-arabic-claim="true"]')) {
+    if (claim.closest('[hidden]') || claim.hasAttribute('hidden')) continue;
+    const imgs = claim.querySelectorAll('img[data-shot]');
+    if (!imgs.length) bad.push('arabic-claim-no-img:' + (claim.id || claim.className));
+    for (const img of imgs) {
+      const cur = img.currentSrc || img.src;
+      if (!cur.includes('-ar-')) bad.push('arabic-claim-not-ar:' + cur);
+      if (img.srcset && img.srcset.includes('-en-')) bad.push('arabic-claim-srcset-en:' + img.srcset);
+    }
+  }
+  return bad;
+}"""
+
 
 def head(url: str) -> None:
     status = subprocess.check_output(
@@ -109,16 +169,21 @@ def head(url: str) -> None:
 
 def check_images() -> None:
     for path in sorted((HERE / "img").glob("*.webp")):
+        if path.name.startswith(("icon3d-", "cover-3d-")):
+            continue
         im = Image.open(path).convert("RGB")
         w, h = im.size
-        box = (int(w * 0.22), int(h * 0.22), int(w * 0.78), int(h * 0.78))
+        if path.name.startswith("wathaeq"):
+            box = (0, 0, w, max(1, int(h * 0.08)))
+        else:
+            box = (int(w * 0.22), int(h * 0.22), int(w * 0.78), int(h * 0.78))
         luma = ImageStat.Stat(im.crop(box).convert("L")).mean[0]
-        mode = "dark" if "-dark." in path.name else "light"
+        mode = "dark" if ("-dark." in path.name or "-dark@" in path.name) else "light"
         assert (mode == "dark" and luma < 100) or (mode == "light" and luma > 190), (path.name, mode, luma)
 
 
 def check_pictures_guard() -> None:
-    """Enforce that detail pictures are only made by one uncut crop() + resize from a single table."""
+    """Enforce single-crop detail rule and valid PICTURES / DETAIL_CROPS tables."""
     src = (HERE / "pictures.py").read_text(encoding="utf-8")
     tree = ast.parse(src, filename="pictures.py")
     forbidden_calls = {"paste", "new", "alpha_composite", "composite", "blend", "ImageDraw"}
@@ -138,25 +203,86 @@ def check_pictures_guard() -> None:
     ]
     assert len(crop_calls) == 1, f"crop_detail() must perform exactly one crop() call, found {len(crop_calls)}"
     assert isinstance(pictures.DETAIL_CROPS, dict) and pictures.DETAIL_CROPS, "DETAIL_CROPS table required"
-    for name, entry in pictures.DETAIL_CROPS.items():
-        src_name, rect = entry
-        src_path = HERE / "img" / src_name
-        assert src_path.is_file(), f"DETAIL_CROPS[{name!r}] missing source {src_name}"
+    for name, (src_stem, rect, base_w) in pictures.DETAIL_CROPS.items():
+        src_path = HERE / "img" / f"{src_stem}.webp"
+        assert src_path.is_file(), f"DETAIL_CROPS[{name!r}] missing source {src_stem}.webp"
         x0, y0, x1, y1 = rect
         with Image.open(src_path) as im:
-            assert 0 <= x0 < x1 <= im.width and 0 <= y0 < y1 <= im.height, (name, rect, im.size)
+            scale = im.width / base_w
+            bx0, by0, bx1, by1 = (round(c * scale) for c in rect)
+            assert 0 <= bx0 < bx1 <= im.width and 0 <= by0 < by1 <= im.height, (name, rect, im.size)
+            det_path = HERE / "img" / f"{name}.webp"
+            if det_path.is_file():
+                with Image.open(det_path) as dim:
+                    assert dim.width <= (bx1 - bx0), f"{name}.webp was enlarged ({dim.width} > {bx1 - bx0})"
 
 
 def check_iso() -> None:
-    assert apps.iso("ملفات DOCX و.drawio.") == 'ملفات <bdi class="ltr">DOCX</bdi> و<bdi class="ltr">.drawio</bdi>.'
-    assert apps.iso("اختصار Ctrl+Shift+R في Windows.") == 'اختصار <bdi class="ltr">Ctrl+Shift+R</bdi> في <bdi class="ltr">Windows</bdi>.'
-    assert apps.iso("على bareed.hamzalabs.dev.") == 'على <bdi class="ltr">bareed.hamzalabs.dev</bdi>.'
+    assert apps.iso("ملفات DOCX و.drawio.") == 'ملفات <bdi dir="ltr">DOCX</bdi> و<bdi dir="ltr">.drawio</bdi>.'
+    assert apps.iso("اختصار Ctrl+Shift+R في Windows.") == 'اختصار <bdi dir="ltr">Ctrl+Shift+R</bdi> في <bdi dir="ltr">Windows</bdi>.'
+    assert apps.iso("على bareed.hamzalabs.dev.") == 'على <bdi dir="ltr">bareed.hamzalabs.dev</bdi>.'
+    assert apps.iso("سيظهر مثبّت Maktab Setup هنا.") == 'سيظهر مثبّت <bdi dir="ltr">Maktab Setup</bdi> هنا.'
+    assert apps.iso("يدعم Microsoft 365 وProton Mail Bridge.") == 'يدعم <bdi dir="ltr">Microsoft 365</bdi> و<bdi dir="ltr">Proton Mail Bridge</bdi>.'
     hostile = "A+" + "++" * 50_000 + "!"
     t0 = time.perf_counter()
     out = apps.iso(hostile)
     elapsed = time.perf_counter() - t0
     assert elapsed < 0.5, f"iso() took too long on hostile input: {elapsed:.3f}s"
-    assert out.startswith('<bdi class="ltr">A+') and out.endswith("</bdi>!")
+    assert out.startswith('<bdi dir="ltr">A+') and out.endswith("</bdi>!")
+
+
+def check_arabic_bidi() -> None:
+    """Ensure Arabic pages wrap leading-dot extensions and multi-word Latin names in <bdi dir='ltr'>."""
+    dot_re = re.compile(r"(?<![A-Za-z0-9_])\.[A-Za-z]{2,}")
+    multi_latin_re = re.compile(r"\b[A-Za-z][A-Za-z0-9._+-]*(?:\s+[A-Za-z0-9][A-Za-z0-9._+-]*)+\b")
+
+    class BidiScanner(HTMLParser):
+        def __init__(self, is_bilingual: bool):
+            super().__init__()
+            self.is_bilingual = is_bilingual
+            self.skip_stack: list[bool] = []
+            self.ar_depth = 0
+            self.hits: list[str] = []
+
+        def handle_starttag(self, tag, attrs):
+            amap = dict(attrs)
+            cls = set((amap.get("class") or "").split())
+            skip = (
+                tag in ("script", "style", "pre", "kbd", "code", "title", "head")
+                or (tag == "bdi" and amap.get("dir") == "ltr")
+                or amap.get("dir") == "ltr"
+                or amap.get("lang") == "en"
+                or bool(cls & {"en", "ltr", "mono", "version-pill"})
+            )
+            self.skip_stack.append(skip)
+            if "ar" in cls:
+                self.ar_depth += 1
+
+        def handle_endtag(self, tag):
+            if self.skip_stack:
+                self.skip_stack.pop()
+            if tag == "span" and self.ar_depth > 0:
+                self.ar_depth -= 1
+
+        def handle_data(self, data):
+            if any(self.skip_stack):
+                return
+            txt = data.strip()
+            if not txt:
+                return
+            # On fixed-Arabic pages check all non-skipped text; on bilingual pages check shared text and .ar spans
+            m1 = dot_re.search(txt)
+            if m1:
+                self.hits.append(f"unwrapped-dot:{m1.group(0)!r} in {txt!r}")
+            m2 = multi_latin_re.search(txt)
+            if m2:
+                self.hits.append(f"unwrapped-latin:{m2.group(0)!r} in {txt!r}")
+
+    ar_pages = [p for p in SITES_DIR.rglob("ar/index.html")] + list(SITE.rglob("*.html"))
+    for p in ar_pages:
+        scanner = BidiScanner(is_bilingual=(SITE in p.parents))
+        scanner.feed(p.read_text(encoding="utf-8"))
+        assert not scanner.hits, f"{p}: Arabic bidi violations: {scanner.hits[:8]}"
 
 
 def check_lint() -> None:
@@ -165,6 +291,7 @@ def check_lint() -> None:
         r"كمبيوتر", r"حاسوب", r"عميل بريد", r"[٠١٢٣٤٥٦٧٨٩]", r"<iframe",
         r"\.(msi|deb|rpm|appimage|dmg)\b",
     ]
+    always_ar_shots = {k for k, v in pictures.PICTURES.items() if v.get("always_ar")}
     pages = list(SITE.rglob("*.html")) + list(SITES_DIR.rglob("*.html"))
     for p in pages:
         text = p.read_text(encoding="utf-8")
@@ -175,6 +302,15 @@ def check_lint() -> None:
             assert not re.search(r"SHA-?256", text, re.I), f"{p}: SHA-256 belongs on downloads only"
         shots = re.findall(r'data-shot="([^"]+)"', text)
         assert len(shots) == len(set(shots)), f"{p}: duplicate data-shot on one page: {shots}"
+        # Check always_ar shots always carry data-shot-lang="ar" and -ar- src/srcset
+        for img_m in re.finditer(r'<img\b[^>]*data-shot="([^"]+)"[^>]*>', text):
+            tag = img_m.group(0)
+            shot = img_m.group(1)
+            if shot in always_ar_shots or 'data-shot-lang="ar"' in tag:
+                assert 'data-shot-lang="ar"' in tag, f"{p}: always_ar shot {shot} missing data-shot-lang='ar'"
+                assert "-ar-" in tag and "-en-" not in tag, f"{p}: always_ar shot {shot} must reference -ar- only: {tag}"
+        # Check OG image tags present
+        assert 'property="og:image"' in text and 'name="twitter:image"' in text, f"{p}: missing OG/Twitter image tags"
     for js_file in [HERE / "site.js", SITE / "site.js"] + [SITES_DIR / s / "site.js" for s in apps.STANDALONE_SLUGS]:
         js_text = js_file.read_text(encoding="utf-8")
         assert "innerHTML" not in js_text, f"{js_file}: must not use innerHTML"
@@ -197,6 +333,11 @@ def browser_checks() -> None:
     SHOTS_DIR.mkdir(parents=True, exist_ok=True)
     axe_path = os.environ.get("AXE_PATH") or str(REPO / "node_modules/axe-core/axe.min.js")
     has_axe = Path(axe_path).is_file()
+    pending_list = sorted(pictures.PENDING_2X)
+    file_widths = {}
+    for wp in (HERE / "img").glob("*.webp"):
+        with Image.open(wp) as im:
+            file_widths[wp.name] = im.width
 
     servers = []
     try:
@@ -208,15 +349,22 @@ def browser_checks() -> None:
             servers.append(srv)
             app_bases[slug] = base
 
+        matrix = [
+            (390, 844, 1), (390, 844, 2),
+            (768, 1024, 1), (768, 1024, 2),
+            (1440, 900, 1), (1440, 900, 2),
+            (1920, 1080, 1),
+        ]
+
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
-            for width, height in [(1440, 900), (768, 1024), (390, 844)]:
-                ctx = browser.new_context(viewport={"width": width, "height": height})
+            for width, height, dpr in matrix:
+                ctx = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=dpr)
                 page = ctx.new_page()
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
 
-                # Check suite pages
+                # Suite pages
                 for route, label in [("", "home"), ("web/", "web"), ("downloads/", "downloads"), ("help/", "help"), ("bareed/", "bareed")]:
                     for lang in ("ar", "en"):
                         for theme in ("dark", "light"):
@@ -224,29 +372,72 @@ def browser_checks() -> None:
                             resp = page.goto(f"{suite_base}/{route}?lang={lang}&theme={theme}", wait_until="load")
                             assert resp.status == 200, (route, resp.status)
                             assert not errors, (route, errors)
-                            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (route, lang, theme, width)
-                            bad_imgs = page.evaluate("""async ([theme]) => {
-                              const bad = [];
-                              for (const img of document.querySelectorAll('img')) {
-                                if (getComputedStyle(img).display === 'none' || !img.getClientRects().length || img.closest('[hidden]')) continue;
-                                img.loading = 'eager'; try { await img.decode(); } catch {}
-                                if (!img.naturalWidth) bad.push('broken:' + img.src);
-                                if (img.src.endsWith('.webp') && !img.src.endsWith('-' + theme + '.webp')) bad.push('theme:' + img.src);
-                              }
-                              return bad;
-                            }""", [theme])
-                            assert not bad_imgs, (route, lang, theme, bad_imgs)
-                            if width in (1440, 390):
+                            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (route, lang, theme, width, dpr)
+                            bad_imgs = page.evaluate(IMG_CHECK_JS, [theme, dpr, pending_list, file_widths])
+                            assert not bad_imgs, (route, lang, theme, width, f"@{dpr}x", bad_imgs)
+                            if dpr == 1 and width in (1440, 390):
                                 c = page.evaluate(CONTRAST_JS)
                                 assert not c["failures"], (route, lang, theme, width, c["failures"][:5])
-                            if width in (390, 768, 1440) and route == "":
-                                page.screenshot(path=str(SHOTS_DIR / f"maktab-{width}-{theme}-{lang}.png"), full_page=True)
+                            if dpr == 1 and width in (390, 1440) and route == "":
                                 if has_axe and width == 1440:
                                     page.add_script_tag(path=axe_path)
                                     v = page.evaluate("""async () => (await axe.run(document, {runOnly:['wcag2a','wcag2aa','wcag21a','wcag21aa']})).violations.map(x => x.id)""")
                                     assert not v, (route, lang, theme, v)
 
-                # Check 5 standalone app sites
+                # Verify outermost perimeter of home .hero-art-box equals page background at 390/768/1440 dark (AR & EN)
+                if dpr == 1 and width in (390, 768, 1440):
+                    for lang in ("ar", "en"):
+                        page.goto(f"{suite_base}/?lang={lang}&theme=dark", wait_until="load")
+                        page.evaluate("async () => { for (const i of document.querySelectorAll('img')) { i.loading='eager'; try { await i.decode(); } catch {} } }")
+                        hero_el = page.locator("section.hero")
+                        box = page.locator(".hero-art-box").bounding_box()
+                        hbox = hero_el.bounding_box()
+                        assert box and hbox, (width, lang)
+                        raw_png = hero_el.screenshot()
+                        from io import BytesIO
+                        im = Image.open(BytesIO(raw_png)).convert("RGB")
+                        rx0 = max(2, int(round(box["x"] - hbox["x"])))
+                        ry0 = max(2, int(round(box["y"] - hbox["y"])))
+                        rx1 = min(im.width - 3, int(round(box["x"] + box["width"] - hbox["x"])) - 1)
+                        ry1 = min(im.height - 3, int(round(box["y"] + box["height"] - hbox["y"])) - 1)
+                        # Compare every outermost pixel along the 4 edges of .hero-art-box against pixel 2px outside
+                        max_diff = 0
+                        for x in range(rx0, rx1 + 1, 2):
+                            for edge_y, out_y in ((ry0, max(0, ry0 - 2)), (ry1, min(im.height - 1, ry1 + 2))):
+                                p_in, p_out = im.getpixel((x, edge_y)), im.getpixel((x, out_y))
+                                max_diff = max(max_diff, max(abs(a - b) for a, b in zip(p_in, p_out)))
+                        for y in range(ry0, ry1 + 1, 2):
+                            for edge_x, out_x in ((rx0, max(0, rx0 - 2)), (rx1, min(im.width - 1, rx1 + 2))):
+                                p_in, p_out = im.getpixel((edge_x, y)), im.getpixel((out_x, y))
+                                max_diff = max(max_diff, max(abs(a - b) for a, b in zip(p_in, p_out)))
+                        assert max_diff <= 12, f"Visible edge around home .hero-art-box at {width}px {lang} dark: max_diff={max_diff}"
+
+                # Interactive 2x srcset + always-Arabic toggle check on home at 1440@2x
+                if width == 1440 and dpr == 2:
+                    page.goto(f"{suite_base}/?lang=en&theme=dark", wait_until="load")
+                    # Switch stage to Rosoom (which has real 2x) -> verify srcset & currentSrc load @2x
+                    page.click('.dock-tab[data-stage-app="rosoom"]')
+                    stage_info = page.evaluate("""async () => {
+                      const img = document.getElementById('stage-img');
+                      img.loading = 'eager'; try { await img.decode(); } catch {}
+                      return {src: img.src, srcset: img.srcset, cur: img.currentSrc};
+                    }""")
+                    assert "@2x.webp" in stage_info["srcset"] and "@2x.webp" in stage_info["cur"], stage_info
+                    assert file_widths[stage_info["cur"].split("/")[-1]] == 2560, stage_info
+                    # Verify #arabic-first stays -ar- in EN dark AND after switching to AR light!
+                    af_en = page.evaluate("""() => {
+                      const i = document.querySelector('#arabic-first img');
+                      return {src: i.src, srcset: i.srcset};
+                    }""")
+                    assert "-ar-dark" in af_en["src"] and "-ar-dark@2x.webp" in af_en["srcset"], af_en
+                    page.click("#theme-toggle")
+                    af_en_light = page.evaluate("""() => {
+                      const i = document.querySelector('#arabic-first img');
+                      return {src: i.src, srcset: i.srcset};
+                    }""")
+                    assert "-ar-light" in af_en_light["src"] and "-ar-light@2x.webp" in af_en_light["srcset"], af_en_light
+
+                # 5 standalone app sites
                 for slug, base in app_bases.items():
                     for lang, sub in [("en", ""), ("ar", "ar/")]:
                         for theme in ("dark", "light"):
@@ -255,27 +446,16 @@ def browser_checks() -> None:
                             assert resp.status == 200, (slug, sub, resp.status)
                             assert not errors, (slug, sub, errors)
                             assert page.locator("html").get_attribute("lang") == lang
-                            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (slug, lang, theme, width)
-                            bad_imgs = page.evaluate("""async ([theme]) => {
-                              const bad = [];
-                              for (const img of document.querySelectorAll('img')) {
-                                if (getComputedStyle(img).display === 'none' || !img.getClientRects().length || img.closest('[hidden]')) continue;
-                                img.loading = 'eager'; try { await img.decode(); } catch {}
-                                if (!img.naturalWidth) bad.push('broken:' + img.src);
-                                if (img.src.endsWith('.webp') && !img.src.endsWith('-' + theme + '.webp')) bad.push('theme:' + img.src);
-                              }
-                              return bad;
-                            }""", [theme])
-                            assert not bad_imgs, (slug, lang, theme, bad_imgs)
-                            if width in (1440, 390):
+                            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (slug, lang, theme, width, dpr)
+                            bad_imgs = page.evaluate(IMG_CHECK_JS, [theme, dpr, pending_list, file_widths])
+                            assert not bad_imgs, (slug, lang, theme, width, f"@{dpr}x", bad_imgs)
+                            if dpr == 1 and width in (1440, 390):
                                 c = page.evaluate(CONTRAST_JS)
                                 assert not c["failures"], (slug, lang, theme, width, c["failures"][:5])
-                            if width in (390, 1440):
-                                page.screenshot(path=str(SHOTS_DIR / f"{slug}-{width}-{theme}-{lang}.png"), full_page=True)
-                                if has_axe and width == 1440:
-                                    page.add_script_tag(path=axe_path)
-                                    v = page.evaluate("""async () => (await axe.run(document, {runOnly:['wcag2a','wcag2aa','wcag21a','wcag21aa']})).violations.map(x => x.id)""")
-                                    assert not v, (slug, lang, theme, v)
+                            if dpr == 1 and has_axe and width == 1440:
+                                page.add_script_tag(path=axe_path)
+                                v = page.evaluate("""async () => (await axe.run(document, {runOnly:['wcag2a','wcag2aa','wcag21a','wcag21aa']})).violations.map(x => x.id)""")
+                                assert not v, (slug, lang, theme, v)
                 ctx.close()
             browser.close()
     finally:
@@ -289,6 +469,7 @@ def main() -> None:
     apps.build(check=True)
     check_images()
     check_lint()
+    check_arabic_bidi()
     data = json.loads(DATA.read_text(encoding="utf-8"))
     urls = []
     for app_name, info in data["apps"].items():

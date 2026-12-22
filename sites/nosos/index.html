@@ -5,7 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nosos — Write in Arabic and English on one page</title>
   <meta name="description" content="Open local DOCX and ODT files offline with no account, set direction paragraph by paragraph, save as DOCX, or export clean text." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Nosos — Write in Arabic and English on one page" />
+  <meta property="og:description" content="Open local DOCX and ODT files offline with no account, set direction paragraph by paragraph, save as DOCX, or export clean text." />
+  <meta property="og:image" content="https://nosos.hamzalabs.dev/img/og-nosos-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://nosos.hamzalabs.dev/img/og-nosos-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/nosos.svg" />
+  <link rel="preload" as="image" href="img/nosos-en-dark.webp" imagesrcset="img/nosos-en-dark.webp 1280w, img/nosos-en-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
@@ -159,10 +168,13 @@
   <main id="main">
 
     <section class="hero">
-      <div class="container hero-grid">
+      <div class="container hero-grid app-hero-grid">
         <div>
-          <div class="eyebrow">
-            Documents in Maktab · v0.1.10
+          <div class="app-hero-top">
+            <img class="app-hero-3d" src="img/icon3d-nosos-320.webp" srcset="img/icon3d-nosos-160.webp 160w, img/icon3d-nosos-320.webp 320w, img/icon3d-nosos-640.webp 640w" sizes="(max-width: 640px) 88px, 104px" width="320" height="289" alt="" />
+            <div class="eyebrow">
+              Documents in Maktab · v0.1.10
+            </div>
           </div>
           <h1>Nosos — Write in two languages on one page.</h1>
           <p class="hero-lead">Open local DOCX and ODT files offline with no account, set direction paragraph by paragraph, save as DOCX, or export clean text.</p>
@@ -174,17 +186,17 @@
         </div>
 
         <figure class="shot-frame">
-          <img data-shot="nosos" src="img/nosos-en-dark.webp" width="1280" height="800" alt="Nosos editing the Loom Yard workshop sales report with the numbered outline and paragraph direction and alignment buttons" />
+          <img data-shot="nosos" src="img/nosos-en-dark.webp" srcset="img/nosos-en-dark.webp 1280w, img/nosos-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Nosos editing the Loom Yard workshop sales report with the numbered outline and paragraph direction and alignment buttons" />
           <figcaption>
             <span>Loom Yard report in Nosos with numbered outline, direction, and alignment buttons</span>
-            <span class="mono">Nosos v0.1.10</span>
+            <span class="mono"><bdi dir="ltr">Nosos v0.1.10</bdi></span>
           </figcaption>
         </figure>
       </div>
     </section>
 
     
-    <section class="section section-band" id="features">
+    <section class="section section-band" id="features" data-arabic-claim="true">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">Clean bilingual pages</span>
@@ -192,10 +204,10 @@
           <p>Start an Arabic paragraph on the right and an English note on the left on the same page, with clean tables, callouts, and bullet lists.</p>
           <ul class="feat-list"><li>Switch RTL and LTR paragraph by paragraph without shifting other blocks.</li><li>Numbered document outline and page thumbnails to jump across report sections.</li><li>Dark page view in dark mode, plus a one-click white page toggle.</li></ul>
         </div>
-        <figure class="shot-frame feat-media">
-          <img data-shot="nosos-report" src="img/nosos-report-en-dark.webp" width="1240" height="1120" loading="lazy" alt="Finished Loom Yard quarterly report page with studio bookings table" />
+        <figure class="shot-frame feat-media shot-closeup" style="--shot-max-w: 800px;">
+          <img data-shot="nosos-report" data-shot-lang="ar" data-max-display-w="800" src="img/nosos-report-ar-dark.webp" srcset="img/nosos-report-ar-dark.webp 1240w, img/nosos-report-ar-dark@2x.webp 2480w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1240" height="1200" loading="lazy" alt="Finished Arabic right-to-left report page in Nosos (دار الخزف / Clay Studio) with English subtitle, table, and callout" />
           <figcaption>
-            <span>Finished report page rendered in Nosos</span>
+            <span>Arabic right-to-left report page with English subtitle, table, and callout in Nosos</span>
             <span class="mono">Nosos · DOCX</span>
           </figcaption>
         </figure>
@@ -267,19 +279,19 @@
         </div>
         <div class="timing-stack">
           <div class="timing-card">
-              <h3><span>Nosos showed the first content of our 6,000-paragraph DOCX in <bdi class="ltr">0.4 s</bdi></span></h3>
+              <h3><span>Nosos showed the first content of our 6,000-paragraph DOCX in <bdi dir="ltr">0.4 s</bdi></span></h3>
               <ul class="timing-bars"><li class="own">
                   <span class="program">Nosos</span>
                   <span class="track" aria-hidden="true"><span style="width:14.2857%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">0.4 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.4 s</bdi></span></span>
                 </li><li>
                   <span class="program">LibreOffice</span>
                   <span class="track" aria-hidden="true"><span style="width:39.2857%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">1.1 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">1.1 s</bdi></span></span>
                 </li><li>
                   <span class="program">ONLYOFFICE</span>
                   <span class="track" aria-hidden="true"><span style="width:100.0000%"></span></span>
-                  <span class="elapsed"><span><bdi class="ltr">2.8 s</bdi></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">2.8 s</bdi></span></span>
                 </li></ul>
               <p class="timing-method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready. LibreOffice ran in view mode.</p>
             </div>
@@ -303,24 +315,24 @@
         <div class="dl-3">
           <article class="plat-card" id="card-windows">
               <div class="plat-top">
-                <span class="plat-name">Windows</span>
-                <span class="plat-arch">x64 · .exe</span>
+                <span class="plat-name"><bdi dir="ltr">Windows</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
               </div>
-              <div class="plat-file mono">NososSetup-0.1.10-windows-x64.exe</div>
+              <div class="plat-file mono"><bdi dir="ltr">NososSetup-0.1.10-windows-x64.exe</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/NososSetup-0.1.10-windows-x64.exe">Download for Windows (39.6 MB)</a>
             </article><article class="plat-card" id="card-macos">
               <div class="plat-top">
-                <span class="plat-name">macOS</span>
-                <span class="plat-arch">arm64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Nosos-0.1.10-macos-arm64.tar.gz</div>
+              <div class="plat-file mono"><bdi dir="ltr">Nosos-0.1.10-macos-arm64.tar.gz</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-macos-arm64.tar.gz">Download for macOS (17.9 MB)</a>
             </article><article class="plat-card" id="card-linux">
               <div class="plat-top">
-                <span class="plat-name">Linux</span>
-                <span class="plat-arch">x64 · .tar.gz</span>
+                <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
               </div>
-              <div class="plat-file mono">Nosos-0.1.10-linux-x64.tar.gz</div>
+              <div class="plat-file mono"><bdi dir="ltr">Nosos-0.1.10-linux-x64.tar.gz</bdi></div>
               <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-linux-x64.tar.gz">Download for Linux (21.6 MB)</a>
             </article>
         </div>
