@@ -226,10 +226,17 @@
     "w2": 2560,
     "alwaysAr": false
   },
+  "rosoom-compact": {
+    "w1": 1024,
+    "h1": 700,
+    "w2": 2048,
+    "alwaysAr": true,
+    "maxDisplayW": 840
+  },
   "rosoom-detail": {
     "w1": 1280,
     "h1": 800,
-    "w2": 2560,
+    "w2": null,
     "alwaysAr": true
   },
   "wathaeq": {
@@ -285,7 +292,7 @@
   const SHOT_NAMES = [
     "nosos", "nosos-report", "jadawel", "jadawel-detail", "jadawel-hijri", "jadawel-hijri-detail",
     "shara2e7", "shara2e7-slide2", "shara2e7-slide3", "shara2e7-slide4",
-    "rosoom", "rosoom-detail", "wathaeq", "wathaeq-detail", "bareed", "bareed-detail", "bareed-calendar", "bareed-rules", "bareed-compose",
+    "rosoom", "rosoom-compact", "rosoom-detail", "wathaeq", "wathaeq-detail", "bareed", "bareed-detail", "bareed-calendar", "bareed-rules", "bareed-compose",
     "web-launcher", "web-nosos", "web-jadawel", "web-shara2e7",
     "web-presenter", "web-rosoom", "web-wathaeq"
   ];

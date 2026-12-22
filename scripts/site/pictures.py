@@ -42,6 +42,7 @@ PICTURES: dict[str, dict] = {
     "shara2e7-slide3": {"w": 1280, "h": 720,  "always_ar": False, "closeup": False},
     "shara2e7-slide4": {"w": 1280, "h": 720,  "always_ar": False, "closeup": False},
     "rosoom":          {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
+    "rosoom-compact":  {"w": 1024, "h": 700, "always_ar": True, "closeup": True, "max_display_w": 840},
     "rosoom-detail":   {"w": 1280, "h": 800,  "always_ar": True,  "closeup": False},
     "wathaeq":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "wathaeq-detail":  {"w": 1280, "h": 800,  "always_ar": True,  "closeup": False},
@@ -158,6 +159,7 @@ def import_app_images(
     pending: dict[Path, bytes],
     app: str,
     getter,
+    include_rosoom_detail: bool = False,
 ) -> None:
     slug = app.lower()
     for lang in ("ar", "en"):
@@ -208,10 +210,15 @@ def import_app_images(
                     raise ValueError(f"Jadawel: missing compact-{lang}-{mode}.png")
                 queue_pair(pending, "jadawel-detail", lang, mode, cmp_1x, cmp_2x, max_w_1x=1024, max_w_2x=2048)
             elif app == "Rosoom":
-                det_2x = getter((f"editor-{lang}-detail-{mode}@2x.png",))
-                det_1x = getter((f"editor-{lang}-detail-{mode}.png",))
-                if det_1x is not None or det_2x is not None:
-                    queue_pair(pending, "rosoom-detail", lang, mode, det_1x, det_2x, max_w_1x=1280, max_w_2x=2560)
+                compact = getter((f"editor-{lang}-compact-{mode}@2x.png",))
+                if compact is None or compact.size != (2048, 1400):
+                    raise ValueError(f"Missing 2x compact Rosoom window for {lang}-{mode}")
+                queue_pair(pending, "rosoom-compact", lang, mode, None, compact, 1024, 2048)
+                if include_rosoom_detail:
+                    detail = getter((f"editor-{lang}-detail-{mode}@2x.png",))
+                    if detail is None or detail.size != (2880, 1800):
+                        raise ValueError(f"Missing 2x Rosoom detail for {lang}-{mode}")
+                    queue_pair(pending, "rosoom-detail", lang, mode, None, detail)
             elif app == "Wathaeq":
                 det_2x = getter((f"detail-{lang}-{mode}.png", f"detail-{lang}-{mode}@2x.png"))
                 if det_2x is not None:
@@ -232,6 +239,7 @@ def main() -> None:
     parser.add_argument("--app", action="append", choices=APPS, help="Limit to specific app(s)")
     parser.add_argument("--artifact", action="append", default=[], metavar="App=ID")
     parser.add_argument("--local", action="append", default=[], metavar="App=DIR", help="Import from local PNG directory")
+    parser.add_argument("--rosoom-detail", action="store_true", help="Include separately approved Rosoom detail captures")
     parser.add_argument("--details", action="store_true", help="Regenerate cropped detail images from DETAIL_CROPS")
     parser.add_argument("--web-artifact", metavar="ID", help="Import web-captures CI artifact from Hamza-Labs-Core/Maktab")
     parser.add_argument("--web-slot", action="append", choices=WEB_SLOTS, help="Limit web capture import to specific slot(s)")
@@ -257,13 +265,14 @@ def main() -> None:
         if app in locals_map:
             local_dir = locals_map[app]
             print(app, local_dir, flush=True)
-            import_app_images(pending, app, lambda cands, d=local_dir: load_local_image(d, cands))
+            import_app_images(pending, app, lambda cands, d=local_dir: load_local_image(d, cands), args.rosoom_detail)
         else:
             with artifact(app, pins.get(app)) as archive:
                 import_app_images(
                     pending,
                     app,
                     lambda cands, a=archive: next((x for name in cands if (x := extract_image(a, name)) is not None), None),
+                    args.rosoom_detail,
                 )
 
     if args.details:

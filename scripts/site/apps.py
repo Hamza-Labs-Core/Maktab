@@ -17,6 +17,13 @@ SITES_DIR = REPO / "sites"
 MEASUREMENTS = json.loads((HERE / "measurements.json").read_text(encoding="utf-8"))
 ARTWORK_3D = json.loads((HERE / "artwork3d.json").read_text(encoding="utf-8"))
 
+# Use the complete compact window until an approved detail set is imported.
+ROSOOM_DETAIL_READY = all(
+    (IMG_SRC / f"rosoom-detail-{lang}-{theme}{suffix}.webp").is_file()
+    for lang in ("ar", "en") for theme in ("dark", "light") for suffix in ("", "@2x")
+)
+ROSOOM_SECONDARY = "rosoom-detail" if ROSOOM_DETAIL_READY else "rosoom-compact"
+
 APPS_META = [
     {
         "key": "Nosos",
@@ -84,7 +91,7 @@ APPS_META = [
         "formats": [".drawio", "SVG", "PNG"],
         "ar_card_desc": "ارسم الأشكال والأسهم المنحنية من لوحة المفاتيح، وسمِّ مسارات القرار بالعربية، وصدّر SVG أو PNG.",
         "en_card_desc": "Draw shapes and curved connectors from the keyboard, label branches in Arabic, and export SVG or PNG.",
-        "shots": ["rosoom", "rosoom-detail"],
+        "shots": ["rosoom", "rosoom-compact"] + (["rosoom-detail"] if ROSOOM_DETAIL_READY else []),
     },
     {
         "key": "Wathaeq",
@@ -1074,13 +1081,13 @@ APP_PAGES = [
                     ("طبقات منفصلة للعناصر الأساسية ولموصلات التدفق مع خيارات الإخفاء والقفل.", "Separate layers for shapes and flow connectors with hide and lock controls."),
                     ("موصلات منحنية ومحاذاة ذكية تحافظ على استقامة الأشكال تلقائيًا.", "Curved bezier connectors and smart guides keep shapes aligned."),
                 ],
-                "shot": "rosoom-detail",
+                "shot": ROSOOM_SECONDARY,
                 "arabic_claim": True,
-                "alt_ar": "عرض مقرّب لمساري المراجعة القانونية والمالية وسهم القرار في تطبيق رسوم",
-                "alt_en": "Zoomed-in Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors",
-                "cap_ar": "تفاصيل مساري المراجعة وأسهم القرار عند التكبير في «رسوم»",
-                "cap_en": "Zoomed Arabic review stages and نعم / إعادة decision connectors in Rosoom",
-                "cap_tag": "Rosoom · 174% zoom",
+                "alt_ar": "مخطط لمساري المراجعة القانونية والمالية وسهم القرار في تطبيق رسوم",
+                "alt_en": "Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors",
+                "cap_ar": "تفاصيل مساري المراجعة وأسهم القرار في «رسوم»",
+                "cap_en": "Arabic review stages and نعم / إعادة decision connectors in Rosoom",
+                "cap_tag": "Rosoom · .drawio",
             },
         ],
         "more_h_ar": "الأشكال والوصلات والتصدير",
@@ -1671,11 +1678,11 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
             <li>{tr("قوائم عربية من اليمين في «شرائح»، وبحث عربي في «وثائق» و«بريد».", "Right-to-left lists in Shara2e7, plus Arabic search in Wathaeq and Bareed.")}</li>
           </ul>
         </div>
-        <figure class="shot-frame" style="--frame-accent: var(--app-rosoom);">
-          {img_tag(ctx, "rosoom-detail", "تفاصيل مساري المراجعة وأسهم القرار بالعربية في تطبيق رسوم", "Zoomed Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors", lazy=True, slot="split", force_ar=True)}
+        <figure {frame_closeup_attrs(ROSOOM_SECONDARY, "shot-frame", "--frame-accent: var(--app-rosoom)")}>
+          {img_tag(ctx, ROSOOM_SECONDARY, "تفاصيل مساري المراجعة وأسهم القرار بالعربية في تطبيق رسوم", "Arabic approval diagram in Rosoom showing المراجعة القانونية (Legal review), المراجعة المالية (Financial review), اعتماد؟ (Approve?), and نعم / إعادة connectors", lazy=True, slot="split", force_ar=True)}
           <figcaption>
             <span>{tr("تفاصيل مساري المراجعة وأسهم القرار بالعربية في «رسوم»", "Arabic approval diagram in Rosoom: legal & financial review feeding اعتماد؟ with نعم and إعادة branches", False)}</span>
-            <span class="mono">Rosoom · 174% zoom</span>
+            <span class="mono">Rosoom · .drawio</span>
           </figcaption>
         </figure>
       </div>

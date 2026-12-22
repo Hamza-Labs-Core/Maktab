@@ -25,3 +25,10 @@ Run `python scripts/site/apps.py` after changing copy, CSS, JS, screenshots, or 
 ## Picture rules
 
 All canonical captures live in `scripts/site/img/` with stable names (`<app>-<ar|en>-<dark|light>.webp` plus named view captures such as `nosos-report-*`, `rosoom-detail-*`, `shara2e7-slide{2,3,4}-*`). Dark captures must show dark documents inside (center document-area mean luma < 100); light captures must show light documents (> 190).
+
+## Pending pictures
+
+Use both languages (`ar`, `en`) and themes (`dark`, `light`) for each view.
+
+- Rosoom uses the full editor and compact window. The separate detail view is missing. Only after approval, import the corrected set with `python scripts/site/pictures.py --local Rosoom=CAPTURES --rosoom-detail`. This requires four `editor-{lang}-detail-{theme}@2x.png` files at 2880x1800 alongside the full and compact windows. Never crop the full window to fill this slot.
+- Import Bareed with `python scripts/site/pictures.py --local Bareed=CAPTURES`. The inbox, calendar, rules and compose windows require `{view}-{lang}-{theme}.png` at 2880x1800. The generator switches to the complete set together.
