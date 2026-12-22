@@ -1,5 +1,7 @@
 # 01 — KSA Sovereignty & Compliance Specification (`me.maktab.hamzalabs.dev`)
 
+> **Changed 2026-12-22.** Maktab offers document sharing, not a cloud drive. [Sharing only](03-sharing-only.md) wins wherever this page promises storage or file syncing.
+
 **Target Subdomain:** `me.maktab.hamzalabs.dev` (Middle East flagship region, hosted **100% inside the Kingdom of Saudi Arabia**)  
 **Companion Regions:** `eu.maktab.hamzalabs.dev` (Frankfurt), `us.maktab.hamzalabs.dev` (US East), future `ae.maktab.hamzalabs.dev` (UAE)
 

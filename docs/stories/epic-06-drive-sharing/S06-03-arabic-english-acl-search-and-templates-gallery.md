@@ -1,5 +1,7 @@
 # S06-03 — Arabic and English search and the Templates Gallery
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** Already built, and kept as it is. It searches shared documents. Local files are searched on the device by each app.
+
 ## Metadata
 
 | Field | Plan |

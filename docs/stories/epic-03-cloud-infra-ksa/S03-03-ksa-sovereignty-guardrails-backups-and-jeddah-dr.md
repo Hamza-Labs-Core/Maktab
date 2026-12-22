@@ -1,5 +1,7 @@
 # S03-03 — Saudi residency enforcement, encrypted backups and Jeddah recovery
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** Backups come first and are needed before anyone can share: a database backup every night kept outside the database provider, and a monthly restore test that opens a restored document.
+
 ## Metadata
 
 | Epic | Priority | Owner | Estimate | Dependencies |

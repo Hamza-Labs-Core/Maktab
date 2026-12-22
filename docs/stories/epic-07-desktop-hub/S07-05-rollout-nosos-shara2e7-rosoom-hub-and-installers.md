@@ -1,5 +1,7 @@
 # S07-05 — Roll out Nosos, Shara2e7, Rosoom, optional Hub and installers
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** The Hub shows shared documents and local recent files instead of a cloud drive. There is no folder syncing to monitor.
+
 ## Metadata
 
 | Field | Plan |

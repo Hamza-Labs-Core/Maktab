@@ -1,5 +1,7 @@
 # Epic 7 — Desktop Cloud SDK, shared Slint kit and optional Maktab Hub
 
+> **Changed 2026-12-22.** Maktab offers document sharing, not a cloud drive. [Sharing only](../spec/03-sharing-only.md) wins wherever this page promises storage or file syncing.
+
 **Proposed implementation contract · Windows, macOS, Linux · Slint =1.19.1 · Arabic and English**
 
 A local file opens in its existing editor, even on a disconnected machine with no credential service or Hub. Cloud access begins with an explicit account action. Saving locally never enrolls a file in sync. A cloud document can be edited offline after an authorized open when policy allows caching. The UI distinguishes an unsaved change, a durable change on this device and a change acknowledged by the regional server.

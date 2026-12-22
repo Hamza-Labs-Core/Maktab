@@ -1,5 +1,7 @@
 # S06-05 — Version history, restore and visual redline comparison
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** Version history covers a document while it is shared. Restoring also updates the owner's local file, which keeps its own copy of the version it replaces.
+
 ## Metadata
 
 | Field | Plan |

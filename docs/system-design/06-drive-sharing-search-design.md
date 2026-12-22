@@ -1,5 +1,7 @@
 # Epic 6 — Maktab Drive, sharing, search and document review
 
+> **Changed 2026-12-22.** Maktab offers document sharing, not a cloud drive. [Sharing only](../spec/03-sharing-only.md) wins wherever this page promises storage or file syncing.
+
 **Status** — Proposed system design and migration plan. No production code or database changes.  
 **Product surface** — Drive / الملفات · Share / مشاركة · Search / بحث · Comments / التعليقات · Version history / سجل الإصدارات · Export PDF / تصدير PDF
 
