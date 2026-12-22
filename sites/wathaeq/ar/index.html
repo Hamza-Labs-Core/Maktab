@@ -1,76 +1,494 @@
-<!doctype html>
-<html lang="ar" dir="rtl">
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>وثائق — أضف علامة مائية إلى نسخة من العقد</title>
-  <meta name="description" content="ابحث في ملف PDF عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل.">
-  <link rel="icon" href="../icons/wathaeq.svg">
-  <link rel="stylesheet" href="../app.css">
-  <script src="../app.js" defer></script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>وثائق — اقرأ ملفات PDF وابحث فيها بالعربية</title>
+  <meta name="description" content="ابحث في النص العربي داخل ملفات PDF، ودوّر الصفحات المائلة، وأضف علامة مائية إلى نسخة مسوّدة، واحفظ نسخة PDF مستقلة تبقي ملفك الأصلي كما هو." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="وثائق — اقرأ ملفات PDF وابحث فيها بالعربية" />
+  <meta property="og:description" content="ابحث في النص العربي داخل ملفات PDF، ودوّر الصفحات المائلة، وأضف علامة مائية إلى نسخة مسوّدة، واحفظ نسخة PDF مستقلة تبقي ملفك الأصلي كما هو." />
+  <meta property="og:image" content="https://wathaeq.hamzalabs.dev/img/og-wathaeq-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://wathaeq.hamzalabs.dev/img/og-wathaeq-ar.png" />
+  <link rel="icon" type="image/svg+xml" href="../img/wathaeq.svg" />
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="../img/wathaeq-ar-light.webp" imagesrcset="../img/wathaeq-ar-light.webp 1280w, ../img/wathaeq-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="../img/wathaeq-ar-dark.webp" imagesrcset="../img/wathaeq-ar-dark.webp 1280w, ../img/wathaeq-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../site.css" />
 </head>
-<body>
-<a class="skip" href="#main">تخطّي إلى المحتوى</a>
-<header class="wrap">
-  <a class="brand" href="https://maktab.hamzalabs.dev/"><img src="../icons/maktab.svg" alt="" width="36" height="36">مكتب</a>
-  <a class="switch" lang="en" href="../">English</a>
-  <button id="theme" hidden><span class="dark">مظهر فاتح</span><span class="light">مظهر داكن</span></button>
-</header>
-<main id="main">
-<div class="band" style="--dark:#781335;--light:#ffe1e6"><div class="wrap">
-      <div class="opening"><div><div class="brand"><img src="../icons/wathaeq.svg" alt="" width="36" height="36">وثائق</div>
-      <h1>أضف علامة مائية إلى نسخة من العقد</h1></div><div><p>ابحث في ملف <bdi dir="ltr">PDF</bdi> عربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة للمراجعة، مع الاحتفاظ بالأصل.</p>
-      <a id="primary" class="btn" href="#downloads">تنزيل تطبيق وثائق ↓</a></div></div>
-      <div class="photos wathaeq ar"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="740" src="dark.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a>
-<a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="740" src="light.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a></div><div class="organizer"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="300" height="420" src="detail-dark.webp" alt="أدوات العلامة المائية"></a>
-<a class="picture light" href="detail-light.webp"><img loading="lazy" width="300" height="420" src="detail-light.webp" alt="أدوات العلامة المائية"></a></div></div></div></div>
-    <div id="measurements" class="wrap measurements wathaeq">
-      <section class="timing">
-          <h2>ظهر أول محتوى من ملف <bdi>PDF</bdi> التجريبي <span class="quantity">(<bdi>2,000</bdi> صفحة)</span> بعد <span class="duration"><bdi>0.1</bdi> ثانية</span></h2>
-          <ul><li class="own"><bdi class="program">وثائق</bdi>
-              <span class="track" aria-hidden="true"><span style="width:12.626263%"></span></span>
-              <span class="elapsed"><bdi>0.1</bdi> ثانية</span></li><li><bdi class="program">qpdfview</bdi>
-              <span class="track" aria-hidden="true"><span style="width:37.878788%"></span></span>
-              <span class="elapsed"><bdi>0.3</bdi> ثانية</span></li></ul>
-          <p class="method">بعد تشغيل تمهيدي، شغّلنا كل برنامج 10 مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير.</p></section><p class="context">في اختبار سابق لملف <bdi>PDF</bdi> من صفحة واحدة، كان الفارق بين «وثائق» و<bdi>qpdfview</bdi> أقل من فترة قياس واحدة (50 مللي ثانية).</p><section class="timing">
-          <h2>صدّر تطبيق «وثائق» ملف <bdi>PDF</bdi> التجريبي كاملًا <span class="quantity">(<bdi>20</bdi> صفحة)</span> إلى <bdi>PNG</bdi> في <span class="duration"><bdi>0.184</bdi> ثانية</span></h2>
-          <ul><li><bdi class="program">MuPDF</bdi>
-              <span class="track" aria-hidden="true"><span style="width:19.823232%"></span></span>
-              <span class="elapsed"><bdi>0.157</bdi> ثانية</span></li><li class="own"><bdi class="program">وثائق</bdi>
-              <span class="track" aria-hidden="true"><span style="width:23.232323%"></span></span>
-              <span class="elapsed"><bdi>0.184</bdi> ثانية</span></li><li><bdi class="program">Poppler</bdi>
-              <span class="track" aria-hidden="true"><span style="width:100.000000%"></span></span>
-              <span class="elapsed"><bdi>0.792</bdi> ثانية</span></li></ul>
-          <p class="method">الزمن الوسيط لتصدير الملف التجريبي كاملًا (<bdi>20</bdi> صفحة) في مهمة مستقلة على لينكس.</p></section>
-      <details><summary>كيف قِسنا الوقت؟</summary>
-        <p>أجرينا الاختبار على جهاز يستضيفه <bdi>GitHub</bdi> بنظام <bdi>Ubuntu 24.04</bdi>. فحصنا مساحة المستند الرئيسية كل 50 مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط. وشمل قياس تصدير صور <bdi>PNG</bdi> بدقة 72 نقطة في البوصة بدء الأمر وترميز الصور وكتابتها وانتهاء الأمر.</p>
-        <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary">تقرير القياسات على GitHub</a>
-      </details></div>
-    <div class="stories"><section class="wrap story"><div><h2>ميّز نسخة المسوّدة</h2><p>ضع علامة مائية نصية على الصفحات واختر درجة شفافيتها.</p></div><div class="close"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="300" height="420" src="detail-dark.webp" alt="أدوات العلامة المائية"></a>
-<a class="picture light" href="detail-light.webp"><img loading="lazy" width="300" height="420" src="detail-light.webp" alt="أدوات العلامة المائية"></a></div></section></div>
-    <section class="wrap row section"><div><h2>أخفِ الهوامش الواسعة</h2><p>اقتصّ الصفحة إلى الجزء الذي تريده. يُخفى الباقي ولا يُحذف.</p></div><div><h2>ابحث بالعربية</h2><p>اعثر على كلمة في ملف <bdi dir="ltr">PDF</bdi> يمكن تحديد نصّه.</p></div></section>
-    <section class="wrap keys"><h2>اختصارات لوحة المفاتيح</h2>
-      <ul><li><kbd dir="ltr">Ctrl+F</kbd>بحث</li><li><kbd dir="ltr">Ctrl+0</kbd>ملاءمة العرض</li><li><kbd dir="ltr">Ctrl++</kbd>تكبير</li></ul></section>
-    <section class="band" style="--dark:#781335;--light:#ffe1e6" id="downloads"><div class="wrap row">
-      <div><h2>تنزيل تطبيق وثائق</h2><p class="formats">احفظ نسخة <bdi dir="ltr">PDF</bdi> مستقلة. يخفي الاقتصاص المحتوى دون حذفه، فلا تستخدمه لطمس المعلومات الحساسة.</p>
-      <a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/tag/v0.1.9">ملاحظات الإصدار</a></div>
-      <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/WathaeqSetup-0.1.9-windows-x64.exe">
-          <span class="sr">تنزيل تطبيق وثائق</span><strong dir="ltr">Windows x64</strong>
-          <span dir="ltr">EXE · 37.2 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-macos-arm64.tar.gz">
-          <span class="sr">تنزيل تطبيق وثائق</span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 15.1 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-linux-x64.tar.gz">
-          <span class="sr">تنزيل تطبيق وثائق</span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 19.5 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/SHA256SUMS.txt">بصمات تطبيق وثائق <bdi>SHA-256 · v0.1.9</bdi></a></div></div></section>
-    <section class="wrap row section">
-      <div><h2>بلا حساب</h2><p>افتح ملفاتك على جهازك بلا اتصال بالإنترنت أو تسجيل دخول.</p></div>
-      <div><h2>مفتوح المصدر</h2>
-      <a href="https://github.com/Hamza-Labs-Core/Wathaeq">الشفرة المصدرية لتطبيق «وثائق» · <bdi>MPL-2.0</bdi></a></div>
+<body class="app-wathaeq" data-fixed-lang="ar" data-asset-prefix="../">
+
+  <a class="skip-link" href="#main">تخطّي إلى المحتوى</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/">
+          <img src="../img/maktab.svg" alt="" width="20" height="20" />
+          مكتب
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="./" aria-current="page">
+          <img src="../img/wathaeq.svg" alt="" width="32" height="32" />
+          وثائق
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="التنقل الرئيسي" data-aria-ar="التنقل الرئيسي" data-aria-en="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>التطبيقات</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/ar/">
+              <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span>
+              </span>
+            </a><a class="dropdown-app" href="./" aria-current="page">
+              <img src="../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">اقرأ العقود وابحث فيها بالعربية وضع علامة مائية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/">
+          <span>مكتب على الويب</span>
+          <span class="nav-dev-tag">قيد التطوير</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/">التنزيل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/">المساعدة</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../" hreflang="en" lang="en" aria-label="Switch language to English">English</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="التبديل إلى المظهر الفاتح">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">فاتح</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="فتح القائمة" data-aria-ar="فتح القائمة" data-aria-en="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>القائمة</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">التطبيقات الستة</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">المستندات</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/ar/">
+              <img src="../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">الجداول الحسابية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">العروض التقديمية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">المخططات</span>
+              </span>
+            </a><a class="dropdown-app" href="./" aria-current="page">
+              <img src="../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">ملفات PDF</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">البريد والتقويم</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">المزيد</div>
+          <div class="mobile-links">
+            <a href="https://maktab.hamzalabs.dev/"><span>الرئيسية</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/">
+              <span>مكتب على الويب</span>
+              <span class="nav-dev-tag">قيد التطوير</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/"><span>التنزيل</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/"><span>المساعدة</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <section class="hero" data-arabic-claim="true">
+      <div class="container hero-grid app-hero-grid">
+        <div>
+          <div class="app-hero-top">
+            <img class="app-hero-3d" src="../img/icon3d-wathaeq-320.webp" srcset="../img/icon3d-wathaeq-160.webp 160w, ../img/icon3d-wathaeq-320.webp 320w, ../img/icon3d-wathaeq-640.webp 640w" sizes="(max-width: 640px) 88px, 104px" width="320" height="289" alt="" />
+            <div class="eyebrow">
+              <span>ملفات <bdi dir="ltr">PDF</bdi> في حزمة «مكتب» · <bdi dir="ltr">v0.1.9</bdi></span>
+            </div>
+          </div>
+          <h1><span>وثائق — اقرأ ملفات <bdi dir="ltr">PDF</bdi> ونظّم صفحاتها بأمان.</span></h1>
+          <p class="hero-lead"><span>ابحث في النص العربي داخل ملفات <bdi dir="ltr">PDF</bdi>، ودوّر الصفحات المائلة، وأضف علامة مائية إلى نسخة مسوّدة، واحفظ نسخة <bdi dir="ltr">PDF</bdi> مستقلة تبقي ملفك الأصلي كما هو.</span></p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Wathaeq" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/WathaeqSetup-0.1.9-windows-x64.exe"><span><span class="btn-label">تنزيل وثائق لنظام <bdi dir="ltr">Windows</bdi></span> <span class="btn-size">(37.2 ميجابايت)</span></span></a>
+            <a class="btn btn-secondary" href="#download">كل الأنظمة</a>
+          </div>
+          <ul class="hero-facts"><li><span>بحث عربي داخل <bdi dir="ltr">PDF</bdi></span></li><li>يحفظ نسخة مستقلة تحمي الأصل</li><li><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></li><li><span><bdi dir="ltr">Windows · macOS · Linux</bdi></span></li></ul>
+        </div>
+
+
+        <figure class="shot-frame">
+          <img data-shot="wathaeq" data-shot-lang="ar" src="../img/wathaeq-ar-dark.webp" srcset="../img/wathaeq-ar-dark.webp 1280w, ../img/wathaeq-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="تطبيق وثائق يعرض عقد توريد أجهزة مختبرية بصيغة PDF مع مخطط الأقسام وشريط البحث العربي وزر الصفحة البيضاء" />
+          <figcaption>
+            <span><span>قراءة عقد <bdi dir="ltr">PDF</bdi> بالعربية في «وثائق» مع البحث العربي وخيار الصفحات الداكنة في المظهر الداكن</span></span>
+            <span class="mono"><bdi dir="ltr">Wathaeq v0.1.9</bdi></span>
+          </figcaption>
+        </figure>
+      </div>
     </section>
-    <nav class="wrap section"><a href="https://nosos.hamzalabs.dev/ar/"><img src="../icons/nosos.svg" alt="" width="36" height="36">نصوص</a><a href="https://jadawel.hamzalabs.dev/ar/"><img src="../icons/jadawel.svg" alt="" width="36" height="36">جداول</a><a href="https://shara2e7.hamzalabs.dev/ar/"><img src="../icons/shara2e7.svg" alt="" width="36" height="36">شرائح</a><a href="https://rosoom.hamzalabs.dev/ar/"><img src="../icons/rosoom.svg" alt="" width="36" height="36">رسوم</a><a href="https://bareed.hamzalabs.dev/"><img src="../icons/bareed.svg" alt="" width="36" height="36">بريد</a></nav>
-<!-- Comparison stays unpublished until the entries have supporting evidence. -->
-</main>
-<footer class="wrap"><a href="#main">العودة إلى الأعلى ↑</a></footer>
+
+    
+    <section class="section section-base" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ماذا تفعل في وثائق</span>
+          <h2>البحث والعلامة المائية والاقتصاص</h2>
+        </div>
+        <div class="cards-2">
+          <article class="info-card">
+          <span class="info-card-num">01</span>
+          <h3>ابحث بالعربية والإنجليزية</h3>
+          <p><span>اضغط <bdi dir="ltr">Ctrl+F</bdi> للعثور على أي كلمة داخل ملف <bdi dir="ltr">PDF</bdi> يحتوي على نص قابل للتحديد والتنقّل بين النتائج.</span></p>
+        </article><article class="info-card">
+          <span class="info-card-num">02</span>
+          <h3>ميّز نسخة المسوّدة بعلامة مائية</h3>
+          <p>ضع علامة مائية نصية بالعربية أو الإنجليزية على صفحات النسخة الجديدة واختر درجة شفافيتها.</p>
+        </article><article class="info-card">
+          <span class="info-card-num">03</span>
+          <h3>أخفِ الهوامش الواسعة</h3>
+          <p>اقتصّ الصفحة إلى الجزء الذي تريد عرضه فقط. يُخفى الباقي ولا يُحذف من الملف.</p>
+        </article><article class="info-card">
+          <span class="info-card-num">04</span>
+          <h3>احفظ نسخة مستقلة تحمي الأصل</h3>
+          <p><span>عند التدوير أو التنظيم أو إضافة علامة مائية يكتب التطبيق ملف <bdi dir="ltr">PDF</bdi> مستقلًا فلا يمسّ الملف الأصلي.</span></p>
+        </article>
+        </div>
+      </div>
+    </section>
+    <section class="section section-band" data-arabic-claim="true">
+      <div class="container feature-split">
+        <div class="feat-copy">
+          <span class="section-kicker">البحث والقراءة الليلية</span>
+          <h3>صفحات داكنة اختيارية في المظهر الداكن وبحث عربي دقيق</h3>
+          <p><span>تبقى الصفحات البيضاء هي الافتراضية، وفي المظهر الداكن يمكنك تفعيل الصفحات الداكنة بثلاث درجات (رمادي، أزرق رمادي، بني دافئ) أو التبديل بـ <bdi dir="ltr">Ctrl+Shift+9</bdi> أو <bdi dir="ltr">⌘⇧9</bdi>، والبحث داخل النص بـ <bdi dir="ltr">Ctrl+F</bdi>.</span></p>
+          <ul class="feat-list"><li>الصفحات البيضاء افتراضية، وفي المظهر الداكن ثلاث درجات داكنة: رمادي وأزرق رمادي وبني دافئ.</li><li>تدوير الصفحات الممسوحة بالعرض ومنظّم صفحات لترتيب الصفحات وحذف الزائدة في النسخة الجديدة.</li><li>يعمل على جهازك دون رفع عقودك أو ملفاتك إلى الإنترنت.</li></ul>
+        </div>
+        <figure class="shot-frame feat-media">
+          <img data-shot="wathaeq-detail" data-shot-lang="ar" src="../img/wathaeq-detail-ar-dark.webp" srcset="../img/wathaeq-detail-ar-dark.webp 1280w, ../img/wathaeq-detail-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" loading="lazy" alt="لقطة مقرّبة لعقد PDF عربي في تطبيق وثائق تُظهر شريط البحث العربي وأدوات التكبير وزر الصفحة البيضاء" />
+          <figcaption>
+            <span>لقطة مقرّبة لشريط البحث العربي وصفحة العقد في «وثائق» مع خيار الصفحات الداكنة</span>
+            <span class="mono">Wathaeq · 153% zoom</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-band" id="formats">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">الصيغ والملفات</span>
+          <h2>ما يفتحه «وثائق» وما يحفظه</h2>
+        </div>
+        <div class="spec-grid">
+          <div class="spec-card supported">
+            <h3>ما يمكنك فتحه وحفظه</h3>
+            <dl class="spec-dl"><div class="spec-row"><dt>الفتح</dt><dd><span>ملفات <bdi dir="ltr">PDF</bdi> على جهازك دون اتصال.</span></dd></div><div class="spec-row"><dt>الحفظ</dt><dd><span>يكتب نسخة <bdi dir="ltr">PDF</bdi> مستقلة بعد التنظيم أو التدوير أو العلامة المائية.</span></dd></div><div class="spec-row"><dt>البحث</dt><dd>بحث بالعربية والإنجليزية داخل النص القابل للتحديد.</dd></div></dl>
+          </div>
+          <div class="spec-card limits">
+            <h3>أمور يحسن معرفتها</h3>
+            <dl class="spec-dl"><div class="spec-row"><dt>الاقتصاص ليس طمسًا</dt><dd>الاقتصاص يخفي الهوامش ولا يحذف النص من داخل الملف، فلا تستخدمه لطمس معلومات حساسة.</dd></div><div class="spec-row"><dt>الصفحات المصوّرة</dt><dd><span>لا يجري التطبيق تعرّفًا ضوئيًا (<bdi dir="ltr">OCR</bdi>) على الصفحات المصوّرة بالكامل.</span></dd></div></dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-base" id="shortcuts">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">لوحة المفاتيح</span>
+          <h2>اختصارات وثائق</h2>
+        </div>
+        <div class="keys-grid"><div class="key-card"><span>بحث في المستند</span><kbd>Ctrl+F</kbd></div><div class="key-card"><span><span>تبديل الصفحة الداكنة والبيضاء (<bdi dir="ltr">⌘⇧9</bdi>)</span></span><kbd>Ctrl+Shift+9</kbd></div><div class="key-card"><span>ملاءمة العرض</span><kbd>Ctrl+0</kbd></div><div class="key-card"><span>تكبير</span><kbd>Ctrl++</kbd></div><div class="key-card"><span>تصغير</span><kbd>Ctrl+-</kbd></div><div class="key-card"><span>بحث أو أمر سريع</span><kbd>Ctrl+K</kbd></div></div>
+      </div>
+    </section>
+
+    
+    <section class="section section-base" id="measurements">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">نتائج القياس على لينكس</span>
+          <h2>زمن فتح الملفات الكبيرة على لينكس</h2>
+        </div>
+        <div class="timing-stack">
+          <div class="timing-card">
+              <h3><span>ظهر أول محتوى من ملف <bdi dir="ltr">PDF</bdi> التجريبي (<bdi dir="ltr">2,000</bdi> صفحة) بعد <bdi dir="ltr">0.1</bdi> ثانية</span></h3>
+              <ul class="timing-bars"><li class="own">
+                  <span class="program">وثائق</span>
+                  <span class="track" aria-hidden="true"><span style="width:12.6263%"></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.1</bdi> ثانية</span></span>
+                </li><li>
+                  <span class="program"><span><bdi dir="ltr">qpdfview</bdi></span></span>
+                  <span class="track" aria-hidden="true"><span style="width:37.8788%"></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.3</bdi> ثانية</span></span>
+                </li></ul>
+              <p class="timing-method">بعد تشغيل تمهيدي، شغّلنا كل برنامج 10 مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير.</p>
+            </div><p class="timing-context"><span>في اختبار سابق لملف <bdi dir="ltr">PDF</bdi> من صفحة واحدة، كان الفارق بين «وثائق» و<bdi dir="ltr">qpdfview</bdi> أقل من فترة قياس واحدة (50 مللي ثانية).</span></p><div class="timing-card">
+              <h3><span>صدّر تطبيق «وثائق» ملف <bdi dir="ltr">PDF</bdi> التجريبي كاملًا (<bdi dir="ltr">20</bdi> صفحة) إلى <bdi dir="ltr">PNG</bdi> في <bdi dir="ltr">0.184</bdi> ثانية</span></h3>
+              <ul class="timing-bars"><li>
+                  <span class="program"><span><bdi dir="ltr">MuPDF</bdi></span></span>
+                  <span class="track" aria-hidden="true"><span style="width:19.8232%"></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.157</bdi> ثانية</span></span>
+                </li><li class="own">
+                  <span class="program">وثائق</span>
+                  <span class="track" aria-hidden="true"><span style="width:23.2323%"></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.184</bdi> ثانية</span></span>
+                </li><li>
+                  <span class="program"><span><bdi dir="ltr">Poppler</bdi></span></span>
+                  <span class="track" aria-hidden="true"><span style="width:100.0000%"></span></span>
+                  <span class="elapsed"><span><bdi dir="ltr">0.792</bdi> ثانية</span></span>
+                </li></ul>
+              <p class="timing-method"><span>الزمن الوسيط لتصدير الملف التجريبي كاملًا (<bdi dir="ltr">20</bdi> صفحة) في مهمة مستقلة على لينكس.</span></p>
+            </div>
+          <details class="timing-details">
+            <summary>كيف قِسنا الوقت؟</summary>
+            <p><span>أجرينا الاختبار على جهاز يستضيفه <bdi dir="ltr">GitHub</bdi> بنظام <bdi dir="ltr">Ubuntu 24.04</bdi>. فحصنا مساحة المستند الرئيسية كل 50 مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط. وشمل قياس تصدير صور <bdi dir="ltr">PNG</bdi> بدقة 72 نقطة في البوصة بدء الأمر وترميز الصور وكتابتها وانتهاء الأمر.</span></p>
+            <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary" rel="noopener noreferrer"><span>تقرير القياسات على <bdi dir="ltr">GitHub</bdi></span></a>
+          </details>
+        </div>
+      </div>
+    </section>
+    
+    <section class="section section-band" id="download">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">تنزيل وثائق</span>
+          <h2><span>نزّل وثائق على جهازك (<bdi dir="ltr">v0.1.9</bdi>)</span></h2>
+          <p>اختر نظام تشغيل جهازك لتنزيل المثبّت مباشرة.</p>
+        </div>
+
+        <div class="dl-3">
+          <article class="plat-card" id="card-windows">
+              <div class="plat-top">
+                <span class="plat-name"><bdi dir="ltr">Windows</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .exe</bdi></span>
+              </div>
+              <div class="plat-file mono"><bdi dir="ltr">WathaeqSetup-0.1.9-windows-x64.exe</bdi></div>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/WathaeqSetup-0.1.9-windows-x64.exe"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">Windows</bdi></span> <span class="btn-size">(37.2 ميجابايت)</span></span></a>
+            </article><article class="plat-card" id="card-macos">
+              <div class="plat-top">
+                <span class="plat-name"><bdi dir="ltr">macOS</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">arm64 · .tar.gz</bdi></span>
+              </div>
+              <div class="plat-file mono"><bdi dir="ltr">Wathaeq-0.1.9-macos-arm64.tar.gz</bdi></div>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-macos-arm64.tar.gz"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">macOS</bdi></span> <span class="btn-size">(15.1 ميجابايت)</span></span></a>
+            </article><article class="plat-card" id="card-linux">
+              <div class="plat-top">
+                <span class="plat-name"><bdi dir="ltr">Linux</bdi></span>
+                <span class="plat-arch"><bdi dir="ltr">x64 · .tar.gz</bdi></span>
+              </div>
+              <div class="plat-file mono"><bdi dir="ltr">Wathaeq-0.1.9-linux-x64.tar.gz</bdi></div>
+              <a class="btn btn-primary btn-dl" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-linux-x64.tar.gz"><span><span class="btn-label">تنزيل لنظام <bdi dir="ltr">Linux</bdi></span> <span class="btn-size">(19.5 ميجابايت)</span></span></a>
+            </article>
+        </div>
+
+        <div class="dl-verify-bar">
+          <span><span>تحتاج التحقق من الملف أو قراءة ما تغيّر في <bdi dir="ltr">v0.1.9</bdi>؟</span></span>
+          <span>
+            <a href="https://maktab.hamzalabs.dev/downloads/#verify">صفحة التنزيل والتحقق</a>
+            ·
+            <a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/tag/v0.1.9" rel="noopener noreferrer">ملاحظات الإصدار</a>
+             · <a href="https://github.com/Hamza-Labs-Core/Wathaeq/blob/v0.1.9/LICENSE" rel="noopener noreferrer"><span>رخصة <bdi dir="ltr">MPL-2.0</bdi></span></a>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">أسئلة حول وثائق</span>
+          <h2>إجابات مباشرة</h2>
+        </div>
+        <div class="faq-list"><details class="faq-item" open>
+          <summary>هل يحذف الاقتصاص النص خارج الإطار؟</summary>
+          <div class="faq-body"><span>لا، الاقتصاص يخفي الباقي عن العرض فقط ولا يحذفه من ملف <bdi dir="ltr">PDF</bdi>، فلا تعتمد عليه لإخفاء بيانات سرّية.</span></div>
+        </details><details class="faq-item">
+          <summary><span>هل يكتب «وثائق» فوق ملف <bdi dir="ltr">PDF</bdi> الأصلي؟</span></summary>
+          <div class="faq-body"><span>لا، يحفظ نسخة <bdi dir="ltr">PDF</bdi> مستقلة حتى يبقى ملفك الأصلي كما هو.</span></div>
+        </details><details class="faq-item">
+          <summary>لماذا لا يجد البحث كلمات في ملف ممسوح ضوئيًا؟</summary>
+          <div class="faq-body">يعمل البحث على النص القابل للتحديد داخل الملف فقط، ولا يجري تعرّفًا ضوئيًا على الصور.</div>
+        </details></div>
+      </div>
+    </section>
+
+    
+    <section class="section section-base" id="family">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">في الحزمة نفسها</span>
+          <h2>بقية تطبيقات «مكتب»</h2>
+        </div>
+        <div class="family-grid">
+          <a class="sibling-card" href="https://nosos.hamzalabs.dev/ar/" style="--sib-color: var(--app-nosos);">
+              <div class="sibling-head">
+                <img src="../img/nosos.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>نصوص</strong>
+                  <span class="ltr">Nosos · v0.1.10</span>
+                </div>
+              </div>
+              <p>اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</p>
+            </a><a class="sibling-card" href="https://jadawel.hamzalabs.dev/ar/" style="--sib-color: var(--app-jadawel);">
+              <div class="sibling-head">
+                <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>جداول</strong>
+                  <span class="ltr">Jadawel · v0.1.13</span>
+                </div>
+              </div>
+              <p>أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</p>
+            </a><a class="sibling-card" href="https://shara2e7.hamzalabs.dev/ar/" style="--sib-color: var(--app-shara2e7);">
+              <div class="sibling-head">
+                <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>شرائح</strong>
+                  <span class="ltr">Shara2e7 · v0.1.10</span>
+                </div>
+              </div>
+              <p>عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</p>
+            </a><a class="sibling-card" href="https://rosoom.hamzalabs.dev/ar/" style="--sib-color: var(--app-rosoom);">
+              <div class="sibling-head">
+                <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>رسوم</strong>
+                  <span class="ltr">Rosoom · v0.1.8</span>
+                </div>
+              </div>
+              <p>ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</p>
+            </a><a class="sibling-card" href="https://maktab.hamzalabs.dev/bareed/" style="--sib-color: var(--app-bareed);">
+              <div class="sibling-head">
+                <img src="../img/bareed.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>بريد</strong>
+                  <span class="ltr">Bareed · v0.6.59</span>
+                </div>
+              </div>
+              <p>بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</p>
+            </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/">
+            <img src="../img/maktab.svg" alt="" width="32" height="32" />
+            مكتب
+          </a>
+          <p>ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على جهازك لملفاتك وبريدك.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>التطبيقات</h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/ar/">نصوص — المستندات</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/ar/">جداول — الجداول الحسابية</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/ar/">شرائح — العروض التقديمية</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/ar/">رسوم — المخططات</a></li>
+            <li><a href="./"><span>وثائق — ملفات <bdi dir="ltr">PDF</bdi></span></a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/">بريد — البريد والتقويم</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>الويب والتنزيل</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/">مكتب على الويب — قيد التطوير</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/">التنزيل لكل الأنظمة</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/ar/" rel="noopener noreferrer">موقع تطبيق «بريد»</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>المساعدة والمصدر</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/help/">الأسئلة والاختصارات</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span></a></li>
+            <li><span><span>رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>مختبرات حمزة — حزمة «مكتب». لا ملفات تتبّع ولا إعلانات.</span>
+        <span class="mono">wathaeq.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../site.js"></script>
 </body>
 </html>

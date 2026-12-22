@@ -1,0 +1,134 @@
+{
+  "cover": {
+    "w1": 720,
+    "h1": 490,
+    "w2": 1440,
+    "h2": 979
+  },
+  "nosos": {
+    "sizes": [
+      {
+        "file": "icon3d-nosos-160.webp",
+        "w": 160,
+        "h": 144
+      },
+      {
+        "file": "icon3d-nosos-320.webp",
+        "w": 320,
+        "h": 289
+      },
+      {
+        "file": "icon3d-nosos-640.webp",
+        "w": 640,
+        "h": 577
+      }
+    ],
+    "w": 640,
+    "h": 577
+  },
+  "jadawel": {
+    "sizes": [
+      {
+        "file": "icon3d-jadawel-160.webp",
+        "w": 160,
+        "h": 144
+      },
+      {
+        "file": "icon3d-jadawel-320.webp",
+        "w": 320,
+        "h": 289
+      },
+      {
+        "file": "icon3d-jadawel-640.webp",
+        "w": 640,
+        "h": 578
+      }
+    ],
+    "w": 640,
+    "h": 578
+  },
+  "shara2e7": {
+    "sizes": [
+      {
+        "file": "icon3d-shara2e7-160.webp",
+        "w": 160,
+        "h": 144
+      },
+      {
+        "file": "icon3d-shara2e7-320.webp",
+        "w": 320,
+        "h": 288
+      },
+      {
+        "file": "icon3d-shara2e7-640.webp",
+        "w": 639,
+        "h": 576
+      }
+    ],
+    "w": 639,
+    "h": 576
+  },
+  "rosoom": {
+    "sizes": [
+      {
+        "file": "icon3d-rosoom-160.webp",
+        "w": 160,
+        "h": 144
+      },
+      {
+        "file": "icon3d-rosoom-320.webp",
+        "w": 320,
+        "h": 289
+      },
+      {
+        "file": "icon3d-rosoom-640.webp",
+        "w": 640,
+        "h": 577
+      }
+    ],
+    "w": 640,
+    "h": 577
+  },
+  "wathaeq": {
+    "sizes": [
+      {
+        "file": "icon3d-wathaeq-160.webp",
+        "w": 160,
+        "h": 144
+      },
+      {
+        "file": "icon3d-wathaeq-320.webp",
+        "w": 320,
+        "h": 289
+      },
+      {
+        "file": "icon3d-wathaeq-640.webp",
+        "w": 640,
+        "h": 577
+      }
+    ],
+    "w": 640,
+    "h": 577
+  },
+  "bareed": {
+    "sizes": [
+      {
+        "file": "icon3d-bareed-160.webp",
+        "w": 160,
+        "h": 145
+      },
+      {
+        "file": "icon3d-bareed-320.webp",
+        "w": 320,
+        "h": 289
+      },
+      {
+        "file": "icon3d-bareed-640.webp",
+        "w": 640,
+        "h": 579
+      }
+    ],
+    "w": 640,
+    "h": 579
+  }
+}

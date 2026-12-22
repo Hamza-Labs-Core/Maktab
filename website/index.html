@@ -1,191 +1,561 @@
-<!doctype html>
-<html lang="ar" dir="rtl">
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>مكتب — تطبيقات بالعربية والإنجليزية</title>
-  <meta name="description" content="ستة تطبيقات للمستندات والجداول والعروض والمخططات وملفات PDF والبريد.">
-  <link rel="icon" href="icons/maktab.svg">
-  <link rel="stylesheet" href="app.css">
-  <script src="app.js" defer></script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>مكتب — ستة تطبيقات مكتبية للعربية والإنجليزية</title>
+  <meta name="description" content="مكتب من مختبرات حمزة: ستة تطبيقات مكتبية لسطح المكتب بالعربية والإنجليزية — نصوص، جداول، شرائح، رسوم، وثائق، وبريد." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="مكتب — ستة تطبيقات مكتبية للعربية والإنجليزية" />
+  <meta property="og:description" content="مكتب من مختبرات حمزة: ستة تطبيقات مكتبية لسطح المكتب بالعربية والإنجليزية — نصوص، جداول، شرائح، رسوم، وثائق، وبريد." />
+  <meta property="og:image" content="https://maktab.hamzalabs.dev/img/og-maktab.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://maktab.hamzalabs.dev/img/og-maktab.png" />
+  <link rel="icon" type="image/svg+xml" href="img/maktab.svg" />
+  <link rel="preload" as="image" href="img/icon3d-bareed-320.webp" imagesrcset="img/icon3d-bareed-160.webp 160w, img/icon3d-bareed-320.webp 320w, img/icon3d-bareed-640.webp 640w" imagesizes="(max-width: 760px) 32vw, 220px" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var l=p.get('lang')||localStorage.getItem('maktab_lang')||'ar';document.documentElement.lang=l==='en'?'en':'ar';document.documentElement.dir=l==='en'?'ltr':'rtl';var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="site.css" />
 </head>
-<body>
-<a class="skip" href="#main"><span class="ar">تخطّي إلى المحتوى</span><span class="en">Skip to content</span></a>
-<header class="wrap">
-  <a class="brand" href="#main"><img src="icons/maktab.svg" alt="" width="36" height="36"><span class="ar">مكتب</span><span class="en">Maktab</span></a>
-  <button hidden id="language"><span class="ar" lang="en">English</span><span class="en" lang="ar">العربية</span></button>
-  <button id="theme" hidden><span class="dark"><span class="ar">مظهر فاتح</span><span class="en">Light mode</span></span><span class="light"><span class="ar">مظهر داكن</span><span class="en">Dark mode</span></span></button>
-</header>
-<main id="main">
-<div class="wrap opening">
-      <h1><span class="ar">مكتبك يبدأ من اليمين</span><span class="en">One office for Arabic and English</span></h1>
-      <div><p><span class="ar">ستة تطبيقات على جهازك للمستندات والجداول والعروض والمخططات وملفات <bdi>PDF</bdi> والبريد، بالعربية والإنجليزية.</span><span class="en">Six desktop apps for documents, sheets, slides, diagrams, PDFs and mail in Arabic and English.</span></p>
-      <a class="btn" href="#downloads"><span class="ar">تنزيل التطبيقات</span><span class="en">Download the apps</span> ↓</a></div></div>
-    <div class="wrap verbs" role="tablist" aria-labelledby="tasks" hidden>
-      <button role="tab" id="tab-nosos" aria-controls="show-nosos"
-          tabindex="0" aria-selected="true" style="--dark:#163781;--light:#dfe9ff">
-          <strong><span class="ar">اكتب</span><span class="en">Write</span></strong><small><img src="icons/nosos.svg" alt="" width="36" height="36"><span class="ar">نصوص</span><span class="en">Nosos</span></small></button><button role="tab" id="tab-jadawel" aria-controls="show-jadawel"
-          tabindex="-1" aria-selected="false" style="--dark:#07513c;--light:#d5f5e7">
-          <strong><span class="ar">احسب</span><span class="en">Calculate</span></strong><small><img src="icons/jadawel.svg" alt="" width="36" height="36"><span class="ar">جداول</span><span class="en">Jadawel</span></small></button><button role="tab" id="tab-shara2e7" aria-controls="show-shara2e7"
-          tabindex="-1" aria-selected="false" style="--dark:#792f0b;--light:#ffe8d6">
-          <strong><span class="ar">اعرض</span><span class="en">Present</span></strong><small><img src="icons/shara2e7.svg" alt="" width="36" height="36"><span class="ar">شرائح</span><span class="en">Shara2e7</span></small></button><button role="tab" id="tab-rosoom" aria-controls="show-rosoom"
-          tabindex="-1" aria-selected="false" style="--dark:#074858;--light:#d3f4fa">
-          <strong><span class="ar">ارسم</span><span class="en">Draw</span></strong><small><img src="icons/rosoom.svg" alt="" width="36" height="36"><span class="ar">رسوم</span><span class="en">Rosoom</span></small></button><button role="tab" id="tab-wathaeq" aria-controls="show-wathaeq"
-          tabindex="-1" aria-selected="false" style="--dark:#781335;--light:#ffe1e6">
-          <strong><span class="ar">راجع</span><span class="en">Review</span></strong><small><img src="icons/wathaeq.svg" alt="" width="36" height="36"><span class="ar">وثائق</span><span class="en">Wathaeq</span></small></button><button role="tab" id="tab-bareed" aria-controls="show-bareed"
-          tabindex="-1" aria-selected="false" style="--dark:#462280;--light:#ebe3ff">
-          <strong><span class="ar">راسل</span><span class="en">Email</span></strong><small><img src="icons/bareed.svg" alt="" width="36" height="36"><span class="ar">بريد</span><span class="en">Bareed</span></small></button></div>
-    <span id="tasks" class="sr"><span class="ar">اختيار مهمة</span><span class="en">Choose a task</span></span>
-    <div role="tabpanel" tabindex="0" id="show-nosos" aria-labelledby="tab-nosos"
-          style="--dark:#163781;--light:#dfe9ff" >
-          <div class="wrap"><div class="caption"><h2><span class="ar">اختر اتجاه كل فقرة</span><span class="en">Choose the direction of each paragraph</span></h2>
-          <a href="#get-nosos"><span class="ar">تنزيل</span><span class="en">Download</span> <span class="ar">نصوص</span><span class="en">Nosos</span> ↓</a></div>
-          <div class="photos nosos ar"><div class="window"><a class="picture dark" href="assets/ui/nosos-ar-dark.webp"><img loading="lazy" width="1440" height="900" src="assets/ui/nosos-ar-dark.webp" alt="تقرير عربي في محرّر نصوص"></a>
-<a class="picture light" href="assets/ui/nosos-ar-light.webp"><img loading="lazy" width="1440" height="900" src="assets/ui/nosos-ar-light.webp" alt="تقرير عربي في محرّر نصوص"></a></div><div class="compact"><a class="picture dark" href="assets/extra/nosos-ar-dark.webp"><img loading="lazy" width="380" height="336" src="assets/extra/nosos-ar-dark.webp" alt="اتجاه الفقرة في شريط أدوات التقرير"></a>
-<a class="picture light" href="assets/extra/nosos-ar-light.webp"><img loading="lazy" width="380" height="336" src="assets/extra/nosos-ar-light.webp" alt="اتجاه الفقرة في شريط أدوات التقرير"></a></div></div><div class="photos nosos en"><div class="window"><a class="picture dark" href="assets/ui/nosos-en-dark.webp"><img loading="lazy" width="1440" height="900" src="assets/ui/nosos-en-dark.webp" alt="Nosos editing an Arabic report"></a>
-<a class="picture light" href="assets/ui/nosos-en-light.webp"><img loading="lazy" width="1440" height="900" src="assets/ui/nosos-en-light.webp" alt="Nosos editing an Arabic report"></a></div><div class="compact"><a class="picture dark" href="assets/extra/nosos-en-dark.webp"><img loading="lazy" width="380" height="336" src="assets/extra/nosos-en-dark.webp" alt="Paragraph direction in the report toolbar"></a>
-<a class="picture light" href="assets/extra/nosos-en-light.webp"><img loading="lazy" width="380" height="336" src="assets/extra/nosos-en-light.webp" alt="Paragraph direction in the report toolbar"></a></div></div></div></div><div role="tabpanel" tabindex="0" id="show-jadawel" aria-labelledby="tab-jadawel"
-          style="--dark:#07513c;--light:#d5f5e7" hidden>
-          <div class="wrap"><div class="caption"><h2><span class="ar">ابدأ بالعمود <bdi dir="ltr">A</bdi> من اليمين</span><span class="en">Start column A on the right</span></h2>
-          <a href="#get-jadawel"><span class="ar">تنزيل</span><span class="en">Download</span> <span class="ar">جداول</span><span class="en">Jadawel</span> ↓</a></div>
-          <div class="photos jadawel ar"><div class="window"><a class="picture dark" href="assets/ui/jadawel-ar-dark.webp"><img loading="lazy" width="757" height="168" src="assets/ui/jadawel-ar-dark.webp" alt="مبيعات الفروع بالتاريخ الهجري في جداول"></a>
-<a class="picture light" href="assets/ui/jadawel-ar-light.webp"><img loading="lazy" width="757" height="168" src="assets/ui/jadawel-ar-light.webp" alt="مبيعات الفروع بالتاريخ الهجري في جداول"></a></div><div class="compact"><a class="picture dark" href="assets/detail/jadawel-ar-dark.webp"><img loading="lazy" width="338" height="187" src="assets/detail/jadawel-ar-dark.webp" alt="المبيعات بالتاريخ الهجري"></a>
-<a class="picture light" href="assets/detail/jadawel-ar-light.webp"><img loading="lazy" width="338" height="187" src="assets/detail/jadawel-ar-light.webp" alt="المبيعات بالتاريخ الهجري"></a></div></div><div class="photos jadawel en"><div class="window"><a class="picture dark" href="assets/ui/jadawel-en-dark.webp"><img loading="lazy" width="757" height="168" src="assets/ui/jadawel-en-dark.webp" alt="Branch sales by Hijri date in Jadawel"></a>
-<a class="picture light" href="assets/ui/jadawel-en-light.webp"><img loading="lazy" width="757" height="168" src="assets/ui/jadawel-en-light.webp" alt="Branch sales by Hijri date in Jadawel"></a></div><div class="compact"><a class="picture dark" href="assets/detail/jadawel-en-dark.webp"><img loading="lazy" width="338" height="187" src="assets/detail/jadawel-en-dark.webp" alt="Sales by Hijri date"></a>
-<a class="picture light" href="assets/detail/jadawel-en-light.webp"><img loading="lazy" width="338" height="187" src="assets/detail/jadawel-en-light.webp" alt="Sales by Hijri date"></a></div></div></div></div><div role="tabpanel" tabindex="0" id="show-shara2e7" aria-labelledby="tab-shara2e7"
-          style="--dark:#792f0b;--light:#ffe8d6" hidden>
-          <div class="wrap"><div class="caption"><h2><span class="ar">ابدأ القائمة من اليمين</span><span class="en">Start a list from the right</span></h2>
-          <a href="#get-shara2e7"><span class="ar">تنزيل</span><span class="en">Download</span> <span class="ar">شرائح</span><span class="en">Shara2e7</span> ↓</a></div>
-          <div class="photos shara2e7 ar"><div class="window"><a class="picture dark" href="assets/ui/shara2e7-ar-dark.webp"><img loading="lazy" width="1196" height="900" src="assets/ui/shara2e7-ar-dark.webp" alt="شريحة مدن على الماء في محرّر شرائح"></a>
-<a class="picture light" href="assets/ui/shara2e7-ar-light.webp"><img loading="lazy" width="1196" height="900" src="assets/ui/shara2e7-ar-light.webp" alt="شريحة مدن على الماء في محرّر شرائح"></a></div><div class="compact"><a class="picture dark" href="assets/detail/shara2e7-ar-dark.webp"><img loading="lazy" width="900" height="735" src="assets/detail/shara2e7-ar-dark.webp" alt="عنوان عربي وقائمة من اليمين إلى اليسار"></a>
-<a class="picture light" href="assets/detail/shara2e7-ar-light.webp"><img loading="lazy" width="900" height="735" src="assets/detail/shara2e7-ar-light.webp" alt="عنوان عربي وقائمة من اليمين إلى اليسار"></a></div></div><div class="photos shara2e7 en"><div class="window"><a class="picture dark" href="assets/ui/shara2e7-en-dark.webp"><img loading="lazy" width="1196" height="900" src="assets/ui/shara2e7-en-dark.webp" alt="The Cities on Water slide in the Shara2e7 editor"></a>
-<a class="picture light" href="assets/ui/shara2e7-en-light.webp"><img loading="lazy" width="1196" height="900" src="assets/ui/shara2e7-en-light.webp" alt="The Cities on Water slide in the Shara2e7 editor"></a></div><div class="compact"><a class="picture dark" href="assets/detail/shara2e7-en-dark.webp"><img loading="lazy" width="900" height="735" src="assets/detail/shara2e7-en-dark.webp" alt="Arabic title and right-to-left list"></a>
-<a class="picture light" href="assets/detail/shara2e7-en-light.webp"><img loading="lazy" width="900" height="735" src="assets/detail/shara2e7-en-light.webp" alt="Arabic title and right-to-left list"></a></div></div></div></div><div role="tabpanel" tabindex="0" id="show-rosoom" aria-labelledby="tab-rosoom"
-          style="--dark:#074858;--light:#d3f4fa" hidden>
-          <div class="wrap"><div class="caption"><h2><span class="ar">سمِّ مساري القرار بالعربية</span><span class="en">Label decision branches in Arabic</span></h2>
-          <a href="#get-rosoom"><span class="ar">تنزيل</span><span class="en">Download</span> <span class="ar">رسوم</span><span class="en">Rosoom</span> ↓</a></div>
-          <div class="photos rosoom ar"><div class="window"><a class="picture dark" href="assets/ui/rosoom-ar-dark.webp"><img loading="lazy" width="1440" height="900" src="assets/ui/rosoom-ar-dark.webp" alt="مخطط مراجعة مستند في رسوم"></a>
-<a class="picture light" href="assets/ui/rosoom-ar-light.webp"><img loading="lazy" width="1440" height="900" src="assets/ui/rosoom-ar-light.webp" alt="مخطط مراجعة مستند في رسوم"></a></div><div class="compact"><a class="picture dark" href="assets/detail/rosoom-ar-dark.webp"><img loading="lazy" width="379" height="398" src="assets/detail/rosoom-ar-dark.webp" alt="مسارات القرار"></a>
-<a class="picture light" href="assets/detail/rosoom-ar-light.webp"><img loading="lazy" width="379" height="398" src="assets/detail/rosoom-ar-light.webp" alt="مسارات القرار"></a></div></div><div class="photos rosoom en"><div class="window"><a class="picture dark" href="assets/ui/rosoom-en-dark.webp"><img loading="lazy" width="1440" height="900" src="assets/ui/rosoom-en-dark.webp" alt="A document review flowchart in Rosoom"></a>
-<a class="picture light" href="assets/ui/rosoom-en-light.webp"><img loading="lazy" width="1440" height="900" src="assets/ui/rosoom-en-light.webp" alt="A document review flowchart in Rosoom"></a></div><div class="compact"><a class="picture dark" href="assets/detail/rosoom-en-dark.webp"><img loading="lazy" width="379" height="398" src="assets/detail/rosoom-en-dark.webp" alt="Decision branches"></a>
-<a class="picture light" href="assets/detail/rosoom-en-light.webp"><img loading="lazy" width="379" height="398" src="assets/detail/rosoom-en-light.webp" alt="Decision branches"></a></div></div></div></div><div role="tabpanel" tabindex="0" id="show-wathaeq" aria-labelledby="tab-wathaeq"
-          style="--dark:#781335;--light:#ffe1e6" hidden>
-          <div class="wrap"><div class="caption"><h2><span class="ar">اضبط شفافية العلامة المائية في ملف <bdi dir="ltr">PDF</bdi></span><span class="en">Set the opacity of a PDF watermark</span></h2>
-          <a href="#get-wathaeq"><span class="ar">تنزيل</span><span class="en">Download</span> <span class="ar">وثائق</span><span class="en">Wathaeq</span> ↓</a></div>
-          <div class="photos wathaeq ar"><div class="window"><a class="picture dark" href="assets/ui/wathaeq-ar-dark.webp"><img loading="lazy" width="1440" height="740" src="assets/ui/wathaeq-ar-dark.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a>
-<a class="picture light" href="assets/ui/wathaeq-ar-light.webp"><img loading="lazy" width="1440" height="740" src="assets/ui/wathaeq-ar-light.webp" alt="نموذج عقد توريد ومصغّرات الصفحات في وثائق"></a></div><div class="compact"><a class="picture dark" href="assets/detail/wathaeq-ar-dark.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-ar-dark.webp" alt="أدوات العلامة المائية"></a>
-<a class="picture light" href="assets/detail/wathaeq-ar-light.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-ar-light.webp" alt="أدوات العلامة المائية"></a></div><div class="organizer"><a class="picture dark" href="assets/detail/wathaeq-ar-dark.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-ar-dark.webp" alt="أدوات العلامة المائية"></a>
-<a class="picture light" href="assets/detail/wathaeq-ar-light.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-ar-light.webp" alt="أدوات العلامة المائية"></a></div></div><div class="photos wathaeq en"><div class="window"><a class="picture dark" href="assets/ui/wathaeq-en-dark.webp"><img loading="lazy" width="1440" height="740" src="assets/ui/wathaeq-en-dark.webp" alt="A sample supply contract and page thumbnails in Wathaeq"></a>
-<a class="picture light" href="assets/ui/wathaeq-en-light.webp"><img loading="lazy" width="1440" height="740" src="assets/ui/wathaeq-en-light.webp" alt="A sample supply contract and page thumbnails in Wathaeq"></a></div><div class="compact"><a class="picture dark" href="assets/detail/wathaeq-en-dark.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-en-dark.webp" alt="Watermark controls"></a>
-<a class="picture light" href="assets/detail/wathaeq-en-light.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-en-light.webp" alt="Watermark controls"></a></div><div class="organizer"><a class="picture dark" href="assets/detail/wathaeq-en-dark.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-en-dark.webp" alt="Watermark controls"></a>
-<a class="picture light" href="assets/detail/wathaeq-en-light.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-en-light.webp" alt="Watermark controls"></a></div></div></div></div><div role="tabpanel" tabindex="0" id="show-bareed" aria-labelledby="tab-bareed"
-          style="--dark:#462280;--light:#ebe3ff" hidden>
-          <div class="wrap"><div class="caption"><h2><span class="ar">تصنيفات الرسائل في الوارد وجزء القراءة</span><span class="en">See labels in the inbox and reading pane</span></h2>
-          <a href="#get-bareed"><span class="ar">تنزيل</span><span class="en">Download</span> <span class="ar">بريد</span><span class="en">Bareed</span> ↓</a></div>
-          <div class="photos bareed ar"><a class="picture light" href="assets/ui/bareed-ar-light.webp"><img loading="lazy" width="1350" height="347" src="assets/ui/bareed-ar-light.webp" alt="تأكيد حجز الرحلة بجوار قائمة الرسائل"></a></div><div class="photos bareed en"><a class="picture dark" href="assets/ui/bareed-en-dark.webp"><img loading="lazy" width="1351" height="313" src="assets/ui/bareed-en-dark.webp" alt="A flight confirmation beside the inbox list"></a>
-<a class="picture light" href="assets/ui/bareed-en-light.webp"><img loading="lazy" width="1351" height="313" src="assets/ui/bareed-en-light.webp" alt="A flight confirmation beside the inbox list"></a></div></div></div>
-    <div class="wrap directory"><h2 id="downloads"><span class="ar">تطبيقات مكتب</span><span class="en">The Maktab apps</span></h2><p><span class="ar">نزّل كل تطبيق على حدة.</span><span class="en">Download each app separately.</span></p><!-- setup -->
+<body class="page-home" data-title-ar="مكتب — ستة تطبيقات مكتبية للعربية والإنجليزية" data-title-en="Maktab — Six desktop office apps in Arabic and English">
 
-<!-- /setup --></div>
-    <div class="wrap results-links"><strong><span class="ar">مقارنة الأزمنة على لينكس</span><span class="en">Linux timing comparisons</span></strong><span class="ar"><a href="https://nosos.hamzalabs.dev/ar/#measurements">نصوص</a></span><span class="en"><a href="https://nosos.hamzalabs.dev/#measurements">Nosos</a></span><span class="ar"><a href="https://jadawel.hamzalabs.dev/ar/#measurements">جداول</a></span><span class="en"><a href="https://jadawel.hamzalabs.dev/#measurements">Jadawel</a></span><span class="ar"><a href="https://shara2e7.hamzalabs.dev/ar/#measurements">شرائح</a></span><span class="en"><a href="https://shara2e7.hamzalabs.dev/#measurements">Shara2e7</a></span><span class="ar"><a href="https://rosoom.hamzalabs.dev/ar/#measurements">رسوم</a></span><span class="en"><a href="https://rosoom.hamzalabs.dev/#measurements">Rosoom</a></span><span class="ar"><a href="https://wathaeq.hamzalabs.dev/ar/#measurements">وثائق</a></span><span class="en"><a href="https://wathaeq.hamzalabs.dev/#measurements">Wathaeq</a></span></div>
-    <section class="band" id="get-nosos" style="--dark:#163781;--light:#dfe9ff"><div class="wrap product">
-          <div class="pitch"><div class="brand"><img src="icons/nosos.svg" alt="" width="36" height="36"><span class="ar">نصوص</span><span class="en">Nosos</span></div><h3><span class="ar">اكتب بلغتين في صفحة واحدة</span><span class="en">Write in two languages on one page</span></h3><span class="ar"><a href="https://nosos.hamzalabs.dev/ar/">تعرّف على تطبيق نصوص</a></span><span class="en"><a href="https://nosos.hamzalabs.dev/">Explore Nosos</a></span></div>
-          <div class="close ar"><a class="picture dark" href="assets/detail/nosos-ar-dark.webp"><img loading="lazy" width="245" height="334" src="assets/detail/nosos-ar-dark.webp" alt="اتجاه الفقرة"></a>
-<a class="picture light" href="assets/detail/nosos-ar-light.webp"><img loading="lazy" width="245" height="334" src="assets/detail/nosos-ar-light.webp" alt="اتجاه الفقرة"></a></div><div class="close en"><a class="picture dark" href="assets/detail/nosos-en-dark.webp"><img loading="lazy" width="245" height="334" src="assets/detail/nosos-en-dark.webp" alt="Paragraph direction"></a>
-<a class="picture light" href="assets/detail/nosos-en-light.webp"><img loading="lazy" width="245" height="334" src="assets/detail/nosos-en-light.webp" alt="Paragraph direction"></a></div>
-          <div class="packages"><p class="formats"><span class="ar">افتح <bdi dir="ltr">DOCX</bdi> و<bdi dir="ltr">ODT</bdi> واحفظ بصيغة <bdi dir="ltr">DOCX</bdi>. قد يتعذّر تحويل بعض ملفات <bdi dir="ltr">ODT</bdi>. صدّر النص وحده بصيغة <bdi dir="ltr">Markdown</bdi> أو <bdi dir="ltr">HTML</bdi> أو كنص عادي.</span><span class="en">Save as DOCX. Some ODT files can’t be converted. Markdown, HTML and plain text exports include text only.</span></p>
-          <!-- Nosos -->
-<div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/NososSetup-0.1.10-windows-x64.exe">
-          <span class="sr"><span class="ar">تنزيل تطبيق نصوص</span><span class="en">Download Nosos</span></span><strong dir="ltr">Windows x64</strong>
-          <span dir="ltr">EXE · 39.6 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-macos-arm64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق نصوص</span><span class="en">Download Nosos</span></span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 17.9 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/Nosos-0.1.10-linux-x64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق نصوص</span><span class="en">Download Nosos</span></span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 21.6 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.10/SHA256SUMS.txt"><span class="ar">بصمات تطبيق نصوص</span><span class="en">Nosos checksums</span> <bdi>SHA-256 · v0.1.10</bdi></a>
-<!-- /Nosos --></div></div></section><section class="band" id="get-jadawel" style="--dark:#07513c;--light:#d5f5e7"><div class="wrap product">
-          <div class="pitch"><div class="brand"><img src="icons/jadawel.svg" alt="" width="36" height="36"><span class="ar">جداول</span><span class="en">Jadawel</span></div><h3><span class="ar">تابع المبيعات بالتاريخ الهجري</span><span class="en">Track sales by Hijri date</span></h3><span class="ar"><a href="https://jadawel.hamzalabs.dev/ar/">تعرّف على تطبيق جداول</a></span><span class="en"><a href="https://jadawel.hamzalabs.dev/">Explore Jadawel</a></span></div>
-          <div class="close ar"><a class="picture dark" href="assets/ui/jadawel-ar-dark.webp"><img loading="lazy" width="757" height="168" src="assets/ui/jadawel-ar-dark.webp" alt="مبيعات الفروع بالتاريخ الهجري في جداول"></a>
-<a class="picture light" href="assets/ui/jadawel-ar-light.webp"><img loading="lazy" width="757" height="168" src="assets/ui/jadawel-ar-light.webp" alt="مبيعات الفروع بالتاريخ الهجري في جداول"></a></div><div class="close en"><a class="picture dark" href="assets/ui/jadawel-en-dark.webp"><img loading="lazy" width="757" height="168" src="assets/ui/jadawel-en-dark.webp" alt="Branch sales by Hijri date in Jadawel"></a>
-<a class="picture light" href="assets/ui/jadawel-en-light.webp"><img loading="lazy" width="757" height="168" src="assets/ui/jadawel-en-light.webp" alt="Branch sales by Hijri date in Jadawel"></a></div>
-          <div class="packages"><p class="formats"><span class="ar">افتح ملف <bdi dir="ltr">XLSX</bdi> واحفظ مصنّفًا جديدًا. يقتصر التصدير بصيغة <bdi dir="ltr">CSV</bdi> أو <bdi dir="ltr">TSV</bdi> على قيم الورقة الحالية.</span><span class="en">Save an XLSX copy. CSV and TSV include only the active sheet’s values.</span></p>
-          <!-- Jadawel -->
-<div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.13/JadawelSetup-0.1.13-windows-x64.exe">
-          <span class="sr"><span class="ar">تنزيل تطبيق جداول</span><span class="en">Download Jadawel</span></span><strong dir="ltr">Windows x64</strong>
-          <span dir="ltr">EXE · 39.3 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.13/Jadawel-0.1.13-macos-arm64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق جداول</span><span class="en">Download Jadawel</span></span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 17.1 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.13/Jadawel-0.1.13-linux-x64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق جداول</span><span class="en">Download Jadawel</span></span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 20.4 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.13/SHA256SUMS.txt"><span class="ar">بصمات تطبيق جداول</span><span class="en">Jadawel checksums</span> <bdi>SHA-256 · v0.1.13</bdi></a>
-<!-- /Jadawel --></div></div></section><section class="band" id="get-shara2e7" style="--dark:#792f0b;--light:#ffe8d6"><div class="wrap product">
-          <div class="pitch"><div class="brand"><img src="icons/shara2e7.svg" alt="" width="36" height="36"><span class="ar">شرائح</span><span class="en">Shara2e7</span></div><h3><span class="ar">صمّم شرائحك من اليمين إلى اليسار</span><span class="en">Build slides from right to left</span></h3><span class="ar"><a href="https://shara2e7.hamzalabs.dev/ar/">تعرّف على تطبيق شرائح</a></span><span class="en"><a href="https://shara2e7.hamzalabs.dev/">Explore Shara2e7</a></span></div>
-          <div class="close ar"><a class="picture dark" href="assets/detail/shara2e7-ar-dark.webp"><img loading="lazy" width="900" height="735" src="assets/detail/shara2e7-ar-dark.webp" alt="عنوان عربي وقائمة من اليمين إلى اليسار"></a>
-<a class="picture light" href="assets/detail/shara2e7-ar-light.webp"><img loading="lazy" width="900" height="735" src="assets/detail/shara2e7-ar-light.webp" alt="عنوان عربي وقائمة من اليمين إلى اليسار"></a></div><div class="close en"><a class="picture dark" href="assets/detail/shara2e7-en-dark.webp"><img loading="lazy" width="900" height="735" src="assets/detail/shara2e7-en-dark.webp" alt="Arabic title and right-to-left list"></a>
-<a class="picture light" href="assets/detail/shara2e7-en-light.webp"><img loading="lazy" width="900" height="735" src="assets/detail/shara2e7-en-light.webp" alt="Arabic title and right-to-left list"></a></div>
-          <div class="packages"><p class="formats"><span class="ar">احفظ نسخة بصيغة <bdi dir="ltr">PPTX</bdi>. عند التحرير تظهر شرائح <bdi dir="ltr">ODP</bdi> وشرائح <bdi dir="ltr">PPTX</bdi> غير المدعومة على هيئة صور.</span><span class="en">Save as PPTX. ODP and unsupported PPTX slides import as pictures in edit mode.</span></p>
-          <!-- Shara2e7 -->
-<div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7Setup-0.1.10-windows-x64.exe">
-          <span class="sr"><span class="ar">تنزيل تطبيق شرائح</span><span class="en">Download Shara2e7</span></span><strong dir="ltr">Windows x64</strong>
-          <span dir="ltr">EXE · 39.1 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7-0.1.10-macos-arm64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق شرائح</span><span class="en">Download Shara2e7</span></span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 17.4 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7-0.1.10-linux-x64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق شرائح</span><span class="en">Download Shara2e7</span></span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 20.5 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/SHA256SUMS.txt"><span class="ar">بصمات تطبيق شرائح</span><span class="en">Shara2e7 checksums</span> <bdi>SHA-256 · v0.1.10</bdi></a>
-<!-- /Shara2e7 --></div></div></section><section class="band" id="get-rosoom" style="--dark:#074858;--light:#d3f4fa"><div class="wrap product">
-          <div class="pitch"><div class="brand"><img src="icons/rosoom.svg" alt="" width="36" height="36"><span class="ar">رسوم</span><span class="en">Rosoom</span></div><h3><span class="ar">ارسم مسار الموافقة بالعربية</span><span class="en">Draw an Arabic approval workflow</span></h3><span class="ar"><a href="https://rosoom.hamzalabs.dev/ar/">تعرّف على تطبيق رسوم</a></span><span class="en"><a href="https://rosoom.hamzalabs.dev/">Explore Rosoom</a></span></div>
-          <div class="close ar"><a class="picture dark" href="assets/detail/rosoom-ar-dark.webp"><img loading="lazy" width="379" height="398" src="assets/detail/rosoom-ar-dark.webp" alt="مسارات القرار"></a>
-<a class="picture light" href="assets/detail/rosoom-ar-light.webp"><img loading="lazy" width="379" height="398" src="assets/detail/rosoom-ar-light.webp" alt="مسارات القرار"></a></div><div class="close en"><a class="picture dark" href="assets/detail/rosoom-en-dark.webp"><img loading="lazy" width="379" height="398" src="assets/detail/rosoom-en-dark.webp" alt="Decision branches"></a>
-<a class="picture light" href="assets/detail/rosoom-en-light.webp"><img loading="lazy" width="379" height="398" src="assets/detail/rosoom-en-light.webp" alt="Decision branches"></a></div>
-          <div class="packages"><p class="formats"><span class="ar">افتح مخططات <bdi dir="ltr">draw.io</bdi> ذات الأشكال المدعومة. احفظ كل الصفحات في ملف <bdi dir="ltr">.drawio</bdi> جديد أو صدّر صفحة واحدة بصيغة <bdi dir="ltr">SVG</bdi> أو <bdi dir="ltr">PNG</bdi>.</span><span class="en">Open supported draw.io diagrams. Save all pages in a new .drawio file or export one page as SVG or PNG.</span></p>
-          <!-- Rosoom -->
-<div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/RosoomSetup-0.1.8-windows-x64.exe">
-          <span class="sr"><span class="ar">تنزيل تطبيق رسوم</span><span class="en">Download Rosoom</span></span><strong dir="ltr">Windows x64</strong>
-          <span dir="ltr">EXE · 39.5 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/Rosoom-0.1.8-macos-arm64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق رسوم</span><span class="en">Download Rosoom</span></span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 17.7 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/Rosoom-0.1.8-linux-x64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق رسوم</span><span class="en">Download Rosoom</span></span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 21.5 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.8/SHA256SUMS.txt"><span class="ar">بصمات تطبيق رسوم</span><span class="en">Rosoom checksums</span> <bdi>SHA-256 · v0.1.8</bdi></a>
-<!-- /Rosoom --></div></div></section><section class="band" id="get-wathaeq" style="--dark:#781335;--light:#ffe1e6"><div class="wrap product">
-          <div class="pitch"><div class="brand"><img src="icons/wathaeq.svg" alt="" width="36" height="36"><span class="ar">وثائق</span><span class="en">Wathaeq</span></div><h3><span class="ar">أضف علامة مائية إلى نسخة من العقد</span><span class="en">Watermark a copy of a contract</span></h3><span class="ar"><a href="https://wathaeq.hamzalabs.dev/ar/">تعرّف على تطبيق وثائق</a></span><span class="en"><a href="https://wathaeq.hamzalabs.dev/">Explore Wathaeq</a></span></div>
-          <div class="close ar"><a class="picture dark" href="assets/detail/wathaeq-ar-dark.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-ar-dark.webp" alt="أدوات العلامة المائية"></a>
-<a class="picture light" href="assets/detail/wathaeq-ar-light.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-ar-light.webp" alt="أدوات العلامة المائية"></a></div><div class="close en"><a class="picture dark" href="assets/detail/wathaeq-en-dark.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-en-dark.webp" alt="Watermark controls"></a>
-<a class="picture light" href="assets/detail/wathaeq-en-light.webp"><img loading="lazy" width="300" height="420" src="assets/detail/wathaeq-en-light.webp" alt="Watermark controls"></a></div>
-          <div class="packages"><p class="formats"><span class="ar">احفظ نسخة <bdi dir="ltr">PDF</bdi> مستقلة. يخفي الاقتصاص المحتوى دون حذفه، فلا تستخدمه لطمس المعلومات الحساسة.</span><span class="en">Save a separate PDF. Cropping hides content without deleting it. Don’t use it to redact sensitive information.</span></p>
-          <!-- Wathaeq -->
-<div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/WathaeqSetup-0.1.9-windows-x64.exe">
-          <span class="sr"><span class="ar">تنزيل تطبيق وثائق</span><span class="en">Download Wathaeq</span></span><strong dir="ltr">Windows x64</strong>
-          <span dir="ltr">EXE · 37.2 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-macos-arm64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق وثائق</span><span class="en">Download Wathaeq</span></span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 15.1 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-linux-x64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق وثائق</span><span class="en">Download Wathaeq</span></span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 19.5 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/SHA256SUMS.txt"><span class="ar">بصمات تطبيق وثائق</span><span class="en">Wathaeq checksums</span> <bdi>SHA-256 · v0.1.9</bdi></a>
-<!-- /Wathaeq --></div></div></section><section class="band" id="get-bareed" style="--dark:#462280;--light:#ebe3ff"><div class="wrap product">
-          <div class="pitch"><div class="brand"><img src="icons/bareed.svg" alt="" width="36" height="36"><span class="ar">بريد</span><span class="en">Bareed</span></div><h3><span class="ar">تصنيفات الرسائل في الوارد وجزء القراءة</span><span class="en">See labels in the inbox and reading pane</span></h3><span class="ar"><a href="https://bareed.hamzalabs.dev/">تعرّف على تطبيق بريد</a></span><span class="en"><a href="https://bareed.hamzalabs.dev/">Explore Bareed</a></span></div>
-          <div class="close ar"><a class="picture light" href="assets/ui/bareed-ar-light.webp"><img loading="lazy" width="1350" height="347" src="assets/ui/bareed-ar-light.webp" alt="تأكيد حجز الرحلة بجوار قائمة الرسائل"></a></div><div class="close en"><a class="picture dark" href="assets/ui/bareed-en-dark.webp"><img loading="lazy" width="1351" height="313" src="assets/ui/bareed-en-dark.webp" alt="A flight confirmation beside the inbox list"></a>
-<a class="picture light" href="assets/ui/bareed-en-light.webp"><img loading="lazy" width="1351" height="313" src="assets/ui/bareed-en-light.webp" alt="A flight confirmation beside the inbox list"></a></div>
-          <div class="packages"><p class="formats"><span class="ar">يظهر تصنيف «سفر» مع رسالة تأكيد الحجز في قائمة الرسائل وفي جزء القراءة.</span><span class="en">The Travel label appears beside the flight confirmation in both the list and the reading pane.</span></p>
-          <!-- Bareed -->
-<div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-windows-x64.exe">
-          <span class="sr"><span class="ar">تنزيل تطبيق بريد</span><span class="en">Download Bareed</span></span><strong dir="ltr">Windows x64</strong>
-          <span dir="ltr">EXE · 59.5 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-macos-arm64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق بريد</span><span class="en">Download Bareed</span></span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 47.8 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/BareedSetup-0.6.59-linux-x64.tar.gz">
-          <span class="sr"><span class="ar">تنزيل تطبيق بريد</span><span class="en">Download Bareed</span></span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 56.8 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.59/SHA256SUMS.txt"><span class="ar">بصمات تطبيق بريد</span><span class="en">Bareed checksums</span> <bdi>SHA-256 · v0.6.59</bdi></a>
-<!-- /Bareed --></div></div></section>
-<!-- Comparison stays unpublished until the entries have supporting evidence. -->
-</main>
-<footer class="wrap"><a href="#main"><span class="ar">العودة إلى الأعلى</span><span class="en">Back to top</span> ↑</a></footer>
+  <a class="skip-link" href="#main"><span class="ar">تخطّي إلى المحتوى</span><span class="en">Skip to content</span></a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <a class="brand" href="./" aria-current="page">
+        <img src="img/maktab.svg" alt="" width="34" height="34" />
+        <span class="ar">مكتب</span><span class="en">Maktab</span>
+        <span class="brand-sub"><span class="ar">مختبرات حمزة</span><span class="en">Hamza Labs</span></span>
+      </a>
+
+      <nav class="main-nav" aria-label="التنقل الرئيسي" data-aria-ar="التنقل الرئيسي" data-aria-en="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span><span class="ar">التطبيقات</span><span class="en">Apps</span></span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos">
+              <img src="img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">نصوص</span><span class="en">Nosos</span></strong>
+                <span class="drop-line"><span class="ar">اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</span><span class="en">Write Arabic and English reports on one page</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel">
+              <img src="img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">جداول</span><span class="en">Jadawel</span></strong>
+                <span class="drop-line"><span class="ar">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span><span class="en">Right-to-left sheets with Umm al-Qura dates and formulas</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7">
+              <img src="img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">شرائح</span><span class="en">Shara2e7</span></strong>
+                <span class="drop-line"><span class="ar">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span><span class="en">Right-to-left decks with separate speaker notes</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom">
+              <img src="img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">رسوم</span><span class="en">Rosoom</span></strong>
+                <span class="drop-line"><span class="ar">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span><span class="en">Draw workflows and approvals with Arabic and English labels</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq">
+              <img src="img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">وثائق</span><span class="en">Wathaeq</span></strong>
+                <span class="drop-line"><span class="ar">اقرأ العقود وابحث فيها بالعربية وضع علامة مائية</span><span class="en">Read PDFs, search in Arabic, and watermark a copy</span></span>
+              </span>
+            </a><a class="dropdown-app" href="bareed/" data-app-site="bareed">
+              <img src="img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">بريد</span><span class="en">Bareed</span></strong>
+                <span class="drop-line"><span class="ar">بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</span><span class="en">Encrypted desktop mail, calendar, and local rules</span></span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="web/">
+          <span><span class="ar">مكتب على الويب</span><span class="en">Maktab on the web</span></span>
+          <span class="nav-dev-tag"><span class="ar">قيد التطوير</span><span class="en">In development</span></span>
+        </a>
+        <a class="nav-link" href="downloads/"><span class="ar">التنزيل</span><span class="en">Downloads</span></a>
+        <a class="nav-link" href="help/"><span class="ar">المساعدة</span><span class="en">Help</span></a>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" class="chip-btn" id="lang-toggle" aria-label="Switch language to English"><span id="lang-toggle-text">English</span></button>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="التبديل إلى المظهر الفاتح">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text"><span class="ar">فاتح</span><span class="en">Light</span></span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="فتح القائمة" data-aria-ar="فتح القائمة" data-aria-en="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span><span class="ar">القائمة</span><span class="en">Menu</span></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title"><span class="ar">التطبيقات الستة</span><span class="en">Six apps</span></div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos">
+              <img src="img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">نصوص</span><span class="en">Nosos</span></strong>
+                <span class="drop-line"><span class="ar">المستندات</span><span class="en">Documents</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel">
+              <img src="img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">جداول</span><span class="en">Jadawel</span></strong>
+                <span class="drop-line"><span class="ar">الجداول الحسابية</span><span class="en">Spreadsheets</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7">
+              <img src="img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">شرائح</span><span class="en">Shara2e7</span></strong>
+                <span class="drop-line"><span class="ar">العروض التقديمية</span><span class="en">Presentations</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom">
+              <img src="img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">رسوم</span><span class="en">Rosoom</span></strong>
+                <span class="drop-line"><span class="ar">المخططات</span><span class="en">Diagrams</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq">
+              <img src="img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">وثائق</span><span class="en">Wathaeq</span></strong>
+                <span class="drop-line"><span class="ar">ملفات PDF</span><span class="en">PDF Viewer</span></span>
+              </span>
+            </a><a class="dropdown-app" href="bareed/" data-app-site="bareed">
+              <img src="img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">بريد</span><span class="en">Bareed</span></strong>
+                <span class="drop-line"><span class="ar">البريد والتقويم</span><span class="en">Mail & Calendar</span></span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title"><span class="ar">المزيد</span><span class="en">More</span></div>
+          <div class="mobile-links">
+            <a href="./"><span><span class="ar">الرئيسية</span><span class="en">Home</span></span></a>
+            <a href="web/">
+              <span><span class="ar">مكتب على الويب</span><span class="en">Maktab on the web</span></span>
+              <span class="nav-dev-tag"><span class="ar">قيد التطوير</span><span class="en">In development</span></span>
+            </a>
+            <a href="downloads/"><span><span class="ar">التنزيل</span><span class="en">Downloads</span></span></a>
+            <a href="help/"><span><span class="ar">المساعدة</span><span class="en">Help</span></span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="ar">تطبيقات لسطح المكتب · <bdi dir="ltr">Windows</bdi> و<bdi dir="ltr">macOS</bdi> و<bdi dir="ltr">Linux</bdi></span><span class="en">Desktop office suite · Windows, macOS & Linux</span>
+          </div>
+          <h1><span class="ar">ستة تطبيقات مكتبية كُتبت للعربية من البداية.</span><span class="en">Six desktop office apps built for Arabic from the start.</span></h1>
+          <p class="hero-lead"><span class="ar">اكتب التقارير، احسب الأرقام، قدّم الشرائح، ارسم المخططات، راجع ملفات <bdi dir="ltr">PDF</bdi>، وأدر بريدك. تطبيقات الملفات الخمسة تعمل على جهازك دون حساب ودون اتصال، ويتصل «بريد» بحسابات البريد التي تستخدمها.</span><span class="en">Write reports, track spreadsheets, present decks, draw diagrams, review PDFs, and manage email. The five document apps work offline with no account; Bareed connects to the mail accounts you already have.</span></p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="downloads/"><span class="ar">تنزيل تطبيقات مكتب</span><span class="en">Download Maktab</span></a>
+          </div>
+          <ul class="hero-facts">
+            <li><span class="ar">تطبيقات الملفات الخمسة دون حساب ودون اتصال</span><span class="en">Five document apps work offline, no account</span></li>
+            <li><span class="ar">واجهة عربية وإنجليزية</span><span class="en">Arabic & English interface</span></li>
+            <li><span class="ar">مفتوحة المصدر برخصة <bdi dir="ltr">MPL-2.0</bdi></span><span class="en">Open source under MPL-2.0</span></li>
+          </ul>
+        </div>
+
+        <div class="hero-art-box">
+          <div class="hero-cluster" role="img" aria-label="أيقونات تطبيقات مكتب الستة ثلاثية الأبعاد: شرائح ورسوم ووثائق ونصوص وبريد وجداول" data-aria-ar="أيقونات تطبيقات مكتب الستة ثلاثية الأبعاد: شرائح ورسوم ووثائق ونصوص وبريد وجداول" data-aria-en="The six Maktab 3D app icons: Shara2e7, Rosoom, Wathaeq, Nosos, Bareed, and Jadawel">
+            <img class="hero-cluster-icon ic-shara2e7" src="img/icon3d-shara2e7-320.webp" srcset="img/icon3d-shara2e7-160.webp 160w, img/icon3d-shara2e7-320.webp 320w, img/icon3d-shara2e7-640.webp 639w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="288" alt="" />
+<img class="hero-cluster-icon ic-rosoom" src="img/icon3d-rosoom-320.webp" srcset="img/icon3d-rosoom-160.webp 160w, img/icon3d-rosoom-320.webp 320w, img/icon3d-rosoom-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+<img class="hero-cluster-icon ic-wathaeq" src="img/icon3d-wathaeq-320.webp" srcset="img/icon3d-wathaeq-160.webp 160w, img/icon3d-wathaeq-320.webp 320w, img/icon3d-wathaeq-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+<img class="hero-cluster-icon ic-nosos" src="img/icon3d-nosos-320.webp" srcset="img/icon3d-nosos-160.webp 160w, img/icon3d-nosos-320.webp 320w, img/icon3d-nosos-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+<img class="hero-cluster-icon ic-bareed" src="img/icon3d-bareed-320.webp" srcset="img/icon3d-bareed-160.webp 160w, img/icon3d-bareed-320.webp 320w, img/icon3d-bareed-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+<img class="hero-cluster-icon ic-jadawel" src="img/icon3d-jadawel-320.webp" srcset="img/icon3d-jadawel-160.webp 160w, img/icon3d-jadawel-320.webp 320w, img/icon3d-jadawel-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="live-stage">
+      <div class="container">
+        <div class="stage-wrap live-stage-wrap">
+          <figure class="stage-frame" id="hero-stage" style="--stage-accent: var(--app-nosos); --stage-text: var(--text-nosos);">
+            <div class="stage-bar">
+              <span class="stage-app-id">
+                <img id="stage-icon" src="img/nosos.svg" alt="" width="22" height="22" />
+                <span id="stage-title">نصوص · Nosos</span>
+                <span class="version-pill" id="stage-ver" style="--app-color: var(--app-nosos);">v0.1.10</span>
+              </span>
+              <a class="stage-app-link" id="stage-link" href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos"><span class="ar">تعرّف على نصوص</span><span class="en">Explore Nosos</span></a>
+            </div>
+            <div class="stage-screen">
+              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 720w, img/nosos-ar-dark@2x.webp 1440w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة" />
+            </div>
+            <figcaption class="stage-caption" id="stage-caption">
+              مستندات DOCX وODT بمخطط مرقّم وأزرار مستقلة لاتجاه الفقرة والمحاذاة والجداول.
+            </figcaption>
+          </figure>
+
+          <div class="stage-dock" role="tablist" aria-label="اختر تطبيقًا لمعاينته" data-aria-ar="اختر تطبيقًا لمعاينته" data-aria-en="Choose an app to preview">
+            <button type="button" class="dock-tab" role="tab" aria-selected="true" data-stage-app="nosos" style="--tab-accent: var(--app-nosos);"><img src="img/nosos.svg" alt="" width="26" height="26" /><span><span class="ar">نصوص</span><span class="en">Nosos</span></span></button><button type="button" class="dock-tab" role="tab" aria-selected="false" data-stage-app="jadawel" style="--tab-accent: var(--app-jadawel);"><img src="img/jadawel.svg" alt="" width="26" height="26" /><span><span class="ar">جداول</span><span class="en">Jadawel</span></span></button><button type="button" class="dock-tab" role="tab" aria-selected="false" data-stage-app="shara2e7" style="--tab-accent: var(--app-shara2e7);"><img src="img/shara2e7.svg" alt="" width="26" height="26" /><span><span class="ar">شرائح</span><span class="en">Shara2e7</span></span></button><button type="button" class="dock-tab" role="tab" aria-selected="false" data-stage-app="rosoom" style="--tab-accent: var(--app-rosoom);"><img src="img/rosoom.svg" alt="" width="26" height="26" /><span><span class="ar">رسوم</span><span class="en">Rosoom</span></span></button><button type="button" class="dock-tab" role="tab" aria-selected="false" data-stage-app="wathaeq" style="--tab-accent: var(--app-wathaeq);"><img src="img/wathaeq.svg" alt="" width="26" height="26" /><span><span class="ar">وثائق</span><span class="en">Wathaeq</span></span></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-base" id="apps">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker"><span class="ar">التطبيقات الستة</span><span class="en">Six apps</span></span>
+          <h2><span class="ar">المستندات والجداول والعروض والمخططات و<bdi dir="ltr">PDF</bdi> والبريد</span><span class="en">Documents, sheets, slides, diagrams, PDFs, and mail</span></h2>
+          <p><span class="ar">نزّل ما تحتاجه فقط، وافتح كل تطبيق لتعرف ما يدعمه واختصاراته وروابط تنزيله.</span><span class="en">Download only what you need, and open any app to see what it does, its shortcuts, and downloads.</span></p>
+        </div>
+        <div class="app-cards-grid"><a class="app-hub-card" href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos" style="--app-color: var(--app-nosos); --app-text: var(--text-nosos);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="img/nosos.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name"><span class="ar">نصوص</span><span class="en">Nosos</span></span>
+                      <span class="app-hub-role"><span class="ar">المستندات</span><span class="en">Documents</span></span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.10</span>
+                </div>
+                <p class="app-hub-desc"><span class="ar">افتح ملفات <bdi dir="ltr">DOCX</bdi> و<bdi dir="ltr">ODT</bdi> على جهازك، واضبط اتجاه كل فقرة، واحفظ بصيغة <bdi dir="ltr">DOCX</bdi> أو صدّر النص.</span><span class="en">Open local DOCX and ODT files, set direction per paragraph, save DOCX, or export clean text.</span></p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">DOCX</bdi></span><span class="format-tag code"><bdi dir="ltr">ODT</bdi></span><span class="format-tag code"><bdi dir="ltr">Markdown</bdi></span><span class="format-tag code"><bdi dir="ltr">HTML</bdi></span></div>
+                <span class="app-hub-link"><span class="ar">تعرّف على نصوص</span><span class="en">Explore Nosos</span></span>
+              </div>
+            </a><a class="app-hub-card" href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel" style="--app-color: var(--app-jadawel); --app-text: var(--text-jadawel);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="img/jadawel.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name"><span class="ar">جداول</span><span class="en">Jadawel</span></span>
+                      <span class="app-hub-role"><span class="ar">الجداول الحسابية</span><span class="en">Spreadsheets</span></span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.13</span>
+                </div>
+                <p class="app-hub-desc"><span class="ar">ابدأ بالعمود <bdi dir="ltr">A</bdi> من اليمين، واعرض التواريخ بتقويم أم القرى، واحفظ مصنّفات <bdi dir="ltr">XLSX</bdi>.</span><span class="en">Start column A on the right, display Umm al-Qura dates, and save XLSX workbooks.</span></p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">XLSX</bdi></span><span class="format-tag code"><bdi dir="ltr">CSV</bdi></span><span class="format-tag code"><bdi dir="ltr">TSV</bdi></span></div>
+                <span class="app-hub-link"><span class="ar">تعرّف على جداول</span><span class="en">Explore Jadawel</span></span>
+              </div>
+            </a><a class="app-hub-card" href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7" style="--app-color: var(--app-shara2e7); --app-text: var(--text-shara2e7);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="img/shara2e7.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name"><span class="ar">شرائح</span><span class="en">Shara2e7</span></span>
+                      <span class="app-hub-role"><span class="ar">العروض التقديمية</span><span class="en">Presentations</span></span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.10</span>
+                </div>
+                <p class="app-hub-desc"><span class="ar">رتّب العناوين والقوائم من اليمين إلى اليسار، وقدّم عرضك بـ <bdi dir="ltr">F5</bdi> بينما تتابع ملاحظاتك وحدك.</span><span class="en">Align Arabic headings and lists right to left, then present with F5 while keeping notes private.</span></p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">PPTX</bdi></span><span class="format-tag code"><bdi dir="ltr">ODP</bdi></span></div>
+                <span class="app-hub-link"><span class="ar">تعرّف على شرائح</span><span class="en">Explore Shara2e7</span></span>
+              </div>
+            </a><a class="app-hub-card" href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom" style="--app-color: var(--app-rosoom); --app-text: var(--text-rosoom);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="img/rosoom.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name"><span class="ar">رسوم</span><span class="en">Rosoom</span></span>
+                      <span class="app-hub-role"><span class="ar">المخططات</span><span class="en">Diagrams</span></span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.8</span>
+                </div>
+                <p class="app-hub-desc"><span class="ar">ارسم الأشكال والأسهم المنحنية من لوحة المفاتيح، وسمِّ مسارات القرار بالعربية، وصدّر <bdi dir="ltr">SVG</bdi> أو <bdi dir="ltr">PNG</bdi>.</span><span class="en">Draw shapes and curved connectors from the keyboard, label branches in Arabic, and export SVG or PNG.</span></p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">.drawio</bdi></span><span class="format-tag code"><bdi dir="ltr">SVG</bdi></span><span class="format-tag code"><bdi dir="ltr">PNG</bdi></span></div>
+                <span class="app-hub-link"><span class="ar">تعرّف على رسوم</span><span class="en">Explore Rosoom</span></span>
+              </div>
+            </a><a class="app-hub-card" href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq" style="--app-color: var(--app-wathaeq); --app-text: var(--text-wathaeq);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="img/wathaeq.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name"><span class="ar">وثائق</span><span class="en">Wathaeq</span></span>
+                      <span class="app-hub-role"><span class="ar">ملفات PDF</span><span class="en">PDF Viewer</span></span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.9</span>
+                </div>
+                <p class="app-hub-desc"><span class="ar">ابحث في النص العربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة <bdi dir="ltr">PDF</bdi> مستقلة تحفظ الأصل.</span><span class="en">Search Arabic text, rotate sideways pages, and watermark a separate PDF copy while keeping the original.</span></p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">PDF</bdi></span></div>
+                <span class="app-hub-link"><span class="ar">تعرّف على وثائق</span><span class="en">Explore Wathaeq</span></span>
+              </div>
+            </a><a class="app-hub-card" href="bareed/" data-app-site="bareed" style="--app-color: var(--app-bareed); --app-text: var(--text-bareed);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="img/bareed.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name"><span class="ar">بريد</span><span class="en">Bareed</span></span>
+                      <span class="app-hub-role"><span class="ar">البريد والتقويم</span><span class="en">Mail & Calendar</span></span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.6.59</span>
+                </div>
+                <p class="app-hub-desc"><span class="ar">تطبيق بريد وتقويم لحسابات <bdi dir="ltr">Outlook</bdi> و<bdi dir="ltr">Gmail</bdi> و<bdi dir="ltr">Proton</bdi> و<bdi dir="ltr">IMAP</bdi> مع قواعد محلية وتقويم هجري.</span><span class="en">Desktop mail and calendar for Outlook, Gmail, Proton, and IMAP with local rules and Hijri dates.</span></p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">Outlook</bdi></span><span class="format-tag code"><bdi dir="ltr">Gmail</bdi></span><span class="format-tag code"><bdi dir="ltr">Proton</bdi></span><span class="format-tag code"><bdi dir="ltr">IMAP</bdi></span></div>
+                <span class="app-hub-link"><span class="ar">تعرّف على بريد</span><span class="en">Explore Bareed</span></span>
+              </div>
+            </a></div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="jobs">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker"><span class="ar">من داخل التطبيقات</span><span class="en">Inside the apps</span></span>
+          <h2><span class="ar">أربعة ملفات من داخل التطبيقات</span><span class="en">Four documents inside the apps</span></h2>
+          <p><span class="ar">تصفّح تقريرًا وجدول فواتير وعرضًا تقديميًا وعقدًا من داخل التطبيقات.</span><span class="en">Explore a report, an invoice schedule, a slide deck, and a contract in the apps.</span></p>
+        </div>
+        <div class="job-tabs" role="tablist" aria-label="أمثلة لأعمال يومية" data-aria-ar="أمثلة لأعمال يومية" data-aria-en="Real tasks across apps"><button type="button" class="job-tab" role="tab" aria-selected="true" data-job="report">
+              <img src="img/nosos.svg" alt="" width="20" height="20" />
+              <span><span class="ar">تقرير عربي وإنجليزي</span><span class="en">An Arabic & English report</span></span>
+            </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="sales">
+              <img src="img/jadawel.svg" alt="" width="20" height="20" />
+              <span><span class="ar">مواعيد الفواتير</span><span class="en">Invoice deadlines</span></span>
+            </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="deck">
+              <img src="img/shara2e7.svg" alt="" width="20" height="20" />
+              <span><span class="ar">عرض تقديمي للنتائج</span><span class="en">A quarterly results deck</span></span>
+            </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="contract">
+              <img src="img/wathaeq.svg" alt="" width="20" height="20" />
+              <span><span class="ar">عقد بصيغة <bdi dir="ltr">PDF</bdi></span><span class="en">A PDF contract</span></span>
+            </button></div>
+        <div class="job-panel" role="tabpanel" data-job-panel="report" data-arabic-claim="true">
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-nosos);">
+                  <h3><span class="ar">تقرير مبيعات يجمع العربية والإنجليزية في الصفحة نفسها</span><span class="en">A quarterly report with Arabic and English on one page</span></h3>
+                  <p><span class="ar">اضبط اتجاه كل فقرة على حدة، وأضف الجداول والاقتباسات والعناوين الجانبية في «نصوص» ثم احفظه بصيغة <bdi dir="ltr">DOCX</bdi>.</span><span class="en">Set direction per paragraph, add tables and callouts in Nosos, and save straight to DOCX.</span></p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-nosos);" href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos"><span class="ar">تعرّف على نصوص</span><span class="en">Explore Nosos</span></a>
+              </div>
+              <figure class="shot-frame job-frame shot-closeup" style="--frame-accent: var(--app-nosos); --shot-max-w: 620px;">
+                <img data-shot="nosos-report" data-shot-lang="ar" data-max-display-w="620" data-alt-ar="صفحة تقرير دار الخزف بالعربية والإنجليزية في تطبيق نصوص" data-alt-en="Arabic right-to-left report with English subtitle rendered in Nosos" src="img/nosos-report-ar-dark.webp" srcset="img/nosos-report-ar-dark.webp 620w, img/nosos-report-ar-dark@2x.webp 1240w" sizes="(max-width: 692px) calc(100vw - 32px), 620px" width="620" height="600" loading="lazy" alt="صفحة تقرير دار الخزف بالعربية والإنجليزية في تطبيق نصوص" />
+                <figcaption>
+                  <span><span class="ar">تقرير عربي وإنجليزي</span><span class="en">An Arabic & English report</span></span>
+                  <span class="mono">Nosos · DOCX</span>
+                </figcaption>
+              </figure>
+            </div><div class="job-panel" role="tabpanel" data-job-panel="sales" data-arabic-claim="true" hidden>
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-jadawel);">
+                  <h3><span class="ar">تاريخ الاستحقاق بالهجري والميلادي</span><span class="en">Hijri and Gregorian due dates side by side</span></h3>
+                  <p><span class="ar">تجمع الورقة العربية 8 فواتير. قارن تاريخي الاستحقاق في كل صف وتابع حالة السداد في العمود الأخير.</span><span class="en">Compare the same deadline in two calendars for each of 8 invoices. The last column shows which invoices are paid.</span></p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-jadawel);" href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel"><span class="ar">تعرّف على جداول</span><span class="en">Explore Jadawel</span></a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-jadawel);">
+                <img data-shot="jadawel-hijri-detail" data-shot-lang="ar" data-alt-ar="جدول عربي يعرض مبالغ الفواتير وتواريخها بتقويم أم القرى والتقويم الميلادي وحالة السداد" data-alt-en="Arabic invoice amounts, Umm al-Qura and Gregorian dates, and payment status" src="img/jadawel-hijri-detail-ar-dark.webp" srcset="img/jadawel-hijri-detail-ar-dark.webp 1314w, img/jadawel-hijri-detail-ar-dark@2x.webp 2628w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1314" height="716" loading="lazy" alt="جدول عربي يعرض مبالغ الفواتير وتواريخها بتقويم أم القرى والتقويم الميلادي وحالة السداد" />
+                <figcaption>
+                  <span><span class="ar">مواعيد الفواتير</span><span class="en">Invoice deadlines</span></span>
+                  <span class="mono">Jadawel · XLSX</span>
+                </figcaption>
+              </figure>
+            </div><div class="job-panel" role="tabpanel" data-job-panel="deck" data-arabic-claim="true" hidden>
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-shara2e7);">
+                  <h3><span class="ar">شرائح عربية للأرقام والنتائج من اليمين إلى اليسار</span><span class="en">Arabic data slides laid out right to left</span></h3>
+                  <p><span class="ar">ابنِ شرائحك بالعربية ورتّب بطاقات الأرقام والقوائم من اليمين، ثم اضغط <bdi dir="ltr">F5</bdi> ليرى الجمهور الشريحة وحدها.</span><span class="en">Build right-to-left metric cards and bullet lists, then press F5 so the room sees only the slide.</span></p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-shara2e7);" href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7"><span class="ar">تعرّف على شرائح</span><span class="en">Explore Shara2e7</span></a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-shara2e7);">
+                <img data-shot="shara2e7-slide2" data-shot-lang="ar" data-alt-ar="شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام في تطبيق شرائح" data-alt-en="Arabic right-to-left evening service slide with three metric cards in Shara2e7" src="img/shara2e7-slide2-ar-dark.webp" srcset="img/shara2e7-slide2-ar-dark.webp 1280w, img/shara2e7-slide2-ar-dark@2x.webp 2560w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1280" height="720" loading="lazy" alt="شريحة حصيلة الرحلات المسائية بثلاث بطاقات أرقام في تطبيق شرائح" />
+                <figcaption>
+                  <span><span class="ar">عرض تقديمي للنتائج</span><span class="en">A quarterly results deck</span></span>
+                  <span class="mono">Shara2e7 · PPTX</span>
+                </figcaption>
+              </figure>
+            </div><div class="job-panel" role="tabpanel" data-job-panel="contract" data-arabic-claim="true" hidden>
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-wathaeq);">
+                  <h3><span class="ar">راجع العقد وابحث فيه بالعربية وضع علامة مائية على نسخة</span><span class="en">Review a contract, search in Arabic, and watermark a copy</span></h3>
+                  <p><span class="ar">ابحث عن أي بند عربي داخل ملف <bdi dir="ltr">PDF</bdi>، ودوّر الصفحات أو ضع علامة مائية واحفظ نسخة مستقلة تبقي الأصل كما هو.</span><span class="en">Search Arabic clauses inside any selectable PDF, rotate pages or add a watermark, and save a separate copy.</span></p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-wathaeq);" href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq"><span class="ar">تعرّف على وثائق</span><span class="en">Explore Wathaeq</span></a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-wathaeq);">
+                <img data-shot="wathaeq-detail" data-shot-lang="ar" data-alt-ar="لقطة مقرّبة لشريط البحث ونص عقد التوريد بالعربية في تطبيق وثائق" data-alt-en="Close-up of the Arabic search bar and Arabic supply contract PDF in Wathaeq" src="img/wathaeq-detail-ar-dark.webp" srcset="img/wathaeq-detail-ar-dark.webp 1280w, img/wathaeq-detail-ar-dark@2x.webp 2560w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="لقطة مقرّبة لشريط البحث ونص عقد التوريد بالعربية في تطبيق وثائق" />
+                <figcaption>
+                  <span><span class="ar">عقد بصيغة <bdi dir="ltr">PDF</bdi></span><span class="en">A PDF contract</span></span>
+                  <span class="mono">Wathaeq · PDF</span>
+                </figcaption>
+              </figure>
+            </div>
+      </div>
+    </section>
+
+    <section class="section section-base" id="web">
+      <div class="container">
+        <div class="web-callout">
+          <div>
+            <span class="dev-pill"><span class="ar">قيد التطوير، غير متاح بعد</span><span class="en">In development, not open yet</span></span>
+            <h2><span class="ar">مكتب على الويب</span><span class="en">Maktab on the web</span></h2>
+            <a class="btn btn-secondary" href="web/"><span class="ar">حالة تطبيقات الويب</span><span class="en">Web app status</span></a>
+          </div>
+          <div class="web-status-box">
+            <h3><span class="ar">تطبيقات سطح المكتب متاحة الآن</span><span class="en">Desktop apps are available now</span></h3>
+            <a class="btn btn-primary" href="downloads/"><span class="ar">تنزيل تطبيقات سطح المكتب</span><span class="en">Download desktop apps</span></a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="arabic-first" data-arabic-claim="true">
+      <div class="container feature-split">
+        <div class="feat-copy">
+          <span class="section-kicker"><span class="ar">العربية أولًا</span><span class="en">Arabic first</span></span>
+          <h3><span class="ar">العربية في صميم كل مستند وجدول ومخطط</span><span class="en">Built for Arabic in every document, sheet, and diagram</span></h3>
+          <p><span class="ar">لا نكتفي بقلب القوائم من اليسار إلى اليمين. كل تطبيق يضبط الاتجاه والتقويم والبحث والأسهم بالطريقة التي يتوقعها الكاتب العربي.</span><span class="en">We do not just mirror menus. Each app handles direction, Hijri dates, connectors, and search the way Arabic work actually flows.</span></p>
+          <ul class="feat-list">
+            <li><span class="ar">اتجاه مستقل لكل فقرة في «نصوص» لتجمع العربية والإنجليزية في صفحة واحدة.</span><span class="en">Independent paragraph direction in Nosos for bilingual pages.</span></li>
+            <li><span class="ar">عمود <bdi dir="ltr">A</bdi> يبدأ من اليمين وتواريخ أم القرى مدمجة في «جداول».</span><span class="en">Column A on the right and built-in Umm al-Qura dates in Jadawel.</span></li>
+            <li><span class="ar">تسميات «نعم» و«إعادة» وأسهم منحنية من اليمين إلى اليسار في «رسوم».</span><span class="en">Right-to-left approval flows and Arabic connector labels in Rosoom.</span></li>
+            <li><span class="ar">قوائم عربية من اليمين في «شرائح»، وبحث عربي في «وثائق» و«بريد».</span><span class="en">Right-to-left lists in Shara2e7, plus Arabic search in Wathaeq and Bareed.</span></li>
+          </ul>
+        </div>
+        <figure class="shot-frame" style="--frame-accent: var(--app-jadawel)">
+          <img data-shot="jadawel-hijri" data-shot-lang="ar" data-alt-ar="فاتورة بتواريخ أم القرى والميلادي في جداول" data-alt-en="Jadawel invoice with Umm al-Qura and Gregorian dates" src="img/jadawel-hijri-ar-dark.webp" srcset="img/jadawel-hijri-ar-dark.webp 1440w, img/jadawel-hijri-ar-dark@2x.webp 2880w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1440" height="900" loading="lazy" alt="فاتورة بتواريخ أم القرى والميلادي في جداول" />
+          <figcaption>
+            <span><span class="ar">التاريخ الهجري والميلادي في فاتورة واحدة</span><span class="en">Hijri and Gregorian dates on one invoice</span></span>
+            <span class="mono">Jadawel · .xlsx</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-base" id="trust-download">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker"><span class="ar">على جهازك · مفتوح المصدر</span><span class="en">Local-first & open source</span></span>
+          <h2><span class="ar">تطبيقات سطح المكتب مفتوحة المصدر</span><span class="en">Open-source desktop apps</span></h2>
+          <p><span class="ar">نزّل ما تحتاجه على <bdi dir="ltr">Windows</bdi> أو <bdi dir="ltr">macOS</bdi> أو <bdi dir="ltr">Linux</bdi>. تطبيقات الملفات الخمسة لا تطلب حسابًا، و«بريد» يحفظ رسائلك مشفّرة على جهازك.</span><span class="en">Download Maktab for Windows, macOS, or Linux. The five document apps need no account, and Bareed keeps your mail encrypted on your device.</span></p>
+        </div>
+        <div class="cards-3" style="margin-bottom: 24px;">
+          <article class="info-card">
+            <span class="info-card-num">01</span>
+            <h3><span class="ar">العمل دون اتصال</span><span class="en">Work offline</span></h3>
+            <p><span class="ar">افتح مستنداتك وجداولك وعروضك ومخططاتك وملفات <bdi dir="ltr">PDF</bdi> وعدّلها دون حساب ودون اتصال. لا يلزم الاتصال إلا للتحديثات أو لمزامنة البريد.</span><span class="en">Open and edit documents, sheets, slides, diagrams, and PDFs offline with no account. A connection is only needed for updates or syncing mail.</span></p>
+          </article>
+          <article class="info-card">
+            <span class="info-card-num">02</span>
+            <h3><span class="ar">مفتوحة المصدر برخصة <bdi dir="ltr">MPL-2.0</bdi></span><span class="en">Open source under MPL-2.0</span></h3>
+            <p><span class="ar">الشفرة المصدرية لتطبيقات المكتب الخمسة متاحة للمراجعة على <bdi dir="ltr">GitHub</bdi>، مع ملفات تحقق لكل حزمة في صفحة التنزيل.</span><span class="en">The source code for the five office apps is public on GitHub under MPL-2.0, with checksum files on Downloads.</span></p>
+          </article>
+          <article class="info-card">
+            <span class="info-card-num">03</span>
+            <h3><span class="ar">تعمل على <bdi dir="ltr">Windows</bdi> و<bdi dir="ltr">macOS</bdi> و<bdi dir="ltr">Linux</bdi></span><span class="en">Ready for Windows, macOS & Linux</span></h3>
+            <p><span class="ar">مثبّتات جاهزة لأنظمة <bdi dir="ltr">Windows x64</bdi> و<bdi dir="ltr">macOS arm64</bdi> و<bdi dir="ltr">Linux x64</bdi>. نزّل التطبيق الذي تحتاجه وحده أو نزّلها جميعًا.</span><span class="en">Ready-to-run packages for Windows x64, macOS arm64, and Linux x64. Install one app or all six.</span></p>
+          </article>
+        </div>
+        <div class="dl-verify-bar">
+          <span><span class="ar">احصل على روابط التنزيل المباشرة لجميع الأنظمة من صفحة التنزيل:</span><span class="en">Get direct downloads for every app and operating system:</span></span>
+          <a class="btn btn-primary btn-sm" href="downloads/"><span class="ar">فتح صفحة التنزيل</span><span class="en">Open Downloads</span></a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker"><span class="ar">أسئلة شائعة</span><span class="en">Common questions</span></span>
+          <h2><span class="ar">أسئلة قبل التنزيل</span><span class="en">Questions before downloading</span></h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary><span class="ar">هل تعمل التطبيقات دون حساب ودون اتصال؟</span><span class="en">Do the apps work offline without an account?</span></summary>
+            <div class="faq-body"><span class="ar">نعم في «نصوص» و«جداول» و«شرائح» و«رسوم» و«وثائق». يحتاج التحقق من التحديثات إلى اتصال، ويحتاج تطبيق «بريد» إلى اتصال لمزامنة رسائلك وإرسالها.</span><span class="en">Yes in Nosos, Jadawel, Shara2e7, Rosoom, and Wathaeq. Checking for updates needs a connection, and Bareed needs a connection to sync and send mail.</span></div>
+          </details>
+          <details class="faq-item">
+            <summary><span class="ar">هل يوجد مثبّت واحد لكل التطبيقات الستة؟</span><span class="en">Is there one installer for all six apps?</span></summary>
+            <div class="faq-body"><span class="ar">لكل تطبيق ملف تثبيت مستقل.</span><span class="en">Each app has its own installer.</span></div>
+          </details>
+          <details class="faq-item">
+            <summary><span class="ar">هل يمكنني تجربة «مكتب على الويب» الآن؟</span><span class="en">Can I use Maktab on the web now?</span></summary>
+            <div class="faq-body"><span class="ar">قيد التطوير، غير متاح بعد.</span><span class="en">In development, not open yet.</span> <a href="web/"><span class="ar">حالة تطبيقات الويب</span><span class="en">Web app status</span></a></div>
+          </details>
+          <details class="faq-item">
+            <summary><span class="ar">أين أجد اختصارات لوحة المفاتيح وبقية الأسئلة؟</span><span class="en">Where can I find shortcuts and more help?</span></summary>
+            <div class="faq-body"><span class="ar">في صفحة </span><span class="en">On the </span><a href="help/"><span class="ar">المساعدة</span><span class="en">Help page</span></a><span class="ar"> ستجد الأسئلة الكاملة واختصارات لوحة المفاتيح للتطبيقات الستة.</span><span class="en"> you will find full answers and keyboard shortcuts for all six apps.</span></div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="./">
+            <img src="img/maktab.svg" alt="" width="32" height="32" />
+            <span class="ar">مكتب</span><span class="en">Maktab</span>
+          </a>
+          <p><span class="ar">ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على جهازك لملفاتك وبريدك.</span><span class="en">Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</span></p>
+        </div>
+
+        <div class="footer-col">
+          <h3><span class="ar">التطبيقات</span><span class="en">Apps</span></h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos"><span class="ar">نصوص — المستندات</span><span class="en">Nosos — Documents</span></a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel"><span class="ar">جداول — الجداول الحسابية</span><span class="en">Jadawel — Spreadsheets</span></a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7"><span class="ar">شرائح — العروض التقديمية</span><span class="en">Shara2e7 — Presentations</span></a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom"><span class="ar">رسوم — المخططات</span><span class="en">Rosoom — Diagrams</span></a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq"><span class="ar">وثائق — ملفات <bdi dir="ltr">PDF</bdi></span><span class="en">Wathaeq — PDF Viewer</span></a></li>
+            <li><a href="bareed/" data-app-site="bareed"><span class="ar">بريد — البريد والتقويم</span><span class="en">Bareed — Mail & Calendar</span></a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3><span class="ar">الويب والتنزيل</span><span class="en">Web & Downloads</span></h3>
+          <ul>
+            <li><a href="web/"><span class="ar">مكتب على الويب — قيد التطوير</span><span class="en">Maktab on the web — In development</span></a></li>
+            <li><a href="downloads/"><span class="ar">التنزيل لكل الأنظمة</span><span class="en">Downloads for all systems</span></a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" data-bareed-site rel="noopener noreferrer"><span class="ar">موقع تطبيق «بريد»</span><span class="en">Bareed website</span></a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3><span class="ar">المساعدة والمصدر</span><span class="en">Help & Source</span></h3>
+          <ul>
+            <li><a href="help/"><span class="ar">الأسئلة والاختصارات</span><span class="en">Questions & shortcuts</span></a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span class="ar">الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span><span class="en">Source code on GitHub</span></a></li>
+            <li><span><span class="ar">رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span><span class="en">MPL-2.0 open-source license</span></span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span><span class="ar">مختبرات حمزة — حزمة «مكتب». لا ملفات تتبّع ولا إعلانات.</span><span class="en">Hamza Labs — Maktab suite. No tracking, no ads.</span></span>
+        <span class="mono">maktab.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="site.js"></script>
 </body>
 </html>
