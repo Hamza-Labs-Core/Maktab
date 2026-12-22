@@ -3810,7 +3810,6 @@ pub fn AppShell() -> impl IntoView {
                 status_assertive=status_assertive
                 strings=strings
             />
-                
         </div>
         <div
             class="toast"

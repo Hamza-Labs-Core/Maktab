@@ -162,7 +162,9 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
   assert.doesNotMatch(app, /Rc<|RefCell|close_document\(true\)/);
   assert.match(app, /let supervisor = StoredValue::new_local/);
   assert.match(app, /let save_enabled = Memo::new/);
-  assert.equal(app.match(/!save_enabled\.get\(\)/g)?.length, 2);
+  assert.equal(app.match(/!save_enabled\.get\(\)/g)?.length, 1);
+  assert.match(app, /id="btnSaveTop"\s+disabled=move \|\| !save_enabled\.get\(\)/);
+  assert.doesNotMatch(app, /id="btnSaveDoc"/);
   assert.match(app, /if !enabled\(CommandId::SaveCopy\)/);
   assert.match(app, /prepare_recovery_copy\(\)/);
   assert.match(app, /node_ref=restart_ref/);
