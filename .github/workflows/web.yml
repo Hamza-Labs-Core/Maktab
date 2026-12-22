@@ -171,10 +171,12 @@ jobs:
           }
       - name: Exercise the staged gateway, launcher and engine workers in all three browser engines
         timeout-minutes: 20
+        # Keep at most two spec files active. Each random-input browser gets
+        # a fresh file timeout, independent of the grid suite and other engines.
         # Each test name identifies the browser and scenario. Playwright keeps
         # its own shorter timeouts and reports the exact operation and locator.
         run: |
-          node --test --test-timeout=240000 --test-concurrency=1 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts
+          node --test --test-timeout=240000 --test-concurrency=2 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts
 
   web-captures:
     needs: wasm-shell-budget
