@@ -24,6 +24,10 @@ def picture(name, cmd, delay=4):
         sp.run(['xdotool', 'mousemove', '800', '680', 'click', '--repeat', '5', '5'])
         time.sleep(1)
         ImageGrab.grab().save(out / (name + '-lower.png'))
+        if name.startswith('DesktopEditors') or name == 'Nosos-docx':
+            sp.run(['xdotool', 'click', '--repeat', '12', '5'])
+            time.sleep(1)
+            ImageGrab.grab().save(out / (name + '-end.png'))
     sp.run(['xdotool', 'key', 'alt+F4'])
     time.sleep(1)
     print(name, proc.poll(), flush=True)
