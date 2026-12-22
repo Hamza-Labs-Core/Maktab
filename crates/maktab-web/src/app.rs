@@ -3663,6 +3663,7 @@ pub fn AppShell() -> impl IntoView {
                             hidden=move || {
                                 is_pdf_document.get()
                                     || is_rosoom_document.get()
+                                    || is_shara2e7_document.get()
                                     || is_sheet_document.get()
                                     || engine_view.get().rich
                             }

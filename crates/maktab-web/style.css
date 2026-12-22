@@ -2613,3 +2613,91 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   .editor-view:has(#rosoomEditor) .engine-panel { grid-area: 3 / 1; }
   .editor-view:has(#rosoomEditor) .editor-footer-bar { grid-area: 7 / 1; }
 }
+
+/* Jadawel keeps the focusable semantic grid mounted for keyboard and AT input.
+   Table view exchanges the painted surface for that same grid. */
+.editor-view:has(#jadawelWorkspace) { position: relative; }
+#jadawelWorkspace { border: 0; border-radius: 0; padding: 7px 10px; gap: 5px; background: var(--bg-pane); }
+#sheetToolbar, #sheetToolbar .sheet-toolbar-group { flex-wrap: nowrap; }
+#sheetToolbar { overflow-x: auto; }
+#sheetToolbar .sheet-toolbar-group { flex: none; }
+#sheetGridMode[aria-pressed="true"] { border-color: var(--accent-jadawel); }
+#sheetTabs { overflow: auto; flex-wrap: nowrap; }
+#jadawelWorkspace:not(:has(#sheetGridMode[aria-pressed="true"])) #jadawelGrid {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+}
+.editor-view:has(#jadawelWorkspace) #pdfViewport { display: block; min-height: 0; flex: 1; }
+.editor-view:has(#jadawelWorkspace) #engineCanvas { height: 100%; border: 0; border-radius: 0; }
+.editor-view:has(#jadawelGrid:focus-visible) #pdfViewport { outline: 2px solid var(--accent-jadawel); outline-offset: -2px; }
+#jadawelWorkspace:has(#sheetGridMode[aria-pressed="true"]) { flex: 1; min-height: 0; }
+#jadawelGrid { flex: 1; max-height: none; }
+.editor-view:has(#sheetGridMode[aria-pressed="true"]) #enginePanel {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+/* Keep the sorter, slide and inspector independent of one another's scroll position. */
+.editor-view:has(#shara2e7Editor) {
+  display: grid;
+  grid-template-columns: clamp(160px, 16vw, 232px) minmax(0, 1fr) clamp(180px, 17vw, 250px);
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+}
+.editor-view > div:has(> #shara2e7Editor), #shara2e7Editor,
+#shara2e7Editor .scene-deck-grid, #shara2e7Editor .scene-inspector-col { display: contents; }
+#shara2e7Editor .pdf-banners { grid-area: 1 / 1 / 2 / -1; }
+#shara2e7Toolbar { grid-area: 2 / 1 / 3 / -1; flex-wrap: nowrap; overflow-x: auto; border-radius: 0; }
+#shara2e7Toolbar .pdf-toolbar-group { flex: none; flex-wrap: nowrap; }
+#shara2e7SlideRail, #shara2e7ShapesPanel {
+  overflow: auto;
+  max-height: none;
+  border-radius: 0;
+  background: var(--bg-pane);
+  min-width: 0;
+}
+#shara2e7SlideRail { grid-area: 3 / 1 / 5 / 2; }
+#shara2e7ShapesPanel { grid-area: 3 / 3; }
+#shara2e7ShapesPanel .scene-label-form { flex-wrap: nowrap; }
+#shara2e7ShapeText { min-width: 0; }
+#shara2e7NotesSection {
+  grid-area: 4 / 2 / 5 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 0;
+}
+#shara2e7NotesSection[hidden] { display: none; }
+#shara2e7NotesInput { min-height: 34px; height: 46px; flex: 1; }
+.editor-view:has(#shara2e7Editor) #enginePanel {
+  grid-area: 3 / 2;
+  min-width: 0;
+  container-type: size;
+  justify-content: center;
+}
+.editor-view:has(#shara2e7Editor) .slide-stage {
+  width: min(94cqw, calc((100cqh - 64px) * var(--slide-ratio, 16 / 9)));
+  margin: auto;
+  overflow: visible;
+  box-shadow: 0 8px 22px #0003;
+}
+.editor-view:has(#shara2e7Editor) .editor-footer-bar { grid-area: 5 / 1 / 6 / -1; }
+#shara2e7PresentBtn { background: var(--accent-shara2e7); color: #171717; }
+#shara2e7PresentBtn::after { content: attr(aria-label); }
+#shara2e7PresentBtn { width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; }
+@media (max-width: 800px) {
+  .editor-view:has(#shara2e7Editor) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(180px, 1fr) 144px auto auto;
+  }
+  .editor-view:has(#shara2e7Editor) #enginePanel { grid-area: 3 / 1 / 4 / -1; }
+  #shara2e7SlideRail { grid-area: 4 / 1; }
+  #shara2e7ShapesPanel { grid-area: 4 / 2; }
+  #shara2e7NotesSection { grid-area: 5 / 1 / 6 / -1; }
+  .editor-view:has(#shara2e7Editor) .editor-footer-bar { grid-area: 6 / 1 / 7 / -1; }
+}

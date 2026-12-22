@@ -256,6 +256,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await setLang(page, "en");
 
       // 5. Arabic IME composition in formula bar commits once after compositionend and keeps Arabic-Indic digits.
+      await page.locator("#sheetGridMode").click();
       await page.locator("#grid-cell-r1-c1").click();
       await page.locator('#jadawelWorkspace[data-sheet-active="B2"]').waitFor();
       const formulaInput = page.locator("#sheetFormulaInput");
@@ -507,6 +508,7 @@ for (const engine of [chromium, firefox, webkit]) {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         calendarXlsx,
       );
+      await crash.page.locator("#sheetGridMode").click();
       await crash.page.locator("#grid-cell-r0-c1").click();
       await crash.page.locator('#jadawelWorkspace[data-sheet-active="B1"]').waitFor();
       await settled(crash.page);
@@ -652,6 +654,9 @@ async function play(page: Page, step: Step) {
         target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
       }, step.text);
     case "cell":
+      if (await page.locator("#sheetGridMode").getAttribute("aria-pressed") === "false") {
+        await page.locator("#sheetGridMode").click();
+      }
       return page.locator(`#grid-cell-r${step.row}-c${step.col}`).click();
     case "canvas": {
       const canvas = page.locator("#enginePanel canvas").first();

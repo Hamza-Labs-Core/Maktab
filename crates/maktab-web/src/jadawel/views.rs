@@ -300,6 +300,11 @@ pub fn JadawelWorkspaceView(
             attr(b, "type", "button");
             let _ = g2.append_child(b);
         }
+        let grid_mode = mk(&d, "button", "btn btn-secondary btn-xs", "sheetGridMode");
+        attr(&grid_mode, "type", "button");
+        attr(&grid_mode, "aria-controls", "jadawelGrid");
+        attr(&grid_mode, "aria-pressed", "false");
+        let _ = g2.append_child(&grid_mode);
         let _ = toolbar.append_child(&g2);
         let _ = ws.append_child(&toolbar);
 
@@ -419,6 +424,12 @@ pub fn JadawelWorkspaceView(
         let mut csv_confirm_slot = None;
 
         listeners.update_value(|bag| {
+            let toggle = grid_mode.clone();
+            bag.on(&grid_mode, "click", move |_| {
+                let show = toggle.get_attribute("aria-pressed").as_deref() != Some("true");
+                attr(&toggle, "aria-pressed", if show { "true" } else { "false" });
+                focus_by_id("jadawelGrid");
+            });
             bag.on(&name_form, "submit", move |ev| {
                 ev.prevent_default();
                 let raw = sheet_name_input.get_untracked();
@@ -821,6 +832,14 @@ pub fn JadawelWorkspaceView(
                 strings.with(|s| {
                     attr(&ws, "aria-label", &s.sheet_workspace_label);
                     attr(&toolbar, "aria-label", &s.sheet_toolbar_label);
+                    set_text(
+                        &grid_mode,
+                        if locale.get() == Locale::Ar {
+                            "عرض الجدول"
+                        } else {
+                            "Table view"
+                        },
+                    );
                     attr(&name_input, "aria-label", &s.sheet_name_box_label);
                     set_text(&zoom_out, &s.pdf_zoom_out);
                     attr(&zoom_input, "aria-label", &s.sheet_zoom_label);

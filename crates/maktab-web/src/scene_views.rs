@@ -1531,11 +1531,18 @@ pub fn Shara2e7EditorView(
                             s.shara2e7_slide_hidden_badge.clone(),
                         )
                     });
+                    // Changing selection, locale or editing mode rebuilds the controls.
+                    // Move the existing bitmap with its slide instead of blanking it.
+                    let previews: Vec<_> = slides
+                        .iter()
+                        .map(|slide| by_id(&format!("slide-thumb-{}", slide.id)))
+                        .collect();
                     let total = slides.len();
                     slide_listeners.update_value(|bag| {
                         bag.clear();
                         ul.set_text_content(None);
-                        for (idx, slide) in slides.into_iter().enumerate() {
+                        for (idx, (slide, preview)) in slides.into_iter().zip(previews).enumerate()
+                        {
                             let sid = slide.id;
                             let is_active = st.active_slide == Some(sid);
                             let num = format_localized_count(loc, idx + 1);
@@ -1558,14 +1565,17 @@ pub fn Shara2e7EditorView(
 
                             let twrap = mk(&d, "div", "slide-thumb-wrap", "");
                             attr(&twrap, "dir", "ltr");
-                            let tcv = mk(
-                                &d,
-                                "canvas",
-                                "slide-thumb-canvas",
-                                &format!("slide-thumb-{sid}"),
-                            );
-                            attr(&tcv, "width", "160");
-                            attr(&tcv, "height", "90");
+                            let tcv = preview.unwrap_or_else(|| {
+                                let canvas = mk(
+                                    &d,
+                                    "canvas",
+                                    "slide-thumb-canvas",
+                                    &format!("slide-thumb-{sid}"),
+                                );
+                                attr(&canvas, "width", "160");
+                                attr(&canvas, "height", "90");
+                                canvas
+                            });
                             let _ = twrap.append_child(&tcv);
                             let _ = li.append_child(&twrap);
 
@@ -2581,6 +2591,9 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
                 let (w, h) = slide_size(st);
                 if let Some(canvas) = scene_canvas() {
                     set_css(&canvas, "--slide-ratio", &format!("{w} / {h}"));
+                    if let Some(stage) = canvas.parent_element() {
+                        set_css(&stage, "--slide-ratio", &format!("{w} / {h}"));
+                    }
                 }
                 let Some(shape) = st
                     .selected_shape_summary()

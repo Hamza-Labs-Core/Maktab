@@ -26,9 +26,6 @@ const publicDir = "workers/edge-gateway/public";
 const outDir = process.argv[2] ?? "web-captures";
 mkdirSync(outDir, { recursive: true });
 
-const rtlFrozenXlsx = readFileSync(new URL("./fixtures/rtl-frozen.xlsx", import.meta.url));
-const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url));
-
 function desktopSample(name: string): Buffer {
   return readFileSync(new URL("./fixtures/desktop/" + name, import.meta.url));
 }
@@ -71,6 +68,12 @@ function samplePdf(): Buffer {
 // command stays visible while its document/selection precondition is unmet.
 const commands = {
   shell: "suiteSwitcher btnOpenTop btnSaveTop btnKeepTop commandField themeToggle langToggle",
+  jadawel: "sheetNameBox sheetZoomOut sheetZoomInput sheetZoomIn sheetRecalcBtn sheetUndoBtn " +
+    "sheetRedoBtn sheetFillDownBtn sheetExportXlsx sheetExportCsv sheetFormulaInput sheetGridMode",
+  shara2e7: "shara2e7PresentBtn shara2e7AddSlide shara2e7DuplicateSlide shara2e7ToggleHideSlide " +
+    "shara2e7DeleteSlide shara2e7AddShape shara2e7NudgeRight shara2e7ResizeLarger shara2e7Rotate15 " +
+    "shara2e7DeleteShape shara2e7Undo shara2e7Redo shara2e7SavePptx shara2e7ShapeText " +
+    "shara2e7ShapeApply shara2e7NotesInput shara2e7NotesApply",
   nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
@@ -211,25 +214,34 @@ async function main() {
 
         // 3. Jadawel XLSX
         await page.locator("#fileInput").setInputFiles({
-          name: "sales-rtl.xlsx",
+          name: lang === "ar" ? "مبيعات الفروع.xlsx" : "Branch sales.xlsx",
           mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          buffer: rtlFrozenXlsx,
+          buffer: desktopSample(`sales-${tag}.xlsx`),
         });
         await page.locator("#jadawelWorkspace").waitFor({ timeout: 20_000 });
         await page.waitForTimeout(700);
+        await checkCommands(page, "jadawel");
+        await page.locator("#sheetZoomInput").fill("80%");
+        await page.locator("#sheetZoomInput").press("Enter");
+        await page.locator('#jadawelWorkspace[data-sheet-zoom="80"]').waitFor();
+        await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+        await page.waitForTimeout(600);
+        await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-jadawel-${tag}.png`) });
         await closeIfOpen(page);
 
         // 4. Shara2e7 Editor + Presenter
         await page.locator("#fileInput").setInputFiles({
-          name: "deck.pptx",
+          name: lang === "ar" ? "مرافئ.pptx" : "Tideline.pptx",
           mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-          buffer: notesPptx,
+          buffer: desktopSample((lang === "ar" ? "مرافئ" : "Tideline") + (theme === "light" ? "-light" : "") + ".pptx"),
         });
         await page.locator("#shara2e7BeginEdit").waitFor({ timeout: 20_000 });
         await page.locator("#shara2e7BeginEdit").click();
         await page.locator("#shara2e7SlideList").waitFor({ timeout: 15_000 });
         await page.waitForTimeout(700);
+        await checkCommands(page, "shara2e7");
+        await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-shara2e7-${tag}.png`) });
 
         const popupPromise = context.waitForEvent("page", { timeout: 10_000 }).catch(() => null);
