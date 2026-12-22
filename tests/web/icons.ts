@@ -36,7 +36,11 @@ export async function auditIcons(page: Page, lang: string) {
     assert.equal(item.describedBy, item.tipId, "aria-describedby must name the tooltip on " + item.id);
     assert.equal(item.tipRole, "tooltip", item.id);
     const accessible = item.caption ? item.caption + " · " + item.tipText : item.tipText;
-    assert.equal(accessible, item.label, "tooltip text must match the accessible name on " + item.id);
+    if (item.id === "btnSaveTop" && accessible?.startsWith(item.label + " · ")) {
+      assert.ok(accessible.length > item.label.length + 3, "Save requires a reason after its caption");
+    } else {
+      assert.equal(accessible, item.label, "tooltip text must match the accessible name on " + item.id);
+    }
     assert.equal(/[\u0600-\u06FF]/.test(item.tipText ?? ""), lang === "ar", lang + " label on " + item.id + ": " + item.label);
   }
   return report;

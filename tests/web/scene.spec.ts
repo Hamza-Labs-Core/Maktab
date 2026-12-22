@@ -24,6 +24,7 @@ import {
   stagedDocument,
   stagedLauncher,
 } from "./measure-transfer.ts";
+import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import { digitsKeepTheFile, dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
 
@@ -176,6 +177,13 @@ function assertSceneTelemetryRedacted(log: string[]) {
     }
   }
 }
+
+test("chromium Save matrix across editors in both languages", async t => {
+  const { origin } = await serve(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  await saveMatrix(browser, origin);
+});
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();

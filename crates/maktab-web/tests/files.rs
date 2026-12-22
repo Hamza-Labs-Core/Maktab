@@ -473,6 +473,14 @@ fn preservation_guard_blocks_lossy_or_signature_breaking_edited_export() {
     );
 
     assert_eq!(
+        sanitize_download_name("draft.MD", LocalFormat::PlainText),
+        "draft.MD"
+    );
+    assert_eq!(
+        sanitize_download_name("draft.md", LocalFormat::Docx),
+        "draft.md.docx"
+    );
+    assert_eq!(
         sanitize_download_name("../bad:name?.txt", LocalFormat::PlainText),
         "bad_name_.txt"
     );

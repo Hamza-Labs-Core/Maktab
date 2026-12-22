@@ -1464,7 +1464,9 @@ pub fn AppShell() -> impl IntoView {
                 let name = sanitize_download_name(&raw_name, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
                     // Saved in its own format: nothing is lost by closing it now.
-                    if format == LocalFormat::Drawio && is_rosoom_document.get_untracked() {
+                    if matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram)
+                        && is_rosoom_document.get_untracked()
+                    {
                         rosoom_state.update(|st| {
                             st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
                         });
@@ -1921,17 +1923,89 @@ pub fn AppShell() -> impl IntoView {
             filename.get().is_none() || editable.get() || engine_view.get().rich
         }
     });
+    // The toolbar, shortcut, palette, status and action share this decision. A copy
+    // of the source requires no writer. Pending input must go through its editor.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SavePlan {
+        Unavailable,
+        NoWriter,
+        Original,
+        Session,
+        Scene(LocalFormat),
+        Sheet(LocalFormat),
+        Pdf,
+    }
+    let save_plan = Memo::new(move |_| {
+        use SavePlan::*;
+        export_tick.track();
+        phase.track();
+        filename.track();
+        has_dirty_prompt.track();
+        is_dirty.track();
+        let sup = supervisor.read_value();
+        let Some(source) = sup.active_source() else {
+            return Unavailable;
+        };
+        let view = engine_view.get();
+        let ctx = sup.command_context(is_composing.get());
+        if busy.get()
+            || (view.rich && (view.busy || rich.busy.get()))
+            || !is_command_enabled(
+                CommandId::SaveCopy,
+                crate::commands::CommandContext {
+                    can_export: true,
+                    ..ctx
+                },
+            )
+        {
+            return Unavailable;
+        }
+        let original = !source.original_bytes.is_empty();
+        if is_rosoom_document.get() {
+            return rosoom_state.with(|st| {
+                if original
+                    && !st.has_unsaved_work()
+                    && !st.summary.as_ref().is_some_and(|s| s.dirty)
+                {
+                    Original
+                } else if st.can_edit() {
+                    Scene(source.format)
+                } else {
+                    NoWriter
+                }
+            });
+        }
+        if is_pdf_document.get() {
+            return Pdf;
+        }
+        if is_sheet_document.get() {
+            return Sheet(if source.format == LocalFormat::Csv {
+                LocalFormat::Csv
+            } else {
+                LocalFormat::Xlsx
+            });
+        }
+        if is_shara2e7_document.get() && ctx.can_export {
+            return Scene(LocalFormat::Pptx);
+        }
+        if ctx.can_export {
+            Session
+        } else if sup.engine_draft_stale() {
+            Unavailable
+        } else {
+            NoWriter
+        }
+    });
+    let save_enabled =
+        move || !matches!(save_plan.get(), SavePlan::Unavailable | SavePlan::NoWriter);
     let enabled = move |cmd| {
+        if cmd == CommandId::SaveCopy {
+            return untrack(save_enabled);
+        }
         if cmd == CommandId::KeepEditing && !can_resume.get_untracked() {
             return false;
         }
-        // An edit still on its way to the engine is not in the file yet.
-        let unsettled = cmd == CommandId::SaveCopy && {
-            let view = engine_view.get_untracked();
-            view.rich && (view.busy || rich.busy.get_untracked())
-        };
         !busy.get_untracked()
-            && !unsettled
             && is_command_enabled(
                 cmd,
                 supervisor
@@ -1939,17 +2013,6 @@ pub fn AppShell() -> impl IntoView {
                     .command_context(is_composing.get_untracked()),
             )
     };
-    let save_enabled = Memo::new(move |_| {
-        export_tick.track();
-        engine_view.track();
-        rich.busy.track();
-        phase.track();
-        filename.track();
-        has_dirty_prompt.track();
-        busy.track();
-        is_composing.track();
-        enabled(CommandId::SaveCopy)
-    });
 
     // Ask the engine for the file whenever the kept one is older than the document.
     let ensure_export = move || {
@@ -2403,42 +2466,49 @@ pub fn AppShell() -> impl IntoView {
             return;
         }
         remember_focus();
-        if is_pdf_document.get_untracked() {
-            if !pdf_viewer.with_untracked(WathaeqViewerState::can_export_copy) {
-                pdf_viewer.update(|v| v.save_refused = true);
-                announce_error(strings.get_untracked().pdf_save_refused);
+        match save_plan.get_untracked() {
+            SavePlan::Original => {
+                let sup = supervisor.read_value();
+                if let Some(source) = sup.active_source() {
+                    if downloads
+                        .offer(
+                            &source.original_bytes,
+                            &suggested_name(source),
+                            source.format.mime_type(),
+                        )
+                        .is_ok()
+                    {
+                        let msg = strings.get_untracked().toast_download_offered;
+                        set_status_live.set(msg.clone());
+                        set_status_assertive.set(false);
+                        set_toast_message.set(Some(msg));
+                    } else {
+                        announce_error(strings.get_untracked().save_failed);
+                    }
+                }
                 return;
             }
-            if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
-                announce_error(strings.get_untracked().save_failed);
+            SavePlan::Pdf => {
+                if !pdf_viewer.with_untracked(WathaeqViewerState::can_export_copy) {
+                    pdf_viewer.update(|v| v.save_refused = true);
+                    announce_error(strings.get_untracked().pdf_save_refused);
+                    return;
+                }
+                if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
+                    announce_error(strings.get_untracked().save_failed);
+                }
+                return;
             }
-            return;
-        }
-        if is_sheet_document.get_untracked() {
-            let fmt = sheet_grid
-                .with_untracked(|g| g.summary.as_ref().map(|s| s.source_format))
-                .unwrap_or(LocalFormat::Xlsx);
-            let export_fmt = if fmt == LocalFormat::Csv {
-                LocalFormat::Csv
-            } else {
-                LocalFormat::Xlsx
-            };
-            // After everything typed before it.
-            sheet_input(SheetInput::Save(export_fmt));
-            return;
-        }
-        if is_rosoom_document.get_untracked() {
-            let format = supervisor
-                .read_value()
-                .active_source()
-                .filter(|s| s.format == LocalFormat::Svg)
-                .map_or(LocalFormat::Drawio, |s| s.format);
-            export_scene.with_value(|f| f(format));
-            return;
-        }
-        if is_shara2e7_document.get_untracked() {
-            export_scene.with_value(|f| f(LocalFormat::Pptx));
-            return;
+            SavePlan::Sheet(format) => {
+                sheet_input(SheetInput::Save(format));
+                return;
+            }
+            SavePlan::Scene(format) => {
+                export_scene.with_value(|f| f(format));
+                return;
+            }
+            SavePlan::Session => {}
+            _ => return,
         }
         let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
             return;
@@ -2808,6 +2878,7 @@ pub fn AppShell() -> impl IntoView {
         queued.track();
         palette_open.track();
         can_resume.track();
+        save_plan.track();
         let s = strings.get();
         let query = palette_query.get();
         let mut items = Vec::new();
@@ -3160,8 +3231,17 @@ pub fn AppShell() -> impl IntoView {
         format!("{} {}", format_localized_count(loc, words), s.words_label)
     };
 
+    let save_description = move || {
+        let s = strings.get();
+        match save_plan.get() {
+            SavePlan::NoWriter => format!("{} · {}", s.save_copy, s.binary_draft),
+            _ => s.save_copy,
+        }
+    };
     let mode_label = move || {
-        if is_dirty.get() {
+        if save_plan.get() == SavePlan::NoWriter {
+            strings.get().binary_draft
+        } else if is_dirty.get() {
             strings.get().status_dirty
         } else {
             strings.get().local_only
@@ -3286,7 +3366,7 @@ pub fn AppShell() -> impl IntoView {
                         type="button"
                         class="icon-btn"
                         id="btnSaveTop"
-                        disabled=move || !save_enabled.get()
+                        disabled=move || !save_enabled()
                         aria-label=move || strings.get().save_copy
                         aria-keyshortcuts="Control+S Meta+S"
                         aria-describedby="tip-save-top"
@@ -3303,7 +3383,7 @@ pub fn AppShell() -> impl IntoView {
                             }
                         }
                     ></button>
-                    {tip("tip-save-top", move || strings.get().save_copy, shortcut_label(CommandId::SaveCopy))}
+                    {tip("tip-save-top", save_description, shortcut_label(CommandId::SaveCopy))}
 
                     <button
                         type="button"
