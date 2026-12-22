@@ -394,6 +394,12 @@ def serve(directory: Path):
     return httpd, f"http://127.0.0.1:{port}"
 
 
+def save_shot(page, name: str, lang: str, theme: str, width: int) -> None:
+    path = SHOTS_DIR / f"{name}-{lang}-{theme}-{width}.png"
+    page.evaluate("document.fonts.ready")
+    page.screenshot(path=path, animations="disabled")
+
+
 def browser_checks() -> None:
     SHOTS_DIR.mkdir(parents=True, exist_ok=True)
     axe_path = os.environ.get("AXE_PATH") or str(REPO / "node_modules/axe-core/axe.min.js")
@@ -447,6 +453,7 @@ def browser_checks() -> None:
                                 c = page.evaluate(CONTRAST_JS)
                                 assert not c["failures"], (route, lang, theme, width, c["failures"][:5])
                             if dpr == 1 and width in (390, 1440) and route == "":
+                                save_shot(page, label, lang, theme, width)
                                 if has_axe and width == 1440:
                                     page.add_script_tag(path=axe_path)
                                     v = page.evaluate("""async () => (await axe.run(document, {runOnly:['wcag2a','wcag2aa','wcag21a','wcag21aa']})).violations.map(x => x.id)""")
@@ -535,6 +542,8 @@ def browser_checks() -> None:
                             if dpr == 1 and width in (1440, 390):
                                 c = page.evaluate(CONTRAST_JS)
                                 assert not c["failures"], (slug, lang, theme, width, c["failures"][:5])
+                                if slug == "jadawel":
+                                    save_shot(page, slug, lang, theme, width)
                             if dpr == 1 and has_axe and width == 1440:
                                 page.add_script_tag(path=axe_path)
                                 v = page.evaluate("""async () => (await axe.run(document, {runOnly:['wcag2a','wcag2aa','wcag21a','wcag21aa']})).violations.map(x => x.id)""")
