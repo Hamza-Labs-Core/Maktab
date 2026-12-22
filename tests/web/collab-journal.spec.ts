@@ -40,7 +40,13 @@ self.onmessage = async (event) => {
     let result = null;
     if (op === "open") {
       journal = await BrowserIndexedDbOpfsJournal.open(new Uint8Array(args.key), args.options);
-      result = { ok: true, storageBackend: journal.storageBackend };
+      result = {
+        ok: true,
+        storageBackend: journal.storageBackend,
+        storagePersisted: journal.storagePersisted ?? null,
+        localSaveStatus:
+          typeof journal.localSaveStatus === "function" ? journal.localSaveStatus() : null,
+      };
     } else if (op === "acquireLease") {
       const fence = await journal.acquireWriterLease(args.scope, args.leaseId);
       result = { fence };
@@ -78,6 +84,24 @@ self.onmessage = async (event) => {
     } else if (op === "inspectRawStorage") {
       const opfsFiles = await journal.inspectRawBlobs();
       result = { opfsFiles, storageBackend: journal.storageBackend };
+    } else if (op === "raceAppendAndReset") {
+      const pReset = journal
+        .commitEpochResetAtomic(
+          args.scope,
+          args.branch,
+          args.newEpoch,
+          args.newFloorLsn,
+          args.newPeer,
+          args.newCheckpoint
+        )
+        .then(() => ({ ok: true }))
+        .catch((e) => ({ ok: false, code: e?.code || "Unknown", message: e?.message || String(e) }));
+      const pAppend = journal
+        .appendOutboxAtomic(args.scope, args.concurrentEntry, args.peerCounter, args.maxEngineClock)
+        .then(() => ({ ok: true }))
+        .catch((e) => ({ ok: false, code: e?.code || "Unknown", message: e?.message || String(e) }));
+      const [resetRes, appendRes] = await Promise.all([pReset, pAppend]);
+      result = { resetRes, appendRes };
     } else if (op === "close") {
       journal.close();
       result = { ok: true };
@@ -164,6 +188,37 @@ window.inspectRawIdbText = async (dbName) => {
   }
   db.close();
   return dumps.join("\\n");
+};
+window.createLegacyV1Db = async (dbName) => {
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("docs")) {
+        db.createObjectStore("docs", { keyPath: "scopeKey" });
+      }
+      if (!db.objectStoreNames.contains("outbox")) {
+        const store = db.createObjectStore("outbox", { keyPath: ["scopeKey", "opId"] });
+        store.createIndex("byScope", "scopeKey", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("remote_tail")) {
+        const store = db.createObjectStore("remote_tail", { keyPath: ["scopeKey", "lsn"] });
+        store.createIndex("byScope", "scopeKey", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("recovery_branches")) {
+        const store = db.createObjectStore("recovery_branches", {
+          keyPath: ["scopeKey", "branchId"],
+        });
+        store.createIndex("byScope", "scopeKey", { unique: false });
+      }
+      // Deliberately NO "blobs" store in legacy v1 DB!
+    };
+    req.onsuccess = () => {
+      req.result.close();
+      resolve();
+    };
+    req.onerror = () => reject(req.error);
+  });
 };
 </script>
 </body>
@@ -465,7 +520,228 @@ test(
     assert.equal(loaded.ok, true, `priv2.loadDoc failed: ${JSON.stringify(loaded.error)}`);
     assert.equal(loaded.result.outbox.length, 1);
     assert.equal(loaded.result.outbox[0].text, canary);
+    // C6: ephemeral / unpersisted browser storage MUST NOT claim plain SavedOnDevice!
+    assert.ok(
+      open2.result.localSaveStatus &&
+        open2.result.localSaveStatus.code === "SavedInSessionOnly" &&
+        open2.result.localSaveStatus.en !== "Saved on device" &&
+        open2.result.localSaveStatus.ar !== "حُفظ على الجهاز",
+      `C6: ephemeral/unpersisted window must use truthful session-only EN/AR wording, got: ${JSON.stringify(open2.result.localSaveStatus)}`
+    );
     await call("priv2", "close");
     await page.evaluate(() => (window as any).killWorker("priv2"));
+  }
+);
+
+test(
+  "C7 + C10 + C1: switching OPFS<->IndexedDB blobs, v1->v2 upgrade, dual-backend GC, concurrent reset protection, and duplicate branch rejection",
+  async (t) => {
+    const origin = await serveHarness(t);
+    const userDataDir = mkdtempSync(join(tmpdir(), "maktab-journal-c7-c10-"));
+    const context = await chromium.launchPersistentContext(userDataDir);
+    t.after(async () => {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    });
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(origin);
+
+    const dbName = `maktab.collab.c7c10.${Date.now()}`;
+    const opfsDirName = `maktab-opfs-c7c10-${Date.now()}`;
+    const key = Array.from({ length: 32 }, (_, i) => (0x71 + i) & 0xff);
+    const scope = {
+      accountId: "00000000-0000-0000-0000-00000000c710",
+      region: "me-ksa",
+      docId: "00000000-0000-0000-0000-00000000d710",
+    };
+
+    const call = (name: string, op: string, args: Record<string, unknown> = {}) =>
+      page.evaluate(({ n, o, a }) => (window as any).callWorker(n, o, a), {
+        n: name,
+        o: op,
+        a: args,
+      });
+    const assertOk = (res: any, label: string) => {
+      assert.equal(res.ok, true, `${label} failed: ${JSON.stringify(res.error ?? res)}`);
+    };
+
+    // C7 part 1: Pre-create a legacy v1 DB WITHOUT the "blobs" object store, then open
+    // in forced "indexeddb-blobs" mode -> MUST upgrade to v2 and create "blobs" store!
+    await page.evaluate((n) => (window as any).createLegacyV1Db(n), dbName);
+
+    await page.evaluate(() => (window as any).spawnWorker("w_idb"));
+    const openIdb = await call("w_idb", "open", {
+      key,
+      options: { dbName, opfsDirName, forceBackend: "indexeddb-blobs" },
+    });
+    assertOk(openIdb, "w_idb.open after v1->v2 upgrade");
+    assert.equal(openIdb.result.storageBackend, "indexeddb-blobs");
+    assertOk(await call("w_idb", "acquireLease", { scope, leaseId: "l-idb" }), "w_idb.acquireLease");
+
+    // Write op-idb-1 + an orphan in indexeddb-blobs backend.
+    assertOk(
+      await call("w_idb", "appendOutbox", {
+        scope,
+        entry: { epoch: 1, localSeq: 1, peerCounter: 1, opId: "op-idb-1", peer: 11, text: "from-idb" },
+        peerCounter: 1,
+        maxEngineClock: 1,
+      }),
+      "w_idb.appendOutbox(op-idb-1)"
+    );
+    const idbOrphan = await call("w_idb", "appendOutbox", {
+      scope,
+      entry: { epoch: 1, localSeq: 2, peerCounter: 2, opId: "op-idb-orphan", peer: 11, text: "orphan-idb" },
+      peerCounter: 2,
+      maxEngineClock: 2,
+      failNextIdbCommit: true,
+    });
+    assert.equal(idbOrphan.ok, false);
+    await call("w_idb", "close");
+    await page.evaluate(() => (window as any).killWorker("w_idb"));
+
+    // C7 part 2: Switch IndexedDB -> OPFS! Must read op-idb-1 AND write op-opfs-2 + OPFS orphan!
+    await page.evaluate(() => (window as any).spawnWorker("w_opfs"));
+    const openOpfs = await call("w_opfs", "open", {
+      key,
+      options: { dbName, opfsDirName, forceBackend: "opfs" },
+    });
+    assertOk(openOpfs, "w_opfs.open");
+    assert.equal(openOpfs.result.storageBackend, "opfs");
+    assertOk(await call("w_opfs", "acquireLease", { scope, leaseId: "l-opfs" }), "w_opfs.acquireLease");
+    const loadedAfterSwitch1 = await call("w_opfs", "loadDoc", { scope });
+    assertOk(loadedAfterSwitch1, "C7: loadDoc after IDB->OPFS switch");
+    assert.equal(loadedAfterSwitch1.result.outbox.length, 1);
+    assert.equal(loadedAfterSwitch1.result.outbox[0].text, "from-idb");
+
+    assertOk(
+      await call("w_opfs", "appendOutbox", {
+        scope,
+        entry: { epoch: 1, localSeq: 2, peerCounter: 2, opId: "op-opfs-2", peer: 11, text: "from-opfs" },
+        peerCounter: 2,
+        maxEngineClock: 2,
+      }),
+      "w_opfs.appendOutbox(op-opfs-2)"
+    );
+    const opfsOrphan = await call("w_opfs", "appendOutbox", {
+      scope,
+      entry: { epoch: 1, localSeq: 3, peerCounter: 3, opId: "op-opfs-orphan", peer: 11, text: "orphan-opfs" },
+      peerCounter: 3,
+      maxEngineClock: 3,
+      failNextIdbCommit: true,
+    });
+    assert.equal(opfsOrphan.ok, false);
+
+    // Dual-backend orphan GC must remove BOTH orphans (1 IDB + 1 OPFS) while keeping BOTH live blobs!
+    const gcDual = await call("w_opfs", "gcOrphans");
+    assertOk(gcDual, "C7: dual-backend GC");
+    assert.deepEqual(gcDual.result, { removed: 2, kept: 2 });
+
+    await call("w_opfs", "close");
+    await page.evaluate(() => (window as any).killWorker("w_opfs"));
+
+    // C7 part 3: Switch OPFS -> IndexedDB! Must still read BOTH op-idb-1 AND op-opfs-2!
+    await page.evaluate(() => (window as any).spawnWorker("w_idb2"));
+    assertOk(
+      await call("w_idb2", "open", {
+        key,
+        options: { dbName, opfsDirName, forceBackend: "indexeddb-blobs" },
+      }),
+      "w_idb2.open"
+    );
+    assertOk(await call("w_idb2", "acquireLease", { scope, leaseId: "l-idb2" }), "w_idb2.acquireLease");
+    const loadedAfterSwitch2 = await call("w_idb2", "loadDoc", { scope });
+    assertOk(loadedAfterSwitch2, "C7: loadDoc after OPFS->IDB switch");
+    assert.deepEqual(
+      loadedAfterSwitch2.result.outbox.map((e: any) => e.text),
+      ["from-idb", "from-opfs"]
+    );
+
+    // C10: Reset missing an outbox op (or racing with a concurrent append) MUST NOT delete uncaptured edits!
+    const staleReset = await call("w_idb2", "commitEpochReset", {
+      scope,
+      branch: {
+        branchId: "branch-stale-missing-op2",
+        oldEpoch: 1,
+        newEpoch: 2,
+        createdAtMs: 9001,
+        unsentOutbox: [loadedAfterSwitch2.result.outbox[0]],
+      },
+      newEpoch: 2,
+      newFloorLsn: 5,
+      newPeer: 33,
+      newCheckpoint: { epoch: 2, snapshot: "e2", pending: null },
+    });
+    assert.equal(
+      staleReset.ok,
+      false,
+      "C10: commitEpochResetAtomic MUST reject reset when an old-epoch outbox edit is missing from branch.unsentOutbox"
+    );
+    const stillIntact = await call("w_idb2", "loadDoc", { scope });
+    assert.equal(stillIntact.result.epoch, 1);
+    assert.equal(stillIntact.result.outbox.length, 2, "C10: uncaptured edit must survive aborted reset");
+
+    // C10 concurrent race: launch reset (capturing op-idb-1 + op-opfs-2) concurrently with append of op-race-3!
+    const race = await call("w_idb2", "raceAppendAndReset", {
+      scope,
+      branch: {
+        branchId: "branch-race-1",
+        oldEpoch: 1,
+        newEpoch: 2,
+        createdAtMs: 9002,
+        unsentOutbox: stillIntact.result.outbox,
+      },
+      newEpoch: 2,
+      newFloorLsn: 5,
+      newPeer: 33,
+      newCheckpoint: { epoch: 2, snapshot: "e2", pending: null },
+      concurrentEntry: {
+        epoch: 1,
+        localSeq: 3,
+        peerCounter: 3,
+        opId: "op-race-3",
+        peer: 11,
+        text: "concurrent-never-lost",
+      },
+      peerCounter: 3,
+      maxEngineClock: 3,
+    });
+    assertOk(race, "raceAppendAndReset");
+    const afterRace = await call("w_idb2", "loadDoc", { scope });
+    assertOk(afterRace, "afterRace.loadDoc");
+    const inOutbox = afterRace.result.outbox.some((e: any) => e.opId === "op-race-3");
+    const inBranches = afterRace.result.recoveryBranches.some((b: any) =>
+      (b.unsentOutbox || []).some((e: any) => e.opId === "op-race-3")
+    );
+    assert.ok(
+      !race.result.appendRes.ok || inOutbox || inBranches,
+      `C10: confirmed concurrent edit op-race-3 was silently deleted by reset! race=${JSON.stringify(race.result)} after=${JSON.stringify(afterRace.result)}`
+    );
+
+    // C1 (browser): duplicate branchId MUST be rejected, never silently overwrite earlier branch!
+    if (afterRace.result.recoveryBranches.length > 0) {
+      const existingId = afterRace.result.recoveryBranches[0].branchId;
+      const dupBranch = await call("w_idb2", "commitEpochReset", {
+        scope,
+        branch: {
+          branchId: existingId,
+          oldEpoch: afterRace.result.epoch,
+          newEpoch: afterRace.result.epoch + 1,
+          createdAtMs: 9999,
+          unsentOutbox: afterRace.result.outbox,
+        },
+        newEpoch: afterRace.result.epoch + 1,
+        newFloorLsn: 20,
+        newPeer: 44,
+        newCheckpoint: { epoch: afterRace.result.epoch + 1, snapshot: "e3", pending: null },
+      });
+      assert.equal(
+        dupBranch.ok,
+        false,
+        "C1 (browser): duplicate recovery branchId must be rejected instead of overwriting"
+      );
+    }
+
+    await call("w_idb2", "close");
+    await page.evaluate(() => (window as any).killWorker("w_idb2"));
   }
 );

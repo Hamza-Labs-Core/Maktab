@@ -326,6 +326,7 @@ impl RetryReason {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SyncStatusLabel {
     SavedOnDevice,
+    SavedInSessionOnly,
     Synced,
     OfflineWorking,
     Reconnecting,
@@ -341,8 +342,9 @@ pub enum SyncStatusLabel {
 }
 
 impl SyncStatusLabel {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::SavedOnDevice,
+        Self::SavedInSessionOnly,
         Self::Synced,
         Self::OfflineWorking,
         Self::Reconnecting,
@@ -361,6 +363,12 @@ impl SyncStatusLabel {
         match (self, locale) {
             (Self::SavedOnDevice, Locale::En) => "Saved on device",
             (Self::SavedOnDevice, Locale::Ar) => "حُفظ على الجهاز",
+            (Self::SavedInSessionOnly, Locale::En) => {
+                "Saved in this browser session only · Keep this window open until synced."
+            }
+            (Self::SavedInSessionOnly, Locale::Ar) => {
+                "محفوظ في جلسة المتصفح هذه فقط · أبقِ هذه النافذة مفتوحة حتى تكتمل المزامنة."
+            }
             (Self::Synced, Locale::En) => "Synced",
             (Self::Synced, Locale::Ar) => "تمت المزامنة",
             (Self::OfflineWorking, Locale::En) => "Offline · Changes saved on this device",
