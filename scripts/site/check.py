@@ -238,6 +238,9 @@ def browser_checks(browser):
                         if not app:
                             visible = panel.locator(".picture:visible").count()
                             assert visible == 0 if missing else visible >= 1
+                            active = panel.get_attribute("id").removeprefix("show-")
+                            action = page.locator("#choices .btn:visible")
+                            assert action.get_attribute("href") == "#get-" + active
                             expected = 5 if lang == "ar" and mode == "dark" else 6
                             assert page.locator(".product .picture:visible").count() == expected
                             if width in (390, 1440):
@@ -259,7 +262,7 @@ def browser_checks(browser):
                           return true;
                         }""", [mode, lang, not app])
                         ratios.append(page.evaluate(measure))
-                        if width in (390, 1440) and not index:
+                        if width in (390, 768, 1440) and not index:
                             page.evaluate("document.activeElement.blur(); scrollTo(0,0)")
                             page.screenshot(path=f"shots/{slug}-{width}-{mode}-{lang}.png", full_page=True)
                             violations = page.evaluate("""async () => (await axe.run(document, {
@@ -282,7 +285,7 @@ if __name__ == "__main__":
         notes = [f"{repo}/releases/tag/{data['apps'][repo.split('/')[-1]]['tag']}" for repo in sources]
         checks = pool.map(head, urls + sources + notes)
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
+            browser = playwright.chromium.launch(headless=True)
             browser_checks(browser)
             browser.close()
         list(checks)

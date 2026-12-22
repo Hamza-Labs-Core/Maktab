@@ -32,7 +32,15 @@ The table links the startup paths for opening local files without an account and
 - Shara2e7's presentation guide covers skipping hidden slides and starting at the current slide. Rosoom's desktop guide covers line labels and keyboard tools.
 - Wathaeq's organizer callbacks apply text watermarks and a visible crop rectangle. Its desktop save handler protects contributing files, handles naming collisions and writes a separate PDF. The page avoids promising that cropping removes underlying text.
 
-## Screenshot inventory
+## Refresh the five app windows
+
+Run `python -B scripts/site/pictures.py` from the repository root with Pillow installed and GitHub CLI authenticated for Actions artifact reads. It fetches the latest unexpired `<slug>-website` artifact per app. Add `--artifact Nosos=123` for a specific artifact ID, repeating the option to pin more apps. Use `--check` to download and validate without changing the checkout.
+
+Each archive must contain exactly one 1440 × 900 editor PNG for each combination of Arabic and English with dark and light themes, e.g. `editor-ar-dark.png`. Wathaeq supplies both `viewer-` and `detail-` captures. The importer checks dimensions and theme brightness, crops the regions in `CROPS` and encodes lossless WebP. It validates the complete set before writing any files. Limits are 900 KiB per window and 300 KiB per crop. It regenerates the six sites, leaving Bareed’s separate captures alone.
+
+Review the output against the captions and alt text before publication. A new sample may move a control or illustrate a different task. In particular, the current Wathaeq detail artifact shows a contract outline while the existing close-up shows watermark controls. Request matching captures or adjust the illustrated task before publishing. Run `python -B scripts/site/check.py` and inspect the generated screenshots after the refresh.
+
+## Current placeholder inventory
 
 The shared screenshot library is read-only. Paths below are relative to its app directories. Main images are lossless WebP files, 1440 × 900 before cropping, in `website/assets/ui`. Detail images in `scripts/site/assets` use the same app, language and theme keys. Crop coordinates are left, top, width, height in pixels. The generator reads dimensions from the WebP headers. The interface follows the page language. Sample documents may use another language.
 

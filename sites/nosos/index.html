@@ -9,18 +9,20 @@
   <link rel="stylesheet" href="app.css">
   <script src="app.js" defer></script>
 </head>
-<body>
+<body class="nosos">
 <a class="skip" href="#main">Skip to content</a>
 <header class="wrap">
   <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en"><img src="icons/maktab.svg" alt="" width="36" height="36">Maktab</a>
+  <a class="jump" href="#downloads">Downloads</a>
   <a class="switch" lang="ar" href="ar/">العربية</a>
   <button id="theme" hidden><span class="dark">Light mode</span><span class="light">Dark mode</span></button>
 </header>
 <main id="main">
-<div class="band" style="--dark:#163781;--light:#dfe9ff"><div class="wrap">
-      <div class="opening"><div><div class="brand"><img src="icons/nosos.svg" alt="" width="36" height="36">Nosos</div>
-      <h1>Write in two languages on one page</h1></div><div><p>Choose right-to-left for your Arabic report and left-to-right for the English summary.</p>
-      <a id="primary" class="btn" href="#downloads">Download Nosos ↓</a></div></div>
+<div class="hero app-hero"><div class="wrap opening">
+      <div class="intro"><div class="brand"><img src="icons/nosos.svg" alt="" width="36" height="36">Nosos</div>
+      <h1>Write in two languages on one page</h1><p>Choose right-to-left for your Arabic report and left-to-right for the English summary.</p>
+      <div class="actions"><a id="primary" class="btn" href="#downloads">Download Nosos ↓</a>
+      <a href="#measurements">Linux timings</a></div></div>
       <div class="photos nosos en"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="900" src="dark.webp" alt="Nosos editing an Arabic report"></a>
 <a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="900" src="light.webp" alt="Nosos editing an Arabic report"></a></div></div></div></div>
     <div id="measurements" class="wrap measurements nosos">
@@ -43,7 +45,7 @@
     <section class="wrap row section"><div><h2>Menus in the language you prefer</h2><p>Switch between Arabic and English. Your document stays as you wrote it.</p></div><div><h2>Export text as Markdown or HTML</h2><p>Take just the words from a formatted report, without its page layout.</p></div></section>
     <section class="wrap keys"><h2>Keyboard shortcuts</h2>
       <ul><li><kbd dir="ltr">F12</kbd>Save As</li><li><kbd dir="ltr">Ctrl+B</kbd>Bold</li><li><kbd dir="ltr">Ctrl+Z</kbd>Undo</li></ul></section>
-    <section class="band" style="--dark:#163781;--light:#dfe9ff" id="downloads"><div class="wrap row">
+    <section class="band downloads" id="downloads"><div class="wrap row">
       <div><h2>Download Nosos</h2><p class="formats">Save as DOCX. Some ODT files can’t be converted. Markdown, HTML and plain text exports include text only.</p>
       <a href="https://github.com/Hamza-Labs-Core/Nosos/releases/tag/v0.1.8">Release notes</a></div>
       <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.8/NososSetup-0.1.8-windows-x64.exe">
@@ -61,7 +63,6 @@
       <a href="https://github.com/Hamza-Labs-Core/Nosos">Read the Nosos source · <bdi>MPL-2.0</bdi></a></div>
     </section>
     <nav class="wrap section"><a href="https://jadawel.hamzalabs.dev/"><img src="icons/jadawel.svg" alt="" width="36" height="36">Jadawel</a><a href="https://shara2e7.hamzalabs.dev/"><img src="icons/shara2e7.svg" alt="" width="36" height="36">Shara2e7</a><a href="https://rosoom.hamzalabs.dev/"><img src="icons/rosoom.svg" alt="" width="36" height="36">Rosoom</a><a href="https://wathaeq.hamzalabs.dev/"><img src="icons/wathaeq.svg" alt="" width="36" height="36">Wathaeq</a><a href="https://bareed.hamzalabs.dev/"><img src="icons/bareed.svg" alt="" width="36" height="36">Bareed</a></nav>
-<!-- Comparison stays unpublished until the entries have supporting evidence. -->
 </main>
 <footer class="wrap"><a href="#main">Back to top ↑</a></footer>
 </body>
