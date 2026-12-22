@@ -1909,15 +1909,15 @@ impl<J: OfflineJournal> SyncClient<J> {
                 // entry stays strictly isolated (never dropped!).
                 if code == WireErrorCode::DuplicateConflict && self.codec == Codec::YrsV1 {
                     if let Some(refused_id) = op_id {
-                        let superseded = self
-                            .outbox
-                            .iter()
-                            .find(|e| e.op_id == refused_id)
-                            .and_then(|e| {
-                                let cp = self.committed_engine.checkpoint(Cut::Full).ok()?;
-                                Some(self.is_superseded_yrs_pure_delete(e, &cp))
-                            })
-                            .unwrap_or(false);
+                        let superseded = if let Some(entry) =
+                            self.outbox.iter().find(|e| e.op_id == refused_id)
+                        {
+                            self.committed_engine
+                                .checkpoint(Cut::Full)
+                                .is_ok_and(|cp| self.is_superseded_yrs_pure_delete(entry, &cp))
+                        } else {
+                            false
+                        };
                         if superseded {
                             self.journal.prune_outbox_entry(self.scope, refused_id)?;
                             self.outbox.retain(|e| e.op_id != refused_id);
@@ -3212,15 +3212,15 @@ fn flatten_and_split_intent(
     }
 }
 
-#[cfg(all(test, feature = "sqlite-journal"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::journal::{JournalCipherKey, SqliteJournal};
+    use crate::journal::{sqlite::SqliteJournal, JournalCipherKey};
     use maktab_crypto::OsRandom;
     use maktab_protocol::collab::{
         ErrorPayload, WelcomePayload, WireLimits, COLLAB_SCHEMA_VERSION,
     };
-    use maktab_protocol::{ActorId, DocumentId, KeyId, Region};
+    use maktab_protocol::{ActorId, DocumentId, HomeRegion, KeyId};
     use std::sync::Arc;
 
     /// Condition (1c) client-side isolation test: a replayed Yrs pure delete (same raw bytes
@@ -3234,7 +3234,7 @@ mod tests {
         let db_path = dir.path().join("replay_iso.sqlite");
         let scope = JournalScope {
             account_id: ActorId(Uuid::from_u128(0xAA01)),
-            region: Region::Us,
+            region: HomeRegion::MeKsa,
             doc_id: DocumentId(Uuid::from_u128(0xDD01)),
         };
         let key = JournalCipherKey::new(KeyId(Uuid::from_u128(0xBB01)), [0x5Au8; 32]);
@@ -3246,7 +3246,7 @@ mod tests {
             loro_enabled: true,
             yrs_enabled: true,
         };
-        let manifest = Digest::from([0x11u8; 32]);
+        let manifest = Digest([0x11u8; 32]);
         let mut client = SyncClient::open(
             scope,
             Codec::YrsV1,
@@ -3272,11 +3272,11 @@ mod tests {
                 session: Uuid::from_u128(0x5E01),
                 codec: Codec::YrsV1,
                 schema: COLLAB_SCHEMA_VERSION,
-                epoch: 1,
+                vector: Vec::new(),
                 floor_lsn: 0,
                 head_lsn: 0,
-                policy_rev: 1,
-                heartbeat_ms: 15_000,
+                generation: 1,
+                heartbeat_ms: 10_000,
                 limits: WireLimits::default(),
             }),
         )
@@ -3406,6 +3406,8 @@ mod tests {
 
         // Also verify a tampered digest on a covered delete is NEVER treated as superseded.
         let committed_cp = client.persist_local_checkpoint().unwrap();
+        // Remove the replay guard to exercise the digest and peer checks independently.
+        assert!(client.committed_local_delete_digests.remove(&del_digest));
         let mut tampered = OutboxEntry {
             epoch: 1,
             local_seq: 9_002,
@@ -3415,7 +3417,7 @@ mod tests {
             base: b2.base.clone(),
             intent: b2.intent.clone(),
             raw: b2.raw.clone(),
-            digest: Digest::from([0xFFu8; 32]),
+            digest: Digest([0xFFu8; 32]),
             state: OutboxState::Pending,
         };
         assert!(

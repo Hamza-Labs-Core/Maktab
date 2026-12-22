@@ -3298,11 +3298,12 @@ fn yrs_superseded_delete_partly_covered_stays_isolated() {
         }),
     )
     .unwrap();
+    let now = h.next_ms();
     h.clients[0]
         .client
         .as_mut()
         .unwrap()
-        .on_server_binary(&dup_frame, h.next_ms(), false)
+        .on_server_binary(&dup_frame, now, false)
         .unwrap();
     let c0 = h.clients[0].client.as_ref().unwrap();
     assert!(
@@ -3420,11 +3421,12 @@ fn yrs_superseded_delete_plus_insert_stays_isolated() {
         }),
     )
     .unwrap();
+    let now = h.next_ms();
     h.clients[0]
         .client
         .as_mut()
         .unwrap()
-        .on_server_binary(&dup_frame, h.next_ms(), false)
+        .on_server_binary(&dup_frame, now, false)
         .unwrap();
     let c0 = h.clients[0].client.as_ref().unwrap();
     assert!(
@@ -3509,11 +3511,8 @@ fn yrs_superseded_delete_replay_stays_isolated() {
     let replay_op_id =
         maktab_collab::identity::mint_op_id(h.room_scope.doc_id, orig_batch.peer, 9_999);
     let intent_json = serde_json::to_vec(&orig_batch.intent).unwrap();
-    let digest = maktab_protocol::collab::Digest::from({
-        use sha2::Digest as _;
-        let h: [u8; 32] = sha2::Sha256::digest(&orig_batch.raw).into();
-        h
-    });
+    use sha2::Digest as _;
+    let digest = Digest(sha2::Sha256::digest(&orig_batch.raw).into());
     let replay_offer = maktab_protocol::collab::OfferMetadata::from_parts(
         replay_op_id,
         orig_batch.peer,
@@ -3538,16 +3537,18 @@ fn yrs_superseded_delete_replay_stays_isolated() {
         &maktab_protocol::collab::FrameBody::Update(orig_batch.raw.clone()),
     )
     .unwrap();
+    let offer_ms = h.next_ms();
+    let update_ms = h.next_ms();
     let sock = h.clients[0].socket.as_mut().unwrap();
     let _ = sock.on_message(
         WsMessage::Binary(offer_frame),
-        h.next_ms(),
+        offer_ms,
         &mut h.room,
         &OsRandom,
     );
     let replies = sock.on_message(
         WsMessage::Binary(update_frame),
-        h.next_ms(),
+        update_ms,
         &mut h.room,
         &OsRandom,
     );
@@ -3561,9 +3562,9 @@ fn yrs_superseded_delete_replay_stays_isolated() {
             m,
             WsMessage::Binary(b)
                 if matches!(
-                    maktab_protocol::collab::decode_frame(b),
+                    decode_frame(b, Some(h.room_scope.doc_id)),
                     Ok(f) if matches!(
-                        f.body,
+                        &f.body,
                         maktab_protocol::collab::FrameBody::Error(e)
                             if e.code == maktab_protocol::collab::WireErrorCode::DuplicateConflict
                                 && e.op_id == Some(replay_op_id)
