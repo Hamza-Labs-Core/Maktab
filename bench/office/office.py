@@ -38,7 +38,7 @@ def fixture(size, count):
         sheet.row_dimensions[1].height = 45
         for i, color in enumerate(colors):
             sheet.cell(1, i+2).fill = PatternFill('solid', fgColor='FF'+color[1:])
-        for n in range(count * 5):
+        for n in range(min(count * 5, 99000)):
             sheet.append([n, n+1, n+2, n+3, n+4])
         book.save(path)
     if ext == 'pptx':
