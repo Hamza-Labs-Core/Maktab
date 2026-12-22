@@ -31,9 +31,13 @@ def head(url):
 def pictures(browser):
     import base64
     page = browser.new_page()
-    for path in sorted((PAGE.parent / "assets").glob("*/*.webp")):
+    paths = list((PAGE.parent / "assets/ui").glob("*.webp"))
+    assets = Path(__file__).with_name("assets")
+    paths.extend(assets.glob("*-??-*.webp"))
+    paths.extend((assets / "extra").glob("*.webp"))
+    for path in sorted(paths):
         app, lang, mode = path.stem.split("-")
-        detail = path.parent.name == "detail"
+        detail = path.parent == assets
         # Measure the real window chrome around paper, never the paper itself.
         region = "all"
         if not detail and app in ("nosos", "shara2e7"):
@@ -124,7 +128,7 @@ def browser_checks(browser):
                         file = path.parent / href
                         assert file.is_file() or (file / "index.html").is_file()
                 page.add_script_tag(path=axe)
-                for width in [360, 390, 768, 1024, 1440, 1920]:
+                for width in [360, 390, 768, 1024, 1280, 1440, 1920]:
                     page.set_viewport_size(dict(width=width, height=900))
                     if width == 768 and app:
                         page.reload()
@@ -143,7 +147,19 @@ def browser_checks(browser):
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (path, width)
                         shots = page.locator(".picture:visible img")
                         missing = not app and index == 5 and lang == "ar" and mode == "dark"
-                        assert shots.count() == 0 if missing else shots.count() > 0
+                        if not app:
+                            visible = panel.locator(".picture:visible").count()
+                            assert visible == 0 if missing else visible >= 1
+                            expected = 5 if lang == "ar" and mode == "dark" else 6
+                            assert page.locator(".product .picture:visible").count() == expected
+                            if width in (390, 1440):
+                                assert page.evaluate("document.body.scrollHeight") <= (9500 if width == 390 else 6500)
+                        else:
+                            assert page.locator(".story .picture:visible").count() == 2
+                            assert page.locator("kbd").count() == 3
+                            if width in (1280, 1440):
+                                lines = page.locator("h1").evaluate("h => h.offsetHeight / parseFloat(getComputedStyle(h).lineHeight)")
+                                assert lines < 2.1, (path, width, lines)
                         assert shots.evaluate_all("""async (imgs, [mode,lang,home]) => {
                           for(const img of imgs){
                             img.loading='eager'; await img.decode();

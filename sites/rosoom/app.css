@@ -73,9 +73,48 @@ small img { width:24px; height:24px }
 .picture { display:block; border:2px solid var(--line); border-radius:12px; overflow:hidden; box-shadow:0 14px 24px #0003 }
 .picture img { display:block; width:100%; height:auto }
 .window { width:100% }
-.detail { display:none }
-.wathaeq .detail { display:block; width:28% }
-.bareed .window { max-width:337px }
+.compact { display:none }
+.organizer { width:28% }
+.bareed .picture { max-width:337px }
+.band h1 { font-size:clamp(36px,4vw,56px) }
+.product,.story {
+  display:grid;
+  grid-template-columns:minmax(0, 1.35fr) minmax(0, 1fr);
+  column-gap:6%;
+  padding-block:clamp(40px,4vw,68px);
+  align-items:center;
+}
+.product { grid-template-areas:"pitch picture" "packages picture" }
+.pitch { grid-area:pitch; align-self:end }
+.pitch h3 { display:block; margin:12px 0 }
+.packages { grid-area:packages; align-self:start }
+.product .close { grid-area:picture }
+.close { display:flex; justify-content:center; min-width:0 }
+.close .picture { max-width:100%; width:fit-content }
+.close img { width:auto; max-width:100%; max-height:440px; object-fit:contain }
+.formats { font-size:16px; line-height:1.8; max-width:70ch; margin:18px 0 }
+.story { grid-template-columns:1fr 1.2fr; border-bottom:1px solid var(--line) }
+.story:nth-child(even) { grid-template-columns:1.2fr 1fr }
+.story:nth-child(even) .close { grid-row:1; grid-column:1 }
+.band:nth-of-type(even) .product {
+  grid-template-areas:"picture pitch" "picture packages";
+  grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)
+}
+@media(min-width:1001px) {
+  .product .close img,.story .close img { min-width:310px }
+  html[lang=ar][data-theme=dark] #get-bareed .product {
+    grid-template-areas:"packages pitch"; grid-template-columns:1.35fr 1fr
+  }
+  html[lang=ar][data-theme=dark] #get-bareed .close { display:none }
+  html[lang=ar][data-theme=dark] #get-bareed :is(.pitch,.packages) { align-self:center }
+}
+.keys,nav { border-top:1px solid var(--line) }
+.keys { padding-block:32px 48px }
+.keys h2 { font-size:24px }
+.keys ul { display:flex; flex-wrap:wrap; gap:20px 48px; padding:18px 0 0; list-style:none }
+.keys li { display:flex; align-items:center; gap:12px }
+kbd { font:600 17px Roboto,sans-serif; border:1px solid var(--line); border-bottom-width:3px; padding:6px 12px; border-radius:7px }
+
 .section { padding-block:48px }
 .row { grid-template-columns:4fr 6fr }
 .row.section { grid-template-columns:1fr 1fr; align-items:start }
@@ -92,7 +131,17 @@ nav a { padding:6px }
   .verbs { grid-template-columns:repeat(3,1fr) }
   .caption { flex-wrap:wrap; padding-block:20px }
   .photos:not(.bareed) .window { display:none }
-  .photos .detail { display:block; width:auto; max-width:100% }
+  .compact { display:block; max-width:100% }
+  .compact img { max-height:390px; object-fit:contain; width:auto; max-width:100% }
+  .organizer,.band .photos { display:none }
+  .product,.band:nth-of-type(even) .product {
+    grid-template-columns:100%; grid-template-areas:"pitch" "picture" "packages"; padding-block:32px
+  }
+  .product .close { margin-top:24px }
+  .story,.story:nth-child(even) { grid-template-columns:100%; gap:16px; padding-block:28px }
+  .story:nth-child(even) .close { grid-area:auto }
+  .close img { max-height:350px }
+  .keys ul { display:grid; gap:14px }
   .photos { padding-bottom:28px }
   .row.section { grid-template-columns:1fr }
 }
@@ -102,7 +151,7 @@ nav a { padding:6px }
   header,.switch,#theme { font-size:14px }
   header .brand { gap:6px; font-size:18px }
   button,.switch { padding:6px 9px }
-  h1 { font-size:clamp(32px,8vw,42px) }
+  h1,.band h1 { font-size:clamp(32px,8vw,42px) }
   .verbs { gap:6px; padding-bottom:12px }
   .verbs strong { font-size:17px }
   .verbs button { padding:9px 0 }
