@@ -6,9 +6,6 @@
         <mxCell id="0" />
         <mxCell id="1" parent="0" value="Contract stages" />
         <mxCell id="2" parent="0" value="Flow connectors" />
-        <mxCell id="background" parent="1" vertex="1" style="fillColor=#1C1F24;strokeColor=#1C1F24;" value="">
-          <mxGeometry x="0" y="0" width="870" height="600" as="geometry" />
-        </mxCell>
         <mxCell id="n0" parent="1" vertex="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#1C1F24;fontColor=#ECF1F9;fontStyle=1;fontFamily=Alexandria;fontSize=18;strokeWidth=2.5;strokeColor=#06B6D4;textDirection=ltr;" value="New request&#10;Vendor services">
           <mxGeometry x="21" y="12" width="206" height="76" as="geometry" />
         </mxCell>

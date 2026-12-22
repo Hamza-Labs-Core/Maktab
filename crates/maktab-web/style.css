@@ -2569,9 +2569,12 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 #rosoomOutline .scene-outline-btn { font-size: 12px; }
 #rosoomOutline { grid-row-end: 5; padding: 14px; overflow: auto; }
 #rosoomOutline > :not(ul) { flex: none; }
-.scene-canvas-stage:not(.slide-stage)::after {
-  content: ""; position: absolute; inset: 0; pointer-events: none;
-  background: radial-gradient(circle, #73879555 1px, transparent 1.2px) 0 0 / 18px 18px;
+/* Rosoom paints the page. The theme and grid show through only outside it. */
+.scene-canvas-stage:not(.slide-stage) .engine-canvas { background: transparent; }
+@media screen {
+  .scene-canvas-stage:not(.slide-stage) {
+    background: var(--bg-stage) radial-gradient(circle, #73879555 1px, transparent 1.2px) 0 0 / 18px 18px;
+  }
 }
 #rosoomLabelInput { min-width: 0; }
 #rosoomPageBar { grid-area: 4 / 2; padding-inline: 10px; }

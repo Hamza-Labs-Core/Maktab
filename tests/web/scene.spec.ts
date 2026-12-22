@@ -594,6 +594,73 @@ for (const engine of [chromium, firefox, webkit]) {
     await closeDoc(page);
   });
 
+  test(name + " Rosoom keeps the workspace transparent and the file background intact", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    for (const fallback of [false, true]) {
+      const { page, context } = await openApp(browser, origin, fallback);
+      await setLang(page, fallback ? "ar" : "en");
+      await page.setViewportSize(fallback ? {width: 390, height: 844} : {width: 1024, height: 700});
+      if (await page.locator("html").getAttribute("data-theme") !== "dark") await page.locator("#themeToggle").click();
+      const canvas = page.locator("#engineCanvas");
+      for (const color of ["#1C1F24", "#FFFFFF", ""]) {
+        const bg = color ? `background="${color}"` : "";
+        const source = Buffer.from(`<mxfile><diagram name="Page"><mxGraphModel pageWidth="280" pageHeight="180" ${bg}>
+          <root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" vertex="1" parent="1" style="fillColor=#119988;"><mxGeometry x="12" y="12" width="30" height="20" as="geometry"/></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`);
+        await page.locator("#fileInput").setInputFiles({name:"page.drawio", mimeType:"application/vnd.jgraph.mxfile", buffer:source});
+        await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+        await page.locator("#rosoomFitPage").click();
+        const expected = color === "#1C1F24" ? [28,31,36,255] : [255,255,255,255];
+        const checkPage = async () => {
+          await page.waitForFunction(expected => {
+            const c = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+            const ctx = c.getContext("2d")!;
+            const center = ctx.getImageData(c.width >> 1, c.height >> 1, 1, 1).data;
+            return expected.every((v,i) => center[i] === v) &&
+              [[0,0],[c.width-1,0],[0,c.height-1],[c.width-1,c.height-1]]
+                .every(([x,y]) => ctx.getImageData(x,y,1,1).data[3] === 0);
+          }, expected);
+          assert.equal(await canvas.evaluate(c => getComputedStyle(c).backgroundColor), "rgba(0, 0, 0, 0)");
+        };
+        await checkPage();
+        // Shrinking the page must erase the previous frame, including on the bitmap path.
+        await page.locator("#rosoomZoomLevel").selectOption("50");
+        await page.waitForFunction(() => {
+          const c = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+          const row = c.getContext("2d")!.getImageData(0, c.height >> 1, c.width, 1).data;
+          let width = 0;
+          for (let i = 3; i < row.length; i += 4) if (row[i]) width++;
+          return Math.abs(width * c.clientWidth / c.width - 140) < 3;
+        });
+        await checkPage();
+        const stage = page.locator("#pdfViewport");
+        const backdrop = () => stage.evaluate(el => getComputedStyle(el).backgroundColor);
+        const dark = await backdrop();
+        await page.locator("#themeToggle").click();
+        await page.locator('html[data-theme="light"]').waitFor();
+        assert.notEqual(await backdrop(), dark);
+        await checkPage();
+        await page.locator("#themeToggle").click();
+        await page.locator('html[data-theme="dark"]').waitFor();
+        await page.emulateMedia({media:"print"});
+        assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundImage), "none");
+        await checkPage();
+        await page.emulateMedia({media:"screen"});
+        const download = async (id: string) => {
+          const [file] = await Promise.all([page.waitForEvent("download"), page.locator(id).click()]);
+          return readDownload(file);
+        };
+        assert.deepEqual(await download("#btnSaveTop"), source);
+        if (color) assert.ok((await download("#rosoomExportSvg")).toString().toUpperCase().includes(color));
+        await closeDoc(page);
+      }
+      await context.close();
+    }
+  });
+
   test(name + " diagram pages as tabs, zoom by buttons, list, Ctrl+wheel and pinch, and fit", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();

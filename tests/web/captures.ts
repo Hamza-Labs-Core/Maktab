@@ -263,6 +263,12 @@ async function main() {
         await page.locator("#rosoomFitPage").click();
         await page.mouse.move(0, 0);
         await page.waitForTimeout(350);
+        await page.waitForFunction(() => {
+          const c = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+          const ctx = c.getContext("2d")!;
+          return [[0,0],[0,c.height-1],[c.width-1,0],[c.width-1,c.height-1]]
+            .every(([x,y]) => ctx.getImageData(x,y,1,1).data[3] === 0);
+        });
         await page.screenshot({ path: join(outDir, `web-rosoom-${tag}.png`) });
         await closeIfOpen(page);
 
