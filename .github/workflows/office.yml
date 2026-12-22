@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [xlsx, drawio]
+        task: [arabic, pptx, drawio]
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     steps:

@@ -4,7 +4,7 @@ sudo apt-get update -qq
 case "$1" in
   pdf|allpages) packages="mupdf-tools poppler-utils python3-reportlab python3-pil python3-psutil qpdfview xdotool xvfb openbox libxkbcommon-x11-0" ;;
   sizes) packages="" ;;
-  *) packages="libreoffice-writer libreoffice-calc libreoffice-impress fonts-noto-core python3-docx python3-openpyxl python3-venv python3-psutil python3-odf python3-pil poppler-utils xvfb openbox xdotool libxkbcommon-x11-0 libnss3 libasound2t64 libgbm1" ;;
+  *) packages="libreoffice-writer libreoffice-calc libreoffice-impress fonts-noto-core python3-docx python3-openpyxl python3-venv python3-psutil python3-odf python3-pil poppler-utils xvfb openbox xdotool libxkbcommon-x11-0 libnss3 libasound2t64 libgbm1 libxcb-shape0 libpulse0 libxss1 libxkbcommon0 libxcb-xinerama0 libxcb-cursor0 libglu1-mesa libgtk-3-0t64" ;;
 esac
 sudo apt-get install -y --no-install-recommends $packages
 if [[ "$1" != sizes ]]; then

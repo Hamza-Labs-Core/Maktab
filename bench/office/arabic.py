@@ -12,8 +12,17 @@ bins = {}
 def picture(name, cmd, delay=4):
     proc = sp.Popen(cmd)
     time.sleep(delay)
+    if proc.poll() not in (0, None):
+        raise RuntimeError(f'{name} exited {proc.returncode}')
+    if name == 'LibreOffice-pdf':
+        sp.run(['xdotool', 'key', 'Escape'])
+        time.sleep(1)
     sp.run(['xdotool', 'getactivewindow', 'getwindowname'])
     ImageGrab.grab().save(out / (name + '.png'))
+    if name in ('Nosos-docx', 'Wathaeq-pdf'):
+        sp.run(['xdotool', 'mousemove', '800', '680', 'click', '--repeat', '5', '5'])
+        time.sleep(1)
+        ImageGrab.grab().save(out / (name + '-lower.png'))
     sp.run(['xdotool', 'key', 'alt+F4'])
     time.sleep(1)
     print(name, proc.poll(), flush=True)
@@ -29,6 +38,7 @@ for ext, app in files.items():
     folder = out / ('LibreOffice-' + ext)
     folder.mkdir()
     if ext == 'pdf':
+        sp.run([bins[app], 'export-text', '-o', out / 'Wathaeq-copy.txt', src], check=True)
         picture('LibreOffice-pdf', ['libreoffice', '--draw', src], 6)
         continue
     sp.run(['libreoffice', '--headless', '--convert-to', 'pdf', '--outdir', folder, src], check=True)
@@ -36,8 +46,8 @@ for ext, app in files.items():
     sp.run(['pdftoppm', '-r', '120', '-png', pdf, folder / 'page'], check=True)
     sp.run(['pdftotext', pdf, folder / 'copy.txt'], check=True)
 
-draw, _ = package('drawio-desktop')
-sp.run(['sudo', 'apt-get', 'install', '-y', '--no-install-recommends', _], check=True)
+draw, deb = package('drawio-desktop')
+sp.run(['sudo', 'apt-get', 'install', '-y', '--no-install-recommends', deb], check=True)
 exe = '/opt/drawio/drawio'
 print(exe)
 picture('drawio-desktop-drawio', [exe, '--disable-gpu', out / 'audit.drawio'], 8)

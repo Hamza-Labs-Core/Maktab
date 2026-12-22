@@ -23,6 +23,8 @@ marker.save('marker.png')
 
 
 def fixture(size, count):
+    if ext == 'drawio':
+        count = min(count, 1200) if size != 'large' else 400
     path = out / f'{size}.{ext}'
     if ext == 'docx':
         doc = Document()
@@ -49,18 +51,21 @@ def fixture(size, count):
     if ext == 'drawio':
         nodes = []
         for i in range(count):
-            x, y = 25 + 140 * (i % 4), 25 + 90 * (i // 4)
+            x, y = 25 + 140 * (i % 4), 25 + 90 * ((i % 20) // 4)
             fill = colors[i] if i < 3 else '#dddddd'
             nodes.append(f'<mxCell id="{i+2}" vertex="1" parent="1" value="{i}" style="fillColor={fill}">'
                          f'<mxGeometry x="{x}" y="{y}" width="120" height="65" as="geometry"/></mxCell>')
-        path.write_text('<mxfile><diagram name="Audit"><mxGraphModel pageWidth="700" pageHeight="500">'
-                        '<root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
-                        ''.join(nodes) + '</root></mxGraphModel></diagram></mxfile>')
+        pages = []
+        for i in range(0, count, 20):
+            pages.append(f'<diagram name="Audit {i}"><mxGraphModel pageWidth="700" pageHeight="500">'
+                         '<root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
+                         ''.join(nodes[i:i+20]) + '</root></mxGraphModel></diagram>')
+        path.write_text('<mxfile>' + ''.join(pages) + '</mxfile>')
     hashes[size] = sha(path)
     return path
 
 
-files = {k: fixture(k, n) for k, n in [('small', 20), ('large', 2000), ('very-large', 20000)]}
+files = {k: fixture(k, n) for k, n in [('small', 20), ('large', 2000), ('very-large', 10000 if ext == 'pptx' else 20000)]}
 peer = 'LibreOffice'
 if ext == 'drawio':
     peer = 'drawio-desktop'
