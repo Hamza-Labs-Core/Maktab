@@ -35,6 +35,8 @@ for name in ('performance', 'arabic-rendering'):
 folder = Path('results/office-arabic')
 for name, digest in read(folder / 'fixtures.json').items():
     assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest
+for name, digest in read(Path('results/stress/fixtures.json')).items():
+    assert hashlib.sha256((Path('results/stress') / name).read_bytes()).hexdigest() == digest
 expected = read(folder / 'expected.json')['lines']
 for name, results in read(folder / 'copy-order.json').items():
     assert compare(expected, (folder / name).read_text(encoding='utf8')) == results

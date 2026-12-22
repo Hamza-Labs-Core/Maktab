@@ -15,6 +15,7 @@ fi
 source .venv/bin/activate
 pip install --require-hashes -r build.txt
 pip install --no-build-isolation --require-hashes -r requirements.txt
+python test_timing.py
 if [[ "$1" != pdf && "$1" != allpages && "$1" != drawio ]]; then
   python -c 'from common import libreoffice; libreoffice()'
   sudo apt-get install -y --no-install-recommends ./LibreOffice/*/DEBS/*.deb

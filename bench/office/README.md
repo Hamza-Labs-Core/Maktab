@@ -1,31 +1,50 @@
 # Released Linux office applications
 
 Run **Office measurements** from GitHub Actions on ubuntu-24.04. The manual
-workflow runs independent jobs with a 19 minute limit. The PR job checks
+workflow runs independent jobs with a 35 minute limit. The PR job checks
 only this directory and never launches an application. Download the
 office-* artifacts and keep their subdirectories separate. Each timing
 artifact contains raw.json (in execution order, zero-based trial, input
 SHA-256, runner image, CPU and versions), timings.json and the inputs and
-first-trial pictures. The batch export checks all pages without retaining
-the PNGs. Release assets are pinned by SHA-256 in releases.json.
+each stop frame, plus the settled frame from the PSS sample. The batch
+export checks every page and retains one representative PNG per trial. Release assets are pinned by SHA-256 in releases.json.
 Ubuntu updates can change distro packages. See packages.json and raw.json
 for the versions actually measured. The jobs use public, synthetic data.
 
 ## Timing protocol
 
-* Within each format and size a seeded shuffle selects the order for each of
-  ten complete rounds on one VM. Report median and full min–max range.
-  Compare within a job only. No pooled scores across runners or file types.
-* GUI tests launch a fresh process with the path. On the same Xvfb display
-  and Openbox configuration, poll the whole screen every 25 ms plus capture
-  and processing time. Require all three fixture colors within 7 RGB levels
-  over more than 15 pixels each after nearest-neighbor sampling to 400×300.
-  Check the screen is clear before launch. Inspect the first-trial images.
-  This measures first visible content, which can include a preview. It does
-  not establish completion of background layout or keyboard readiness.
-  A second later sum proportional set size (PSS) for the process tree.
-  Close via Alt+F4 and wait for exit. Fail on missing marker or stuck window.
-  Default zoom and window dimensions vary. Profiles and the OS cache persist.
+* Each program gets a separate first opening of the small input (the
+  20-page input for batch), then an excluded warmup on every input.
+  See raw.json first for those single observations. They include setup,
+  shared cache effects and possible earlier CLI activity in the PDF job.
+  They are not controlled cold starts. Profiles and caches persist.
+  Seed 413 shuffles programs and the size order in each of ten rounds.
+  Report median and full range within each job, never pool runners.
+* Launch a fresh process on Xvfb at 1600 by 1200 with Openbox. Poll at
+  25 ms plus screen capture and processing time. Time to the capture
+  of the first passing frame. At one second after capture, sum process
+  tree PSS. Require the same content again, close via Alt+F4 and require
+  exit zero. A timeout, disappearing window, known truncation banner or
+  nonzero exit invalidates the job. Inspect stop and settled evidence
+  for other import warnings before publication. These checks cannot
+  prove that an application silently preserved every off-screen object.
+* Calibrate the fixed canvas rectangles in timing.py on the previous
+  full desktop reference frames, in pixels from the upper left. Nosos
+  and Wathaeq start to the right of the page rail. Shara2e7 ends before
+  its right slide rail. Impress and ONLYOFFICE slides start after their
+  left rails. ONLYOFFICE documents and sheets have no slide rail. Use the
+  visible grid for all sheet programs. Crop qpdfview to its viewport
+  and both diagram editors between their tool panes. Recheck the crops
+  after UI or runner changes. CLI images use the complete page.
+* Apply the same test inside each crop. At half resolution require
+  ordered, aligned pink, green and blue rectangles with comparable
+  widths, at least 80% fill within seven RGB levels, gaps at most 32%
+  of one band, and the expected aspect ratio (spreadsheet cells are
+  squarer). Allow the last band to be clipped at the viewport edge
+  if half remains. Require dark ink on a light field below the marker,
+  or above for the slide title. This measures visible content at default
+  zoom, with different window sizes and controls. It cannot establish
+  editing readiness or completion of background layout.
 * PDF fixtures have 1, 200 and 2,000 letter pages of vector shapes and text.
   DOCX uses 20, 2,000 and 6,000 paragraphs, XLSX uses 100, 10,000 and
   99,000 rows of five numbers, PPTX uses 1, 100 and 500 slides.
@@ -39,7 +58,8 @@ for the versions actually measured. The jobs use public, synthetic data.
 * Download bytes and unpacked regular-file bytes are exact counts of
   distribution payloads. Repeating byte counts would not estimate speed.
   No filesystem block rounding, symlinks, shared system packages, post-install
-  changes or user data. LibreOffice counts core/common/writer/calc/impress/draw.
+  changes or user data. LibreOffice 26.8.3 counts the official SHA-256-checked tarball and
+  the regular files it contains (mostly DEBs, still compressed).
   Poppler's utilities depend on a separate library. Bareed ships a setup
   archive. These counts cannot establish installed footprint or a fair
   ranking across package types.
@@ -118,5 +138,6 @@ The PR check validates the snapshot without network access after checkout.
 To reproduce the three boundary cases in a separate Actions run, use the
 archived stress inputs or set the final workloads in office.py to 20000
 DOCX paragraphs, 1000 slides and 100000 spreadsheet rows. These files are
-excluded from the matched timings. The screenshot detector cannot discover
-partial imports on its own.
+excluded from the matched timings. Do not substitute boundary files into published trials.
+Run test_timing.py in the locked environment for the thumbnail strips,
+scattered colors, missing text, truncation and failed process regressions.

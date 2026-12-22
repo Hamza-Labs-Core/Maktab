@@ -33,9 +33,9 @@ def mask(im, rgb):
 
 def shown(im, app=None, ext='pdf'):
     if app:
-        area = bounds[app]
-        if ext == 'xlsx':
-            area = (40, 130, 1400, 1040)
+        area = (40, 130, 1400, 1040) if ext == 'xlsx' else bounds[app]
+        if app == 'Jadawel':
+            area = (265, 335, 1330, 880)
         if app == 'DesktopEditors' and ext == 'docx':
             area = (300, 400, 1350, 1120)
         im = im.crop(area)
@@ -79,17 +79,29 @@ def shown(im, app=None, ext='pdf'):
     return sum(ink[:160]) >= (5 if ext in ('drawio', 'xlsx') else 30) and sum(ink[190:]) > sum(ink)*.6
 
 
+def welcome():
+    return sp.run(['xdotool', 'search', '--onlyvisible', '--name', '^Welcome to LibreOffice'],
+                  stdout=sp.DEVNULL).returncode == 0
+
+
 def window(app, file, trial):
     ext = file.suffix[1:]
     if shown(ImageGrab.grab(), app, ext):
         raise RuntimeError('stale document')
     start = time.perf_counter()
     proc = sp.Popen([*commands[app], file])
+    setup = app == 'LibreOffice' and trial == 'first'
     while time.perf_counter() - start < 30:
         if proc.poll() is not None:
             raise RuntimeError((app, 'early exit', proc.returncode))
+        if setup and welcome():
+            sp.run(['xdotool', 'key', 'alt+F4'], check=True)
+            setup = False
+            continue
         im = ImageGrab.grab()
         captured = time.perf_counter()
+        if setup and time.perf_counter() - start < 6:
+            continue  # Allow the one-time onboarding dialog to appear.
         if shown(im, app, ext):
             break
         time.sleep(.025)
@@ -107,6 +119,8 @@ def window(app, file, trial):
     settled = ImageGrab.grab()
     im.save(out / f'{app}-{file.stem}-{trial}.png')
     settled.save(out / f'{app}-{file.stem}-{trial}-settled.png')
+    if app == 'LibreOffice' and welcome():
+        raise RuntimeError('onboarding obscures document')
     if proc.poll() is not None:
         raise RuntimeError((app, 'early exit'))
     sp.run(['xdotool', 'key', 'alt+F4'], check=True)

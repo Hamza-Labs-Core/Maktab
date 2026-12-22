@@ -25,6 +25,12 @@ def collect(root):
                     raise ValueError((task, size, 'input mismatch'))
         if set(data['hashes']) != ({'20-page'} if task == 'allpages' else {'small', 'large', 'very-large'}):
             raise ValueError((task, 'unexpected workload'))
+        for sample in data['samples']:
+            if 'open ms' in sample:
+                stem = "{app}-{size}-{trial}".format(**sample)
+                for suffix in ('.png', '-settled.png'):
+                    if not (folder / (stem + suffix)).is_file():
+                        raise ValueError((task, stem, 'missing frame'))
         summaries = read(folder / 'timings.json')
         observed = {(s['size'], s['app'], key) for s in data['samples']
                     for key in s.keys() - {'app', 'size', 'trial'}}
