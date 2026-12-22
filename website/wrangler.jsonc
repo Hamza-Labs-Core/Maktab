@@ -1,0 +1,11 @@
+{
+  // The public Maktab website, one page with every app's downloads.
+  // The web app is not here: it will need its own path or host, because this
+  // site owns maktab.hamzalabs.dev.
+  "name": "maktab-website",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "maktab.hamzalabs.dev", "custom_domain": true }],
+  "assets": { "directory": "." }
+}

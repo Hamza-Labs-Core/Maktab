@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - website/**
+      - sites/**
       - scripts/site/**
       - .github/workflows/downloads.yml
   schedule:
@@ -27,11 +28,14 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/site/downloads.py --refresh
+        run: |
+          python scripts/site/downloads.py --refresh
+          python scripts/site/apps.py
       - name: Verify static links, live HEAD responses and browser behavior
         run: |
           python -m pip install playwright==1.56.0
           python -m playwright install --only-shell chromium
+          npm install --ignore-scripts --no-save --no-package-lock axe-core@4.10.3
           python scripts/site/check.py
       - uses: actions/upload-artifact@v4
         with:
@@ -63,7 +67,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git add website/downloads.json website/index.html
+          python scripts/site/apps.py
+          git add website/downloads.json website/index.html sites
           git diff --cached --quiet && exit 0
           branch=automation/website-downloads
           git config user.name 'github-actions[bot]'

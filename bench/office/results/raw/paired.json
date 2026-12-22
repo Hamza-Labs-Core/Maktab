@@ -1,0 +1,165 @@
+{
+  "sha256": "e83031ea9d8d643a3e39770d456cc68aeb53477149d5e5129e645fbc8ac26ac3",
+  "samples": [
+    {
+      "trial": 0,
+      "method": "original",
+      "polls": 18,
+      "ms": 533.9139239999895,
+      "analysis_ms": 11.528943000143954,
+      "cpu_ms": 530.0
+    },
+    {
+      "trial": 0,
+      "method": "previous",
+      "polls": 17,
+      "ms": 530.8730969999829,
+      "analysis_ms": 38.40982099990242,
+      "cpu_ms": 510.0
+    },
+    {
+      "trial": 1,
+      "method": "previous",
+      "polls": 17,
+      "ms": 526.6149349999978,
+      "analysis_ms": 37.26622400000679,
+      "cpu_ms": 520.0
+    },
+    {
+      "trial": 1,
+      "method": "original",
+      "polls": 18,
+      "ms": 541.0389369999962,
+      "analysis_ms": 12.132988000075784,
+      "cpu_ms": 520.0
+    },
+    {
+      "trial": 2,
+      "method": "previous",
+      "polls": 17,
+      "ms": 527.1474279999779,
+      "analysis_ms": 37.3673749998602,
+      "cpu_ms": 510.0
+    },
+    {
+      "trial": 2,
+      "method": "original",
+      "polls": 16,
+      "ms": 485.35781200001793,
+      "analysis_ms": 9.894544000019323,
+      "cpu_ms": 490.0
+    },
+    {
+      "trial": 3,
+      "method": "original",
+      "polls": 17,
+      "ms": 523.5895999999798,
+      "analysis_ms": 10.92156899994734,
+      "cpu_ms": 510.0
+    },
+    {
+      "trial": 3,
+      "method": "previous",
+      "polls": 17,
+      "ms": 528.0125300000122,
+      "analysis_ms": 38.05653999995684,
+      "cpu_ms": 520.0
+    },
+    {
+      "trial": 4,
+      "method": "previous",
+      "polls": 17,
+      "ms": 521.5391379999801,
+      "analysis_ms": 37.76685099990118,
+      "cpu_ms": 520.0
+    },
+    {
+      "trial": 4,
+      "method": "original",
+      "polls": 18,
+      "ms": 536.5481040000191,
+      "analysis_ms": 13.644116999955713,
+      "cpu_ms": 530.0
+    },
+    {
+      "trial": 5,
+      "method": "previous",
+      "polls": 17,
+      "ms": 540.0685980000048,
+      "analysis_ms": 48.85496300005343,
+      "cpu_ms": 530.0
+    },
+    {
+      "trial": 5,
+      "method": "original",
+      "polls": 17,
+      "ms": 504.9749609999594,
+      "analysis_ms": 11.560039999949367,
+      "cpu_ms": 520.0
+    },
+    {
+      "trial": 6,
+      "method": "original",
+      "polls": 18,
+      "ms": 535.1385540000138,
+      "analysis_ms": 11.545279000017672,
+      "cpu_ms": 510.0
+    },
+    {
+      "trial": 6,
+      "method": "previous",
+      "polls": 17,
+      "ms": 524.3602679999526,
+      "analysis_ms": 37.57104800001798,
+      "cpu_ms": 530.0
+    },
+    {
+      "trial": 7,
+      "method": "original",
+      "polls": 18,
+      "ms": 532.7332269999943,
+      "analysis_ms": 12.012938999987455,
+      "cpu_ms": 510.0
+    },
+    {
+      "trial": 7,
+      "method": "previous",
+      "polls": 17,
+      "ms": 530.5363630000102,
+      "analysis_ms": 38.980862999949295,
+      "cpu_ms": 530.0
+    },
+    {
+      "trial": 8,
+      "method": "original",
+      "polls": 18,
+      "ms": 538.3739239999841,
+      "analysis_ms": 12.995134999925995,
+      "cpu_ms": 530.0
+    },
+    {
+      "trial": 8,
+      "method": "previous",
+      "polls": 17,
+      "ms": 525.5998090000276,
+      "analysis_ms": 37.87138699999559,
+      "cpu_ms": 520.0
+    },
+    {
+      "trial": 9,
+      "method": "previous",
+      "polls": 18,
+      "ms": 568.2599620000133,
+      "analysis_ms": 53.97416999994675,
+      "cpu_ms": 559.9999999999999
+    },
+    {
+      "trial": 9,
+      "method": "original",
+      "polls": 18,
+      "ms": 533.3014550000144,
+      "analysis_ms": 11.167684999918492,
+      "cpu_ms": 520.0
+    }
+  ]
+}

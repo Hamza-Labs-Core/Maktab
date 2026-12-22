@@ -1,5 +1,7 @@
 # 02 — Office Collaboration Parity & DocuSign Parity Specification
 
+> **Changed 2026-12-22.** Maktab offers document sharing, not a cloud drive. [Sharing only](03-sharing-only.md) wins wherever this page promises storage or file syncing.
+
 **Status:** Frozen Product Parity Spec (incorporating all validated research + user-approved power-user parity items)
 
 ---

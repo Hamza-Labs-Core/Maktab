@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Wathaeq — Watermark a copy of a contract</title>
+  <meta name="description" content="Search an Arabic PDF, rotate sideways pages and mark a copy for review while keeping the original.">
+  <link rel="icon" href="icons/wathaeq.svg">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap">
+  <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en"><img src="icons/maktab.svg" alt="" width="36" height="36">Maktab</a>
+  <a class="switch" lang="ar" href="ar/">العربية</a>
+  <button id="theme" hidden><span class="dark">Light mode</span><span class="light">Dark mode</span></button>
+</header>
+<main id="main">
+<div class="band" style="--dark:#781335;--light:#ffe1e6"><div class="wrap">
+      <div class="opening"><div><div class="brand"><img src="icons/wathaeq.svg" alt="" width="36" height="36">Wathaeq</div>
+      <h1>Watermark a copy of a contract</h1></div><div><p>Search an Arabic PDF, rotate sideways pages and mark a copy for review while keeping the original.</p>
+      <a id="primary" class="btn" href="#downloads">Download Wathaeq ↓</a></div></div>
+      <div class="photos wathaeq en"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="740" src="dark.webp" alt="A sample supply contract and page thumbnails in Wathaeq"></a>
+<a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="740" src="light.webp" alt="A sample supply contract and page thumbnails in Wathaeq"></a></div><div class="organizer"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="300" height="420" src="detail-dark.webp" alt="Watermark controls"></a>
+<a class="picture light" href="detail-light.webp"><img loading="lazy" width="300" height="420" src="detail-light.webp" alt="Watermark controls"></a></div></div></div></div>
+    <div id="measurements" class="wrap measurements wathaeq">
+      <section class="timing">
+          <h2>Wathaeq showed the first content of our <span class="quantity">2,000-page</span> PDF in <span class="duration"><bdi>0.1 s</bdi></span></h2>
+          <ul><li class="own"><bdi class="program">Wathaeq</bdi>
+              <span class="track" aria-hidden="true"><span style="width:12.626263%"></span></span>
+              <span class="elapsed"><bdi>0.1 s</bdi></span></li><li><bdi class="program">qpdfview</bdi>
+              <span class="track" aria-hidden="true"><span style="width:37.878788%"></span></span>
+              <span class="elapsed"><bdi>0.3 s</bdi></span></li></ul>
+          <p class="method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready.</p></section><p class="context">In an earlier run on a one-page PDF, Wathaeq and qpdfview differed by less than one 50 ms sampling interval.</p><section class="timing">
+          <h2>Wathaeq exported our <span class="quantity">20-page</span> PDF to PNG in <span class="duration"><bdi>0.184 s</bdi></span></h2>
+          <ul><li><bdi class="program">MuPDF</bdi>
+              <span class="track" aria-hidden="true"><span style="width:19.823232%"></span></span>
+              <span class="elapsed"><bdi>0.157 s</bdi></span></li><li class="own"><bdi class="program">Wathaeq</bdi>
+              <span class="track" aria-hidden="true"><span style="width:23.232323%"></span></span>
+              <span class="elapsed"><bdi>0.184 s</bdi></span></li><li><bdi class="program">Poppler</bdi>
+              <span class="track" aria-hidden="true"><span style="width:100.000000%"></span></span>
+              <span class="elapsed"><bdi>0.792 s</bdi></span></li></ul>
+          <p class="method">Separate Linux job measuring the median time to export all <bdi>20</bdi> pages of a synthetic PDF.</p></section>
+      <details><summary>How we measured</summary>
+        <p>On a GitHub-hosted Ubuntu 24.04 runner, we sampled the main document area every 50 ms. Times to first content are rounded to the nearest sample. A result at the first sample gives no finer timing. Window sizes and default zoom varied. Compare only programs showing the same file. The separate 72 dpi PNG job included command startup, encoding, writing and exit.</p>
+        <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary">Read the report on GitHub</a>
+      </details></div>
+    <div class="stories"><section class="wrap story"><div><h2>Mark a copy as a draft</h2><p>Put a text watermark on the pages and choose how strongly it shows.</p></div><div class="close"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="300" height="420" src="detail-dark.webp" alt="Watermark controls"></a>
+<a class="picture light" href="detail-light.webp"><img loading="lazy" width="300" height="420" src="detail-light.webp" alt="Watermark controls"></a></div></section></div>
+    <section class="wrap row section"><div><h2>Hide wide margins</h2><p>Crop the page to the part you want to see. The rest is hidden, not deleted.</p></div><div><h2>Search in Arabic</h2><p>Find a word in a PDF with selectable text.</p></div></section>
+    <section class="wrap keys"><h2>Keyboard shortcuts</h2>
+      <ul><li><kbd dir="ltr">Ctrl+F</kbd>Find</li><li><kbd dir="ltr">Ctrl+0</kbd>Fit width</li><li><kbd dir="ltr">Ctrl++</kbd>Zoom in</li></ul></section>
+    <section class="band" style="--dark:#781335;--light:#ffe1e6" id="downloads"><div class="wrap row">
+      <div><h2>Download Wathaeq</h2><p class="formats">Save a separate PDF. Cropping hides content without deleting it. Don’t use it to redact sensitive information.</p>
+      <a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/tag/v0.1.8">Release notes</a></div>
+      <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/WathaeqSetup-0.1.8-windows-x64.exe">
+          <span class="sr">Download Wathaeq</span><strong dir="ltr">Windows x64</strong>
+          <span dir="ltr">EXE · 37.1 MB ↓</span></a>
+<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/Wathaeq-0.1.8-macos-arm64.tar.gz">
+          <span class="sr">Download Wathaeq</span><strong dir="ltr">macOS arm64</strong>
+          <span dir="ltr">tar.gz · 15.0 MB ↓</span></a>
+<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/Wathaeq-0.1.8-linux-x64.tar.gz">
+          <span class="sr">Download Wathaeq</span><strong dir="ltr">Linux x64</strong>
+          <span dir="ltr">tar.gz · 19.4 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/SHA256SUMS.txt">Wathaeq checksums <bdi>SHA-256 · v0.1.8</bdi></a></div></div></section>
+    <section class="wrap row section">
+      <div><h2>No account needed</h2><p>Open local files offline without signing in.</p></div>
+      <div><h2>Open source</h2>
+      <a href="https://github.com/Hamza-Labs-Core/Wathaeq">Read the Wathaeq source · <bdi>MPL-2.0</bdi></a></div>
+    </section>
+    <nav class="wrap section"><a href="https://nosos.hamzalabs.dev/"><img src="icons/nosos.svg" alt="" width="36" height="36">Nosos</a><a href="https://jadawel.hamzalabs.dev/"><img src="icons/jadawel.svg" alt="" width="36" height="36">Jadawel</a><a href="https://shara2e7.hamzalabs.dev/"><img src="icons/shara2e7.svg" alt="" width="36" height="36">Shara2e7</a><a href="https://rosoom.hamzalabs.dev/"><img src="icons/rosoom.svg" alt="" width="36" height="36">Rosoom</a><a href="https://bareed.hamzalabs.dev/"><img src="icons/bareed.svg" alt="" width="36" height="36">Bareed</a></nav>
+<!-- Comparison stays unpublished until the entries have supporting evidence. -->
+</main>
+<footer class="wrap"><a href="#main">Back to top ↑</a></footer>
+</body>
+</html>

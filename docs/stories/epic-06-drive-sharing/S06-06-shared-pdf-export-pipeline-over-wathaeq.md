@@ -1,5 +1,7 @@
 # S06-06 — Shared PDF export over Wathaeq
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** A PDF export is saved to the device by default. Saving it to the server happens only if the person shares it.
+
 ## Metadata
 
 | Field | Plan |

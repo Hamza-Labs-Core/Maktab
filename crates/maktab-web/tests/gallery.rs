@@ -28,7 +28,8 @@ fn locale_catalogs_stay_in_parity_with_search_and_gallery_keys() {
     assert!(has_arabic(&ar.gallery_title));
     assert_eq!(en.gallery_title, "Templates Gallery");
     assert!(has_arabic(&ar.drive_search_placeholder));
-    assert!(en.drive_search_placeholder.is_ascii());
+    assert!(!has_arabic(&en.drive_search_placeholder));
+    assert!(en.drive_search_placeholder.contains('…'));
 }
 
 #[test]

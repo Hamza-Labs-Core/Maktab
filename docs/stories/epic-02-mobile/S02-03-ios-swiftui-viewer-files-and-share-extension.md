@@ -1,5 +1,7 @@
 # S02-03 — SwiftUI viewer, Files and Share Extension
 
+> **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** The Drive screens become a list of documents I share and documents shared with me. Files opened from Files or another app stay on the device unless the person shares them.
+
 ## Metadata
 
 - Epic 2 · Native Mobile · M1 · Proposed · P0
