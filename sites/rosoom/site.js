@@ -106,7 +106,7 @@
       }
     },
     "Wathaeq": {
-      "tag": "v0.1.8",
+      "tag": "v0.1.9",
       "color": "var(--app-wathaeq)",
       "btnColor": "var(--btn-wathaeq)",
       "icon": "img/wathaeq.svg",
@@ -114,19 +114,19 @@
       "enName": "Wathaeq",
       "arRole": "ملفات PDF",
       "enRole": "PDF Viewer",
-      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/WathaeqSetup-0.1.8-windows-x64.exe",
-          "bytes": 37065144
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/WathaeqSetup-0.1.9-windows-x64.exe",
+          "bytes": 37177272
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/Wathaeq-0.1.8-macos-arm64.tar.gz",
-          "bytes": 15026200
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-macos-arm64.tar.gz",
+          "bytes": 15141551
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.8/Wathaeq-0.1.8-linux-x64.tar.gz",
-          "bytes": 19412694
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-linux-x64.tar.gz",
+          "bytes": 19525661
         }
       }
     },
