@@ -52,7 +52,7 @@ def render(html, data):
             label = SYSTEMS[os][0]
             size = file["bytes"] / 1_000_000
             links.append(f'''              <a class="dl-app-btn" data-system="{os}" href="{root}{name}">
-                <bdi>{label}</bdi><small dir="ltr">{tag} · {size:.1f} MB</small>
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>{label}</bdi></span><small dir="ltr">{tag} · {size:.1f} MB</small>
               </a>''')
         cards.append(f'''            <article class="dl-app-card" id="get-{key}" data-repo="{app}" style="--app-accent: var(--app-{key})">
               <div class="dl-app-top">
