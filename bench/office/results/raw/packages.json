@@ -1,0 +1,88 @@
+{
+  "runner": "GitHub-hosted ubuntu-24.04 x64",
+  "image": "20261129.29.1",
+  "cpu": "\t: AMD EPYC 7763 64-Core Processor",
+  "versions": {
+    "Rosoom": "v0.1.5",
+    "DesktopEditors": "v10.0.0",
+    "Bareed": "v0.6.58",
+    "Nosos": "v0.1.7",
+    "Wathaeq": "v0.1.7",
+    "drawio-desktop": "v33.0.6",
+    "Jadawel": "v0.1.8",
+    "Shara2e7": "v0.1.7",
+    "Poppler": "24.02.0-1ubuntu9.11",
+    "MuPDF": "1.23.10+ds1-1build3",
+    "LibreOffice": "26.8.3"
+  },
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51033639581",
+  "checked_on": "2026-12-22",
+  "packages": {
+    "Rosoom": {
+      "Rosoom-0.1.5-linux-x64.tar.gz": [
+        "c8f3336da67215b41c904c066f4deba41b66524b26e631fa595f3b1ab0dd58be",
+        20457866
+      ]
+    },
+    "DesktopEditors": {
+      "onlyoffice-desktopeditors_amd64.deb": [
+        "2190edb4022a2ac2f6eee0f78815520f0e4ece1e8a1097c645a6f9b225c8b59c",
+        279357060
+      ]
+    },
+    "Bareed": {
+      "BareedSetup-0.6.58-linux-x64.tar.gz": [
+        "de094106e052e52fcf1b1354abb317d751061f5f9e9f1b2e98ff6d24a6bd5bdb",
+        54937199
+      ]
+    },
+    "Nosos": {
+      "Nosos-0.1.7-linux-x64.tar.gz": [
+        "6c9cee3a87c1aa9a9cddadb4273f1dd04a77d46e15318effbf8d94a7704e1aa7",
+        21239808
+      ]
+    },
+    "Wathaeq": {
+      "Wathaeq-0.1.7-linux-x64.tar.gz": [
+        "4c9c3321f6623186d3eba8226d41f5e8e94f3dcff336e402b5831f0ccfb2633a",
+        19408613
+      ]
+    },
+    "drawio-desktop": {
+      "drawio-amd64-33.0.6.deb": [
+        "16810174f9ec5d567b021b13e048e4bea95bc663d0253ff12d803ab8e2eaef82",
+        128939824
+      ]
+    },
+    "Jadawel": {
+      "Jadawel-0.1.8-linux-x64.tar.gz": [
+        "ad282c70be5083385f0c36d87723c8fbd0102e448b40cd39fa4d8197148873a2",
+        20300718
+      ]
+    },
+    "Shara2e7": {
+      "Shara2e7-0.1.7-linux-x64.tar.gz": [
+        "b5486c8b1ff3b3bc2ad833cfda9e3b9ab4441f48178591446dcb373b52e31a78",
+        20221683
+      ]
+    },
+    "Poppler": {
+      "poppler-utils_24.02.0-1ubuntu9.11_amd64.deb": [
+        "babf881b89893f843701116f9f32917d19fa94dec337940b6dbeb27fe1a26fc8",
+        211678
+      ]
+    },
+    "MuPDF": {
+      "mupdf-tools_1.23.10+ds1-1build3_amd64.deb": [
+        "f6fe032e350dab068a7f6debeed5c064b4170f46fbd2997dd5ec44d6207205e9",
+        49338050
+      ]
+    },
+    "LibreOffice": {
+      "LibreOffice_26.8.3_Linux_x86-64_deb.tar.gz": [
+        "e7cd3538e85818ff9dd9bb65386769fde927011242aace5a144989f4000dcabf",
+        221377373
+      ]
+    }
+  }
+}

@@ -1,0 +1,675 @@
+{
+  "runner": "GitHub-hosted ubuntu-24.04 x64",
+  "image": "20261129.29.1",
+  "cpu": "\t: INTEL(R) XEON(R) PLATINUM 8573C",
+  "versions": {
+    "Rosoom": "v0.1.5",
+    "DesktopEditors": "v10.0.0",
+    "Bareed": "v0.6.58",
+    "Nosos": "v0.1.7",
+    "Wathaeq": "v0.1.7",
+    "drawio-desktop": "v33.0.6",
+    "Jadawel": "v0.1.8",
+    "Shara2e7": "v0.1.7",
+    "LibreOffice": "26.8.3"
+  },
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51033639581",
+  "checked_on": "2026-12-22",
+  "hashes": {
+    "small": "3670ce93a609fbf364c224467c042a753b5d46a49581ec4d35b0d28900baa082",
+    "large": "c75e23371652f7c37ddf385d0ced0252beb3769355754e7e612558be014cba3c",
+    "very-large": "0cff80e0f656d5f18b0fa07ffaab8a157f468deaa27657452da344208c4015d9"
+  },
+  "first": [
+    {
+      "size": "small",
+      "app": "Nosos",
+      "open ms": 103.33571500000005,
+      "PSS bytes": 35717120
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "open ms": 4903.753135000003,
+      "PSS bytes": 318906368
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "open ms": 4157.740781000001,
+      "PSS bytes": 642025472
+    }
+  ],
+  "samples": [
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 0,
+      "open ms": 1005.7369730000119,
+      "PSS bytes": 310974464
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 0,
+      "open ms": 2305.442405000008,
+      "PSS bytes": 603393024
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 0,
+      "open ms": 103.70495000000801,
+      "PSS bytes": 35896320
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 0,
+      "open ms": 1964.9012200000016,
+      "PSS bytes": 351260672
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 0,
+      "open ms": 2804.671696000014,
+      "PSS bytes": 645560320
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 0,
+      "open ms": 403.4720580000055,
+      "PSS bytes": 96809984
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 0,
+      "open ms": 1062.041129999983,
+      "PSS bytes": 325552128
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 0,
+      "open ms": 203.72667800000954,
+      "PSS bytes": 55112704
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 0,
+      "open ms": 2606.57641100002,
+      "PSS bytes": 607196160
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 1,
+      "open ms": 2607.521235999997,
+      "PSS bytes": 612399104
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 1,
+      "open ms": 1010.6809090000013,
+      "PSS bytes": 325421056
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 1,
+      "open ms": 203.44668100000263,
+      "PSS bytes": 55276544
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 1,
+      "open ms": 2305.4080349999995,
+      "PSS bytes": 604383232
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 1,
+      "open ms": 103.47893200000158,
+      "PSS bytes": 35780608
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 1,
+      "open ms": 1010.1760799999795,
+      "PSS bytes": 310795264
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 1,
+      "open ms": 1105.0291820000098,
+      "PSS bytes": 352012288
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 1,
+      "open ms": 2805.5178230000024,
+      "PSS bytes": 647477248
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 1,
+      "open ms": 403.8026370000125,
+      "PSS bytes": 96446464
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 2,
+      "open ms": 203.78779199998576,
+      "PSS bytes": 55453696
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 2,
+      "open ms": 2605.0085910000007,
+      "PSS bytes": 623977472
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 2,
+      "open ms": 1061.238908000007,
+      "PSS bytes": 325429248
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 2,
+      "open ms": 403.4099040000001,
+      "PSS bytes": 96422912
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 2,
+      "open ms": 1157.9503760000023,
+      "PSS bytes": 351888384
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 2,
+      "open ms": 2804.176094000013,
+      "PSS bytes": 659755008
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 2,
+      "open ms": 103.70621000001279,
+      "PSS bytes": 35732480
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 2,
+      "open ms": 2304.767317,
+      "PSS bytes": 600268800
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 2,
+      "open ms": 1012.6089709999917,
+      "PSS bytes": 311109632
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 3,
+      "open ms": 2355.945043999981,
+      "PSS bytes": 600910848
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 3,
+      "open ms": 103.76229499999567,
+      "PSS bytes": 35714048
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 3,
+      "open ms": 1003.8992830000097,
+      "PSS bytes": 311052288
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 3,
+      "open ms": 1105.61357200001,
+      "PSS bytes": 351802368
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 3,
+      "open ms": 2805.260182999973,
+      "PSS bytes": 660067328
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 3,
+      "open ms": 403.5619699999984,
+      "PSS bytes": 96472064
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 3,
+      "open ms": 203.4977739999988,
+      "PSS bytes": 55149568
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 3,
+      "open ms": 2610.712538999991,
+      "PSS bytes": 609793024
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 3,
+      "open ms": 1053.5720390000165,
+      "PSS bytes": 325104640
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 4,
+      "open ms": 2304.4619759999987,
+      "PSS bytes": 602730496
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 4,
+      "open ms": 103.39733999995815,
+      "PSS bytes": 35742720
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 4,
+      "open ms": 1005.686441000023,
+      "PSS bytes": 310793216
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 4,
+      "open ms": 403.57417900003156,
+      "PSS bytes": 97002496
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 4,
+      "open ms": 2805.8014260000164,
+      "PSS bytes": 660626432
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 4,
+      "open ms": 1114.1914109999789,
+      "PSS bytes": 350857216
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 4,
+      "open ms": 203.4179629999926,
+      "PSS bytes": 55350272
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 4,
+      "open ms": 1104.0271489999895,
+      "PSS bytes": 325624832
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 4,
+      "open ms": 2604.761143000019,
+      "PSS bytes": 612340736
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 5,
+      "open ms": 2654.7465920000377,
+      "PSS bytes": 623747072
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 5,
+      "open ms": 1062.370014999999,
+      "PSS bytes": 325540864
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 5,
+      "open ms": 203.44510000001037,
+      "PSS bytes": 55013376
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 5,
+      "open ms": 403.68039100002306,
+      "PSS bytes": 92565504
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 5,
+      "open ms": 1109.9302540000053,
+      "PSS bytes": 351994880
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 5,
+      "open ms": 2857.765231999963,
+      "PSS bytes": 647841792
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 5,
+      "open ms": 103.49024499998905,
+      "PSS bytes": 35738624
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 5,
+      "open ms": 2304.0150169999833,
+      "PSS bytes": 602991616
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 5,
+      "open ms": 1007.8626300000337,
+      "PSS bytes": 310923264
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 6,
+      "open ms": 103.37486700001364,
+      "PSS bytes": 41151488
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 6,
+      "open ms": 1005.907083000011,
+      "PSS bytes": 311208960
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 6,
+      "open ms": 2354.4861669999477,
+      "PSS bytes": 603423744
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 6,
+      "open ms": 203.3691910000357,
+      "PSS bytes": 55382016
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 6,
+      "open ms": 2603.894491999995,
+      "PSS bytes": 614462464
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 6,
+      "open ms": 1062.4433539999814,
+      "PSS bytes": 325455872
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 6,
+      "open ms": 403.24917899999946,
+      "PSS bytes": 96719872
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 6,
+      "open ms": 1104.890709000017,
+      "PSS bytes": 351519744
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 6,
+      "open ms": 2804.9183840000182,
+      "PSS bytes": 658307072
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 7,
+      "open ms": 1112.0870359999913,
+      "PSS bytes": 351080448
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 7,
+      "open ms": 2755.1864380000097,
+      "PSS bytes": 659836928
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 7,
+      "open ms": 403.3250919999887,
+      "PSS bytes": 96642048
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 7,
+      "open ms": 1106.7129719999684,
+      "PSS bytes": 325520384
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 7,
+      "open ms": 2605.11092400003,
+      "PSS bytes": 618694656
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 7,
+      "open ms": 203.57803399997465,
+      "PSS bytes": 55156736
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 7,
+      "open ms": 1003.4621379999749,
+      "PSS bytes": 310790144
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 7,
+      "open ms": 2304.2222249999895,
+      "PSS bytes": 598956032
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 7,
+      "open ms": 103.79870899998878,
+      "PSS bytes": 35486720
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 8,
+      "open ms": 2604.7380649999923,
+      "PSS bytes": 623567872
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 8,
+      "open ms": 1008.1793070000344,
+      "PSS bytes": 325349376
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 8,
+      "open ms": 203.2091909999849,
+      "PSS bytes": 55632896
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 8,
+      "open ms": 103.25168499997517,
+      "PSS bytes": 35683328
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 8,
+      "open ms": 2304.150834999973,
+      "PSS bytes": 583325696
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 8,
+      "open ms": 1003.8907150000114,
+      "PSS bytes": 311256064
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 8,
+      "open ms": 403.719462999959,
+      "PSS bytes": 96414720
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 8,
+      "open ms": 1103.716425000016,
+      "PSS bytes": 351735808
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 8,
+      "open ms": 2755.1154079999947,
+      "PSS bytes": 658202624
+    },
+    {
+      "size": "large",
+      "app": "Nosos",
+      "trial": 9,
+      "open ms": 203.45310599998356,
+      "PSS bytes": 55018496
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 9,
+      "open ms": 2604.5741820000217,
+      "PSS bytes": 612318208
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 9,
+      "open ms": 1013.2961389999764,
+      "PSS bytes": 325591040
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 9,
+      "open ms": 1003.4980429999791,
+      "PSS bytes": 311030784
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 9,
+      "open ms": 2304.163535999976,
+      "PSS bytes": 601017344
+    },
+    {
+      "size": "small",
+      "app": "Nosos",
+      "trial": 9,
+      "open ms": 103.45159700000295,
+      "PSS bytes": 41214976
+    },
+    {
+      "size": "very-large",
+      "app": "Nosos",
+      "trial": 9,
+      "open ms": 353.3017549999613,
+      "PSS bytes": 96491520
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 9,
+      "open ms": 2754.334346999997,
+      "PSS bytes": 641988608
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 9,
+      "open ms": 1110.8153170000037,
+      "PSS bytes": 351858688
+    }
+  ]
+}
