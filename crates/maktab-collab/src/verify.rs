@@ -823,7 +823,10 @@ fn extract_normalized_loro_ops(
         for change in changes {
             if let Some(ops) = change.get("ops").and_then(|v| v.as_array()) {
                 for op in ops {
-                    let mut content = op.get("content").cloned().unwrap_or(serde_json::Value::Null);
+                    let mut content = op
+                        .get("content")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
                     // Normalize Loro's signed delete direction (`signed_len < 0` from backward RLE
                     // merging on consecutive backspaces / multi-step undo) to canonical forward
                     // `(start_pos, abs_len, start_id)` without relaxing target ID or span checks.

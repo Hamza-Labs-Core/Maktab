@@ -1327,7 +1327,8 @@ impl CollabEngine for LoroEngine {
             return Ok(false);
         }
 
-        let text_cid = ContainerID::new_root(&format!("text:{}", target.0), loro::ContainerType::Text);
+        let text_cid =
+            ContainerID::new_root(&format!("text:{}", target.0), loro::ContainerType::Text);
         let meta_cid = meta_info.as_ref().map(|(cid, _)| cid.clone());
         let live_attrs = meta_info
             .as_ref()
@@ -1368,9 +1369,8 @@ impl CollabEngine for LoroEngine {
                     {
                         if let Some(attr_name) = key.strip_prefix("attr:") {
                             if live_attrs.contains(attr_name) {
-                                let entry = attr_latest
-                                    .entry(attr_name.to_owned())
-                                    .or_insert((0, 0));
+                                let entry =
+                                    attr_latest.entry(attr_name.to_owned()).or_insert((0, 0));
                                 if (op_lamport, peer) >= *entry {
                                     *entry = (op_lamport, peer);
                                 }

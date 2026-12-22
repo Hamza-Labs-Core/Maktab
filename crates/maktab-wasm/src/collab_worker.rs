@@ -15,8 +15,8 @@
 use maktab_protocol::collab::{
     decode_frame, encode_frame, Digest, EntityId, FrameBody, FrameHeader, HelloPayload,
     InboundEvent, InboundSequencer, NeedPayload, NeedReason, OfferMetadata, OutboundSequencer,
-    PeerId, PingPongPayload, StreamDirection, SyncState, SyncStatusLabel, WireErrorCode,
-    WireFrame, COLLAB_SUBPROTOCOL, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES,
+    PeerId, PingPongPayload, StreamDirection, SyncState, SyncStatusLabel, WireErrorCode, WireFrame,
+    COLLAB_SUBPROTOCOL, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES,
 };
 use maktab_protocol::native::Locale;
 use maktab_protocol::{DocumentId, OperationId};
@@ -1960,9 +1960,11 @@ mod tests {
         let op_local = OperationId(Uuid::from_u128(0xE304));
         let raw_local = b"offline-worker-edit".to_vec();
         let dig_local = Digest(sha256_array(&raw_local));
-        let local_intent_json =
-            format!(r#"{{"kind":"text_insert","target":"{}","pos":0,"text":"hi"}}"#, p.0)
-                .into_bytes();
+        let local_intent_json = format!(
+            r#"{{"kind":"text_insert","target":"{}","pos":0,"text":"hi"}}"#,
+            p.0
+        )
+        .into_bytes();
         let local_offer = OfferMetadata::from_parts(
             op_local,
             PeerId(83),
@@ -1979,7 +1981,9 @@ mod tests {
             1,
         )
         .unwrap();
-        let _ = bridge.encode_offer_pair(local_offer, raw_local.clone()).unwrap();
+        let _ = bridge
+            .encode_offer_pair(local_offer, raw_local.clone())
+            .unwrap();
 
         // Remote LSN 2 deletes paragraph `p`.
         let del_raw = b"remote-delete".to_vec();
@@ -2047,8 +2051,14 @@ mod tests {
             "E3: worker MUST NEVER show plain Synced when an accepted edit was hidden by concurrent delete"
         );
         let notice = bridge.mark_recovery_branch_saved();
-        assert_eq!(notice.status_en, SyncStatusLabel::RecoveryBranchReady.text(Locale::En));
-        assert_eq!(notice.status_ar, SyncStatusLabel::RecoveryBranchReady.text(Locale::Ar));
+        assert_eq!(
+            notice.status_en,
+            SyncStatusLabel::RecoveryBranchReady.text(Locale::En)
+        );
+        assert_eq!(
+            notice.status_ar,
+            SyncStatusLabel::RecoveryBranchReady.text(Locale::Ar)
+        );
         assert_eq!(
             bridge.derive_status_label(),
             SyncStatusLabel::RecoveryBranchReady

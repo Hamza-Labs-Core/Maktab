@@ -389,7 +389,10 @@ impl<J: OfflineJournal> SyncClient<J> {
             for op_id in &startup_prune_ops {
                 if let Some(entry) = outbox.iter().find(|e| e.op_id == *op_id) {
                     let targets = intent_content_targets(&entry.intent);
-                    if targets.iter().any(|t| !committed_doc_now.nodes.contains_key(t)) {
+                    if targets
+                        .iter()
+                        .any(|t| !committed_doc_now.nodes.contains_key(t))
+                    {
                         shadowed_startup.push(entry.clone());
                     }
                 }
@@ -1476,9 +1479,7 @@ impl<J: OfflineJournal> SyncClient<J> {
                         .committed_engine
                         .project()
                         .map_err(|_| JournalError::CorruptStorage)?;
-                    let after_doc = probe
-                        .project()
-                        .map_err(|_| JournalError::CorruptStorage)?;
+                    let after_doc = probe.project().map_err(|_| JournalError::CorruptStorage)?;
 
                     let removed_nodes: BTreeSet<EntityId> = before_doc
                         .nodes
@@ -1518,10 +1519,7 @@ impl<J: OfflineJournal> SyncClient<J> {
                         if pair.offer.peer != self.lease.peer() {
                             let mut retained_recent = VecDeque::new();
                             while let Some(tracked) = self.recent_local_edits.pop_front() {
-                                let hit = tracked
-                                    .targets
-                                    .iter()
-                                    .any(|t| removed_nodes.contains(t));
+                                let hit = tracked.targets.iter().any(|t| removed_nodes.contains(t));
                                 if hit {
                                     let base_clk = self
                                         .committed_engine
@@ -2660,7 +2658,11 @@ impl<J: OfflineJournal> SyncClient<J> {
     /// already-committed local delete, NOT already covered by `entry.base.frontier`, pure
     /// deletion-only (zero inserted items / zero causal deps / acyclic), and 100% of delete
     /// ranges covered by `committed_cp`.
-    fn is_superseded_yrs_pure_delete(&self, entry: &OutboxEntry, committed_cp: &Checkpoint) -> bool {
+    fn is_superseded_yrs_pure_delete(
+        &self,
+        entry: &OutboxEntry,
+        committed_cp: &Checkpoint,
+    ) -> bool {
         if self.codec != Codec::YrsV1
             || entry.epoch != self.epoch
             || entry.peer != self.lease.peer()
@@ -3216,7 +3218,7 @@ mod tests {
     use crate::journal::{JournalCipherKey, SqliteJournal};
     use maktab_crypto::OsRandom;
     use maktab_protocol::collab::{
-        COLLAB_SCHEMA_VERSION, ErrorPayload, WelcomePayload, WireLimits,
+        ErrorPayload, WelcomePayload, WireLimits, COLLAB_SCHEMA_VERSION,
     };
     use maktab_protocol::{ActorId, DocumentId, KeyId, Region};
     use std::sync::Arc;
@@ -3333,7 +3335,14 @@ mod tests {
             ..origin
         };
         let b2 = client
-            .apply_local_edit(del_origin, Intent::TextDelete { target: p, pos: 0, len: 1 })
+            .apply_local_edit(
+                del_origin,
+                Intent::TextDelete {
+                    target: p,
+                    pos: 0,
+                    len: 1,
+                },
+            )
             .unwrap();
         let del_digest = sha256_digest(&b2.raw);
         let mut offer2 = OfferMetadata::from_parts(

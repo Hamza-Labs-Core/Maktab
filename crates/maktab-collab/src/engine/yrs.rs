@@ -4559,9 +4559,13 @@ impl CollabEngine for YrsEngine {
             }
             let root = resolved_roots[idx].as_ref().and_then(|r| r.as_deref());
             match (&item.content, root) {
-                (ScannedContent::Format { key, is_null: false }, Some(r))
-                    if r == text_root && live_mark_keys.contains(key) =>
-                {
+                (
+                    ScannedContent::Format {
+                        key,
+                        is_null: false,
+                    },
+                    Some(r),
+                ) if r == text_root && live_mark_keys.contains(key) => {
                     return Ok(true);
                 }
                 (ScannedContent::Values(_), Some(r)) if r == "nodes_meta" => {

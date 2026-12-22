@@ -591,24 +591,23 @@ impl Harness {
                     Intent::CreateNode { id, parent, .. } => {
                         !current_doc.nodes.contains_key(id)
                             && parent.is_none_or(|p| {
-                                current_doc.nodes.contains_key(&p)
-                                    || created_in_replay.contains(&p)
+                                current_doc.nodes.contains_key(&p) || created_in_replay.contains(&p)
                             })
                     }
-                    Intent::TextInsert { target, pos, .. } => current_doc
-                        .nodes
-                        .contains_key(target)
-                        && (*pos as usize)
-                            <= current_doc
-                                .plain_text(*target)
-                                .map_or(0, |s| s.chars().count()),
-                    Intent::TextDelete { target, pos, len } => current_doc
-                        .nodes
-                        .contains_key(target)
-                        && ((*pos as usize) + (*len as usize))
-                            <= current_doc
-                                .plain_text(*target)
-                                .map_or(0, |s| s.chars().count()),
+                    Intent::TextInsert { target, pos, .. } => {
+                        current_doc.nodes.contains_key(target)
+                            && (*pos as usize)
+                                <= current_doc
+                                    .plain_text(*target)
+                                    .map_or(0, |s| s.chars().count())
+                    }
+                    Intent::TextDelete { target, pos, len } => {
+                        current_doc.nodes.contains_key(target)
+                            && ((*pos as usize) + (*len as usize))
+                                <= current_doc
+                                    .plain_text(*target)
+                                    .map_or(0, |s| s.chars().count())
+                    }
                     Intent::TextMark {
                         target, start, end, ..
                     }
@@ -934,12 +933,14 @@ impl Harness {
                 .load_recovery_branches(self.clients[tok.actor_idx].scope)
                 .unwrap();
             let in_branch = branches.iter().any(|b| {
-                b.unsent_outbox.iter().any(|e| match &e.intent {
+                b.unsent_outbox.iter().any(|e| {
+                    match &e.intent {
                     Intent::TextInsert { text, .. } => text.contains(&tok.token),
                     Intent::Compound(items) => items.iter().any(|it| {
                         matches!(it, Intent::TextInsert { text, .. } if text.contains(&tok.token))
                     }),
                     _ => false,
+                }
                 })
             });
             let author_notified = tok.preserved_in_recovery
@@ -1968,7 +1969,10 @@ impl Harness {
             )
             .unwrap();
         self.reach_quiet_point_and_assert(step, true);
-        assert_eq!(self.room.project().unwrap().plain_text(p).as_deref(), Some("xx"));
+        assert_eq!(
+            self.room.project().unwrap().plain_text(p).as_deref(),
+            Some("xx")
+        );
 
         // Disconnect B so A's undo and B's delete happen concurrently with ZERO sync in between!
         self.disconnect_client(actor_b);
@@ -2077,7 +2081,12 @@ impl Harness {
         }
         self.disconnect_client(actor_a);
         assert!(
-            !self.clients[actor_a].client.as_ref().unwrap().outbox().is_empty(),
+            !self.clients[actor_a]
+                .client
+                .as_ref()
+                .unwrap()
+                .outbox()
+                .is_empty(),
             "Part 1 setup: outbox must still hold pending op after dropping ACK & echo"
         );
 
@@ -2223,7 +2232,10 @@ impl Harness {
         // Restart BEFORE uploading!
         self.restart_client(actor);
         self.reach_quiet_point_and_assert(step, true);
-        assert_eq!(self.room.project().unwrap().plain_text(p).as_deref(), Some(tok.as_str()));
+        assert_eq!(
+            self.room.project().unwrap().plain_text(p).as_deref(),
+            Some(tok.as_str())
+        );
 
         // New edit in a fresh action group, then undo once.
         let o2 = self.origin_for(actor, ActionSource::UserEdit);
@@ -2325,16 +2337,22 @@ impl Harness {
             .expect_err("E2: structural undo of paragraph with collaborator text MUST be refused");
         assert_eq!(
             err,
-            JournalError::UndoBlocked(maktab_protocol::collab::UndoBlockReason::ConcurrentDescendant),
+            JournalError::UndoBlocked(
+                maktab_protocol::collab::UndoBlockReason::ConcurrentDescendant
+            ),
             "seed={} codec={:?} step={}: E2 expected UndoBlocked(ConcurrentDescendant)",
-            self.seed, self.codec, step
+            self.seed,
+            self.codec,
+            step
         );
         self.reach_quiet_point_and_assert(step, true);
         let proj = self.room.project().unwrap();
         assert!(
             proj.nodes.contains_key(&p),
             "seed={} codec={:?} step={}: E2 violated — paragraph p vanished from projected doc!",
-            self.seed, self.codec, step
+            self.seed,
+            self.codec,
+            step
         );
         assert_eq!(proj.plain_text(p).as_deref(), Some(tok.as_str()));
     }
@@ -2409,13 +2427,18 @@ impl Harness {
             "seed={} codec={:?} step={}: E3 violated — hidden offline edit author MUST see RecoveryRequired, never Synced!",
             self.seed, self.codec, step
         );
-        let branch = cb.last_recovery_branch().expect("E3: recovery branch must be present");
+        let branch = cb
+            .last_recovery_branch()
+            .expect("E3: recovery branch must be present");
         assert!(
             branch.unsent_outbox.iter().any(|e| {
                 matches!(&e.intent, Intent::TextInsert { text, .. } if text.contains(&tok))
             }),
             "seed={} codec={:?} step={}: E3 recovery branch must contain {}",
-            self.seed, self.codec, step, tok
+            self.seed,
+            self.codec,
+            step,
+            tok
         );
         // Mark token reviewed & dismiss the banner so subsequent probes expect clean Synced.
         self.clients[actor_b]
@@ -2537,7 +2560,8 @@ fn randomized_convergence_extended_local_seeds_both_engines() {
         for offset in 0u64..count {
             let seed = start_seed + offset;
             let num_clients = if (seed & 3) == 0 { 2 } else { 3 };
-            let include_over_1mib = offset < 2 && (start_seed == 0x7000_0001 || start_seed == 0x8000_0001);
+            let include_over_1mib =
+                offset < 2 && (start_seed == 0x7000_0001 || start_seed == 0x8000_0001);
             let mut h = Harness::new(seed, codec, num_clients);
             h.run_randomized_scenario(24, include_over_1mib);
         }
@@ -2677,7 +2701,9 @@ fn run_undo_history_retention(codec: Codec, delete: bool) {
             .as_mut()
             .unwrap()
             .undo_local_edit(u)
-            .unwrap_or_else(|e| panic!("history({codec:?}, delete={delete}) undo {i} failed: {e:?}"));
+            .unwrap_or_else(|e| {
+                panic!("history({codec:?}, delete={delete}) undo {i} failed: {e:?}")
+            });
         h.reach_quiet_point_and_assert(4, true);
     }
     assert_eq!(
@@ -2857,9 +2883,9 @@ fn run_e3_concurrent_delete(codec: Codec) {
             "E3 ({codec:?}): hidden edit author MUST see RecoveryRequired, NEVER plain Synced"
         );
         let branch = c.last_recovery_branch().unwrap();
-        let saved_text = branch.unsent_outbox.iter().any(|e| {
-            matches!(&e.intent, Intent::TextInsert { text, .. } if text == "offline work")
-        });
+        let saved_text = branch.unsent_outbox.iter().any(
+            |e| matches!(&e.intent, Intent::TextInsert { text, .. } if text == "offline work"),
+        );
         assert!(
             saved_text,
             "E3 ({codec:?}): recovery branch must contain the hidden offline work"
@@ -2918,7 +2944,10 @@ fn e1_multi_step_undo_after_pending_restart_both_engines() {
             .unwrap();
         h.restart_client(1);
         h.reach_quiet_point_and_assert(1, true);
-        assert_eq!(h.room.project().unwrap().plain_text(p).as_deref(), Some("earlier"));
+        assert_eq!(
+            h.room.project().unwrap().plain_text(p).as_deref(),
+            Some("earlier")
+        );
 
         // Two distinct post-restart undo groups: "!" and "?".
         let o2 = h.origin_for(1, ActionSource::UserEdit);
@@ -2951,19 +2980,38 @@ fn e1_multi_step_undo_after_pending_restart_both_engines() {
             )
             .unwrap();
         h.reach_quiet_point_and_assert(3, true);
-        assert_eq!(h.room.project().unwrap().plain_text(p).as_deref(), Some("earlier!?"));
+        assert_eq!(
+            h.room.project().unwrap().plain_text(p).as_deref(),
+            Some("earlier!?")
+        );
 
         // Undo 1 -> removes "?", keeps "earlier!".
         let u1 = h.origin_for(1, ActionSource::Undo);
-        h.clients[1].client.as_mut().unwrap().undo_local_edit(u1).unwrap();
+        h.clients[1]
+            .client
+            .as_mut()
+            .unwrap()
+            .undo_local_edit(u1)
+            .unwrap();
         h.reach_quiet_point_and_assert(4, true);
-        assert_eq!(h.room.project().unwrap().plain_text(p).as_deref(), Some("earlier!"));
+        assert_eq!(
+            h.room.project().unwrap().plain_text(p).as_deref(),
+            Some("earlier!")
+        );
 
         // Undo 2 -> removes "!", keeps "earlier".
         let u2 = h.origin_for(1, ActionSource::Undo);
-        h.clients[1].client.as_mut().unwrap().undo_local_edit(u2).unwrap();
+        h.clients[1]
+            .client
+            .as_mut()
+            .unwrap()
+            .undo_local_edit(u2)
+            .unwrap();
         h.reach_quiet_point_and_assert(5, true);
-        assert_eq!(h.room.project().unwrap().plain_text(p).as_deref(), Some("earlier"));
+        assert_eq!(
+            h.room.project().unwrap().plain_text(p).as_deref(),
+            Some("earlier")
+        );
 
         // Undo 3 -> empty stack MUST return `JournalError::UndoStackEmpty` (NOT `IoFailed`!)
         // and MUST keep "earlier" intact!
@@ -2980,7 +3028,10 @@ fn e1_multi_step_undo_after_pending_restart_both_engines() {
             "Small-1 ({codec:?}): empty undo stack must return UndoStackEmpty, not IoFailed"
         );
         h.reach_quiet_point_and_assert(6, true);
-        assert_eq!(h.room.project().unwrap().plain_text(p).as_deref(), Some("earlier"));
+        assert_eq!(
+            h.room.project().unwrap().plain_text(p).as_deref(),
+            Some("earlier")
+        );
     }
 }
 
@@ -3123,7 +3174,9 @@ fn small1_clock_resync_reports_undo_history_cleared_explicitly_both_engines() {
             .as_mut()
             .unwrap()
             .undo_local_edit(u2)
-            .expect_err("Small-1: undo after history-clearing resync must report UndoHistoryCleared");
+            .expect_err(
+                "Small-1: undo after history-clearing resync must report UndoHistoryCleared",
+            );
         assert_eq!(
             err,
             maktab_sdk::journal::JournalError::UndoHistoryCleared,
@@ -3184,7 +3237,14 @@ fn yrs_superseded_delete_partly_covered_stays_isolated() {
         .client
         .as_mut()
         .unwrap()
-        .apply_local_edit(ob, Intent::TextDelete { target: p, pos: 0, len: 1 })
+        .apply_local_edit(
+            ob,
+            Intent::TextDelete {
+                target: p,
+                pos: 0,
+                len: 1,
+            },
+        )
         .unwrap();
     h.reach_quiet_point_and_assert(1, false);
 
@@ -3194,7 +3254,14 @@ fn yrs_superseded_delete_partly_covered_stays_isolated() {
         .client
         .as_mut()
         .unwrap()
-        .apply_local_edit(oa, Intent::TextDelete { target: p, pos: 0, len: 2 })
+        .apply_local_edit(
+            oa,
+            Intent::TextDelete {
+                target: p,
+                pos: 0,
+                len: 2,
+            },
+        )
         .unwrap();
 
     // Reconnect Alice so she receives Bob's delete of 'a' into `committed_engine`,
@@ -3287,7 +3354,14 @@ fn yrs_superseded_delete_plus_insert_stays_isolated() {
         .client
         .as_mut()
         .unwrap()
-        .apply_local_edit(ob, Intent::TextDelete { target: p, pos: 0, len: 1 })
+        .apply_local_edit(
+            ob,
+            Intent::TextDelete {
+                target: p,
+                pos: 0,
+                len: 1,
+            },
+        )
         .unwrap();
     h.reach_quiet_point_and_assert(1, false);
 
@@ -3399,7 +3473,14 @@ fn yrs_superseded_delete_replay_stays_isolated() {
         .client
         .as_mut()
         .unwrap()
-        .apply_local_edit(oa, Intent::TextDelete { target: p, pos: 0, len: 1 })
+        .apply_local_edit(
+            oa,
+            Intent::TextDelete {
+                target: p,
+                pos: 0,
+                len: 1,
+            },
+        )
         .unwrap();
     h.reach_quiet_point_and_assert(1, true);
     let head_before_replay = h.room.room().head_lsn;
@@ -3425,11 +3506,8 @@ fn yrs_superseded_delete_replay_stays_isolated() {
 
     // 2. Server-side replay check: resubmitting `orig_batch.raw` under a brand-new `op_id`
     //    MUST be rejected with `DuplicateConflict` and write ZERO WAL rows!
-    let replay_op_id = maktab_collab::identity::mint_op_id(
-        h.room_scope.doc_id,
-        orig_batch.peer,
-        9_999,
-    );
+    let replay_op_id =
+        maktab_collab::identity::mint_op_id(h.room_scope.doc_id, orig_batch.peer, 9_999);
     let intent_json = serde_json::to_vec(&orig_batch.intent).unwrap();
     let digest = maktab_protocol::collab::Digest::from({
         use sha2::Digest as _;
@@ -3461,8 +3539,18 @@ fn yrs_superseded_delete_replay_stays_isolated() {
     )
     .unwrap();
     let sock = h.clients[0].socket.as_mut().unwrap();
-    let _ = sock.on_message(WsMessage::Binary(offer_frame), h.next_ms(), &mut h.room, &OsRandom);
-    let replies = sock.on_message(WsMessage::Binary(update_frame), h.next_ms(), &mut h.room, &OsRandom);
+    let _ = sock.on_message(
+        WsMessage::Binary(offer_frame),
+        h.next_ms(),
+        &mut h.room,
+        &OsRandom,
+    );
+    let replies = sock.on_message(
+        WsMessage::Binary(update_frame),
+        h.next_ms(),
+        &mut h.room,
+        &OsRandom,
+    );
     assert_eq!(
         h.room.room().head_lsn,
         head_before_replay,
