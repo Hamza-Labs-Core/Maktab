@@ -1,0 +1,23 @@
+{
+  "lines": [
+    "بيت جميل لا لأ لإ لآ",
+    "مُحَمَّدٌ يَقْرَأُ كِتَابًا",
+    "ملف Office 42 (ABC) جاهز؟",
+    "التاريخ ١٥ رمضان ١٤٤٧ هـ",
+    "عربي عريض",
+    "عربي مائل"
+  ],
+  "cases": {
+    "joining": "بيت joins across both boundaries. Each lam-alef pair connects and retains its hamza or madda.",
+    "marks": "Shadda and vowels attach to the intended consonants without hiding the dots.",
+    "bidi": "From right: ملف then Office 42 (ABC) internally LTR then جاهز with ؟ at far left.",
+    "digits": "From right: التاريخ then ١٥ then رمضان then ١٤٤٧ then هـ. Digits stay in logical order.",
+    "bold": "Fifth line has heavier strokes and remains connected.",
+    "italic": "Sixth line slants and remains connected.",
+    "justify": "Nonfinal line reaches both margins with intact joins. Record elongation separately.",
+    "wrap": "Narrow cell wraps the long word without clipping, loss, or reversal.",
+    "table": "First logical column أول at right, ثان at left.",
+    "list": "Bullet to right of عنصر.",
+    "columns": "Column بداية on right then نهاية on left."
+  }
+}

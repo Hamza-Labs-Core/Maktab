@@ -1,0 +1,64 @@
+"""Offline PR checks for scripts, assets and the published snapshot."""
+import ast
+import hashlib
+import json
+import re
+import statistics
+from pathlib import Path
+
+from copy_order import compare
+
+
+def read(path):
+    return json.loads(path.read_text(encoding='utf8'))
+
+
+for script in Path('.').glob('*.py'):
+    ast.parse(script.read_text(encoding='utf8'))
+for name, pin in read(Path('releases.json')).items():
+    assert re.fullmatch('[a-f0-9]{64}', pin['sha256'])
+    assert pin['url'].startswith('https://github.com/')
+    assert f"/{name}/releases/download/{pin['version']}/" in pin['url']
+
+keys = set('area feature app version edition value note evidence_url checked_on'.split())
+for name in ('performance', 'arabic-rendering'):
+    rows = read(Path(f'results/{name}.json'))
+    assert rows
+    for row in rows:
+        assert set(row) == keys, row
+        assert row['value'] in ('yes', 'no', 'partly', 'not verified')
+        assert all(row.values())
+        assert row['evidence_url'].startswith('https://github.com/Hamza-Labs-Core/Maktab/')
+        if name == 'arabic-rendering' and row['value'] != 'not verified':
+            assert (Path('results') / row['note'].split(' — ')[0]).is_file(), row
+
+folder = Path('results/office-arabic')
+for name, digest in read(folder / 'fixtures.json').items():
+    assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest
+expected = read(folder / 'expected.json')['lines']
+for name, results in read(folder / 'copy-order.json').items():
+    assert compare(expected, (folder / name).read_text(encoding='utf8')) == results
+assert compare(['ألف (ABC) باء'], '\u202bألف (ABC) باء\u202c')[0]['in_order']
+assert not compare(['ألف (ABC) باء'], 'باء (ABC) ألف')[0]['in_order']
+
+
+# A published median must resolve to the same job, application and ten rounds.
+groups = {}
+for raw in Path('results/raw').glob('office-*.json'):
+    data = read(raw)
+    ext = raw.stem.split('-')[1]
+    if ext == 'allpages':
+        ext = 'pdf'
+    for sample in data['samples']:
+        for key in sample.keys() - {'app', 'size', 'trial'}:
+            feature = f"{sample['size']} {ext.upper()} {key}"
+            group = (data['evidence_url'], sample['app'], feature)
+            groups.setdefault(group, []).append((sample['trial'], sample[key]))
+for row in read(Path('results/performance.json')):
+    if not row['note'].startswith('median '):
+        continue
+    trials = groups.pop((row['evidence_url'], row['app'], row['feature']))
+    assert sorted(t for t, _ in trials) == list(range(10))
+    values = [v for _, v in trials]
+    assert row['note'].startswith(f'median {statistics.median(values):.3f},')
+assert not groups

@@ -6,7 +6,8 @@ only this directory and never launches an application. Download the
 office-* artifacts and keep their subdirectories separate. Each timing
 artifact contains raw.json (in execution order, zero-based trial, input
 SHA-256, runner image, CPU and versions), timings.json and the inputs and
-first-trial pictures. Release assets are pinned by SHA-256 in releases.json.
+first-trial pictures. The batch export checks all pages without retaining
+the PNGs. Release assets are pinned by SHA-256 in releases.json.
 Ubuntu updates can change distro packages. See packages.json and raw.json
 for the versions actually measured. The jobs use public, synthetic data.
 
@@ -26,8 +27,9 @@ for the versions actually measured. The jobs use public, synthetic data.
   Close via Alt+F4 and wait for exit. Fail on missing marker or stuck window.
   Default zoom and window dimensions vary. Profiles and the OS cache persist.
 * PDF fixtures have 1, 200 and 2,000 letter pages of vector shapes and text.
-  DOCX uses 20, 2,000 and 20,000 paragraphs, XLSX uses 100, 10,000 and
-  100,000 rows of five numbers, PPTX uses 1, 100 and 1,000 slides.
+  DOCX uses 20, 2,000 and 6,000 paragraphs, XLSX uses 100, 10,000 and
+  99,000 rows of five numbers, PPTX uses 1, 100 and 500 slides.
+  drawio has 1, 20 or 60 pages with 20 nodes per page.
   Size names describe logical workload. Repeated content compresses well.
 * CLI tests time process launch through PNG writes and exit at 72 dpi.
   A separate 20-page PDF exercises batch export. Check page count, dimensions
@@ -73,3 +75,48 @@ Microsoft Office, Acrobat, WPS and Google are **not measured**. This test has
 no equivalent freely installable Linux desktop configuration for them.
 No PDFium library timing against a process. LibreOffice and ONLYOFFICE
 are not used as drawio renderers. A failed capture is never a zero time.
+DesktopEditors means ONLYOFFICE Desktop Editors. Its default editing
+window has more UI to initialize than our viewers and LibreOffice --view.
+Read those figures as launch-to-content times for these launch modes.
+
+
+## Collect and review
+
+The collect job creates a performance artifact. To verify it independently,
+download all artifacts from one manual run using
+`gh run download RUN_ID -R Hamza-Labs-Core/Maktab -D evidence`.
+From this folder run `python3 collect.py evidence` with Python 3.11 or newer.
+This verifies the input hashes and ten trials per reported row and writes
+performance.json. A yes in performance means the measurement was obtained.
+Units are in feature and the numeric results are in note. Exclude a pair
+if either screenshot shows truncation, a modal blocking content or the
+wrong document. Keep the failed files for reproduction.
+
+The Arabic job also writes copy-order.json. It compares each original
+line against the remaining logical text, normalizing Unicode NFC,
+format controls and whitespace. A missing space or a displaced mark
+counts as a mismatch. It checks the Wathaeq export-text command on the
+Writer PDF and Poppler pdftotext on all four LibreOffice exports.
+
+Generated Office packages and Writer PDFs may include creation timestamps.
+For byte-identical reruns, reuse the original input from each Actions
+artifact and its digest. For a fresh run, the comparison always uses one
+generated file for all applications in a round. The initial release was
+run with a temporary branch-only push trigger because GitHub discovers
+manual workflows from the default branch. The final workflow has only
+manual and path-filtered pull request triggers.
+
+Review the new office-arabic images against expected.json, then write
+arabic-rendering.json using the checked-in results as a schema example.
+Use the new run URL, version, image filename and date for each observation.
+Do not transfer judgments from old screenshots. The reference snapshot
+combines independent jobs from several runs while developing this suite.
+Each comparison uses one job. See results/report.md for exclusions, exact
+versions and reproduction files. Package hashes are in results/raw/packages.json.
+The PR check validates the snapshot without network access after checkout.
+
+To reproduce the three boundary cases in a separate Actions run, use the
+archived stress inputs or set the final workloads in office.py to 20000
+DOCX paragraphs, 1000 slides and 100000 spreadsheet rows. These files are
+excluded from the matched timings. The screenshot detector cannot discover
+partial imports on its own.

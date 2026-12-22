@@ -1,8 +1,6 @@
 name: Office measurements
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/office-benchmarks]
   pull_request:
     paths: ['bench/office/**']
 permissions:
@@ -19,13 +17,13 @@ jobs:
         with:
           sparse-checkout: bench/office
           persist-credentials: false
-      - run: python3 -m compileall -q .
+      - run: python3 check.py
   measure:
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        task: [arabic]
+        task: [sizes, docx, xlsx, pptx, drawio, pdf, allpages, arabic]
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     steps:
@@ -38,3 +36,21 @@ jobs:
         with:
           name: office-${{ matrix.task }}
           path: bench/office/out/
+  collect:
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: bench/office
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: office-*
+          path: bench/office/evidence
+      - run: python3 collect.py evidence
+      - uses: actions/upload-artifact@v4
+        with:
+          name: performance
+          path: bench/office/evidence/performance.json

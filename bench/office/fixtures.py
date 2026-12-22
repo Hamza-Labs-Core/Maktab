@@ -1,6 +1,6 @@
-from pathlib import Path
-
 from docx import Document
+from docx.enum.section import WD_SECTION
+from docx.enum.text import WD_BREAK
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, Inches
@@ -76,8 +76,6 @@ for i, value in enumerate(['أول', 'ثان', 'أفستستكتبوننيها',
     cell.width = Inches(1 if i % 2 == 0 else 5)
     table.columns[i % 2].width = cell.width
     paragraph(cell.paragraphs[0], value)
-from docx.enum.section import WD_SECTION
-from docx.enum.text import WD_BREAK
 section = doc.add_section(WD_SECTION.CONTINUOUS)
 section._sectPr.find(qn('w:cols')).set(qn('w:num'), '2')
 add(section._sectPr, 'bidi')

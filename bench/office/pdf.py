@@ -1,11 +1,10 @@
 from timing import colors, commands, hashes, measure, shown, window
 import time
 
-import psutil
-from PIL import Image, ImageGrab
+from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
-from common import binary, metadata, out, row, save, sha, sp, versions
+from common import binary, out, sha, sp, versions
 
 w = binary('Wathaeq')
 for name, package in [('Poppler', 'poppler-utils'), ('MuPDF', 'mupdf-tools'), ('qpdfview', 'qpdfview')]:

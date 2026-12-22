@@ -5,8 +5,7 @@ import time
 import psutil
 from PIL import Image, ImageGrab
 
-
-from common import binary, metadata, out, row, save, sha, sp, versions
+from common import metadata, out, row, save, sp
 
 commands = {}
 rng = random.Random(413)
@@ -64,5 +63,3 @@ def measure(fn, apps, files):
                 rows.append(row('performance', f'{size} {file.suffix[1:].upper()} {key}', app, 'yes',
                                 f'median {statistics.median(data):.3f}, range {min(data):.3f}–{max(data):.3f}, n={len(data)}'))
         save('timings.json', rows)
-
-

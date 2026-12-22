@@ -39,7 +39,7 @@ def binary(name):
     folder, _ = package(name)
     files = [p for p in folder.rglob('*') if p.is_file() and os.access(p, os.X_OK)]
     print(files[:10], flush=True)
-    return next((p for p in files if p.name.lower() == name.lower()), max(files, key=lambda p: p.stat().st_size))
+    return next(p for p in files if p.name.lower() == name.lower())
 
 
 def row(area, feature, name, value, note):
