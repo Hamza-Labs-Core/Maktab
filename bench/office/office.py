@@ -9,10 +9,10 @@ from pptx import Presentation
 from pptx.util import Inches as SlideInches
 
 from timing import colors, hashes, measure, window, commands
-from common import binary, out, sha, sp, versions
+from common import package, binary, out, sha, sp, versions
 
 ext = sys.argv[1]
-app = dict(docx='Nosos', xlsx='Jadawel', pptx='Shara2e7')[ext]
+app = dict(docx='Nosos', xlsx='Jadawel', pptx='Shara2e7', drawio='Rosoom')[ext]
 commands[app] = [binary(app)]
 commands['LibreOffice'] = ['libreoffice', '--view', '--norestore', '--nofirststartwizard']
 versions['LibreOffice'] = sp.check_output(['libreoffice', '--version'], text=True).strip()
@@ -35,7 +35,7 @@ def fixture(size, count):
         sheet = book.active
         sheet.row_dimensions[1].height = 45
         for i, color in enumerate(colors):
-            sheet.cell(1, i+1).fill = PatternFill('solid', fgColor='FF'+color[1:])
+            sheet.cell(1, i+2).fill = PatternFill('solid', fgColor='FF'+color[1:])
         for n in range(count * 5):
             sheet.append([n, n+1, n+2, n+3, n+4])
         book.save(path)
@@ -46,9 +46,25 @@ def fixture(size, count):
             slide.shapes.title.text = f'Office audit slide {n+1}'
             slide.shapes.add_picture('marker.png', SlideInches(2), SlideInches(3), SlideInches(5))
         deck.save(path)
+    if ext == 'drawio':
+        nodes = []
+        for i in range(count):
+            x, y = 25 + 140 * (i % 4), 25 + 90 * (i // 4)
+            fill = colors[i] if i < 3 else '#dddddd'
+            nodes.append(f'<mxCell id="{i+2}" vertex="1" parent="1" value="{i}" style="fillColor={fill}">'
+                         f'<mxGeometry x="{x}" y="{y}" width="120" height="65" as="geometry"/></mxCell>')
+        path.write_text('<mxfile><diagram name="Audit"><mxGraphModel pageWidth="700" pageHeight="500">'
+                        '<root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
+                        ''.join(nodes) + '</root></mxGraphModel></diagram></mxfile>')
     hashes[size] = sha(path)
     return path
 
 
 files = {k: fixture(k, n) for k, n in [('small', 20), ('large', 2000), ('very-large', 20000)]}
-measure(window, [app, 'LibreOffice'], files)
+peer = 'LibreOffice'
+if ext == 'drawio':
+    peer = 'drawio-desktop'
+    _, deb = package(peer)
+    sp.run(['sudo', 'apt-get', 'install', '-y', '--no-install-recommends', deb], check=True)
+    commands[peer] = ['/opt/drawio/drawio', '--disable-gpu']
+measure(window, [app, peer], files)
