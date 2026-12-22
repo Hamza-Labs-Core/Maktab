@@ -109,6 +109,38 @@ DETAIL = {
 }
 
 
+KINDS = {
+    "Nosos": ("Documents", "المستندات"), "Jadawel": ("Spreadsheets", "الجداول"),
+    "Shara2e7": ("Slides", "العروض"), "Wathaeq": ("PDF", "ملفات PDF"),
+    "Rosoom": ("Diagrams", "المخططات"), "Bareed": ("Mail", "البريد"),
+}
+
+
+COMMON_FEATURES = [
+    ("Work offline|Open local files on your computer without signing in or uploading them.",
+     "اعمل بلا اتصال|افتح الملفات على حاسوبك من دون تسجيل الدخول أو رفعها إلى الإنترنت."),
+    ("Choose when to update|Check for updates in the app and install a new version when you are ready.",
+     "حدّث في الوقت المناسب|تحقّق من التحديثات داخل التطبيق وثبّت الإصدار الجديد عندما يناسبك."),
+]
+
+BYLINE = ("{name} by Hamza Labs", "{name} من مختبرات حمزة")
+LABELS = {
+    "theme": ("Switch theme", "تبديل المظهر"),
+    "systems": ("All platforms", "كل الأنظمة"),
+    "language": ("العربية", "English"),
+    "keys": ("Keyboard shortcuts", "اختصارات لوحة المفاتيح"),
+    "formats": ("File types", "صيغ الملفات"),
+    "opens": ("Open", "فتح"),
+    "saves": ("Save and export", "الحفظ والتصدير"),
+    "notes": ("Release notes", "ملاحظات الإصدار"),
+    "source": ("Open source · MPL-2.0", "مفتوح المصدر · MPL-2.0"),
+    "part": ("Part of", "ضمن حزمة"),
+    "suite": ("Maktab", "مكتب"),
+    "download": ("Download", "تنزيل"),
+    "platform": ("Download for", "تنزيل لنظام"),
+}
+
+
 def screenshot(app, ar, detail=False):
     """Read intrinsic size from each lossless WebP header, without an imaging dependency."""
     result = []
@@ -131,14 +163,6 @@ def screenshot(app, ar, detail=False):
     return "\n".join(result)
 
 
-
-KINDS = {
-    "Nosos": ("Documents", "المستندات"), "Jadawel": ("Spreadsheets", "الجداول"),
-    "Shara2e7": ("Slides", "العروض"), "Wathaeq": ("PDF", "ملفات PDF"),
-    "Rosoom": ("Diagrams", "المخططات"), "Bareed": ("Mail", "البريد"),
-}
-
-
 def page(app, info, ar):
     def tr(en, arabic):
         return arabic if ar else en
@@ -146,18 +170,13 @@ def page(app, info, ar):
     accent, *pairs = COPY[app]
     _, headline, intro, *items, read, write = [tr(*pair) for pair in pairs]
     root = "../" if ar else ""
-    items += [
-        tr("Work offline|Open local files on your computer without signing in or uploading them.",
-           "اعمل بلا اتصال|افتح الملفات على حاسوبك من دون تسجيل الدخول أو رفعها إلى الإنترنت."),
-        tr("Choose when to update|Check for updates in the app and install a new version when you are ready.",
-           "حدّث في الوقت المناسب|تحقّق من التحديثات داخل التطبيق وثبّت الإصدار الجديد عندما يناسبك."),
-    ]
+    items.extend(tr(*pair) for pair in COMMON_FEATURES)
     features = []
     for item in items:
         title, body = item.split("|")
         features.append(f'    <div><h2 class="feature-title">{title}</h2>\n'
                         f'      <p class="feature-copy">{body}</p></div>')
-    download = tr("Download", "تنزيل")
+    labels = {key: tr(*pair) for key, pair in LABELS.items()}
     platforms = []
     for system, (label, suffix) in SYSTEMS.items():
         file = info["files"][system]
@@ -166,7 +185,7 @@ def page(app, info, ar):
         platforms.append(f'''      <div class="platform-col">
         <h3 class="platform-title">{os}</h3>
         <p class="platform-copy"><bdi dir="ltr">{arch} · {suffix.split(".", 1)[1]}</bdi></p>
-        <a class="btn btn-primary platform-btn" id="{system}" href="{file['url']}">{tr("Download for", "تنزيل لنظام")} <bdi>{os}</bdi></a>
+        <a class="btn btn-primary platform-btn" id="{system}" href="{file['url']}">{labels["platform"]} <bdi>{os}</bdi></a>
         <p class="platform-meta" dir="ltr">{info['tag']} · {size:.1f} MB</p>
       </div>''')
     cards = []
@@ -191,19 +210,16 @@ def page(app, info, ar):
         lang=tr("en", "ar"), direction=tr("ltr", "rtl"), root=root,
         name=tr(app, APPS[app]), slug=app.lower(), accent=accent,
         ink="#fff" if app in ("Nosos", "Wathaeq") else "#101114",
-        headline=headline, intro=intro, kind=tr(*KINDS[app]), download=download,
-        theme=tr("Switch theme", "تبديل المظهر"), systems=tr("All platforms", "كل الأنظمة"),
-        alternate=tr("ar/", "../"), language=tr("العربية", "English"), other=tr("ar", "en"),
+        headline=headline, intro=intro, kind=tr(*KINDS[app]), **labels,
+        alternate=tr("ar/", "../"), other=tr("ar", "en"),
         main=screenshot(app, ar), detail=screenshot(app, ar, True),
         focus="\n".join(features[:2]), features="\n".join(features[2:]),
-        keys=tr("Keyboard shortcuts", "اختصارات لوحة المفاتيح"), shortcuts=shortcuts, formats=tr("File types", "صيغ الملفات"),
-        opens=tr("Open", "فتح"), saves=tr("Save and export", "الحفظ والتصدير"),
+        shortcuts=shortcuts,
         read=read, write=write,
         platforms="\n".join(platforms), checksums=info["checksums"], tag=info["tag"],
-        repo=BASE + app, notes=tr("Release notes", "ملاحظات الإصدار"),
-        source=tr("Open source · MPL-2.0", "مفتوح المصدر · MPL-2.0"), cards="\n".join(cards),
-        part=tr("Part of", "ضمن حزمة"), suite=tr("Maktab", "مكتب"),
-        made=tr(f"{app} by Hamza Labs", f"{APPS[app]} من مختبرات حمزة"),
+        repo=BASE + app,
+        cards="\n".join(cards),
+        made=tr(*BYLINE).format(name=tr(app, APPS[app])),
     )
 
 
