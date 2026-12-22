@@ -259,7 +259,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
     assert.equal(ar.regionEU, "أوروبا");
     assert.equal(ar.regionUS, "الولايات المتحدة");
     assert.equal(ar.regionAE, "الإمارات");
-    assert.equal(ar.comingSoon, "قريباً");
+    assert.equal(ar.comingSoon, "قريبًا");
 
     assert.equal(en.regionSA, "Saudi Arabia");
     assert.equal(en.regionEU, "Europe");
