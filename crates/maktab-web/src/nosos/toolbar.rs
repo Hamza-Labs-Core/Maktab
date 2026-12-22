@@ -248,7 +248,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
         );
 
         for b in [&bold, &italic, &underline, &clear, &undo, &redo] {
-            let _ = bar.append_child(b);
+            crate::scene_views::with_tip(&d, &bar, b);
         }
 
         // Outside the toolbar, which holds controls only.
@@ -275,13 +275,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
                 (&undo, &s.rich_undo, crate::icons::UNDO),
                 (&redo, &s.rich_redo, crate::icons::REDO),
             ] {
-                attr(b, "aria-label", label);
-                attr(b, "title", label);
-                if glyph.starts_with('<') {
-                    b.set_inner_html(glyph);
-                } else {
-                    set_text(b, glyph);
-                }
+                crate::scene_views::dress(b, glyph, label);
                 set_flag(b, "disabled", idle);
             }
             attr(

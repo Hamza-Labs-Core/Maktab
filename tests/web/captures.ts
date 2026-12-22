@@ -14,7 +14,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -110,6 +110,22 @@ async function closeIfOpen(page: Page) {
     const discard = page.locator("#btnDiscardClose");
     if (await discard.isVisible().catch(() => false)) await discard.click();
     await page.locator("#btnOpenMain").waitFor({ timeout: 15_000 });
+  }
+}
+
+// The comparison page is isolated from the app. Only the two test PNGs enter it.
+// Both images keep their original pixels, with the approved reference on the left.
+async function comparisons(page: Page, tag: string, theme: string) {
+  const folder = new URL("./fixtures/approved/", import.meta.url);
+  for (const name of readdirSync(folder).filter(file => file.endsWith(`-${theme}.png`))) {
+    const app = name.split("-")[0];
+    const approved = readFileSync(new URL(name, folder));
+    const web = readFileSync(join(outDir, `web-${app}-${tag}.png`));
+    const png = (b: Buffer) => `<img src="data:image/png;base64,${b.toString("base64")}">`;
+    await page.setContent(`<body style="margin:0;background:#555;display:flex;align-items:flex-start;gap:12px">
+      ${png(approved)}${png(web)}</body>`);
+    await page.evaluate(() => Promise.all(Array.from(document.images, image => image.decode())));
+    await page.screenshot({ path: join(outDir, `compare-${app}-${tag}.png`), fullPage: true });
   }
 }
 
@@ -244,6 +260,7 @@ async function main() {
         await page.screenshot({ path: join(outDir, `web-wathaeq-${tag}.png`) });
         await closeIfOpen(page);
 
+        await comparisons(await context.newPage(), tag, theme);
         await context.close();
       }
     }

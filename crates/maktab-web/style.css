@@ -442,7 +442,7 @@ a.tb-dropdown-item:hover {
   min-width: 0;
 }
 
-/* Document toolbar row, kept below the title bar */
+/* File controls */
 .toolbar-row {
   min-height: 48px;
   flex-shrink: 0;
@@ -660,52 +660,11 @@ html[data-theme="light"] .cmd-overlay {
   animation: riseIn 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.window-toolbar {
-  height: 38px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-card);
-  border-radius: var(--radius);
-  padding-inline: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-block-end: 14px;
-  font-size: 13px;
-}
-
 .toolbar-left, .toolbar-right {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.doc-badge {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  background: var(--accent-fill);
-  color: var(--on-accent);
-  font-size: 12px;
-  font-weight: 600;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.doc-filename {
-  color: var(--ink-muted);
-  font-size: 13px;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 280px;
-}
-
-.doc-filename.has-file {
-  color: var(--ink-primary);
 }
 
 .mode-chip {
@@ -1142,119 +1101,12 @@ html[dir="rtl"] .drop-title {
   color: var(--ink-muted);
 }
 
-/* Side rail: regional cloud sign-in & shortcuts */
+/* Launcher shortcuts */
 .side-rail {
   display: flex;
   flex-direction: column;
   gap: 16px;
   animation: riseIn 550ms cubic-bezier(0.22, 1, 0.36, 1) 100ms both;
-}
-
-.rail-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-card);
-  border-radius: 10px;
-  padding: 18px;
-}
-
-.rail-title {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  line-height: 1.4;
-}
-
-html[dir="rtl"] .rail-title {
-  font-family: var(--font-arabic);
-}
-
-.rail-sub {
-  font-size: 12.5px;
-  color: var(--ink-body);
-  margin-block: 4px 14px;
-}
-
-.region-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.region-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border-card);
-  background: var(--bg-surface);
-  text-decoration: none;
-  color: var(--ink-primary);
-  transition: border-color 160ms ease, background-color 160ms ease;
-}
-
-a.region-item:hover {
-  border-color: var(--accent-maktab);
-  background: var(--bg-control);
-}
-
-.region-item.coming-soon {
-  opacity: 0.72;
-  cursor: default;
-  background: transparent;
-  border-style: dashed;
-}
-
-.region-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.region-name {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--ink-primary);
-  line-height: 1.35;
-}
-
-.region-host {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-muted);
-  direction: ltr;
-  text-align: start;
-  margin-block-start: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.region-arrow {
-  color: var(--ink-muted);
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  transition: transform 160ms ease, color 160ms ease;
-}
-
-a.region-item:hover .region-arrow {
-  color: var(--ink-primary);
-  transform: translateX(2px);
-}
-
-html[dir="rtl"] a.region-item:hover .region-arrow {
-  transform: scaleX(-1) translateX(2px);
-}
-
-html[dir="rtl"] .region-arrow {
-  transform: scaleX(-1);
-}
-
-.soon-pill {
-  color: var(--ink-muted);
 }
 
 /* Shortcuts Card */
@@ -2609,6 +2461,16 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   overflow: hidden;
 }
 .engine-panel .engine-stage.rich .engine-canvas { height: 100%; border: 0; }
+.engine-panel[data-paper]:not([data-paper="white"]) .caret-overlay {
+  background: #30343b;
+  color: #f5f7fa;
+  color-scheme: dark;
+}
+/* The editing overlay uses page coordinates. Pan both layers together on narrow screens. */
+@media (max-width: 900px) {
+  .engine-panel .engine-stage.rich { overflow-x: auto; }
+  .engine-panel .engine-stage.rich :is(.engine-canvas, .engine-overlay) { min-width: 816px; }
+}
 [data-theme="dark"] [data-paper="graphite"] .engine-canvas { filter: invert(1) hue-rotate(180deg) contrast(.72) brightness(1.2); }
 [data-theme="dark"] [data-paper="slate"] .engine-canvas { filter: invert(1) hue-rotate(180deg) sepia(.32) hue-rotate(165deg) contrast(.77); }
 [data-theme="dark"] [data-paper="warm"] .engine-canvas { filter: invert(1) hue-rotate(180deg) contrast(.77) sepia(.45); }

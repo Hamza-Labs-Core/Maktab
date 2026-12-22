@@ -122,7 +122,7 @@ fn mk_btn(
 }
 
 /// Put `anchor` and its tooltip into `parent`, following the pattern of `tooltip.rs`.
-fn with_tip(d: &Document, parent: &Element, anchor: &Element) {
+pub(crate) fn with_tip(d: &Document, parent: &Element, anchor: &Element) {
     let tip_id = format!("tip-{}", anchor.id());
     attr(anchor, "aria-describedby", &tip_id);
     attr(anchor, "data-tip", &tip_id);
@@ -150,7 +150,7 @@ fn icon_btn(
 }
 
 /// Give a control its icon, its accessible name and the same words in its tooltip.
-fn dress(anchor: &Element, icon: &str, name: &str) {
+pub(crate) fn dress(anchor: &Element, icon: &str, name: &str) {
     if anchor.get_attribute("aria-label").as_deref() == Some(name) {
         return;
     }

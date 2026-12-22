@@ -3240,7 +3240,7 @@ pub fn AppShell() -> impl IntoView {
                 <a class="brand" href="/" on:click=on_back_to_launcher aria-describedby="tip-brand" data-tip="tip-brand">
                     <span class="wordmark">{move || current_app().name(&strings.get())}</span>
                 </a>
-                {tip("tip-brand", move || strings.get().host_tag, None)}
+                {tip("tip-brand", move || strings.get().back_to_launcher, None)}
                 <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
                     <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
