@@ -603,7 +603,7 @@ fn the_overlay_is_the_only_textbox_and_sits_on_its_paragraph() {
     );
     assert_eq!(
         semantics::paragraph_label(&ar.rich_paragraph_label, Locale::Ar, 1, 72),
-        "\u{627}\u{644}\u{641}\u{642}\u{631}\u{629} \u{662} \u{645}\u{646} \u{667}\u{662}"
+        "\u{627}\u{644}\u{641}\u{642}\u{631}\u{629} 2 \u{645}\u{646} 72"
     );
     // A stale count never reads "3 of 2".
     assert_eq!(
@@ -1090,7 +1090,7 @@ fn format_and_list_changes_are_said_in_the_readers_language() {
         Some("List level 2")
     );
     let level = semantics::notice_text(Notice::List(Some(1)), &ar, Locale::Ar).unwrap();
-    assert!(level.ends_with('\u{662}'), "{level}");
+    assert!(level.ends_with('2'), "{level}");
     assert_eq!(
         semantics::notice_text(Notice::Cleared, &en, Locale::En).as_deref(),
         Some("Formatting cleared")
