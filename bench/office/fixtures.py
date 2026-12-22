@@ -1,3 +1,4 @@
+from sanitize import sanitize
 from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.text import WD_BREAK
@@ -129,6 +130,8 @@ odt.save(str(out / 'audit.odt'))
 (out / 'audit.drawio').write_text('<mxfile><diagram name="Audit"><mxGraphModel pageWidth="700" pageHeight="500">'
                                   '<root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
                                   ''.join(cells) + '</root></mxGraphModel></diagram></mxfile>')
+for suffix in ('docx', 'xlsx', 'pptx', 'odt'):
+    sanitize(out / f'audit.{suffix}')
 sp.run(['libreoffice', '--headless', '--convert-to', 'pdf', '--outdir', out, out / 'audit.docx'], check=True)
 assert (out / 'audit.pdf').exists()
 save('fixtures.json', {f.name: sha(f) for f in out.glob('audit.*')})

@@ -1,3 +1,4 @@
+from sanitize import sanitize
 import sys
 
 from docx import Document
@@ -15,7 +16,8 @@ ext = sys.argv[1]
 app = dict(docx='Nosos', xlsx='Jadawel', pptx='Shara2e7', drawio='Rosoom')[ext]
 commands[app] = [binary(app)]
 commands['LibreOffice'] = ['libreoffice', '--view', '--norestore', '--nofirststartwizard']
-versions['LibreOffice'] = sp.check_output(['libreoffice', '--version'], text=True).strip()
+if ext != 'drawio':
+    versions['LibreOffice'] = '26.8.3'
 marker = Image.new('RGB', (360, 64))
 for i, color in enumerate(colors):
     ImageDraw.Draw(marker).rectangle((120*i, 0, 120*i+119, 63), color)
@@ -59,6 +61,8 @@ def fixture(size, count):
                          '<root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
                          ''.join(nodes[i:i+20]) + '</root></mxGraphModel></diagram>')
         path.write_text('<mxfile>' + ''.join(pages) + '</mxfile>')
+    if ext != 'drawio':
+        sanitize(path)
     hashes[size] = sha(path)
     return path
 

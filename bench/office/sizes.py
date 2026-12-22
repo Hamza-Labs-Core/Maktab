@@ -1,4 +1,4 @@
-from common import metadata, out, package, pins, row, save, sha, sp, versions
+from common import libreoffice, metadata, out, package, pins, row, save, sha, sp, versions
 
 rows = []
 raw = {}
@@ -20,16 +20,19 @@ for name in pins:
     record(name, folder, [file])
 
 for name, packages in {
-    'LibreOffice': 'core common writer calc impress draw',
+
     'Poppler': 'poppler-utils', 'MuPDF': 'mupdf-tools'
 }.items():
     root = out.parent / name
     root.mkdir()
-    if name == 'LibreOffice':
-        packages = ' '.join('libreoffice-' + p for p in packages.split())
     sp.run(['apt-get', 'download', *packages.split()], cwd=root, check=True)
     files = list(root.glob('*.deb'))
     versions[name] = sp.check_output(['dpkg-deb', '-f', files[0], 'Version'], text=True).strip()
     for file in files:
         sp.run(['dpkg-deb', '-x', file, root / 'tree'], check=True)
     record(name, root / 'tree', files)
+
+libreoffice()
+versions['LibreOffice'] = '26.8.3'
+root = out.parent / 'LibreOffice'
+record('LibreOffice', root, [next(out.parent.glob('LibreOffice_*.tar.gz'))])

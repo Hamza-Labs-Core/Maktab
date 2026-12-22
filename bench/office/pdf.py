@@ -12,6 +12,9 @@ for name, package in [('Poppler', 'poppler-utils'), ('MuPDF', 'mupdf-tools'), ('
 def fixture(size, pages):
     file = out / (size + '.pdf')
     c = Canvas(str(file), pagesize=(612, 792), invariant=1, pageCompression=1)
+    c.setAuthor('')
+    c.setCreator('')
+    c.setTitle('')
     for p in range(pages):
         for i, color in enumerate(colors):
             c.setFillColor(color)
@@ -37,10 +40,7 @@ def render(app, file, trial):
     ms = (time.perf_counter() - start) * 1000
     with Image.open(png) as im:
         assert im.size == (612, 792) and shown(im.convert('RGB')), im.size
-    if trial == 0:
-        png.rename(out / f'{app}-{file.stem}-page.png')
-    else:
-        png.unlink()
+    png.rename(out / f'{app}-{file.stem}-page-{trial}.png')
     return {'page 1 PNG ms': ms}
 
 

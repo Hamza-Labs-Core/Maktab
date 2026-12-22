@@ -35,6 +35,16 @@ def package(name):
     return folder, file
 
 
+def libreoffice():
+    name = 'LibreOffice_26.8.3_Linux_x86-64_deb.tar.gz'
+    url = 'https://download.documentfoundation.org/libreoffice/stable/26.8.3/deb/x86_64/'
+    sp.run(['curl', '-fsSL', '--retry', '3', '-o', name, url + name], check=True)
+    if sha(Path(name)) != 'e7cd3538e85818ff9dd9bb65386769fde927011242aace5a144989f4000dcabf':
+        raise ValueError(name)
+    Path('LibreOffice').mkdir()
+    sp.run(['tar', '-xzf', name, '-C', 'LibreOffice'], check=True)
+
+
 def binary(name):
     folder, _ = package(name)
     files = [p for p in folder.rglob('*') if p.is_file() and os.access(p, os.X_OK)]

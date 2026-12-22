@@ -60,5 +60,21 @@ for row in read(Path('results/performance.json')):
     trials = groups.pop((row['evidence_url'], row['app'], row['feature']))
     assert sorted(t for t, _ in trials) == list(range(10))
     values = [v for _, v in trials]
-    assert row['note'].startswith(f'median {statistics.median(values):.3f},')
+    assert row['note'] == (f'median {statistics.median(values):.3f}, range '
+                           f'{min(values):.3f}–{max(values):.3f}, n={len(values)}')
 assert not groups
+
+report = Path('results/report.md').read_text(encoding='utf8')
+table = report.split('## Performance\n', 1)[1].strip().split('\n\n', 1)[0]
+expected = ['| Measure | Program | Version | Median and full range or exact bytes | Evidence |',
+            '|---|---|---|---|---|']
+for row in read(Path('results/performance.json')):
+    expected.append('| {feature} | {app} | {version} | {note} | [run]({evidence_url}) |'.format(**row))
+assert table.splitlines() == expected
+
+from zipfile import ZipFile
+from xml.etree import ElementTree as ET
+for file in Path('results').rglob('*'):
+    if file.suffix in ('.pptx', '.docx', '.xlsx'):
+        with ZipFile(file) as archive:
+            assert not len(ET.fromstring(archive.read('docProps/core.xml')))

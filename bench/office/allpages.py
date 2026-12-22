@@ -6,7 +6,7 @@ from PIL import Image
 
 from pdf import fixture, w
 from timing import measure, shown
-from common import sp
+from common import out, sp
 
 
 def render_all(app, file, trial):
@@ -25,6 +25,7 @@ def render_all(app, file, trial):
         for png in pages:
             with Image.open(png) as im:
                 assert im.size == (612, 792) and shown(im.convert('RGB'))
+        (out / f'{app}-batch-{trial}.png').write_bytes(sorted(pages)[0].read_bytes())
         return {'all pages PNG ms': ms}
 
 
