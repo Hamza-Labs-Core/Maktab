@@ -129,11 +129,23 @@ manual and path-filtered pull request triggers.
 Review the new office-arabic images against expected.json, then write
 arabic-rendering.json using the checked-in results as a schema example.
 Use the new run URL, version, image filename and date for each observation.
-Do not transfer judgments from old screenshots. The reference snapshot
-combines independent jobs from several runs while developing this suite.
+Do not transfer judgments from old screenshots. The current performance snapshot comes from one dispatch. The earlier
+Arabic visual grades retain their own source evidence.
 Each comparison uses one job. See results/report.md for exclusions, exact
 versions and reproduction files. Package hashes are in results/raw/packages.json.
 The PR check validates the snapshot without network access after checkout.
+
+To refresh the timing snapshot, download the eight office-* artifacts from
+the same dispatch into a single directory. Run `python collect.py DIRECTORY`
+to verify inputs, sample sets and the presence of stop frames. Inspect
+each program, format and size, with the settled images alongside the stop
+frames. Reject any warning, partial import, wrong file or obscured document.
+Copy performance.json and office-sizes/packages.json into results/ and
+results/raw/ respectively, and each timing job's raw.json into
+results/raw/office-TASK.json. Retain trial zero in results/frames/TASK/.
+Run `python report.py` followed by `python check.py`. Review Arabic
+observations separately because the rendering criteria require human
+judgment. The archived Arabic grades identify their own runner and build.
 
 To reproduce the three boundary cases in a separate Actions run, use the
 archived stress inputs or set the final workloads in office.py to 20000

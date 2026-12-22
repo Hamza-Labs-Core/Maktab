@@ -1,7 +1,7 @@
 {
   "runner": "GitHub-hosted ubuntu-24.04 x64",
   "image": "20261129.29.1",
-  "cpu": "\t: AMD EPYC 7763 64-Core Processor",
+  "cpu": "\t: INTEL(R) XEON(R) PLATINUM 8573C",
   "versions": {
     "Rosoom": "v0.1.5",
     "DesktopEditors": "v10.0.0",
@@ -15,191 +15,208 @@
     "MuPDF": "1.23.10+ds1-1build3",
     "qpdfview": "0.5.0+ds-4build4"
   },
-  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51018471829",
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421",
   "checked_on": "2026-12-22",
   "hashes": {
-    "20-page": "b965af10b4d8084f49db0eb2e0279e1f36b54a82f319e800b1cf7734a9765f42"
+    "20-page": "cff8ec50bbeb3747f781627961449eea3214e62a48c61532ae808c2711db0ef2"
   },
+  "first": [
+    {
+      "size": "20-page",
+      "app": "Wathaeq",
+      "all pages PNG ms": 202.8727939998589
+    },
+    {
+      "size": "20-page",
+      "app": "MuPDF",
+      "all pages PNG ms": 205.34039499989376
+    },
+    {
+      "size": "20-page",
+      "app": "Poppler",
+      "all pages PNG ms": 885.8491070000127
+    }
+  ],
   "samples": [
     {
       "size": "20-page",
-      "app": "Wathaeq",
-      "trial": 0,
-      "all pages PNG ms": 262.15127500006474
-    },
-    {
-      "size": "20-page",
       "app": "MuPDF",
       "trial": 0,
-      "all pages PNG ms": 243.34710099992662
+      "all pages PNG ms": 191.38601700001345
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 0,
-      "all pages PNG ms": 1001.8386750000445
+      "all pages PNG ms": 886.6009529999701
     },
     {
       "size": "20-page",
-      "app": "MuPDF",
-      "trial": 1,
-      "all pages PNG ms": 228.10933400000977
+      "app": "Wathaeq",
+      "trial": 0,
+      "all pages PNG ms": 211.59977399997842
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 1,
-      "all pages PNG ms": 1000.9585320000269
+      "all pages PNG ms": 883.7379470000997
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 1,
-      "all pages PNG ms": 257.31224799994834
+      "all pages PNG ms": 203.9849459999914
     },
     {
       "size": "20-page",
       "app": "MuPDF",
-      "trial": 2,
-      "all pages PNG ms": 229.00860300001114
+      "trial": 1,
+      "all pages PNG ms": 189.57689800004118
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 2,
-      "all pages PNG ms": 1000.9245990000863
+      "all pages PNG ms": 882.1694900000239
+    },
+    {
+      "size": "20-page",
+      "app": "MuPDF",
+      "trial": 2,
+      "all pages PNG ms": 188.64394100000936
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 2,
-      "all pages PNG ms": 258.0511700000443
-    },
-    {
-      "size": "20-page",
-      "app": "Poppler",
-      "trial": 3,
-      "all pages PNG ms": 996.9101379999756
+      "all pages PNG ms": 208.44214799990368
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 3,
-      "all pages PNG ms": 258.34420299997873
+      "all pages PNG ms": 482.66410300016105
+    },
+    {
+      "size": "20-page",
+      "app": "Poppler",
+      "trial": 3,
+      "all pages PNG ms": 881.9124560000091
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 3,
-      "all pages PNG ms": 232.12235099992995
-    },
-    {
-      "size": "20-page",
-      "app": "Poppler",
-      "trial": 4,
-      "all pages PNG ms": 998.4074520000377
-    },
-    {
-      "size": "20-page",
-      "app": "MuPDF",
-      "trial": 4,
-      "all pages PNG ms": 231.63829000009173
+      "all pages PNG ms": 188.66128400009075
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 4,
-      "all pages PNG ms": 258.98854699994445
+      "all pages PNG ms": 207.76916600016193
+    },
+    {
+      "size": "20-page",
+      "app": "Poppler",
+      "trial": 4,
+      "all pages PNG ms": 882.3891819999972
+    },
+    {
+      "size": "20-page",
+      "app": "MuPDF",
+      "trial": 4,
+      "all pages PNG ms": 188.43543999992107
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 5,
-      "all pages PNG ms": 260.19311000004564
-    },
-    {
-      "size": "20-page",
-      "app": "Poppler",
-      "trial": 5,
-      "all pages PNG ms": 999.1473320000068
+      "all pages PNG ms": 202.78178500007016
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 5,
-      "all pages PNG ms": 230.35647300002893
+      "all pages PNG ms": 189.63760199994795
     },
     {
       "size": "20-page",
-      "app": "Wathaeq",
-      "trial": 6,
-      "all pages PNG ms": 284.3607190000057
+      "app": "Poppler",
+      "trial": 5,
+      "all pages PNG ms": 885.6751979999444
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 6,
-      "all pages PNG ms": 1001.8789069999912
+      "all pages PNG ms": 888.2974650000506
+    },
+    {
+      "size": "20-page",
+      "app": "Wathaeq",
+      "trial": 6,
+      "all pages PNG ms": 208.04073699991932
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 6,
-      "all pages PNG ms": 231.0115609999457
-    },
-    {
-      "size": "20-page",
-      "app": "Wathaeq",
-      "trial": 7,
-      "all pages PNG ms": 262.05892899997707
+      "all pages PNG ms": 190.5863560000398
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 7,
-      "all pages PNG ms": 230.812814999922
+      "all pages PNG ms": 187.0448629999828
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 7,
-      "all pages PNG ms": 1001.8714609999506
-    },
-    {
-      "size": "20-page",
-      "app": "Poppler",
-      "trial": 8,
-      "all pages PNG ms": 1000.1734589999387
+      "all pages PNG ms": 882.2448660000646
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
-      "trial": 8,
-      "all pages PNG ms": 258.3521889999929
+      "trial": 7,
+      "all pages PNG ms": 206.40248999984578
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 8,
-      "all pages PNG ms": 229.80431400003454
+      "all pages PNG ms": 191.89747899986287
     },
     {
       "size": "20-page",
-      "app": "MuPDF",
-      "trial": 9,
-      "all pages PNG ms": 230.0365610000199
+      "app": "Wathaeq",
+      "trial": 8,
+      "all pages PNG ms": 203.7210099999811
+    },
+    {
+      "size": "20-page",
+      "app": "Poppler",
+      "trial": 8,
+      "all pages PNG ms": 885.6981700000688
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 9,
-      "all pages PNG ms": 1002.8446549999899
+      "all pages PNG ms": 885.9144820000893
+    },
+    {
+      "size": "20-page",
+      "app": "MuPDF",
+      "trial": 9,
+      "all pages PNG ms": 188.99740699998802
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 9,
-      "all pages PNG ms": 258.5833050000019
+      "all pages PNG ms": 206.64553300002808
     }
   ]
 }

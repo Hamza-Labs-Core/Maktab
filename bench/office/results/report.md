@@ -1,133 +1,163 @@
 # Office measurements · 22 December 2026
 
-GitHub-hosted Ubuntu 24.04 x64. Each number below comes from ten shuffled trials per program in one job for each comparison. Raw samples include VM details, versions, file hashes and run URLs. Use the matching input and proof images in each Actions artifact. The brief's yes means a measurement exists. It does not indicate a win.
+GitHub-hosted Ubuntu 24.04 x64. A measurement indicates an observation, not a win. Compare only programs in the same job and operation. See the [protocol](../README.md) and [sample stop frames](frames/).
 
 ## Performance
 
 | Measure | Program | Version | Median and full range or exact bytes | Evidence |
 |---|---|---|---|---|
-| download bytes | Rosoom | v0.1.5 | 20457866 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | Rosoom | v0.1.5 | 54080751 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | DesktopEditors | v10.0.0 | 279357060 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | DesktopEditors | v10.0.0 | 1089774174 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | Bareed | v0.6.58 | 54937199 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | Bareed | v0.6.58 | 67585368 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | Nosos | v0.1.7 | 21239808 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | Nosos | v0.1.7 | 56052807 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | Wathaeq | v0.1.7 | 19408613 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | Wathaeq | v0.1.7 | 56581431 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | drawio-desktop | v33.0.6 | 128939824 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | drawio-desktop | v33.0.6 | 374120901 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | Jadawel | v0.1.8 | 20300718 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | Jadawel | v0.1.8 | 47680679 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | Shara2e7 | v0.1.7 | 20221683 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | Shara2e7 | v0.1.7 | 52918959 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | LibreOffice | 4:24.2.7-0ubuntu0.24.04.7 | 87594260 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | LibreOffice | 4:24.2.7-0ubuntu0.24.04.7 | 279503739 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | Poppler | 24.02.0-1ubuntu9.11 | 211678 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | Poppler | 24.02.0-1ubuntu9.11 | 707232 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| download bytes | MuPDF | 1.23.10+ds1-1build3 | 49338050 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| unpacked bytes | MuPDF | 1.23.10+ds1-1build3 | 88448282 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| small DOCX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 1327.667, range 1273.062–3138.014, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small DOCX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 237293056.000, range 237215744.000–237478912.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small DOCX open ms | DesktopEditors | v10.0.0 | median 2567.207, range 2509.091–5325.730, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small DOCX PSS bytes | DesktopEditors | v10.0.0 | median 588223488.000, range 583544832.000–653153280.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small DOCX open ms | Nosos | v0.1.7 | median 71.528, range 70.691–122.354, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small DOCX PSS bytes | Nosos | v0.1.7 | median 35462656.000, range 35309568.000–41000960.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large DOCX open ms | DesktopEditors | v10.0.0 | median 2795.767, range 2711.916–2941.463, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large DOCX PSS bytes | DesktopEditors | v10.0.0 | median 613907968.000, range 597805056.000–625900544.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large DOCX open ms | Nosos | v0.1.7 | median 204.852, range 202.909–209.491, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large DOCX PSS bytes | Nosos | v0.1.7 | median 54600192.000, range 54453248.000–60142592.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large DOCX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 1343.934, range 1262.406–1515.335, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large DOCX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 246013440.000, range 245861376.000–246141952.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large DOCX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 1439.377, range 1337.861–1502.239, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large DOCX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 268777984.000, range 268521472.000–268940288.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large DOCX open ms | DesktopEditors | v10.0.0 | median 3039.995, range 2932.441–3156.800, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large DOCX PSS bytes | DesktopEditors | v10.0.0 | median 648478720.000, range 643060736.000–659502080.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large DOCX open ms | Nosos | v0.1.7 | median 438.252, range 402.489–467.889, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large DOCX PSS bytes | Nosos | v0.1.7 | median 92561408.000, range 92313600.000–92894208.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small XLSX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 1065.753, range 1011.469–1750.378, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small XLSX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 186074112.000, range 185910272.000–186317824.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small XLSX open ms | DesktopEditors | v10.0.0 | median 2020.729, range 1902.319–2944.154, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small XLSX PSS bytes | DesktopEditors | v10.0.0 | median 600173056.000, range 599212032.000–665901056.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small XLSX open ms | Jadawel | v0.1.8 | median 69.226, range 67.760–100.604, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small XLSX PSS bytes | Jadawel | v0.1.8 | median 38286336.000, range 37974016.000–38682624.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large XLSX open ms | DesktopEditors | v10.0.0 | median 2206.121, range 2006.998–2394.925, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large XLSX PSS bytes | DesktopEditors | v10.0.0 | median 603206144.000, range 601707520.000–609082368.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large XLSX open ms | Jadawel | v0.1.8 | median 103.608, range 102.262–105.429, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large XLSX PSS bytes | Jadawel | v0.1.8 | median 54988800.000, range 54793216.000–55467008.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large XLSX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 1130.392, range 1088.370–1233.686, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large XLSX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 190586880.000, range 190180352.000–190781440.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large XLSX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 1396.512, range 1342.807–1454.830, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large XLSX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 196771328.000, range 196631552.000–196918272.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large XLSX open ms | DesktopEditors | v10.0.0 | median 2421.828, range 2295.027–2483.493, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large XLSX PSS bytes | DesktopEditors | v10.0.0 | median 606921728.000, range 604739584.000–608803840.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large XLSX open ms | Jadawel | v0.1.8 | median 374.350, range 367.274–430.634, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large XLSX PSS bytes | Jadawel | v0.1.8 | median 121202688.000, range 120827904.000–121342976.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small PPTX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 942.054, range 907.600–1303.490, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small PPTX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 202453504.000, range 202348544.000–202665984.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small PPTX open ms | DesktopEditors | v10.0.0 | median 2060.082, range 1965.284–2660.525, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small PPTX PSS bytes | DesktopEditors | v10.0.0 | median 596877824.000, range 595265536.000–671900672.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small PPTX open ms | Shara2e7 | v0.1.7 | median 78.753, range 77.312–80.993, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small PPTX PSS bytes | Shara2e7 | v0.1.7 | median 46143488.000, range 45740032.000–51030016.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large PPTX open ms | DesktopEditors | v10.0.0 | median 2232.802, range 2155.948–2371.534, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large PPTX PSS bytes | DesktopEditors | v10.0.0 | median 620160512.000, range 611360768.000–627112960.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large PPTX open ms | Shara2e7 | v0.1.7 | median 78.963, range 77.328–81.334, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large PPTX PSS bytes | Shara2e7 | v0.1.7 | median 46797312.000, range 46584832.000–47062016.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large PPTX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 1134.535, range 1093.490–1187.336, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| large PPTX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 255337984.000, range 255086592.000–255485952.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large PPTX open ms | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 1864.980, range 1794.083–2058.483, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large PPTX PSS bytes | LibreOffice | LibreOffice 24.2.7.2 420(Build:2) | median 467322880.000, range 467105792.000–467552256.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large PPTX open ms | DesktopEditors | v10.0.0 | median 2488.524, range 2438.284–2690.278, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large PPTX PSS bytes | DesktopEditors | v10.0.0 | median 671636992.000, range 665593856.000–680033280.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large PPTX open ms | Shara2e7 | v0.1.7 | median 79.074, range 76.690–81.469, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| very-large PPTX PSS bytes | Shara2e7 | v0.1.7 | median 48709120.000, range 48490496.000–54367232.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51021708167) |
-| small DRAWIO open ms | drawio-desktop | v33.0.6 | median 1783.169, range 1732.446–1976.718, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| small DRAWIO PSS bytes | drawio-desktop | v33.0.6 | median 489167872.000, range 485490688.000–509786112.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| small DRAWIO open ms | Rosoom | v0.1.5 | median 82.818, range 80.242–114.338, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| small DRAWIO PSS bytes | Rosoom | v0.1.5 | median 52612608.000, range 52329472.000–52781056.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| large DRAWIO open ms | drawio-desktop | v33.0.6 | median 1818.347, range 1784.139–2039.088, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| large DRAWIO PSS bytes | drawio-desktop | v33.0.6 | median 490703360.000, range 484971520.000–493898752.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| large DRAWIO open ms | Rosoom | v0.1.5 | median 83.245, range 80.465–123.304, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| large DRAWIO PSS bytes | Rosoom | v0.1.5 | median 53103104.000, range 52357120.000–53190656.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| very-large DRAWIO open ms | Rosoom | v0.1.5 | median 87.929, range 79.319–92.034, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| very-large DRAWIO PSS bytes | Rosoom | v0.1.5 | median 53849600.000, range 53706752.000–54187008.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| very-large DRAWIO open ms | drawio-desktop | v33.0.6 | median 1849.338, range 1807.469–1885.067, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| very-large DRAWIO PSS bytes | drawio-desktop | v33.0.6 | median 500980224.000, range 497363968.000–503382016.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51020520432) |
-| small PDF page 1 PNG ms | MuPDF | 1.23.10+ds1-1build3 | median 11.715, range 11.500–11.877, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| small PDF page 1 PNG ms | Poppler | 24.02.0-1ubuntu9.11 | median 47.436, range 47.186–48.533, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| small PDF page 1 PNG ms | Wathaeq | v0.1.7 | median 15.365, range 15.073–16.330, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| large PDF page 1 PNG ms | Poppler | 24.02.0-1ubuntu9.11 | median 47.594, range 47.188–47.909, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| large PDF page 1 PNG ms | Wathaeq | v0.1.7 | median 17.290, range 17.065–26.146, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| large PDF page 1 PNG ms | MuPDF | 1.23.10+ds1-1build3 | median 12.860, range 12.305–13.281, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| very-large PDF page 1 PNG ms | MuPDF | 1.23.10+ds1-1build3 | median 23.653, range 23.478–23.932, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| very-large PDF page 1 PNG ms | Poppler | 24.02.0-1ubuntu9.11 | median 49.282, range 48.847–50.113, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| very-large PDF page 1 PNG ms | Wathaeq | v0.1.7 | median 35.421, range 35.119–37.007, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| small PDF open ms | qpdfview | 0.5.0+ds-4build4 | median 209.163, range 206.704–376.770, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| small PDF PSS bytes | qpdfview | 0.5.0+ds-4build4 | median 43540480.000, range 43461632.000–43608064.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| small PDF open ms | Wathaeq | v0.1.7 | median 77.102, range 75.726–79.418, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| small PDF PSS bytes | Wathaeq | v0.1.7 | median 42024960.000, range 41702400.000–42627072.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| large PDF open ms | qpdfview | 0.5.0+ds-4build4 | median 207.740, range 205.671–211.352, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| large PDF PSS bytes | qpdfview | 0.5.0+ds-4build4 | median 45526528.000, range 45371392.000–45635584.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| large PDF open ms | Wathaeq | v0.1.7 | median 78.065, range 75.517–80.678, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| large PDF PSS bytes | Wathaeq | v0.1.7 | median 43652608.000, range 43190272.000–49075200.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| very-large PDF open ms | qpdfview | 0.5.0+ds-4build4 | median 310.601, range 277.447–316.357, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| very-large PDF PSS bytes | qpdfview | 0.5.0+ds-4build4 | median 64707584.000, range 64636928.000–64852992.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| very-large PDF open ms | Wathaeq | v0.1.7 | median 107.948, range 75.629–121.426, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| very-large PDF PSS bytes | Wathaeq | v0.1.7 | median 51178496.000, range 50672640.000–56669184.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| 20-page PDF all pages PNG ms | MuPDF | 1.23.10+ds1-1build3 | median 230.585, range 228.109–243.347, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51018471829) |
-| 20-page PDF all pages PNG ms | Poppler | 24.02.0-1ubuntu9.11 | median 1000.942, range 996.910–1002.845, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51018471829) |
-| 20-page PDF all pages PNG ms | Wathaeq | v0.1.7 | median 258.786, range 257.312–284.361, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51018471829) |
-| Linux desktop benchmarks | Microsoft Office | not measured | not measured. No equivalent installation in the Linux runner protocol. | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| Linux desktop benchmarks | Acrobat | not measured | not measured. No equivalent installation in the Linux runner protocol. | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| Linux desktop benchmarks | WPS | not measured | not measured. No equivalent installation in the Linux runner protocol. | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
-| Linux desktop benchmarks | Google | not measured | not measured. No equivalent installation in the Linux runner protocol. | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091) |
+| download bytes | Rosoom | v0.1.5 | 20457866 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | Rosoom | v0.1.5 | 54080751 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | DesktopEditors | v10.0.0 | 279357060 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | DesktopEditors | v10.0.0 | 1089774174 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | Bareed | v0.6.58 | 54937199 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | Bareed | v0.6.58 | 67585368 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | Nosos | v0.1.7 | 21239808 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | Nosos | v0.1.7 | 56052807 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | Wathaeq | v0.1.7 | 19408613 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | Wathaeq | v0.1.7 | 56581431 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | drawio-desktop | v33.0.6 | 128939824 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | drawio-desktop | v33.0.6 | 374120901 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | Jadawel | v0.1.8 | 20300718 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | Jadawel | v0.1.8 | 47680679 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | Shara2e7 | v0.1.7 | 20221683 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | Shara2e7 | v0.1.7 | 52918959 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | Poppler | 24.02.0-1ubuntu9.11 | 211678 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | Poppler | 24.02.0-1ubuntu9.11 | 707232 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | MuPDF | 1.23.10+ds1-1build3 | 49338050 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | MuPDF | 1.23.10+ds1-1build3 | 88448282 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| download bytes | LibreOffice | 26.8.3 | 221377373 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| unpacked bytes | LibreOffice | 26.8.3 | 221325252 bytes, distribution payload only, excludes system dependencies | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DOCX open ms | Nosos | v0.1.7 | median 78.490, range 75.963–81.408, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DOCX PSS bytes | Nosos | v0.1.7 | median 35559424.000, range 35264512.000–40738816.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DOCX open ms | DesktopEditors | v10.0.0 | median 2395.616, range 2359.475–2460.866, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DOCX PSS bytes | DesktopEditors | v10.0.0 | median 599516160.000, range 577141760.000–603137024.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DOCX open ms | LibreOffice | 26.8.3 | median 1021.739, range 969.176–1349.602, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DOCX PSS bytes | LibreOffice | 26.8.3 | median 310837760.000, range 310546432.000–311202816.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DOCX open ms | Nosos | v0.1.7 | median 181.942, range 178.431–185.036, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DOCX PSS bytes | Nosos | v0.1.7 | median 54753280.000, range 54546432.000–55006208.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DOCX open ms | DesktopEditors | v10.0.0 | median 2652.346, range 2597.706–2729.217, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DOCX PSS bytes | DesktopEditors | v10.0.0 | median 622219264.000, range 605783040.000–627981312.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DOCX open ms | LibreOffice | 26.8.3 | median 1037.880, range 1010.942–1186.267, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DOCX PSS bytes | LibreOffice | 26.8.3 | median 325643776.000, range 325105664.000–325817344.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DOCX open ms | Nosos | v0.1.7 | median 423.810, range 417.945–467.591, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DOCX PSS bytes | Nosos | v0.1.7 | median 92589568.000, range 92411904.000–96739328.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DOCX open ms | DesktopEditors | v10.0.0 | median 2896.636, range 2814.976–2930.617, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DOCX PSS bytes | DesktopEditors | v10.0.0 | median 649916928.000, range 638034944.000–658778112.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DOCX open ms | LibreOffice | 26.8.3 | median 1096.555, range 1066.287–1190.619, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DOCX PSS bytes | LibreOffice | 26.8.3 | median 351784960.000, range 351325184.000–352299008.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small XLSX open ms | Jadawel | v0.1.8 | median 73.054, range 70.100–105.638, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small XLSX PSS bytes | Jadawel | v0.1.8 | median 38183936.000, range 38035456.000–38700032.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small XLSX open ms | DesktopEditors | v10.0.0 | median 2543.889, range 2414.082–2641.503, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small XLSX PSS bytes | DesktopEditors | v10.0.0 | median 600915456.000, range 600190976.000–603548672.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small XLSX open ms | LibreOffice | 26.8.3 | median 747.884, range 682.647–779.479, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small XLSX PSS bytes | LibreOffice | 26.8.3 | median 223844352.000, range 223632384.000–224239616.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large XLSX open ms | Jadawel | v0.1.8 | median 106.337, range 103.990–139.081, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large XLSX PSS bytes | Jadawel | v0.1.8 | median 55145472.000, range 54880256.000–55513088.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large XLSX open ms | DesktopEditors | v10.0.0 | median 2645.536, range 2478.067–2734.765, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large XLSX PSS bytes | DesktopEditors | v10.0.0 | median 603942912.000, range 603218944.000–605251584.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large XLSX open ms | LibreOffice | 26.8.3 | median 793.607, range 744.775–841.942, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large XLSX PSS bytes | LibreOffice | 26.8.3 | median 226853376.000, range 225879040.000–227773440.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large XLSX open ms | Jadawel | v0.1.8 | median 498.488, range 458.768–541.386, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large XLSX PSS bytes | Jadawel | v0.1.8 | median 121116160.000, range 120823808.000–121364480.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large XLSX open ms | DesktopEditors | v10.0.0 | median 3008.503, range 2863.939–3102.619, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large XLSX PSS bytes | DesktopEditors | v10.0.0 | median 606390784.000, range 604469248.000–608475136.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large XLSX open ms | LibreOffice | 26.8.3 | median 1334.873, range 1240.303–1423.842, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large XLSX PSS bytes | LibreOffice | 26.8.3 | median 231764992.000, range 230839296.000–233648128.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PPTX open ms | Shara2e7 | v0.1.7 | median 72.873, range 71.097–110.855, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PPTX PSS bytes | Shara2e7 | v0.1.7 | median 45679616.000, range 45326336.000–46151680.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PPTX open ms | DesktopEditors | v10.0.0 | median 2064.678, range 1954.766–2221.617, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PPTX PSS bytes | DesktopEditors | v10.0.0 | median 592351744.000, range 589619200.000–597769216.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PPTX open ms | LibreOffice | 26.8.3 | median 800.371, range 788.716–858.646, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PPTX PSS bytes | LibreOffice | 26.8.3 | median 227055104.000, range 226573312.000–227493888.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PPTX open ms | Shara2e7 | v0.1.7 | median 72.302, range 70.931–81.293, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PPTX PSS bytes | Shara2e7 | v0.1.7 | median 46534656.000, range 46402560.000–46878720.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PPTX open ms | DesktopEditors | v10.0.0 | median 2176.934, range 2105.133–2394.392, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PPTX PSS bytes | DesktopEditors | v10.0.0 | median 613241856.000, range 594817024.000–619581440.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PPTX open ms | LibreOffice | 26.8.3 | median 1001.005, range 950.710–1057.410, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PPTX PSS bytes | LibreOffice | 26.8.3 | median 285654016.000, range 285205504.000–286111744.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PPTX open ms | Shara2e7 | v0.1.7 | median 72.761, range 71.768–75.858, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PPTX PSS bytes | Shara2e7 | v0.1.7 | median 48726016.000, range 48285696.000–49054720.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PPTX open ms | DesktopEditors | v10.0.0 | median 2480.412, range 2408.542–2682.633, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PPTX PSS bytes | DesktopEditors | v10.0.0 | median 668686848.000, range 657666048.000–675966976.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PPTX open ms | LibreOffice | 26.8.3 | median 1897.786, range 1826.855–2022.144, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PPTX PSS bytes | LibreOffice | 26.8.3 | median 520231424.000, range 519924736.000–520856576.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DRAWIO open ms | drawio-desktop | v33.0.6 | median 1403.999, range 1353.045–1591.075, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DRAWIO PSS bytes | drawio-desktop | v33.0.6 | median 504139264.000, range 502162432.000–513473536.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DRAWIO open ms | Rosoom | v0.1.5 | median 78.006, range 76.798–79.808, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small DRAWIO PSS bytes | Rosoom | v0.1.5 | median 52425216.000, range 52228096.000–52961280.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DRAWIO open ms | drawio-desktop | v33.0.6 | median 1377.066, range 1363.199–1424.549, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DRAWIO PSS bytes | drawio-desktop | v33.0.6 | median 509958656.000, range 504390656.000–521205760.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DRAWIO open ms | Rosoom | v0.1.5 | median 77.946, range 76.856–80.522, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large DRAWIO PSS bytes | Rosoom | v0.1.5 | median 52805632.000, range 52375552.000–53176320.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DRAWIO open ms | drawio-desktop | v33.0.6 | median 1449.609, range 1404.946–1575.285, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DRAWIO PSS bytes | drawio-desktop | v33.0.6 | median 530121728.000, range 517263360.000–533256192.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DRAWIO open ms | Rosoom | v0.1.5 | median 77.646, range 75.270–84.500, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large DRAWIO PSS bytes | Rosoom | v0.1.5 | median 53732352.000, range 53516288.000–54126592.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PDF page 1 PNG ms | Wathaeq | v0.1.7 | median 15.920, range 15.422–191.215, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PDF page 1 PNG ms | Poppler | 24.02.0-1ubuntu9.11 | median 47.843, range 47.447–50.332, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PDF page 1 PNG ms | MuPDF | 1.23.10+ds1-1build3 | median 11.744, range 11.550–12.704, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PDF page 1 PNG ms | Wathaeq | v0.1.7 | median 17.721, range 17.289–92.592, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PDF page 1 PNG ms | Poppler | 24.02.0-1ubuntu9.11 | median 47.869, range 47.373–48.410, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PDF page 1 PNG ms | MuPDF | 1.23.10+ds1-1build3 | median 12.952, range 12.789–13.153, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PDF page 1 PNG ms | Wathaeq | v0.1.7 | median 35.992, range 35.558–36.710, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PDF page 1 PNG ms | Poppler | 24.02.0-1ubuntu9.11 | median 49.548, range 49.188–50.164, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PDF page 1 PNG ms | MuPDF | 1.23.10+ds1-1build3 | median 23.871, range 23.703–24.407, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PDF open ms | Wathaeq | v0.1.7 | median 77.391, range 75.148–88.708, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PDF PSS bytes | Wathaeq | v0.1.7 | median 41950208.000, range 41800704.000–42628096.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PDF open ms | qpdfview | 0.5.0+ds-4build4 | median 210.444, range 208.346–373.546, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| small PDF PSS bytes | qpdfview | 0.5.0+ds-4build4 | median 43599360.000, range 43487232.000–43724800.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PDF open ms | Wathaeq | v0.1.7 | median 78.021, range 77.016–79.876, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PDF PSS bytes | Wathaeq | v0.1.7 | median 43584512.000, range 43213824.000–47799296.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PDF open ms | qpdfview | 0.5.0+ds-4build4 | median 211.169, range 209.092–242.137, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| large PDF PSS bytes | qpdfview | 0.5.0+ds-4build4 | median 45625344.000, range 45486080.000–45785088.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PDF open ms | Wathaeq | v0.1.7 | median 107.430, range 77.109–110.687, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PDF PSS bytes | Wathaeq | v0.1.7 | median 51081216.000, range 50611200.000–51410944.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PDF open ms | qpdfview | 0.5.0+ds-4build4 | median 311.178, range 310.176–317.190, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| very-large PDF PSS bytes | qpdfview | 0.5.0+ds-4build4 | median 64872960.000, range 64717824.000–65024000.000, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| 20-page PDF all pages PNG ms | Poppler | 24.02.0-1ubuntu9.11 | median 884.707, range 881.912–888.297, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| 20-page PDF all pages PNG ms | MuPDF | 1.23.10+ds1-1build3 | median 189.287, range 187.045–191.897, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| 20-page PDF all pages PNG ms | Wathaeq | v0.1.7 | median 207.207, range 202.782–482.664, n=10 | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| Linux desktop benchmarks | Microsoft Office | not measured | not measured. No equivalent installation in the Linux runner protocol. | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| Linux desktop benchmarks | Acrobat | not measured | not measured. No equivalent installation in the Linux runner protocol. | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| Linux desktop benchmarks | WPS | not measured | not measured. No equivalent installation in the Linux runner protocol. | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
+| Linux desktop benchmarks | Google | not measured | not measured. No equivalent installation in the Linux runner protocol. | [run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421) |
 
-The sample uses Nosos v0.1.7, Jadawel v0.1.8, Shara2e7 v0.1.7, Rosoom v0.1.5 and Wathaeq v0.1.7. See [raw samples](raw/) for trial order, file hashes, CPU, runner image and all peer versions. The very large inputs are 6,000 paragraphs, 99,000 rows, 500 slides, 60 diagram pages and 2,000 PDF pages.
+Each warm median uses ten launches. See [raw samples](raw/) for the order, input hashes, CPU, image and versions. The largest inputs have 6,000 paragraphs, 99,000 rows, 500 slides, 60 diagram pages or 2,000 PDF pages.
 
-Wathaeq took 31.2%, 34.5% and 49.8% longer than MuPDF for the first page at ascending sizes and 12.2% longer for all 20 pages. These are CLI-to-PNG times including encoding. Viewer comparisons stop at first visible marked content with default zoom. A faster preview does not establish complete loading, editing readiness or fidelity. LibreOffice opens in view mode. ONLYOFFICE and draw.io initialize editing controls. PSS measures proportional resident memory one second later. Counts of unpacked regular files exclude shared dependencies and installation effects. They cannot establish total installed size.
+GUI times end at visible main content. LibreOffice uses view mode while ONLYOFFICE and draw.io initialize editing controls. Zoom and window sizes vary. PSS is a process-tree snapshot one second later. CLI timings include PNG encoding and exit. Package counts exclude system dependencies. LibreOffice unpacking stops at the bundled DEBs, so do not rank installed sizes.
+
+## First openings
+
+One observation per program and operation before warmup. Setup, including LibreOffice welcome dismissal, may affect this observation. Shared caches persist and the PDF CLI runs before the viewers. These observations do not measure controlled cold startup.
+
+| Input | Program | Operation | ms | PSS MiB |
+|---|---|---|---:|---:|
+| 20-page PDF | Wathaeq | all pages PNG | 202.87 | - |
+| 20-page PDF | MuPDF | all pages PNG | 205.34 | - |
+| 20-page PDF | Poppler | all pages PNG | 885.85 | - |
+| small DOCX | Nosos | open | 110.98 | 33.87 |
+| small DOCX | LibreOffice | open | 2484.78 | 303.70 |
+| small DOCX | DesktopEditors | open | 3324.15 | 597.50 |
+| small DRAWIO | Rosoom | open | 69.73 | 49.54 |
+| small DRAWIO | drawio-desktop | open | 2054.63 | 500.26 |
+| small PDF | Wathaeq | page 1 PNG | 18.11 | - |
+| small PDF | MuPDF | page 1 PNG | 11.89 | - |
+| small PDF | Poppler | page 1 PNG | 47.97 | - |
+| small PDF | qpdfview | open | 341.77 | 41.49 |
+| small PDF | Wathaeq | open | 77.29 | 40.56 |
+| small PPTX | Shara2e7 | open | 72.64 | 48.71 |
+| small PPTX | LibreOffice | open | 2948.63 | 219.50 |
+| small PPTX | DesktopEditors | open | 2648.07 | 632.64 |
+| small XLSX | Jadawel | open | 112.17 | 36.64 |
+| small XLSX | LibreOffice | open | 3051.54 | 219.58 |
+| small XLSX | DesktopEditors | open | 3660.59 | 612.97 |
 
 ## Arabic rendering
+
+The [new run](arabic-26.8.3/environment.json) includes [fresh inputs](arabic-26.8.3/fixtures.json), screenshots and [extraction results](arabic-26.8.3/copy-order.json). Wathaeq matched 5/6 source lines in logical order. Poppler extraction matched 0/6 for each of the four LibreOffice 26.8.3 exports. Extra spaces inside words break these exact matches. This measures the exporter and extractor together. It cannot establish a visual rendering defect.
+
+The visual grades and commentary below refer to the earlier LibreOffice 24.2.7.2 run. They have not been reassigned to the new build. The archived Office inputs have been repackaged to remove template metadata. Their updated hashes identify those sanitized copies.
 
 DesktopEditors is ONLYOFFICE Desktop Editors. The first six probes cover joining including lam-alef, marks, mixed direction and punctuation, Arabic-Indic digits in a literal Hijri date, bold and italic. Additional probes exercise justification, wrap, RTL table, list and columns. See [expected output](office-arabic/expected.json) and [per-case observations](arabic-rendering.json). A dash means the case was outside this fixture or hidden.
 

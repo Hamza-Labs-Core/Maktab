@@ -1,7 +1,7 @@
 {
   "runner": "GitHub-hosted ubuntu-24.04 x64",
   "image": "20261129.29.1",
-  "cpu": "\t: AMD EPYC 7763 64-Core Processor",
+  "cpu": "\t: Intel(R) Xeon(R) 6973P-C",
   "versions": {
     "Rosoom": "v0.1.5",
     "DesktopEditors": "v10.0.0",
@@ -11,11 +11,11 @@
     "drawio-desktop": "v33.0.6",
     "Jadawel": "v0.1.8",
     "Shara2e7": "v0.1.7",
-    "LibreOffice": "4:24.2.7-0ubuntu0.24.04.7",
     "Poppler": "24.02.0-1ubuntu9.11",
-    "MuPDF": "1.23.10+ds1-1build3"
+    "MuPDF": "1.23.10+ds1-1build3",
+    "LibreOffice": "26.8.3"
   },
-  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51017864091",
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421",
   "checked_on": "2026-12-22",
   "packages": {
     "Rosoom": {
@@ -66,32 +66,6 @@
         20221683
       ]
     },
-    "LibreOffice": {
-      "libreoffice-core_4%3a24.2.7-0ubuntu0.24.04.7_amd64.deb": [
-        "5b7dd970e81f3690aceb07587cf17ba746fc5cd86a4c0b1ea5499fcc4b59859a",
-        43021950
-      ],
-      "libreoffice-common_4%3a24.2.7-0ubuntu0.24.04.7_all.deb": [
-        "374910adaeabb3415aa6c020388796f2761043c4cc0f53c0ace8bb3381a1da18",
-        20298210
-      ],
-      "libreoffice-writer_4%3a24.2.7-0ubuntu0.24.04.7_amd64.deb": [
-        "5d46bde2995b99fe06202b8e8cdad625fba37ddf9e8cfbdae009c82346a730b8",
-        10957448
-      ],
-      "libreoffice-impress_4%3a24.2.7-0ubuntu0.24.04.7_amd64.deb": [
-        "bce7ae83e3e86be9ac18b4cc306aa32a3a15ca30dd3ac1625fec78f8951dc014",
-        903334
-      ],
-      "libreoffice-calc_4%3a24.2.7-0ubuntu0.24.04.7_amd64.deb": [
-        "dfbd0e1d0e36b0e1742d2d6ff3c86e8c5ebec6ec75ce872ea4045884db38c551",
-        8792162
-      ],
-      "libreoffice-draw_4%3a24.2.7-0ubuntu0.24.04.7_amd64.deb": [
-        "3861294ae6903702aa413a1d29da1df0d226c058e3bd17aad687a7fe090af17e",
-        3621156
-      ]
-    },
     "Poppler": {
       "poppler-utils_24.02.0-1ubuntu9.11_amd64.deb": [
         "babf881b89893f843701116f9f32917d19fa94dec337940b6dbeb27fe1a26fc8",
@@ -102,6 +76,12 @@
       "mupdf-tools_1.23.10+ds1-1build3_amd64.deb": [
         "f6fe032e350dab068a7f6debeed5c064b4170f46fbd2997dd5ec44d6207205e9",
         49338050
+      ]
+    },
+    "LibreOffice": {
+      "LibreOffice_26.8.3_Linux_x86-64_deb.tar.gz": [
+        "e7cd3538e85818ff9dd9bb65386769fde927011242aace5a144989f4000dcabf",
+        221377373
       ]
     }
   }

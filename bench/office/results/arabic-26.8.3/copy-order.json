@@ -1,0 +1,132 @@
+{
+  "LibreOffice-docx/copy.txt": [
+    {
+      "line": "بيت جميل لا لأ لإ لآ",
+      "in_order": false
+    },
+    {
+      "line": "مُحَمَّدٌ يَقْرَأُ كِتَابًا",
+      "in_order": false
+    },
+    {
+      "line": "ملف Office 42 (ABC) جاهز؟",
+      "in_order": false
+    },
+    {
+      "line": "التاريخ ١٥ رمضان ١٤٤٧ هـ",
+      "in_order": false
+    },
+    {
+      "line": "عربي عريض",
+      "in_order": false
+    },
+    {
+      "line": "عربي مائل",
+      "in_order": false
+    }
+  ],
+  "LibreOffice-odt/copy.txt": [
+    {
+      "line": "بيت جميل لا لأ لإ لآ",
+      "in_order": false
+    },
+    {
+      "line": "مُحَمَّدٌ يَقْرَأُ كِتَابًا",
+      "in_order": false
+    },
+    {
+      "line": "ملف Office 42 (ABC) جاهز؟",
+      "in_order": false
+    },
+    {
+      "line": "التاريخ ١٥ رمضان ١٤٤٧ هـ",
+      "in_order": false
+    },
+    {
+      "line": "عربي عريض",
+      "in_order": false
+    },
+    {
+      "line": "عربي مائل",
+      "in_order": false
+    }
+  ],
+  "LibreOffice-pptx/copy.txt": [
+    {
+      "line": "بيت جميل لا لأ لإ لآ",
+      "in_order": false
+    },
+    {
+      "line": "مُحَمَّدٌ يَقْرَأُ كِتَابًا",
+      "in_order": false
+    },
+    {
+      "line": "ملف Office 42 (ABC) جاهز؟",
+      "in_order": false
+    },
+    {
+      "line": "التاريخ ١٥ رمضان ١٤٤٧ هـ",
+      "in_order": false
+    },
+    {
+      "line": "عربي عريض",
+      "in_order": false
+    },
+    {
+      "line": "عربي مائل",
+      "in_order": false
+    }
+  ],
+  "LibreOffice-xlsx/copy.txt": [
+    {
+      "line": "بيت جميل لا لأ لإ لآ",
+      "in_order": false
+    },
+    {
+      "line": "مُحَمَّدٌ يَقْرَأُ كِتَابًا",
+      "in_order": false
+    },
+    {
+      "line": "ملف Office 42 (ABC) جاهز؟",
+      "in_order": false
+    },
+    {
+      "line": "التاريخ ١٥ رمضان ١٤٤٧ هـ",
+      "in_order": false
+    },
+    {
+      "line": "عربي عريض",
+      "in_order": false
+    },
+    {
+      "line": "عربي مائل",
+      "in_order": false
+    }
+  ],
+  "Wathaeq-copy.txt": [
+    {
+      "line": "بيت جميل لا لأ لإ لآ",
+      "in_order": true
+    },
+    {
+      "line": "مُحَمَّدٌ يَقْرَأُ كِتَابًا",
+      "in_order": true
+    },
+    {
+      "line": "ملف Office 42 (ABC) جاهز؟",
+      "in_order": false
+    },
+    {
+      "line": "التاريخ ١٥ رمضان ١٤٤٧ هـ",
+      "in_order": true
+    },
+    {
+      "line": "عربي عريض",
+      "in_order": true
+    },
+    {
+      "line": "عربي مائل",
+      "in_order": true
+    }
+  ]
+}

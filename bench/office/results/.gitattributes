@@ -3,3 +3,6 @@ office-arabic/audit.* -text
 office-arabic/**/*copy.txt -text -whitespace
 office-arabic/*copy.txt -text -whitespace
 stress/* -text
+arabic-26.8.3/audit.* -text
+arabic-26.8.3/**/*copy.txt -text -whitespace
+arabic-26.8.3/*copy.txt -text -whitespace

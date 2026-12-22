@@ -1,4 +1,5 @@
 """Collect downloaded Actions artifacts. No applications are started."""
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -8,6 +9,48 @@ import sys
 
 def read(file):
     return json.loads(file.read_text(encoding='utf-8'))
+
+
+def verify_samples(task, folder, data):
+    editors = {
+        'docx': ('Nosos', 'LibreOffice', 'DesktopEditors'),
+        'xlsx': ('Jadawel', 'LibreOffice', 'DesktopEditors'),
+        'pptx': ('Shara2e7', 'LibreOffice', 'DesktopEditors'),
+        'drawio': ('Rosoom', 'drawio-desktop'),
+        'pdf': ('Wathaeq', 'qpdfview'),
+        'allpages': (),
+    }
+    expected = [(app, 'open ms') for app in editors[task]]
+    if task in ('pdf', 'allpages'):
+        operation = 'page 1 PNG ms' if task == 'pdf' else 'all pages PNG ms'
+        expected.extend((app, operation) for app in ('Wathaeq', 'MuPDF', 'Poppler'))
+
+    def operation(sample):
+        key, = [k for k in sample if k.endswith(' ms')]
+        if sample[key] <= 0 or (key == 'open ms' and sample['PSS bytes'] <= 0):
+            raise ValueError((task, 'invalid measurement'))
+        return sample['app'], key
+
+    if Counter(map(operation, data['first'])) != Counter(expected):
+        raise ValueError((task, 'missing first opening'))
+    for size in data['hashes']:
+        for trial in range(10):
+            samples = [s for s in data['samples'] if s['size'] == size and s['trial'] == trial]
+            if Counter(map(operation, samples)) != Counter(expected):
+                raise ValueError((task, size, trial, 'incomplete round'))
+    for sample in data['samples'] + data['first']:
+        app, key = operation(sample)
+        trial = sample.get('trial', 'first')
+        name = f"{app}-{sample['size']}"
+        if key == 'open ms':
+            frames = [f'{name}-{trial}.png', f'{name}-{trial}-settled.png']
+        elif task == 'pdf':
+            frames = [f'{name}-page-{trial}.png']
+        else:
+            frames = [f'{app}-batch-{trial}.png']
+        for frame in frames:
+            if not (folder / frame).stat().st_size:
+                raise ValueError((task, frame, 'empty evidence'))
 
 
 def collect(root):
@@ -25,12 +68,7 @@ def collect(root):
                     raise ValueError((task, size, 'input mismatch'))
         if set(data['hashes']) != ({'20-page'} if task == 'allpages' else {'small', 'large', 'very-large'}):
             raise ValueError((task, 'unexpected workload'))
-        for sample in data['samples']:
-            if 'open ms' in sample:
-                stem = "{app}-{size}-{trial}".format(**sample)
-                for suffix in ('.png', '-settled.png'):
-                    if not (folder / (stem + suffix)).is_file():
-                        raise ValueError((task, stem, 'missing frame'))
+        verify_samples(task, folder, data)
         summaries = read(folder / 'timings.json')
         observed = {(s['size'], s['app'], key) for s in data['samples']
                     for key in s.keys() - {'app', 'size', 'trial'}}

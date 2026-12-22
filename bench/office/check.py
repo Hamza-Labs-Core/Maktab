@@ -6,7 +6,11 @@ import re
 import statistics
 from pathlib import Path
 
+from zipfile import ZipFile
+from xml.etree import ElementTree as ET
+
 from copy_order import compare
+from report import first_runs, performance
 
 
 def read(path):
@@ -32,14 +36,14 @@ for name in ('performance', 'arabic-rendering'):
         if name == 'arabic-rendering' and row['value'] != 'not verified':
             assert (Path('results') / row['note'].split(' — ')[0]).is_file(), row
 
-folder = Path('results/office-arabic')
-for name, digest in read(folder / 'fixtures.json').items():
-    assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest
+for folder in (Path('results/office-arabic'), Path('results/arabic-26.8.3')):
+    for name, digest in read(folder / 'fixtures.json').items():
+        assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest
+    expected = read(folder / 'expected.json')['lines']
+    for name, results in read(folder / 'copy-order.json').items():
+        assert compare(expected, (folder / name).read_text(encoding='utf8')) == results
 for name, digest in read(Path('results/stress/fixtures.json')).items():
     assert hashlib.sha256((Path('results/stress') / name).read_bytes()).hexdigest() == digest
-expected = read(folder / 'expected.json')['lines']
-for name, results in read(folder / 'copy-order.json').items():
-    assert compare(expected, (folder / name).read_text(encoding='utf8')) == results
 assert compare(['ألف (ABC) باء'], '\u202bألف (ABC) باء\u202c')[0]['in_order']
 assert not compare(['ألف (ABC) باء'], 'باء (ABC) ألف')[0]['in_order']
 
@@ -68,15 +72,16 @@ assert not groups
 
 report = Path('results/report.md').read_text(encoding='utf8')
 table = report.split('## Performance\n', 1)[1].strip().split('\n\n', 1)[0]
-expected = ['| Measure | Program | Version | Median and full range or exact bytes | Evidence |',
-            '|---|---|---|---|---|']
-for row in read(Path('results/performance.json')):
-    expected.append('| {feature} | {app} | {version} | {note} | [run]({evidence_url}) |'.format(**row))
-assert table.splitlines() == expected
 
-from zipfile import ZipFile
-from xml.etree import ElementTree as ET
+assert table == performance(read(Path('results/performance.json')))
+assert first_runs(Path('results/raw')) == report.split('## First openings')[1].split('\n\n')[2]
+
 for file in Path('results').rglob('*'):
     if file.suffix in ('.pptx', '.docx', '.xlsx'):
         with ZipFile(file) as archive:
             assert not len(ET.fromstring(archive.read('docProps/core.xml')))
+
+frames = read(Path('results/frames/sha256.json'))
+assert len(frames) == 51
+for name, digest in frames.items():
+    assert hashlib.sha256((Path('results') / name).read_bytes()).hexdigest() == digest
