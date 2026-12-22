@@ -1,0 +1,54 @@
+import sys
+
+from docx import Document
+from docx.shared import Inches
+from openpyxl import Workbook
+from openpyxl.styles import PatternFill
+from PIL import Image, ImageDraw
+from pptx import Presentation
+from pptx.util import Inches as SlideInches
+
+from timing import colors, hashes, measure, window, commands
+from common import binary, out, sha, sp, versions
+
+ext = sys.argv[1]
+app = dict(docx='Nosos', xlsx='Jadawel', pptx='Shara2e7')[ext]
+commands[app] = [binary(app)]
+commands['LibreOffice'] = ['libreoffice', '--view', '--norestore', '--nofirststartwizard']
+versions['LibreOffice'] = sp.check_output(['libreoffice', '--version'], text=True).strip()
+marker = Image.new('RGB', (360, 64))
+for i, color in enumerate(colors):
+    ImageDraw.Draw(marker).rectangle((120*i, 0, 120*i+119, 63), color)
+marker.save('marker.png')
+
+
+def fixture(size, count):
+    path = out / f'{size}.{ext}'
+    if ext == 'docx':
+        doc = Document()
+        doc.add_picture('marker.png', width=Inches(5))
+        for n in range(count):
+            doc.add_paragraph(f'Office audit, paragraph {n} with value {n * 17}.')
+        doc.save(path)
+    if ext == 'xlsx':
+        book = Workbook()
+        sheet = book.active
+        sheet.row_dimensions[1].height = 45
+        for i, color in enumerate(colors):
+            sheet.cell(1, i+1).fill = PatternFill('solid', fgColor='FF'+color[1:])
+        for n in range(count * 5):
+            sheet.append([n, n+1, n+2, n+3, n+4])
+        book.save(path)
+    if ext == 'pptx':
+        deck = Presentation()
+        for n in range(max(1, count // 20)):
+            slide = deck.slides.add_slide(deck.slide_layouts[5])
+            slide.shapes.title.text = f'Office audit slide {n+1}'
+            slide.shapes.add_picture('marker.png', SlideInches(2), SlideInches(3), SlideInches(5))
+        deck.save(path)
+    hashes[size] = sha(path)
+    return path
+
+
+files = {k: fixture(k, n) for k, n in [('small', 20), ('large', 2000), ('very-large', 20000)]}
+measure(window, [app, 'LibreOffice'], files)

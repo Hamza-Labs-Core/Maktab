@@ -2,7 +2,7 @@ set -euo pipefail
 mkdir -p out
 sudo apt-get update -qq
 case "$1" in
-  pdf) packages="mupdf-tools poppler-utils python3-reportlab python3-pil python3-psutil qpdfview xdotool xvfb openbox libxkbcommon-x11-0" ;;
+  pdf|allpages) packages="mupdf-tools poppler-utils python3-reportlab python3-pil python3-psutil qpdfview xdotool xvfb openbox libxkbcommon-x11-0" ;;
   sizes) packages="" ;;
   *) packages="libreoffice-writer libreoffice-calc libreoffice-impress fonts-noto-core python3-docx python3-openpyxl python3-venv python3-psutil python3-odf python3-pil poppler-utils xvfb openbox xdotool libxkbcommon-x11-0 libnss3 libasound2t64 libgbm1" ;;
 esac
@@ -13,10 +13,14 @@ if [[ "$1" != sizes ]]; then
   sleep 1
   openbox &
 fi
-if [[ "$1" != pdf && "$1" != sizes ]]; then
+if [[ "$1" != pdf && "$1" != allpages && "$1" != sizes ]]; then
   /usr/bin/python3 -m venv --system-site-packages /tmp/office-env
   /tmp/office-env/bin/pip install python-pptx==1.0.2
-  /tmp/office-env/bin/python "$1.py"
+  if [[ "$1" == arabic ]]; then
+    /tmp/office-env/bin/python arabic.py
+  else
+    /tmp/office-env/bin/python office.py "$1"
+  fi
 else
   /usr/bin/python3 "$1.py"
 fi
