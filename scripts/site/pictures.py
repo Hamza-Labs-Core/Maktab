@@ -43,7 +43,7 @@ PICTURES: dict[str, dict] = {
     "shara2e7-slide4": {"w": 1280, "h": 720,  "always_ar": False, "closeup": False},
     "rosoom":          {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "rosoom-compact":  {"w": 1024, "h": 700, "always_ar": True, "closeup": True, "max_display_w": 840},
-    "rosoom-detail":   {"w": 1280, "h": 800,  "always_ar": True,  "closeup": False},
+    "rosoom-detail":   {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "wathaeq":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "wathaeq-detail":  {"w": 1280, "h": 800,  "always_ar": True,  "closeup": False},
     "bareed":          {"w": 1280, "h": 803,  "always_ar": False, "closeup": False},
