@@ -1,7 +1,8 @@
 // Keep the platform list as the fallback for mobile and ambiguous hardware.
 async function recommend() {
   const ua = navigator.userAgent;
-  if (navigator.userAgentData?.mobile || /Android|Mobile|iPad|iPhone|Tablet/i.test(ua)) return;
+  if (navigator.userAgentData?.mobile || /Android|Mobile|iPad|iPhone|Tablet|CrOS/i.test(ua) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) return;
   let system;
   if (/Linux x86_64/.test(ua)) system = "linux";
   if (/Windows.*(Win64|WOW64)/.test(ua)) system = "windows";

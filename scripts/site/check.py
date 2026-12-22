@@ -50,6 +50,11 @@ def browser_checks(browser):
                 if lang == "en":
                     page.locator("#lang-toggle").click()
                 assert page.locator("html").get_attribute("dir") == ("rtl" if lang == "ar" else "ltr")
+                for app in APPS.keys() - {"Bareed"}:
+                    slug = app.lower()
+                    shot = page.locator(f"#{slug}-shot")
+                    assert shot.get_attribute("src") == f"assets/ui/{slug}-{lang}-{theme}.webp"
+                    assert shot.evaluate("async img => { img.loading = 'eager'; await img.decode(); return img.naturalWidth === 1440 && !!img.alt }")
                 for os in SYSTEMS:
                     page.locator(f'[data-os="{os}"]').click()
                     assert page.locator(".dl-app-btn:visible").count() == 6
@@ -136,7 +141,7 @@ def app_checks(browser):
                 for theme in ["dark", "light"]:
                     errors = []
                     page = browser.new_page(viewport={"width": width, "height": 900},
-                                            color_scheme=theme, user_agent="Linux x86_64")
+                                            color_scheme=theme, user_agent="Android Mobile" if width == 390 else "Linux x86_64")
                     page.on("pageerror", lambda e: errors.append(str(e)))
                     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
                     page.on("requestfailed", lambda r: errors.append(r.url))
@@ -154,7 +159,11 @@ def app_checks(browser):
                     assert page.evaluate("Array.from(document.images).filter(i => i.src.endsWith('.webp')).every(i => i.naturalWidth == i.getAttribute('width') && i.naturalHeight == i.getAttribute('height'))")
                     for system, file in info["files"].items():
                         assert page.locator("#" + system).get_attribute("href") == file["url"]
-                    assert page.locator("#primary").get_attribute("href") == info["files"]["linux"]["url"]
+                    target = "#downloads" if width == 390 else info["files"]["linux"]["url"]
+                    assert page.locator("#primary").get_attribute("href") == target
+                    assert "  " not in page.locator("#primary span").text_content()
+                    assert page.locator(".feature-copy").count() == 8
+                    assert page.locator("kbd").count() == 3
                     assert page.locator(f'a[href="{info["checksums"]}"]').count() == 1
                     assert page.locator(".app-card").count() == 5
                     for other in APPS.keys() - {app}:
