@@ -2729,6 +2729,7 @@ fn postgres_two_connection_commit_blocks_on_workspace_lock_and_rejects_after_acl
         peer: PeerId(55),
         peer_counter: 1,
         peer_clock: 1,
+        allows_equal_clock_delete: false,
         base_vector: Vec::new(),
         base_frontier: Vec::new(),
         intent_json: b"{}".to_vec(),
@@ -3431,6 +3432,7 @@ fn postgres_guest_expiry_and_web_session_logout_cut_off_idle_and_commit_tx() {
             peer: PeerId(112),
             peer_counter: 2,
             peer_clock: 2,
+            allows_equal_clock_delete: false,
             base_vector: Vec::new(),
             base_frontier: Vec::new(),
             intent_json: b"{}".to_vec(),
@@ -3884,6 +3886,7 @@ fn lease_fencing_single_variable_owner_expiry_and_fence_isolation() {
             peer: b.peer,
             peer_counter: seq,
             peer_clock: 1,
+            allows_equal_clock_delete: false,
             base_vector: b.base.vector,
             base_frontier: b.base.frontier,
             intent_json: serde_json::to_vec(&b.intent).unwrap(),
@@ -4049,6 +4052,7 @@ fn postgres_c8_overlapping_peer_clock_under_fresh_op_id_rejected() {
                 peer: ed.bound_peer,
                 peer_counter: hwm.last_counter + 1,
                 peer_clock: hwm.last_clock, // NOT strictly advancing!
+                allows_equal_clock_delete: false,
                 base_vector: b1.base.vector,
                 base_frontier: b1.base.frontier,
                 intent_json: b"{}".to_vec(),
@@ -4643,5 +4647,208 @@ fn postgres_a4_batched_50_subscriber_recheck_detects_expiry_and_logout_in_one_qu
             .err(),
         Some(WireErrorCode::Denied),
         "Postgres A3: missing auth_session must fail closed"
+    );
+}
+
+#[test]
+fn postgres_b1_yrs_deletion_only_commit_and_exact_replay_rejection() {
+    let Some(fx) = PgCollabFixture::create("maktab_s05_02_b1_yrs", 233) else {
+        return;
+    };
+    let caps = EngineCapabilities {
+        loro_enabled: true,
+        yrs_enabled: true,
+    };
+    // Switch room to YrsV1 with a fresh Yrs genesis checkpoint.
+    let mut eng = open_engine(
+        EngineConfig {
+            doc_id: fx.scope.doc_id,
+            codec: Codec::YrsV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(133),
+            manifest: fx.manifest_digest,
+        },
+        caps,
+    )
+    .unwrap();
+    let gen_cp = eng.checkpoint(Cut::Full).unwrap();
+    let cp_id = Uuid::from_u128(0x8833);
+    let cp_rec = upload_and_verify_checkpoint(
+        &fx.blobs,
+        &fx.key,
+        &OsRandom,
+        fx.scope,
+        cp_id,
+        0,
+        &gen_cp,
+        BTreeMap::new(),
+        CheckpointCutKind::Full,
+    )
+    .unwrap();
+    {
+        let mut admin = fx.admin_db();
+        admin
+            .execute(
+                "UPDATE collab_rooms SET checkpoint_id = NULL, prev_checkpoint_id = NULL WHERE doc_id = $1",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap();
+        admin
+            .execute(
+                "DELETE FROM collab_checkpoints WHERE doc_id = $1",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap();
+        admin
+            .execute(
+                "DELETE FROM collab_rooms WHERE doc_id = $1",
+                &[&fx.scope.doc_id.0],
+            )
+            .unwrap();
+    }
+    fx.collab_wal()
+        .create_room(
+            RoomRow {
+                scope: fx.scope,
+                codec: Codec::YrsV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                head_lsn: 0,
+                floor_lsn: 0,
+                checkpoint_id: Some(cp_id),
+                prev_checkpoint_id: None,
+                manifest_digest: fx.manifest_digest,
+                acl_generation: 1,
+                restore_generation: Uuid::nil(),
+                policy_rev: 1,
+                writer_fence: 0,
+                lease_owner: None,
+                lease_until_ms: None,
+                restore_fenced: false,
+                is_vault: false,
+                trashed: false,
+            },
+            cp_rec,
+        )
+        .unwrap();
+
+    let mut room = RoomActor::open(
+        fx.scope,
+        Uuid::from_u128(0x9233),
+        fx.collab_wal(),
+        fx.blobs.clone(),
+        TestRoomPolicyGuard::permissive(),
+        fx.key.clone(),
+        caps,
+    )
+    .unwrap();
+    let ed = fx.session(1, 133);
+    let _ = room.handle_hello(
+        ed.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::YrsV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: ed.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+
+    let p1 = maktab_protocol::collab::EntityId(Uuid::from_u128(0xEB33));
+    let b1 = eng
+        .transact(
+            LocalOrigin {
+                doc_id: fx.scope.doc_id,
+                account_id: ed.actor_id,
+                peer: ed.bound_peer,
+                action_group: Uuid::from_u128(1),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::Compound(vec![
+                Intent::CreateNode {
+                    id: p1,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+                Intent::TextInsert {
+                    target: p1,
+                    pos: 0,
+                    text: String::from("HelloWorld"),
+                },
+            ]),
+        )
+        .unwrap();
+    let o1 = OfferMetadata::from_parts(
+        b1.op_id,
+        b1.peer,
+        b1.base.clone(),
+        serde_json::to_vec(&b1.intent).unwrap(),
+        b1.raw.len(),
+        Digest(maktab_crypto::sha256(&b1.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    assert!(matches!(
+        room.handle_client_offer(ed.session_id, &o1, &b1.raw, 1, &OsRandom)
+            .first(),
+        Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 1
+    ));
+
+    // Deletion-only Yrs edit -> MUST commit in Postgres at LSN 2!
+    let b_del = eng
+        .transact(
+            LocalOrigin {
+                doc_id: fx.scope.doc_id,
+                account_id: ed.actor_id,
+                peer: ed.bound_peer,
+                action_group: Uuid::from_u128(2),
+                source: ActionSource::UserEdit,
+                role: DocumentRole::Editor,
+            },
+            Intent::TextDelete {
+                target: p1,
+                pos: 5,
+                len: 5,
+            },
+        )
+        .unwrap();
+    let o_del = OfferMetadata::from_parts(
+        b_del.op_id,
+        b_del.peer,
+        b_del.base.clone(),
+        serde_json::to_vec(&b_del.intent).unwrap(),
+        b_del.raw.len(),
+        Digest(maktab_crypto::sha256(&b_del.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(2);
+    let r_del = room.handle_client_offer(ed.session_id, &o_del, &b_del.raw, 2, &OsRandom);
+    assert!(
+        matches!(r_del.first(), Some(RoomOutbound::Control(FrameBody::Ack(a))) if a.lsn == 2),
+        "Postgres B1: Yrs deletion-only edit MUST commit at LSN 2, got {r_del:?}"
+    );
+
+    // Exact replay of the deletion bytes under fresh op_id -> DuplicateConflict!
+    let mut o_rep = o_del.clone();
+    o_rep.op_id = maktab_protocol::OperationId(Uuid::from_u128(0xB133_9999));
+    o_rep.peer_counter = Some(3);
+    let r_rep = room.handle_client_offer(ed.session_id, &o_rep, &b_del.raw, 3, &OsRandom);
+    assert!(
+        matches!(
+            r_rep.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(e)))
+                if e.code == WireErrorCode::DuplicateConflict
+        ),
+        "Postgres B1: exact replay of Yrs deletion MUST fail DuplicateConflict, got {r_rep:?}"
     );
 }

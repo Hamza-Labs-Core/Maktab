@@ -247,6 +247,371 @@ fn collect_created_nodes_inner(intent: &Intent, out: &mut Vec<EntityId>) {
     }
 }
 
+/// Derive a minimal sequence of ordinary typed [`Intent`]s that transforms `before` into
+/// `after` (for verified typed undo/redo across text split ranges, rich-text marks, lists,
+/// trees, node attributes, and document metadata on both Loro and Yrs).
+///
+/// Returns `None` when `before` and `after` are already canonically identical.
+pub fn derive_typed_intent_from_semantic_diff(
+    before: &SemanticDoc,
+    after: &SemanticDoc,
+) -> Option<Intent> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut ops: Vec<Intent> = Vec::new();
+
+    // 1. Metadata changes.
+    let meta_keys: BTreeSet<&String> = before
+        .metadata
+        .keys()
+        .chain(after.metadata.keys())
+        .collect();
+    for key in meta_keys {
+        if before.metadata.get(key) != after.metadata.get(key) {
+            ops.push(Intent::SetMetadata {
+                key: key.clone(),
+                value: after.metadata.get(key).cloned(),
+            });
+        }
+    }
+
+    // 2. Deleted nodes (bottom-up: deepest nodes first so children delete before parents).
+    let mut deleted_nodes: Vec<EntityId> = before
+        .nodes
+        .keys()
+        .filter(|id| !after.nodes.contains_key(id))
+        .copied()
+        .collect();
+    deleted_nodes.sort_by_key(|id| std::cmp::Reverse(node_depth(&before.nodes, *id)));
+    for id in deleted_nodes {
+        ops.push(Intent::DeleteNode { id });
+    }
+
+    // 3. Created nodes (top-down: parents before children, ordered by sibling `order`).
+    let mut created_nodes: Vec<EntityId> = after
+        .nodes
+        .keys()
+        .filter(|id| !before.nodes.contains_key(id))
+        .copied()
+        .collect();
+    created_nodes.sort_by_key(|id| {
+        let n = &after.nodes[id];
+        (node_depth(&after.nodes, *id), n.order, *id)
+    });
+    for id in &created_nodes {
+        let n = &after.nodes[id];
+        ops.push(Intent::CreateNode {
+            id: *id,
+            parent: n.parent,
+            index: Some(n.order),
+            node_kind: n.node_kind.clone(),
+            attrs: n.attrs.clone(),
+        });
+    }
+
+    // 4. Surviving nodes: reparenting/reordering (`MoveNode`) and attribute diffs (`SetAttr`).
+    let mut surviving: Vec<EntityId> = after
+        .nodes
+        .keys()
+        .filter(|id| before.nodes.contains_key(id))
+        .copied()
+        .collect();
+    surviving.sort_by_key(|id| {
+        let n = &after.nodes[id];
+        (node_depth(&after.nodes, *id), n.order, *id)
+    });
+    for id in &surviving {
+        let b = &before.nodes[id];
+        let a = &after.nodes[id];
+        if b.parent != a.parent || b.order != a.order {
+            ops.push(Intent::MoveNode {
+                id: *id,
+                new_parent: a.parent,
+                index: Some(a.order),
+            });
+        }
+        let attr_keys: BTreeSet<&String> = b.attrs.keys().chain(a.attrs.keys()).collect();
+        for key in attr_keys {
+            if b.attrs.get(key) != a.attrs.get(key) {
+                ops.push(Intent::SetAttr {
+                    id: *id,
+                    key: key.clone(),
+                    value: a.attrs.get(key).cloned(),
+                });
+            }
+        }
+    }
+
+    // 5. Rich text & marks for all live nodes in `after` (handles split ranges via LCS!).
+    let text_targets: BTreeSet<EntityId> = after.nodes.keys().copied().collect();
+    for target in text_targets {
+        let b_runs = if before.nodes.contains_key(&target) {
+            before.texts.get(&target).map(Vec::as_slice).unwrap_or(&[])
+        } else {
+            &[]
+        };
+        let a_runs = after.texts.get(&target).map(Vec::as_slice).unwrap_or(&[]);
+        if b_runs == a_runs {
+            continue;
+        }
+        let (b_chars, b_marks) = flatten_runs(b_runs);
+        let (a_chars, a_marks) = flatten_runs(a_runs);
+
+        // Compute exact LCS matches between `b_chars` and `a_chars` so split ranges delete ONLY
+        // removed spans and insert ONLY added spans without touching interleaved edits!
+        let matches = compute_lcs_matches(&b_chars, &a_chars);
+
+        // Build deleted spans in `b_chars` coordinates and emit RIGHT-TO-LEFT.
+        let mut del_spans: Vec<(usize, usize)> = Vec::new();
+        let mut cur_b = 0usize;
+        for &(mb, _) in &matches {
+            if mb > cur_b {
+                del_spans.push((cur_b, mb));
+            }
+            cur_b = mb + 1;
+        }
+        if cur_b < b_chars.len() {
+            del_spans.push((cur_b, b_chars.len()));
+        }
+        for &(s, e) in del_spans.iter().rev() {
+            ops.push(Intent::TextDelete {
+                target,
+                pos: s as u32,
+                len: (e - s) as u32,
+            });
+        }
+
+        // Build inserted spans in `a_chars` coordinates and emit LEFT-TO-RIGHT.
+        let mut ins_spans: Vec<(usize, usize)> = Vec::new();
+        let mut cur_a = 0usize;
+        for &(_, ma) in &matches {
+            if ma > cur_a {
+                ins_spans.push((cur_a, ma));
+            }
+            cur_a = ma + 1;
+        }
+        if cur_a < a_chars.len() {
+            ins_spans.push((cur_a, a_chars.len()));
+        }
+        for &(s, e) in &ins_spans {
+            let chunk: String = a_chars[s..e].iter().collect();
+            ops.push(Intent::TextInsert {
+                target,
+                pos: s as u32,
+                text: chunk,
+            });
+        }
+
+        // Compute effective marks after the text edits (matched chars keep their old marks;
+        // newly inserted chars start with empty marks) and diff against `a_marks`!
+        let mut post_marks: Vec<BTreeMap<String, String>> = vec![BTreeMap::new(); a_chars.len()];
+        for &(mb, ma) in &matches {
+            post_marks[ma] = b_marks[mb].clone();
+        }
+        let mut all_mark_keys: BTreeSet<String> = BTreeSet::new();
+        for m in &post_marks {
+            for k in m.keys() {
+                all_mark_keys.insert(k.clone());
+            }
+        }
+        for m in &a_marks {
+            for k in m.keys() {
+                all_mark_keys.insert(k.clone());
+            }
+        }
+        for key in all_mark_keys {
+            let mut idx = 0usize;
+            while idx < a_chars.len() {
+                let cur_val = post_marks[idx].get(&key);
+                let tgt_val = a_marks[idx].get(&key);
+                if cur_val == tgt_val {
+                    idx += 1;
+                    continue;
+                }
+                let start = idx;
+                while idx < a_chars.len()
+                    && post_marks[idx].get(&key) != a_marks[idx].get(&key)
+                    && a_marks[idx].get(&key) == tgt_val
+                {
+                    idx += 1;
+                }
+                match tgt_val {
+                    Some(v) => ops.push(Intent::TextMark {
+                        target,
+                        start: start as u32,
+                        end: idx as u32,
+                        key: key.clone(),
+                        value: v.clone(),
+                    }),
+                    None => ops.push(Intent::TextUnmark {
+                        target,
+                        start: start as u32,
+                        end: idx as u32,
+                        key: key.clone(),
+                    }),
+                }
+            }
+        }
+    }
+
+    // 6. Lists (`ListDelete`, `ListInsert`, `ListMove`, `ListSet`).
+    let list_ids: BTreeSet<EntityId> = before
+        .lists
+        .keys()
+        .chain(after.lists.keys())
+        .copied()
+        .collect();
+    for list_id in list_ids {
+        let b_items = before.lists.get(&list_id).map(Vec::as_slice).unwrap_or(&[]);
+        let a_items = after.lists.get(&list_id).map(Vec::as_slice).unwrap_or(&[]);
+        if b_items == a_items {
+            continue;
+        }
+        let after_ids: BTreeSet<EntityId> = a_items.iter().map(|i| i.item_id).collect();
+        let mut working: Vec<_> = b_items.to_vec();
+        // Delete removed items right-to-left.
+        for idx in (0..working.len()).rev() {
+            if !after_ids.contains(&working[idx].item_id) {
+                working.remove(idx);
+                ops.push(Intent::ListDelete {
+                    list_id,
+                    index: idx as u32,
+                });
+            }
+        }
+        // Insert newly added items at their target positions.
+        for (idx, item) in a_items.iter().enumerate() {
+            if !working.iter().any(|w| w.item_id == item.item_id) {
+                let insert_at = idx.min(working.len());
+                working.insert(insert_at, item.clone());
+                ops.push(Intent::ListInsert {
+                    list_id,
+                    index: insert_at as u32,
+                    item_id: item.item_id,
+                    value: item.value.clone(),
+                });
+            }
+        }
+        // Reorder and update values to match `a_items`.
+        for (idx, target_item) in a_items.iter().enumerate() {
+            if let Some(from) = working
+                .iter()
+                .position(|w| w.item_id == target_item.item_id)
+            {
+                if from != idx {
+                    let moved = working.remove(from);
+                    working.insert(idx, moved);
+                    ops.push(Intent::ListMove {
+                        list_id,
+                        from: from as u32,
+                        to: idx as u32,
+                    });
+                }
+                if working[idx].value != target_item.value {
+                    working[idx].value = target_item.value.clone();
+                    ops.push(Intent::ListSet {
+                        list_id,
+                        index: idx as u32,
+                        value: target_item.value.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    match ops.len() {
+        0 => None,
+        1 => ops.into_iter().next(),
+        _ => Some(Intent::Compound(ops)),
+    }
+}
+
+fn node_depth(
+    nodes: &std::collections::BTreeMap<EntityId, crate::semantic::SemanticNode>,
+    mut id: EntityId,
+) -> usize {
+    let mut depth = 0usize;
+    let limit = nodes.len() + 1;
+    while let Some(parent) = nodes.get(&id).and_then(|n| n.parent) {
+        depth += 1;
+        if depth > limit {
+            break;
+        }
+        id = parent;
+    }
+    depth
+}
+
+fn flatten_runs(
+    runs: &[crate::semantic::RichTextRun],
+) -> (Vec<char>, Vec<std::collections::BTreeMap<String, String>>) {
+    let mut chars = Vec::new();
+    let mut marks = Vec::new();
+    for run in runs {
+        for ch in run.text.chars() {
+            chars.push(ch);
+            marks.push(run.marks.clone());
+        }
+    }
+    (chars, marks)
+}
+
+fn compute_lcs_matches(a: &[char], b: &[char]) -> Vec<(usize, usize)> {
+    let mut prefix = 0usize;
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix + prefix < a.len()
+        && suffix + prefix < b.len()
+        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let mut out = Vec::new();
+    for i in 0..prefix {
+        out.push((i, i));
+    }
+
+    let mid_a = &a[prefix..a.len() - suffix];
+    let mid_b = &b[prefix..b.len() - suffix];
+    let n = mid_a.len();
+    let m = mid_b.len();
+    if n > 0 && m > 0 {
+        // Standard O(n*m) LCS over trimmed middle slice (bounded for safety).
+        let mut dp = vec![vec![0u32; m + 1]; n + 1];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                dp[i][j] = if mid_a[i] == mid_b[j] {
+                    dp[i + 1][j + 1] + 1
+                } else {
+                    dp[i + 1][j].max(dp[i][j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < n && j < m {
+            if mid_a[i] == mid_b[j] {
+                out.push((prefix + i, prefix + j));
+                i += 1;
+                j += 1;
+            } else if dp[i + 1][j] >= dp[i][j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+
+    let a_tail = a.len() - suffix;
+    let b_tail = b.len() - suffix;
+    for k in 0..suffix {
+        out.push((a_tail + k, b_tail + k));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3259,6 +3259,17 @@ fn load_yrs_snapshot(cp: &Checkpoint, client_id: ClientID) -> Result<LoadedSnaps
             });
         }
     }
+    if !cp.at.frontier.is_empty() && cp.at.frontier != cp.at.vector {
+        let expected_snap =
+            yrs::Snapshot::decode_v1(&cp.at.frontier).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        if doc.transact().snapshot() != expected_snap {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::DigestMismatch,
+            });
+        }
+    }
     Ok(LoadedSnapshot {
         doc,
         cache_delta,
@@ -3570,13 +3581,16 @@ fn sv_covers(have: &StateVector, target: &StateVector) -> bool {
 
 impl CollabEngine for YrsEngine {
     fn stamp(&self) -> Stamp {
-        let sv = self.doc.transact().state_vector().encode_v1();
+        let txn = self.doc.transact();
+        let snap = txn.snapshot();
+        let sv = encode_yrs_sv_canonical(&snap.state_map);
+        let frontier = encode_yrs_snapshot_canonical(&snap);
         Stamp {
             codec: Codec::YrsV1,
             schema: self.schema,
             epoch: self.epoch,
-            vector: sv.clone(),
-            frontier: sv,
+            vector: sv,
+            frontier,
         }
     }
 
@@ -4618,6 +4632,72 @@ pub(crate) struct YrsAuthorshipSummary {
     pub acyclic: bool,
 }
 
+/// Canonical deterministic lib0 v1 encoder for a Yrs `StateVector` (sorted by `ClientID`
+/// ascending so `Stamp` byte equality never depends on `HashMap` iteration order).
+fn encode_yrs_sv_canonical(sv: &StateVector) -> Vec<u8> {
+    use yrs::encoding::write::Write as _;
+    use yrs::updates::encoder::{Encoder as _, EncoderV1};
+    let mut entries: Vec<(u64, u32)> = sv
+        .iter()
+        .filter(|(_, &clk)| clk > 0)
+        .map(|(c, &clk)| (c.get(), clk))
+        .collect();
+    entries.sort_unstable_by_key(|&(c, _)| c);
+    let mut enc = EncoderV1::new();
+    enc.write_var(entries.len() as u32);
+    for (client, clk) in entries {
+        enc.write_var(client);
+        enc.write_var(clk);
+    }
+    enc.to_vec()
+}
+
+/// Canonical deterministic lib0 v1 encoder for a Yrs `Snapshot` (`delete_set || state_map`,
+/// with clients sorted ascending so `Stamp::frontier` is byte-identical across processes).
+fn encode_yrs_snapshot_canonical(snap: &yrs::Snapshot) -> Vec<u8> {
+    use yrs::encoding::write::Write as _;
+    use yrs::updates::encoder::{Encoder as _, EncoderV1};
+    let mut ds_clients: Vec<(u64, Vec<(u32, u32)>)> = Vec::new();
+    for (c, ranges) in snap.delete_set.iter() {
+        let mut rlist: Vec<(u32, u32)> = ranges
+            .iter()
+            .filter(|r| r.end > r.start)
+            .map(|r| (r.start, r.end - r.start))
+            .collect();
+        if !rlist.is_empty() {
+            rlist.sort_unstable_by_key(|&(s, _)| s);
+            ds_clients.push((c.get(), rlist));
+        }
+    }
+    ds_clients.sort_unstable_by_key(|&(c, _)| c);
+
+    let mut enc = EncoderV1::new();
+    enc.write_var(ds_clients.len() as u32);
+    for (client, rlist) in ds_clients {
+        enc.reset_ds_cur_val();
+        enc.write_var(client);
+        enc.write_var(rlist.len() as u32);
+        for (start, len) in rlist {
+            enc.write_ds_clock(start);
+            enc.write_ds_len(len);
+        }
+    }
+    let sv_bytes = encode_yrs_sv_canonical(&snap.state_map);
+    enc.write_all(&sv_bytes);
+    enc.to_vec()
+}
+
+/// Compare two encoded Yrs snapshot frontiers semantically (independent of client map order).
+pub(crate) fn yrs_frontiers_equal(a: &[u8], b: &[u8]) -> bool {
+    if a == b {
+        return true;
+    }
+    match (yrs::Snapshot::decode_v1(a), yrs::Snapshot::decode_v1(b)) {
+        (Ok(sa), Ok(sb)) => sa == sb,
+        _ => false,
+    }
+}
+
 /// Inspect raw Yrs v1 update/checkpoint bytes without integrating them into a live document.
 pub(crate) fn inspect_yrs_raw(raw: &[u8], max_len: usize) -> Result<YrsAuthorshipSummary> {
     let (mut scan, _) = scan_yrs_bytes_v1(raw, true, max_len)?;
@@ -4631,6 +4711,77 @@ pub(crate) fn inspect_yrs_raw(raw: &[u8], max_len: usize) -> Result<YrsAuthorshi
         item_count: scan.items.len(),
         acyclic,
     })
+}
+
+/// Reconstruct a historical Yrs v1 snapshot at `(base_vector, base_frontier)` from a full
+/// same-epoch `skip_gc: true` checkpoint snapshot.
+pub(crate) fn checkout_yrs_snapshot(
+    full_snapshot: &[u8],
+    base_vector: &[u8],
+    base_frontier: &[u8],
+) -> Result<Vec<u8>> {
+    let expected_sv = decode_yrs_state_vector_v1_bounded(base_vector)?;
+    let base_snap = if !base_frontier.is_empty() && base_frontier != base_vector {
+        let snap = yrs::Snapshot::decode_v1(base_frontier).map_err(|_| corrupt_update())?;
+        if snap.state_map != expected_sv {
+            return Err(corrupt_update());
+        }
+        snap
+    } else {
+        yrs::Snapshot::new(expected_sv.clone(), yrs::IdSet::default())
+    };
+
+    if base_snap.state_map.is_empty() && base_snap.delete_set.is_empty() {
+        let empty = init_yrs_doc_only(ClientID::new(1));
+        return Ok(empty
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default()));
+    }
+
+    let doc = init_yrs_doc_only(ClientID::new(1));
+    if !full_snapshot.is_empty() {
+        let update = Update::decode_v1(full_snapshot).map_err(|_| corrupt_update())?;
+        if apply_update_guarded(&doc, update) != Some(true) {
+            return Err(corrupt_update());
+        }
+    }
+    {
+        use yrs::updates::encoder::Encoder as _;
+        let txn = doc.transact();
+        let head_snap = txn.snapshot();
+        for (client, &clk) in base_snap.state_map.iter() {
+            if head_snap.state_map.get(client) < clk {
+                return Err(CollabError::MissingBase);
+            }
+        }
+        for (client, ranges) in base_snap.delete_set.iter() {
+            for r in ranges.iter() {
+                for clk in r.start..r.end {
+                    if !head_snap
+                        .delete_set
+                        .contains(&yrs::block::ID::new(*client, clk))
+                    {
+                        return Err(CollabError::MissingBase);
+                    }
+                }
+            }
+        }
+        let mut enc = yrs::updates::encoder::EncoderV1::new();
+        txn.encode_state_from_snapshot(&base_snap, &mut enc)
+            .map_err(|_| CollabError::MissingBase)?;
+        let out_bytes = enc.to_vec();
+
+        // Verify the reconstructed snapshot reloads cleanly to the exact requested Snapshot.
+        let verify_doc = init_yrs_doc_only(ClientID::new(1));
+        let v_upd = Update::decode_v1(&out_bytes).map_err(|_| corrupt_update())?;
+        if apply_update_guarded(&verify_doc, v_upd) != Some(true) {
+            return Err(CollabError::MissingBase);
+        }
+        if verify_doc.transact().snapshot() != base_snap {
+            return Err(CollabError::MissingBase);
+        }
+        Ok(out_bytes)
+    }
 }
 
 /// Decode a bounded Yrs v1 state vector into a plain `client -> clock` map.

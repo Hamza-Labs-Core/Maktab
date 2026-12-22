@@ -225,45 +225,6 @@ pub fn publish_prepared_full_snapshot(
     })
 }
 
-/// Execute verified full compaction on a frozen room engine at head `at_lsn`.
-///
-/// Preserves the active epoch, any WAL rows committed concurrently above `at_lsn`, and
-/// the previous verified checkpoint's full replay range.
-#[allow(clippy::too_many_arguments)]
-pub fn run_full_compaction(
-    wal: &dyn RoomWalStore,
-    blob_store: &dyn CheckpointBlobStore,
-    cipher_key: &RoomCipherKey,
-    rng: &dyn SecureRandom,
-    caps: EngineCapabilities,
-    room: &RoomRow,
-    frozen_engine: &mut dyn CollabEngine,
-    at_lsn: u64,
-    peer_hwm: BTreeMap<u64, u64>,
-    cfg: CompactionConfig,
-) -> Result<FullCompactionResult, WireErrorCode> {
-    // The current active checkpoint on `room` will become `prev_checkpoint_id` after CAS.
-    let prev_rollback_at_lsn = match room.checkpoint_id {
-        Some(cur_id) => wal
-            .load_checkpoint(room.scope, cur_id)?
-            .map(|c| c.at_lsn)
-            .unwrap_or(0),
-        None => 0,
-    };
-    let lease_owner = room.lease_owner.ok_or(WireErrorCode::LeaseLost)?;
-    let prepared = prepare_full_compaction_snapshot(
-        room,
-        lease_owner,
-        room.checkpoint_id,
-        prev_rollback_at_lsn,
-        frozen_engine,
-        at_lsn,
-        peer_hwm,
-        caps,
-    )?;
-    publish_prepared_full_snapshot(wal, blob_store, cipher_key, rng, prepared, cfg)
-}
-
 /// Execute an explicit shallow history-retention cut, requiring exact `head_lsn = at_lsn`
 /// and a live lease on `(lease_owner, room.writer_fence)`, advancing `epoch` and
 /// `writer_fence` atomically, and returning a `ResetPayload` for all connected old-epoch

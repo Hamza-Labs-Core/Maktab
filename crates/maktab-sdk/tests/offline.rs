@@ -366,25 +366,62 @@ fn indexed_db_opfs_recovers_orphans_detects_corruption_and_clears_pending_sideca
         )
         .unwrap();
 
-    // Import B before A into a standalone client engine, save checkpoint with pending sidecar,
-    // verify sidecar persisted, then import A and verify next checkpoint clears sidecar!
-    client
-        .import_committed_checked(1, 1, batch_b.op_id, &batch_b.raw)
-        .unwrap();
-    let cp_with_pending = client.persist_local_checkpoint().unwrap();
+    // B10: `import_committed_checked` refuses out-of-order pending frame B (does NOT advance cursor).
+    assert_eq!(
+        client.import_committed_checked(1, 1, batch_b.op_id, &batch_b.raw),
+        Err(WireErrorCode::NeedBase)
+    );
+    assert_eq!(client.committed_lsn(), 0);
+
+    // Save a checkpoint with pending sidecar via a standalone engine into the journal, verify
+    // the sidecar persists in OPFS, then deliver A + B in causal order and verify the next
+    // checkpoint clears the pending sidecar (`None`)!
+    let mut sidecar_eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(88),
+            manifest,
+        },
+        caps(),
+    )
+    .unwrap();
+    let pend_applied = sidecar_eng.import(&batch_b.raw).unwrap();
+    assert!(pend_applied.pending);
+    let cp_with_pending = sidecar_eng.checkpoint(Cut::Full).unwrap();
     assert!(
         cp_with_pending.pending.is_some(),
-        "checkpoint with withheld predecessor A must save pending sidecar B"
+        "checkpoint with withheld predecessor A must carry pending sidecar B"
+    );
+    client
+        .journal_mut()
+        .save_committed_checkpoint_atomic(sc, 0, &cp_with_pending)
+        .unwrap();
+    let reloaded_cp = client
+        .journal()
+        .load_doc(sc)
+        .unwrap()
+        .unwrap()
+        .committed_checkpoint
+        .unwrap();
+    assert!(
+        reloaded_cp.pending.is_some(),
+        "pending sidecar must persist durably in IndexedDB/OPFS journal"
     );
 
-    // Deliver A -> resolves pending B -> next checkpoint clears sidecar (`None`)!
+    // Deliver A then B -> next checkpoint clears sidecar (`None`)!
     client
-        .import_committed_checked(1, 2, batch_a.op_id, &batch_a.raw)
+        .import_committed_checked(1, 1, batch_a.op_id, &batch_a.raw)
+        .unwrap();
+    client
+        .import_committed_checked(1, 2, batch_b.op_id, &batch_b.raw)
         .unwrap();
     let cp_cleared = client.persist_local_checkpoint().unwrap();
     assert!(
         cp_cleared.pending.is_none(),
-        "next checkpoint after A arrives must clear pending sidecar"
+        "next checkpoint after A and B arrive must clear pending sidecar"
     );
     assert_eq!(
         client
@@ -3319,5 +3356,899 @@ fn a1_client_session_expired_keeps_unsent_edits_and_prompts_signin() {
                 .map(String::as_str),
             Some("must_stay_safe")
         );
+    }
+}
+
+#[test]
+fn b1_unsent_deletions_survive_restart_and_duplicate_conflict_preserves_edit_both_engines() {
+    for (seed, codec) in [(192u128, Codec::LoroV1), (193u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("b1.sqlite");
+        let sc = test_scope(seed);
+        let manifest = Digest([0x44; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease = reg
+            .allocate_exclusive(sc.doc_id, format!("b1-init-{seed}"))
+            .unwrap();
+        let peer = lease.peer();
+        let p1 = EntityId(Uuid::from_u128(0xEB11 + seed));
+        let p2 = EntityId(Uuid::from_u128(0xEB22 + seed));
+
+        // Build committed genesis checkpoint containing text, bold mark, metadata, and second block.
+        let mut gen_eng = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(1),
+                manifest,
+            },
+            caps(),
+        )
+        .unwrap();
+        gen_eng
+            .transact(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: sc.account_id,
+                    peer: PeerId(1),
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::Compound(vec![
+                    Intent::CreateNode {
+                        id: p1,
+                        parent: None,
+                        index: Some(0),
+                        node_kind: String::from("paragraph"),
+                        attrs: BTreeMap::new(),
+                    },
+                    Intent::TextInsert {
+                        target: p1,
+                        pos: 0,
+                        text: String::from("HelloWorld"),
+                    },
+                    Intent::TextMark {
+                        target: p1,
+                        start: 0,
+                        end: 5,
+                        key: String::from("bold"),
+                        value: String::from("true"),
+                    },
+                    Intent::SetMetadata {
+                        key: String::from("k"),
+                        value: Some(String::from("v")),
+                    },
+                    Intent::CreateNode {
+                        id: p2,
+                        parent: None,
+                        index: Some(1),
+                        node_kind: String::from("paragraph"),
+                        attrs: BTreeMap::new(),
+                    },
+                ]),
+            )
+            .unwrap();
+        let gen_cp = gen_eng.checkpoint(Cut::Full).unwrap();
+
+        let open_client = |peer_lease, tab_seed: u128| {
+            let j =
+                SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+            SyncClient::open(
+                sc,
+                codec,
+                COLLAB_SCHEMA_VERSION,
+                1,
+                manifest,
+                1,
+                1,
+                Uuid::from_u128(tab_seed),
+                caps(),
+                peer_lease,
+                j,
+            )
+            .unwrap()
+        };
+
+        // Install committed genesis at LSN 0, then apply 4 offline deletions with a FULL RESTART
+        // before sending after EACH ONE!
+        {
+            let mut c = open_client(lease, 0xB101);
+            let snap = SnapshotPayload {
+                checkpoint_id: Uuid::from_u128(0x9B10 + seed),
+                at_lsn: 0,
+                stamp: gen_cp.at.clone(),
+                manifest,
+                size: gen_cp.snapshot.len() as u64,
+                digest: Digest(maktab_crypto::sha256(&gen_cp.snapshot)),
+                pending_digest: None,
+            };
+            c.install_verified_snapshot(&snap, gen_cp).unwrap();
+            c.apply_local_edit(
+                editor_origin(sc, peer),
+                Intent::TextDelete {
+                    target: p1,
+                    pos: 5,
+                    len: 5,
+                },
+            )
+            .unwrap();
+        }
+        // Restart 1: unsent TextDelete MUST survive restart!
+        {
+            let mut reg2 = PeerRegistry::new();
+            let lease2 = reg2.claim_existing(sc.doc_id, peer, 1, "r1").unwrap();
+            let mut c = open_client(lease2, 0xB102);
+            assert_eq!(
+                c.outbox().len(),
+                1,
+                "B1 ({codec:?}): unsent TextDelete MUST NOT be pruned on restart!"
+            );
+            assert_eq!(
+                c.project_live().unwrap().plain_text(p1).as_deref(),
+                Some("Hello")
+            );
+            c.apply_local_edit(
+                editor_origin(sc, peer),
+                Intent::TextUnmark {
+                    target: p1,
+                    start: 0,
+                    end: 5,
+                    key: String::from("bold"),
+                },
+            )
+            .unwrap();
+        }
+        // Restart 2: unsent TextUnmark MUST survive restart!
+        {
+            let mut reg3 = PeerRegistry::new();
+            let lease3 = reg3.claim_existing(sc.doc_id, peer, 2, "r2").unwrap();
+            let mut c = open_client(lease3, 0xB103);
+            assert_eq!(
+                c.outbox().len(),
+                2,
+                "B1 ({codec:?}): unsent TextUnmark MUST NOT be pruned on restart!"
+            );
+            c.apply_local_edit(
+                editor_origin(sc, peer),
+                Intent::SetMetadata {
+                    key: String::from("k"),
+                    value: None,
+                },
+            )
+            .unwrap();
+        }
+        // Restart 3: unsent metadata removal MUST survive restart!
+        {
+            let mut reg4 = PeerRegistry::new();
+            let lease4 = reg4.claim_existing(sc.doc_id, peer, 3, "r3").unwrap();
+            let mut c = open_client(lease4, 0xB104);
+            assert_eq!(
+                c.outbox().len(),
+                3,
+                "B1 ({codec:?}): unsent metadata removal MUST NOT be pruned on restart!"
+            );
+            assert!(!c.project_live().unwrap().metadata.contains_key("k"));
+            c.apply_local_edit(editor_origin(sc, peer), Intent::DeleteNode { id: p2 })
+                .unwrap();
+        }
+        // Restart 4: unsent block DeleteNode MUST survive restart AND DuplicateConflict MUST
+        // preserve (isolate) the user's edit rather than dropping or ignoring it!
+        {
+            let mut reg5 = PeerRegistry::new();
+            let lease5 = reg5.claim_existing(sc.doc_id, peer, 4, "r4").unwrap();
+            let mut c = open_client(lease5, 0xB105);
+            assert_eq!(
+                c.outbox().len(),
+                4,
+                "B1 ({codec:?}): unsent block DeleteNode MUST NOT be pruned on restart!"
+            );
+            assert!(!c.project_live().unwrap().nodes.contains_key(&p2));
+
+            let op_id = c.outbox()[0].op_id;
+            let dup_err = encode_frame(
+                sc.doc_id,
+                1,
+                50,
+                &FrameBody::Error(ErrorPayload {
+                    code: WireErrorCode::DuplicateConflict,
+                    op_id: Some(op_id),
+                    retryable: false,
+                    policy_rev: Some(1),
+                }),
+            )
+            .unwrap();
+            c.on_server_binary(&dup_err, 5_000, false).unwrap();
+            assert_eq!(
+                c.outbox().len(),
+                4,
+                "B1 ({codec:?}): DuplicateConflict must NEVER drop the user's outbox entries"
+            );
+            assert!(
+                c.isolated_op_ids().contains(&op_id),
+                "B1 ({codec:?}): DuplicateConflict must isolate the entry (never silently fall through)"
+            );
+            assert_eq!(
+                c.save_status(),
+                SaveStatus::EditRejected,
+                "B1 ({codec:?}): isolated DuplicateConflict must surface EditRejected, never Synced"
+            );
+        }
+    }
+}
+
+#[test]
+fn b10_import_committed_checked_rejects_pending_import_and_preserves_outbox_both_engines() {
+    for (seed, codec) in [(194u128, Codec::LoroV1), (195u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sc = test_scope(seed);
+        let manifest = Digest([0x44; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease = reg
+            .allocate_exclusive(sc.doc_id, format!("b10-{seed}"))
+            .unwrap();
+        let peer = lease.peer();
+        let j = SqliteJournal::open(
+            dir.path().join("b10.sqlite"),
+            test_cipher_key(),
+            Arc::new(OsRandom),
+            None,
+        )
+        .unwrap();
+        let mut client = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xB100 + seed),
+            caps(),
+            lease,
+            j,
+        )
+        .unwrap();
+
+        // Keep one unsent local edit in outbox.
+        client
+            .apply_local_edit(
+                editor_origin(sc, peer),
+                Intent::SetMetadata {
+                    key: String::from("local_keep"),
+                    value: Some(String::from("yes")),
+                },
+            )
+            .unwrap();
+        assert_eq!(client.outbox().len(), 1);
+
+        // Remote writer creates b1 (paragraph + text) and b2 (edit depending on b1).
+        let mut remote = open_engine(
+            EngineConfig {
+                doc_id: sc.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(77),
+                manifest,
+            },
+            caps(),
+        )
+        .unwrap();
+        let node = EntityId(Uuid::from_u128(0xEB10_0000 + seed));
+        let r_origin = LocalOrigin {
+            doc_id: sc.doc_id,
+            account_id: sc.account_id,
+            peer: PeerId(77),
+            action_group: Uuid::from_u128(1),
+            source: ActionSource::UserEdit,
+            role: DocumentRole::Editor,
+        };
+        let _b1 = remote
+            .transact(
+                r_origin,
+                Intent::Compound(vec![
+                    Intent::CreateNode {
+                        id: node,
+                        parent: None,
+                        index: Some(0),
+                        node_kind: String::from("paragraph"),
+                        attrs: BTreeMap::new(),
+                    },
+                    Intent::TextInsert {
+                        target: node,
+                        pos: 0,
+                        text: String::from("hello"),
+                    },
+                ]),
+            )
+            .unwrap();
+        let b2 = remote
+            .transact(
+                r_origin,
+                Intent::TextInsert {
+                    target: node,
+                    pos: 5,
+                    text: String::from(" world"),
+                },
+            )
+            .unwrap();
+
+        // Delivering b2 WITHOUT b1 produces `Applied { pending: true }` -> MUST fail, MUST NOT
+        // advance committed_lsn, and MUST preserve local outbox!
+        let err = client.import_committed_checked(1, 1, b2.op_id, &b2.raw);
+        assert!(
+            err.is_err(),
+            "B10 ({codec:?}): import_committed_checked MUST reject pending CRDT import!"
+        );
+        assert_eq!(
+            client.committed_lsn(),
+            0,
+            "B10 ({codec:?}): committed_lsn MUST NOT advance on pending import"
+        );
+        assert_eq!(
+            client.outbox().len(),
+            1,
+            "B10 ({codec:?}): outbox MUST be preserved on rejected pending import"
+        );
+    }
+}
+
+#[test]
+fn a2_b8_b9_typed_undo_redo_survives_interleaved_edits_split_ranges_reconnect_compaction_all_types_both_engines(
+) {
+    for (seed, codec) in [(196u128, Codec::LoroV1), (197u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let sc_a = test_scope(seed);
+        let sc_b = JournalScope {
+            account_id: ActorId(Uuid::from_u128(0xB900 + seed)),
+            ..sc_a
+        };
+        let manifest = Digest([0x99; 32]);
+        let room_scope = RoomScope {
+            tenant_id: TenantId(Uuid::from_u128(0x1900 + seed)),
+            workspace_id: WorkspaceId(Uuid::from_u128(0x2900 + seed)),
+            doc_id: sc_a.doc_id,
+            region: sc_a.region,
+        };
+        let key = RoomCipherKey::new(sc_a.region, KeyId(Uuid::from_u128(0xD901)), [0x5Au8; 32]);
+        let mut gen_eng = open_engine(
+            EngineConfig {
+                doc_id: sc_a.doc_id,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                peer: PeerId(1),
+                manifest,
+            },
+            caps(),
+        )
+        .unwrap();
+        let p_main = EntityId(Uuid::from_u128(0xEB91 + seed));
+        let list_id = EntityId(Uuid::from_u128(0xEB92 + seed));
+        let p_extra = EntityId(Uuid::from_u128(0xEB93 + seed));
+        let item1 = EntityId(Uuid::from_u128(0xEB94 + seed));
+        gen_eng
+            .transact(
+                LocalOrigin {
+                    doc_id: sc_a.doc_id,
+                    account_id: sc_a.account_id,
+                    peer: PeerId(1),
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::CreateNode {
+                    id: p_main,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let gen_cp = gen_eng.checkpoint(Cut::Full).unwrap();
+        let blobs = InMemoryCheckpointBlobStore::new();
+        let cp_id = Uuid::from_u128(0x9990 + seed);
+        let cp_rec = upload_and_verify_checkpoint(
+            &blobs,
+            &key,
+            &OsRandom,
+            room_scope,
+            cp_id,
+            0,
+            &gen_cp,
+            BTreeMap::new(),
+            CheckpointCutKind::Full,
+        )
+        .unwrap();
+        let wal = InMemoryRoomWalStore::new(10_000);
+        wal.create_room(
+            RoomRow {
+                scope: room_scope,
+                codec,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                head_lsn: 0,
+                floor_lsn: 0,
+                checkpoint_id: Some(cp_id),
+                prev_checkpoint_id: None,
+                manifest_digest: manifest,
+                acl_generation: 1,
+                restore_generation: Uuid::nil(),
+                policy_rev: 1,
+                writer_fence: 0,
+                lease_owner: None,
+                lease_until_ms: None,
+                restore_fenced: false,
+                is_vault: false,
+                trashed: false,
+            },
+            cp_rec,
+        )
+        .unwrap();
+        let mut room = RoomActor::open(
+            room_scope,
+            Uuid::from_u128(0xAA90 + seed),
+            wal.clone(),
+            blobs.clone(),
+            TestRoomPolicyGuard::permissive(),
+            key.clone(),
+            caps(),
+        )
+        .unwrap();
+
+        let mut reg = PeerRegistry::new();
+        let lease_a = reg
+            .allocate_exclusive(sc_a.doc_id, format!("a-{seed}"))
+            .unwrap();
+        let lease_b = reg
+            .allocate_exclusive(sc_b.doc_id, format!("b-{seed}"))
+            .unwrap();
+        let peer_a = lease_a.peer();
+        let peer_b = lease_b.peer();
+        let ja = SqliteJournal::open(
+            dir.path().join("a.sqlite"),
+            test_cipher_key(),
+            Arc::new(OsRandom),
+            None,
+        )
+        .unwrap();
+        let jb = SqliteJournal::open(
+            dir.path().join("b.sqlite"),
+            test_cipher_key(),
+            Arc::new(OsRandom),
+            None,
+        )
+        .unwrap();
+        let mut client_a = SyncClient::open(
+            sc_a,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xA901 + seed),
+            caps(),
+            lease_a,
+            ja,
+        )
+        .unwrap();
+        let mut client_b = SyncClient::open(
+            sc_b,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xB901 + seed),
+            caps(),
+            lease_b,
+            jb,
+        )
+        .unwrap();
+
+        let mk_sess = |id: u128, actor: ActorId, peer: PeerId| AuthenticatedSession {
+            session_id: Uuid::from_u128(0x5900 + id),
+            scope: room_scope,
+            request_region: sc_a.region,
+            actor_id: actor,
+            role: DocumentRole::Editor,
+            bound_peer: peer,
+            acl_generation: 1,
+            restore_generation: Uuid::nil(),
+            expires_at_ms: None,
+            auth_session: AuthSessionRef::WebSession(Uuid::from_u128(0x5E59_0000 + id)),
+            tile_only: false,
+            revoked: false,
+        };
+        let mut sock_a = CollabSocketSession::new(mk_sess(1, sc_a.account_id, peer_a), 10_000);
+        let mut sock_b = CollabSocketSession::new(mk_sess(2, sc_b.account_id, peer_b), 10_000);
+
+        let pump = |client: &mut SyncClient<SqliteJournal>,
+                    sock: &mut CollabSocketSession,
+                    room: &mut RoomActor<
+            InMemoryRoomWalStore,
+            InMemoryCheckpointBlobStore,
+            TestRoomPolicyGuard,
+        >,
+                    blobs: &InMemoryCheckpointBlobStore,
+                    key: &RoomCipherKey,
+                    initial: Vec<Vec<u8>>,
+                    t: u64| {
+            let mut outbound = initial;
+            for step in 0..8u64 {
+                let mut replies = Vec::new();
+                for f in outbound.drain(..) {
+                    replies.extend(sock.on_message(
+                        WsMessage::Binary(f),
+                        t + step * 5,
+                        room,
+                        &OsRandom,
+                    ));
+                }
+                replies.extend(sock.flush_room_queue(room));
+                if replies.is_empty() {
+                    break;
+                }
+                for msg in replies {
+                    if let WsMessage::Binary(b) = msg {
+                        if let Ok(fr) = decode_frame(&b, Some(sc_a.doc_id)) {
+                            if let FrameBody::Error(ref e) = fr.body {
+                                panic!("pump ({codec:?}) received unexpected wire error: {e:?}");
+                            }
+                            if let FrameBody::Need(ref n) = fr.body {
+                                panic!("pump ({codec:?}) received unexpected wire need: {n:?}");
+                            }
+                        }
+                        for act in client
+                            .on_server_binary(&b, t + step * 5 + 1, false)
+                            .unwrap()
+                        {
+                            match act {
+                                ClientAction::SendBinary(nb) => outbound.push(nb),
+                                ClientAction::FetchSnapshot(sp) => {
+                                    let rec = room
+                                        .wal()
+                                        .load_checkpoint(room_scope, sp.checkpoint_id)
+                                        .unwrap()
+                                        .unwrap();
+                                    let dl = maktab_server::collab::load_and_verify_checkpoint(
+                                        blobs,
+                                        key,
+                                        room_scope,
+                                        &rec,
+                                        codec,
+                                        manifest,
+                                        caps(),
+                                    )
+                                    .unwrap();
+                                    client.install_verified_snapshot(&sp, dl).unwrap();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        // Connect both clients and sync genesis snapshot.
+        let ha = client_a.begin_connect(10_000, false).unwrap();
+        pump(
+            &mut client_a,
+            &mut sock_a,
+            &mut room,
+            &blobs,
+            &key,
+            vec![ha],
+            10_000,
+        );
+        let hb = client_b.begin_connect(10_010, false).unwrap();
+        pump(
+            &mut client_b,
+            &mut sock_b,
+            &mut room,
+            &blobs,
+            &key,
+            vec![hb],
+            10_010,
+        );
+
+        let origin_a = |grp: u128, src: ActionSource| LocalOrigin {
+            doc_id: sc_a.doc_id,
+            account_id: sc_a.account_id,
+            peer: peer_a,
+            action_group: Uuid::from_u128(grp),
+            source: src,
+            role: DocumentRole::Editor,
+        };
+        let origin_b = |grp: u128| LocalOrigin {
+            doc_id: sc_b.doc_id,
+            account_id: sc_b.account_id,
+            peer: peer_b,
+            action_group: Uuid::from_u128(grp),
+            source: ActionSource::UserEdit,
+            role: DocumentRole::Editor,
+        };
+
+        // 1. Alice writes "hello world" (group 1), adds bold mark + list item + tree node (group 2).
+        client_a
+            .apply_local_edit(
+                origin_a(1, ActionSource::UserEdit),
+                Intent::TextInsert {
+                    target: p_main,
+                    pos: 0,
+                    text: String::from("hello world"),
+                },
+            )
+            .unwrap();
+        let fa1 = client_a.flush_pending_offers().unwrap();
+        pump(
+            &mut client_a,
+            &mut sock_a,
+            &mut room,
+            &blobs,
+            &key,
+            fa1,
+            10_100,
+        );
+        pump(
+            &mut client_b,
+            &mut sock_b,
+            &mut room,
+            &blobs,
+            &key,
+            vec![],
+            10_110,
+        );
+
+        // 2. Bob inserts "BIG " right in the MIDDLE of Alice's text -> SPLIT RANGE ("hello BIG world")!
+        client_b
+            .apply_local_edit(
+                origin_b(2),
+                Intent::TextInsert {
+                    target: p_main,
+                    pos: 6,
+                    text: String::from("BIG "),
+                },
+            )
+            .unwrap();
+        let fb1 = client_b.flush_pending_offers().unwrap();
+        pump(
+            &mut client_b,
+            &mut sock_b,
+            &mut room,
+            &blobs,
+            &key,
+            fb1,
+            10_200,
+        );
+        pump(
+            &mut client_a,
+            &mut sock_a,
+            &mut room,
+            &blobs,
+            &key,
+            vec![],
+            10_210,
+        );
+        assert_eq!(
+            client_a
+                .project_live()
+                .unwrap()
+                .plain_text(p_main)
+                .as_deref(),
+            Some("hello BIG world")
+        );
+
+        // 3. Alice adds mark + list item + extra tree node (group 3), then syncs.
+        client_a
+            .apply_local_edit(
+                origin_a(3, ActionSource::UserEdit),
+                Intent::Compound(vec![
+                    Intent::TextMark {
+                        target: p_main,
+                        start: 0,
+                        end: 5,
+                        key: String::from("bold"),
+                        value: String::from("true"),
+                    },
+                    Intent::ListInsert {
+                        list_id,
+                        index: 0,
+                        item_id: item1,
+                        value: String::from("alpha"),
+                    },
+                    Intent::CreateNode {
+                        id: p_extra,
+                        parent: None,
+                        index: Some(1),
+                        node_kind: String::from("heading"),
+                        attrs: BTreeMap::from([(String::from("level"), String::from("2"))]),
+                    },
+                ]),
+            )
+            .unwrap();
+        let fa2 = client_a.flush_pending_offers().unwrap();
+        pump(
+            &mut client_a,
+            &mut sock_a,
+            &mut room,
+            &blobs,
+            &key,
+            fa2,
+            10_300,
+        );
+        pump(
+            &mut client_b,
+            &mut sock_b,
+            &mut room,
+            &blobs,
+            &key,
+            vec![],
+            10_310,
+        );
+
+        // 4. Alice DISCONNECTS; Bob adds "!" at end; server runs FULL COMPACTION with pruning!
+        client_a.on_disconnect();
+        let _ = sock_a.on_message(WsMessage::Close, 10_350, &mut room, &OsRandom);
+        client_b
+            .apply_local_edit(
+                origin_b(4),
+                Intent::TextInsert {
+                    target: p_main,
+                    pos: 15,
+                    text: String::from("!"),
+                },
+            )
+            .unwrap();
+        let fb2 = client_b.flush_pending_offers().unwrap();
+        pump(
+            &mut client_b,
+            &mut sock_b,
+            &mut room,
+            &blobs,
+            &key,
+            fb2,
+            10_400,
+        );
+        room.compact_full(
+            &OsRandom,
+            CompactionConfig {
+                batch_threshold: 1,
+                tail_bytes_threshold: 1,
+                prune_covered_hot_rows: true,
+            },
+        )
+        .unwrap();
+
+        // 5. Alice RECONNECTS on a new socket -> downloads & installs the compacted snapshot!
+        let mut sock_a2 = CollabSocketSession::new(mk_sess(3, sc_a.account_id, peer_a), 10_500);
+        let ha2 = client_a.begin_connect(10_500, false).unwrap();
+        pump(
+            &mut client_a,
+            &mut sock_a2,
+            &mut room,
+            &blobs,
+            &key,
+            vec![ha2],
+            10_500,
+        );
+        assert_eq!(
+            client_a
+                .project_live()
+                .unwrap()
+                .plain_text(p_main)
+                .as_deref(),
+            Some("hello BIG world!"),
+            "step5 ({codec:?}): room_head={} room_text={:?} client_a_lsn={} client_b_status={:?}",
+            room.room().head_lsn,
+            room.project().unwrap().plain_text(p_main),
+            client_a.committed_lsn(),
+            client_b.save_status()
+        );
+
+        // 6. Alice UNDOES group 3 (mark + list + tree node) AFTER remote edit, reconnect & compaction!
+        let u1 = client_a
+            .undo_local_edit(origin_a(10, ActionSource::Undo))
+            .expect("B9: undo of group 3 MUST survive remote edits, reconnect, and compaction");
+        assert!(
+            !matches!(u1.intent, Intent::UndoStep { .. } | Intent::RedoStep { .. }),
+            "A2/B8: undo must emit verified ordinary typed intents"
+        );
+        let fu1 = client_a.flush_pending_offers().unwrap();
+        pump(
+            &mut client_a,
+            &mut sock_a2,
+            &mut room,
+            &blobs,
+            &key,
+            fu1,
+            10_600,
+        );
+        assert_eq!(client_a.save_status(), SaveStatus::Synced);
+        let doc_after_u1 = room.project().unwrap();
+        assert!(!doc_after_u1.nodes.contains_key(&p_extra));
+        assert!(doc_after_u1.lists.get(&list_id).map_or(true, Vec::is_empty));
+        assert!(doc_after_u1
+            .texts
+            .get(&p_main)
+            .unwrap()
+            .iter()
+            .all(|r| !r.marks.contains_key("bold")));
+
+        // 7. Alice UNDOES group 1 ("hello world" split by Bob's "BIG "!) -> Bob's "BIG !" MUST survive!
+        let _u2 = client_a
+            .undo_local_edit(origin_a(11, ActionSource::Undo))
+            .expect("B9: second undo (split range) MUST succeed after compaction");
+        let fu2 = client_a.flush_pending_offers().unwrap();
+        pump(
+            &mut client_a,
+            &mut sock_a2,
+            &mut room,
+            &blobs,
+            &key,
+            fu2,
+            10_700,
+        );
+        assert_eq!(client_a.save_status(), SaveStatus::Synced);
+        assert_eq!(
+            room.project().unwrap().plain_text(p_main).as_deref(),
+            Some("BIG !"),
+            "A2/B8/B9 ({codec:?}): split-range undo must remove ONLY Alice's text and preserve Bob's 'BIG !'"
+        );
+
+        // 8. Alice REDOES group 1 AND group 3 -> BOTH restore cleanly while Bob's "BIG !" stays intact!
+        let r1 = client_a
+            .redo_local_edit(origin_a(12, ActionSource::Redo))
+            .expect("B9: redo of split-range text MUST succeed");
+        assert!(!matches!(
+            r1.intent,
+            Intent::UndoStep { .. } | Intent::RedoStep { .. }
+        ));
+        let fr1 = client_a.flush_pending_offers().unwrap();
+        pump(
+            &mut client_a,
+            &mut sock_a2,
+            &mut room,
+            &blobs,
+            &key,
+            fr1,
+            10_800,
+        );
+        assert_eq!(client_a.save_status(), SaveStatus::Synced);
+        assert_eq!(
+            room.project().unwrap().plain_text(p_main).as_deref(),
+            Some("hello BIG world!"),
+            "A2/B8/B9 ({codec:?}): redo must restore Alice's split-range text around Bob's edit"
+        );
+
+        let _r2 = client_a
+            .redo_local_edit(origin_a(13, ActionSource::Redo))
+            .expect("B9: redo of mark + list + tree node MUST succeed");
+        let fr2 = client_a.flush_pending_offers().unwrap();
+        pump(
+            &mut client_a,
+            &mut sock_a2,
+            &mut room,
+            &blobs,
+            &key,
+            fr2,
+            10_900,
+        );
+        assert_eq!(client_a.save_status(), SaveStatus::Synced);
+        let final_doc = room.project().unwrap();
+        assert!(final_doc.nodes.contains_key(&p_extra));
+        assert_eq!(final_doc.lists.get(&list_id).map(Vec::len), Some(1));
+        assert!(final_doc.texts.get(&p_main).unwrap().iter().any(|r| r
+            .marks
+            .get("bold")
+            .map(String::as_str)
+            == Some("true")));
     }
 }

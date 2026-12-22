@@ -983,9 +983,8 @@ impl CollabEngine for LoroEngine {
             self.tx_shadow.dirty = true;
         }
         if !self.undo_shadow.dirty {
-            if catch_up(&self.undo_shadow.doc, &self.doc) {
-                self.undo_shadow.undo_mgr.group_end();
-            } else {
+            self.undo_shadow.undo_mgr.group_end();
+            if !catch_up(&self.undo_shadow.doc, &self.doc) {
                 self.undo_shadow.dirty = true;
             }
         }
@@ -1592,50 +1591,73 @@ fn project_loro_doc(doc: &LoroDoc) -> Result<SemanticDoc> {
         }
     }
 
-    // Project all registered rich-text containers.
+    // Project all registered rich-text containers PLUS any live node whose text container
+    // holds surviving content even if an earlier writer's undo removed its `texts_registry` key.
     let texts_reg = doc.get_map("texts_registry");
+    let mut text_candidates: BTreeSet<EntityId> = BTreeSet::new();
+    let mut registered_texts: BTreeSet<EntityId> = BTreeSet::new();
     for key in texts_reg.keys() {
         if let Ok(uuid) = Uuid::parse_str(key.as_str()) {
             let entity_id = EntityId(uuid);
-            let text = doc.get_text(format!("text:{uuid}"));
-            let mut runs = Vec::new();
-            for delta in text.to_delta() {
-                if let TextDelta::Insert { insert, attributes } = delta {
-                    let mut marks = BTreeMap::new();
-                    if let Some(attrs) = attributes {
-                        for (mk, mv) in attrs {
-                            if let Some(val_str) = loro_value_to_string(&mv) {
-                                marks.insert(mk, val_str);
-                            }
+            registered_texts.insert(entity_id);
+            text_candidates.insert(entity_id);
+        }
+    }
+    for &entity_id in sem.nodes.keys() {
+        text_candidates.insert(entity_id);
+    }
+    for entity_id in text_candidates {
+        let text = doc.get_text(format!("text:{}", entity_id.0));
+        let mut runs = Vec::new();
+        for delta in text.to_delta() {
+            if let TextDelta::Insert { insert, attributes } = delta {
+                let mut marks = BTreeMap::new();
+                if let Some(attrs) = attributes {
+                    for (mk, mv) in attrs {
+                        if let Some(val_str) = loro_value_to_string(&mv) {
+                            marks.insert(mk, val_str);
                         }
                     }
-                    runs.push(RichTextRun {
-                        text: insert,
-                        marks,
-                    });
                 }
+                runs.push(RichTextRun {
+                    text: insert,
+                    marks,
+                });
             }
-            let merged = coalesce_runs(&runs);
-            if !merged.is_empty() || sem.nodes.contains_key(&entity_id) {
-                sem.texts.insert(entity_id, merged);
-            }
+        }
+        let merged = coalesce_runs(&runs);
+        if !merged.is_empty()
+            || (registered_texts.contains(&entity_id) && sem.nodes.contains_key(&entity_id))
+        {
+            sem.texts.insert(entity_id, merged);
         }
     }
 
-    // Project all registered movable lists.
+    // Project all registered movable lists (and any live node with surviving list items).
     let lists_reg = doc.get_map("lists_registry");
+    let mut list_candidates: BTreeSet<EntityId> = BTreeSet::new();
+    let mut registered_lists: BTreeSet<EntityId> = BTreeSet::new();
     for key in lists_reg.keys() {
         if let Ok(uuid) = Uuid::parse_str(key.as_str()) {
             let list_id = EntityId(uuid);
-            let list = doc.get_movable_list(format!("list:{uuid}"));
-            let mut items = Vec::with_capacity(list.len());
-            for idx in 0..list.len() {
-                if let Some(ValueOrContainer::Value(LoroValue::String(s))) = list.get(idx) {
-                    if let Some(item) = decode_list_item(s.as_ref()) {
-                        items.push(item);
-                    }
+            registered_lists.insert(list_id);
+            list_candidates.insert(list_id);
+        }
+    }
+    for &entity_id in sem.nodes.keys() {
+        list_candidates.insert(entity_id);
+    }
+    for list_id in list_candidates {
+        let list = doc.get_movable_list(format!("list:{}", list_id.0));
+        let mut items = Vec::with_capacity(list.len());
+        for idx in 0..list.len() {
+            if let Some(ValueOrContainer::Value(LoroValue::String(s))) = list.get(idx) {
+                if let Some(item) = decode_list_item(s.as_ref()) {
+                    items.push(item);
                 }
             }
+        }
+        if !items.is_empty() || registered_lists.contains(&list_id) {
             sem.lists.insert(list_id, items);
         }
     }

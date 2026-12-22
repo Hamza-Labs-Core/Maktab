@@ -142,6 +142,9 @@ pub struct WalCommitInput {
     pub peer: PeerId,
     pub peer_counter: u64,
     pub peer_clock: u64,
+    /// B1: `true` ONLY for verified Yrs deletion-only updates that add at least one new delete
+    /// range without advancing the peer's state-vector clock (still requires `peer_counter > last_counter`).
+    pub allows_equal_clock_delete: bool,
     pub base_vector: Vec<u8>,
     pub base_frontier: Vec<u8>,
     pub intent_json: Vec<u8>,
@@ -992,12 +995,17 @@ impl RoomWalStore for InMemoryRoomWalStore {
         }
 
         // Prevent re-appending a trimmed or overlapping operation under a fresh ID using
-        // durable peer HWM (strictly advancing peer counter AND engine clock).
+        // durable peer HWM (strictly advancing peer counter AND engine clock, with the B1
+        // exception for verified Yrs deletion-only updates that add new delete ranges).
         let hwm = st.peer_hwm.get(&input.peer.0).copied().unwrap_or_default();
         if input.peer_counter > 0 && input.peer_counter <= hwm.last_counter {
             return Err(WireErrorCode::DuplicateConflict);
         }
-        if input.peer_clock == 0 || input.peer_clock <= hwm.last_clock {
+        if input.allows_equal_clock_delete {
+            if input.peer_counter == 0 || input.peer_clock < hwm.last_clock {
+                return Err(WireErrorCode::DuplicateConflict);
+            }
+        } else if input.peer_clock == 0 || input.peer_clock <= hwm.last_clock {
             return Err(WireErrorCode::DuplicateConflict);
         }
 
@@ -2226,9 +2234,14 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let committed_at_ms = u_row.get::<_, i64>(0).max(0) as u64;
             let active_dek = cipher_key.dek_id.0;
 
-            // C8: Enforce strictly advancing durable peer counter AND engine clock inside the
-            // Postgres commit transaction so overlapping replays under fresh op_ids fail closed.
-            if input.peer_clock == 0 {
+            // C8 + B1: Enforce strictly advancing durable peer counter AND engine clock inside the
+            // Postgres commit transaction so overlapping replays under fresh op_ids fail closed,
+            // allowing equal-clock commits ONLY for verified Yrs deletion-only updates.
+            if input.allows_equal_clock_delete {
+                if input.peer_counter == 0 {
+                    return Err(WireErrorCode::DuplicateConflict);
+                }
+            } else if input.peer_clock == 0 {
                 return Err(WireErrorCode::DuplicateConflict);
             }
             let hwm_row = tx
@@ -2249,9 +2262,12 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             if let Some(hr) = hwm_row {
                 let prev_counter = hr.get::<_, i64>(0).max(0) as u64;
                 let prev_clock = hr.get::<_, i64>(1).max(0) as u64;
-                if (input.peer_counter > 0 && input.peer_counter <= prev_counter)
-                    || input.peer_clock <= prev_clock
-                {
+                let clock_bad = if input.allows_equal_clock_delete {
+                    input.peer_clock < prev_clock
+                } else {
+                    input.peer_clock <= prev_clock
+                };
+                if (input.peer_counter > 0 && input.peer_counter <= prev_counter) || clock_bad {
                     return Err(WireErrorCode::DuplicateConflict);
                 }
             }

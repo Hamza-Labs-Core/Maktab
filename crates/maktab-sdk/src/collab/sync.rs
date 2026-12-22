@@ -28,8 +28,10 @@ use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::identity::{mint_op_id, PeerLease, PeerRegistry};
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
+use maktab_collab::undo::derive_typed_intent_from_semantic_diff;
+use maktab_collab::verify::{loro_update_covered_by_stamp, yrs_update_covered_by_checkpoint};
 use maktab_protocol::collab::{
-    decode_frame, encode_frame, AckPayload, Batch, Checkpoint, Codec, CollabError,
+    decode_frame, encode_frame, AckPayload, ActionSource, Batch, Checkpoint, Codec, CollabError,
     CorruptInputCode, Cut, Digest, FrameBody, HelloPayload, InboundEvent, InboundSequencer, Intent,
     LocalOrigin, NeedPayload, NeedReason, OfferMetadata, OutboundSequencer, PeerId,
     PingPongPayload, ResetPayload, ResetReason, SnapshotPayload, Stamp, StreamDirection, SyncState,
@@ -132,6 +134,14 @@ pub struct SyncClient<J: OfflineJournal> {
     journal: J,
     committed_engine: Box<dyn CollabEngine>,
     live_engine: Box<dyn CollabEngine>,
+    /// B9: Dedicated CRDT undo/redo oracle that merges remote edits and compacted snapshots via
+    /// `import` (never `restore`), preserving per-actor undo/redo history across remote edits,
+    /// reconnects, and full compaction.
+    undo_oracle: Box<dyn CollabEngine>,
+    /// Operation IDs minted by `undo_local_edit`/`redo_local_edit` (typed intents whose logical
+    /// effect was already applied to `undo_oracle` via native `undo`/`redo`, so their echoed
+    /// remote pairs must not be re-imported into `undo_oracle`).
+    undo_generated_op_ids: BTreeSet<OperationId>,
     committed_lsn: u64,
     server_head_lsn: u64,
     floor_lsn: u64,
@@ -268,7 +278,14 @@ impl<J: OfflineJournal> SyncClient<J> {
 
         // 2b. Reconcile local outbox against durable committed state on startup (covers a crash
         //     between committing a remote echo/checkpoint and pruning the matching outbox row).
+        // B1: Require POSITIVE coverage proof — matching committed op_id + digest, an ack at or
+        //     below committed_lsn, or codec-level proof that every inserted block AND every
+        //     delete range (Yrs) / peer clock span (Loro) is already present in committed state.
+        //     Never prune on bare `probe.stamp() == committed_stamp`.
         let committed_stamp = committed_engine.stamp();
+        let committed_cp_now = committed_engine
+            .checkpoint(Cut::Full)
+            .map_err(|_| JournalError::CorruptStorage)?;
         let mut startup_prune_ops = Vec::new();
         for entry in &outbox {
             if entry.epoch != epoch
@@ -291,15 +308,13 @@ impl<J: OfflineJournal> SyncClient<J> {
             );
             let covered_by_engine = if !covered_by_tail && !covered_by_ack && !entry.raw.is_empty()
             {
-                clone_engine(cfg, caps, committed_engine.as_mut())
-                    .ok()
-                    .and_then(|mut probe| {
-                        probe
-                            .import(&entry.raw)
-                            .ok()
-                            .map(|applied| !applied.pending && probe.stamp() == committed_stamp)
-                    })
-                    .unwrap_or(false)
+                match codec {
+                    Codec::YrsV1 => yrs_update_covered_by_checkpoint(&committed_cp_now, &entry.raw)
+                        .unwrap_or(false),
+                    Codec::LoroV1 => {
+                        loro_update_covered_by_stamp(&committed_stamp, &entry.raw).unwrap_or(false)
+                    }
+                }
             } else {
                 false
             };
@@ -314,8 +329,10 @@ impl<J: OfflineJournal> SyncClient<J> {
             outbox.retain(|e| !startup_prune_ops.contains(&e.op_id));
         }
 
-        // 3. Build speculative live engine over committed mirror + active local outbox.
+        // 3. Build speculative live engine + undo oracle over committed mirror + active outbox.
         let live_engine = rebuild_live_engine(cfg, caps, committed_engine.as_mut(), &outbox)
+            .map_err(|_| JournalError::CorruptStorage)?;
+        let undo_oracle = rebuild_live_engine(cfg, caps, committed_engine.as_mut(), &outbox)
             .map_err(|_| JournalError::CorruptStorage)?;
 
         let existing_branches = journal.load_recovery_branches(scope)?;
@@ -356,6 +373,8 @@ impl<J: OfflineJournal> SyncClient<J> {
             journal,
             committed_engine,
             live_engine,
+            undo_oracle,
+            undo_generated_op_ids: BTreeSet::new(),
             committed_lsn,
             server_head_lsn: committed_lsn,
             floor_lsn: 0,
@@ -531,6 +550,20 @@ impl<J: OfflineJournal> SyncClient<J> {
         origin: LocalOrigin,
         intent: Intent,
     ) -> Result<Batch, JournalError> {
+        let batch = self.apply_local_edit_inner(origin, intent.clone())?;
+        if origin.source.is_undoable() {
+            let _ = self.undo_oracle.transact(origin, intent);
+        } else {
+            let _ = self.undo_oracle.import(&batch.raw);
+        }
+        Ok(batch)
+    }
+
+    fn apply_local_edit_inner(
+        &mut self,
+        origin: LocalOrigin,
+        intent: Intent,
+    ) -> Result<Batch, JournalError> {
         if self.revoked || self.state == SyncState::Revoked {
             return Err(JournalError::Revoked);
         }
@@ -592,6 +625,91 @@ impl<J: OfflineJournal> SyncClient<J> {
             reason = "none",
         );
 
+        Ok(batch)
+    }
+
+    /// A2 / B8 / B9: Execute an actor-scoped local undo and emit it as verified ordinary typed
+    /// [`Intent`]s (never raw `Intent::UndoStep`), preserving per-actor undo/redo history across
+    /// interleaved remote edits (including split ranges), reconnects, and full compaction.
+    pub fn undo_local_edit(&mut self, origin: LocalOrigin) -> Result<Batch, JournalError> {
+        self.apply_typed_undo_or_redo(origin, true)
+    }
+
+    /// A2 / B8 / B9: Execute an actor-scoped local redo and emit it as verified ordinary typed
+    /// [`Intent`]s (never raw `Intent::RedoStep`).
+    pub fn redo_local_edit(&mut self, origin: LocalOrigin) -> Result<Batch, JournalError> {
+        self.apply_typed_undo_or_redo(origin, false)
+    }
+
+    fn apply_typed_undo_or_redo(
+        &mut self,
+        origin: LocalOrigin,
+        is_undo: bool,
+    ) -> Result<Batch, JournalError> {
+        if self.revoked || self.state == SyncState::Revoked {
+            return Err(JournalError::Revoked);
+        }
+        if self.quota_exhausted {
+            return Err(JournalError::QuotaExhausted);
+        }
+        let before_doc = self
+            .live_engine
+            .project()
+            .map_err(|_| JournalError::CorruptStorage)?;
+        let prepared_oracle = if is_undo {
+            self.undo_oracle.prepare_undo(origin)
+        } else {
+            self.undo_oracle.prepare_redo(origin)
+        }
+        .map_err(map_undo_err)?;
+
+        let cfg = EngineConfig {
+            doc_id: self.scope.doc_id,
+            codec: self.codec,
+            schema: self.schema,
+            epoch: self.epoch,
+            peer: self.lease.peer(),
+            manifest: self.manifest,
+        };
+        let mut probe = match clone_engine(cfg, self.caps, self.undo_oracle.as_mut()) {
+            Ok(p) => p,
+            Err(_) => {
+                self.undo_oracle.abort_prepared();
+                return Err(JournalError::CorruptStorage);
+            }
+        };
+        if probe.import(&prepared_oracle.batch.raw).is_err() {
+            self.undo_oracle.abort_prepared();
+            return Err(JournalError::CorruptStorage);
+        }
+        let after_doc = match probe.project() {
+            Ok(d) => d,
+            Err(_) => {
+                self.undo_oracle.abort_prepared();
+                return Err(JournalError::CorruptStorage);
+            }
+        };
+        let Some(typed_intent) = derive_typed_intent_from_semantic_diff(&before_doc, &after_doc)
+        else {
+            self.undo_oracle.abort_prepared();
+            return Err(JournalError::IoFailed);
+        };
+
+        let wire_origin = LocalOrigin {
+            source: ActionSource::Bot,
+            ..origin
+        };
+        let batch = match self.apply_local_edit_inner(wire_origin, typed_intent) {
+            Ok(b) => b,
+            Err(err) => {
+                self.undo_oracle.abort_prepared();
+                return Err(err);
+            }
+        };
+        if self.undo_oracle.commit_prepared(prepared_oracle).is_err() {
+            return Err(JournalError::CorruptStorage);
+        }
+        self.undo_generated_op_ids.insert(batch.op_id);
         Ok(batch)
     }
 
@@ -896,7 +1014,15 @@ impl<J: OfflineJournal> SyncClient<J> {
                     self.outbox.retain(|e| e.op_id != op_id);
                 }
 
-                self.rebuild_speculative_live()?;
+                // B9: Merge remote pair directly into `live_engine` and `undo_oracle` without
+                // `restore()` so per-actor undo/redo history survives remote edits!
+                match self.live_engine.import(&pair.raw) {
+                    Ok(a) if !a.pending => {}
+                    _ => self.rebuild_speculative_live()?,
+                }
+                if !self.undo_generated_op_ids.contains(&pair.offer.op_id) {
+                    let _ = self.undo_oracle.import(&pair.raw);
+                }
                 self.refresh_connection_state();
 
                 let mut actions = Vec::new();
@@ -1095,9 +1221,12 @@ impl<J: OfflineJournal> SyncClient<J> {
                 }
                 Ok(vec![ClientAction::CloseSocket { retryable: false }])
             }
-            WireErrorCode::Denied | WireErrorCode::Protected | WireErrorCode::StaleEpoch => {
+            WireErrorCode::Denied
+            | WireErrorCode::Protected
+            | WireErrorCode::StaleEpoch
+            | WireErrorCode::DuplicateConflict => {
                 // Isolate the refused batch AND all dependent suffix batches, then rebuild
-                // speculative live state cleanly over committed history.
+                // speculative live state cleanly over committed history (never drop user edits!).
                 if let Some(refused_id) = op_id {
                     let mut isolate = false;
                     for entry in &mut self.outbox {
@@ -1266,7 +1395,32 @@ impl<J: OfflineJournal> SyncClient<J> {
             self.outbox.retain(|e| e.op_id != op_id);
         }
 
-        self.rebuild_speculative_live()?;
+        // B9: Merge same-epoch snapshot + contiguous tail directly into `live_engine` and
+        // `undo_oracle` via `import` (not `restore`) when no isolated outbox entries require a
+        // full rebuild, preserving per-actor undo/redo history across reconnect and compaction!
+        if self.isolated_op_ids().is_empty() && !cp.snapshot.is_empty() {
+            let mut merged_live =
+                matches!(self.live_engine.import(&cp.snapshot), Ok(a) if !a.pending);
+            if merged_live {
+                for (_, buf_pair) in &contiguous_tail {
+                    if !matches!(self.live_engine.import(&buf_pair.raw), Ok(a) if !a.pending) {
+                        merged_live = false;
+                        break;
+                    }
+                }
+            }
+            if !merged_live {
+                self.rebuild_speculative_live()?;
+            }
+            let _ = self.undo_oracle.import(&cp.snapshot);
+            for (_, buf_pair) in &contiguous_tail {
+                if !self.undo_generated_op_ids.contains(&buf_pair.op_id) {
+                    let _ = self.undo_oracle.import(&buf_pair.raw);
+                }
+            }
+        } else {
+            self.rebuild_speculative_live()?;
+        }
         self.refresh_connection_state();
         Ok(())
     }
@@ -1350,6 +1504,18 @@ impl<J: OfflineJournal> SyncClient<J> {
             return Err(JournalError::CorruptStorage);
         }
 
+        let mut new_undo_oracle = match open_engine(cfg, self.caps) {
+            Ok(e) => e,
+            Err(_) => {
+                registry.release(fresh_lease);
+                return Err(JournalError::CorruptStorage);
+            }
+        };
+        if new_undo_oracle.restore(&new_epoch_cp).is_err() {
+            registry.release(fresh_lease);
+            return Err(JournalError::CorruptStorage);
+        }
+
         // 4. Atomically save recovery branch, install new epoch/checkpoint/peer, and prune
         //    old-epoch outbox. On failure, release fresh_lease and preserve every local edit!
         if let Err(err) = self.journal.commit_epoch_reset_atomic(
@@ -1375,6 +1541,8 @@ impl<J: OfflineJournal> SyncClient<J> {
         self.manifest = new_epoch_cp.manifest;
         self.committed_engine = new_committed;
         self.live_engine = new_live;
+        self.undo_oracle = new_undo_oracle;
+        self.undo_generated_op_ids.clear();
         self.pending_snapshot = None;
         self.buffered_during_snapshot.clear();
         self.buffered_snapshot_bytes = 0;
@@ -1507,8 +1675,8 @@ impl<J: OfflineJournal> SyncClient<J> {
     }
 
     /// Attempt to import raw remote bytes directly into the committed mirror — validates
-    /// epoch/floor guard AND pre-validates in a disposable engine BEFORE touching storage
-    /// or advancing `committed_lsn`.
+    /// epoch/floor guard AND pre-validates in a disposable engine (rejecting both errors AND
+    /// pending causal dependencies, B10) BEFORE touching storage or advancing `committed_lsn`.
     pub fn import_committed_checked(
         &mut self,
         incoming_epoch: u32,
@@ -1525,7 +1693,11 @@ impl<J: OfflineJournal> SyncClient<J> {
         let mut probe = self
             .clone_committed_engine()
             .map_err(|_| WireErrorCode::CorruptCheckpoint)?;
-        probe.import(raw).map_err(|_| WireErrorCode::InvalidFrame)?;
+        let applied = probe.import(raw).map_err(|_| WireErrorCode::InvalidFrame)?;
+        if applied.pending {
+            self.dropped_remote_changes = self.dropped_remote_changes.saturating_add(1);
+            return Err(WireErrorCode::NeedBase);
+        }
         let row = CommittedRemoteRow {
             lsn: incoming_lsn,
             epoch: incoming_epoch,
@@ -1538,8 +1710,15 @@ impl<J: OfflineJournal> SyncClient<J> {
         self.committed_engine = probe;
         self.committed_lsn = incoming_lsn;
         self.server_head_lsn = self.server_head_lsn.max(incoming_lsn);
-        self.rebuild_speculative_live()
-            .map_err(|_| WireErrorCode::CorruptCheckpoint)?;
+        match self.live_engine.import(raw) {
+            Ok(a) if !a.pending => {}
+            _ => self
+                .rebuild_speculative_live()
+                .map_err(|_| WireErrorCode::CorruptCheckpoint)?,
+        }
+        if !self.undo_generated_op_ids.contains(&op_id) {
+            let _ = self.undo_oracle.import(raw);
+        }
         Ok(())
     }
 
@@ -1640,6 +1819,13 @@ fn rebuild_live_engine(
         }
     }
     Ok(live)
+}
+
+fn map_undo_err(err: CollabError) -> JournalError {
+    match err {
+        CollabError::PermissionDenied => JournalError::Revoked,
+        _ => JournalError::IoFailed,
+    }
 }
 
 fn sha256_digest(bytes: &[u8]) -> Digest {

@@ -11,8 +11,9 @@ use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
 use maktab_collab::verify::{
-    checkout_loro_base_checkpoint, clocks_subset_of, inspect_checkpoint_authorship, stamp_clocks,
-    touched_entity_footprint, verify_intent_and_apply, VerifyRejection,
+    checkout_loro_base_checkpoint, checkout_yrs_base_checkpoint, clocks_subset_of,
+    inspect_checkpoint_authorship, stamp_clocks, touched_entity_footprint, verify_intent_and_apply,
+    VerifyRejection,
 };
 use maktab_crypto::SecureRandom;
 use maktab_protocol::collab::{
@@ -248,11 +249,22 @@ pub fn build_base_checkpoint(
 ) -> Result<Checkpoint, VerifyRejection> {
     let base_clocks = stamp_clocks(base_stamp)?;
     let head_clocks = stamp_clocks(&head_checkpoint.at)?;
-    if base_clocks == head_clocks {
+    if base_stamp == &head_checkpoint.at {
         return Ok(head_checkpoint.clone());
     }
     if !clocks_subset_of(&base_clocks, &head_clocks) {
         return Err(VerifyRejection::NeedBase);
+    }
+    // B1 + B12: For YrsV1, reconstruct any same-epoch historical base (including pre-floor
+    // offline edits AND concurrent deletion-only bases where state vectors match but delete sets
+    // differ) directly from `head_checkpoint` via `encode_state_from_snapshot`.
+    if room.codec == maktab_protocol::collab::Codec::YrsV1
+        && head_checkpoint.at.epoch == base_stamp.epoch
+    {
+        return checkout_yrs_base_checkpoint(head_checkpoint, base_stamp);
+    }
+    if base_clocks == head_clocks {
+        return Ok(head_checkpoint.clone());
     }
     let floor_clocks = stamp_clocks(&floor_checkpoint.at)?;
     if !clocks_subset_of(&floor_clocks, &base_clocks) {
@@ -547,7 +559,15 @@ pub fn admit_offer_pair(
         }
     };
 
-    if verified.authorship.peer_end_clock <= hwm.last_clock {
+    let allows_equal_clock_delete = room.codec == maktab_protocol::collab::Codec::YrsV1
+        && verified.authorship.adds_delete_ranges
+        && verified.authorship.peer_end_clock == verified.authorship.peer_start_clock;
+    if allows_equal_clock_delete {
+        if verified.authorship.peer_end_clock < hwm.last_clock {
+            emit_validate(room, "rejected", WireErrorCode::DuplicateConflict.as_str());
+            return reject(WireErrorCode::DuplicateConflict);
+        }
+    } else if verified.authorship.peer_end_clock <= hwm.last_clock {
         emit_validate(room, "rejected", WireErrorCode::DuplicateConflict.as_str());
         return reject(WireErrorCode::DuplicateConflict);
     }
@@ -613,6 +633,7 @@ pub fn admit_offer_pair(
             peer: offer.peer,
             peer_counter: effective_counter,
             peer_clock: verified.authorship.peer_end_clock,
+            allows_equal_clock_delete,
             base_vector: offer.base.vector.clone(),
             base_frontier: offer.base.frontier.clone(),
             intent_json: offer.intent_json.clone(),

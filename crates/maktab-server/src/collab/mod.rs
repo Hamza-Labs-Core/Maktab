@@ -24,9 +24,9 @@ pub use checkpoint::{
     InMemoryCheckpointBlobStore, RoomScope, VerifiedCheckpointDownload,
 };
 pub use compactor::{
-    prepare_full_compaction_snapshot, publish_prepared_full_snapshot, run_full_compaction,
-    run_shallow_epoch_transition, should_run_full_compaction, CompactionConfig,
-    FullCompactionResult, PreparedFullSnapshot, ShallowTransitionResult,
+    prepare_full_compaction_snapshot, publish_prepared_full_snapshot, run_shallow_epoch_transition,
+    should_run_full_compaction, CompactionConfig, FullCompactionResult, PreparedFullSnapshot,
+    ShallowTransitionResult,
 };
 pub use crypto::{
     open_collab_payload, open_collab_payload_with_dek, seal_collab_payload, sha256_digest,

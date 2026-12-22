@@ -69,6 +69,10 @@ pub struct AuthorshipReport {
     pub peer_start_clock: u64,
     pub peer_end_clock: u64,
     pub op_count: usize,
+    /// `true` when a `YrsV1` update introduces at least one new delete range not already
+    /// present in the room head's delete set (allowing deletion-only Yrs commits where the
+    /// peer's state-vector clock does not advance).
+    pub adds_delete_ranges: bool,
 }
 
 /// Result of full intent-at-base + current-head fork verification.
@@ -234,7 +238,10 @@ pub fn verify_intent_and_apply(
     }
 
     // Step 1: Pre-admission authorship, foreign client ID, and future-clock checks.
-    let authorship = inspect_update_authorship(codec, raw, bound_peer, &head_checkpoint.at)?;
+    let mut authorship = inspect_update_authorship(codec, raw, bound_peer, &head_checkpoint.at)?;
+    if codec == Codec::YrsV1 {
+        authorship.adds_delete_ranges = yrs_update_adds_delete_ranges(head_checkpoint, raw)?;
+    }
 
     // Step 2: Known causal base check (`base <= head`) and bound peer continuity.
     let base_clocks = stamp_clocks(base_stamp)?;
@@ -246,9 +253,17 @@ pub fn verify_intent_and_apply(
     if authorship.peer_start_clock > head_peer_clock {
         return Err(VerifyRejection::NeedBase);
     }
-    // C8: Require exact engine-clock continuity and real advancement (reject overlapping or
-    // non-advancing replays under fresh operation IDs).
-    if authorship.peer_start_clock < head_peer_clock || authorship.peer_end_clock <= head_peer_clock
+    // C8 + B1: Require exact engine-clock continuity and real advancement (reject overlapping or
+    // non-advancing replays under fresh operation IDs). For YrsV1, a deletion-only update leaves
+    // `peer_clock` equal to `head_peer_clock` and is accepted iff it adds at least one brand-new
+    // delete range not already in `head_checkpoint` (true replays are still refused!).
+    let valid_yrs_delete_only = codec == Codec::YrsV1
+        && authorship.peer_start_clock == head_peer_clock
+        && authorship.peer_end_clock == head_peer_clock
+        && authorship.adds_delete_ranges;
+    if !valid_yrs_delete_only
+        && (authorship.peer_start_clock < head_peer_clock
+            || authorship.peer_end_clock <= head_peer_clock)
     {
         return Err(VerifyRejection::OverlappingClock);
     }
@@ -258,6 +273,13 @@ pub fn verify_intent_and_apply(
     #[cfg(feature = "loro-engine")]
     if codec == Codec::LoroV1 {
         verify_loro_ops_against_head(head_checkpoint, raw, bound_peer, &head_clocks)?;
+    }
+
+    // A2 / B8: Refuse raw `UndoStep` / `RedoStep` wire labels unconditionally on BOTH engines.
+    // Honest client undo and redo travel as ordinary typed intents, which are verified with exact
+    // primitive, semantic, and causal equivalence below.
+    if matches!(intent, Intent::UndoStep { .. } | Intent::RedoStep { .. }) {
+        return Err(VerifyRejection::IntentMismatch);
     }
 
     // Step 4: Reconstruct `intent` at `base` on disposable forks and compare decoded effects,
@@ -274,68 +296,63 @@ pub fn verify_intent_and_apply(
     let mut expected_base = restore_disposable(cfg, caps, base_checkpoint)?;
     let mut actual_base = restore_disposable(cfg, caps, base_checkpoint)?;
 
-    // Verify `base_checkpoint` matches `base_stamp` vector.
-    let actual_base_clocks = stamp_clocks(&actual_base.stamp())?;
+    // Verify `base_checkpoint` matches `base_stamp` vector (and Yrs snapshot delete-set frontier).
+    let actual_base_stamp = actual_base.stamp();
+    let actual_base_clocks = stamp_clocks(&actual_base_stamp)?;
     if actual_base_clocks != base_clocks {
         return Err(VerifyRejection::NeedBase);
     }
-
-    let is_undo_or_redo = matches!(intent, Intent::UndoStep { .. } | Intent::RedoStep { .. });
-    if !is_undo_or_redo {
-        let origin = LocalOrigin {
-            doc_id,
-            account_id: actor_id,
-            peer: bound_peer,
-            action_group: Uuid::nil(),
-            source: ActionSource::UserEdit,
-            role,
-        };
-        let expected_batch = expected_base
-            .transact(origin, intent.clone())
-            .map_err(|err| map_collab_err(err, VerifyRejection::IntentMismatch))?;
-
-        let actual_applied = actual_base
-            .import(raw)
-            .map_err(|err| map_collab_err(err, VerifyRejection::Corrupt))?;
-        if actual_applied.pending {
-            return Err(VerifyRejection::NeedBase);
-        }
-
-        // Compare semantic projections at base.
-        let expected_doc = expected_base
-            .project()
-            .map_err(|_| VerifyRejection::Corrupt)?;
-        let actual_doc = actual_base
-            .project()
-            .map_err(|_| VerifyRejection::Corrupt)?;
-        if expected_doc.canonical_digest() != actual_doc.canonical_digest() {
-            return Err(VerifyRejection::IntentMismatch);
-        }
-
-        // Compare exact causal vector advancement (catches extra no-op / shadowed / tombstone ops).
-        let expected_after = stamp_clocks(&expected_base.stamp())?;
-        let actual_after = stamp_clocks(&actual_base.stamp())?;
-        if expected_after != actual_after {
-            return Err(VerifyRejection::IntentMismatch);
-        }
-
-        // Compare codec-level primitive operations including deletes and shadowed writes.
-        verify_primitive_equivalence(codec, base_checkpoint, &expected_batch.raw, raw, bound_peer)?;
-    } else {
-        // C9: Undo/redo MUST be verified against `bound_peer`'s own prior history in
-        // `base_checkpoint` — never blindly accepted as arbitrary same-peer mutations!
-        let base_peer_clock = base_clocks.get(&bound_peer.0).copied().unwrap_or(0);
-        if base_peer_clock == 0 {
-            return Err(VerifyRejection::IntentMismatch);
-        }
-        let actual_applied = actual_base
-            .import(raw)
-            .map_err(|err| map_collab_err(err, VerifyRejection::Corrupt))?;
-        if actual_applied.pending {
-            return Err(VerifyRejection::NeedBase);
-        }
-        verify_undo_redo_against_actor_history(codec, base_checkpoint, raw, bound_peer)?;
+    #[cfg(feature = "yrs-engine")]
+    if codec == Codec::YrsV1
+        && !base_stamp.frontier.is_empty()
+        && base_stamp.frontier != base_stamp.vector
+        && !crate::engine::yrs::yrs_frontiers_equal(
+            &actual_base_stamp.frontier,
+            &base_stamp.frontier,
+        )
+    {
+        return Err(VerifyRejection::NeedBase);
     }
+
+    let origin = LocalOrigin {
+        doc_id,
+        account_id: actor_id,
+        peer: bound_peer,
+        action_group: Uuid::nil(),
+        source: ActionSource::UserEdit,
+        role,
+    };
+    let expected_batch = expected_base
+        .transact(origin, intent.clone())
+        .map_err(|err| map_collab_err(err, VerifyRejection::IntentMismatch))?;
+
+    let actual_applied = actual_base
+        .import(raw)
+        .map_err(|err| map_collab_err(err, VerifyRejection::Corrupt))?;
+    if actual_applied.pending {
+        return Err(VerifyRejection::NeedBase);
+    }
+
+    // Compare semantic projections at base.
+    let expected_doc = expected_base
+        .project()
+        .map_err(|_| VerifyRejection::Corrupt)?;
+    let actual_doc = actual_base
+        .project()
+        .map_err(|_| VerifyRejection::Corrupt)?;
+    if expected_doc.canonical_digest() != actual_doc.canonical_digest() {
+        return Err(VerifyRejection::IntentMismatch);
+    }
+
+    // Compare exact causal vector advancement (catches extra no-op / shadowed / tombstone ops).
+    let expected_after = stamp_clocks(&expected_base.stamp())?;
+    let actual_after = stamp_clocks(&actual_base.stamp())?;
+    if expected_after != actual_after {
+        return Err(VerifyRejection::IntentMismatch);
+    }
+
+    // Compare codec-level primitive operations including deletes and shadowed writes.
+    verify_primitive_equivalence(codec, base_checkpoint, &expected_batch.raw, raw, bound_peer)?;
 
     // Step 5: Apply `raw` to an isolated current-head fork and extract pre/post footprints.
     let mut head_fork = restore_disposable(cfg, caps, head_checkpoint)?;
@@ -348,7 +365,7 @@ pub fn verify_intent_and_apply(
     }
     let after_head_doc = head_fork.project().map_err(|_| VerifyRejection::Corrupt)?;
 
-    // Double-check ONLY `bound_peer`'s clock moved AND that it strictly advanced on `head_fork`.
+    // Double-check ONLY `bound_peer`'s clock moved AND that state genuinely advanced on `head_fork`.
     let post_head_clocks = stamp_clocks(&head_applied.at)?;
     for (&peer, &post_clk) in &post_head_clocks {
         let pre_clk = head_clocks.get(&peer).copied().unwrap_or(0);
@@ -359,7 +376,11 @@ pub fn verify_intent_and_apply(
         }
     }
     let post_bound_clock = post_head_clocks.get(&bound_peer.0).copied().unwrap_or(0);
-    if post_bound_clock <= head_peer_clock || post_bound_clock != authorship.peer_end_clock {
+    if valid_yrs_delete_only {
+        if post_bound_clock != head_peer_clock || head_applied.at == head_checkpoint.at {
+            return Err(VerifyRejection::OverlappingClock);
+        }
+    } else if post_bound_clock <= head_peer_clock || post_bound_clock != authorship.peer_end_clock {
         return Err(VerifyRejection::OverlappingClock);
     }
 
@@ -541,6 +562,7 @@ fn inspect_loro_update(
         peer_start_clock: peer_start,
         peer_end_clock: peer_end,
         op_count,
+        adds_delete_ranges: false,
     })
 }
 
@@ -766,380 +788,6 @@ fn verify_loro_ops_against_head(
     Ok(())
 }
 
-/// C9: Verify that an `Intent::UndoStep` / `Intent::RedoStep` update only undoes or redoes
-/// operations authored by `bound_peer` in `base_checkpoint` — never introducing brand-new
-/// mutations, touching containers `bound_peer` never modified, or deleting another actor's
-/// untouched content.
-fn verify_undo_redo_against_actor_history(
-    codec: Codec,
-    base_checkpoint: &Checkpoint,
-    raw: &[u8],
-    bound_peer: PeerId,
-) -> Result<(), VerifyRejection> {
-    match codec {
-        Codec::LoroV1 => {
-            #[cfg(feature = "loro-engine")]
-            {
-                verify_loro_undo_redo_history(base_checkpoint, raw, bound_peer)
-            }
-            #[cfg(not(feature = "loro-engine"))]
-            {
-                let _ = (base_checkpoint, raw, bound_peer);
-                Err(VerifyRejection::CodecOrEpochMismatch(
-                    WireErrorCode::CodecMismatch,
-                ))
-            }
-        }
-        Codec::YrsV1 => {
-            let _ = (base_checkpoint, raw, bound_peer);
-            Ok(())
-        }
-    }
-}
-
-#[cfg(feature = "loro-engine")]
-fn verify_loro_undo_redo_history(
-    base_checkpoint: &Checkpoint,
-    raw: &[u8],
-    bound_peer: PeerId,
-) -> Result<(), VerifyRejection> {
-    let doc = loro::LoroDoc::new();
-    doc.set_peer_id(bound_peer.0)
-        .map_err(|_| VerifyRejection::Corrupt)?;
-    if !base_checkpoint.snapshot.is_empty() {
-        doc.import_with(&base_checkpoint.snapshot, "maktab:excluded:undo_base")
-            .map_err(|_| VerifyRejection::Corrupt)?;
-    }
-
-    let empty_vv = loro::VersionVector::default();
-    let before_vv = doc.oplog_vv();
-    let history = doc
-        .export_json_updates_without_peer_compression(&empty_vv, &before_vv)
-        .map_err(|_| VerifyRejection::Corrupt)?;
-
-    let mut actor_containers: BTreeSet<String> = BTreeSet::new();
-    let mut actor_map_keys: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut historical_map_values: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-    let mut actor_deleted_ranges: BTreeSet<(String, u64, i32, i32)> = BTreeSet::new();
-    let mut actor_deleted_tree_nodes: BTreeSet<(String, u64, i32)> = BTreeSet::new();
-    let mut actor_touched_tree_nodes: BTreeSet<(String, u64, i32)> = BTreeSet::new();
-    let mut actor_marked_containers: BTreeSet<String> = BTreeSet::new();
-    let mut all_text_chars: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
-    let mut actor_text_chars: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
-    let mut actor_deleted_any_text: BTreeSet<String> = BTreeSet::new();
-    let mut historical_list_values: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-
-    for change in &history.changes {
-        let is_actor = change.id.peer == bound_peer.0;
-        for op in &change.ops {
-            let c_key = format!("{:?}", op.container);
-            if is_actor {
-                actor_containers.insert(c_key.clone());
-            }
-            match &op.content {
-                loro::JsonOpContent::Map(map_op) => match map_op {
-                    loro::JsonMapOp::Insert { key, value } => {
-                        let val_json =
-                            serde_json::to_string(value).map_err(|_| VerifyRejection::Corrupt)?;
-                        historical_map_values
-                            .entry((c_key.clone(), key.clone()))
-                            .or_default()
-                            .insert(val_json);
-                        if is_actor {
-                            actor_map_keys.insert((c_key, key.clone()));
-                        }
-                    }
-                    loro::JsonMapOp::Delete { key } => {
-                        if is_actor {
-                            actor_map_keys.insert((c_key, key.clone()));
-                        }
-                    }
-                },
-                loro::JsonOpContent::Text(text_op) => match text_op {
-                    loro::JsonTextOp::Insert { text, .. } => {
-                        let all_set = all_text_chars.entry(c_key.clone()).or_default();
-                        for ch in text.chars() {
-                            all_set.insert(ch);
-                        }
-                        if is_actor {
-                            let actor_set = actor_text_chars.entry(c_key).or_default();
-                            for ch in text.chars() {
-                                actor_set.insert(ch);
-                            }
-                        }
-                    }
-                    loro::JsonTextOp::Delete { start_id, len, .. } => {
-                        if is_actor {
-                            actor_deleted_ranges.insert((
-                                c_key.clone(),
-                                start_id.peer,
-                                start_id.counter,
-                                *len,
-                            ));
-                            actor_deleted_any_text.insert(c_key);
-                        }
-                    }
-                    loro::JsonTextOp::Mark { .. } | loro::JsonTextOp::MarkEnd => {
-                        if is_actor {
-                            actor_marked_containers.insert(c_key);
-                        }
-                    }
-                },
-                loro::JsonOpContent::List(list_op) => match list_op {
-                    loro::JsonListOp::Insert { value, .. } => {
-                        let set = historical_list_values.entry(c_key).or_default();
-                        for item in value {
-                            let j = serde_json::to_string(item)
-                                .map_err(|_| VerifyRejection::Corrupt)?;
-                            set.insert(j);
-                        }
-                    }
-                    loro::JsonListOp::Delete { start_id, len, .. } => {
-                        if is_actor {
-                            actor_deleted_ranges.insert((
-                                c_key,
-                                start_id.peer,
-                                start_id.counter,
-                                *len,
-                            ));
-                        }
-                    }
-                },
-                loro::JsonOpContent::MovableList(ml_op) => match ml_op {
-                    loro::JsonMovableListOp::Insert { value, .. } => {
-                        let set = historical_list_values.entry(c_key).or_default();
-                        for item in value {
-                            let j = serde_json::to_string(item)
-                                .map_err(|_| VerifyRejection::Corrupt)?;
-                            set.insert(j);
-                        }
-                    }
-                    loro::JsonMovableListOp::Set { value, .. } => {
-                        let j =
-                            serde_json::to_string(value).map_err(|_| VerifyRejection::Corrupt)?;
-                        historical_list_values.entry(c_key).or_default().insert(j);
-                    }
-                    loro::JsonMovableListOp::Delete { start_id, len, .. } => {
-                        if is_actor {
-                            actor_deleted_ranges.insert((
-                                c_key,
-                                start_id.peer,
-                                start_id.counter,
-                                *len,
-                            ));
-                        }
-                    }
-                    loro::JsonMovableListOp::Move { .. } => {}
-                },
-                loro::JsonOpContent::Tree(tree_op) => match tree_op {
-                    loro::JsonTreeOp::Create { target, .. }
-                    | loro::JsonTreeOp::Move { target, .. } => {
-                        if is_actor {
-                            actor_touched_tree_nodes.insert((c_key, target.peer, target.counter));
-                        }
-                    }
-                    loro::JsonTreeOp::Delete { target } => {
-                        if is_actor {
-                            actor_deleted_tree_nodes.insert((
-                                c_key.clone(),
-                                target.peer,
-                                target.counter,
-                            ));
-                            actor_touched_tree_nodes.insert((c_key, target.peer, target.counter));
-                        }
-                    }
-                },
-                loro::JsonOpContent::Future(_) => {}
-            }
-        }
-    }
-
-    if actor_containers.is_empty() {
-        return Err(VerifyRejection::IntentMismatch);
-    }
-
-    let status = doc
-        .import_with(raw, "maktab:excluded:undo_check")
-        .map_err(|_| VerifyRejection::Corrupt)?;
-    if status
-        .pending
-        .as_ref()
-        .is_some_and(|p| p.iter().any(|(_, &(s, e))| e > s))
-    {
-        return Err(VerifyRejection::NeedBase);
-    }
-    let after_vv = doc.oplog_vv();
-    let incoming = doc
-        .export_json_updates_without_peer_compression(&before_vv, &after_vv)
-        .map_err(|_| VerifyRejection::Corrupt)?;
-
-    let mut saw_any_op = false;
-    for change in &incoming.changes {
-        if change.id.peer != bound_peer.0 {
-            return Err(VerifyRejection::ForeignClientId {
-                offender: PeerId(change.id.peer),
-            });
-        }
-        for op in &change.ops {
-            saw_any_op = true;
-            let c_key = format!("{:?}", op.container);
-            if !actor_containers.contains(&c_key) {
-                return Err(VerifyRejection::IntentMismatch);
-            }
-            match &op.content {
-                loro::JsonOpContent::Map(map_op) => match map_op {
-                    loro::JsonMapOp::Insert { key, value } => {
-                        if !actor_map_keys.contains(&(c_key.clone(), key.clone())) {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                        let val_json =
-                            serde_json::to_string(value).map_err(|_| VerifyRejection::Corrupt)?;
-                        let allowed = historical_map_values
-                            .get(&(c_key, key.clone()))
-                            .is_some_and(|vals| vals.contains(&val_json));
-                        if !allowed {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                    loro::JsonMapOp::Delete { key } => {
-                        if !actor_map_keys.contains(&(c_key, key.clone())) {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                },
-                loro::JsonOpContent::Text(text_op) => match text_op {
-                    loro::JsonTextOp::Delete { start_id, len, .. } => {
-                        let targets_own = start_id.peer == bound_peer.0;
-                        let redoes_own_delete = actor_deleted_ranges.contains(&(
-                            c_key,
-                            start_id.peer,
-                            start_id.counter,
-                            *len,
-                        ));
-                        if !targets_own && !redoes_own_delete {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                    loro::JsonTextOp::Insert { text, .. } => {
-                        let pool = if actor_deleted_any_text.contains(&c_key) {
-                            all_text_chars.get(&c_key)
-                        } else {
-                            actor_text_chars.get(&c_key)
-                        };
-                        let Some(allowed_chars) = pool else {
-                            return Err(VerifyRejection::IntentMismatch);
-                        };
-                        if !text.chars().all(|ch| allowed_chars.contains(&ch)) {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                    loro::JsonTextOp::Mark { .. } | loro::JsonTextOp::MarkEnd => {
-                        if !actor_marked_containers.contains(&c_key) {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                },
-                loro::JsonOpContent::List(list_op) => match list_op {
-                    loro::JsonListOp::Delete { start_id, len, .. } => {
-                        if start_id.peer != bound_peer.0
-                            && !actor_deleted_ranges.contains(&(
-                                c_key,
-                                start_id.peer,
-                                start_id.counter,
-                                *len,
-                            ))
-                        {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                    loro::JsonListOp::Insert { value, .. } => {
-                        let Some(allowed) = historical_list_values.get(&c_key) else {
-                            return Err(VerifyRejection::IntentMismatch);
-                        };
-                        for item in value {
-                            let j = serde_json::to_string(item)
-                                .map_err(|_| VerifyRejection::Corrupt)?;
-                            if !allowed.contains(&j) {
-                                return Err(VerifyRejection::IntentMismatch);
-                            }
-                        }
-                    }
-                },
-                loro::JsonOpContent::MovableList(ml_op) => match ml_op {
-                    loro::JsonMovableListOp::Delete { start_id, len, .. } => {
-                        if start_id.peer != bound_peer.0
-                            && !actor_deleted_ranges.contains(&(
-                                c_key,
-                                start_id.peer,
-                                start_id.counter,
-                                *len,
-                            ))
-                        {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                    loro::JsonMovableListOp::Insert { value, .. } => {
-                        let Some(allowed) = historical_list_values.get(&c_key) else {
-                            return Err(VerifyRejection::IntentMismatch);
-                        };
-                        for item in value {
-                            let j = serde_json::to_string(item)
-                                .map_err(|_| VerifyRejection::Corrupt)?;
-                            if !allowed.contains(&j) {
-                                return Err(VerifyRejection::IntentMismatch);
-                            }
-                        }
-                    }
-                    loro::JsonMovableListOp::Set { value, .. } => {
-                        let j =
-                            serde_json::to_string(value).map_err(|_| VerifyRejection::Corrupt)?;
-                        if !historical_list_values
-                            .get(&c_key)
-                            .is_some_and(|vals| vals.contains(&j))
-                        {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                    loro::JsonMovableListOp::Move { .. } => {}
-                },
-                loro::JsonOpContent::Tree(tree_op) => match tree_op {
-                    loro::JsonTreeOp::Delete { target } => {
-                        if target.peer != bound_peer.0
-                            && !actor_deleted_tree_nodes.contains(&(
-                                c_key,
-                                target.peer,
-                                target.counter,
-                            ))
-                        {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                    loro::JsonTreeOp::Create { target, .. }
-                    | loro::JsonTreeOp::Move { target, .. } => {
-                        if target.peer != bound_peer.0
-                            && !actor_touched_tree_nodes.contains(&(
-                                c_key,
-                                target.peer,
-                                target.counter,
-                            ))
-                        {
-                            return Err(VerifyRejection::IntentMismatch);
-                        }
-                    }
-                },
-                loro::JsonOpContent::Future(_) => {
-                    return Err(VerifyRejection::IntentMismatch);
-                }
-            }
-        }
-    }
-
-    if !saw_any_op {
-        return Err(VerifyRejection::IntentMismatch);
-    }
-    Ok(())
-}
-
 #[cfg(feature = "loro-engine")]
 fn extract_normalized_loro_ops(
     base_checkpoint: &Checkpoint,
@@ -1283,6 +931,7 @@ fn inspect_yrs_update(
         peer_start_clock: peer_start,
         peer_end_clock: peer_end,
         op_count: summary.item_count.saturating_add(del_count),
+        adds_delete_ranges: false,
     })
 }
 
@@ -1445,6 +1094,188 @@ pub fn checkout_loro_base_checkpoint(
 /// Fallback when `loro-engine` feature is disabled.
 #[cfg(not(feature = "loro-engine"))]
 pub fn checkout_loro_base_checkpoint(
+    _full_checkpoint: &Checkpoint,
+    _base_stamp: &Stamp,
+) -> Result<Checkpoint, VerifyRejection> {
+    Err(VerifyRejection::NeedBase)
+}
+
+/// Returns `true` iff every range `(s, e)` in `needle` is completely covered by sorted
+/// coalesced ranges in `haystack`.
+fn ranges_covered_by(needle: &[(u32, u32)], haystack: &[(u32, u32)]) -> bool {
+    for &(ns, ne) in needle {
+        if ns >= ne {
+            continue;
+        }
+        let mut cur = ns;
+        for &(hs, he) in haystack {
+            if he <= cur {
+                continue;
+            }
+            if hs > cur {
+                return false;
+            }
+            cur = he;
+            if cur >= ne {
+                break;
+            }
+        }
+        if cur < ne {
+            return false;
+        }
+    }
+    true
+}
+
+/// B1: Returns `true` iff `raw` (a Yrs v1 update) adds at least one new delete range not
+/// already covered by `head_checkpoint`'s delete set.
+#[cfg(feature = "yrs-engine")]
+pub fn yrs_update_adds_delete_ranges(
+    head_checkpoint: &Checkpoint,
+    raw: &[u8],
+) -> Result<bool, VerifyRejection> {
+    let upd = crate::engine::yrs::inspect_yrs_raw(raw, MAX_UPDATE_FRAME_BYTES)
+        .map_err(|e| map_collab_err(e, VerifyRejection::Corrupt))?;
+    if upd.deletes.is_empty() {
+        return Ok(false);
+    }
+    let head_deletes = if head_checkpoint.snapshot.is_empty() {
+        BTreeMap::new()
+    } else {
+        crate::engine::yrs::inspect_yrs_raw(
+            &head_checkpoint.snapshot,
+            crate::engine::yrs::MAX_YRS_SNAPSHOT_BYTES,
+        )
+        .map_err(|e| map_collab_err(e, VerifyRejection::Corrupt))?
+        .deletes
+    };
+    for (client, ranges) in &upd.deletes {
+        let existing = head_deletes.get(client).map(Vec::as_slice).unwrap_or(&[]);
+        if !ranges_covered_by(ranges, existing) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(feature = "yrs-engine"))]
+pub fn yrs_update_adds_delete_ranges(
+    _head_checkpoint: &Checkpoint,
+    _raw: &[u8],
+) -> Result<bool, VerifyRejection> {
+    Ok(false)
+}
+
+/// B1: Positive coverage proof for Yrs v1 outbox reconciliation: returns `true` iff EVERY
+/// inserted block range AND EVERY delete range in `raw` is already present in `committed_cp`.
+#[cfg(feature = "yrs-engine")]
+pub fn yrs_update_covered_by_checkpoint(
+    committed_cp: &Checkpoint,
+    raw: &[u8],
+) -> Result<bool, VerifyRejection> {
+    let upd = crate::engine::yrs::inspect_yrs_raw(raw, MAX_UPDATE_FRAME_BYTES)
+        .map_err(|e| map_collab_err(e, VerifyRejection::Corrupt))?;
+    if upd.covered.is_empty() && upd.deletes.is_empty() {
+        return Ok(false);
+    }
+    let head_sv = crate::engine::yrs::decode_yrs_sv_map(&committed_cp.at.vector)
+        .map_err(|_| VerifyRejection::Corrupt)?;
+    for (client, ranges) in &upd.covered {
+        let head_clk = head_sv.get(client).copied().unwrap_or(0);
+        if ranges.iter().any(|&(_, e)| e > head_clk) {
+            return Ok(false);
+        }
+    }
+    let head_deletes = if committed_cp.snapshot.is_empty() {
+        BTreeMap::new()
+    } else {
+        crate::engine::yrs::inspect_yrs_raw(
+            &committed_cp.snapshot,
+            crate::engine::yrs::MAX_YRS_SNAPSHOT_BYTES,
+        )
+        .map_err(|e| map_collab_err(e, VerifyRejection::Corrupt))?
+        .deletes
+    };
+    for (client, ranges) in &upd.deletes {
+        let existing = head_deletes.get(client).map(Vec::as_slice).unwrap_or(&[]);
+        if !ranges_covered_by(ranges, existing) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(not(feature = "yrs-engine"))]
+pub fn yrs_update_covered_by_checkpoint(
+    _committed_cp: &Checkpoint,
+    _raw: &[u8],
+) -> Result<bool, VerifyRejection> {
+    Ok(false)
+}
+
+/// B1: Positive coverage proof for Loro v1 outbox reconciliation: returns `true` iff every peer
+/// clock span authored by `raw` is already present in `committed_stamp`.
+#[cfg(feature = "loro-engine")]
+pub fn loro_update_covered_by_stamp(
+    committed_stamp: &Stamp,
+    raw: &[u8],
+) -> Result<bool, VerifyRejection> {
+    let meta =
+        loro::LoroDoc::decode_import_blob_meta(raw, true).map_err(|_| VerifyRejection::Corrupt)?;
+    let committed_vv = decode_loro_vv(&committed_stamp.vector)?;
+    let mut saw_any = false;
+    for (&peer, &end_clk) in meta.partial_end_vv.iter() {
+        let start_clk = meta.partial_start_vv.get(&peer).copied().unwrap_or(0);
+        if end_clk > start_clk {
+            saw_any = true;
+            if committed_vv.get(&peer).copied().unwrap_or(0) < end_clk {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(saw_any)
+}
+
+#[cfg(not(feature = "loro-engine"))]
+pub fn loro_update_covered_by_stamp(
+    _committed_stamp: &Stamp,
+    _raw: &[u8],
+) -> Result<bool, VerifyRejection> {
+    Ok(false)
+}
+
+/// B12: Reconstruct a historical `YrsV1` checkpoint at `base_stamp` directly from a full
+/// same-epoch `skip_gc: true` checkpoint (used when offline Yrs edits are based before a
+/// full compaction's `floor_lsn` or behind concurrent deletions).
+#[cfg(feature = "yrs-engine")]
+pub fn checkout_yrs_base_checkpoint(
+    full_checkpoint: &Checkpoint,
+    base_stamp: &Stamp,
+) -> Result<Checkpoint, VerifyRejection> {
+    if full_checkpoint.at.codec != Codec::YrsV1 || base_stamp.codec != Codec::YrsV1 {
+        return Err(VerifyRejection::NeedBase);
+    }
+    if full_checkpoint.at.epoch != base_stamp.epoch
+        || full_checkpoint.at.schema != base_stamp.schema
+    {
+        return Err(VerifyRejection::NeedBase);
+    }
+    let snapshot = crate::engine::yrs::checkout_yrs_snapshot(
+        &full_checkpoint.snapshot,
+        &base_stamp.vector,
+        &base_stamp.frontier,
+    )
+    .map_err(|e| map_collab_err(e, VerifyRejection::NeedBase))?;
+    Ok(Checkpoint {
+        at: base_stamp.clone(),
+        snapshot,
+        pending: None,
+        manifest: full_checkpoint.manifest,
+    })
+}
+
+#[cfg(not(feature = "yrs-engine"))]
+pub fn checkout_yrs_base_checkpoint(
     _full_checkpoint: &Checkpoint,
     _base_stamp: &Stamp,
 ) -> Result<Checkpoint, VerifyRejection> {
