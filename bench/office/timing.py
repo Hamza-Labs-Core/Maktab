@@ -158,12 +158,17 @@ def first_frame(proc, app, ext, start, setup):
             if proc.poll() is not None:
                 raise RuntimeError((app, 'early exit', proc.returncode))
             if setup and welcome():
-                sp.run(['xdotool', 'key', 'alt+F4'], check=True)
-                setup = False
+                title = sp.run(['xdotool', 'getactivewindow', 'getwindowname'],
+                               capture_output=True, text=True)
+                if title.stdout.startswith('Welcome to LibreOffice'):
+                    sp.run(['xdotool', 'key', 'alt+F4'], check=True)
+                    setup = False
             due = deadline(start, time.perf_counter())
             time.sleep(max(0, due-time.perf_counter()))
             frame = display().capture(proc)
-            if frame and (not setup or due-start >= 6):
+            # Fresh LibreOffice profiles show onboarding asynchronously. Never
+            # admit a pre-dialog frame solely because a timeout elapsed.
+            if frame and not setup:
                 pending.append((worker.submit(shown, frame[2], app, ext), frame))
             while pending and pending[0][0].done():
                 verdict, candidate = pending.popleft()

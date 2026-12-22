@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from capture import Client, selected
+from capture import Client, Display, selected
 from timing import bounds, mask, colors, commands, shown, window, deadline
 
 
@@ -99,6 +99,48 @@ class TimingTests(unittest.TestCase):
                 self.assertTrue(shown(frame))
                 frame.paste('white', (0, 135, frame.width, frame.height))
                 self.assertFalse(shown(frame))
+
+    @patch('capture.psutil.Process')
+    @patch('capture.time.perf_counter')
+    def test_pixel_read_excluded(self, clock, process):
+        events = []
+        def stamp():
+            events.append('stamp')
+            return len(events)
+
+        display = Display.__new__(Display)
+        display.errors = ()
+        display.root = Mock(id=1)
+        display.root.query_tree.return_value.children = []
+        display.X = Mock()
+        display.d = Mock()
+        display.d.grab_server.side_effect = lambda: events.append('grab')
+        display.d.ungrab_server.side_effect = lambda: events.append('release')
+        win = display.d.create_resource_object.return_value
+        win.query_tree.return_value.parent = display.root
+        display.prop = Mock(return_value=[3])
+        display.pid = Mock(return_value=42)
+        display.visible = Mock(return_value=(0, 0, 1, 1))
+        process.return_value.pid = 42
+        process.return_value.children.return_value = []
+        clock.side_effect = stamp
+        win.get_image.side_effect = lambda *args: events.append('pixels') or Mock(data=bytes(4))
+        start, _, _, end = display.capture(Mock(pid=42))
+        self.assertEqual(events, ['grab', 'stamp', 'pixels', 'stamp', 'release'])
+        self.assertEqual((start, end), (2, 4))
+
+    @patch('timing.time.sleep')
+    @patch('timing.display')
+    @patch('timing.welcome', return_value=False)
+    @patch('timing.time.perf_counter', side_effect=[7, 7, 7, 31])
+    def test_late_onboarding(self, clock, welcome, display, delay):
+        from timing import first_frame
+        proc = Mock()
+        proc.poll.return_value = None
+        display.return_value.capture.return_value = (7, 1, Mock(), 7.01)
+        with patch('timing.shown') as detect, self.assertRaises(RuntimeError):
+            first_frame(proc, 'LibreOffice', 'pptx', 0, True)
+        detect.assert_not_called()
 
     def test_deadlines(self):
         self.assertAlmostEqual(deadline(1, 1.001), 1.05)
