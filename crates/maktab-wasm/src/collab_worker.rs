@@ -68,6 +68,8 @@ pub struct CollabWorkerBridge {
     storage_persisted: bool,
     session_expired: bool,
     pending_snapshot: bool,
+    has_installed_snapshot: bool,
+    continuation_needed: bool,
     recovery_branch_saved: bool,
     inbound: InboundSequencer,
     outbound: OutboundSequencer,
@@ -93,9 +95,12 @@ impl CollabWorkerBridge {
             acked_ops: BTreeSet::new(),
             in_flight_deliveries: BTreeMap::new(),
             rejected_ops: BTreeSet::new(),
-            storage_persisted: true,
+            // B5: Assume storage is NOT durable until host explicitly confirms it.
+            storage_persisted: false,
             session_expired: false,
             pending_snapshot: false,
+            has_installed_snapshot: committed_lsn > 0,
+            continuation_needed: false,
             recovery_branch_saved: false,
             inbound: InboundSequencer::new(StreamDirection::ServerToClient),
             outbound: OutboundSequencer::new(),
@@ -133,6 +138,24 @@ impl CollabWorkerBridge {
         &mut self,
         lsn: u64,
     ) -> Result<WorkerBridgeNotice, WireErrorCode> {
+        let outputs = self.confirm_update_persisted_outputs(lsn)?;
+        let notice = outputs
+            .into_iter()
+            .find_map(|o| match o {
+                WorkerBridgeOutput::Notice(n) => Some(n),
+                _ => None,
+            })
+            .unwrap_or_else(|| self.notice(self.derive_status_label(), None));
+        Ok(notice)
+    }
+
+    /// B6: Confirm host persistence of `lsn` and return BOTH the updated status notice AND any
+    /// deferred continuation `NEED(MissingTail)` from the durable `committed_lsn` once all
+    /// in-flight deliveries drain.
+    pub fn confirm_update_persisted_outputs(
+        &mut self,
+        lsn: u64,
+    ) -> Result<Vec<WorkerBridgeOutput>, WireErrorCode> {
         if lsn != self.committed_lsn + 1 {
             return Err(WireErrorCode::InvalidFrame);
         }
@@ -140,17 +163,63 @@ impl CollabWorkerBridge {
             return Err(WireErrorCode::InvalidFrame);
         };
         self.committed_lsn = lsn;
+        self.has_installed_snapshot = true;
         if self.pending_ops.get(&op_id) == Some(&digest) {
             self.pending_ops.remove(&op_id);
         }
         self.acked_ops.remove(&op_id);
+        let mut outputs = Vec::new();
         if !self.pending_snapshot
             && self.in_flight_deliveries.is_empty()
             && self.committed_lsn >= self.server_head_lsn
         {
+            self.continuation_needed = false;
             self.state = SyncState::Live;
+        } else if !self.pending_snapshot
+            && self.in_flight_deliveries.is_empty()
+            && self.continuation_needed
+            && self.committed_lsn < self.server_head_lsn
+        {
+            self.continuation_needed = false;
+            if let Some(frame) = self.encode_need_tail() {
+                outputs.push(WorkerBridgeOutput::SendBinary(frame));
+            }
         }
-        Ok(self.notice(self.derive_status_label(), None))
+        outputs.push(WorkerBridgeOutput::Notice(
+            self.notice(self.derive_status_label(), None),
+        ));
+        Ok(outputs)
+    }
+
+    /// Emit a continuation `NEED(MissingTail)` from the durable `committed_lsn` if the worker
+    /// still trails `server_head_lsn` and no snapshot or in-flight host writes are pending.
+    pub fn poll_catchup_need(&mut self) -> Option<WorkerBridgeOutput> {
+        if matches!(
+            self.state,
+            SyncState::Offline | SyncState::Revoked | SyncState::Recovering
+        ) || self.pending_snapshot
+            || !self.in_flight_deliveries.is_empty()
+            || self.committed_lsn >= self.server_head_lsn
+        {
+            return None;
+        }
+        self.continuation_needed = false;
+        self.encode_need_tail().map(WorkerBridgeOutput::SendBinary)
+    }
+
+    fn encode_need_tail(&mut self) -> Option<Vec<u8>> {
+        let seq = self.outbound.next_single().ok()?;
+        encode_frame(
+            self.doc_id,
+            self.epoch.max(1),
+            seq,
+            &FrameBody::Need(NeedPayload {
+                after_lsn: self.committed_lsn,
+                vector: Vec::new(),
+                reason: NeedReason::MissingTail,
+            }),
+        )
+        .ok()
     }
 
     /// Report that the host failed to durably persist a delivered update at `lsn`.
@@ -202,10 +271,35 @@ impl CollabWorkerBridge {
     /// Mark that a fetched verified snapshot has been installed at `at_lsn`.
     pub fn mark_snapshot_installed(&mut self, at_lsn: u64) -> WorkerBridgeNotice {
         self.pending_snapshot = false;
+        self.has_installed_snapshot = true;
         self.committed_lsn = self.committed_lsn.max(at_lsn);
         if self.committed_lsn >= self.server_head_lsn {
+            self.continuation_needed = false;
             self.state = SyncState::Live;
         }
+        self.notice(self.derive_status_label(), None)
+    }
+
+    /// B7: Complete an atomic epoch reset ONLY after the host durably saved the recovery
+    /// branch and installed the new epoch checkpoint + fresh peer.
+    pub fn complete_epoch_reset(
+        &mut self,
+        new_epoch: u32,
+        new_floor_lsn: u64,
+        new_peer: PeerId,
+    ) -> WorkerBridgeNotice {
+        self.epoch = new_epoch;
+        self.peer = new_peer;
+        self.committed_lsn = new_floor_lsn;
+        self.server_head_lsn = new_floor_lsn;
+        self.pending_ops.clear();
+        self.acked_ops.clear();
+        self.in_flight_deliveries.clear();
+        self.pending_snapshot = false;
+        self.has_installed_snapshot = true;
+        self.continuation_needed = false;
+        self.recovery_branch_saved = true;
+        self.state = SyncState::Recovering;
         self.notice(self.derive_status_label(), None)
     }
 
@@ -227,21 +321,20 @@ impl CollabWorkerBridge {
         if !self.rejected_ops.is_empty() {
             return SyncStatusLabel::EditRejected;
         }
+        // B5: Unconfirmed incoming updates or in-flight snapshots MUST report CatchingUp,
+        // NEVER SavedOnDevice or Synced!
+        if !self.in_flight_deliveries.is_empty() || self.pending_snapshot {
+            return SyncStatusLabel::CatchingUp;
+        }
         let local_label = if self.storage_persisted {
             SyncStatusLabel::SavedOnDevice
         } else {
             SyncStatusLabel::SavedInSessionOnly
         };
-        if !self.pending_ops.is_empty()
-            || !self.acked_ops.is_empty()
-            || !self.in_flight_deliveries.is_empty()
-        {
+        if !self.pending_ops.is_empty() || !self.acked_ops.is_empty() {
             return local_label;
         }
-        if self.pending_snapshot
-            || self.state == SyncState::CatchingUp
-            || self.committed_lsn < self.server_head_lsn
-        {
+        if self.state == SyncState::CatchingUp || self.committed_lsn < self.server_head_lsn {
             return SyncStatusLabel::CatchingUp;
         }
         if self.state == SyncState::Live {
@@ -262,6 +355,7 @@ impl CollabWorkerBridge {
         self.in_flight_deliveries.clear();
         self.session_expired = false;
         self.pending_snapshot = false;
+        self.continuation_needed = false;
         self.last_activity_ms = now_ms;
         self.pending_ping_nonce = None;
         self.missed_heartbeats = 0;
@@ -270,7 +364,17 @@ impl CollabWorkerBridge {
             .outbound
             .next_single()
             .map_err(|_| WireErrorCode::BudgetExceeded)?;
-        let wire_epoch = if discovery_zero_epoch { 0 } else { self.epoch };
+        // B7: Discovery epoch=0 is ONLY allowed for genuinely fresh journals with no local
+        // unsent/acked edits and no installed state, matching SDK C5.
+        let is_genuinely_new = self.committed_lsn == 0
+            && !self.has_installed_snapshot
+            && self.pending_ops.is_empty()
+            && self.acked_ops.is_empty();
+        let wire_epoch = if discovery_zero_epoch && is_genuinely_new {
+            0
+        } else {
+            self.epoch
+        };
         let frame = encode_frame(self.doc_id, wire_epoch, seq, &FrameBody::Hello(hello))
             .map_err(|_| WireErrorCode::InvalidFrame)?;
         tracing::info!(
@@ -436,6 +540,31 @@ impl CollabWorkerBridge {
     fn handle_control(&mut self, header: FrameHeader, body: FrameBody) -> Vec<WorkerBridgeOutput> {
         match body {
             FrameBody::Welcome(w) => {
+                // B7: Never silently adopt a newer epoch when local unsent/acked edits or
+                // committed state exist — enter Recovering/EpochResetPending matching SDK C5!
+                let has_local_state = !self.pending_ops.is_empty()
+                    || !self.acked_ops.is_empty()
+                    || self.committed_lsn > 0
+                    || self.has_installed_snapshot;
+                if header.epoch > self.epoch && has_local_state {
+                    self.pending_snapshot = true;
+                    self.continuation_needed = false;
+                    self.recovery_branch_saved = false;
+                    self.state = SyncState::Recovering;
+                    self.inbound.reset_on_disconnect();
+                    self.in_flight_deliveries.clear();
+                    return vec![
+                        WorkerBridgeOutput::Notice(self.notice(
+                            SyncStatusLabel::EpochResetPending,
+                            Some(WireErrorCode::StaleEpoch),
+                        )),
+                        WorkerBridgeOutput::RequestSnapshot {
+                            checkpoint_id: uuid::Uuid::nil(),
+                            at_lsn: w.floor_lsn,
+                        },
+                        WorkerBridgeOutput::CloseSocket { retryable: false },
+                    ];
+                }
                 self.epoch = header.epoch.max(self.epoch);
                 self.server_head_lsn = w.head_lsn;
                 self.heartbeat_ms = u64::from(w.heartbeat_ms);
@@ -478,8 +607,13 @@ impl CollabWorkerBridge {
                 }]
             }
             FrameBody::Reset(reset) => {
-                self.epoch = reset.current_epoch;
+                // B7: Keep `self.epoch` at the old epoch when local unsent/acked edits exist
+                // until `complete_epoch_reset()` confirms the recovery branch is saved!
+                if self.pending_ops.is_empty() && self.acked_ops.is_empty() {
+                    self.epoch = reset.current_epoch;
+                }
                 self.pending_snapshot = true;
+                self.continuation_needed = false;
                 self.recovery_branch_saved = false;
                 self.state = SyncState::Recovering;
                 // Do NOT say `RecoveryBranchReady` before the branch is actually saved!
@@ -548,6 +682,27 @@ impl CollabWorkerBridge {
                 }
                 Vec::new()
             }
+            FrameBody::Need(need) => {
+                // B6: Handle server continuation NEED during paged replay by requesting the next
+                // page strictly from our durable `committed_lsn` (immediately if no in-flight
+                // host writes are pending, or as soon as `confirm_update_persisted_outputs` drains).
+                self.server_head_lsn = self.server_head_lsn.max(need.after_lsn);
+                if need.after_lsn > self.committed_lsn {
+                    self.state = SyncState::CatchingUp;
+                    if self.pending_snapshot {
+                        return Vec::new();
+                    }
+                    if !self.in_flight_deliveries.is_empty() {
+                        self.continuation_needed = true;
+                        return Vec::new();
+                    }
+                    self.continuation_needed = false;
+                    if let Some(frame) = self.encode_need_tail() {
+                        return vec![WorkerBridgeOutput::SendBinary(frame)];
+                    }
+                }
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
@@ -598,6 +753,12 @@ mod tests {
         assert_eq!(hdr.payload_len, 4);
 
         let mut bridge = CollabWorkerBridge::new(doc, PeerId(9), 1, 0);
+        // B5: Default assumes unpersisted until host explicitly confirms durability.
+        assert_eq!(
+            bridge.derive_status_label(),
+            SyncStatusLabel::SavedInSessionOnly
+        );
+        bridge.set_storage_persisted(true);
         // Track a pending offline edit BEFORE connecting: immediate WELCOME must NOT show Synced!
         let op1 = OperationId(Uuid::from_u128(0x0101));
         let raw1 = b"encrypted-update-payload".to_vec();
@@ -911,6 +1072,398 @@ mod tests {
         assert_ne!(
             bridge.derive_status_label().text(Locale::Ar),
             SyncStatusLabel::SavedOnDevice.text(Locale::Ar)
+        );
+    }
+
+    #[test]
+    fn b5_worker_assumes_not_durable_until_confirmed_and_shows_catching_up_for_unconfirmed_updates()
+    {
+        let doc = DocumentId(Uuid::from_u128(0xB501));
+        let mut bridge = CollabWorkerBridge::new(doc, PeerId(55), 1, 0);
+
+        // B5 part 1: fresh bridge MUST assume storage is NOT durable until told!
+        assert_eq!(
+            bridge.derive_status_label(),
+            SyncStatusLabel::SavedInSessionOnly,
+            "B5: fresh worker must NOT assume durable storage before host confirms it"
+        );
+
+        // Even after host confirms durable storage, an unconfirmed incoming remote update
+        // MUST show CatchingUp (never SavedOnDevice or Synced) until confirm_update_persisted!
+        bridge.set_storage_persisted(true);
+        let _ = bridge
+            .start_session(
+                HelloPayload {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    peer: PeerId(55),
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                    last_lsn: 0,
+                    generation: 1,
+                    capabilities: 1,
+                },
+                1_000,
+                false,
+            )
+            .unwrap();
+        let welcome = encode_frame(
+            doc,
+            1,
+            1,
+            &FrameBody::Welcome(WelcomePayload {
+                session: Uuid::from_u128(0xB502),
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                head_lsn: 0,
+                floor_lsn: 0,
+                vector: Vec::new(),
+                generation: 1,
+                limits: WireLimits::default(),
+                heartbeat_ms: 10_000,
+            }),
+        )
+        .unwrap();
+        let _ = bridge.on_binary_message(&welcome, 1_010);
+        assert_eq!(bridge.derive_status_label(), SyncStatusLabel::Synced);
+
+        // Remote update arrives at LSN 1, delivered to host but NOT yet durably confirmed.
+        let raw = b"remote-b5-update".to_vec();
+        let dig = Digest(sha256_array(&raw));
+        let mut offer = OfferMetadata::from_parts(
+            OperationId(Uuid::from_u128(0xB503)),
+            PeerId(99),
+            Stamp {
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                vector: Vec::new(),
+                frontier: Vec::new(),
+            },
+            b"{}".to_vec(),
+            raw.len(),
+            dig,
+            1,
+        )
+        .unwrap();
+        offer.lsn = Some(1);
+        offer.actor = Some(maktab_protocol::ActorId(Uuid::from_u128(99)));
+        let f_o = encode_frame(doc, 1, 2, &FrameBody::Offer(offer)).unwrap();
+        let f_u = encode_frame(doc, 1, 3, &FrameBody::Update(raw)).unwrap();
+        assert!(bridge.on_binary_message(&f_o, 1_020).is_empty());
+        let outs = bridge.on_binary_message(&f_u, 1_021);
+        assert!(
+            matches!(
+                outs.iter().find_map(|o| match o {
+                    WorkerBridgeOutput::Notice(n) => Some(n),
+                    _ => None,
+                }),
+                Some(n) if n.status_en == SyncStatusLabel::CatchingUp.text(Locale::En)
+                    && n.status_ar == SyncStatusLabel::CatchingUp.text(Locale::Ar)
+            ),
+            "B5: unconfirmed incoming update MUST report CatchingUp, not SavedOnDevice! outs={outs:?}"
+        );
+        assert_eq!(bridge.derive_status_label(), SyncStatusLabel::CatchingUp);
+
+        let confirmed = bridge.confirm_update_persisted(1).unwrap();
+        assert_eq!(
+            confirmed.status_en,
+            SyncStatusLabel::Synced.text(Locale::En)
+        );
+        assert_eq!(bridge.committed_lsn(), 1);
+    }
+
+    #[test]
+    fn b6_worker_paginates_135_updates_via_continuation_need_from_durable_cursor() {
+        let doc = DocumentId(Uuid::from_u128(0xB601));
+        let mut bridge = CollabWorkerBridge::new(doc, PeerId(66), 1, 0);
+        bridge.set_storage_persisted(true);
+        let _ = bridge
+            .start_session(
+                HelloPayload {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    peer: PeerId(66),
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                    last_lsn: 0,
+                    generation: 1,
+                    capabilities: 1,
+                },
+                1_000,
+                false,
+            )
+            .unwrap();
+        let total_updates: u64 = 135;
+        let welcome = encode_frame(
+            doc,
+            1,
+            1,
+            &FrameBody::Welcome(WelcomePayload {
+                session: Uuid::from_u128(0xB602),
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                head_lsn: total_updates,
+                floor_lsn: 0,
+                vector: Vec::new(),
+                generation: 1,
+                limits: WireLimits::default(),
+                heartbeat_ms: 10_000,
+            }),
+        )
+        .unwrap();
+        let _ = bridge.on_binary_message(&welcome, 1_010);
+
+        let mut server_seq: u32 = 2;
+        let mut send_page = |bridge: &mut CollabWorkerBridge,
+                             start_lsn: u64,
+                             end_lsn: u64|
+         -> Vec<WorkerBridgeOutput> {
+            let mut last_outs = Vec::new();
+            for lsn in start_lsn..=end_lsn {
+                let raw = format!("upd-{lsn}").into_bytes();
+                let dig = Digest(sha256_array(&raw));
+                let mut offer = OfferMetadata::from_parts(
+                    OperationId(Uuid::from_u128(0xB6000 + u128::from(lsn))),
+                    PeerId(77),
+                    Stamp {
+                        codec: Codec::LoroV1,
+                        schema: COLLAB_SCHEMA_VERSION,
+                        epoch: 1,
+                        vector: Vec::new(),
+                        frontier: Vec::new(),
+                    },
+                    b"{}".to_vec(),
+                    raw.len(),
+                    dig,
+                    1,
+                )
+                .unwrap();
+                offer.lsn = Some(lsn);
+                offer.actor = Some(maktab_protocol::ActorId(Uuid::from_u128(77)));
+                let fo = encode_frame(doc, 1, server_seq, &FrameBody::Offer(offer)).unwrap();
+                server_seq += 1;
+                let fu = encode_frame(doc, 1, server_seq, &FrameBody::Update(raw)).unwrap();
+                server_seq += 1;
+                let _ = bridge.on_binary_message(&fo, 2_000 + lsn);
+                let _ = bridge.on_binary_message(&fu, 2_001 + lsn);
+                bridge.confirm_update_persisted(lsn).unwrap();
+            }
+            if end_lsn < total_updates {
+                let cont_need = encode_frame(
+                    doc,
+                    1,
+                    server_seq,
+                    &FrameBody::Need(NeedPayload {
+                        after_lsn: total_updates,
+                        vector: Vec::new(),
+                        reason: NeedReason::MissingTail,
+                    }),
+                )
+                .unwrap();
+                server_seq += 1;
+                last_outs = bridge.on_binary_message(&cont_need, 3_000 + end_lsn);
+            }
+            last_outs
+        };
+
+        // Page 1: LSNs 1..=64 + continuation NEED -> bridge MUST emit NEED(after_lsn=64)
+        let p1 = send_page(&mut bridge, 1, 64);
+        let need1 = p1
+            .iter()
+            .find_map(|o| match o {
+                WorkerBridgeOutput::SendBinary(b) => Some(decode_frame(b, Some(doc)).unwrap()),
+                _ => None,
+            })
+            .expect("B6: worker MUST respond to continuation NEED after page 1 (64 updates)");
+        assert!(
+            matches!(need1.body, FrameBody::Need(ref n) if n.after_lsn == 64 && n.reason == NeedReason::MissingTail),
+            "B6: continuation NEED must request from durable cursor 64, got {:?}",
+            need1.body
+        );
+
+        // Page 2: LSNs 65..=128 + continuation NEED -> bridge MUST emit NEED(after_lsn=128)
+        let p2 = send_page(&mut bridge, 65, 128);
+        let need2 = p2
+            .iter()
+            .find_map(|o| match o {
+                WorkerBridgeOutput::SendBinary(b) => Some(decode_frame(b, Some(doc)).unwrap()),
+                _ => None,
+            })
+            .expect("B6: worker MUST respond to continuation NEED after page 2 (128 updates)");
+        assert!(
+            matches!(need2.body, FrameBody::Need(ref n) if n.after_lsn == 128 && n.reason == NeedReason::MissingTail),
+            "B6: continuation NEED must request from durable cursor 128, got {:?}",
+            need2.body
+        );
+
+        // Page 3: LSNs 129..=135 -> caught up and Synced!
+        let _ = send_page(&mut bridge, 129, total_updates);
+        assert_eq!(bridge.committed_lsn(), total_updates);
+        assert_eq!(bridge.state(), SyncState::Live);
+        assert_eq!(bridge.derive_status_label(), SyncStatusLabel::Synced);
+
+        // Also test pipelined async host confirmation: server delivers page 1 (LSNs 1..=64) +
+        // continuation NEED BEFORE the host finishes persisting ANY update; bridge must wait until
+        // LSN 64 is durably confirmed and THEN emit NEED(after_lsn = 64)!
+        let mut async_bridge = CollabWorkerBridge::new(doc, PeerId(67), 1, 0);
+        async_bridge.set_storage_persisted(true);
+        let _ = async_bridge
+            .start_session(
+                HelloPayload {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    peer: PeerId(67),
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                    last_lsn: 0,
+                    generation: 1,
+                    capabilities: 1,
+                },
+                1_000,
+                false,
+            )
+            .unwrap();
+        let _ = async_bridge.on_binary_message(&welcome, 1_010);
+        let mut aseq: u32 = 2;
+        for lsn in 1..=64u64 {
+            let raw = format!("async-upd-{lsn}").into_bytes();
+            let dig = Digest(sha256_array(&raw));
+            let mut offer = OfferMetadata::from_parts(
+                OperationId(Uuid::from_u128(0xB6500 + u128::from(lsn))),
+                PeerId(77),
+                Stamp {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    epoch: 1,
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                },
+                b"{}".to_vec(),
+                raw.len(),
+                dig,
+                1,
+            )
+            .unwrap();
+            offer.lsn = Some(lsn);
+            offer.actor = Some(maktab_protocol::ActorId(Uuid::from_u128(77)));
+            let fo = encode_frame(doc, 1, aseq, &FrameBody::Offer(offer)).unwrap();
+            aseq += 1;
+            let fu = encode_frame(doc, 1, aseq, &FrameBody::Update(raw)).unwrap();
+            aseq += 1;
+            let _ = async_bridge.on_binary_message(&fo, 2_000 + lsn);
+            let _ = async_bridge.on_binary_message(&fu, 2_001 + lsn);
+        }
+        // Continuation NEED arrives while all 64 updates are still awaiting host durability!
+        let cont = encode_frame(
+            doc,
+            1,
+            aseq,
+            &FrameBody::Need(NeedPayload {
+                after_lsn: total_updates,
+                vector: Vec::new(),
+                reason: NeedReason::MissingTail,
+            }),
+        )
+        .unwrap();
+        assert!(
+            async_bridge.on_binary_message(&cont, 3_000).is_empty(),
+            "B6: must wait for in-flight page durability before emitting continuation NEED"
+        );
+        assert_eq!(async_bridge.committed_lsn(), 0);
+        for lsn in 1..=63u64 {
+            let outs = async_bridge.confirm_update_persisted_outputs(lsn).unwrap();
+            assert!(!outs
+                .iter()
+                .any(|o| matches!(o, WorkerBridgeOutput::SendBinary(_))));
+        }
+        let final_outs = async_bridge.confirm_update_persisted_outputs(64).unwrap();
+        let deferred_need = final_outs
+            .iter()
+            .find_map(|o| match o {
+                WorkerBridgeOutput::SendBinary(b) => Some(decode_frame(b, Some(doc)).unwrap()),
+                _ => None,
+            })
+            .expect("B6: confirming LSN 64 must emit deferred continuation NEED(after_lsn=64)");
+        assert!(matches!(
+            deferred_need.body,
+            FrameBody::Need(ref n) if n.after_lsn == 64 && n.reason == NeedReason::MissingTail
+        ));
+    }
+
+    #[test]
+    fn b7_worker_blocks_discovery_and_higher_epoch_welcome_when_unsent_edits_exist() {
+        let doc = DocumentId(Uuid::from_u128(0xB701));
+        let mut bridge = CollabWorkerBridge::new(doc, PeerId(77), 1, 0);
+        let op1 = OperationId(Uuid::from_u128(0xB702));
+        bridge.track_local_pending_op(op1, Digest([0x77; 32]));
+
+        // 1. Even if caller passes discovery_zero_epoch=true, unsent edits MUST send epoch=1, NOT 0!
+        let hello_bytes = bridge
+            .start_session(
+                HelloPayload {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    peer: PeerId(77),
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                    last_lsn: 0,
+                    generation: 1,
+                    capabilities: 1,
+                },
+                1_000,
+                true,
+            )
+            .unwrap();
+        let hello_frame = decode_frame(&hello_bytes, Some(doc)).unwrap();
+        assert_eq!(
+            hello_frame.header.epoch, 1,
+            "B7: worker with unsent edits must NOT send epoch=0 discovery HELLO"
+        );
+
+        // 2. If server answers WELCOME on epoch=2 while epoch-1 edits are unsent, worker MUST NOT
+        //    silently adopt epoch 2 — it must enter Recovering / EpochResetPending and keep epoch 1!
+        let welcome_e2 = encode_frame(
+            doc,
+            2,
+            1,
+            &FrameBody::Welcome(WelcomePayload {
+                session: Uuid::from_u128(0xB703),
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                head_lsn: 5,
+                floor_lsn: 5,
+                vector: Vec::new(),
+                generation: 1,
+                limits: WireLimits::default(),
+                heartbeat_ms: 10_000,
+            }),
+        )
+        .unwrap();
+        let outs = bridge.on_binary_message(&welcome_e2, 1_100);
+        assert_eq!(
+            bridge.epoch(),
+            1,
+            "B7: worker must NOT silently adopt epoch 2 while epoch-1 edits are unsent"
+        );
+        assert_eq!(
+            bridge.state(),
+            SyncState::Recovering,
+            "B7: worker must enter Recovering state on higher-epoch WELCOME with unsent edits"
+        );
+        assert_eq!(
+            bridge.derive_status_label(),
+            SyncStatusLabel::EpochResetPending
+        );
+        assert!(
+            outs.iter().any(|o| matches!(
+                o,
+                WorkerBridgeOutput::Notice(n)
+                    if n.error_code == Some(WireErrorCode::StaleEpoch)
+                        && n.status_en == SyncStatusLabel::EpochResetPending.text(Locale::En)
+                        && n.status_ar == SyncStatusLabel::EpochResetPending.text(Locale::Ar)
+            )),
+            "B7: worker must emit EpochResetPending notice with StaleEpoch, got {outs:?}"
         );
     }
 }

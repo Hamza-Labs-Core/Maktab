@@ -343,6 +343,25 @@ pub trait OfflineJournal {
         max_engine_clock: u64,
     ) -> Result<(), JournalError>;
 
+    /// B2: Load persisted `(intent_index -> op_id)` recovery reapply mappings for `branch_id`.
+    fn load_recovery_reapply_map(
+        &self,
+        scope: JournalScope,
+        branch_id: Uuid,
+    ) -> Result<BTreeMap<u32, OperationId>, JournalError>;
+
+    /// B2: Atomically persist recovery-reapplied outbox entries TOGETHER with their
+    /// `(branch_id, intent_index) -> op_id` links and updated peer counters in ONE durable
+    /// transaction so a crash after commit never duplicates reapplied edits.
+    fn append_recovery_reapply_atomic(
+        &mut self,
+        scope: JournalScope,
+        branch_id: Uuid,
+        indexed_entries: &[(u32, OutboxEntry)],
+        peer_counter: u64,
+        max_engine_clock: u64,
+    ) -> Result<(), JournalError>;
+
     /// Update the state (`Acked`, `Confirmed`, `Isolated`) of a local outbox entry.
     fn update_outbox_state(
         &mut self,

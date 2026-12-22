@@ -85,23 +85,162 @@ self.onmessage = async (event) => {
       const opfsFiles = await journal.inspectRawBlobs();
       result = { opfsFiles, storageBackend: journal.storageBackend };
     } else if (op === "raceAppendAndReset") {
-      const pReset = journal
-        .commitEpochResetAtomic(
-          args.scope,
-          args.branch,
-          args.newEpoch,
-          args.newFloorLsn,
-          args.newPeer,
-          args.newCheckpoint
-        )
-        .then(() => ({ ok: true }))
-        .catch((e) => ({ ok: false, code: e?.code || "Unknown", message: e?.message || String(e) }));
-      const pAppend = journal
-        .appendOutboxAtomic(args.scope, args.concurrentEntry, args.peerCounter, args.maxEngineClock)
-        .then(() => ({ ok: true }))
-        .catch((e) => ({ ok: false, code: e?.code || "Unknown", message: e?.message || String(e) }));
-      const [resetRes, appendRes] = await Promise.all([pReset, pAppend]);
-      result = { resetRes, appendRes };
+      const order = args.order || "reset-first";
+      const makeReset = () =>
+        journal
+          .commitEpochResetAtomic(
+            args.scope,
+            args.branch,
+            args.newEpoch,
+            args.newFloorLsn,
+            args.newPeer,
+            args.newCheckpoint
+          )
+          .then(() => ({ ok: true }))
+          .catch((e) => ({ ok: false, code: e?.code || "Unknown", message: e?.message || String(e) }));
+      const makeAppend = () =>
+        journal
+          .appendOutboxAtomic(args.scope, args.concurrentEntry, args.peerCounter, args.maxEngineClock)
+          .then((res) => ({ ok: true, res }))
+          .catch((e) => ({ ok: false, code: e?.code || "Unknown", message: e?.message || String(e) }));
+      if (order === "append-first") {
+        const pAppend = makeAppend();
+        const pReset = makeReset();
+        const [appendRes, resetRes] = await Promise.all([pAppend, pReset]);
+        result = { resetRes, appendRes };
+      } else {
+        const pReset = makeReset();
+        const pAppend = makeAppend();
+        const [resetRes, appendRes] = await Promise.all([pReset, pAppend]);
+        result = { resetRes, appendRes };
+      }
+    } else if (op === "reapplyRecoverySelection") {
+      journal.failNextIdbCommit = Boolean(args.failNextIdbCommit);
+      result = await journal.reapplyRecoverySelectionAtomic(
+        args.scope,
+        args.branchId,
+        args.indexedEntries,
+        args.peerCounter,
+        args.maxEngineClock
+      );
+    } else if (op === "seedPopulatedLegacyV1Opfs") {
+      // Seed a REAL populated legacy v1 DB (no "blobs" store, no objRef.backend tags) with
+      // real AES-GCM encrypted blobs stored in OPFS so B3 tests an upgraded populated v1 DB!
+      const rawKey = new Uint8Array(args.key);
+      const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, [
+        "encrypt",
+        "decrypt",
+      ]);
+      const scope = args.scope;
+      const scopeKey = scope.accountId + "|" + scope.region + "|" + scope.docId;
+      const magic = new Uint8Array([0x4d, 0x4b, 0x53, 0x57]);
+      const sealLegacy = async (epoch, kind, seq, obj) => {
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const aad = new TextEncoder().encode(
+          "maktab.journal.v1|" + scope.accountId + "|" + scope.region + "|" + scope.docId + "|" + epoch + "|" + kind + "|" + seq
+        );
+        const plain = new TextEncoder().encode(JSON.stringify(obj));
+        const ct = new Uint8Array(
+          await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, cryptoKey, plain)
+        );
+        const out = new Uint8Array(magic.length + iv.length + ct.length);
+        out.set(magic, 0);
+        out.set(iv, magic.length);
+        out.set(ct, magic.length + iv.length);
+        return out;
+      };
+      const shaHex = async (bytes) => {
+        const dig = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        return Array.from(dig, (b) => b.toString(16).padStart(2, "0")).join("");
+      };
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle(args.opfsDirName, { create: true });
+      const writeOpfs = async (name, bytes) => {
+        const fh = await dir.getFileHandle(name, { create: true });
+        const sh = await fh.createSyncAccessHandle();
+        try {
+          sh.truncate(0);
+          sh.write(bytes, { at: 0 });
+          sh.flush();
+        } finally {
+          sh.close();
+        }
+        // Deliberately NO "backend" property (legacy v1 objRef shape)!
+        return { path: name, sha256: await shaHex(bytes), byteLen: bytes.byteLength };
+      };
+
+      const cpSealed = await sealLegacy(1, "checkpoint", 1, {
+        epoch: 1,
+        snapshot: "legacy-v1-cp:" + args.canary,
+        pending: null,
+      });
+      const cpRef = await writeOpfs("legacy-v1-cp.mks1", cpSealed);
+      const outEntry = {
+        epoch: 1,
+        localSeq: 1,
+        peerCounter: 1,
+        opId: "legacy-v1-op-1",
+        peer: 17,
+        text: args.canary,
+        state: "pending",
+      };
+      const outSealed = await sealLegacy(1, "outbox", 1, outEntry);
+      const outRef = await writeOpfs("legacy-v1-outbox.mks1", outSealed);
+
+      const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open(args.dbName, 1);
+        req.onupgradeneeded = () => {
+          const d = req.result;
+          if (!d.objectStoreNames.contains("docs")) d.createObjectStore("docs", { keyPath: "scopeKey" });
+          if (!d.objectStoreNames.contains("outbox")) {
+            const s = d.createObjectStore("outbox", { keyPath: ["scopeKey", "opId"] });
+            s.createIndex("byScope", "scopeKey", { unique: false });
+          }
+          if (!d.objectStoreNames.contains("remote_tail")) {
+            const s = d.createObjectStore("remote_tail", { keyPath: ["scopeKey", "lsn"] });
+            s.createIndex("byScope", "scopeKey", { unique: false });
+          }
+          if (!d.objectStoreNames.contains("recovery_branches")) {
+            const s = d.createObjectStore("recovery_branches", {
+              keyPath: ["scopeKey", "branchId"],
+            });
+            s.createIndex("byScope", "scopeKey", { unique: false });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(["docs", "outbox"], "readwrite");
+        tx.objectStore("docs").put({
+          scopeKey,
+          scope,
+          epoch: 1,
+          committedLsn: 1,
+          peer: 17,
+          peerCounter: 1,
+          maxEngineClock: 2,
+          writerLease: null,
+          leaseFence: 1,
+          leaseUntilMs: null,
+          checkpointEpoch: 1,
+          checkpointLsn: 1,
+          checkpointRef: cpRef,
+          pendingRef: null,
+          revoked: false,
+        });
+        tx.objectStore("outbox").put({
+          scopeKey,
+          opId: outEntry.opId,
+          epoch: 1,
+          localSeq: 1,
+          objRef: outRef,
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+      result = { ok: true };
     } else if (op === "close") {
       journal.close();
       result = { ok: true };
@@ -188,6 +327,21 @@ window.inspectRawIdbText = async (dbName) => {
   }
   db.close();
   return dumps.join("\\n");
+};
+window.inspectRawIdbStore = async (dbName, storeName) => {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open(dbName);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const tx = db.transaction([storeName], "readonly");
+  const rows = await new Promise((resolve, reject) => {
+    const r = tx.objectStore(storeName).getAll();
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+  db.close();
+  return rows;
 };
 window.createLegacyV1Db = async (dbName) => {
   await new Promise((resolve, reject) => {
@@ -680,11 +834,13 @@ test(
     assert.equal(stillIntact.result.epoch, 1);
     assert.equal(stillIntact.result.outbox.length, 2, "C10: uncaptured edit must survive aborted reset");
 
-    // C10 concurrent race: launch reset (capturing op-idb-1 + op-opfs-2) concurrently with append of op-race-3!
-    const race = await call("w_idb2", "raceAppendAndReset", {
+    // B4 queue order 1: `append` queued BEFORE `reset` -> append commits op-race-before under epoch 1,
+    // reset (capturing only earlier 2 ops) MUST abort with OutboxCoverageMismatch so op-race-before is never lost!
+    const raceAppendFirst = await call("w_idb2", "raceAppendAndReset", {
+      order: "append-first",
       scope,
       branch: {
-        branchId: "branch-race-1",
+        branchId: "branch-race-aborted",
         oldEpoch: 1,
         newEpoch: 2,
         createdAtMs: 9002,
@@ -698,50 +854,331 @@ test(
         epoch: 1,
         localSeq: 3,
         peerCounter: 3,
-        opId: "op-race-3",
+        opId: "op-race-before",
         peer: 11,
-        text: "concurrent-never-lost",
+        text: "concurrent-append-first",
       },
       peerCounter: 3,
       maxEngineClock: 3,
     });
-    assertOk(race, "raceAppendAndReset");
+    assertOk(raceAppendFirst, "B4: raceAppendAndReset (append-first)");
+    assert.equal(raceAppendFirst.result.appendRes.ok, true);
+    assert.equal(
+      raceAppendFirst.result.resetRes.ok,
+      false,
+      "B4: reset missing newly queued append MUST abort cleanly"
+    );
+    const afterAppendFirst = await call("w_idb2", "loadDoc", { scope });
+    assert.equal(afterAppendFirst.result.epoch, 1);
+    assert.equal(afterAppendFirst.result.peer, 11);
+    assert.equal(afterAppendFirst.result.outbox.length, 3);
+    assert.ok(afterAppendFirst.result.outbox.some((e: any) => e.opId === "op-race-before"));
+
+    // B4 queue order 2: `reset` queued BEFORE stale old-epoch `append` ->
+    // reset switches to epoch 2, peer 33; queued old-epoch append MUST NOT overwrite peer 33
+    // or insert an epoch-1 row into outbox, and MUST save op-race-after into recoveryBranches!
+    const raceResetFirst = await call("w_idb2", "raceAppendAndReset", {
+      order: "reset-first",
+      scope,
+      branch: {
+        branchId: "branch-race-committed",
+        oldEpoch: 1,
+        newEpoch: 2,
+        createdAtMs: 9003,
+        unsentOutbox: afterAppendFirst.result.outbox,
+      },
+      newEpoch: 2,
+      newFloorLsn: 5,
+      newPeer: 33,
+      newCheckpoint: { epoch: 2, snapshot: "e2", pending: null },
+      concurrentEntry: {
+        epoch: 1,
+        localSeq: 4,
+        peerCounter: 4,
+        opId: "op-race-after",
+        peer: 11,
+        text: "stale-queued-saved-to-recovery",
+      },
+      peerCounter: 4,
+      maxEngineClock: 4,
+    });
+    assertOk(raceResetFirst, "B4: raceAppendAndReset (reset-first)");
+    assert.equal(raceResetFirst.result.resetRes.ok, true);
+    assert.equal(raceResetFirst.result.appendRes.ok, true);
     const afterRace = await call("w_idb2", "loadDoc", { scope });
     assertOk(afterRace, "afterRace.loadDoc");
-    const inOutbox = afterRace.result.outbox.some((e: any) => e.opId === "op-race-3");
-    const inBranches = afterRace.result.recoveryBranches.some((b: any) =>
-      (b.unsentOutbox || []).some((e: any) => e.opId === "op-race-3")
+    assert.equal(afterRace.result.epoch, 2, "B4: epoch must remain 2 after stale append");
+    assert.equal(
+      afterRace.result.peer,
+      33,
+      "B4: queued old-epoch append MUST NOT overwrite new peer 33 back to 11!"
     );
-    assert.ok(
-      !race.result.appendRes.ok || inOutbox || inBranches,
-      `C10: confirmed concurrent edit op-race-3 was silently deleted by reset! race=${JSON.stringify(race.result)} after=${JSON.stringify(afterRace.result)}`
+    assert.equal(
+      afterRace.result.peerCounter,
+      0,
+      "B4: queued old-epoch append MUST NOT pollute new epoch peerCounter!"
+    );
+    assert.equal(
+      afterRace.result.outbox.length,
+      0,
+      "B4: stale old-epoch append MUST NOT enter new-epoch outbox!"
+    );
+    const savedInRecovery = afterRace.result.recoveryBranches.some((b: any) =>
+      (b.unsentOutbox || []).some((e: any) => e.opId === "op-race-after")
+    );
+    assert.equal(
+      savedInRecovery,
+      true,
+      `B4: queued old-epoch append op-race-after MUST be saved to recoveryBranches! after=${JSON.stringify(afterRace.result)}`
     );
 
-    // C1 (browser): duplicate branchId MUST be rejected, never silently overwrite earlier branch!
-    if (afterRace.result.recoveryBranches.length > 0) {
-      const existingId = afterRace.result.recoveryBranches[0].branchId;
-      const dupBranch = await call("w_idb2", "commitEpochReset", {
-        scope,
-        branch: {
-          branchId: existingId,
-          oldEpoch: afterRace.result.epoch,
-          newEpoch: afterRace.result.epoch + 1,
-          createdAtMs: 9999,
-          unsentOutbox: afterRace.result.outbox,
-        },
+    // C1 (browser): UNCONDITIONAL duplicate branchId rejection assertion!
+    assert.ok(
+      afterRace.result.recoveryBranches.length >= 2,
+      "expected both reset branch and stale-append recovery branch"
+    );
+    const existingId = afterRace.result.recoveryBranches[0].branchId;
+    const dupBranch = await call("w_idb2", "commitEpochReset", {
+      scope,
+      branch: {
+        branchId: existingId,
+        oldEpoch: afterRace.result.epoch,
         newEpoch: afterRace.result.epoch + 1,
-        newFloorLsn: 20,
-        newPeer: 44,
-        newCheckpoint: { epoch: afterRace.result.epoch + 1, snapshot: "e3", pending: null },
-      });
-      assert.equal(
-        dupBranch.ok,
-        false,
-        "C1 (browser): duplicate recovery branchId must be rejected instead of overwriting"
-      );
-    }
+        createdAtMs: 9999,
+        unsentOutbox: afterRace.result.outbox,
+      },
+      newEpoch: afterRace.result.epoch + 1,
+      newFloorLsn: 20,
+      newPeer: 44,
+      newCheckpoint: { epoch: afterRace.result.epoch + 1, snapshot: "e3", pending: null },
+    });
+    assert.equal(
+      dupBranch.ok,
+      false,
+      "C1 (browser): duplicate recovery branchId must be rejected instead of overwriting"
+    );
 
     await call("w_idb2", "close");
     await page.evaluate(() => (window as any).killWorker("w_idb2"));
   }
 );
+
+test(
+  "B3: populated v1 IndexedDB upgrade probes both backends, verifies contents, and persists discovered backend tag",
+  async (t) => {
+    const origin = await serveHarness(t);
+    const userDataDir = mkdtempSync(join(tmpdir(), "maktab-journal-b3-"));
+    const context = await chromium.launchPersistentContext(userDataDir);
+    t.after(async () => {
+      await context.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    });
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(origin);
+
+    const dbName = `maktab.collab.b3.${Date.now()}`;
+    const opfsDirName = `maktab-opfs-b3-${Date.now()}`;
+    const key = Array.from({ length: 32 }, (_, i) => (0x41 + i) & 0xff);
+    const scope = {
+      accountId: "00000000-0000-0000-0000-00000000b301",
+      region: "me-ksa",
+      docId: "00000000-0000-0000-0000-00000000b302",
+    };
+    const canary = "B3_LEGACY_V1_OPFS_محتوى_قديم";
+
+    const call = (name: string, op: string, args: Record<string, unknown> = {}) =>
+      page.evaluate(({ n, o, a }) => (window as any).callWorker(n, o, a), {
+        n: name,
+        o: op,
+        a: args,
+      });
+    const assertOk = (res: any, label: string) => {
+      assert.equal(res.ok, true, `${label} failed: ${JSON.stringify(res.error ?? res)}`);
+    };
+
+    // 1. Seed a REAL populated legacy v1 IndexedDB database whose rows have NO objRef.backend
+    //    and whose encrypted blobs live in OPFS.
+    await page.evaluate(() => (window as any).spawnWorker("seeder"));
+    assertOk(
+      await call("seeder", "seedPopulatedLegacyV1Opfs", {
+        dbName,
+        opfsDirName,
+        key,
+        scope,
+        canary,
+      }),
+      "seedPopulatedLegacyV1Opfs"
+    );
+    await page.evaluate(() => (window as any).killWorker("seeder"));
+
+    // 2. Open journal in "indexeddb-blobs" mode (today's backend != OPFS!) upgrading v1 -> v3.
+    await page.evaluate(() => (window as any).spawnWorker("reader"));
+    const opened = await call("reader", "open", {
+      key,
+      options: { dbName, opfsDirName, forceBackend: "indexeddb-blobs" },
+    });
+    assertOk(opened, "B3: open upgraded populated v1 DB");
+    assert.equal(opened.result.storageBackend, "indexeddb-blobs");
+
+    // 3. loadDoc MUST probe both backends, verify SHA-256 + AES-GCM, decrypt canary, AND
+    //    persist `backend: "opfs"` back onto the IDB rows!
+    const loaded = await call("reader", "loadDoc", { scope });
+    assertOk(loaded, "B3: loadDoc on upgraded populated v1 DB");
+    assert.equal(loaded.result.committedCheckpoint.snapshot, `legacy-v1-cp:${canary}`);
+    assert.equal(loaded.result.outbox.length, 1);
+    assert.equal(loaded.result.outbox[0].text, canary);
+
+    const rawDocs = await page.evaluate(
+      ({ d, s }) => (window as any).inspectRawIdbStore(d, s),
+      { d: dbName, s: "docs" }
+    );
+    const rawOutbox = await page.evaluate(
+      ({ d, s }) => (window as any).inspectRawIdbStore(d, s),
+      { d: dbName, s: "outbox" }
+    );
+    assert.equal(
+      rawDocs[0].checkpointRef.backend,
+      "opfs",
+      `B3: discovered backend must be persisted onto docs.checkpointRef, got ${JSON.stringify(rawDocs[0].checkpointRef)}`
+    );
+    assert.equal(
+      rawOutbox[0].objRef.backend,
+      "opfs",
+      `B3: discovered backend must be persisted onto outbox.objRef, got ${JSON.stringify(rawOutbox[0].objRef)}`
+    );
+
+    await call("reader", "close");
+    await page.evaluate(() => (window as any).killWorker("reader"));
+  }
+);
+
+for (const engine of [chromium, firefox, webkit]) {
+  const browserName = engine.name();
+  test(
+    `B2 (${browserName}): recovery reapply persists (branchId, intentIndex) -> opId across worker kill for same and overlapping selections`,
+    async (t) => {
+      const origin = await serveHarness(t);
+      const userDataDir = mkdtempSync(join(tmpdir(), `maktab-journal-b2-${browserName}-`));
+      const context = await engine.launchPersistentContext(userDataDir);
+      t.after(async () => {
+        await context.close();
+        rmSync(userDataDir, { recursive: true, force: true });
+      });
+      const page = context.pages()[0] ?? (await context.newPage());
+      await page.goto(origin);
+
+      const dbName = `maktab.collab.b2.${browserName}.${Date.now()}`;
+      const opfsDirName = `maktab-opfs-b2-${browserName}-${Date.now()}`;
+      const key = Array.from({ length: 32 }, (_, i) => (0x62 + i) & 0xff);
+      const scope = {
+        accountId: "00000000-0000-0000-0000-00000000b201",
+        region: "me-ksa",
+        docId: "00000000-0000-0000-0000-00000000b202",
+      };
+      const call = (name: string, op: string, args: Record<string, unknown> = {}) =>
+        page.evaluate(({ n, o, a }) => (window as any).callWorker(n, o, a), {
+          n: name,
+          o: op,
+          a: args,
+        });
+      const assertOk = (res: any, label: string) => {
+        assert.equal(
+          res.ok,
+          true,
+          `${browserName} ${label} failed: ${JSON.stringify(res.error ?? res)}`
+        );
+      };
+
+      await page.evaluate(() => (window as any).spawnWorker("w1"));
+      assertOk(await call("w1", "open", { key, options: { dbName, opfsDirName } }), "w1.open");
+      assertOk(await call("w1", "acquireLease", { scope, leaseId: "b2-l1" }), "w1.acquireLease");
+
+      const first = await call("w1", "reapplyRecoverySelection", {
+        scope,
+        branchId: "branch-b2-1",
+        indexedEntries: [
+          {
+            intentIndex: 0,
+            entry: { epoch: 2, localSeq: 1, peerCounter: 1, opId: "op-re-0", peer: 22, text: "A" },
+          },
+          {
+            intentIndex: 1,
+            entry: { epoch: 2, localSeq: 2, peerCounter: 2, opId: "op-re-1", peer: 22, text: "B" },
+          },
+        ],
+        peerCounter: 2,
+        maxEngineClock: 2,
+      });
+      assertOk(first, "B2: initial reapply [0, 1]");
+      assert.equal(first.result.appliedCount, 2);
+      assert.equal(first.result.reusedCount, 0);
+
+      // Kill worker immediately after commit (simulating crash before caller receives response!).
+      await page.evaluate(() => (window as any).killWorker("w1"));
+      await page.reload();
+      await page.evaluate(() => (window as any).spawnWorker("w2"));
+      assertOk(await call("w2", "open", { key, options: { dbName, opfsDirName } }), "w2.open");
+      assertOk(await call("w2", "acquireLease", { scope, leaseId: "b2-l2" }), "w2.acquireLease");
+
+      // 1. Reapply SAME selection [0, 1] with fresh candidate opIds -> MUST return original opIds, 0 new rows!
+      const sameRetry = await call("w2", "reapplyRecoverySelection", {
+        scope,
+        branchId: "branch-b2-1",
+        indexedEntries: [
+          {
+            intentIndex: 0,
+            entry: { epoch: 2, localSeq: 3, peerCounter: 3, opId: "op-dup-0", peer: 22, text: "A" },
+          },
+          {
+            intentIndex: 1,
+            entry: { epoch: 2, localSeq: 4, peerCounter: 4, opId: "op-dup-1", peer: 22, text: "B" },
+          },
+        ],
+        peerCounter: 4,
+        maxEngineClock: 4,
+      });
+      assertOk(sameRetry, "B2: retry same selection [0, 1]");
+      assert.equal(sameRetry.result.appliedCount, 0);
+      assert.equal(sameRetry.result.reusedCount, 2);
+      assert.deepEqual(
+        sameRetry.result.results.map((r: any) => r.opId),
+        ["op-re-0", "op-re-1"]
+      );
+
+      // 2. Reapply OVERLAPPING selection [1, 2] -> index 1 reuses "op-re-1", ONLY index 2 is applied!
+      const overlap = await call("w2", "reapplyRecoverySelection", {
+        scope,
+        branchId: "branch-b2-1",
+        indexedEntries: [
+          {
+            intentIndex: 1,
+            entry: { epoch: 2, localSeq: 5, peerCounter: 5, opId: "op-dup-1b", peer: 22, text: "B" },
+          },
+          {
+            intentIndex: 2,
+            entry: { epoch: 2, localSeq: 6, peerCounter: 3, opId: "op-re-2", peer: 22, text: "C" },
+          },
+        ],
+        peerCounter: 3,
+        maxEngineClock: 3,
+      });
+      assertOk(overlap, "B2: overlapping selection [1, 2]");
+      assert.equal(overlap.result.appliedCount, 1);
+      assert.equal(overlap.result.reusedCount, 1);
+      assert.deepEqual(
+        overlap.result.results.map((r: any) => r.opId),
+        ["op-re-1", "op-re-2"]
+      );
+
+      const loaded = await call("w2", "loadDoc", { scope });
+      assertOk(loaded, "B2: loadDoc");
+      assert.deepEqual(
+        loaded.result.outbox.map((e: any) => e.opId),
+        ["op-re-0", "op-re-1", "op-re-2"]
+      );
+
+      await call("w2", "close");
+      await page.evaluate(() => (window as any).killWorker("w2"));
+    }
+  );
+}

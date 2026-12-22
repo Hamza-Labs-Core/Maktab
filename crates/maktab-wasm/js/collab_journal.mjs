@@ -16,7 +16,7 @@
  */
 
 const DB_NAME = "maktab.collab.journal.v1";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const OPFS_DIR_NAME = "maktab-collab-opfs";
 const LEASE_TTL_MS = 15_000;
 const ENVELOPE_MAGIC = new Uint8Array([0x4d, 0x4b, 0x53, 0x57]); // "MKSW"
@@ -151,6 +151,13 @@ function openDatabase(dbName = DB_NAME) {
       }
       if (!db.objectStoreNames.contains("blobs")) {
         db.createObjectStore("blobs", { keyPath: "path" });
+      }
+      if (!db.objectStoreNames.contains("recovery_reapplies")) {
+        const store = db.createObjectStore("recovery_reapplies", {
+          keyPath: ["scopeKey", "branchId", "intentIndex"],
+        });
+        store.createIndex("byBranch", ["scopeKey", "branchId"], { unique: false });
+        store.createIndex("byScope", "scopeKey", { unique: false });
       }
     };
     req.onerror = () => {
@@ -517,19 +524,47 @@ export class BrowserIndexedDbOpfsJournal {
     return idbBlobWriteImmutableVerified(this.db, fileName, bytes);
   }
 
+  async _readBlobWithDiscovery(objRef) {
+    if (objRef.backend === "indexeddb-blobs") {
+      return { bytes: await idbBlobReadVerified(this.db, objRef), discoveredBackend: null };
+    }
+    if (objRef.backend === "opfs") {
+      if (!this.opfsDir) {
+        throw new JournalError(
+          "StorageUnavailable",
+          `blob ${objRef.path} requires OPFS which is unavailable in this browser window`,
+          JOURNAL_UNAVAILABLE_MESSAGES
+        );
+      }
+      return { bytes: await opfsReadVerified(this.opfsDir, objRef), discoveredBackend: null };
+    }
+    // B3: Legacy v1 metadata row with no `backend` tag — probe BOTH backends, verify exact
+    // length + SHA-256, and report the discovered backend so `loadDoc` persists it back!
+    if (this.opfsDir) {
+      try {
+        const bytes = await opfsReadVerified(this.opfsDir, objRef);
+        return { bytes, discoveredBackend: "opfs" };
+      } catch {
+        // Not found or mismatched in OPFS; fall through to IndexedDB blobs store.
+      }
+    }
+    if (this.db.objectStoreNames.contains("blobs")) {
+      try {
+        const bytes = await idbBlobReadVerified(this.db, objRef);
+        return { bytes, discoveredBackend: "indexeddb-blobs" };
+      } catch {
+        // Not found in IndexedDB blobs either.
+      }
+    }
+    throw new JournalError(
+      "CorruptStorage",
+      `legacy blob ${objRef.path} not found or failed digest verification in any storage backend`
+    );
+  }
+
   async _readBlob(objRef) {
-    const backend = objRef.backend || (this.opfsDir ? "opfs" : "indexeddb-blobs");
-    if (backend === "indexeddb-blobs") {
-      return idbBlobReadVerified(this.db, objRef);
-    }
-    if (!this.opfsDir) {
-      throw new JournalError(
-        "StorageUnavailable",
-        `blob ${objRef.path} requires OPFS which is unavailable in this browser window`,
-        JOURNAL_UNAVAILABLE_MESSAGES
-      );
-    }
-    return opfsReadVerified(this.opfsDir, objRef);
+    const { bytes } = await this._readBlobWithDiscovery(objRef);
+    return bytes;
   }
 
   async _deleteBlobRefQuiet(objRef) {
@@ -693,6 +728,7 @@ export class BrowserIndexedDbOpfsJournal {
             epoch: 1,
             committedLsn: 0,
             peer: 2,
+            peerInitialized: false,
             peerCounter: 0,
             maxEngineClock: 0,
             writerLease: leaseId,
@@ -741,6 +777,71 @@ export class BrowserIndexedDbOpfsJournal {
   async appendOutboxAtomic(scope, entry, peerCounter, maxEngineClock) {
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
+      // B4: Check current epoch & peer before mutating. If an epoch reset already committed
+      // (or peer changed on an initialized doc), NEVER overwrite the new epoch's peer/counters
+      // or insert stale-epoch entries into live outbox — save the edit to recovery instead!
+      const peekTx = this.db.transaction(["docs"], "readonly");
+      const peekDone = idbTxDone(peekTx);
+      peekDone.catch(() => {});
+      const peekDoc = await idbReq(peekTx.objectStore("docs").get(scopeKey));
+      await peekDone;
+      this._verifyFencedInTx(peekDoc, scopeKey);
+
+      const peerInitialized = Boolean(
+        peekDoc &&
+          (peekDoc.peerInitialized ||
+            peekDoc.epoch > 1 ||
+            (peekDoc.peerCounter || 0) > 0)
+      );
+      const isStaleAppend = Boolean(
+        peekDoc &&
+          (entry.epoch < peekDoc.epoch || (peerInitialized && entry.peer !== peekDoc.peer))
+      );
+
+      if (isStaleAppend) {
+        const branchId = `stale-append-${entry.opId}-${toHex(
+          crypto.getRandomValues(new Uint8Array(6))
+        )}`;
+        const createdAtMs = Date.now();
+        const recoveryBranch = {
+          branchId,
+          oldEpoch: entry.epoch,
+          newEpoch: peekDoc.epoch,
+          createdAtMs,
+          unsentOutbox: [entry],
+        };
+        const branchPlain = new TextEncoder().encode(JSON.stringify(recoveryBranch));
+        const branchSealed = await sealBlob(
+          this.cryptoKey,
+          scope,
+          entry.epoch,
+          "recovery",
+          createdAtMs,
+          branchPlain
+        );
+        const branchRef = await this._writeBlob(this._allocFileName("recovery"), branchSealed);
+
+        if (this.failNextIdbCommit) {
+          this.failNextIdbCommit = false;
+          throw new JournalError("IoFailed", "injected IndexedDB commit failure");
+        }
+
+        const tx = this.db.transaction(["docs", "recovery_branches"], "readwrite");
+        const txDone = idbTxDone(tx);
+        txDone.catch(() => {});
+        const doc = await idbReq(tx.objectStore("docs").get(scopeKey));
+        this._verifyFencedInTx(doc, scopeKey);
+        tx.objectStore("recovery_branches").add({
+          scopeKey,
+          branchId,
+          oldEpoch: entry.epoch,
+          createdAtMs,
+          objRef: branchRef,
+        });
+        await txDone;
+        return { savedToRecovery: true, branchId, objRef: branchRef };
+      }
+
       const plain = new TextEncoder().encode(JSON.stringify(entry));
       const sealed = await sealBlob(
         this.cryptoKey,
@@ -765,7 +866,19 @@ export class BrowserIndexedDbOpfsJournal {
       const doc = await idbReq(docs.get(scopeKey));
       this._verifyFencedInTx(doc, scopeKey);
 
+      const txPeerInitialized = Boolean(
+        doc.peerInitialized || doc.epoch > 1 || (doc.peerCounter || 0) > 0
+      );
+      if (entry.epoch !== doc.epoch || (txPeerInitialized && entry.peer !== doc.peer)) {
+        tx.abort();
+        throw new JournalError(
+          "StaleEpoch",
+          "document epoch or peer changed before outbox append committed"
+        );
+      }
+
       doc.peer = entry.peer;
+      doc.peerInitialized = true;
       doc.peerCounter = Math.max(doc.peerCounter || 0, peerCounter);
       doc.maxEngineClock = Math.max(doc.maxEngineClock || 0, maxEngineClock);
       docs.put(doc);
@@ -778,6 +891,135 @@ export class BrowserIndexedDbOpfsJournal {
       });
       await txDone;
       return objRef;
+    });
+  }
+
+  /**
+   * B2: Atomically reapply selected recovery intents bound to `(branchId, intentIndex) -> opId`.
+   * Re-running the same selection after a crash returns the stored opIds with zero new outbox
+   * entries; an overlapping selection applies ONLY the previously unapplied indices.
+   */
+  async reapplyRecoverySelectionAtomic(
+    scope,
+    branchId,
+    indexedEntries,
+    peerCounter,
+    maxEngineClock
+  ) {
+    const scopeKey = scopeKeyOf(scope);
+    return this._withDocMutationLock(scopeKey, async () => {
+      const rtx = this.db.transaction(["docs", "recovery_reapplies"], "readonly");
+      const rtxDone = idbTxDone(rtx);
+      rtxDone.catch(() => {});
+      const [peekDoc, existingRows] = await Promise.all([
+        idbReq(rtx.objectStore("docs").get(scopeKey)),
+        idbReq(rtx.objectStore("recovery_reapplies").index("byBranch").getAll([scopeKey, branchId])),
+      ]);
+      await rtxDone;
+      this._verifyFencedInTx(peekDoc, scopeKey);
+
+      const existingMap = new Map(existingRows.map((r) => [r.intentIndex, r.opId]));
+      const seenInCall = new Set();
+      const prepared = [];
+      for (const item of indexedEntries) {
+        if (seenInCall.has(item.intentIndex)) continue;
+        seenInCall.add(item.intentIndex);
+        if (existingMap.has(item.intentIndex)) {
+          prepared.push({
+            intentIndex: item.intentIndex,
+            existingOpId: existingMap.get(item.intentIndex),
+          });
+        } else {
+          const entry = item.entry;
+          const plain = new TextEncoder().encode(JSON.stringify(entry));
+          const sealed = await sealBlob(
+            this.cryptoKey,
+            scope,
+            entry.epoch,
+            "outbox",
+            entry.localSeq,
+            plain
+          );
+          const objRef = await this._writeBlob(this._allocFileName("outbox"), sealed);
+          prepared.push({ intentIndex: item.intentIndex, entry, objRef });
+        }
+      }
+
+      if (this.failNextIdbCommit) {
+        this.failNextIdbCommit = false;
+        throw new JournalError("IoFailed", "injected IndexedDB reapply failure");
+      }
+
+      const tx = this.db.transaction(["docs", "outbox", "recovery_reapplies"], "readwrite");
+      const txDone = idbTxDone(tx);
+      txDone.catch(() => {});
+      const docs = tx.objectStore("docs");
+      const outbox = tx.objectStore("outbox");
+      const reapplies = tx.objectStore("recovery_reapplies");
+      const doc = await idbReq(docs.get(scopeKey));
+      this._verifyFencedInTx(doc, scopeKey);
+
+      const liveRows = await idbReq(reapplies.index("byBranch").getAll([scopeKey, branchId]));
+      const liveMap = new Map(liveRows.map((r) => [r.intentIndex, r.opId]));
+
+      const results = [];
+      const unusedRefs = [];
+      let appliedCount = 0;
+      let reusedCount = 0;
+      let maxCounter = doc.peerCounter || 0;
+      const maxClock = doc.maxEngineClock || 0;
+
+      for (const item of prepared) {
+        const priorOpId = liveMap.get(item.intentIndex);
+        if (priorOpId !== undefined) {
+          if (item.objRef) unusedRefs.push(item.objRef);
+          results.push({ intentIndex: item.intentIndex, opId: priorOpId, reused: true });
+          reusedCount += 1;
+          continue;
+        }
+        const entry = item.entry;
+        const txPeerInitialized = Boolean(
+          doc.peerInitialized || doc.epoch > 1 || (doc.peerCounter || 0) > 0
+        );
+        if (entry.epoch < doc.epoch || (txPeerInitialized && entry.peer !== doc.peer)) {
+          tx.abort();
+          throw new JournalError(
+            "StaleEpoch",
+            "reapply entry epoch or peer does not match current document"
+          );
+        }
+        doc.peer = entry.peer;
+        doc.peerInitialized = true;
+        maxCounter = Math.max(maxCounter, entry.peerCounter || 0);
+        outbox.put({
+          scopeKey,
+          opId: entry.opId,
+          epoch: entry.epoch,
+          localSeq: entry.localSeq,
+          objRef: item.objRef,
+        });
+        reapplies.add({
+          scopeKey,
+          branchId,
+          intentIndex: item.intentIndex,
+          opId: entry.opId,
+        });
+        liveMap.set(item.intentIndex, entry.opId);
+        results.push({ intentIndex: item.intentIndex, opId: entry.opId, reused: false });
+        appliedCount += 1;
+      }
+
+      if (appliedCount > 0) {
+        doc.peerCounter = Math.max(maxCounter, peerCounter || 0);
+        doc.maxEngineClock = Math.max(maxClock, maxEngineClock || 0);
+        docs.put(doc);
+      }
+
+      await txDone;
+      for (const ref of unusedRefs) {
+        await this._deleteBlobRefQuiet(ref);
+      }
+      return { results, appliedCount, reusedCount };
     });
   }
 
@@ -943,6 +1185,7 @@ export class BrowserIndexedDbOpfsJournal {
       doc.epoch = newEpoch;
       doc.committedLsn = newFloorLsn;
       doc.peer = newPeer;
+      doc.peerInitialized = true;
       doc.peerCounter = 0;
       doc.maxEngineClock = 0;
       doc.checkpointEpoch = newEpoch;
@@ -974,9 +1217,16 @@ export class BrowserIndexedDbOpfsJournal {
       return null;
     }
 
+    let docMutated = false;
+    const updatedOutboxRows = [];
+    const updatedTailRows = [];
+    const updatedBranchRows = [];
+
     let committedCheckpoint = null;
     if (doc.checkpointRef) {
-      const sealed = await this._readBlob(doc.checkpointRef);
+      const { bytes: sealed, discoveredBackend } = await this._readBlobWithDiscovery(
+        doc.checkpointRef
+      );
       const plain = await openBlob(
         this.cryptoKey,
         scope,
@@ -985,9 +1235,14 @@ export class BrowserIndexedDbOpfsJournal {
         doc.checkpointLsn,
         sealed
       );
+      if (discoveredBackend) {
+        doc.checkpointRef = { ...doc.checkpointRef, backend: discoveredBackend };
+        docMutated = true;
+      }
       committedCheckpoint = JSON.parse(new TextDecoder().decode(plain));
       if (doc.pendingRef) {
-        const pSealed = await this._readBlob(doc.pendingRef);
+        const { bytes: pSealed, discoveredBackend: pDiscovered } =
+          await this._readBlobWithDiscovery(doc.pendingRef);
         const pPlain = await openBlob(
           this.cryptoKey,
           scope,
@@ -996,6 +1251,10 @@ export class BrowserIndexedDbOpfsJournal {
           doc.checkpointLsn,
           pSealed
         );
+        if (pDiscovered) {
+          doc.pendingRef = { ...doc.pendingRef, backend: pDiscovered };
+          docMutated = true;
+        }
         committedCheckpoint.pending = new TextDecoder().decode(pPlain);
       }
     }
@@ -1003,7 +1262,7 @@ export class BrowserIndexedDbOpfsJournal {
     outboxRows.sort((a, b) => a.epoch - b.epoch || a.localSeq - b.localSeq);
     const outbox = [];
     for (const row of outboxRows) {
-      const sealed = await this._readBlob(row.objRef);
+      const { bytes: sealed, discoveredBackend } = await this._readBlobWithDiscovery(row.objRef);
       const plain = await openBlob(
         this.cryptoKey,
         scope,
@@ -1012,21 +1271,33 @@ export class BrowserIndexedDbOpfsJournal {
         row.localSeq,
         sealed
       );
+      if (discoveredBackend) {
+        updatedOutboxRows.push({
+          ...row,
+          objRef: { ...row.objRef, backend: discoveredBackend },
+        });
+      }
       outbox.push(JSON.parse(new TextDecoder().decode(plain)));
     }
 
     tailRows.sort((a, b) => a.lsn - b.lsn);
     const remoteTail = [];
     for (const row of tailRows) {
-      const sealed = await this._readBlob(row.objRef);
+      const { bytes: sealed, discoveredBackend } = await this._readBlobWithDiscovery(row.objRef);
       const plain = await openBlob(this.cryptoKey, scope, row.epoch, "remote", row.lsn, sealed);
+      if (discoveredBackend) {
+        updatedTailRows.push({
+          ...row,
+          objRef: { ...row.objRef, backend: discoveredBackend },
+        });
+      }
       remoteTail.push(JSON.parse(new TextDecoder().decode(plain)));
     }
 
     branchRows.sort((a, b) => a.createdAtMs - b.createdAtMs);
     const recoveryBranches = [];
     for (const row of branchRows) {
-      const sealed = await this._readBlob(row.objRef);
+      const { bytes: sealed, discoveredBackend } = await this._readBlobWithDiscovery(row.objRef);
       const plain = await openBlob(
         this.cryptoKey,
         scope,
@@ -1035,7 +1306,72 @@ export class BrowserIndexedDbOpfsJournal {
         row.createdAtMs,
         sealed
       );
+      if (discoveredBackend) {
+        updatedBranchRows.push({
+          ...row,
+          objRef: { ...row.objRef, backend: discoveredBackend },
+        });
+      }
       recoveryBranches.push(JSON.parse(new TextDecoder().decode(plain)));
+    }
+
+    // B3: Persist any newly discovered legacy v1 backend tags back to IndexedDB after
+    // both digest verification AND authenticated decryption succeeded!
+    if (
+      docMutated ||
+      updatedOutboxRows.length > 0 ||
+      updatedTailRows.length > 0 ||
+      updatedBranchRows.length > 0
+    ) {
+      const wtx = this.db.transaction(
+        ["docs", "outbox", "remote_tail", "recovery_branches"],
+        "readwrite"
+      );
+      const wtxDone = idbTxDone(wtx);
+      wtxDone.catch(() => {});
+      if (docMutated) {
+        const curDoc = await idbReq(wtx.objectStore("docs").get(scopeKey));
+        if (curDoc) {
+          if (
+            curDoc.checkpointRef &&
+            doc.checkpointRef &&
+            curDoc.checkpointRef.path === doc.checkpointRef.path &&
+            !curDoc.checkpointRef.backend
+          ) {
+            curDoc.checkpointRef = { ...curDoc.checkpointRef, backend: doc.checkpointRef.backend };
+          }
+          if (
+            curDoc.pendingRef &&
+            doc.pendingRef &&
+            curDoc.pendingRef.path === doc.pendingRef.path &&
+            !curDoc.pendingRef.backend
+          ) {
+            curDoc.pendingRef = { ...curDoc.pendingRef, backend: doc.pendingRef.backend };
+          }
+          wtx.objectStore("docs").put(curDoc);
+        }
+      }
+      for (const row of updatedOutboxRows) {
+        const cur = await idbReq(wtx.objectStore("outbox").get([scopeKey, row.opId]));
+        if (cur && cur.objRef && cur.objRef.path === row.objRef.path && !cur.objRef.backend) {
+          wtx.objectStore("outbox").put({ ...cur, objRef: row.objRef });
+        }
+      }
+      for (const row of updatedTailRows) {
+        const cur = await idbReq(wtx.objectStore("remote_tail").get([scopeKey, row.lsn]));
+        if (cur && cur.objRef && cur.objRef.path === row.objRef.path && !cur.objRef.backend) {
+          wtx.objectStore("remote_tail").put({ ...cur, objRef: row.objRef });
+        }
+      }
+      for (const row of updatedBranchRows) {
+        const cur = await idbReq(
+          wtx.objectStore("recovery_branches").get([scopeKey, row.branchId])
+        );
+        if (cur && cur.objRef && cur.objRef.path === row.objRef.path && !cur.objRef.backend) {
+          wtx.objectStore("recovery_branches").put({ ...cur, objRef: row.objRef });
+        }
+      }
+      await wtxDone;
     }
 
     return {

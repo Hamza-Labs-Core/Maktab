@@ -4252,3 +4252,246 @@ fn a2_b8_b9_typed_undo_redo_survives_interleaved_edits_split_ranges_reconnect_co
             == Some("true")));
     }
 }
+
+#[test]
+fn b2_recovery_reapply_crash_after_commit_is_idempotent_for_same_and_overlapping_selection_both_engines(
+) {
+    for (seed, codec) in [(420u128, Codec::LoroV1), (421u128, Codec::YrsV1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join(format!("b2-{seed}.sqlite"));
+        let sc = test_scope(seed);
+        let manifest = Digest([0xB2; 32]);
+        let mut reg = PeerRegistry::new();
+        let lease1 = reg
+            .allocate_exclusive(sc.doc_id, format!("b2-w1-{seed}"))
+            .unwrap();
+        let peer = lease1.peer();
+
+        let j1 =
+            SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+        let mut c1 = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xB200 + seed),
+            caps(),
+            lease1,
+            j1,
+        )
+        .unwrap();
+
+        let p_node = EntityId(Uuid::from_u128(0xEB20 + seed));
+        c1.apply_local_edit(
+            editor_origin(sc, peer),
+            Intent::CreateNode {
+                id: p_node,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+
+        let branch_id = Uuid::from_u128(0xB299_0000 + seed);
+        let intents = vec![
+            Intent::TextInsert {
+                target: p_node,
+                pos: 0,
+                text: String::from("A"),
+            },
+            Intent::TextInsert {
+                target: p_node,
+                pos: 1,
+                text: String::from("B"),
+            },
+            Intent::TextInsert {
+                target: p_node,
+                pos: 2,
+                text: String::from("C"),
+            },
+        ];
+
+        // 1. Commit selection [0, 1] ("A", "B") durably bound to `branch_id`, then simulate
+        //    crash before caller learns the result (close + reopen fresh SqliteJournal & SyncClient).
+        let ops_1 = c1
+            .reapply_recovered_branch_selection(
+                branch_id,
+                DocumentRole::Editor,
+                vec![(0, intents[0].clone()), (1, intents[1].clone())],
+            )
+            .expect("initial reapply of [0, 1]");
+        assert_eq!(ops_1.len(), 2);
+        let outbox_after_1 = c1.outbox().len();
+        let ctr_after = c1.peer_counter();
+        let _ = c1.close(&mut reg);
+
+        // 2. Reopen fresh SqliteJournal + SyncClient: retry SAME selection [0, 1] -> MUST return
+        //    exact stored op_ids with ZERO new outbox rows and text == "AB"!
+        let lease2 = reg
+            .claim_existing(sc.doc_id, peer, ctr_after, format!("b2-w2-{seed}"))
+            .unwrap();
+        let j2 =
+            SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+        let mut c2 = SyncClient::open(
+            sc,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xB210 + seed),
+            caps(),
+            lease2,
+            j2,
+        )
+        .unwrap();
+        let ops_same = c2
+            .reapply_recovered_branch_selection(
+                branch_id,
+                DocumentRole::Editor,
+                vec![(0, intents[0].clone()), (1, intents[1].clone())],
+            )
+            .expect("retry of same selection [0, 1]");
+        assert_eq!(
+            ops_same, ops_1,
+            "B2 ({codec:?}): repeating same selection must return the exact stored op_ids"
+        );
+        assert_eq!(
+            c2.outbox().len(),
+            outbox_after_1,
+            "B2 ({codec:?}): repeating same selection must add ZERO outbox rows"
+        );
+        assert_eq!(
+            c2.project_live().unwrap().plain_text(p_node).as_deref(),
+            Some("AB"),
+            "B2 ({codec:?}): retrying same recovery selection after crash-after-commit MUST NOT duplicate edits!"
+        );
+
+        // 3. Apply OVERLAPPING selection [1, 2] -> index 1 reuses ops_1[1], ONLY index 2 commits!
+        let ops_overlap = c2
+            .reapply_recovered_branch_selection(
+                branch_id,
+                DocumentRole::Editor,
+                vec![(1, intents[1].clone()), (2, intents[2].clone())],
+            )
+            .expect("overlapping selection [1, 2]");
+        assert_eq!(ops_overlap.len(), 2);
+        assert_eq!(
+            ops_overlap[0], ops_1[1],
+            "B2 ({codec:?}): overlapping index 1 must reuse stored op_id"
+        );
+        assert_ne!(ops_overlap[1], ops_1[0]);
+        assert_ne!(ops_overlap[1], ops_1[1]);
+        assert_eq!(
+            c2.outbox().len(),
+            outbox_after_1 + 1,
+            "B2 ({codec:?}): overlapping selection [1, 2] must append ONLY index 2"
+        );
+        assert_eq!(
+            c2.project_live().unwrap().plain_text(p_node).as_deref(),
+            Some("ABC"),
+            "B2 ({codec:?}): overlapping selection must leave exact text 'ABC'"
+        );
+
+        // 4. Mirror the exact crash + reopen + same + overlapping selection on IndexedDbOpfsJournal!
+        let sc_web = test_scope(seed + 10);
+        let shared_idb = SharedIdbStore::new();
+        let shared_opfs = SharedOpfs::new(None);
+        let mut reg_web = PeerRegistry::new();
+        let wl1 = reg_web
+            .allocate_exclusive(sc_web.doc_id, format!("b2-idb1-{seed}"))
+            .unwrap();
+        let wpeer = wl1.peer();
+        let wj1 = IndexedDbOpfsJournal::open_shared(
+            shared_opfs.clone(),
+            shared_idb.clone(),
+            test_cipher_key(),
+            Arc::new(OsRandom),
+        );
+        let mut wc1 = SyncClient::open(
+            sc_web,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xB230 + seed),
+            caps(),
+            wl1,
+            wj1,
+        )
+        .unwrap();
+        wc1.apply_local_edit(
+            editor_origin(sc_web, wpeer),
+            Intent::CreateNode {
+                id: p_node,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        let w_ops1 = wc1
+            .reapply_recovered_branch_selection(
+                branch_id,
+                DocumentRole::Editor,
+                vec![(0, intents[0].clone()), (1, intents[1].clone())],
+            )
+            .unwrap();
+        let w_ctr = wc1.peer_counter();
+        let _ = wc1.close(&mut reg_web);
+
+        let wl2 = reg_web
+            .claim_existing(sc_web.doc_id, wpeer, w_ctr, format!("b2-idb2-{seed}"))
+            .unwrap();
+        let wj2 = IndexedDbOpfsJournal::open_shared(
+            shared_opfs,
+            shared_idb,
+            test_cipher_key(),
+            Arc::new(OsRandom),
+        );
+        let mut wc2 = SyncClient::open(
+            sc_web,
+            codec,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            manifest,
+            1,
+            1,
+            Uuid::from_u128(0xB240 + seed),
+            caps(),
+            wl2,
+            wj2,
+        )
+        .unwrap();
+        assert_eq!(
+            wc2.reapply_recovered_branch_selection(
+                branch_id,
+                DocumentRole::Editor,
+                vec![(0, intents[0].clone()), (1, intents[1].clone())],
+            )
+            .unwrap(),
+            w_ops1
+        );
+        let w_overlap = wc2
+            .reapply_recovered_branch_selection(
+                branch_id,
+                DocumentRole::Editor,
+                vec![(1, intents[1].clone()), (2, intents[2].clone())],
+            )
+            .unwrap();
+        assert_eq!(w_overlap[0], w_ops1[1]);
+        assert_eq!(
+            wc2.project_live().unwrap().plain_text(p_node).as_deref(),
+            Some("ABC")
+        );
+    }
+}

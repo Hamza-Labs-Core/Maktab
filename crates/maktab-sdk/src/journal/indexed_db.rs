@@ -48,6 +48,7 @@ struct IdbDocRecord {
     outbox: BTreeMap<OperationId, (u32, u64, OpfsObjectRef)>,
     remote_tail: BTreeMap<u64, (u32, OpfsObjectRef)>,
     recovery_branches: BTreeMap<Uuid, (u32, u64, OpfsObjectRef)>,
+    recovery_reapplies: BTreeMap<(Uuid, u32), OperationId>,
     revoked: bool,
 }
 
@@ -70,6 +71,7 @@ impl IdbDocRecord {
             outbox: BTreeMap::new(),
             remote_tail: BTreeMap::new(),
             recovery_branches: BTreeMap::new(),
+            recovery_reapplies: BTreeMap::new(),
             revoked: false,
         }
     }
@@ -523,6 +525,80 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         Ok(())
     }
 
+    fn load_recovery_reapply_map(
+        &self,
+        scope: JournalScope,
+        branch_id: Uuid,
+    ) -> Result<BTreeMap<u32, OperationId>, JournalError> {
+        let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(rec) = guard.docs.get(&Self::doc_key(scope)) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut out = BTreeMap::new();
+        for (&(b_id, idx), &op_id) in &rec.recovery_reapplies {
+            if b_id == branch_id {
+                out.insert(idx, op_id);
+            }
+        }
+        Ok(out)
+    }
+
+    fn append_recovery_reapply_atomic(
+        &mut self,
+        scope: JournalScope,
+        branch_id: Uuid,
+        indexed_entries: &[(u32, OutboxEntry)],
+        peer_counter: u64,
+        max_engine_clock: u64,
+    ) -> Result<(), JournalError> {
+        if indexed_entries.is_empty() {
+            return Ok(());
+        }
+        {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        }
+        let mut prepared = Vec::with_capacity(indexed_entries.len());
+        for (idx, entry) in indexed_entries {
+            let plain = serde_json::to_vec(entry).map_err(|_| JournalError::CryptoFailed)?;
+            let sealed = seal_journal_blob(
+                &self.cipher_key,
+                self.rng.as_ref(),
+                scope,
+                entry.epoch,
+                JournalRecordKind::OutboxEntry,
+                entry.local_seq,
+                &plain,
+            )?;
+            let path = self.alloc_opfs_path(scope, "outbox");
+            let obj_ref = write_immutable_verified(&mut self.opfs, path, &sealed)?;
+            prepared.push((*idx, entry, obj_ref));
+        }
+        self.check_idb_commit_fault()?;
+
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        let rec = guard
+            .docs
+            .entry(Self::doc_key(scope))
+            .or_insert_with(|| IdbDocRecord::new(scope));
+        for &(idx, _, _) in &prepared {
+            if rec.recovery_reapplies.contains_key(&(branch_id, idx)) {
+                return Err(JournalError::CorruptStorage);
+            }
+        }
+        let last = &indexed_entries[indexed_entries.len() - 1].1;
+        rec.peer = last.peer;
+        rec.peer_counter = rec.peer_counter.max(peer_counter);
+        rec.max_engine_clock = rec.max_engine_clock.max(max_engine_clock);
+        for (idx, entry, obj_ref) in prepared {
+            rec.recovery_reapplies.insert((branch_id, idx), entry.op_id);
+            rec.outbox
+                .insert(entry.op_id, (entry.epoch, entry.local_seq, obj_ref));
+        }
+        Ok(())
+    }
+
     fn update_outbox_state(
         &mut self,
         scope: JournalScope,
@@ -964,6 +1040,7 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
                     rec.outbox.clear();
                     rec.remote_tail.clear();
                     rec.recovery_branches.clear();
+                    rec.recovery_reapplies.clear();
                 }
             }
         }

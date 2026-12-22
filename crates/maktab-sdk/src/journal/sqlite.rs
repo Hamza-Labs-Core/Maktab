@@ -93,6 +93,19 @@ CREATE TABLE IF NOT EXISTS journal_recovery_branches (
     branch_cipher BLOB NOT NULL,
     PRIMARY KEY (account_id, region, doc_id, branch_id)
 );
+
+CREATE TABLE IF NOT EXISTS journal_recovery_reapplies (
+    account_id   TEXT NOT NULL,
+    region       TEXT NOT NULL,
+    doc_id       TEXT NOT NULL,
+    branch_id    TEXT NOT NULL,
+    intent_index INTEGER NOT NULL,
+    op_id        TEXT NOT NULL,
+    PRIMARY KEY (account_id, region, doc_id, branch_id, intent_index),
+    FOREIGN KEY (account_id, region, doc_id)
+        REFERENCES journal_docs (account_id, region, doc_id)
+        ON DELETE CASCADE
+);
 "#;
 
 /// Fault injection points inside [`SqliteJournal::commit_epoch_reset_atomic`] for testing
@@ -902,6 +915,135 @@ impl OfflineJournal for SqliteJournal {
         Ok(())
     }
 
+    fn load_recovery_reapply_map(
+        &self,
+        scope: JournalScope,
+        branch_id: Uuid,
+    ) -> Result<BTreeMap<u32, OperationId>, JournalError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT intent_index, op_id FROM journal_recovery_reapplies \
+                  WHERE account_id = ?1 AND region = ?2 AND doc_id = ?3 AND branch_id = ?4 \
+                  ORDER BY intent_index ASC",
+            )
+            .map_err(map_sqlite_err)?;
+        let rows = stmt
+            .query_map(
+                params![
+                    scope.account_id.0.to_string(),
+                    scope.region.as_str(),
+                    scope.doc_id.0.to_string(),
+                    branch_id.to_string(),
+                ],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .map_err(map_sqlite_err)?;
+        let mut out = BTreeMap::new();
+        for item in rows {
+            let (idx, op_str) = item.map_err(map_sqlite_err)?;
+            let idx_u32 = u32::try_from(idx).map_err(|_| JournalError::CorruptStorage)?;
+            let op_uuid = Uuid::parse_str(&op_str).map_err(|_| JournalError::CorruptStorage)?;
+            out.insert(idx_u32, OperationId(op_uuid));
+        }
+        Ok(out)
+    }
+
+    fn append_recovery_reapply_atomic(
+        &mut self,
+        scope: JournalScope,
+        branch_id: Uuid,
+        indexed_entries: &[(u32, OutboxEntry)],
+        peer_counter: u64,
+        max_engine_clock: u64,
+    ) -> Result<(), JournalError> {
+        if indexed_entries.is_empty() {
+            return Ok(());
+        }
+        let mut sealed_entries = Vec::with_capacity(indexed_entries.len());
+        let mut total_len = 0usize;
+        for (idx, entry) in indexed_entries {
+            let plain = serde_json::to_vec(entry).map_err(|_| JournalError::CryptoFailed)?;
+            let sealed = seal_journal_blob(
+                &self.cipher_key,
+                self.rng.as_ref(),
+                scope,
+                entry.epoch,
+                JournalRecordKind::OutboxEntry,
+                entry.local_seq,
+                &plain,
+            )?;
+            total_len = total_len.saturating_add(sealed.len());
+            sealed_entries.push((*idx, entry, sealed));
+        }
+        self.check_quota(total_len)?;
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+        Self::check_not_revoked(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
+        let last_entry = &indexed_entries[indexed_entries.len() - 1].1;
+        let acc = scope.account_id.0.to_string();
+        let reg = scope.region.as_str();
+        let doc = scope.doc_id.0.to_string();
+        let branch_str = branch_id.to_string();
+        tx.execute(
+            "INSERT INTO journal_docs \
+                (account_id, region, doc_id, epoch, committed_lsn, peer_id, peer_counter, max_engine_clock) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7) \
+             ON CONFLICT (account_id, region, doc_id) DO UPDATE SET \
+                peer_id = excluded.peer_id, \
+                peer_counter = max(journal_docs.peer_counter, excluded.peer_counter), \
+                max_engine_clock = max(journal_docs.max_engine_clock, excluded.max_engine_clock)",
+            params![
+                &acc,
+                reg,
+                &doc,
+                i64::from(last_entry.epoch),
+                last_entry.peer.0 as i64,
+                peer_counter as i64,
+                max_engine_clock as i64,
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+        for (idx, entry, sealed) in &sealed_entries {
+            tx.execute(
+                "INSERT INTO journal_recovery_reapplies \
+                    (account_id, region, doc_id, branch_id, intent_index, op_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    &acc,
+                    reg,
+                    &doc,
+                    &branch_str,
+                    i64::from(*idx),
+                    entry.op_id.0.to_string(),
+                ],
+            )
+            .map_err(map_sqlite_err)?;
+            tx.execute(
+                "INSERT INTO journal_outbox \
+                    (account_id, region, doc_id, epoch, local_seq, op_id, entry_cipher) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    &acc,
+                    reg,
+                    &doc,
+                    i64::from(entry.epoch),
+                    entry.local_seq as i64,
+                    entry.op_id.0.to_string(),
+                    sealed,
+                ],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        tx.commit().map_err(map_sqlite_err)?;
+        self.refresh_used_bytes_best_effort(total_len);
+        Ok(())
+    }
+
     fn update_outbox_state(
         &mut self,
         scope: JournalScope,
@@ -1439,6 +1581,11 @@ impl OfflineJournal for SqliteJournal {
             .map_err(map_sqlite_err)?;
             tx.execute(
                 "DELETE FROM journal_recovery_branches WHERE account_id = ?1 AND region = ?2 AND doc_id = ?3",
+                params![acc, reg, doc],
+            )
+            .map_err(map_sqlite_err)?;
+            tx.execute(
+                "DELETE FROM journal_recovery_reapplies WHERE account_id = ?1 AND region = ?2 AND doc_id = ?3",
                 params![acc, reg, doc],
             )
             .map_err(map_sqlite_err)?;

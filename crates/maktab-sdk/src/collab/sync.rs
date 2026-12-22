@@ -1554,26 +1554,35 @@ impl<J: OfflineJournal> SyncClient<J> {
         Ok(branch)
     }
 
-    /// Reapply selected reviewed intents from a recovery branch as NEW authorized operations
-    /// with fresh `op_id`s on the current epoch, atomically in ONE journal transaction so a
-    /// partial failure (e.g. quota exhaustion on a later intent) leaves ZERO edits applied
-    /// and retrying the selection never duplicates earlier intents.
-    pub fn reapply_recovered_intents(
+    /// B2: Reapply selected reviewed intents from a specific recovery `branch_id` as NEW
+    /// authorized operations on the current epoch, storing `(branch_id, intent_index) -> op_id`
+    /// in the SAME atomic journal transaction as the outbox entries.
+    ///
+    /// - Replaying the exact same selection after a crash returns the stored `OperationId`s
+    ///   with ZERO duplicate edits.
+    /// - Replaying an overlapping selection reuses already-applied indices and applies ONLY
+    ///   the newly selected indices.
+    pub fn reapply_recovered_branch_selection(
         &mut self,
+        branch_id: Uuid,
         role: DocumentRole,
-        intents: Vec<Intent>,
-    ) -> Result<Vec<Batch>, JournalError> {
+        selected: Vec<(u32, Intent)>,
+    ) -> Result<Vec<OperationId>, JournalError> {
         if self.revoked || !matches!(role, DocumentRole::Owner | DocumentRole::Editor) {
             return Err(JournalError::Revoked);
         }
         if self.quota_exhausted {
             return Err(JournalError::QuotaExhausted);
         }
-        if intents.is_empty() {
+        if selected.is_empty() {
             self.recovery_saved = false;
             self.state = SyncState::Live;
             return Ok(Vec::new());
         }
+
+        let existing = self
+            .journal
+            .load_recovery_reapply_map(self.scope, branch_id)?;
 
         let cfg = EngineConfig {
             doc_id: self.scope.doc_id,
@@ -1589,10 +1598,18 @@ impl<J: OfflineJournal> SyncClient<J> {
         let prev_counter = self.lease.counter();
         let mut next_seq = self.next_local_seq;
         let mut max_engine_clock = 0u64;
-        let mut entries = Vec::with_capacity(intents.len());
-        let mut created = Vec::with_capacity(intents.len());
+        let mut new_indexed_entries = Vec::new();
+        let mut result_op_ids = Vec::with_capacity(selected.len());
+        let mut seen_in_call: BTreeMap<u32, OperationId> = BTreeMap::new();
 
-        for intent in intents {
+        for (intent_index, intent) in selected {
+            if let Some(&op_id) = existing
+                .get(&intent_index)
+                .or_else(|| seen_in_call.get(&intent_index))
+            {
+                result_op_ids.push(op_id);
+                continue;
+            }
             let origin = LocalOrigin {
                 doc_id: self.scope.doc_id,
                 account_id: self.scope.account_id,
@@ -1625,38 +1642,76 @@ impl<J: OfflineJournal> SyncClient<J> {
                 digest: sha256_digest(&prepared.batch.raw),
                 state: OutboxState::Pending,
             };
-            let batch = match probe_live.commit_prepared(prepared) {
-                Ok(b) => b,
-                Err(_) => {
-                    self.lease.rollback_counter(prev_counter);
-                    return Err(JournalError::CorruptStorage);
-                }
-            };
-            next_seq = next_seq.saturating_add(1);
-            entries.push(entry);
-            created.push(batch);
-        }
-
-        let final_counter = self.lease.counter();
-        if let Err(err) = self.journal.append_outbox_batch_atomic(
-            self.scope,
-            &entries,
-            final_counter,
-            max_engine_clock,
-        ) {
-            self.lease.rollback_counter(prev_counter);
-            if err == JournalError::QuotaExhausted {
-                self.quota_exhausted = true;
+            if probe_live.commit_prepared(prepared).is_err() {
+                self.lease.rollback_counter(prev_counter);
+                return Err(JournalError::CorruptStorage);
             }
-            return Err(err);
+            next_seq = next_seq.saturating_add(1);
+            seen_in_call.insert(intent_index, op_id);
+            result_op_ids.push(op_id);
+            new_indexed_entries.push((intent_index, entry));
         }
 
-        self.live_engine = probe_live;
-        self.next_local_seq = next_seq;
-        self.outbox.extend(entries);
+        if !new_indexed_entries.is_empty() {
+            let final_counter = self.lease.counter();
+            if let Err(err) = self.journal.append_recovery_reapply_atomic(
+                self.scope,
+                branch_id,
+                &new_indexed_entries,
+                final_counter,
+                max_engine_clock,
+            ) {
+                self.lease.rollback_counter(prev_counter);
+                if err == JournalError::QuotaExhausted {
+                    self.quota_exhausted = true;
+                }
+                return Err(err);
+            }
+
+            self.live_engine = probe_live;
+            self.next_local_seq = next_seq;
+            for (_, entry) in new_indexed_entries {
+                let _ = self.undo_oracle.import(&entry.raw);
+                self.outbox.push(entry);
+            }
+        }
         self.recovery_saved = false;
         self.state = SyncState::Live;
-        Ok(created)
+        Ok(result_op_ids)
+    }
+
+    /// Reapply selected reviewed intents from the active recovery branch as NEW authorized
+    /// operations with fresh `op_id`s on the current epoch, delegating to
+    /// [`Self::reapply_recovered_branch_selection`] so crashes after commit and retries are
+    /// durably idempotent.
+    pub fn reapply_recovered_intents(
+        &mut self,
+        role: DocumentRole,
+        intents: Vec<Intent>,
+    ) -> Result<Vec<Batch>, JournalError> {
+        let branch_id = self
+            .last_recovery_branch
+            .as_ref()
+            .map_or(Uuid::nil(), |b| b.branch_id);
+        let selected: Vec<(u32, Intent)> = intents
+            .into_iter()
+            .enumerate()
+            .map(|(i, intent)| (i as u32, intent))
+            .collect();
+        let op_ids = self.reapply_recovered_branch_selection(branch_id, role, selected)?;
+        let mut batches = Vec::with_capacity(op_ids.len());
+        for op_id in op_ids {
+            if let Some(entry) = self.outbox.iter().find(|e| e.op_id == op_id) {
+                batches.push(Batch {
+                    op_id: entry.op_id,
+                    peer: entry.peer,
+                    base: entry.base.clone(),
+                    intent: entry.intent.clone(),
+                    raw: entry.raw.clone(),
+                });
+            }
+        }
+        Ok(batches)
     }
 
     /// Persist a full committed checkpoint (including optional pending sidecar) locally,
