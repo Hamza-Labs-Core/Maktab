@@ -302,6 +302,11 @@ pub fn AppShell() -> impl IntoView {
     let export_pending = StoredValue::new_local(None::<u32>);
     let export_tick = RwSignal::new(0u32);
     let engine_saved = RwSignal::new(true);
+    let worker_content_changed = move |dirty: bool| {
+        let mut sup = supervisor.write_value();
+        sup.worker_content_changed(dirty);
+        set_is_dirty.set(sup.has_unsaved());
+    };
     let is_pdf_document = RwSignal::new(false);
     let is_rosoom_document = RwSignal::new(false);
     let is_shara2e7_document = RwSignal::new(false);
@@ -509,6 +514,7 @@ pub fn AppShell() -> impl IntoView {
         .get_value()
         .set_pdf_listener(move |event| match event {
             PdfHostEvent::Document(summary) => {
+                worker_content_changed(summary.dirty);
                 let followup = pdf_viewer
                     .try_update(|viewer| viewer.on_summary(summary))
                     .unwrap_or(SummaryFollowup::None);
@@ -945,6 +951,7 @@ pub fn AppShell() -> impl IntoView {
         .get_value()
         .set_sheet_listener(move |event| match event {
             SheetHostEvent::Workbook(summary) => {
+                worker_content_changed(summary.dirty);
                 let loc = locale.get_untracked();
                 let recalc_msg = announce_recalc_status(loc, summary.recalc);
                 sheet_grid.update(|g| g.on_summary(summary));
@@ -1799,12 +1806,12 @@ pub fn AppShell() -> impl IntoView {
         }
         if !is_composing.get_untracked() {
             let text = if sup.editable() || st.phase == Phase::Recovering {
-                std::str::from_utf8(sup.draft_bytes()).unwrap_or_default()
+                sup.textarea_value()
             } else {
-                ""
+                String::new()
             };
             if editor_text.with_untracked(|last| last.as_str() != text) {
-                set_editor_text.set(text.to_owned());
+                set_editor_text.set(text);
                 text_rev.set_value(text_rev.get_value().wrapping_add(1));
             }
         }
@@ -1958,6 +1965,7 @@ pub fn AppShell() -> impl IntoView {
         RestrictedPdf,
         TruncatedSheet,
         TruncatedDeck,
+        FlattenedDeck,
         ExcelCopy,
         Original,
         Session,
@@ -2012,8 +2020,7 @@ pub fn AppShell() -> impl IntoView {
             return pdf_viewer.with(|v| {
                 // Copying the source never accesses decrypted content. Only a
                 // changed PDF must pass the organizer and writer permissions.
-                if original && sup.state().rev == 0 && !v.summary.as_ref().is_some_and(|s| s.dirty)
-                {
+                if original && sup.at_original() && !v.summary.as_ref().is_some_and(|s| s.dirty) {
                     Original
                 } else if v.can_organize() && v.can_export_copy() {
                     Pdf
@@ -2025,7 +2032,7 @@ pub fn AppShell() -> impl IntoView {
         if is_sheet_document.get() {
             return sheet_grid.with(|g| {
                 let pending = sheet_formula.with(|f| g.has_unfinished_input(f));
-                if original && sup.state().rev == 0 && !pending {
+                if original && sup.at_original() && !pending {
                     Original
                 } else if g.is_truncated() {
                     TruncatedSheet
@@ -2045,6 +2052,8 @@ pub fn AppShell() -> impl IntoView {
                     Original
                 } else if st.is_truncated() {
                     TruncatedDeck
+                } else if st.needs_separate_copy_warning() {
+                    FlattenedDeck
                 } else if st.summary.as_ref().is_some_and(|s| s.editing) {
                     Scene(LocalFormat::Pptx)
                 } else {
@@ -2067,6 +2076,7 @@ pub fn AppShell() -> impl IntoView {
                 | SavePlan::NoWriter
                 | SavePlan::RestrictedPdf
                 | SavePlan::TruncatedSheet
+                | SavePlan::FlattenedDeck
                 | SavePlan::TruncatedDeck
         )
     };
@@ -2121,6 +2131,7 @@ pub fn AppShell() -> impl IntoView {
                 if let Some(rev) = export_pending.write_value().take() {
                     // A file of an older revision is dropped and asked for again.
                     let _ = supervisor.write_value().record_engine_draft(rev, bytes);
+                    set_is_dirty.set(supervisor.read_value().has_unsaved());
                 }
                 ensure_export();
             }
@@ -2540,6 +2551,7 @@ pub fn AppShell() -> impl IntoView {
             SavePlan::NoWriter => Some(s.binary_draft),
             SavePlan::RestrictedPdf => Some(s.pdf_save_refused),
             SavePlan::TruncatedSheet => Some(s.sheet_export_refused),
+            SavePlan::FlattenedDeck => Some(s.shara2e7_flattened_warning),
             SavePlan::TruncatedDeck => Some(
                 if ar {
                     "تعذر حفظ العرض المعدّل لأنه لم يُفتح بالكامل"
@@ -3802,7 +3814,8 @@ pub fn AppShell() -> impl IntoView {
                                 on_select_slide=select_shara2e7_slide
                                 on_select_shape=select_slide_shape
                                 on_commit_text=commit_scene_text
-                                on_export=export_scene
+                                on_save=StoredValue::new_local(Box::new(trigger_save_copy) as Box<dyn Fn()>)
+                                can_save=Signal::derive(save_enabled)
                                 on_start_present=start_presentation
                             />
                         </Show>

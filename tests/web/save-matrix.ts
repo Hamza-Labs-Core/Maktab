@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Browser, Page } from "playwright";
-import { locales, open, setLang, unzip, zip } from "./nosos-kit.ts";
+import { docx, documentXml, locales, open, overlay, paragraph, rich, selectEnd, setLang, unzip, zip } from "./nosos-kit.ts";
 
 interface Case {
   name: string;
@@ -10,7 +10,7 @@ interface Case {
   app?: string;
   ready: string;
   edit?: (page: Page) => Promise<void>;
-  reason?: "binaryDraft" | "sheetExportRefused" | "excel";
+  reason?: "binaryDraft" | "shara2e7FlattenedWarning" | "excel";
   readOnly?: boolean;
 }
 
@@ -45,6 +45,12 @@ export async function checkSave(page: Page, row: Case, lang: "ar" | "en") {
   }
   await page.setViewportSize(size);
   if (disabled) {
+    if (row.reason === "shara2e7FlattenedWarning") {
+      const separate = page.locator("#shara2e7SaveSeparateCopy");
+      assert.ok(await separate.isDisabled());
+      assert.equal(await separate.getAttribute("aria-describedby"), "shara2e7FlattenedBanner");
+      assert.ok((await page.locator("#shara2e7FlattenedBanner").innerText()).includes(chip!));
+    }
     if (row.reason === "binaryDraft") assert.equal(await page.locator("#editorSurface:read-write").count(), 0);
     return;
   }
@@ -66,15 +72,83 @@ export async function checkSave(page: Page, row: Case, lang: "ar" | "en") {
   assert.equal(file.suggestedFilename(), excel ? "book.xlsx" : row.name);
   const bytes = readFileSync(await file.path());
   if (row.bytes && !row.edit) assert.ok(bytes.equals(row.bytes), "original bytes changed");
-  else if (row.bytes) assert.ok(bytes.length && !bytes.equals(row.bytes), "edit missing");
+  else if (row.bytes) checkEditedContent(row.name, row.bytes, bytes);
   else if (!row.name.endsWith(".csv")) assert.ok(bytes.length, "empty new file");
+}
+
+function checkEditedContent(name: string, original: Buffer, bytes: Buffer) {
+  assert.ok(!bytes.equals(original), "edit missing");
+  if (name.endsWith(".pdf")) {
+    assert.ok(bytes.subarray(0, original.length).equals(original), "incremental save lost the original");
+    assert.match(bytes.subarray(original.length).toString("latin1"), /\/Rotate\s+90/);
+  } else if (name.endsWith(".pptx")) {
+    const before = unzip(original);
+    const after = unzip(bytes);
+    const text = (parts: Map<string, Buffer>, i: number) =>
+      [...parts.get("ppt/slides/slide" + i + ".xml")!.toString().matchAll(/<a:t>(.*?)<\/a:t>/g)].map(m => m[1]);
+    for (let i = 1; i <= 6; i++) {
+      const runs = text(before, i);
+      assert.ok(runs.length);
+      assert.deepEqual(text(after, i === 1 ? i : i + 1), runs, "lost editable text on slide " + i);
+    }
+    assert.ok(text(after, 2).length, "new slide missing");
+  } else if (name.endsWith(".docx")) {
+    const xml = documentXml(bytes);
+    assert.match(xml, /Edited/);
+    assert.match(xml, /Kept paragraph/);
+  } else if (name.endsWith(".csv")) {
+    assert.equal(bytes.toString().replace(/^\uFEFF/, "").trim(), "Item,Price\r\nBook,321");
+  } else if (/\.(xlsx|ods)$/.test(name)) {
+    const sheet = unzip(bytes).get("xl/worksheets/sheet1.xml")!.toString();
+    assert.ok(sheet.includes('<c r="B2"><v>321</v>'));
+    if (name.endsWith(".xlsx")) {
+      assert.ok(sheet.includes('<c r="A1"><v>10</v>'));
+      assert.ok(sheet.includes("<f>SUM(A1:A3)</f>"));
+      assert.ok(sheet.includes('rightToLeft="1"'));
+    } else assert.ok(sheet.includes('<c r="A1"><v>1</v>'));
+  } else if (/\.(mktb|drawio)$/.test(name)) {
+    const xml = bytes.toString();
+    assert.match(xml, /بداية A/);
+    assert.match(xml, /الخطوة ٢/);
+    assert.match(xml, /edge="1".*source="[^"]+" target="[^"]+"/);
+    assert.equal(xml.match(/vertex="1"/g)?.length, 3);
+  } else {
+    assert.equal(bytes.toString(), original.toString().replace("hello", "!hello"));
+  }
+}
+
+async function undoToOriginal(page: Page, row: Case, lang: "ar" | "en") {
+  const undo = row.name.endsWith(".pdf") ? "#pdfUndo"
+    : row.name.endsWith(".pptx") ? "#shara2e7Undo"
+    : /\.(csv|xlsx|ods)$/.test(row.name) ? "#sheetUndoBtn"
+    : /\.(drawio|mktb)$/.test(row.name) ? "#rosoomUndo" : null;
+  if (undo) {
+    await page.locator(undo).click();
+    await page.locator(undo.replace("Undo", "Redo") + ":enabled").waitFor();
+  } else {
+    await page.locator(row.name.endsWith(".docx") ? "#caretOverlay" : "#editorSurface").focus();
+    await page.keyboard.press("Control+z");
+  }
+  await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+  await checkSave(page, { ...row, edit: undefined, reason: undefined }, lang);
+  if (row.name === "flattened.pptx") {
+    const [original] = await Promise.all([page.waitForEvent("download"), page.locator("#shara2e7SaveSeparateCopy").click()]);
+    assert.equal(original.suggestedFilename(), row.name);
+    assert.ok(readFileSync(await original.path()).equals(row.bytes!));
+  }
+  await page.locator("#btnCloseDoc").click();
+  await page.locator("#btnOpenMain").waitFor();
 }
 
 export async function saveMatrix(browser: Browser, origin: string) {
   const draw = fixture("ports.drawio");
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="50" height="40"/></svg>');
   const addRect = async (page: Page) => page.locator("#rosoomAddRect").click();
-  const text = Buffer.from("hello\r\n");
+  const typeText = async (page: Page) => {
+    await page.locator("#editorSurface").focus();
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.insertText("!");
+  };
   const addSlide = async (page: Page) => {
     if (await page.locator("#shara2e7BeginEdit").isVisible()) await page.locator("#shara2e7BeginEdit").click();
     await page.locator("#shara2e7AddSlide").click();
@@ -127,8 +201,18 @@ export async function saveMatrix(browser: Browser, origin: string) {
       bytes: odf("presentation", '<presentation><page name="One">' + "<g>".repeat(depth)
         + '<rect width="3cm" height="2cm"/>' + "</g>".repeat(depth) + "</page></presentation>"),
     })),
-    ...["txt", "md"].flatMap(ext => [undefined, async (page: Page) => page.locator("#editorSurface").fill("edited")]
-      .map(edit => ({ name: "notes." + ext, bytes: text, ready: "#editorSurface", edit }))),
+    { name: "flattened.pptx", bytes: fixture("flattened.pptx"), ready: deck,
+      edit: addSlide, reason: "shara2e7FlattenedWarning" },
+    ...["notes.md.txt", "notes.md"].flatMap(name => [undefined, typeText]
+      .map(edit => ({ name, bytes: Buffer.from(name.endsWith(".md") ? "\uFEFFhello\r\n" : "hello\r\n"),
+        ready: "#editorSurface", edit }))),
+    { name: "edit.docx", bytes: docx(paragraph("First") + paragraph("Kept paragraph")),
+      ready: "#richToolbar", edit: async page => {
+        await rich(page);
+        await overlay(page).focus();
+        await selectEnd(page);
+        await page.keyboard.insertText("Edited");
+      } },
     { name: "letter.docx", bytes: fixture("desktop/Loom Yard.docx"), ready: "#richToolbar" },
     { name: "Untitled.docx", app: "nosos", ready: "#richToolbar" },
     { name: "map.svg", bytes: svg, ready: "#rosoomEditor" },
@@ -160,6 +244,7 @@ export async function saveMatrix(browser: Browser, origin: string) {
           await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
         }
         await checkSave(page, row, lang);
+        if (row.bytes && row.edit) await undoToOriginal(page, row, lang);
       } catch (cause) {
         throw new Error([lang, row.name, row.app ? "new" : "opened", row.edit ? "edited" : "original"].join(" ") + ": " + String(cause), { cause });
       } finally {

@@ -75,6 +75,7 @@ fn sample_summary(rtl: bool, editable: bool, protected: bool) -> WorkbookSummary
         truncated: false,
         date_1904: false,
         has_external_refs: false,
+        dirty: false,
         can_undo: true,
         can_redo: true,
         source_format: LocalFormat::Xlsx,

@@ -1055,6 +1055,7 @@ impl EngineSession for JadawelSession {
             truncated: !wb.truncation_warnings.is_empty() || wb.sheets.iter().any(|s| s.truncated),
             date_1904: wb.date_1904,
             has_external_refs: !wb.external_references.is_empty(),
+            dirty: sess.is_dirty(),
             can_undo: sess.can_undo(),
             can_redo: sess.can_redo(),
             source_format: self.original_format,

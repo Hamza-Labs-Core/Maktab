@@ -257,7 +257,7 @@
   "shara2e7ShapeTextLabel": "Shape text",
   "shara2e7ShapeTextPlaceholder": "Edit selected shape text…",
   "shara2e7ShapeApply": "Apply text",
-  "shara2e7FlattenedWarning": "Some slides were flattened during import · Save a separate copy instead of overwriting.",
+  "shara2e7FlattenedWarning": "Saving changes would replace editable slide content with images. Undo the changes to save the original file.",
   "shara2e7SaveSeparateCopy": "Save separate copy",
   "shara2e7SlideHiddenBadge": "Hidden",
   "shara2e7ShapesLabel": "Slide shapes",

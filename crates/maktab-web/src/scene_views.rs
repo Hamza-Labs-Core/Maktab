@@ -1005,7 +1005,8 @@ pub fn Shara2e7EditorView(
     on_select_slide: LocalCb<u64>,
     on_select_shape: LocalCb<u64>,
     on_commit_text: LocalVoidCb,
-    on_export: LocalCb<LocalFormat>,
+    on_save: LocalVoidCb,
+    can_save: Signal<bool>,
     on_start_present: LocalVoidCb,
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
@@ -1023,7 +1024,6 @@ pub fn Shara2e7EditorView(
     });
 
     let emit_op = move |op: SceneOp| on_op.with_value(|f| f(op));
-    let emit_export = move |fmt: LocalFormat| on_export.with_value(|f| f(fmt));
     let last_window = StoredValue::new_local(None);
     let refresh_previews = move || {
         let by_id = |id: &str| doc()?.get_element_by_id(id);
@@ -1095,10 +1095,7 @@ pub fn Shara2e7EditorView(
                     &b_flat,
                     BTN_SEC,
                     "shara2e7SaveSeparateCopy",
-                    move || {
-                        deck.update(|st| st.simplified_copy_acknowledged = true);
-                        emit_export(LocalFormat::Pptx);
-                    },
+                    move || on_save.with_value(|f| f()),
                 );
                 let (b_only, _) = mk_banner(&d, "pdf-banner", "shara2e7ViewOnlyBanner", "status");
                 let (b_large, _) = mk_banner(&d, "pdf-banner", "shara2e7SlideTooLarge", "status");
@@ -1509,6 +1506,10 @@ pub fn Shara2e7EditorView(
             }
             if let Some(el) = by_id("shara2e7FlattenedBanner") {
                 set_flag(&el, "hidden", !st.needs_separate_copy_warning());
+            }
+            if let Some(el) = by_id("shara2e7SaveSeparateCopy") {
+                set_flag(&el, "disabled", !can_save.get());
+                attr(&el, "aria-describedby", "shara2e7FlattenedBanner");
             }
             sync_view_only(&d, "shara2e7ViewOnlyBanner", st.inspect_failed, strings);
             if let Some(el) = by_id("shara2e7SlideTooLarge") {

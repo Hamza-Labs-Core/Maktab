@@ -877,6 +877,8 @@ pub struct WorkbookSummary {
     pub truncated: bool,
     pub date_1904: bool,
     pub has_external_refs: bool,
+    /// The worker revision differs from the original, including after Undo.
+    pub dirty: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub source_format: LocalFormat,
@@ -895,6 +897,7 @@ impl WorkbookSummary {
         w.bool(self.truncated);
         w.bool(self.date_1904);
         w.bool(self.has_external_refs);
+        w.bool(self.dirty);
         w.bool(self.can_undo);
         w.bool(self.can_redo);
         w.u8(super::frame::format_tag_pub(self.source_format));
@@ -918,6 +921,7 @@ impl WorkbookSummary {
             truncated: r.bool()?,
             date_1904: r.bool()?,
             has_external_refs: r.bool()?,
+            dirty: r.bool()?,
             can_undo: r.bool()?,
             can_redo: r.bool()?,
             source_format: super::frame::format_from_pub(r.u8()?)?,

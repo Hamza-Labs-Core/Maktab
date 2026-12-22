@@ -1364,6 +1364,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             truncated: false,
             date_1904: false,
             has_external_refs: false,
+            dirty: false,
             can_undo: true,
             can_redo: false,
             source_format: LocalFormat::Xlsx,
