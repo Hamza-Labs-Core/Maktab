@@ -26,7 +26,7 @@
       check(el, "edge", style.borderTopColor, bg);
       check(el, "edge", style.borderTopColor, background(el.parentElement));
     }
-    if (el.matches(".btn,.platform")) check(el,"edge",bg,background(el.parentElement));
+    if (el.matches(".track span,.btn,.platform")) check(el,"edge",bg,background(el.parentElement));
   }
   return minima;
 }

@@ -1,0 +1,31 @@
+{
+  "source": "https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary",
+  "revision": "569434daef4ffa40baa514fa419fdc3c150d3d83",
+  "launches": 10,
+  "sample_ms": 50,
+  "dpi": 72,
+  "apps": {
+    "Nosos": [
+      {"format": "DOCX", "count": 6000, "unit": ["paragraphs", "فقرة"],
+       "ms": {"Nosos": 400, "LibreOffice": 1100, "ONLYOFFICE": 2800}}
+    ],
+    "Jadawel": [
+      {"format": "XLSX", "count": 99000, "unit": ["rows", "صف"],
+       "ms": {"Jadawel": 500, "LibreOffice": 1450, "ONLYOFFICE": 3100}}
+    ],
+    "Shara2e7": [
+      {"format": "PPTX", "count": 500, "unit": ["slides", "شريحة"],
+       "ms": {"Shara2e7": 100, "LibreOffice": 2850, "ONLYOFFICE": 4000}}
+    ],
+    "Rosoom": [
+      {"format": "DRAWIO", "count": 60, "unit": ["pages", "صفحة"],
+       "ms": {"Rosoom": 50, "draw.io Desktop": 1300}, "first_sample": "Rosoom"}
+    ],
+    "Wathaeq": [
+      {"format": "PDF", "count": 2000, "unit": ["pages", "صفحة"],
+       "ms": {"Wathaeq": 100, "qpdfview": 300}},
+      {"format": "PDF", "count": 20, "unit": ["pages", "صفحة"], "export": "PNG",
+       "ms": {"MuPDF": 157, "Wathaeq": 184, "Poppler": 792}}
+    ]
+  }
+}

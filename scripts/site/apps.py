@@ -179,6 +179,89 @@ def shell(app, lang, content, footer, tr):
         content=content, footer=footer)
 
 
+MEASUREMENTS = json.loads((HERE / "measurements.json").read_text(encoding="utf8"))
+
+
+def seconds(ms, tr):
+    value = f"{ms / 1000:.3f}".rstrip("0").rstrip(".")
+    return tr(f'<bdi>{value} s</bdi>', f'<bdi>{value}</bdi> ثانية')
+
+
+def result_title(app, case, tr):
+    count = f'{case["count"]:,}'
+    fmt = case["format"]
+    time = f'<span class="duration">{seconds(case["ms"][app], tr)}</span>'
+    unit, arabic = case["unit"]
+    quantity = f'<span class="quantity">{count}-{unit.removesuffix("s")}</span>'
+    size = f'<span class="quantity">(<bdi>{count}</bdi> {arabic})</span>'
+    if "export" in case:
+        target = case["export"]
+        return tr(f'{app} exported our {quantity} {fmt} to {target} in {time}',
+                  f'صدّر تطبيق «{APPS[app]}» ملف <bdi>{fmt}</bdi> التجريبي كاملًا {size} إلى <bdi>{target}</bdi> في {time}')
+    file = f'{quantity} {fmt}'
+    sample = f'ملف <bdi>{fmt}</bdi> التجريبي {size}'
+    if case.get("first_sample") == app:
+        return tr(f'{app} showed the first content of our {file} diagram at the first check ({time})',
+                  f'ظهر أول محتوى من {sample} عند أول قياس ({time})')
+    return tr(f'{app} showed the first content of our {file} in {time}',
+              f'ظهر أول محتوى من {sample} بعد {time}')
+
+
+
+def measurements(app, tr):
+    data = MEASUREMENTS
+    cases = data["apps"][app]
+    # Both PDF tasks share one zero point and one scale, even though the jobs differ.
+    maximum = max(ms for case in cases for ms in case["ms"].values())
+    sample, runs, dpi = data["sample_ms"], data["launches"], data["dpi"]
+    charts = []
+    for case in cases:
+        count = f'<bdi>{case["count"]:,}</bdi>'
+        title = result_title(app, case, tr)
+        if "export" in case:
+            method = tr(f"Separate Linux job measuring the median time to export all {count} pages of a synthetic PDF.",
+                        f"الزمن الوسيط لتصدير الملف التجريبي كاملًا ({count} صفحة) في مهمة مستقلة على لينكس.")
+        else:
+            method = tr(f"Median of {runs} warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready.",
+                        f"بعد تشغيل تمهيدي، شغّلنا كل برنامج {runs} مرات على لينكس بملف تجريبي. نعرض الزمن الوسيط حتى ظهور أول محتوى، لا حتى جاهزية الملف للتحرير.")
+            if "LibreOffice" in case["ms"]:
+                method += tr(" LibreOffice ran in view mode.", " استخدمنا وضع العرض في <bdi>LibreOffice</bdi>.")
+        rows = []
+        for program, ms in case["ms"].items():
+            name = tr(program, APPS.get(program, program))
+            value = seconds(ms, tr)
+            highlight = ' class="own"' if program == app else ""
+            if program == case.get("first_sample"):
+                assert ms == sample
+                value = tr(f'At the first check, {value}', f'عند أول قياس، {value}')
+            rows.append(f'''<li{highlight}><bdi class="program">{name}</bdi>
+              <span class="track" aria-hidden="true"><span style="width:{100 * ms / maximum:.6f}%"></span></span>
+              <span class="elapsed">{value}</span></li>''')
+        charts.append(f'''<section class="timing{" sample" if case.get("first_sample") else ""}">
+          <h2>{title}</h2>
+          <ul>{"".join(rows)}</ul>
+          <p class="method">{method}</p></section>''')
+
+    details = tr(
+        f"On a GitHub-hosted Ubuntu 24.04 runner, we sampled the main document area every {sample} ms. Times to first content are rounded to the nearest sample. A result at the first sample gives no finer timing. Window sizes and default zoom varied. Compare only programs showing the same file.",
+        f"أجرينا الاختبار على جهاز يستضيفه <bdi>GitHub</bdi> بنظام <bdi>Ubuntu 24.04</bdi>. فحصنا مساحة المستند الرئيسية كل {sample} مللي ثانية وقرّبنا زمن ظهور المحتوى إلى أقرب فترة قياس. إذا ظهر المحتوى عند أول قياس فلا نعرف وقته بدقة أكبر. اختلف حجم النافذة والتكبير الافتراضي، لذا قارن البرامج التي عرضت الملف نفسه فقط.")
+    caveat = ""
+    if app == "Wathaeq":
+        caveat = tr(f"In an earlier run on a one-page PDF, Wathaeq and qpdfview differed by less than one {sample} ms sampling interval.",
+                    f"في اختبار سابق لملف <bdi>PDF</bdi> من صفحة واحدة، كان الفارق بين «وثائق» و<bdi>qpdfview</bdi> أقل من فترة قياس واحدة ({sample} مللي ثانية).")
+        details += tr(f" The separate {dpi} dpi PNG job included command startup, encoding, writing and exit.",
+                      f" وشمل قياس تصدير صور <bdi>PNG</bdi> بدقة {dpi} نقطة في البوصة بدء الأمر وترميز الصور وكتابتها وانتهاء الأمر.")
+    if caveat:
+        charts.insert(1, f'<p class="context">{caveat}</p>')
+    return f'''<div id="measurements" class="wrap measurements {app.lower()}">
+      {"".join(charts)}
+      <details><summary>{tr("How we measured", "كيف قِسنا الوقت؟")}</summary>
+        <p>{details}</p>
+        <a href="{data["source"]}">{tr("Read the report on GitHub", "تقرير القياسات على GitHub")}</a>
+      </details></div>'''
+
+
+
 def home_page(data):
     tr = bilingual
     tabs, panels, bands = [], [], []
@@ -203,6 +286,8 @@ def home_page(data):
           {band_picture(app)}
           <div class="packages"><p class="formats">{tr(limit, isolate(ar_limit))}</p>
           <!-- {app} --><!-- /{app} --></div></div></section>''')
+    results = "".join(tr(f'<a href="{site(app, False)}#measurements">{app}</a>',
+                         f'<a href="{site(app, True)}#measurements">{APPS[app]}</a>') for app in COPY)
     content = f'''<div class="wrap opening">
       <h1>{tr("One office for Arabic and English", "مكتبك يبدأ من اليمين")}</h1>
       <div><p>{tr("Six desktop apps for documents, sheets, slides, diagrams, PDFs and mail in Arabic and English.", "ستة تطبيقات على جهازك للمستندات والجداول والعروض والمخططات وملفات <bdi>PDF</bdi> والبريد، بالعربية والإنجليزية.")}</p>
@@ -212,6 +297,7 @@ def home_page(data):
     <span id="tasks" class="sr">{tr("Choose a task", "اختيار مهمة")}</span>
     {"".join(panels)}
     <div class="wrap directory"><h2 id="downloads">{tr("The Maktab apps", "تطبيقات مكتب")}</h2><p>{tr("Download each app separately.", "نزّل كل تطبيق على حدة.")}</p><!-- setup --><!-- /setup --></div>
+    <div class="wrap results-links"><strong>{tr("Linux timing comparisons", "مقارنة الأزمنة على لينكس")}</strong>{results}</div>
     {"".join(bands)}'''
     return render(shell(None, "ar", content, '<a href="#main">' + tr("Back to top", "العودة إلى الأعلى") + ' ↑</a>', tr), data)
 
@@ -246,6 +332,7 @@ def page(app, info, ar):
       <h1>{headline}</h1></div><div><p>{isolate(intro) if ar else intro}</p>
       <a id="primary" class="btn" href="#downloads">{action} ↓</a></div></div>
       {photo(app, lang)}</div></div>
+    {measurements(app, tr)}
     <div class="stories">{features[0]}</div>
     <section class="wrap row section">{"".join(features[1:])}</section>
     <section class="wrap keys"><h2>{tr("Keyboard shortcuts", "اختصارات لوحة المفاتيح")}</h2>
