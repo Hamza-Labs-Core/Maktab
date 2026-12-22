@@ -704,7 +704,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await revIs(page, 3);
 
     // Another app asks first; staying keeps the edit.
-    await page.locator('[data-app="jadawel"]').click();
+    await page.locator("#commandField").click();
+    await page.getByRole("option", { name: /Jadawel|جداول/ }).click();
     await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
     await page.locator("#btnStay").click();
     assert.equal(await page.locator("#docFilename").innerText(), filename);

@@ -660,7 +660,8 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const digit of ["1", "2", "3", "4", "5"]) await page.keyboard.press(digit);
     await page.waitForTimeout(300);
     await page.locator('#wathaeqViewer[data-pdf-pages="11"]').waitFor();
-    await page.locator('[data-app="jadawel"]').click();
+    await page.locator("#commandField").click();
+    await page.getByRole("option", { name: /Jadawel|جداول/ }).click();
     await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
     await page.locator("#btnStay").click();
     await page.locator('#wathaeqViewer[data-pdf-pages="11"]').waitFor();

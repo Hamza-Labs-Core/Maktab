@@ -738,7 +738,8 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await page.locator('[data-app="nosos"] .app-key').isVisible(), false);
 
       // Another app, for an edited sheet, asks first. Staying keeps the sheet as it was.
-      await page.locator('[data-app="nosos"]').click();
+      await page.locator("#commandField").click();
+      await page.getByRole("option", { name: /Nosos|نصوص/ }).click();
       await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
       // A slow frame after staying: the user is already in the Name Box when the focus
       // would come back. It stays there, and Enter goes to the cell, not to the app tile.
