@@ -1294,11 +1294,7 @@ pub fn yrs_update_is_superseded_pure_delete(
 
     let upd = crate::engine::yrs::inspect_yrs_raw(raw, MAX_UPDATE_FRAME_BYTES)
         .map_err(|e| map_collab_err(e, VerifyRejection::Corrupt))?;
-    if !upd.covered.is_empty()
-        || upd.item_count != 0
-        || !upd.acyclic
-        || upd.deletes.is_empty()
-    {
+    if !upd.covered.is_empty() || upd.item_count != 0 || !upd.acyclic || upd.deletes.is_empty() {
         return Ok(false);
     }
 
@@ -1314,9 +1310,10 @@ pub fn yrs_update_is_superseded_pure_delete(
         return Ok(false);
     };
     if base_snap.state_map != base_vector
-        || upd.required.iter().any(|(&client, &end)| {
-            base_vector.get(&yrs::ClientID::new(client)) < end
-        })
+        || upd
+            .required
+            .iter()
+            .any(|(&client, &end)| base_vector.get(&yrs::ClientID::new(client)) < end)
     {
         return Ok(false);
     }
