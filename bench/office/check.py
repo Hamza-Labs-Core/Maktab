@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
 from copy_order import compare
-from report import first_runs, performance
+from report import comparison, first_runs, performance
 
 
 def read(path):
@@ -49,12 +49,21 @@ assert not compare(['ألف (ABC) باء'], 'باء (ABC) ألف')[0]['in_order'
 
 
 # A published median must resolve to the same job, application and ten rounds.
+clients = read(Path('results/frames/clients.json'))
 groups = {}
 for raw in Path('results/raw').glob('office-*.json'):
     data = read(raw)
     ext = raw.stem.split('-')[1]
     if ext == 'allpages':
         ext = 'pdf'
+    for sample in data['samples'] + data['first']:
+        if 'open ms' not in sample:
+            continue
+        stem = f"{ext}/{sample['app']}-{sample['size']}-{sample.get('trial', 'first')}"
+        client = clients.pop(stem)
+        assert client['captured_ms'] == sample['open ms']
+        assert client['settled_ms'] >= sample['open ms'] + 999
+        assert min(client[k] for k in ('owner', 'launcher', 'xid')) > 0
     for sample in data['samples']:
         for key in sample.keys() - {'app', 'size', 'trial'}:
             feature = f"{sample['size']} {ext.upper()} {key}"
@@ -68,13 +77,14 @@ for row in read(Path('results/performance.json')):
     values = [v for _, v in trials]
     assert row['note'] == (f'median {statistics.median(values):.3f}, range '
                            f'{min(values):.3f}–{max(values):.3f}, n={len(values)}')
-assert not groups
+assert not groups and not clients
 
 report = Path('results/report.md').read_text(encoding='utf8')
 table = report.split('## Performance\n', 1)[1].strip().split('\n\n', 1)[0]
 
 assert table == performance(read(Path('results/performance.json')))
-assert first_runs(Path('results/raw')) == report.split('## First openings')[1].split('\n\n')[2]
+assert comparison(Path('results/raw')) in report
+assert first_runs(Path('results/raw')) == report.split('## First observations')[1].split('\n\n')[2]
 
 for file in Path('results').rglob('*'):
     if file.suffix in ('.pptx', '.docx', '.xlsx'):

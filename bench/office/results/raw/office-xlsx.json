@@ -1,7 +1,7 @@
 {
   "runner": "GitHub-hosted ubuntu-24.04 x64",
   "image": "20261129.29.1",
-  "cpu": "\t: INTEL(R) XEON(R) PLATINUM 8573C",
+  "cpu": "\t: AMD EPYC 7763 64-Core Processor",
   "versions": {
     "Rosoom": "v0.1.5",
     "DesktopEditors": "v10.0.0",
@@ -13,31 +13,31 @@
     "Shara2e7": "v0.1.7",
     "LibreOffice": "26.8.3"
   },
-  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421",
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51029527139",
   "checked_on": "2026-12-22",
   "hashes": {
-    "small": "2c80f0387db39bb554e45d0c993d3b526b64eb80665efe1d766751deac2b9360",
-    "large": "40b6b3e2750affe198b7de6231e3ba50d7fbca8f9e5215dfdc475685dc1c8d25",
-    "very-large": "c69ca0f328a839a52b510de4bbe7f982ba43d064cac6654d4972122930e38b6c"
+    "small": "6a5f20cd94e8211a62f4e8fd363434f01f9ed28ca6b316b83dc8a9434b495b93",
+    "large": "f4bc36d7a47d49d11c0fe767d8d9a44d047f1156983b8f7488bc31448df2f49e",
+    "very-large": "9365ab4b1e6c90867340a20d03b0f1cac2153922ba36e8890e037e2ee2e0a971"
   },
   "first": [
     {
       "size": "small",
       "app": "Jadawel",
-      "open ms": 112.17130200000724,
-      "PSS bytes": 38417408
+      "open ms": 108.82931599999779,
+      "PSS bytes": 38389760
     },
     {
       "size": "small",
       "app": "LibreOffice",
-      "open ms": 3051.5374490000227,
-      "PSS bytes": 230250496
+      "open ms": 2620.148297,
+      "PSS bytes": 231393280
     },
     {
       "size": "small",
       "app": "DesktopEditors",
-      "open ms": 3660.5941879999764,
-      "PSS bytes": 642742272
+      "open ms": 4213.923857999987,
+      "PSS bytes": 652968960
     }
   ],
   "samples": [
@@ -45,631 +45,631 @@
       "size": "small",
       "app": "LibreOffice",
       "trial": 0,
-      "open ms": 682.6472120000062,
-      "PSS bytes": 223842304
+      "open ms": 863.7146480000126,
+      "PSS bytes": 223353856
     },
     {
       "size": "small",
       "app": "DesktopEditors",
       "trial": 0,
-      "open ms": 2429.172418999997,
-      "PSS bytes": 601434112
+      "open ms": 3213.864943000004,
+      "PSS bytes": 597335040
     },
     {
       "size": "small",
       "app": "Jadawel",
       "trial": 0,
-      "open ms": 72.8391110000075,
-      "PSS bytes": 38135808
+      "open ms": 111.14144399999759,
+      "PSS bytes": 38159360
     },
     {
       "size": "very-large",
       "app": "LibreOffice",
       "trial": 0,
-      "open ms": 1240.3030299999784,
-      "PSS bytes": 232009728
+      "open ms": 1415.6938829999888,
+      "PSS bytes": 233290752
     },
     {
       "size": "very-large",
       "app": "DesktopEditors",
       "trial": 0,
-      "open ms": 2919.4394710000042,
-      "PSS bytes": 606257152
+      "open ms": 3709.1643649999924,
+      "PSS bytes": 597933056
     },
     {
       "size": "very-large",
       "app": "Jadawel",
       "trial": 0,
-      "open ms": 487.72864899999036,
-      "PSS bytes": 121184256
+      "open ms": 510.09340300001327,
+      "PSS bytes": 121400320
     },
     {
       "size": "large",
       "app": "LibreOffice",
       "trial": 0,
-      "open ms": 744.7754720000148,
-      "PSS bytes": 226192384
+      "open ms": 916.2724669999989,
+      "PSS bytes": 227028992
     },
     {
       "size": "large",
       "app": "Jadawel",
       "trial": 0,
-      "open ms": 104.64773900000068,
-      "PSS bytes": 55282688
+      "open ms": 157.79470000001083,
+      "PSS bytes": 55198720
     },
     {
       "size": "large",
       "app": "DesktopEditors",
       "trial": 0,
-      "open ms": 2478.0671249999955,
-      "PSS bytes": 604696576
+      "open ms": 3310.538962999999,
+      "PSS bytes": 603904000
     },
     {
       "size": "large",
       "app": "DesktopEditors",
       "trial": 1,
-      "open ms": 2515.1708260000023,
-      "PSS bytes": 603218944
+      "open ms": 3259.441815999992,
+      "PSS bytes": 601031680
     },
     {
       "size": "large",
       "app": "LibreOffice",
       "trial": 1,
-      "open ms": 757.3161749999997,
-      "PSS bytes": 227036160
+      "open ms": 964.4188160000056,
+      "PSS bytes": 226506752
     },
     {
       "size": "large",
       "app": "Jadawel",
       "trial": 1,
-      "open ms": 104.73134299999742,
-      "PSS bytes": 54880256
+      "open ms": 157.56271300000435,
+      "PSS bytes": 55158784
     },
     {
       "size": "small",
       "app": "DesktopEditors",
       "trial": 1,
-      "open ms": 2414.081951000014,
-      "PSS bytes": 603548672
+      "open ms": 3159.39359699999,
+      "PSS bytes": 599895040
     },
     {
       "size": "small",
       "app": "Jadawel",
       "trial": 1,
-      "open ms": 70.09992499999385,
-      "PSS bytes": 38035456
+      "open ms": 110.2669740000124,
+      "PSS bytes": 38032384
     },
     {
       "size": "small",
       "app": "LibreOffice",
       "trial": 1,
-      "open ms": 723.7568230000022,
-      "PSS bytes": 223846400
+      "open ms": 864.6985749999772,
+      "PSS bytes": 223420416
     },
     {
       "size": "very-large",
       "app": "LibreOffice",
       "trial": 1,
-      "open ms": 1289.2688080000028,
-      "PSS bytes": 231101440
+      "open ms": 1365.030848999993,
+      "PSS bytes": 231836672
     },
     {
       "size": "very-large",
       "app": "DesktopEditors",
       "trial": 1,
-      "open ms": 2863.9385620000157,
-      "PSS bytes": 606153728
+      "open ms": 3660.434355999996,
+      "PSS bytes": 596533248
     },
     {
       "size": "very-large",
       "app": "Jadawel",
       "trial": 1,
-      "open ms": 499.58054900000093,
-      "PSS bytes": 120977408
+      "open ms": 509.9371579999854,
+      "PSS bytes": 121190400
     },
     {
       "size": "large",
       "app": "Jadawel",
       "trial": 2,
-      "open ms": 106.14941500000441,
-      "PSS bytes": 55513088
+      "open ms": 107.20630299999812,
+      "PSS bytes": 54918144
     },
     {
       "size": "large",
       "app": "DesktopEditors",
       "trial": 2,
-      "open ms": 2531.910486000015,
-      "PSS bytes": 603678720
+      "open ms": 3313.619474999996,
+      "PSS bytes": 598681600
     },
     {
       "size": "large",
       "app": "LibreOffice",
       "trial": 2,
-      "open ms": 774.6898919999978,
-      "PSS bytes": 225879040
+      "open ms": 915.6247200000109,
+      "PSS bytes": 228200448
     },
     {
       "size": "very-large",
       "app": "Jadawel",
       "trial": 2,
-      "open ms": 458.7675789999821,
-      "PSS bytes": 121290752
+      "open ms": 508.67935499999817,
+      "PSS bytes": 121004032
     },
     {
       "size": "very-large",
       "app": "LibreOffice",
       "trial": 2,
-      "open ms": 1298.2603339999912,
-      "PSS bytes": 233145344
+      "open ms": 1412.738050999991,
+      "PSS bytes": 233460736
     },
     {
       "size": "very-large",
       "app": "DesktopEditors",
       "trial": 2,
-      "open ms": 2905.9456979999823,
-      "PSS bytes": 606906368
+      "open ms": 3809.278753000001,
+      "PSS bytes": 597835776
     },
     {
       "size": "small",
       "app": "Jadawel",
       "trial": 2,
-      "open ms": 72.16860500000166,
-      "PSS bytes": 38266880
+      "open ms": 108.37085099998944,
+      "PSS bytes": 38265856
     },
     {
       "size": "small",
       "app": "DesktopEditors",
       "trial": 2,
-      "open ms": 2536.9986139999983,
-      "PSS bytes": 601107456
+      "open ms": 3163.895996000008,
+      "PSS bytes": 597606400
     },
     {
       "size": "small",
       "app": "LibreOffice",
       "trial": 2,
-      "open ms": 707.4939939999751,
-      "PSS bytes": 223804416
+      "open ms": 863.9909940000052,
+      "PSS bytes": 223681536
     },
     {
       "size": "small",
       "app": "DesktopEditors",
       "trial": 3,
-      "open ms": 2550.313021999983,
-      "PSS bytes": 600723456
+      "open ms": 3210.408951000005,
+      "PSS bytes": 600977408
     },
     {
       "size": "small",
       "app": "Jadawel",
       "trial": 3,
-      "open ms": 105.4549059999772,
-      "PSS bytes": 38700032
+      "open ms": 110.29523600001312,
+      "PSS bytes": 38215680
     },
     {
       "size": "small",
       "app": "LibreOffice",
       "trial": 3,
-      "open ms": 745.030340999989,
-      "PSS bytes": 223826944
+      "open ms": 862.5199370000018,
+      "PSS bytes": 223693824
     },
     {
       "size": "very-large",
       "app": "LibreOffice",
       "trial": 3,
-      "open ms": 1338.8513300000113,
-      "PSS bytes": 230921216
+      "open ms": 1414.0270090000229,
+      "PSS bytes": 232058880
     },
     {
       "size": "very-large",
       "app": "DesktopEditors",
       "trial": 3,
-      "open ms": 2945.172312000011,
-      "PSS bytes": 606524416
+      "open ms": 3659.323924999995,
+      "PSS bytes": 599268352
     },
     {
       "size": "very-large",
       "app": "Jadawel",
       "trial": 3,
-      "open ms": 464.7535610000091,
-      "PSS bytes": 121163776
+      "open ms": 509.82019099998865,
+      "PSS bytes": 120974336
     },
     {
       "size": "large",
       "app": "Jadawel",
       "trial": 3,
-      "open ms": 104.0238080000222,
-      "PSS bytes": 55178240
+      "open ms": 107.87536399999453,
+      "PSS bytes": 54805504
     },
     {
       "size": "large",
       "app": "DesktopEditors",
       "trial": 3,
-      "open ms": 2639.298370000006,
-      "PSS bytes": 603920384
+      "open ms": 3259.920858000015,
+      "PSS bytes": 600245248
     },
     {
       "size": "large",
       "app": "LibreOffice",
       "trial": 3,
-      "open ms": 804.9642429999722,
-      "PSS bytes": 226670592
+      "open ms": 963.3450559999801,
+      "PSS bytes": 226942976
     },
     {
       "size": "small",
       "app": "DesktopEditors",
       "trial": 4,
-      "open ms": 2537.4659689999817,
-      "PSS bytes": 601804800
+      "open ms": 3159.7513359999994,
+      "PSS bytes": 600516608
     },
     {
       "size": "small",
       "app": "Jadawel",
       "trial": 4,
-      "open ms": 70.80311300001085,
-      "PSS bytes": 38238208
+      "open ms": 111.10890200001222,
+      "PSS bytes": 38264832
     },
     {
       "size": "small",
       "app": "LibreOffice",
       "trial": 4,
-      "open ms": 750.7370899999728,
-      "PSS bytes": 223847424
+      "open ms": 863.332856999989,
+      "PSS bytes": 223949824
     },
     {
       "size": "very-large",
       "app": "Jadawel",
       "trial": 4,
-      "open ms": 500.03673000003346,
-      "PSS bytes": 120989696
+      "open ms": 508.27032000000827,
+      "PSS bytes": 121046016
     },
     {
       "size": "very-large",
       "app": "DesktopEditors",
       "trial": 4,
-      "open ms": 3102.6190259999566,
-      "PSS bytes": 608475136
+      "open ms": 3609.6417940000265,
+      "PSS bytes": 599692288
     },
     {
       "size": "very-large",
       "app": "LibreOffice",
       "trial": 4,
-      "open ms": 1415.8784420000075,
-      "PSS bytes": 231997440
+      "open ms": 1412.8870140000345,
+      "PSS bytes": 231684096
     },
     {
       "size": "large",
       "app": "Jadawel",
       "trial": 4,
-      "open ms": 111.21759600001724,
-      "PSS bytes": 55465984
+      "open ms": 107.44762899997795,
+      "PSS bytes": 55177216
     },
     {
       "size": "large",
       "app": "LibreOffice",
       "trial": 4,
-      "open ms": 821.3314660000037,
-      "PSS bytes": 227773440
+      "open ms": 915.8813519999853,
+      "PSS bytes": 226331648
     },
     {
       "size": "large",
       "app": "DesktopEditors",
       "trial": 4,
-      "open ms": 2660.2972009999917,
-      "PSS bytes": 603806720
+      "open ms": 3260.4652370000053,
+      "PSS bytes": 601937920
     },
     {
       "size": "large",
       "app": "DesktopEditors",
       "trial": 5,
-      "open ms": 2599.3782630000055,
-      "PSS bytes": 603820032
+      "open ms": 3263.380080000047,
+      "PSS bytes": 600948736
     },
     {
       "size": "large",
       "app": "LibreOffice",
       "trial": 5,
-      "open ms": 764.5523159999925,
-      "PSS bytes": 227036160
+      "open ms": 913.4207690000267,
+      "PSS bytes": 225825792
     },
     {
       "size": "large",
       "app": "Jadawel",
       "trial": 5,
-      "open ms": 139.08076300003813,
-      "PSS bytes": 54975488
+      "open ms": 161.20060499997635,
+      "PSS bytes": 55147520
     },
     {
       "size": "very-large",
       "app": "Jadawel",
       "trial": 5,
-      "open ms": 495.57056300000113,
-      "PSS bytes": 120849408
+      "open ms": 557.6750189999871,
+      "PSS bytes": 120871936
     },
     {
       "size": "very-large",
       "app": "LibreOffice",
       "trial": 5,
-      "open ms": 1340.248243000019,
-      "PSS bytes": 230839296
+      "open ms": 1423.7218330000019,
+      "PSS bytes": 231112704
     },
     {
       "size": "very-large",
       "app": "DesktopEditors",
       "trial": 5,
-      "open ms": 3030.7732379999948,
-      "PSS bytes": 606215168
+      "open ms": 3864.219153000022,
+      "PSS bytes": 597621760
     },
     {
       "size": "small",
       "app": "Jadawel",
       "trial": 5,
-      "open ms": 105.6375310000135,
-      "PSS bytes": 38144000
+      "open ms": 110.32008699999096,
+      "PSS bytes": 38128640
     },
     {
       "size": "small",
       "app": "DesktopEditors",
       "trial": 5,
-      "open ms": 2584.894734000045,
-      "PSS bytes": 602009600
+      "open ms": 3109.8898160000203,
+      "PSS bytes": 600348672
     },
     {
       "size": "small",
       "app": "LibreOffice",
       "trial": 5,
-      "open ms": 779.4789019999939,
-      "PSS bytes": 223632384
+      "open ms": 865.6922380000083,
+      "PSS bytes": 224143360
     },
     {
       "size": "small",
       "app": "Jadawel",
       "trial": 6,
-      "open ms": 73.49633699999458,
-      "PSS bytes": 38193152
-    },
-    {
-      "size": "small",
-      "app": "LibreOffice",
-      "trial": 6,
-      "open ms": 753.2612480000012,
-      "PSS bytes": 223931392
-    },
-    {
-      "size": "small",
-      "app": "DesktopEditors",
-      "trial": 6,
-      "open ms": 2602.8272710000238,
-      "PSS bytes": 600323072
-    },
-    {
-      "size": "large",
-      "app": "Jadawel",
-      "trial": 6,
-      "open ms": 106.5249060000042,
-      "PSS bytes": 55137280
-    },
-    {
-      "size": "large",
-      "app": "DesktopEditors",
-      "trial": 6,
-      "open ms": 2734.764917000007,
-      "PSS bytes": 603965440
-    },
-    {
-      "size": "large",
-      "app": "LibreOffice",
-      "trial": 6,
-      "open ms": 824.5104079999805,
-      "PSS bytes": 226502656
-    },
-    {
-      "size": "very-large",
-      "app": "Jadawel",
-      "trial": 6,
-      "open ms": 541.3857220000295,
-      "PSS bytes": 121208832
-    },
-    {
-      "size": "very-large",
-      "app": "LibreOffice",
-      "trial": 6,
-      "open ms": 1403.3125150000387,
-      "PSS bytes": 233648128
-    },
-    {
-      "size": "very-large",
-      "app": "DesktopEditors",
-      "trial": 6,
-      "open ms": 3066.204060999951,
-      "PSS bytes": 604469248
-    },
-    {
-      "size": "very-large",
-      "app": "LibreOffice",
-      "trial": 7,
-      "open ms": 1324.8984070000347,
-      "PSS bytes": 231483392
-    },
-    {
-      "size": "very-large",
-      "app": "DesktopEditors",
-      "trial": 7,
-      "open ms": 3081.3328370000477,
-      "PSS bytes": 608386048
-    },
-    {
-      "size": "very-large",
-      "app": "Jadawel",
-      "trial": 7,
-      "open ms": 497.3956940000335,
-      "PSS bytes": 120823808
-    },
-    {
-      "size": "large",
-      "app": "LibreOffice",
-      "trial": 7,
-      "open ms": 841.9423990000041,
-      "PSS bytes": 225991680
-    },
-    {
-      "size": "large",
-      "app": "DesktopEditors",
-      "trial": 7,
-      "open ms": 2680.6001990000254,
-      "PSS bytes": 604690432
-    },
-    {
-      "size": "large",
-      "app": "Jadawel",
-      "trial": 7,
-      "open ms": 136.55615100003615,
-      "PSS bytes": 55101440
-    },
-    {
-      "size": "small",
-      "app": "LibreOffice",
-      "trial": 7,
-      "open ms": 742.6992009999935,
-      "PSS bytes": 223703040
-    },
-    {
-      "size": "small",
-      "app": "DesktopEditors",
-      "trial": 7,
-      "open ms": 2503.308717999971,
-      "PSS bytes": 600652800
-    },
-    {
-      "size": "small",
-      "app": "Jadawel",
-      "trial": 7,
-      "open ms": 73.26825299998063,
-      "PSS bytes": 38272000
-    },
-    {
-      "size": "large",
-      "app": "DesktopEditors",
-      "trial": 8,
-      "open ms": 2651.7744700000208,
-      "PSS bytes": 604045312
-    },
-    {
-      "size": "large",
-      "app": "LibreOffice",
-      "trial": 8,
-      "open ms": 782.2488650000423,
-      "PSS bytes": 227197952
-    },
-    {
-      "size": "large",
-      "app": "Jadawel",
-      "trial": 8,
-      "open ms": 103.99039800000764,
-      "PSS bytes": 55153664
-    },
-    {
-      "size": "small",
-      "app": "Jadawel",
-      "trial": 8,
-      "open ms": 73.54284599995253,
+      "open ms": 107.37884399998165,
       "PSS bytes": 38098944
     },
     {
       "size": "small",
+      "app": "LibreOffice",
+      "trial": 6,
+      "open ms": 863.1840270000453,
+      "PSS bytes": 223903744
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 6,
+      "open ms": 3209.565950999945,
+      "PSS bytes": 601239552
+    },
+    {
+      "size": "large",
+      "app": "Jadawel",
+      "trial": 6,
+      "open ms": 160.0343050000106,
+      "PSS bytes": 55007232
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 6,
+      "open ms": 3313.7118889999897,
+      "PSS bytes": 600403968
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 6,
+      "open ms": 913.6106909999739,
+      "PSS bytes": 225142784
+    },
+    {
+      "size": "very-large",
+      "app": "Jadawel",
+      "trial": 6,
+      "open ms": 561.2596809999673,
+      "PSS bytes": 121120768
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 6,
+      "open ms": 1415.3271239999867,
+      "PSS bytes": 230782976
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 6,
+      "open ms": 3859.8141900000087,
+      "PSS bytes": 580234240
+    },
+    {
+      "size": "very-large",
+      "app": "LibreOffice",
+      "trial": 7,
+      "open ms": 1463.4010170000238,
+      "PSS bytes": 232132608
+    },
+    {
+      "size": "very-large",
+      "app": "DesktopEditors",
+      "trial": 7,
+      "open ms": 3761.121996999975,
+      "PSS bytes": 601826304
+    },
+    {
+      "size": "very-large",
+      "app": "Jadawel",
+      "trial": 7,
+      "open ms": 559.1509839999844,
+      "PSS bytes": 121288704
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 7,
+      "open ms": 963.4480759999633,
+      "PSS bytes": 226038784
+    },
+    {
+      "size": "large",
+      "app": "DesktopEditors",
+      "trial": 7,
+      "open ms": 3360.136198999953,
+      "PSS bytes": 600527872
+    },
+    {
+      "size": "large",
+      "app": "Jadawel",
+      "trial": 7,
+      "open ms": 161.99680699997998,
+      "PSS bytes": 55212032
+    },
+    {
+      "size": "small",
+      "app": "LibreOffice",
+      "trial": 7,
+      "open ms": 865.5135250000399,
+      "PSS bytes": 223129600
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 7,
+      "open ms": 3209.943038000006,
+      "PSS bytes": 598354944
+    },
+    {
+      "size": "small",
+      "app": "Jadawel",
+      "trial": 7,
+      "open ms": 115.48152500000697,
+      "PSS bytes": 38224896
+    },
+    {
+      "size": "large",
       "app": "DesktopEditors",
       "trial": 8,
-      "open ms": 2553.7701709999965,
-      "PSS bytes": 600190976
+      "open ms": 3314.3241199999807,
+      "PSS bytes": 600962048
+    },
+    {
+      "size": "large",
+      "app": "LibreOffice",
+      "trial": 8,
+      "open ms": 916.4745619999621,
+      "PSS bytes": 225913856
+    },
+    {
+      "size": "large",
+      "app": "Jadawel",
+      "trial": 8,
+      "open ms": 158.26561499994796,
+      "PSS bytes": 55325696
+    },
+    {
+      "size": "small",
+      "app": "Jadawel",
+      "trial": 8,
+      "open ms": 107.8806759999793,
+      "PSS bytes": 38196224
+    },
+    {
+      "size": "small",
+      "app": "DesktopEditors",
+      "trial": 8,
+      "open ms": 3260.7448429999977,
+      "PSS bytes": 598966272
     },
     {
       "size": "small",
       "app": "LibreOffice",
       "trial": 8,
-      "open ms": 757.8833339999846,
-      "PSS bytes": 224239616
+      "open ms": 864.4567590000065,
+      "PSS bytes": 223388672
     },
     {
       "size": "very-large",
       "app": "Jadawel",
       "trial": 8,
-      "open ms": 533.392933000016,
-      "PSS bytes": 121364480
+      "open ms": 507.58465100000194,
+      "PSS bytes": 121528320
     },
     {
       "size": "very-large",
       "app": "LibreOffice",
       "trial": 8,
-      "open ms": 1423.8423219999845,
-      "PSS bytes": 231557120
+      "open ms": 1413.871031000042,
+      "PSS bytes": 232892416
     },
     {
       "size": "very-large",
       "app": "DesktopEditors",
       "trial": 8,
-      "open ms": 3019.5011080000427,
-      "PSS bytes": 608329728
+      "open ms": 3814.810436000016,
+      "PSS bytes": 600868864
     },
     {
       "size": "large",
       "app": "Jadawel",
       "trial": 9,
-      "open ms": 138.46767000001137,
-      "PSS bytes": 54955008
+      "open ms": 160.5346270000041,
+      "PSS bytes": 55527424
     },
     {
       "size": "large",
       "app": "DesktopEditors",
       "trial": 9,
-      "open ms": 2729.6380980000094,
-      "PSS bytes": 605251584
+      "open ms": 3259.6560979999936,
+      "PSS bytes": 600370176
     },
     {
       "size": "large",
       "app": "LibreOffice",
       "trial": 9,
-      "open ms": 820.5119399999603,
-      "PSS bytes": 227150848
+      "open ms": 912.0708559999571,
+      "PSS bytes": 228028416
     },
     {
       "size": "small",
       "app": "LibreOffice",
       "trial": 9,
-      "open ms": 759.7276440000087,
-      "PSS bytes": 223961088
+      "open ms": 862.4933930000225,
+      "PSS bytes": 223561728
     },
     {
       "size": "small",
       "app": "DesktopEditors",
       "trial": 9,
-      "open ms": 2641.503319000037,
-      "PSS bytes": 600639488
+      "open ms": 3209.8850959999936,
+      "PSS bytes": 597751808
     },
     {
       "size": "small",
       "app": "Jadawel",
       "trial": 9,
-      "open ms": 72.33589699995946,
-      "PSS bytes": 38174720
+      "open ms": 115.41565499999251,
+      "PSS bytes": 38202368
     },
     {
       "size": "very-large",
       "app": "Jadawel",
       "trial": 9,
-      "open ms": 529.003466000006,
-      "PSS bytes": 121068544
+      "open ms": 557.4392009999656,
+      "PSS bytes": 121024512
     },
     {
       "size": "very-large",
       "app": "DesktopEditors",
       "trial": 9,
-      "open ms": 2997.5050080000187,
-      "PSS bytes": 605619200
+      "open ms": 3659.738132999962,
+      "PSS bytes": 597698560
     },
     {
       "size": "very-large",
       "app": "LibreOffice",
       "trial": 9,
-      "open ms": 1330.8955050000009,
-      "PSS bytes": 231972864
+      "open ms": 1411.7686410000374,
+      "PSS bytes": 234704896
     }
   ]
 }

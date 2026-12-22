@@ -43,6 +43,11 @@ def verify_samples(task, folder, data):
         trial = sample.get('trial', 'first')
         name = f"{app}-{sample['size']}"
         if key == 'open ms':
+            capture = read(folder / f'{name}-{trial}.json')
+            if (capture['captured_ms'] != sample[key]
+                    or capture['settled_ms'] < sample[key] + 999
+                    or min(capture[k] for k in ('owner', 'launcher', 'xid')) <= 0):
+                raise ValueError((task, name, trial, 'capture metadata mismatch'))
             frames = [f'{name}-{trial}.png', f'{name}-{trial}-settled.png']
         elif task == 'pdf':
             frames = [f'{name}-page-{trial}.png']
@@ -54,6 +59,7 @@ def verify_samples(task, folder, data):
 
 
 def collect(root):
+    clients = {}
     rows = read(root / 'office-sizes/sizes.json')
     for row in rows:
         if row['app'] in ('MuPDF', 'Poppler'):
@@ -69,6 +75,10 @@ def collect(root):
         if set(data['hashes']) != ({'20-page'} if task == 'allpages' else {'small', 'large', 'very-large'}):
             raise ValueError((task, 'unexpected workload'))
         verify_samples(task, folder, data)
+        for sample in data['samples'] + data['first']:
+            if 'open ms' in sample:
+                stem = f"{sample['app']}-{sample['size']}-{sample.get('trial', 'first')}"
+                clients[f'{task}/{stem}'] = read(folder / (stem + '.json'))
         summaries = read(folder / 'timings.json')
         observed = {(s['size'], s['app'], key) for s in data['samples']
                     for key in s.keys() - {'app', 'size', 'trial'}}
@@ -95,6 +105,7 @@ def collect(root):
                          version='not measured', edition='not measured', value='not verified',
                          note='not measured. No equivalent installation in the Linux runner protocol.',
                          evidence_url=source['evidence_url'], checked_on=source['checked_on']))
+    (root / 'clients.json').write_text(json.dumps(clients, indent=2, sort_keys=True) + '\n')
     target = root / 'performance.json'
     target.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 

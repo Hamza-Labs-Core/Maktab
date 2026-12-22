@@ -20,14 +20,26 @@ for the versions actually measured. The jobs use public, synthetic data.
   They are not controlled cold starts. Profiles and caches persist.
   Seed 413 shuffles programs and the size order in each of ten rounds.
   Report median and full range within each job, never pool runners.
-* Launch a fresh process on Xvfb at 1600 by 1200 with Openbox. Poll at
-  25 ms plus screen capture and processing time. Time to the capture
-  of the first passing frame. At one second after capture, sum process
+* Launch a fresh process on Xvfb at 1600 by 1200 with Openbox. Schedule
+  captures at multiples of 50 ms from launch for every program. Skip
+  missed deadlines. Timestamp the X image reply before pixel conversion.
+  A worker analyses frames in order while the sampler continues on its
+  original schedule. The first passing frame supplies the time. A single
+  tick can account for small differences. At one second after capture, sum process
   tree PSS. Require the same content again, close via Alt+F4 and require
   exit zero. A timeout, disappearing window, known truncation banner or
   nonzero exit invalidates the job. Inspect stop and settled evidence
   for other import warnings before publication. These checks cannot
   prove that an application silently preserved every off-screen object.
+* On the isolated display, require one visible managed window with focus.
+  Read its XRes client PID (falling back to _NET_WM_PID) and require
+  the launcher or a live descendant. A launcher that exits early fails.
+  Reject extra managed clients and visible override-redirect windows that
+  belong to the process tree or overlap the client. Check stacking and
+  read the client drawable under an X server grab. Paste only its pixels
+  into a black 1600 by 1200 frame at the client position. At the settled
+  check require the same XID, PID, rectangle and unobscured content.
+  The JSON next to each frame records launcher, owner, region and timestamps.
 * Calibrate the fixed canvas rectangles in timing.py on the previous
   full desktop reference frames, in pixels from the upper left. Nosos
   and Wathaeq start to the right of the page rail. Shara2e7 ends before
@@ -41,8 +53,15 @@ for the versions actually measured. The jobs use public, synthetic data.
   widths, at least 80% fill within seven RGB levels, gaps at most 32%
   of one band, and the expected aspect ratio (spreadsheet cells are
   squarer). Allow the last band to be clipped at the viewport edge
-  if half remains. Require dark ink on a light field below the marker,
-  or above for the slide title. This measures visible content at default
+  if half remains. Compare the nearby text, grid rows, slide title or
+  diagram nodes against the corresponding reviewed small trial-zero patch
+  from [the previous run](https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421).
+  Use band-relative coordinates, normalized grayscale at 160 by 72,
+  a one-pixel Gaussian blur and absolute error below 55% of reference ink.
+  The title crop stays inside the slide even as its side pane resizes.
+  For partially clipped spreadsheet headers, estimate row height from
+  band width. CLI PDF checks use the marker and ink on the complete page.
+  This measures visible content at default
   zoom, with different window sizes and controls. It cannot establish
   editing readiness or completion of background layout.
 * PDF fixtures have 1, 200 and 2,000 letter pages of vector shapes and text.
@@ -63,6 +82,17 @@ for the versions actually measured. The jobs use public, synthetic data.
   Poppler's utilities depend on a separate library. Bareed ships a setup
   archive. These counts cannot establish installed footprint or a fair
   ranking across package types.
+
+## Paired spreadsheet diagnostic
+
+After the XLSX job, run the original whole-screen colour detector and
+the previous crop detector once each in ten shuffled pairs on the same
+99,000-row fixture, binary, VM and warm profile. Preserve their historical
+timestamp conventions. Reject frames that fail the new content test.
+Keep the results in paired.json outside the published benchmark. These
+measure the effect of the two polling procedures, not a cold launch or
+a comparison between different releases. CPU time is cumulative process
+user plus system time at detection and can overlap elapsed time.
 
 ## Arabic review
 
@@ -137,12 +167,15 @@ The PR check validates the snapshot without network access after checkout.
 
 To refresh the timing snapshot, download the eight office-* artifacts from
 the same dispatch into a single directory. Run `python collect.py DIRECTORY`
-to verify inputs, sample sets and the presence of stop frames. Inspect
+to verify inputs, sample sets and the presence of stop frames. In the locked
+environment run `python replay.py DIRECTORY/office-docx` with each timing
+directory as an argument to verify crops, content and client boundaries.
+Keep office-xlsx/paired.json under results/raw/ for the diagnostic table. Inspect
 each program, format and size, with the settled images alongside the stop
 frames. Reject any warning, partial import, wrong file or obscured document.
 Copy performance.json and office-sizes/packages.json into results/ and
 results/raw/ respectively, and each timing job's raw.json into
-results/raw/office-TASK.json. Retain trial zero in results/frames/TASK/.
+results/raw/office-TASK.json. Copy clients.json into results/frames/. Retain trial zero in results/frames/TASK/ and update the frame SHA-256 manifest.
 Run `python report.py` followed by `python check.py`. Review Arabic
 observations separately because the rendering criteria require human
 judgment. The archived Arabic grades identify their own runner and build.

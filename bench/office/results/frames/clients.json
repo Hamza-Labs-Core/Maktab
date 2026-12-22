@@ -1,0 +1,5241 @@
+{
+  "docx/DesktopEditors-large-0": {
+    "captured_ms": 2665.335655000007,
+    "launcher": 5798,
+    "owner": 5798,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3698.3009500000035,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-1": {
+    "captured_ms": 2661.5772369999886,
+    "launcher": 5891,
+    "owner": 5891,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3695.699762000004,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-2": {
+    "captured_ms": 2757.438929000017,
+    "launcher": 6563,
+    "owner": 6563,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3791.880770000006,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-3": {
+    "captured_ms": 2759.278792999993,
+    "launcher": 7676,
+    "owner": 7676,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3793.4502460000203,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-4": {
+    "captured_ms": 2762.2031719999995,
+    "launcher": 8449,
+    "owner": 8449,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3797.393159999984,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-5": {
+    "captured_ms": 2659.712954000014,
+    "launcher": 8544,
+    "owner": 8544,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3695.416855000019,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-6": {
+    "captured_ms": 2660.5446460000053,
+    "launcher": 9498,
+    "owner": 9498,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3694.9761160000207,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-7": {
+    "captured_ms": 2661.360896999952,
+    "launcher": 10266,
+    "owner": 10266,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3695.5673629999524,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-8": {
+    "captured_ms": 2708.3655430000135,
+    "launcher": 10589,
+    "owner": 10589,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3744.477146999998,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-large-9": {
+    "captured_ms": 2808.5910509999508,
+    "launcher": 11299,
+    "owner": 11299,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3842.7508759999682,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-0": {
+    "captured_ms": 2360.4544800000012,
+    "launcher": 5339,
+    "owner": 5339,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3393.13182299999,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-1": {
+    "captured_ms": 2407.884128000006,
+    "launcher": 6112,
+    "owner": 6112,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3440.0460180000036,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-2": {
+    "captured_ms": 2459.0344060000007,
+    "launcher": 7007,
+    "owner": 7007,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3492.6402380000072,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-3": {
+    "captured_ms": 2457.3216789999888,
+    "launcher": 7220,
+    "owner": 7220,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3489.3242089999885,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-4": {
+    "captured_ms": 2459.3505919999925,
+    "launcher": 7884,
+    "owner": 7884,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3493.305601999992,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-5": {
+    "captured_ms": 2408.2974500000205,
+    "launcher": 8999,
+    "owner": 8999,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3441.358423000025,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-6": {
+    "captured_ms": 2407.955722000025,
+    "launcher": 9395,
+    "owner": 9395,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3441.235599999999,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-7": {
+    "captured_ms": 2507.1601399999963,
+    "launcher": 10487,
+    "owner": 10487,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3540.27948199996,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-8": {
+    "captured_ms": 2407.4901689999706,
+    "launcher": 10830,
+    "owner": 10830,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3440.254529000015,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-9": {
+    "captured_ms": 2407.9300450000005,
+    "launcher": 11626,
+    "owner": 11626,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3441.381659000001,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-small-first": {
+    "captured_ms": 2909.2364429999975,
+    "launcher": 4454,
+    "owner": 4454,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3943.6588159999956,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-0": {
+    "captured_ms": 2957.333120000001,
+    "launcher": 5564,
+    "owner": 5564,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4000.5180529999934,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-1": {
+    "captured_ms": 2959.021982999985,
+    "launcher": 6449,
+    "owner": 6449,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3995.5514189999803,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-2": {
+    "captured_ms": 2959.1504079999995,
+    "launcher": 6902,
+    "owner": 6902,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3999.288245999992,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-3": {
+    "captured_ms": 2959.854921999977,
+    "launcher": 7558,
+    "owner": 7558,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3994.811950999974,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-4": {
+    "captured_ms": 2906.9561789999907,
+    "launcher": 8113,
+    "owner": 8113,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3942.8836680000077,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-5": {
+    "captured_ms": 2910.8647680000104,
+    "launcher": 8892,
+    "owner": 8892,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3945.646371999999,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-6": {
+    "captured_ms": 2910.489032999976,
+    "launcher": 9836,
+    "owner": 9836,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3947.86247899998,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-7": {
+    "captured_ms": 2907.6901059999614,
+    "launcher": 10046,
+    "owner": 10046,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3948.5466029999543,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-8": {
+    "captured_ms": 2959.526881000045,
+    "launcher": 11192,
+    "owner": 11192,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3996.235977000026,
+    "xid": 6291498
+  },
+  "docx/DesktopEditors-very-large-9": {
+    "captured_ms": 2908.9260750000108,
+    "launcher": 11740,
+    "owner": 11740,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3952.274643999999,
+    "xid": 6291498
+  },
+  "docx/LibreOffice-large-0": {
+    "captured_ms": 1059.8045940000134,
+    "launcher": 5670,
+    "owner": 5706,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2082.0956679999936,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-1": {
+    "captured_ms": 1066.1159420000104,
+    "launcher": 5984,
+    "owner": 6020,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2086.4958900000092,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-2": {
+    "captured_ms": 1061.0161220000123,
+    "launcher": 6655,
+    "owner": 6691,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2083.365599000018,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-3": {
+    "captured_ms": 1173.129720999981,
+    "launcher": 7767,
+    "owner": 7803,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2193.6573109999813,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-4": {
+    "captured_ms": 1060.4151170000193,
+    "launcher": 8332,
+    "owner": 8368,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2081.175331000026,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-5": {
+    "captured_ms": 1067.1130029999745,
+    "launcher": 8636,
+    "owner": 8672,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2086.5798659999937,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-6": {
+    "captured_ms": 1012.5699920000102,
+    "launcher": 9591,
+    "owner": 9627,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2032.4026040000263,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-7": {
+    "captured_ms": 1059.4556110000326,
+    "launcher": 10149,
+    "owner": 10185,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2080.0313689999825,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-8": {
+    "captured_ms": 1118.5504089999654,
+    "launcher": 10688,
+    "owner": 10724,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2138.777276999974,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-large-9": {
+    "captured_ms": 1110.2436969999872,
+    "launcher": 11393,
+    "owner": 11429,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2130.8050019999882,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-0": {
+    "captured_ms": 1115.4476579999937,
+    "launcher": 5224,
+    "owner": 5260,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2135.0213730000005,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-1": {
+    "captured_ms": 1010.2710370000239,
+    "launcher": 6216,
+    "owner": 6252,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2030.9665420000158,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-2": {
+    "captured_ms": 1012.820808000015,
+    "launcher": 7104,
+    "owner": 7140,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2033.4104420000187,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-3": {
+    "captured_ms": 1018.1459399999824,
+    "launcher": 7326,
+    "owner": 7362,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2041.617489999993,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-4": {
+    "captured_ms": 1020.2790140000104,
+    "launcher": 7986,
+    "owner": 8022,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2048.867591000004,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-5": {
+    "captured_ms": 1020.6399790000091,
+    "launcher": 9093,
+    "owner": 9129,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2041.3023419999945,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-6": {
+    "captured_ms": 1014.4454269999983,
+    "launcher": 9280,
+    "owner": 9316,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2034.5039089999943,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-7": {
+    "captured_ms": 1059.9492320000081,
+    "launcher": 10372,
+    "owner": 10408,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2080.359518000023,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-8": {
+    "captured_ms": 1009.6690989999502,
+    "launcher": 10924,
+    "owner": 10960,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2029.476582999962,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-9": {
+    "captured_ms": 1010.2658669999869,
+    "launcher": 11511,
+    "owner": 11547,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2031.040456000028,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-small-first": {
+    "captured_ms": 2616.0826010000023,
+    "launcher": 4260,
+    "owner": 4324,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3634.795822000001,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-0": {
+    "captured_ms": 1109.948419999995,
+    "launcher": 5446,
+    "owner": 5482,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2132.191600999988,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-1": {
+    "captured_ms": 1117.3076159999766,
+    "launcher": 6331,
+    "owner": 6367,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2139.527549999997,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-2": {
+    "captured_ms": 1121.854792999983,
+    "launcher": 6785,
+    "owner": 6821,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2143.6748600000046,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-3": {
+    "captured_ms": 1160.1062149999848,
+    "launcher": 7441,
+    "owner": 7477,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2182.99348299999,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-4": {
+    "captured_ms": 1114.8831749999886,
+    "launcher": 8204,
+    "owner": 8240,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2137.4558199999856,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-5": {
+    "captured_ms": 1109.9034770000173,
+    "launcher": 8775,
+    "owner": 8811,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2140.952558000009,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-6": {
+    "captured_ms": 1117.2291959999825,
+    "launcher": 9719,
+    "owner": 9755,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2138.5771679999834,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-7": {
+    "captured_ms": 1110.5388820000144,
+    "launcher": 9929,
+    "owner": 9965,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2133.4066119999875,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-8": {
+    "captured_ms": 1118.730281000012,
+    "launcher": 11057,
+    "owner": 11093,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2141.2759590000405,
+    "xid": 8388632
+  },
+  "docx/LibreOffice-very-large-9": {
+    "captured_ms": 1111.704125000017,
+    "launcher": 11831,
+    "owner": 11867,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2134.0563530000054,
+    "xid": 8388632
+  },
+  "docx/Nosos-large-0": {
+    "captured_ms": 206.1648229999946,
+    "launcher": 5787,
+    "owner": 5787,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1216.0669940000162,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-1": {
+    "captured_ms": 206.10848500001566,
+    "launcher": 6101,
+    "owner": 6101,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1215.8877239999981,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-2": {
+    "captured_ms": 205.73126700000444,
+    "launcher": 6552,
+    "owner": 6552,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1215.1872659999867,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-3": {
+    "captured_ms": 205.78609399998982,
+    "launcher": 7665,
+    "owner": 7665,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1215.4825709999955,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-4": {
+    "captured_ms": 205.72476400002415,
+    "launcher": 8321,
+    "owner": 8321,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1215.5117169999983,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-5": {
+    "captured_ms": 205.59580599999094,
+    "launcher": 8753,
+    "owner": 8753,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1214.9764689999927,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-6": {
+    "captured_ms": 205.70076900003187,
+    "launcher": 9487,
+    "owner": 9487,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1215.2403580000168,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-7": {
+    "captured_ms": 205.63398600000937,
+    "launcher": 10361,
+    "owner": 10361,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1215.4004380000174,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-8": {
+    "captured_ms": 205.60231099995008,
+    "launcher": 10808,
+    "owner": 10808,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1214.891424999962,
+    "xid": 6291459
+  },
+  "docx/Nosos-large-9": {
+    "captured_ms": 206.1478990000296,
+    "launcher": 11284,
+    "owner": 11284,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1216.1254480000139,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-0": {
+    "captured_ms": 105.97180199999912,
+    "launcher": 5435,
+    "owner": 5435,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1115.311606000006,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-1": {
+    "captured_ms": 105.65581799997403,
+    "launcher": 6205,
+    "owner": 6205,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1114.842196999973,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-2": {
+    "captured_ms": 106.19016300000794,
+    "launcher": 6996,
+    "owner": 6996,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1115.9437610000111,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-3": {
+    "captured_ms": 106.03812499999776,
+    "launcher": 7315,
+    "owner": 7315,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1115.4286579999848,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-4": {
+    "captured_ms": 105.8782409999992,
+    "launcher": 7975,
+    "owner": 7975,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1115.2278920000072,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-5": {
+    "captured_ms": 105.8356149999895,
+    "launcher": 8988,
+    "owner": 8988,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1114.8299740000027,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-6": {
+    "captured_ms": 106.00666700000261,
+    "launcher": 9208,
+    "owner": 9208,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1115.2554700000223,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-7": {
+    "captured_ms": 105.86840800004893,
+    "launcher": 10578,
+    "owner": 10578,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1115.717504000031,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-8": {
+    "captured_ms": 105.99933200001033,
+    "launcher": 10819,
+    "owner": 10819,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1115.2530630000115,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-9": {
+    "captured_ms": 105.80262000001994,
+    "launcher": 11718,
+    "owner": 11718,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1114.773390000039,
+    "xid": 6291459
+  },
+  "docx/Nosos-small-first": {
+    "captured_ms": 105.87640900000395,
+    "launcher": 4248,
+    "owner": 4248,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1114.7978019999982,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-0": {
+    "captured_ms": 405.5294089999961,
+    "launcher": 5658,
+    "owner": 5658,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1415.5405169999967,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-1": {
+    "captured_ms": 456.2125070000036,
+    "launcher": 6541,
+    "owner": 6541,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1466.897189000008,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-2": {
+    "captured_ms": 455.7993230000079,
+    "launcher": 6773,
+    "owner": 6773,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1465.9814009999934,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-3": {
+    "captured_ms": 406.27084199999786,
+    "launcher": 7653,
+    "owner": 7653,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1417.4857809999821,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-4": {
+    "captured_ms": 405.95721900001536,
+    "launcher": 8102,
+    "owner": 8102,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1416.6781910000168,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-5": {
+    "captured_ms": 455.93345199998225,
+    "launcher": 8764,
+    "owner": 8764,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1466.1986520000028,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-6": {
+    "captured_ms": 455.7268199999953,
+    "launcher": 9708,
+    "owner": 9708,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1466.7675469999608,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-7": {
+    "captured_ms": 455.6085250000024,
+    "launcher": 10138,
+    "owner": 10138,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1467.1202580000227,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-8": {
+    "captured_ms": 455.76006700002836,
+    "launcher": 11041,
+    "owner": 11041,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1466.5841610000143,
+    "xid": 6291459
+  },
+  "docx/Nosos-very-large-9": {
+    "captured_ms": 455.91048799997225,
+    "launcher": 11729,
+    "owner": 11729,
+    "region": [
+      305,
+      210,
+      1295,
+      990
+    ],
+    "settled_ms": 1466.076581999971,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-0": {
+    "captured_ms": 54.63920700000813,
+    "launcher": 4127,
+    "owner": 4127,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.6265450000005,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-1": {
+    "captured_ms": 54.59593700000198,
+    "launcher": 4619,
+    "owner": 4619,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.721950000011,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-2": {
+    "captured_ms": 55.26120100000753,
+    "launcher": 5005,
+    "owner": 5005,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1063.2477300000005,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-3": {
+    "captured_ms": 58.19331600000055,
+    "launcher": 5211,
+    "owner": 5211,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1066.6748219999959,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-4": {
+    "captured_ms": 104.78670900000964,
+    "launcher": 5311,
+    "owner": 5311,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1113.4285360000008,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-5": {
+    "captured_ms": 56.78183700001682,
+    "launcher": 5696,
+    "owner": 5696,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1064.6422580000205,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-6": {
+    "captured_ms": 54.67323400000623,
+    "launcher": 6089,
+    "owner": 6089,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.7360560000056,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-7": {
+    "captured_ms": 55.09435000001872,
+    "launcher": 6199,
+    "owner": 6199,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1063.0013960000042,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-8": {
+    "captured_ms": 54.538938999996844,
+    "launcher": 6692,
+    "owner": 6692,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.2927050000044,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-large-9": {
+    "captured_ms": 54.4785869999771,
+    "launcher": 6885,
+    "owner": 6885,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.4053559999993,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-0": {
+    "captured_ms": 54.5327650000047,
+    "launcher": 4323,
+    "owner": 4323,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.638707000005,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-1": {
+    "captured_ms": 54.62902299998973,
+    "launcher": 4422,
+    "owner": 4422,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.5568530000037,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-2": {
+    "captured_ms": 57.868178000006765,
+    "launcher": 4905,
+    "owner": 4905,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1066.0483700000043,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-3": {
+    "captured_ms": 54.45146799999634,
+    "launcher": 5114,
+    "owner": 5114,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.3109370000066,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-4": {
+    "captured_ms": 56.1642250000034,
+    "launcher": 5509,
+    "owner": 5509,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1064.4894779999986,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-5": {
+    "captured_ms": 54.61182499999495,
+    "launcher": 5794,
+    "owner": 5794,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.8855610000016,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-6": {
+    "captured_ms": 54.391280999993796,
+    "launcher": 6189,
+    "owner": 6189,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.379209999989,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-7": {
+    "captured_ms": 54.45346599998402,
+    "launcher": 6397,
+    "owner": 6397,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.637389999992,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-8": {
+    "captured_ms": 57.40018100001976,
+    "launcher": 6583,
+    "owner": 6583,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1065.5960299999947,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-9": {
+    "captured_ms": 56.47791199999119,
+    "launcher": 6789,
+    "owner": 6789,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1064.5176300000116,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-small-first": {
+    "captured_ms": 107.4459589999961,
+    "launcher": 3728,
+    "owner": 3728,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1115.7699660000021,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-0": {
+    "captured_ms": 57.06597199998953,
+    "launcher": 4223,
+    "owner": 4223,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1065.1638739999926,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-1": {
+    "captured_ms": 54.49605700000859,
+    "launcher": 4520,
+    "owner": 4520,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.6058840000069,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-2": {
+    "captured_ms": 104.96470500000044,
+    "launcher": 4717,
+    "owner": 4717,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1115.9792130000028,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-3": {
+    "captured_ms": 54.62090899999339,
+    "launcher": 5104,
+    "owner": 5104,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.7677109999922,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-4": {
+    "captured_ms": 56.46180300000481,
+    "launcher": 5409,
+    "owner": 5409,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1064.6297360000005,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-5": {
+    "captured_ms": 55.31181000000629,
+    "launcher": 5804,
+    "owner": 5804,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1063.3205970000006,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-6": {
+    "captured_ms": 55.369502999980114,
+    "launcher": 5991,
+    "owner": 5991,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1063.2884769999862,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-7": {
+    "captured_ms": 54.437976000002664,
+    "launcher": 6298,
+    "owner": 6298,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1062.4198440000043,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-8": {
+    "captured_ms": 54.88573099998462,
+    "launcher": 6681,
+    "owner": 6681,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1063.3504230000028,
+    "xid": 6291459
+  },
+  "drawio/Rosoom-very-large-9": {
+    "captured_ms": 55.06398200000717,
+    "launcher": 7075,
+    "owner": 7075,
+    "region": [
+      320,
+      288,
+      1280,
+      928
+    ],
+    "settled_ms": 1063.0333200000166,
+    "xid": 6291459
+  },
+  "drawio/drawio-desktop-large-0": {
+    "captured_ms": 1356.629392000002,
+    "launcher": 4137,
+    "owner": 4137,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2384.694226000008,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-1": {
+    "captured_ms": 1407.2898980000018,
+    "launcher": 4629,
+    "owner": 4629,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2441.4170969999986,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-2": {
+    "captured_ms": 1356.724762000013,
+    "launcher": 4915,
+    "owner": 4915,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2386.173675000009,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-3": {
+    "captured_ms": 1355.808824999997,
+    "launcher": 5222,
+    "owner": 5222,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2384.2325349999956,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-4": {
+    "captured_ms": 1407.6216859999988,
+    "launcher": 5322,
+    "owner": 5322,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2436.412679,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-5": {
+    "captured_ms": 1455.805140999999,
+    "launcher": 5608,
+    "owner": 5608,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2486.0582040000027,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-6": {
+    "captured_ms": 1357.083541999998,
+    "launcher": 6001,
+    "owner": 6001,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2384.9866399999937,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-7": {
+    "captured_ms": 1356.0772860000156,
+    "launcher": 6210,
+    "owner": 6210,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2383.8987680000228,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-8": {
+    "captured_ms": 1356.1250369999982,
+    "launcher": 6702,
+    "owner": 6702,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2384.1034390000004,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-large-9": {
+    "captured_ms": 1357.8628709999805,
+    "launcher": 6895,
+    "owner": 6895,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2385.7743519999985,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-0": {
+    "captured_ms": 1355.6522120000095,
+    "launcher": 4333,
+    "owner": 4333,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2386.7894370000045,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-1": {
+    "captured_ms": 1406.6189300000076,
+    "launcher": 4432,
+    "owner": 4432,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2435.4539320000013,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-2": {
+    "captured_ms": 1357.6202160000007,
+    "launcher": 4817,
+    "owner": 4817,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2386.398697000004,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-3": {
+    "captured_ms": 1356.0734400000028,
+    "launcher": 5124,
+    "owner": 5124,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2388.117570000006,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-4": {
+    "captured_ms": 1356.2148550000047,
+    "launcher": 5519,
+    "owner": 5519,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2384.229318999999,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-5": {
+    "captured_ms": 1306.0588520000067,
+    "launcher": 5706,
+    "owner": 5706,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2334.652065,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-6": {
+    "captured_ms": 1305.6469189999973,
+    "launcher": 6099,
+    "owner": 6099,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2333.602920000004,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-7": {
+    "captured_ms": 1356.6110070000263,
+    "launcher": 6407,
+    "owner": 6407,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2385.608521000023,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-8": {
+    "captured_ms": 1356.3718640000104,
+    "launcher": 6494,
+    "owner": 6494,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2384.0451460000054,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-9": {
+    "captured_ms": 1406.0452279999822,
+    "launcher": 6799,
+    "owner": 6799,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2436.577611999979,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-small-first": {
+    "captured_ms": 2106.0750319999997,
+    "launcher": 3739,
+    "owner": 3739,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 3135.4623,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-0": {
+    "captured_ms": 1406.6283929999913,
+    "launcher": 4234,
+    "owner": 4234,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2435.0185899999988,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-1": {
+    "captured_ms": 1407.4889150000017,
+    "launcher": 4531,
+    "owner": 4531,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2436.8684499999918,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-2": {
+    "captured_ms": 1556.2351269999936,
+    "launcher": 4727,
+    "owner": 4727,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2591.6142829999985,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-3": {
+    "captured_ms": 1456.7052230000002,
+    "launcher": 5016,
+    "owner": 5016,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2489.9967669999937,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-4": {
+    "captured_ms": 1406.7600529999993,
+    "launcher": 5419,
+    "owner": 5419,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2435.006539,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-5": {
+    "captured_ms": 1405.8028619999732,
+    "launcher": 5815,
+    "owner": 5815,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2433.6182329999756,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-6": {
+    "captured_ms": 1407.6859480000223,
+    "launcher": 5903,
+    "owner": 5903,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2438.9732150000045,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-7": {
+    "captured_ms": 1355.8504840000012,
+    "launcher": 6308,
+    "owner": 6308,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2384.370400000023,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-8": {
+    "captured_ms": 1455.7316400000104,
+    "launcher": 6593,
+    "owner": 6593,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2483.773272999997,
+    "xid": 6291458
+  },
+  "drawio/drawio-desktop-very-large-9": {
+    "captured_ms": 1405.575644999999,
+    "launcher": 6985,
+    "owner": 6985,
+    "region": [
+      1,
+      22,
+      1201,
+      822
+    ],
+    "settled_ms": 2434.7883469999942,
+    "xid": 6291458
+  },
+  "pdf/Wathaeq-large-0": {
+    "captured_ms": 110.72736199999156,
+    "launcher": 3844,
+    "owner": 3844,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.9225030000027,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-1": {
+    "captured_ms": 109.84510100000477,
+    "launcher": 3926,
+    "owner": 3926,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1121.568933000006,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-2": {
+    "captured_ms": 109.85073700000214,
+    "launcher": 3957,
+    "owner": 3957,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1122.3596960000036,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-3": {
+    "captured_ms": 109.69824200000744,
+    "launcher": 4019,
+    "owner": 4019,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.878920999999,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-4": {
+    "captured_ms": 110.28872300001069,
+    "launcher": 4133,
+    "owner": 4133,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1121.4468130000057,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-5": {
+    "captured_ms": 108.08886600000278,
+    "launcher": 4165,
+    "owner": 4165,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1119.444623999996,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-6": {
+    "captured_ms": 109.68438699998728,
+    "launcher": 4216,
+    "owner": 4216,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.3166949999995,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-7": {
+    "captured_ms": 107.86230099999727,
+    "launcher": 4310,
+    "owner": 4310,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1118.6477910000008,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-8": {
+    "captured_ms": 109.82337899997674,
+    "launcher": 4339,
+    "owner": 4339,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.3864499999838,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-large-9": {
+    "captured_ms": 108.60725699998852,
+    "launcher": 4432,
+    "owner": 4432,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1119.650723999996,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-0": {
+    "captured_ms": 107.79980099999875,
+    "launcher": 3864,
+    "owner": 3864,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1118.7750879999926,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-1": {
+    "captured_ms": 107.98806799999738,
+    "launcher": 3896,
+    "owner": 3896,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1118.9919119999986,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-2": {
+    "captured_ms": 110.742762000001,
+    "launcher": 3977,
+    "owner": 3977,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1121.6061469999943,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-3": {
+    "captured_ms": 110.36766300000522,
+    "launcher": 4072,
+    "owner": 4072,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.8071730000029,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-4": {
+    "captured_ms": 112.36961500000575,
+    "launcher": 4092,
+    "owner": 4092,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1123.130838999998,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-5": {
+    "captured_ms": 107.89693399999578,
+    "launcher": 4195,
+    "owner": 4195,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1119.665789999999,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-6": {
+    "captured_ms": 110.0357609999918,
+    "launcher": 4247,
+    "owner": 4247,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.899917999992,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-7": {
+    "captured_ms": 112.60431800000958,
+    "launcher": 4298,
+    "owner": 4298,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1123.3342350000016,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-8": {
+    "captured_ms": 61.12274500000581,
+    "launcher": 4350,
+    "owner": 4350,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1071.897579999984,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-9": {
+    "captured_ms": 109.54548099999784,
+    "launcher": 4421,
+    "owner": 4421,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.0886499999854,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-small-first": {
+    "captured_ms": 109.53741499999836,
+    "launcher": 3759,
+    "owner": 3759,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.561857999995,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-0": {
+    "captured_ms": 111.81775500000413,
+    "launcher": 3875,
+    "owner": 3875,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1122.5283269999977,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-1": {
+    "captured_ms": 108.04588199999898,
+    "launcher": 3937,
+    "owner": 3937,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1118.737961000008,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-2": {
+    "captured_ms": 110.92739000000051,
+    "launcher": 3998,
+    "owner": 3998,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1122.292981000001,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-3": {
+    "captured_ms": 110.06917099999214,
+    "launcher": 4042,
+    "owner": 4042,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1121.4895680000013,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-4": {
+    "captured_ms": 110.46149899999591,
+    "launcher": 4103,
+    "owner": 4103,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1121.4426370000012,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-5": {
+    "captured_ms": 109.29686200000788,
+    "launcher": 4145,
+    "owner": 4145,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.4740600000064,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-6": {
+    "captured_ms": 109.35086300000307,
+    "launcher": 4227,
+    "owner": 4227,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1120.2911310000018,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-7": {
+    "captured_ms": 109.03282300000683,
+    "launcher": 4278,
+    "owner": 4278,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1119.3100050000025,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-8": {
+    "captured_ms": 112.13017199997921,
+    "launcher": 4370,
+    "owner": 4370,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1123.3501869999998,
+    "xid": 6291459
+  },
+  "pdf/Wathaeq-very-large-9": {
+    "captured_ms": 107.98859600001265,
+    "launcher": 4401,
+    "owner": 4401,
+    "region": [
+      240,
+      190,
+      1360,
+      1010
+    ],
+    "settled_ms": 1119.0063310000085,
+    "xid": 6291459
+  },
+  "pdf/qpdfview-large-0": {
+    "captured_ms": 206.03885500000274,
+    "launcher": 3835,
+    "owner": 3835,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.5066190000052,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-1": {
+    "captured_ms": 205.19823400000803,
+    "launcher": 3917,
+    "owner": 3917,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.1075360000002,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-2": {
+    "captured_ms": 205.771526999996,
+    "launcher": 3968,
+    "owner": 3968,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.0660860000025,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-3": {
+    "captured_ms": 205.71939900000302,
+    "launcher": 4033,
+    "owner": 4033,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.204662,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-4": {
+    "captured_ms": 205.0031090000033,
+    "launcher": 4123,
+    "owner": 4123,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1213.1755260000004,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-5": {
+    "captured_ms": 205.74326100000917,
+    "launcher": 4177,
+    "owner": 4177,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.3450230000071,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-6": {
+    "captured_ms": 205.71224600000448,
+    "launcher": 4206,
+    "owner": 4206,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.2737960000004,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-7": {
+    "captured_ms": 205.76803599999494,
+    "launcher": 4321,
+    "owner": 4321,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.909844999994,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-8": {
+    "captured_ms": 205.78242799999202,
+    "launcher": 4330,
+    "owner": 4330,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.5743659999937,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-large-9": {
+    "captured_ms": 206.07605200001444,
+    "launcher": 4443,
+    "owner": 4443,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.7403560000214,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-0": {
+    "captured_ms": 155.61158299999533,
+    "launcher": 3855,
+    "owner": 3855,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1164.6339949999883,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-1": {
+    "captured_ms": 156.07247300000893,
+    "launcher": 3908,
+    "owner": 3908,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1164.7570840000014,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-2": {
+    "captured_ms": 156.0355479999913,
+    "launcher": 3989,
+    "owner": 3989,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1164.7399759999928,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-3": {
+    "captured_ms": 155.45547099999624,
+    "launcher": 4062,
+    "owner": 4062,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1163.7769200000037,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-4": {
+    "captured_ms": 155.27578600000425,
+    "launcher": 4083,
+    "owner": 4083,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1163.980806000012,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-5": {
+    "captured_ms": 155.27365100000168,
+    "launcher": 4186,
+    "owner": 4186,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1164.0045039999904,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-6": {
+    "captured_ms": 155.44292499998846,
+    "launcher": 4259,
+    "owner": 4259,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1164.208790999993,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-7": {
+    "captured_ms": 155.318512000008,
+    "launcher": 4289,
+    "owner": 4289,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1163.9699079999987,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-8": {
+    "captured_ms": 155.49493899999334,
+    "launcher": 4361,
+    "owner": 4361,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1163.7921829999982,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-9": {
+    "captured_ms": 205.85743099999831,
+    "launcher": 4412,
+    "owner": 4412,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1214.025324000005,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-small-first": {
+    "captured_ms": 406.06504000000143,
+    "launcher": 3749,
+    "owner": 3749,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1414.8944810000046,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-0": {
+    "captured_ms": 255.78763599999377,
+    "launcher": 3886,
+    "owner": 3886,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1264.7929439999928,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-1": {
+    "captured_ms": 255.23744000000193,
+    "launcher": 3948,
+    "owner": 3948,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1263.6527750000114,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-2": {
+    "captured_ms": 255.52025999999728,
+    "launcher": 4009,
+    "owner": 4009,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1264.8194779999926,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-3": {
+    "captured_ms": 255.0549689999997,
+    "launcher": 4053,
+    "owner": 4053,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1263.8244669999922,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-4": {
+    "captured_ms": 255.62674599999013,
+    "launcher": 4114,
+    "owner": 4114,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1264.0635909999958,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-5": {
+    "captured_ms": 255.72007499999927,
+    "launcher": 4156,
+    "owner": 4156,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1264.6421449999962,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-6": {
+    "captured_ms": 255.83883299999854,
+    "launcher": 4238,
+    "owner": 4238,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1264.861228000001,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-7": {
+    "captured_ms": 255.20180699999173,
+    "launcher": 4269,
+    "owner": 4269,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1263.7347329999925,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-8": {
+    "captured_ms": 255.57785600000216,
+    "launcher": 4382,
+    "owner": 4382,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1264.4055160000107,
+    "xid": 6291462
+  },
+  "pdf/qpdfview-very-large-9": {
+    "captured_ms": 255.55649899999366,
+    "launcher": 4392,
+    "owner": 4392,
+    "region": [
+      500,
+      207,
+      1100,
+      1007
+    ],
+    "settled_ms": 1264.0682319999996,
+    "xid": 6291462
+  },
+  "pptx/DesktopEditors-large-0": {
+    "captured_ms": 2257.047743000001,
+    "launcher": 5725,
+    "owner": 5725,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3279.119339999994,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-1": {
+    "captured_ms": 2157.6163560000055,
+    "launcher": 5818,
+    "owner": 5818,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3178.816629000011,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-2": {
+    "captured_ms": 2158.2447909999873,
+    "launcher": 6420,
+    "owner": 6420,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3179.363489999986,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-3": {
+    "captured_ms": 2160.0209179999865,
+    "launcher": 7412,
+    "owner": 7412,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3182.259517000006,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-4": {
+    "captured_ms": 2106.977881000006,
+    "launcher": 8100,
+    "owner": 8100,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3128.3341019999966,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-5": {
+    "captured_ms": 2406.7900959999806,
+    "launcher": 8195,
+    "owner": 8195,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3429.096826999995,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-6": {
+    "captured_ms": 2157.386824000014,
+    "launcher": 8988,
+    "owner": 8988,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3180.002055000017,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-7": {
+    "captured_ms": 2158.660375000011,
+    "launcher": 9741,
+    "owner": 9741,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3181.347876000018,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-8": {
+    "captured_ms": 2156.8281510000133,
+    "launcher": 10040,
+    "owner": 10040,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3177.5594520000254,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-large-9": {
+    "captured_ms": 2256.9552420000036,
+    "launcher": 10642,
+    "owner": 10642,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3278.975980000041,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-0": {
+    "captured_ms": 2006.7453559999963,
+    "launcher": 5312,
+    "owner": 5312,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3028.0990530000054,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-1": {
+    "captured_ms": 1957.3400669999899,
+    "launcher": 6017,
+    "owner": 6017,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 2978.4517679999853,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-2": {
+    "captured_ms": 2057.164496000013,
+    "launcher": 6822,
+    "owner": 6822,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3080.2201179999997,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-3": {
+    "captured_ms": 2006.7753289999928,
+    "launcher": 7006,
+    "owner": 7006,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3027.444199999991,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-4": {
+    "captured_ms": 1956.436893999978,
+    "launcher": 7603,
+    "owner": 7603,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 2978.340014999986,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-5": {
+    "captured_ms": 2006.4466390000177,
+    "launcher": 8602,
+    "owner": 8602,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3028.240553000018,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-6": {
+    "captured_ms": 2006.5700950000007,
+    "launcher": 8887,
+    "owner": 8887,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3026.9951519999836,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-7": {
+    "captured_ms": 2107.083892999981,
+    "launcher": 9935,
+    "owner": 9935,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3128.6104629999727,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-8": {
+    "captured_ms": 2306.4385769999944,
+    "launcher": 10247,
+    "owner": 10247,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3329.245689000004,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-9": {
+    "captured_ms": 2259.7152959999676,
+    "launcher": 10929,
+    "owner": 10929,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3282.3214349999716,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-small-first": {
+    "captured_ms": 2660.5538759999945,
+    "launcher": 4537,
+    "owner": 4537,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3682.338912999995,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-0": {
+    "captured_ms": 2608.112696999996,
+    "launcher": 5515,
+    "owner": 5515,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3632.543444999996,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-1": {
+    "captured_ms": 2506.551203000015,
+    "launcher": 6309,
+    "owner": 6309,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3531.8980810000085,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-2": {
+    "captured_ms": 2408.9045169999963,
+    "launcher": 6719,
+    "owner": 6719,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3432.3321569999907,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-3": {
+    "captured_ms": 2556.4661669999964,
+    "launcher": 7299,
+    "owner": 7299,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3583.220769999997,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-4": {
+    "captured_ms": 2507.400434999994,
+    "launcher": 7804,
+    "owner": 7804,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3532.6914430000043,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-5": {
+    "captured_ms": 2757.8442989999985,
+    "launcher": 8502,
+    "owner": 8502,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3795.439359999989,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-6": {
+    "captured_ms": 2657.4802749999835,
+    "launcher": 9349,
+    "owner": 9349,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3695.2345979999845,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-7": {
+    "captured_ms": 2459.3534579999528,
+    "launcher": 9538,
+    "owner": 9538,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3480.3718509999726,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-8": {
+    "captured_ms": 2457.2767199999817,
+    "launcher": 10538,
+    "owner": 10538,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3485.151949999988,
+    "xid": 6291498
+  },
+  "pptx/DesktopEditors-very-large-9": {
+    "captured_ms": 2457.0573240000044,
+    "launcher": 11062,
+    "owner": 11062,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 3489.2522600000007,
+    "xid": 6291498
+  },
+  "pptx/LibreOffice-large-0": {
+    "captured_ms": 975.1164820000042,
+    "launcher": 5619,
+    "owner": 5655,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1997.9772370000005,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-1": {
+    "captured_ms": 965.6631050000044,
+    "launcher": 5910,
+    "owner": 5946,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1982.7823790000139,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-2": {
+    "captured_ms": 1021.1141319999797,
+    "launcher": 6516,
+    "owner": 6552,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2044.5207899999787,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-3": {
+    "captured_ms": 1019.5266839999988,
+    "launcher": 7505,
+    "owner": 7541,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2041.1593940000046,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-4": {
+    "captured_ms": 1017.3079159999929,
+    "launcher": 8004,
+    "owner": 8040,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2041.867456999995,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-5": {
+    "captured_ms": 1113.4576720000098,
+    "launcher": 8289,
+    "owner": 8325,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2134.5858039999825,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-6": {
+    "captured_ms": 1021.0652589999825,
+    "launcher": 9081,
+    "owner": 9117,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2043.3820639999851,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-7": {
+    "captured_ms": 972.6676870000119,
+    "launcher": 9644,
+    "owner": 9680,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1997.5701930000014,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-8": {
+    "captured_ms": 971.8937000000096,
+    "launcher": 10133,
+    "owner": 10169,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1994.8449020000112,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-large-9": {
+    "captured_ms": 1021.6634949999843,
+    "launcher": 10741,
+    "owner": 10777,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2044.329040999969,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-0": {
+    "captured_ms": 815.7398510000036,
+    "launcher": 5221,
+    "owner": 5257,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1836.7760809999963,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-1": {
+    "captured_ms": 870.0651700000037,
+    "launcher": 6120,
+    "owner": 6156,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1895.7952680000005,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-2": {
+    "captured_ms": 914.233462999988,
+    "launcher": 6916,
+    "owner": 6952,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1935.237481999991,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-3": {
+    "captured_ms": 815.8155499999964,
+    "launcher": 7110,
+    "owner": 7146,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1839.7566589999883,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-4": {
+    "captured_ms": 865.3758100000175,
+    "launcher": 7705,
+    "owner": 7741,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1888.470529000017,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-5": {
+    "captured_ms": 764.0878809999947,
+    "launcher": 8697,
+    "owner": 8733,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1785.86486399999,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-6": {
+    "captured_ms": 815.9991379999951,
+    "launcher": 8796,
+    "owner": 8832,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1837.5782389999813,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-7": {
+    "captured_ms": 913.5747860000265,
+    "launcher": 9844,
+    "owner": 9880,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1935.2426010000272,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-8": {
+    "captured_ms": 813.8507139999547,
+    "launcher": 10340,
+    "owner": 10376,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1838.0713279999554,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-9": {
+    "captured_ms": 867.1543209999868,
+    "launcher": 10837,
+    "owner": 10873,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1890.5800960000079,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-small-first": {
+    "captured_ms": 3516.3538359999934,
+    "launcher": 4349,
+    "owner": 4442,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 4538.6502780000055,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-0": {
+    "captured_ms": 2113.822369999994,
+    "launcher": 5417,
+    "owner": 5453,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3137.293733999996,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-1": {
+    "captured_ms": 2315.306367000005,
+    "launcher": 6210,
+    "owner": 6246,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3339.6929920000102,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-2": {
+    "captured_ms": 2115.8086099999878,
+    "launcher": 6621,
+    "owner": 6657,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3140.6959809999935,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-3": {
+    "captured_ms": 2318.3344660000103,
+    "launcher": 7201,
+    "owner": 7237,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3346.2947399999903,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-4": {
+    "captured_ms": 2064.3159359999854,
+    "launcher": 7896,
+    "owner": 7932,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3092.5779060000023,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-5": {
+    "captured_ms": 2116.2586929999916,
+    "launcher": 8404,
+    "owner": 8440,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3139.5027559999844,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-6": {
+    "captured_ms": 2116.2023760000184,
+    "launcher": 9189,
+    "owner": 9225,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3141.355367000017,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-7": {
+    "captured_ms": 2217.0068899999933,
+    "launcher": 9440,
+    "owner": 9476,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3241.4459370000372,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-8": {
+    "captured_ms": 2166.682673999958,
+    "launcher": 10440,
+    "owner": 10476,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3191.1627650000014,
+    "xid": 8388632
+  },
+  "pptx/LibreOffice-very-large-9": {
+    "captured_ms": 2066.668053000001,
+    "launcher": 11162,
+    "owner": 11198,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3091.2712190000207,
+    "xid": 8388632
+  },
+  "pptx/Shara2e7-large-0": {
+    "captured_ms": 59.46916599999952,
+    "launcher": 5715,
+    "owner": 5715,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1072.939080000012,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-1": {
+    "captured_ms": 60.249185000003536,
+    "launcher": 6007,
+    "owner": 6007,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1069.4398180000064,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-2": {
+    "captured_ms": 57.036699000008184,
+    "launcher": 6411,
+    "owner": 6411,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1067.0103790000098,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-3": {
+    "captured_ms": 59.56773799999837,
+    "launcher": 7403,
+    "owner": 7403,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1069.3271990000142,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-4": {
+    "captured_ms": 56.50591100001634,
+    "launcher": 7995,
+    "owner": 7995,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1065.6750040000134,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-5": {
+    "captured_ms": 57.750194999982796,
+    "launcher": 8385,
+    "owner": 8385,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1067.2470859999805,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-6": {
+    "captured_ms": 56.630701000017325,
+    "launcher": 8979,
+    "owner": 8979,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1066.746509000012,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-7": {
+    "captured_ms": 107.51256300000023,
+    "launcher": 9835,
+    "owner": 9835,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1120.0631130000147,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-8": {
+    "captured_ms": 56.55820799995581,
+    "launcher": 10229,
+    "owner": 10229,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1070.4064299999914,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-large-9": {
+    "captured_ms": 56.62815099998397,
+    "launcher": 10633,
+    "owner": 10633,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1065.927089000013,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-0": {
+    "captured_ms": 57.18092400000785,
+    "launcher": 5408,
+    "owner": 5408,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1069.189878000003,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-1": {
+    "captured_ms": 57.7841140000146,
+    "launcher": 6111,
+    "owner": 6111,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1068.0275500000107,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-2": {
+    "captured_ms": 56.338360000012244,
+    "launcher": 6813,
+    "owner": 6813,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1068.1221709999988,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-3": {
+    "captured_ms": 56.90998399998648,
+    "launcher": 7101,
+    "owner": 7101,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1066.389447000006,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-4": {
+    "captured_ms": 58.14210800002684,
+    "launcher": 7696,
+    "owner": 7696,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1067.1112500000106,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-5": {
+    "captured_ms": 56.995452999984764,
+    "launcher": 8593,
+    "owner": 8593,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1066.869206000007,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-6": {
+    "captured_ms": 107.16628900001979,
+    "launcher": 8787,
+    "owner": 8787,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1117.505241999993,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-7": {
+    "captured_ms": 56.660334000014245,
+    "launcher": 10031,
+    "owner": 10031,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1067.2706220000236,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-8": {
+    "captured_ms": 57.61610199999723,
+    "launcher": 10238,
+    "owner": 10238,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1070.4162029999793,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-9": {
+    "captured_ms": 57.43375999998079,
+    "launcher": 11027,
+    "owner": 11027,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1066.8204589999846,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-small-first": {
+    "captured_ms": 112.04963599999473,
+    "launcher": 4339,
+    "owner": 4339,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1121.244282999996,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-0": {
+    "captured_ms": 107.84089100000926,
+    "launcher": 5610,
+    "owner": 5610,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1117.3998250000068,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-1": {
+    "captured_ms": 106.24025999999276,
+    "launcher": 6402,
+    "owner": 6402,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1118.5793650000164,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-2": {
+    "captured_ms": 108.85497800001076,
+    "launcher": 6612,
+    "owner": 6612,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1118.863263999998,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-3": {
+    "captured_ms": 108.53425799999172,
+    "launcher": 7394,
+    "owner": 7394,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1119.0541560000042,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-4": {
+    "captured_ms": 107.97320399998966,
+    "launcher": 7795,
+    "owner": 7795,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1118.2132299999807,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-5": {
+    "captured_ms": 106.44923300000642,
+    "launcher": 8394,
+    "owner": 8394,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1117.7388339999936,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-6": {
+    "captured_ms": 106.7931700000031,
+    "launcher": 9180,
+    "owner": 9180,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1116.8774430000212,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-7": {
+    "captured_ms": 106.56288500001665,
+    "launcher": 9635,
+    "owner": 9635,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1116.5334620000067,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-8": {
+    "captured_ms": 106.4871309999944,
+    "launcher": 10431,
+    "owner": 10431,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1116.3814789999833,
+    "xid": 6291463
+  },
+  "pptx/Shara2e7-very-large-9": {
+    "captured_ms": 107.25761200001216,
+    "launcher": 11053,
+    "owner": 11053,
+    "region": [
+      240,
+      230,
+      1360,
+      970
+    ],
+    "settled_ms": 1117.4577419999991,
+    "xid": 6291463
+  },
+  "xlsx/DesktopEditors-large-0": {
+    "captured_ms": 3310.538962999999,
+    "launcher": 5788,
+    "owner": 5788,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4350.475160000002,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-1": {
+    "captured_ms": 3259.441815999992,
+    "launcher": 5881,
+    "owner": 5881,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4297.6376400000045,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-2": {
+    "captured_ms": 3313.619474999996,
+    "launcher": 6420,
+    "owner": 6420,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4376.938338000002,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-3": {
+    "captured_ms": 3259.920858000015,
+    "launcher": 7288,
+    "owner": 7288,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4299.050692000009,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-4": {
+    "captured_ms": 3260.4652370000053,
+    "launcher": 7942,
+    "owner": 7942,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4299.825754999973,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-5": {
+    "captured_ms": 3263.380080000047,
+    "launcher": 8034,
+    "owner": 8034,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4303.250665000007,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-6": {
+    "captured_ms": 3313.7118889999897,
+    "launcher": 8769,
+    "owner": 8769,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4358.637692000002,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-7": {
+    "captured_ms": 3360.136198999953,
+    "launcher": 9357,
+    "owner": 9357,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4424.403579,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-8": {
+    "captured_ms": 3314.3241199999807,
+    "launcher": 9636,
+    "owner": 9636,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4373.979114000008,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-large-9": {
+    "captured_ms": 3259.6560979999936,
+    "launcher": 10169,
+    "owner": 10169,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4299.198604999958,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-0": {
+    "captured_ms": 3213.864943000004,
+    "launcher": 5423,
+    "owner": 5423,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4253.222824000005,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-1": {
+    "captured_ms": 3159.39359699999,
+    "launcher": 6053,
+    "owner": 6053,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4199.30807099999,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-2": {
+    "captured_ms": 3163.895996000008,
+    "launcher": 6771,
+    "owner": 6771,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4204.102176999982,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-3": {
+    "captured_ms": 3210.408951000005,
+    "launcher": 6931,
+    "owner": 6931,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4248.697593000003,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-4": {
+    "captured_ms": 3159.7513359999994,
+    "launcher": 7514,
+    "owner": 7514,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4198.0815969999985,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-5": {
+    "captured_ms": 3109.8898160000203,
+    "launcher": 8398,
+    "owner": 8398,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4149.96890499998,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-6": {
+    "captured_ms": 3209.565950999945,
+    "launcher": 8643,
+    "owner": 8643,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4249.813007000001,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-7": {
+    "captured_ms": 3209.943038000006,
+    "launcher": 9528,
+    "owner": 9528,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4250.825528999996,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-8": {
+    "captured_ms": 3260.7448429999977,
+    "launcher": 9822,
+    "owner": 9822,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4298.12818900001,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-9": {
+    "captured_ms": 3209.8850959999936,
+    "launcher": 10401,
+    "owner": 10401,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4250.132197000028,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-small-first": {
+    "captured_ms": 4213.923857999987,
+    "launcher": 4741,
+    "owner": 4741,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 5255.973490999992,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-0": {
+    "captured_ms": 3709.1643649999924,
+    "launcher": 5598,
+    "owner": 5598,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4747.661980999993,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-1": {
+    "captured_ms": 3660.434355999996,
+    "launcher": 6297,
+    "owner": 6297,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4699.7705940000005,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-2": {
+    "captured_ms": 3809.278753000001,
+    "launcher": 6664,
+    "owner": 6664,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4847.538492000012,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-3": {
+    "captured_ms": 3659.323924999995,
+    "launcher": 7172,
+    "owner": 7172,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4698.706278000003,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-4": {
+    "captured_ms": 3609.6417940000265,
+    "launcher": 7699,
+    "owner": 7699,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4648.02212699999,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-5": {
+    "captured_ms": 3864.219153000022,
+    "launcher": 8288,
+    "owner": 8288,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4902.89770000004,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-6": {
+    "captured_ms": 3859.8141900000087,
+    "launcher": 9015,
+    "owner": 9015,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4898.402718999989,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-7": {
+    "captured_ms": 3761.121996999975,
+    "launcher": 9180,
+    "owner": 9180,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4802.367798999967,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-8": {
+    "captured_ms": 3814.810436000016,
+    "launcher": 10065,
+    "owner": 10065,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4855.589623000014,
+    "xid": 6291498
+  },
+  "xlsx/DesktopEditors-very-large-9": {
+    "captured_ms": 3659.738132999962,
+    "launcher": 10520,
+    "owner": 10520,
+    "region": [
+      199,
+      229,
+      1399,
+      969
+    ],
+    "settled_ms": 4698.910667000007,
+    "xid": 6291498
+  },
+  "xlsx/Jadawel-large-0": {
+    "captured_ms": 157.79470000001083,
+    "launcher": 5775,
+    "owner": 5775,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1169.7922170000083,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-1": {
+    "captured_ms": 157.56271300000435,
+    "launcher": 6041,
+    "owner": 6041,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1169.678255000008,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-2": {
+    "captured_ms": 107.20630299999812,
+    "launcher": 6408,
+    "owner": 6408,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1118.8284579999959,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-3": {
+    "captured_ms": 107.87536399999453,
+    "launcher": 7276,
+    "owner": 7276,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1119.895420000006,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-4": {
+    "captured_ms": 107.44762899997795,
+    "launcher": 7861,
+    "owner": 7861,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1119.249587000013,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-5": {
+    "captured_ms": 161.20060499997635,
+    "launcher": 8196,
+    "owner": 8196,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1174.0968679999924,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-6": {
+    "captured_ms": 160.0343050000106,
+    "launcher": 8756,
+    "owner": 8756,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1171.9987060000108,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-7": {
+    "captured_ms": 161.99680699997998,
+    "launcher": 9448,
+    "owner": 9448,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1175.3613689999725,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-8": {
+    "captured_ms": 158.26561499994796,
+    "launcher": 9797,
+    "owner": 9797,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1170.6002029999922,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-large-9": {
+    "captured_ms": 160.5346270000041,
+    "launcher": 10157,
+    "owner": 10157,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1172.1525380000344,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-0": {
+    "captured_ms": 111.14144399999759,
+    "launcher": 5516,
+    "owner": 5516,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1123.0350689999966,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-1": {
+    "captured_ms": 110.2669740000124,
+    "launcher": 6147,
+    "owner": 6147,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1121.78746699999,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-2": {
+    "captured_ms": 108.37085099998944,
+    "launcher": 6758,
+    "owner": 6758,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1119.726608999997,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-3": {
+    "captured_ms": 110.29523600001312,
+    "launcher": 7023,
+    "owner": 7023,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1122.012366000007,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-4": {
+    "captured_ms": 111.10890200001222,
+    "launcher": 7605,
+    "owner": 7605,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1123.3336559999998,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-5": {
+    "captured_ms": 110.32008699999096,
+    "launcher": 8386,
+    "owner": 8386,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1122.0495979999896,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-6": {
+    "captured_ms": 107.37884399998165,
+    "launcher": 8558,
+    "owner": 8558,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1119.0883819999726,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-7": {
+    "captured_ms": 115.48152500000697,
+    "launcher": 9623,
+    "owner": 9623,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1127.1585860000073,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-8": {
+    "captured_ms": 107.8806759999793,
+    "launcher": 9810,
+    "owner": 9810,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1120.0736359999723,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-9": {
+    "captured_ms": 115.41565499999251,
+    "launcher": 10496,
+    "owner": 10496,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1127.0972620000066,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-small-first": {
+    "captured_ms": 108.82931599999779,
+    "launcher": 4581,
+    "owner": 4581,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1122.0568309999949,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-0": {
+    "captured_ms": 510.09340300001327,
+    "launcher": 5695,
+    "owner": 5695,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1523.2901020000043,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-1": {
+    "captured_ms": 509.9371579999854,
+    "launcher": 6396,
+    "owner": 6396,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1523.3217560000014,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-2": {
+    "captured_ms": 508.67935499999817,
+    "launcher": 6583,
+    "owner": 6583,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1522.288111000023,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-3": {
+    "captured_ms": 509.82019099998865,
+    "launcher": 7264,
+    "owner": 7264,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1523.9605900000015,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-4": {
+    "captured_ms": 508.27032000000827,
+    "launcher": 7687,
+    "owner": 7687,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1521.9483459999879,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-5": {
+    "captured_ms": 557.6750189999871,
+    "launcher": 8208,
+    "owner": 8208,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1570.9212060000368,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-6": {
+    "captured_ms": 561.2596809999673,
+    "launcher": 8934,
+    "owner": 8934,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1575.011520999965,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-7": {
+    "captured_ms": 559.1509839999844,
+    "launcher": 9276,
+    "owner": 9276,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1572.8910209999754,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-8": {
+    "captured_ms": 507.58465100000194,
+    "launcher": 9984,
+    "owner": 9984,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1521.5410459999816,
+    "xid": 6291459
+  },
+  "xlsx/Jadawel-very-large-9": {
+    "captured_ms": 557.4392009999656,
+    "launcher": 10508,
+    "owner": 10508,
+    "region": [
+      250,
+      258,
+      1350,
+      958
+    ],
+    "settled_ms": 1570.2415239999823,
+    "xid": 6291459
+  },
+  "xlsx/LibreOffice-large-0": {
+    "captured_ms": 916.2724669999989,
+    "launcher": 5707,
+    "owner": 5743,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1939.3024220000257,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-1": {
+    "captured_ms": 964.4188160000056,
+    "launcher": 5973,
+    "owner": 6009,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1987.5000680000028,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-2": {
+    "captured_ms": 915.6247200000109,
+    "launcher": 6515,
+    "owner": 6551,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1938.4442900000067,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-3": {
+    "captured_ms": 963.3450559999801,
+    "launcher": 7387,
+    "owner": 7448,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1986.9394390000252,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-4": {
+    "captured_ms": 915.8813519999853,
+    "launcher": 7873,
+    "owner": 7909,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1938.474374000009,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-5": {
+    "captured_ms": 913.4207690000267,
+    "launcher": 8128,
+    "owner": 8164,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1934.4443510000247,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-6": {
+    "captured_ms": 913.6106909999739,
+    "launcher": 8866,
+    "owner": 8902,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1938.6763499999802,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-7": {
+    "captured_ms": 963.4480759999633,
+    "launcher": 9289,
+    "owner": 9325,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1988.0990159999783,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-8": {
+    "captured_ms": 916.4745619999621,
+    "launcher": 9729,
+    "owner": 9765,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1940.5791879999583,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-large-9": {
+    "captured_ms": 912.0708559999571,
+    "launcher": 10265,
+    "owner": 10301,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1939.2532929999788,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-0": {
+    "captured_ms": 863.7146480000126,
+    "launcher": 5355,
+    "owner": 5391,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1886.851930000006,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-1": {
+    "captured_ms": 864.6985749999772,
+    "launcher": 6160,
+    "owner": 6196,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1886.8378210000003,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-2": {
+    "captured_ms": 863.9909940000052,
+    "launcher": 6863,
+    "owner": 6899,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1888.647533000011,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-3": {
+    "captured_ms": 862.5199370000018,
+    "launcher": 7035,
+    "owner": 7071,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1885.4713730000014,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-4": {
+    "captured_ms": 863.332856999989,
+    "launcher": 7618,
+    "owner": 7654,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1887.7156859999786,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-5": {
+    "captured_ms": 865.6922380000083,
+    "launcher": 8490,
+    "owner": 8526,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1890.1567709999654,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-6": {
+    "captured_ms": 863.1840270000453,
+    "launcher": 8575,
+    "owner": 8611,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1885.6270790000167,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-7": {
+    "captured_ms": 865.5135250000399,
+    "launcher": 9460,
+    "owner": 9496,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1897.9006040000286,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-8": {
+    "captured_ms": 864.4567590000065,
+    "launcher": 9915,
+    "owner": 9951,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1887.338002999968,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-9": {
+    "captured_ms": 862.4933930000225,
+    "launcher": 10333,
+    "owner": 10369,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 1885.7798120000098,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-small-first": {
+    "captured_ms": 2620.148297,
+    "launcher": 4595,
+    "owner": 4661,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 3642.4423680000045,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-0": {
+    "captured_ms": 1415.6938829999888,
+    "launcher": 5528,
+    "owner": 5564,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2437.8714059999993,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-1": {
+    "captured_ms": 1365.030848999993,
+    "launcher": 6229,
+    "owner": 6265,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2388.7121149999757,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-2": {
+    "captured_ms": 1412.738050999991,
+    "launcher": 6596,
+    "owner": 6632,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2436.0721060000114,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-3": {
+    "captured_ms": 1414.0270090000229,
+    "launcher": 7104,
+    "owner": 7140,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2444.5859630000086,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-4": {
+    "captured_ms": 1412.8870140000345,
+    "launcher": 7793,
+    "owner": 7829,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2434.7898150000447,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-5": {
+    "captured_ms": 1423.7218330000019,
+    "launcher": 8220,
+    "owner": 8256,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2448.0073370000355,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-6": {
+    "captured_ms": 1415.3271239999867,
+    "launcher": 8946,
+    "owner": 8982,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2439.522296000007,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-7": {
+    "captured_ms": 1463.4010170000238,
+    "launcher": 9110,
+    "owner": 9147,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2492.9841260000103,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-8": {
+    "captured_ms": 1413.871031000042,
+    "launcher": 9997,
+    "owner": 10033,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2443.8268230000517,
+    "xid": 8388632
+  },
+  "xlsx/LibreOffice-very-large-9": {
+    "captured_ms": 1411.7686410000374,
+    "launcher": 10612,
+    "owner": 10648,
+    "region": [
+      0,
+      21,
+      1600,
+      1200
+    ],
+    "settled_ms": 2435.6089700000325,
+    "xid": 8388632
+  }
+}

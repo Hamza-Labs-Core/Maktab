@@ -1,7 +1,7 @@
 {
   "runner": "GitHub-hosted ubuntu-24.04 x64",
   "image": "20261129.29.1",
-  "cpu": "\t: INTEL(R) XEON(R) PLATINUM 8573C",
+  "cpu": "\t: AMD EPYC 7763 64-Core Processor",
   "versions": {
     "Rosoom": "v0.1.5",
     "DesktopEditors": "v10.0.0",
@@ -15,7 +15,7 @@
     "MuPDF": "1.23.10+ds1-1build3",
     "qpdfview": "0.5.0+ds-4build4"
   },
-  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421",
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51029527139",
   "checked_on": "2026-12-22",
   "hashes": {
     "20-page": "cff8ec50bbeb3747f781627961449eea3214e62a48c61532ae808c2711db0ef2"
@@ -24,17 +24,17 @@
     {
       "size": "20-page",
       "app": "Wathaeq",
-      "all pages PNG ms": 202.8727939998589
+      "all pages PNG ms": 253.95783100000102
     },
     {
       "size": "20-page",
       "app": "MuPDF",
-      "all pages PNG ms": 205.34039499989376
+      "all pages PNG ms": 247.73636599999804
     },
     {
       "size": "20-page",
       "app": "Poppler",
-      "all pages PNG ms": 885.8491070000127
+      "all pages PNG ms": 997.5807319999958
     }
   ],
   "samples": [
@@ -42,181 +42,181 @@
       "size": "20-page",
       "app": "MuPDF",
       "trial": 0,
-      "all pages PNG ms": 191.38601700001345
+      "all pages PNG ms": 228.60538899999483
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 0,
-      "all pages PNG ms": 886.6009529999701
+      "all pages PNG ms": 993.9666410000001
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 0,
-      "all pages PNG ms": 211.59977399997842
+      "all pages PNG ms": 253.05679699999928
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 1,
-      "all pages PNG ms": 883.7379470000997
+      "all pages PNG ms": 995.2684759999997
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 1,
-      "all pages PNG ms": 203.9849459999914
+      "all pages PNG ms": 253.16270399999752
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 1,
-      "all pages PNG ms": 189.57689800004118
+      "all pages PNG ms": 227.49592899999982
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 2,
-      "all pages PNG ms": 882.1694900000239
+      "all pages PNG ms": 997.4824869999992
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 2,
-      "all pages PNG ms": 188.64394100000936
+      "all pages PNG ms": 227.23816900000315
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 2,
-      "all pages PNG ms": 208.44214799990368
+      "all pages PNG ms": 252.48069299999543
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 3,
-      "all pages PNG ms": 482.66410300016105
+      "all pages PNG ms": 254.39239499999644
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 3,
-      "all pages PNG ms": 881.9124560000091
+      "all pages PNG ms": 994.9396769999908
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 3,
-      "all pages PNG ms": 188.66128400009075
+      "all pages PNG ms": 232.451803999993
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 4,
-      "all pages PNG ms": 207.76916600016193
+      "all pages PNG ms": 257.4582459999988
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 4,
-      "all pages PNG ms": 882.3891819999972
+      "all pages PNG ms": 994.5539240000016
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 4,
-      "all pages PNG ms": 188.43543999992107
+      "all pages PNG ms": 228.28880199999446
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 5,
-      "all pages PNG ms": 202.78178500007016
+      "all pages PNG ms": 259.74726199999054
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 5,
-      "all pages PNG ms": 189.63760199994795
+      "all pages PNG ms": 227.88527899999167
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 5,
-      "all pages PNG ms": 885.6751979999444
+      "all pages PNG ms": 995.3488349999873
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 6,
-      "all pages PNG ms": 888.2974650000506
+      "all pages PNG ms": 998.8030220000041
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 6,
-      "all pages PNG ms": 208.04073699991932
+      "all pages PNG ms": 254.26817099999255
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 6,
-      "all pages PNG ms": 190.5863560000398
+      "all pages PNG ms": 229.9794730000002
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 7,
-      "all pages PNG ms": 187.0448629999828
+      "all pages PNG ms": 228.9314689999884
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 7,
-      "all pages PNG ms": 882.2448660000646
+      "all pages PNG ms": 1000.5264750000009
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 7,
-      "all pages PNG ms": 206.40248999984578
+      "all pages PNG ms": 255.43448700000226
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 8,
-      "all pages PNG ms": 191.89747899986287
+      "all pages PNG ms": 228.09324099999628
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 8,
-      "all pages PNG ms": 203.7210099999811
+      "all pages PNG ms": 255.63377800000353
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 8,
-      "all pages PNG ms": 885.6981700000688
+      "all pages PNG ms": 1003.8412440000002
     },
     {
       "size": "20-page",
       "app": "Poppler",
       "trial": 9,
-      "all pages PNG ms": 885.9144820000893
+      "all pages PNG ms": 1000.6750139999951
     },
     {
       "size": "20-page",
       "app": "MuPDF",
       "trial": 9,
-      "all pages PNG ms": 188.99740699998802
+      "all pages PNG ms": 229.26154800001086
     },
     {
       "size": "20-page",
       "app": "Wathaeq",
       "trial": 9,
-      "all pages PNG ms": 206.64553300002808
+      "all pages PNG ms": 256.15048199999535
     }
   ]
 }

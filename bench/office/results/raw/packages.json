@@ -1,7 +1,7 @@
 {
   "runner": "GitHub-hosted ubuntu-24.04 x64",
   "image": "20261129.29.1",
-  "cpu": "\t: Intel(R) Xeon(R) 6973P-C",
+  "cpu": "\t: AMD EPYC 7763 64-Core Processor",
   "versions": {
     "Rosoom": "v0.1.5",
     "DesktopEditors": "v10.0.0",
@@ -15,7 +15,7 @@
     "MuPDF": "1.23.10+ds1-1build3",
     "LibreOffice": "26.8.3"
   },
-  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51025926421",
+  "evidence_url": "https://github.com/Hamza-Labs-Core/Maktab/actions/runs/51029527139",
   "checked_on": "2026-12-22",
   "packages": {
     "Rosoom": {

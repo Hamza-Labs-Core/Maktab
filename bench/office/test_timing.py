@@ -86,10 +86,14 @@ class TimingTests(unittest.TestCase):
         self.addCleanup(valid.close)
         first.return_value = (0, 42, valid)
         process.return_value.children.return_value = []
-        for early, exit_code, settled in [(1, 1, valid), (None, -11, valid), (None, 0, blank)]:
+        # A lost or obscured client returns no capture. A replacement XID
+        # cannot substitute for the client that supplied the first content.
+        for early, exit_code, capture in [
+                (1, 1, (1, 42, valid)), (None, -11, (1, 42, valid)),
+                (None, 0, (1, 42, blank)), (None, 0, None), (None, 0, (1, 77, valid))]:
             launch.return_value = Mock(pid=42, poll=Mock(return_value=early),
                                        wait=Mock(return_value=exit_code))
-            display.return_value.capture.return_value = (1, 42, settled)
+            display.return_value.capture.return_value = capture
             with self.assertRaises(RuntimeError):
                 window('Nosos', Path('small.docx'), 0)
 
