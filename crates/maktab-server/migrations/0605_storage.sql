@@ -9,8 +9,9 @@
 --   before this migration have neither, and there is no safe default. A region that
 --   already stores Drive blobs needs a data migration first.
 --
--- * NOTE: like 0601_drive.sql this MUST run as a superuser, never as a runtime login
---   role. It verifies cluster service roles and creates SECURITY DEFINER functions.
+-- * NOTE: like 0601_drive.sql this MUST run as the database owner with CREATEROLE (or a
+--   superuser), never as a runtime login role. It verifies cluster service roles and
+--   creates SECURITY DEFINER functions.
 -- * There is one schema. This migration adds no second workspace, item, closure or
 --   version table: it extends `workspaces`, `drive_items`, `blobs` and `versions`.
 -- * `drive_items.encryption_mode` is the single source of the protection mode. It is a
@@ -84,6 +85,8 @@ BEGIN
               FROM pg_catalog.pg_auth_members m
               JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
              WHERE m.roleid = v_oid
+               AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                        AND mr.rolcreaterole)
                AND (mr.rolsuper OR mr.rolbypassrls OR mr.rolinherit OR m.inherit_option)
         ) THEN
             RAISE EXCEPTION 'storage service role % has unexpected privileged or inheriting member', r;
@@ -94,10 +97,13 @@ BEGIN
               FROM pg_catalog.pg_auth_members m1
               JOIN pg_catalog.pg_auth_members m2
                 ON m2.member = m1.member AND m2.roleid <> m1.roleid
+              JOIN pg_catalog.pg_roles mr ON mr.oid = m1.member
               JOIN pg_catalog.pg_roles g2 ON g2.oid = m2.roleid
              WHERE m1.roleid = v_oid
                AND g2.rolname IN ('maktab_drive_app', 'maktab_drive_purge', 'maktab_drive_admin',
                                   'maktab_worker', 'maktab_indexer')
+               AND NOT (m1.admin_option AND NOT m1.inherit_option AND NOT m1.set_option
+                        AND mr.rolcreaterole)
         ) THEN
             RAISE EXCEPTION 'storage service role % shares a login member with another service role', r;
         END IF;
@@ -162,7 +168,14 @@ BEGIN
         IF EXISTS (
             SELECT 1
               FROM pg_catalog.pg_auth_members m
-             WHERE m.member = v_oid OR m.roleid = v_oid
+             WHERE m.member = v_oid
+        ) OR EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_auth_members m
+              JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
+             WHERE m.roleid = v_oid
+               AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                        AND mr.rolcreaterole)
         ) THEN
             RAISE EXCEPTION '% must have no members and belong to no role', r;
         END IF;
@@ -1043,6 +1056,18 @@ TO maktab_drive_admin;
 -- The definer role: exactly what blobs_guard and storage_create_object read and write,
 -- still filtered by the scope policies. Locking a key row FOR SHARE needs an UPDATE right
 -- on one column; neither function updates a key, and workspace_keys_guard would refuse.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format(
+            'GRANT maktab_storage_definer, maktab_epoch_fence_definer TO %I WITH INHERIT FALSE, SET TRUE',
+            current_user
+        );
+        GRANT CREATE ON SCHEMA public TO maktab_storage_definer, maktab_epoch_fence_definer;
+    END IF;
+END
+$$;
+
 ALTER FUNCTION blobs_guard() OWNER TO maktab_storage_definer;
 ALTER FUNCTION storage_create_object(uuid, encryption_mode, uuid, text, text, text, bytea)
     OWNER TO maktab_storage_definer;
@@ -1051,6 +1076,18 @@ ALTER FUNCTION storage_create_object(uuid, encryption_mode, uuid, text, text, te
 -- bound to no Drive scope at all, so the policy cannot go through drive_scope(). It goes
 -- through the fence's own setting instead, which names exactly one workspace.
 ALTER FUNCTION workspaces_epoch_fences_gateway() OWNER TO maktab_epoch_fence_definer;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        REVOKE CREATE ON SCHEMA public FROM maktab_storage_definer, maktab_epoch_fence_definer;
+        EXECUTE format(
+            'REVOKE maktab_storage_definer, maktab_epoch_fence_definer FROM %I GRANTED BY %I',
+            current_user, current_user
+        );
+    END IF;
+END
+$$;
 GRANT SELECT (tenant_id, workspace_id, generation, revoked) ON drive_access_grants
     TO maktab_epoch_fence_definer;
 GRANT UPDATE (generation, updated_at) ON drive_access_grants TO maktab_epoch_fence_definer;

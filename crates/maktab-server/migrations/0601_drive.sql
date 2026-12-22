@@ -3,8 +3,9 @@
 -- Applied independently on each regional primary (me-ksa, eu, us, ae). Nothing here is
 -- replicated across regions.
 --
--- * NOTE: 0601_drive.sql MUST run as a superuser (never a runtime login role) because it
---   provisions/verifies cluster service roles and revokes CREATE ON SCHEMA public FROM PUBLIC.
+-- * NOTE: 0601_drive.sql MUST run as the database owner with CREATEROLE (or a superuser),
+--   never a runtime login role: it provisions/verifies cluster service roles and revokes
+--   CREATE ON SCHEMA public and TEMP ON DATABASE FROM PUBLIC.
 -- * Unified GUC namespace: every regional transaction binds transaction-local
 --   `search_path` (`pg_catalog, public, pg_temp`), `maktab.tenant_id`, `maktab.workspace_id` and
 --   `maktab.region` via parameterized `pg_catalog.set_config(..., true)` immediately after
@@ -62,11 +63,17 @@ BEGIN
             RAISE EXCEPTION 'drive service role % must not belong to other roles', r;
         END IF;
 
+        -- On PostgreSQL 16+, a non-superuser CREATEROLE owner automatically receives an
+        -- ADMIN-only (INHERIT FALSE, SET FALSE) management grant on roles it creates.
+        -- Allow only that management grant; reject any inheriting, SET-capable, or
+        -- non-CREATEROLE privileged member.
         IF EXISTS (
             SELECT 1
               FROM pg_catalog.pg_auth_members m
               JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
              WHERE m.roleid = v_oid
+               AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                        AND mr.rolcreaterole)
                AND (mr.rolsuper OR mr.rolbypassrls OR mr.rolinherit OR m.inherit_option)
         ) THEN
             RAISE EXCEPTION 'drive service role % has unexpected privileged or inheriting member', r;
@@ -77,9 +84,12 @@ BEGIN
               FROM pg_catalog.pg_auth_members m1
               JOIN pg_catalog.pg_auth_members m2
                 ON m2.member = m1.member AND m2.roleid <> m1.roleid
+              JOIN pg_catalog.pg_roles mr ON mr.oid = m1.member
               JOIN pg_catalog.pg_roles g2 ON g2.oid = m2.roleid
              WHERE m1.roleid = v_oid
                AND g2.rolname IN ('maktab_drive_app', 'maktab_drive_purge', 'maktab_drive_admin')
+               AND NOT (m1.admin_option AND NOT m1.inherit_option AND NOT m1.set_option
+                        AND mr.rolcreaterole)
         ) THEN
             RAISE EXCEPTION 'drive service role % shares a login member with another drive role', r;
         END IF;

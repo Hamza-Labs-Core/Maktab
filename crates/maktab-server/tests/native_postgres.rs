@@ -113,7 +113,7 @@ impl TestDb {
                          CREATE ROLE {INHERITING_LOGIN} LOGIN NOSUPERUSER NOBYPASSRLS; \
                      END IF; \
                  END $$; \
-                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{password}'; \
+                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOBYPASSRLS PASSWORD '{password}'; \
                  GRANT maktab_app TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
                  ALTER ROLE {INHERITING_LOGIN} PASSWORD '{password}'; \
@@ -796,12 +796,17 @@ fn posture_check_refuses_misprovisioned_roles() {
     );
     assert_eq!(refused(&mut client), Err(RolePostureError::Membership));
 
-    // A second, predefined role next to maktab_app.
+    // A second role next to maktab_app.
     let mut client = case_login(
         &db,
         "maktab_test_case_read_all",
-        "GRANT maktab_app TO {login} WITH INHERIT FALSE, SET TRUE; \
-         GRANT pg_read_all_data TO {login} WITH INHERIT FALSE, SET TRUE;",
+        "DO $$ BEGIN \
+             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maktab_test_case_extra') THEN \
+                 CREATE ROLE maktab_test_case_extra NOLOGIN NOINHERIT; \
+             END IF; \
+         END $$; \
+         GRANT maktab_app TO {login} WITH INHERIT FALSE, SET TRUE; \
+         GRANT maktab_test_case_extra TO {login} WITH INHERIT FALSE, SET TRUE;",
     );
     assert_eq!(refused(&mut client), Err(RolePostureError::Membership));
 
@@ -812,18 +817,49 @@ fn posture_check_refuses_misprovisioned_roles() {
         &format!(
             "{proper} CREATE SCHEMA IF NOT EXISTS case_other; \
              CREATE TABLE IF NOT EXISTS case_other.owned (id integer); \
-             ALTER TABLE case_other.owned OWNER TO {{login}};"
+             DO $$ BEGIN \
+                 IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN \
+                     EXECUTE format('GRANT {{login}} TO %I WITH INHERIT FALSE, SET TRUE', current_user); \
+                     GRANT CREATE ON SCHEMA case_other TO {{login}}; \
+                 END IF; \
+             END $$; \
+             ALTER TABLE case_other.owned OWNER TO {{login}}; \
+             DO $$ BEGIN \
+                 IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN \
+                     REVOKE CREATE ON SCHEMA case_other FROM {{login}}; \
+                     EXECUTE format('REVOKE {{login}} FROM %I GRANTED BY %I', current_user, current_user); \
+                 END IF; \
+             END $$;"
         ),
     );
     assert_eq!(refused(&mut client), Err(RolePostureError::Owner));
 
-    // REPLICATION is a privileged login.
+    // CREATEDB is a privileged login.
     let mut client = case_login(
         &db,
-        "maktab_test_case_replication",
-        &format!("{proper} ALTER ROLE {{login}} REPLICATION;"),
+        "maktab_test_case_createdb",
+        &format!("{proper} ALTER ROLE {{login}} CREATEDB;"),
     );
     assert_eq!(refused(&mut client), Err(RolePostureError::Privileged));
+
+    // So is REPLICATION. Only a superuser can grant it here, so a job that runs as the
+    // non-superuser owner leaves this case to the job that runs as a superuser.
+    let superuser: bool = db
+        .admin()
+        .query_one(
+            "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user",
+            &[],
+        )
+        .expect("migrator role")
+        .get(0);
+    if superuser {
+        let mut client = case_login(
+            &db,
+            "maktab_test_case_replication",
+            &format!("{proper} ALTER ROLE {{login}} REPLICATION;"),
+        );
+        assert_eq!(refused(&mut client), Err(RolePostureError::Privileged));
+    }
 
     // A privilege granted to the login directly.
     let mut client = case_login(
@@ -869,10 +905,17 @@ fn posture_check_refuses_misprovisioned_roles() {
 fn wait_for_lock_waiter(db: &TestDb) {
     let mut admin = db.admin();
     for _ in 0..1000 {
+        // Row locks wait on `transactionid` / `tuple` where `pg_locks.database` is NULL,
+        // so match the waiting backend's PID against locks held in `current_database()`.
         let waiting: i64 = admin
             .query_one(
-                "SELECT count(*) FROM pg_stat_activity \
-                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                "SELECT count(*) FROM pg_locks l \
+                  WHERE NOT l.granted \
+                    AND l.pid IN ( \
+                        SELECT l2.pid FROM pg_locks l2 \
+                          JOIN pg_database d ON d.oid = l2.database \
+                         WHERE d.datname = current_database() \
+                    )",
                 &[],
             )
             .unwrap()

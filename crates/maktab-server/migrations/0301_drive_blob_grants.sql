@@ -69,7 +69,10 @@ BEGIN
         IF EXISTS (
             SELECT 1
               FROM pg_catalog.pg_auth_members m
+              JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
              WHERE m.roleid = v_oid
+               AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                        AND mr.rolcreaterole)
         ) THEN
             RAISE EXCEPTION 'service role % must not have any members', r;
         END IF;
@@ -850,13 +853,6 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION drive_lookup_issued_grant(text, text) OWNER TO maktab_preauth;
-ALTER FUNCTION drive_lookup_pending_finalize(text, text) OWNER TO maktab_preauth;
-ALTER FUNCTION drive_prune_expired_nonces(timestamptz) OWNER TO maktab_preauth;
-ALTER FUNCTION drive_list_gc_candidate_scopes(timestamptz, integer) OWNER TO maktab_drive_gc;
-ALTER FUNCTION drive_sweep_orphaned_published_objects(timestamptz, integer) OWNER TO maktab_drive_gc;
-ALTER FUNCTION drive_confirm_published_object_deleted(text, timestamptz) OWNER TO maktab_drive_gc;
-
 REVOKE ALL ON FUNCTION
     drive_enforce_monotonic_epoch(),
     drive_audit_verify_insert(),
@@ -888,5 +884,30 @@ TO maktab_drive_purge;
 GRANT EXECUTE ON FUNCTION
     drive_admin_clear_pending_delete(text, boolean)
 TO maktab_drive_admin;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format('GRANT maktab_preauth, maktab_drive_gc TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO maktab_preauth, maktab_drive_gc;
+    END IF;
+END
+$$;
+
+ALTER FUNCTION drive_lookup_issued_grant(text, text) OWNER TO maktab_preauth;
+ALTER FUNCTION drive_lookup_pending_finalize(text, text) OWNER TO maktab_preauth;
+ALTER FUNCTION drive_prune_expired_nonces(timestamptz) OWNER TO maktab_preauth;
+ALTER FUNCTION drive_list_gc_candidate_scopes(timestamptz, integer) OWNER TO maktab_drive_gc;
+ALTER FUNCTION drive_sweep_orphaned_published_objects(timestamptz, integer) OWNER TO maktab_drive_gc;
+ALTER FUNCTION drive_confirm_published_object_deleted(text, timestamptz) OWNER TO maktab_drive_gc;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        REVOKE CREATE ON SCHEMA public FROM maktab_preauth, maktab_drive_gc;
+        EXECUTE format('REVOKE maktab_preauth, maktab_drive_gc FROM %I GRANTED BY %I', current_user, current_user);
+    END IF;
+END
+$$;
 
 COMMIT;

@@ -45,12 +45,65 @@ pub fn apply_drive_migration(client: &mut Client) -> Result<(), postgres::Error>
 }
 
 /// Apply all regional migrations in the explicit [`crate::MIGRATIONS`] order (never lexical).
+///
+/// Tracks applied migrations in `public.schema_migrations` (with forced RLS and no runtime
+/// grants) so rerunning `apply_all_migrations` on an already-migrated database verifies
+/// checksums and skips already-applied migrations safely without re-executing earlier DDL
+/// or re-opening grants revoked by later migrations.
 pub fn apply_all_migrations(client: &mut Client) -> Result<(), postgres::Error> {
+    client.batch_execute(
+        "CREATE TABLE IF NOT EXISTS public.schema_migrations ( \
+             id         text COLLATE \"C\" PRIMARY KEY, \
+             sha256     text COLLATE \"C\" NOT NULL CHECK (octet_length(sha256) = 64), \
+             applied_at timestamptz NOT NULL DEFAULT now() \
+         ); \
+         ALTER TABLE public.schema_migrations ENABLE ROW LEVEL SECURITY; \
+         ALTER TABLE public.schema_migrations FORCE ROW LEVEL SECURITY; \
+         REVOKE ALL ON public.schema_migrations FROM PUBLIC; \
+         DO $$ BEGIN \
+             IF NOT EXISTS ( \
+                 SELECT 1 FROM pg_catalog.pg_policies \
+                  WHERE schemaname = 'public' AND tablename = 'schema_migrations' \
+                    AND policyname = 'schema_migrations_owner' \
+             ) THEN \
+                 CREATE POLICY schema_migrations_owner ON public.schema_migrations \
+                     USING (current_user = ( \
+                         SELECT pg_catalog.pg_get_userbyid(relowner) \
+                           FROM pg_catalog.pg_class \
+                          WHERE oid = 'public.schema_migrations'::pg_catalog.regclass)) \
+                     WITH CHECK (current_user = ( \
+                         SELECT pg_catalog.pg_get_userbyid(relowner) \
+                           FROM pg_catalog.pg_class \
+                          WHERE oid = 'public.schema_migrations'::pg_catalog.regclass)); \
+             END IF; \
+         END $$;",
+    )?;
     for migration in crate::MIGRATIONS {
+        let normalized = migration.sql.replace("\r\n", "\n");
+        let checksum = maktab_crypto::blob_grant::sha256_hex(normalized.as_bytes());
+        if let Some(row) = client.query_opt(
+            "SELECT sha256 FROM public.schema_migrations WHERE id = $1",
+            &[&migration.id],
+        )? {
+            let recorded: String = row.get(0);
+            if recorded != checksum {
+                client.execute(
+                    "DO $$ BEGIN \
+                         RAISE EXCEPTION 'migration checksum mismatch' USING ERRCODE = 'MK409'; \
+                     END $$",
+                    &[],
+                )?;
+            }
+            continue;
+        }
         if let Err(err) = client.batch_execute(migration.sql) {
             let _ = client.batch_execute("ROLLBACK;");
             return Err(err);
         }
+        client.execute(
+            "INSERT INTO public.schema_migrations (id, sha256) VALUES ($1, $2)",
+            &[&migration.id, &checksum],
+        )?;
     }
     Ok(())
 }

@@ -5,9 +5,9 @@
 -- 0605_storage.sql and 0606_quarantine_audit.sql. Nothing here is replicated across
 -- regions.
 --
--- * Must run as a superuser (never a runtime login role): it installs `pg_trgm` into
---   `public` and verifies the regional database provides `pg_catalog.arabic`,
---   `pg_catalog.english` and `pg_trgm`.
+-- * Must run as the database owner (or a superuser), never a runtime login role: it installs
+--   the trusted `pg_trgm` extension into `public` and verifies the regional database
+--   provides `pg_catalog.arabic`, `pg_catalog.english` and `pg_trgm`.
 -- * Every table carries composite (tenant_id, workspace_id) keys, full-prefix foreign
 --   keys to `versions`, ENABLEs and FORCEs row-level security, and binds its `drive_only`
 --   policy strictly to `maktab_drive_app`, `maktab_drive_purge` and `maktab_drive_admin`
@@ -51,12 +51,17 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'regional PostgreSQL missing pg_trgm extension in public schema';
     END IF;
-    SELECT datctype
-      INTO v_ctype
-      FROM pg_catalog.pg_database
-     WHERE datname = pg_catalog.current_database();
-    IF v_ctype IS NULL OR v_ctype IN ('C', 'POSIX') THEN
-        RAISE WARNING 'database ctype "%" does not support Arabic pg_trgm trigrams; use a UTF-8 locale (e.g. en_US.UTF-8 or C.UTF-8) for Arabic fuzzy search',
+    IF pg_catalog.cardinality(
+        public.show_trgm(
+            pg_catalog.chr(1605) || pg_catalog.chr(1585) || pg_catalog.chr(1581)
+            || pg_catalog.chr(1576) || pg_catalog.chr(1575)
+        )
+    ) = 0 THEN
+        SELECT datctype
+          INTO v_ctype
+          FROM pg_catalog.pg_database
+         WHERE datname = pg_catalog.current_database();
+        RAISE WARNING 'database ctype "%" does not support Arabic pg_trgm trigrams; use a UTF-8 locale (e.g. en_US.UTF-8 or builtin C.UTF-8) for Arabic fuzzy search',
             coalesce(v_ctype, '<null>');
     END IF;
 END

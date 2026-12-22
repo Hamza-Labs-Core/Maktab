@@ -81,7 +81,7 @@ fn ensure_scanner_login() {
                    BEGIN CREATE ROLE {SCANNER_LOGIN} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                    EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
                  END $$; \
-                 ALTER ROLE {SCANNER_LOGIN} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS \
+                 ALTER ROLE {SCANNER_LOGIN} LOGIN NOINHERIT NOBYPASSRLS \
                      PASSWORD '{credential}'; \
                  GRANT maktab_scanner TO {SCANNER_LOGIN} WITH INHERIT FALSE, SET TRUE;"
             ))

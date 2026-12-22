@@ -209,7 +209,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                     EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
                  END $$; \
                  ALTER ROLE {GATEWAY_LOGIN} NOINHERIT PASSWORD '{pass}' \
-                       NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
+                       NOBYPASSRLS NOCREATEROLE NOCREATEDB; \
                  GRANT maktab_drive_app TO {GATEWAY_LOGIN} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {db_name} TO {GATEWAY_LOGIN}; \
                  DO $$ BEGIN \
@@ -218,7 +218,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                     EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
                  END $$; \
                  ALTER ROLE {GATEWAY_PURGE_LOGIN} NOINHERIT PASSWORD '{pass}' \
-                       NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
+                       NOBYPASSRLS NOCREATEROLE NOCREATEDB; \
                  GRANT maktab_drive_purge TO {GATEWAY_PURGE_LOGIN} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {db_name} TO {GATEWAY_PURGE_LOGIN}; \
                  DO $$ BEGIN \
@@ -227,7 +227,7 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                     EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
                  END $$; \
                  ALTER ROLE {GATEWAY_ADMIN_LOGIN} NOINHERIT PASSWORD '{pass}' \
-                       NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION; \
+                       NOBYPASSRLS NOCREATEROLE NOCREATEDB; \
                  GRANT maktab_drive_admin TO {GATEWAY_ADMIN_LOGIN} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {db_name} TO {GATEWAY_ADMIN_LOGIN};"
             ))
@@ -1122,7 +1122,10 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             let mut super_conn = Client::connect(&db_url, NoTls).unwrap();
             let mut tx_age = super_conn.transaction().unwrap();
             tx_age
-                .batch_execute("SET LOCAL session_replication_role = 'replica'")
+                .batch_execute(
+                    "ALTER TABLE public.drive_published_objects \
+                     DISABLE TRIGGER drive_published_objects_protect_immutable_trg",
+                )
                 .unwrap();
             tx_age
                 .execute(
@@ -1130,6 +1133,12 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                         SET pending_delete_at = pg_catalog.now() - interval '1 hour' \
                       WHERE storage_key = $1",
                     &[&older_key],
+                )
+                .unwrap();
+            tx_age
+                .batch_execute(
+                    "ALTER TABLE public.drive_published_objects \
+                     ENABLE TRIGGER drive_published_objects_protect_immutable_trg",
                 )
                 .unwrap();
             tx_age.commit().unwrap();
@@ -1719,7 +1728,10 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
             let mut super_conn = Client::connect(&db_url, NoTls).unwrap();
             let mut tx_age = super_conn.transaction().unwrap();
             tx_age
-                .batch_execute("SET LOCAL session_replication_role = 'replica'")
+                .batch_execute(
+                    "ALTER TABLE public.drive_published_objects \
+                     DISABLE TRIGGER drive_published_objects_protect_immutable_trg",
+                )
                 .unwrap();
             tx_age
                 .execute(
@@ -1727,6 +1739,12 @@ fn pg_drive_store_enforces_posture_rls_fks_triggers_worm_ledger_and_two_phase_fi
                         SET pending_delete_at = pg_catalog.now() - interval '400 seconds' \
                       WHERE storage_key = $1",
                     &[&race_key_c],
+                )
+                .unwrap();
+            tx_age
+                .batch_execute(
+                    "ALTER TABLE public.drive_published_objects \
+                     ENABLE TRIGGER drive_published_objects_protect_immutable_trg",
                 )
                 .unwrap();
             tx_age.commit().unwrap();

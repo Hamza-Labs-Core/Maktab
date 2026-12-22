@@ -33,6 +33,8 @@ BEGIN
 END
 $$;
 
+GRANT USAGE ON SCHEMA public TO maktab_app, maktab_preauth;
+
 -- Minimal organization identity binding. S04-03 extends it with protocol, trust set,
 -- residency attestation and dual approval. KsaLocalOnly tenants never reach the default
 -- global issuer.
@@ -218,7 +220,7 @@ GRANT SELECT, DELETE ON socket_tickets TO maktab_preauth;
 CREATE FUNCTION auth_org_binding(p_org_handle text)
 RETURNS SETOF org_identity_bindings
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT *
       FROM public.org_identity_bindings
@@ -230,7 +232,7 @@ $$;
 CREATE FUNCTION auth_find_login_tx(p_state_mac bytea)
 RETURNS SETOF login_tx
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT * FROM public.login_tx WHERE state_mac = p_state_mac;
 $$;
@@ -239,7 +241,7 @@ $$;
 CREATE FUNCTION auth_consume_login_tx(p_state_mac bytea, p_browser_mac bytea)
 RETURNS SETOF login_tx
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     UPDATE public.login_tx
        SET used_at = now()
@@ -254,7 +256,7 @@ $$;
 CREATE FUNCTION auth_find_identity(p_iss text, p_sub text)
 RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT id
       FROM public.identities
@@ -266,7 +268,7 @@ $$;
 CREATE FUNCTION auth_find_session(p_handle_mac bytea)
 RETURNS SETOF web_sessions
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT * FROM public.web_sessions WHERE handle_mac = p_handle_mac;
 $$;
@@ -275,7 +277,7 @@ $$;
 CREATE FUNCTION auth_revoke_sessions_for_sid(p_issuer text, p_sid_mac bytea)
 RETURNS SETOF web_sessions
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     UPDATE public.web_sessions
        SET revoked_at = now()
@@ -289,7 +291,7 @@ $$;
 CREATE FUNCTION auth_consume_socket_ticket(p_ticket_mac bytea)
 RETURNS bytea
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     DELETE FROM public.socket_tickets
      WHERE ticket_mac = p_ticket_mac
@@ -301,7 +303,7 @@ $$;
 CREATE FUNCTION auth_purge_expired()
 RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     DELETE FROM public.login_tx WHERE expires_at < now() - interval '1 hour';
     DELETE FROM public.socket_tickets WHERE expires_at < now();
@@ -310,15 +312,6 @@ AS $$
      WHERE revoked_at IS NULL
        AND absolute_until < now();
 $$;
-
-ALTER FUNCTION auth_org_binding(text) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_find_login_tx(bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_consume_login_tx(bytea, bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_find_identity(text, text) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_find_session(bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_revoke_sessions_for_sid(text, bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_consume_socket_ticket(bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_purge_expired() OWNER TO maktab_preauth;
 
 REVOKE ALL ON FUNCTION
     auth_org_binding(text),
@@ -340,5 +333,39 @@ GRANT EXECUTE ON FUNCTION
     auth_revoke_sessions_for_sid(text, bytea),
     auth_consume_socket_ticket(bytea)
 TO maktab_app;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format('GRANT maktab_preauth TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO maktab_preauth;
+    END IF;
+END
+$$;
+
+ALTER FUNCTION auth_org_binding(text) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_find_login_tx(bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_consume_login_tx(bytea, bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_find_identity(text, text) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_find_session(bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_revoke_sessions_for_sid(text, bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_consume_socket_ticket(bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_purge_expired() OWNER TO maktab_preauth;
+
+DO $$
+DECLARE
+    v_owner name := current_user;
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = v_owner) THEN
+        -- Re-grant EXECUTE on the owner-run retention function after ownership moves to
+        -- maktab_preauth (ALTER FUNCTION ... OWNER TO rewrites owner ACL entries).
+        SET LOCAL ROLE maktab_preauth;
+        EXECUTE format('GRANT EXECUTE ON FUNCTION auth_purge_expired() TO %I', v_owner);
+        RESET ROLE;
+        REVOKE CREATE ON SCHEMA public FROM maktab_preauth;
+        EXECUTE format('REVOKE maktab_preauth FROM %I GRANTED BY %I', v_owner, v_owner);
+    END IF;
+END
+$$;
 
 COMMIT;

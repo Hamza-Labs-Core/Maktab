@@ -202,7 +202,7 @@ GRANT SELECT, INSERT, DELETE ON dpop_replay TO maktab_preauth;
 CREATE FUNCTION auth_find_native_tx(p_id uuid)
 RETURNS SETOF native_tx
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT * FROM public.native_tx WHERE id = p_id;
 $$;
@@ -211,7 +211,7 @@ $$;
 CREATE FUNCTION auth_consume_native_tx(p_id uuid, p_jkt bytea)
 RETURNS SETOF native_tx
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     UPDATE public.native_tx
        SET used_at = now()
@@ -226,7 +226,7 @@ $$;
 CREATE FUNCTION auth_reserve_dpop_jti(p_jkt bytea, p_jti_hash bytea)
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_inserted integer;
@@ -247,7 +247,7 @@ RETURNS TABLE (handle_mac bytea, family_id uuid, generation bigint, spent_at tim
                idle_until timestamptz, tenant_id uuid, device_id uuid, jkt bytea,
                policy_ver bigint, absolute_until timestamptz, revoked_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT r.handle_mac, r.family_id, r.generation, r.spent_at, r.idle_until,
            f.tenant_id, f.device_id, f.jkt, f.policy_ver, f.absolute_until, f.revoked_at
@@ -261,7 +261,7 @@ $$;
 CREATE FUNCTION auth_rotate_refresh(p_handle_mac bytea, p_jkt bytea, p_successor bytea)
 RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_family_id uuid;
@@ -324,7 +324,7 @@ CREATE FUNCTION auth_insert_family(
     p_idle_until timestamptz)
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF p_tenant IS DISTINCT FROM
@@ -355,7 +355,7 @@ $$;
 CREATE FUNCTION auth_revoke_device(p_tenant uuid, p_device uuid)
 RETURNS SETOF uuid
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_jkt bytea;
@@ -393,7 +393,7 @@ $$;
 CREATE FUNCTION auth_revoke_families_for_sid(p_sid_mac bytea)
 RETURNS SETOF uuid
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     UPDATE public.grant_families
        SET revoked_at = now()
@@ -406,7 +406,7 @@ $$;
 CREATE FUNCTION auth_claim_device_poll(p_id uuid, p_jkt bytea)
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_claimed integer;
@@ -427,7 +427,7 @@ $$;
 CREATE FUNCTION auth_set_device_poll(p_id uuid, p_interval integer, p_next timestamptz)
 RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     UPDATE public.native_tx
        SET poll_interval = p_interval, next_poll = p_next
@@ -439,7 +439,7 @@ $$;
 CREATE FUNCTION auth_purge_native_expired()
 RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     DELETE FROM public.native_tx WHERE expires_at < now() - interval '1 hour';
     DELETE FROM public.dpop_replay WHERE expires_at < now();
@@ -447,19 +447,6 @@ AS $$
      WHERE absolute_until < now() - interval '1 day'
         OR revoked_at < now() - interval '90 days';
 $$;
-
-ALTER FUNCTION auth_find_native_tx(uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_consume_native_tx(uuid, bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_reserve_dpop_jti(bytea, bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_find_refresh(bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_rotate_refresh(bytea, bytea, bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_insert_family(uuid, uuid, uuid, bytea, bytea, bigint, smallint,
-    timestamptz, timestamptz, bytea, bytea, timestamptz) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_revoke_device(uuid, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_revoke_families_for_sid(bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_claim_device_poll(uuid, bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_set_device_poll(uuid, integer, timestamptz) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_purge_native_expired() OWNER TO maktab_preauth;
 
 REVOKE ALL ON FUNCTION
     auth_find_native_tx(uuid),
@@ -489,5 +476,43 @@ GRANT EXECUTE ON FUNCTION
     auth_claim_device_poll(uuid, bytea),
     auth_set_device_poll(uuid, integer, timestamptz)
 TO maktab_app;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format('GRANT maktab_preauth TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO maktab_preauth;
+    END IF;
+END
+$$;
+
+ALTER FUNCTION auth_find_native_tx(uuid) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_consume_native_tx(uuid, bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_reserve_dpop_jti(bytea, bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_find_refresh(bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_rotate_refresh(bytea, bytea, bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_insert_family(uuid, uuid, uuid, bytea, bytea, bigint, smallint,
+    timestamptz, timestamptz, bytea, bytea, timestamptz) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_revoke_device(uuid, uuid) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_revoke_families_for_sid(bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_claim_device_poll(uuid, bytea) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_set_device_poll(uuid, integer, timestamptz) OWNER TO maktab_preauth;
+ALTER FUNCTION auth_purge_native_expired() OWNER TO maktab_preauth;
+
+DO $$
+DECLARE
+    v_owner name := current_user;
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = v_owner) THEN
+        -- Re-grant EXECUTE on the owner-run retention function after ownership moves to
+        -- maktab_preauth (ALTER FUNCTION ... OWNER TO rewrites owner ACL entries).
+        SET LOCAL ROLE maktab_preauth;
+        EXECUTE format('GRANT EXECUTE ON FUNCTION auth_purge_native_expired() TO %I', v_owner);
+        RESET ROLE;
+        REVOKE CREATE ON SCHEMA public FROM maktab_preauth;
+        EXECUTE format('REVOKE maktab_preauth FROM %I GRANTED BY %I', v_owner, v_owner);
+    END IF;
+END
+$$;
 
 COMMIT;
