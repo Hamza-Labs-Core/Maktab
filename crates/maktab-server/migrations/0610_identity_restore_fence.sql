@@ -36,6 +36,18 @@ ALTER TABLE auth_restore_state
 GRANT UPDATE (system_identifier, timeline, ledger_checkpoint) ON auth_restore_state
     TO maktab_preauth;
 
+-- Non-superuser owners temporarily assume `maktab_preauth` (with temporary schema CREATE)
+-- to create, replace, drop, and adjust privileges on functions owned by `maktab_preauth`.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format('GRANT maktab_preauth TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO maktab_preauth;
+        SET LOCAL ROLE maktab_preauth;
+    END IF;
+END
+$$;
+
 -- The system identifier of the cluster this database runs in.
 CREATE FUNCTION auth_restore_system()
 RETURNS bigint
@@ -159,13 +171,6 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION auth_restore_system() OWNER TO maktab_preauth;
-ALTER FUNCTION auth_restore_timeline() OWNER TO maktab_preauth;
-ALTER FUNCTION auth_restore_pending() OWNER TO maktab_preauth;
-ALTER FUNCTION auth_restore_checkpoint() OWNER TO maktab_preauth;
-ALTER FUNCTION auth_restore_advance(timestamptz) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_restore_lift(timestamptz, uuid[], timestamptz) OWNER TO maktab_preauth;
-
 REVOKE ALL ON FUNCTION
     auth_restore_system(),
     auth_restore_timeline(),
@@ -195,5 +200,22 @@ GRANT EXECUTE ON FUNCTION
     auth_end_membership(uuid, uuid, text, uuid),
     auth_lower_binding(uuid, bigint, boolean, uuid)
 TO maktab_identity_restore;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user) THEN
+        RESET ROLE;
+        REVOKE CREATE ON SCHEMA public FROM maktab_preauth;
+        EXECUTE format('REVOKE maktab_preauth FROM %I GRANTED BY %I', current_user, current_user);
+    ELSE
+        ALTER FUNCTION auth_restore_system() OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_restore_timeline() OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_restore_pending() OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_restore_checkpoint() OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_restore_advance(timestamptz) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_restore_lift(timestamptz, uuid[], timestamptz) OWNER TO maktab_preauth;
+    END IF;
+END
+$$;
 
 COMMIT;

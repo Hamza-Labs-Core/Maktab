@@ -487,13 +487,47 @@ impl Stage {
     /// Put every table back. The revocation ledger is not in the database.
     fn restore(&self, name: &str) {
         let mut client = self.copies.borrow_mut();
-        let mut script = String::from("BEGIN; SET LOCAL session_replication_role = replica;");
-        for (table, columns) in tables(&mut client) {
-            script += &format!(
-                "DELETE FROM public.{table}; \
-                 INSERT INTO public.{table} ({columns}) OVERRIDING SYSTEM VALUE \
-                 SELECT {columns} FROM {name}.{table};"
-            );
+        let ordered = tables(&mut client);
+        let mut script = String::from("BEGIN; SET CONSTRAINTS ALL DEFERRED;");
+        for (table, _) in &ordered {
+            script += &format!("ALTER TABLE public.{table} DISABLE TRIGGER USER;");
+        }
+        let list = ordered
+            .iter()
+            .map(|(t, _)| format!("public.{t}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !list.is_empty() {
+            script += &format!("TRUNCATE TABLE {list} CASCADE;");
+        }
+        for (table, columns) in &ordered {
+            if table == "drive_items" {
+                script += &format!(
+                    "WITH RECURSIVE ordered AS ( \
+                         SELECT *, 0 AS _ord FROM {name}.drive_items WHERE parent_id IS NULL \
+                         UNION ALL \
+                         SELECT c.*, o._ord + 1 FROM {name}.drive_items c \
+                           JOIN ordered o ON o.tenant_id = c.tenant_id \
+                            AND o.workspace_id = c.workspace_id AND o.item_id = c.parent_id \
+                     ) \
+                     INSERT INTO public.drive_items ({columns}) OVERRIDING SYSTEM VALUE \
+                     SELECT {columns} FROM ordered ORDER BY _ord;"
+                );
+            } else if table == "versions" {
+                script += &format!(
+                    "INSERT INTO public.versions ({columns}) OVERRIDING SYSTEM VALUE \
+                     SELECT {columns} FROM {name}.versions ORDER BY seq ASC;"
+                );
+            } else {
+                script += &format!(
+                    "INSERT INTO public.{table} ({columns}) OVERRIDING SYSTEM VALUE \
+                     SELECT {columns} FROM {name}.{table};"
+                );
+            }
+        }
+        script += "SET CONSTRAINTS ALL IMMEDIATE;";
+        for (table, _) in &ordered {
+            script += &format!("ALTER TABLE public.{table} ENABLE TRIGGER USER;");
         }
         client
             .batch_execute(&format!("{script} COMMIT;"))
@@ -503,11 +537,14 @@ impl Stage {
     }
 }
 
-/// Every table, with the columns a restore fills in: a generated one is computed again.
+/// Every table in `public` in parent-before-child foreign-key order (excluding self-FKs
+/// and the deferrable `own_head` cycle), with the columns a restore fills in: a generated
+/// one is computed again.
 fn tables(client: &mut postgres::Client) -> Vec<(String, String)> {
-    client
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    let rows = client
         .query(
-            "SELECT quote_ident(c.relname), \
+            "SELECT c.relname::text, \
                     string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum) \
                FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid \
               WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' \
@@ -515,10 +552,64 @@ fn tables(client: &mut postgres::Client) -> Vec<(String, String)> {
               GROUP BY c.relname ORDER BY 1",
             &[],
         )
-        .expect("tables")
+        .expect("tables");
+    let mut cols: BTreeMap<String, String> = BTreeMap::new();
+    let mut indeg: BTreeMap<String, usize> = BTreeMap::new();
+    let mut children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in rows {
+        let name: String = row.get(0);
+        let col_list: String = row.get(1);
+        cols.insert(name.clone(), col_list);
+        indeg.insert(name.clone(), 0);
+        children.entry(name).or_default();
+    }
+    let edges = client
+        .query(
+            "SELECT DISTINCT child.relname::text, parent.relname::text \
+               FROM pg_constraint con \
+               JOIN pg_class child ON child.oid = con.conrelid \
+               JOIN pg_class parent ON parent.oid = con.confrelid \
+              WHERE con.contype = 'f' \
+                AND con.connamespace = 'public'::regnamespace \
+                AND con.conrelid <> con.confrelid \
+                AND NOT con.condeferrable",
+            &[],
+        )
+        .expect("fk edges");
+    for row in edges {
+        let child: String = row.get(0);
+        let parent: String = row.get(1);
+        if cols.contains_key(&child)
+            && cols.contains_key(&parent)
+            && children.entry(parent).or_default().insert(child.clone())
+        {
+            *indeg.entry(child).or_default() += 1;
+        }
+    }
+    let mut queue: VecDeque<String> = indeg
         .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect()
+        .filter(|(_, &d)| d == 0)
+        .map(|(k, _)| k.clone())
+        .collect();
+    let mut out = Vec::with_capacity(cols.len());
+    while let Some(name) = queue.pop_front() {
+        if let Some(col_list) = cols.remove(&name) {
+            out.push((name.clone(), col_list));
+        }
+        if let Some(kids) = children.get(&name) {
+            for kid in kids {
+                let d = indeg.get_mut(kid).unwrap();
+                *d -= 1;
+                if *d == 0 {
+                    queue.push_back(kid.clone());
+                }
+            }
+        }
+    }
+    for (name, col_list) in cols {
+        out.push((name, col_list));
+    }
+    out
 }
 
 fn user(who: &Actor) -> AclSubject {
@@ -1647,10 +1738,11 @@ fn a_trashed_item_kept_by_a_purge_does_not_go_back_to_its_folder() {
     s.trash(s.shared);
     // Only the outer folder's 30 days are over.
     let age = format!(
-        "BEGIN; SET LOCAL session_replication_role = replica; \
+        "BEGIN; ALTER TABLE drive_items DISABLE TRIGGER fixed_drive_item; \
          UPDATE drive_items SET trashed_at = trashed_at - interval '40 days', \
                                 purge_after = purge_after - interval '40 days' \
-          WHERE item_id = '{}'; COMMIT;",
+          WHERE item_id = '{}'; \
+         ALTER TABLE drive_items ENABLE TRIGGER fixed_drive_item; COMMIT;",
         s.shared.0
     );
     let mut client = s.w.db.connect_superuser();

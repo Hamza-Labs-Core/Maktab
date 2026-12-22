@@ -58,16 +58,19 @@ GRANT UPDATE (idle_until) ON web_sessions TO maktab_app;
 CREATE FUNCTION auth_restore_pending()
 RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT coalesce((SELECT reconcile_pending FROM public.auth_restore_state), true);
 $$;
 
 -- No sign-in while fenced: every row a sign-in starts with is refused.
+-- SECURITY DEFINER owned by `maktab_preauth` (NOLOGIN NOBYPASSRLS) so table-owner
+-- inserts on non-superuser databases can invoke `auth_restore_pending()` without
+-- granting EXECUTE on `auth_restore_pending()` to PUBLIC or the owner login.
 CREATE FUNCTION auth_restore_fence_insert()
 RETURNS trigger
-LANGUAGE plpgsql
-SET search_path = pg_catalog, public
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF public.auth_restore_pending() THEN
@@ -91,12 +94,43 @@ CREATE TRIGGER grant_families_restore_fence BEFORE INSERT ON grant_families
     FOR EACH ROW EXECUTE FUNCTION auth_restore_fence_insert();
 REVOKE ALL ON FUNCTION auth_restore_fence_insert() FROM PUBLIC;
 
+-- The definer role writes what the functions below write.
+GRANT UPDATE ON org_members, org_identity_bindings TO maktab_preauth;
+CREATE POLICY org_members_preauth ON org_members TO maktab_preauth
+    USING (true) WITH CHECK (true);
+CREATE POLICY org_identity_bindings_preauth_update ON org_identity_bindings
+    FOR UPDATE TO maktab_preauth USING (true) WITH CHECK (true);
+GRANT SELECT ON org_members TO maktab_preauth;
+GRANT DELETE ON socket_tickets TO maktab_preauth;
+
+-- Non-superuser owners temporarily assume `maktab_preauth` (with temporary schema CREATE)
+-- to replace, drop, grant, and create functions owned by `maktab_preauth`.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format('GRANT maktab_preauth TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO maktab_preauth;
+    END IF;
+END
+$$;
+
+ALTER FUNCTION auth_restore_pending() OWNER TO maktab_preauth;
+ALTER FUNCTION auth_restore_fence_insert() OWNER TO maktab_preauth;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        SET LOCAL ROLE maktab_preauth;
+    END IF;
+END
+$$;
+
 -- Record a ledger entry as applied in the caller's transaction. Every change below names
 -- its entry: a missing id refuses the change.
 CREATE FUNCTION auth_record_applied(p_entry uuid)
 RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF p_entry IS NULL THEN
@@ -112,7 +146,7 @@ $$;
 CREATE OR REPLACE FUNCTION auth_find_session(p_handle_mac bytea)
 RETURNS SETOF web_sessions
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT * FROM public.web_sessions
      WHERE handle_mac = p_handle_mac AND NOT public.auth_restore_pending();
@@ -121,7 +155,7 @@ $$;
 CREATE OR REPLACE FUNCTION auth_consume_login_tx(p_state_mac bytea, p_browser_mac bytea)
 RETURNS SETOF login_tx
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     UPDATE public.login_tx
        SET used_at = now()
@@ -136,7 +170,7 @@ $$;
 CREATE OR REPLACE FUNCTION auth_consume_socket_ticket(p_ticket_mac bytea)
 RETURNS bytea
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     DELETE FROM public.socket_tickets
      WHERE ticket_mac = p_ticket_mac
@@ -148,7 +182,7 @@ $$;
 CREATE OR REPLACE FUNCTION auth_consume_native_tx(p_id uuid, p_jkt bytea)
 RETURNS SETOF native_tx
 LANGUAGE sql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     UPDATE public.native_tx
        SET used_at = now()
@@ -165,7 +199,7 @@ RETURNS TABLE (handle_mac bytea, family_id uuid, generation bigint, spent_at tim
                idle_until timestamptz, tenant_id uuid, device_id uuid, jkt bytea,
                policy_ver bigint, absolute_until timestamptz, revoked_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT r.handle_mac, r.family_id, r.generation, r.spent_at, r.idle_until,
            f.tenant_id, f.device_id, f.jkt, f.policy_ver, f.absolute_until, f.revoked_at
@@ -181,7 +215,7 @@ CREATE FUNCTION auth_rotate_refresh(
     p_handle_mac bytea, p_jkt bytea, p_successor bytea, p_entry uuid)
 RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_family_id uuid;
@@ -239,7 +273,7 @@ $$;
 CREATE FUNCTION auth_revoke_session(p_handle_mac bytea, p_entry uuid)
 RETURNS SETOF web_sessions
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     PERFORM public.auth_record_applied(p_entry);
@@ -258,7 +292,7 @@ DROP FUNCTION auth_revoke_sessions_for_sid(text, bytea);
 CREATE FUNCTION auth_revoke_sessions_for_sid(p_issuer text, p_sid_mac bytea, p_entry uuid)
 RETURNS SETOF web_sessions
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     PERFORM public.auth_record_applied(p_entry);
@@ -276,7 +310,7 @@ $$;
 CREATE FUNCTION auth_revoke_family(p_tenant uuid, p_family uuid, p_entry uuid)
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF p_tenant IS DISTINCT FROM
@@ -296,7 +330,7 @@ DROP FUNCTION auth_revoke_families_for_sid(bytea);
 CREATE FUNCTION auth_revoke_families_for_sid(p_sid_mac bytea, p_entry uuid)
 RETURNS SETOF uuid
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     PERFORM public.auth_record_applied(p_entry);
@@ -313,7 +347,7 @@ DROP FUNCTION auth_revoke_device(uuid, uuid);
 CREATE FUNCTION auth_revoke_device(p_tenant uuid, p_device uuid, p_entry uuid)
 RETURNS SETOF uuid
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_jkt bytea;
@@ -350,7 +384,7 @@ $$;
 CREATE FUNCTION auth_end_membership(p_tenant uuid, p_actor uuid, p_status text, p_entry uuid)
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF p_tenant IS DISTINCT FROM
@@ -374,7 +408,7 @@ CREATE FUNCTION auth_lower_binding(
     p_tenant uuid, p_binding_ver bigint, p_enabled boolean, p_entry uuid)
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     IF p_tenant IS DISTINCT FROM
@@ -396,7 +430,7 @@ $$;
 CREATE FUNCTION auth_restore_fence()
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     UPDATE public.auth_restore_state SET reconcile_pending = true
@@ -409,7 +443,7 @@ $$;
 CREATE FUNCTION auth_ledger_applied_ids(p_entries uuid[])
 RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT entry_id FROM public.auth_ledger_applied WHERE entry_id = ANY (p_entries);
 $$;
@@ -422,7 +456,7 @@ $$;
 CREATE FUNCTION auth_restore_lift(p_newest timestamptz, p_entries uuid[])
 RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
     v_cutoff timestamptz;
@@ -460,34 +494,6 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION auth_restore_pending() OWNER TO maktab_preauth;
-ALTER FUNCTION auth_record_applied(uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_find_session(bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_consume_login_tx(bytea, bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_consume_socket_ticket(bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_consume_native_tx(uuid, bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_find_refresh(bytea) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_rotate_refresh(bytea, bytea, bytea, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_revoke_session(bytea, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_revoke_sessions_for_sid(text, bytea, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_revoke_family(uuid, uuid, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_revoke_families_for_sid(bytea, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_revoke_device(uuid, uuid, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_end_membership(uuid, uuid, text, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_lower_binding(uuid, bigint, boolean, uuid) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_restore_fence() OWNER TO maktab_preauth;
-ALTER FUNCTION auth_ledger_applied_ids(uuid[]) OWNER TO maktab_preauth;
-ALTER FUNCTION auth_restore_lift(timestamptz, uuid[]) OWNER TO maktab_preauth;
-
--- The definer role writes what the functions above write.
-GRANT UPDATE ON org_members, org_identity_bindings TO maktab_preauth;
-CREATE POLICY org_members_preauth ON org_members TO maktab_preauth
-    USING (true) WITH CHECK (true);
-CREATE POLICY org_identity_bindings_preauth_update ON org_identity_bindings
-    FOR UPDATE TO maktab_preauth USING (true) WITH CHECK (true);
-GRANT SELECT ON org_members TO maktab_preauth;
-GRANT DELETE ON socket_tickets TO maktab_preauth;
-
 REVOKE ALL ON FUNCTION
     auth_restore_pending(),
     auth_record_applied(uuid),
@@ -520,9 +526,47 @@ GRANT EXECUTE ON FUNCTION
     auth_restore_lift(timestamptz, uuid[])
 TO maktab_app;
 
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user) THEN
+        RESET ROLE;
+        REVOKE CREATE ON SCHEMA public FROM maktab_preauth;
+        EXECUTE format('REVOKE maktab_preauth FROM %I GRANTED BY %I', current_user, current_user);
+    ELSE
+        ALTER FUNCTION auth_record_applied(uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_find_session(bytea) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_consume_login_tx(bytea, bytea) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_consume_socket_ticket(bytea) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_consume_native_tx(uuid, bytea) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_find_refresh(bytea) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_rotate_refresh(bytea, bytea, bytea, uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_revoke_session(bytea, uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_revoke_sessions_for_sid(text, bytea, uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_revoke_family(uuid, uuid, uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_revoke_families_for_sid(bytea, uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_revoke_device(uuid, uuid, uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_end_membership(uuid, uuid, text, uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_lower_binding(uuid, bigint, boolean, uuid) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_restore_fence() OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_ledger_applied_ids(uuid[]) OWNER TO maktab_preauth;
+        ALTER FUNCTION auth_restore_lift(timestamptz, uuid[]) OWNER TO maktab_preauth;
+    END IF;
+END
+$$;
+
 -- Drive: a restore generation that never repeats, set by every reconcile.
 ALTER TABLE workspaces
     ADD COLUMN restore_generation uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format('GRANT maktab_storage_definer TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO maktab_storage_definer;
+        SET LOCAL ROLE maktab_storage_definer;
+    END IF;
+END
+$$;
 
 CREATE OR REPLACE FUNCTION drive_reconcile_lift(
     p_tenant uuid, p_workspace uuid, p_epoch bigint, p_entries uuid[])
@@ -553,6 +597,16 @@ BEGIN
        SET audit_pending = false
      WHERE tenant_id = p_tenant AND workspace_id = p_workspace AND audit_pending
        AND entry_id = ANY (p_entries);
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user) THEN
+        RESET ROLE;
+        REVOKE CREATE ON SCHEMA public FROM maktab_storage_definer;
+        EXECUTE format('REVOKE maktab_storage_definer FROM %I GRANTED BY %I', current_user, current_user);
+    END IF;
 END
 $$;
 

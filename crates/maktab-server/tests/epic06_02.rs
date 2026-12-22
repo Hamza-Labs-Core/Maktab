@@ -1683,12 +1683,14 @@ fn revocation_fences_streams_tiles_and_folder_scope_and_tiles_only_gets_marked_p
     assert_eq!(partitioned.release(b"chunk-1"), Ok(b"chunk-1".as_slice()));
 
     // A gateway cut off from the primary releases nothing more, revoked or not.
-    w.db.connect_superuser()
+    // Terminate from a second session of the same login role so non-superuser owners
+    // do not need `pg_signal_backend`.
+    let (mut terminator, _) = w.db.connect_app();
+    terminator
         .execute("SELECT pg_catalog.pg_terminate_backend($1)", &[&cut_pid])
         .expect("cut the gateway connection");
-    let mut observer = w.db.connect_superuser();
     for _ in 0..500 {
-        let alive: i64 = observer
+        let alive: i64 = terminator
             .query_one(
                 "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE pid = $1",
                 &[&cut_pid],
@@ -2148,13 +2150,18 @@ fn rows_are_isolated_secrets_are_stored_as_digests_and_the_locator_sees_one_row(
     assert_eq!(trigger_path, "search_path=pg_catalog, public, pg_temp");
 
     // The locator role: unprivileged, owns nothing, reachable only by SET ROLE.
+    // Since PostgreSQL 16 a non-superuser that creates a role gets an ADMIN-only grant on it,
+    // which neither inherits nor allows SET ROLE. Only that grant is let through.
     let posture = superuser
         .query_one(
             "SELECT r.rolcanlogin OR r.rolsuper OR r.rolbypassrls OR r.rolcreaterole \
                     OR r.rolcreatedb OR r.rolreplication, \
                     (SELECT count(*) FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid), \
                     (SELECT count(*) FROM pg_catalog.pg_auth_members m \
-                      WHERE m.roleid = r.oid AND (m.inherit_option OR NOT m.set_option)), \
+                      JOIN pg_catalog.pg_roles mr ON mr.oid = m.member \
+                      WHERE m.roleid = r.oid AND (m.inherit_option OR NOT m.set_option) \
+                        AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option \
+                                 AND mr.rolcreaterole)), \
                     (SELECT count(*) FROM pg_catalog.pg_shdepend d \
                       WHERE d.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass \
                         AND d.refobjid = r.oid AND d.deptype = 'o') \

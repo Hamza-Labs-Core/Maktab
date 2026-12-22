@@ -218,10 +218,18 @@ SELECT t_assert(NOT has_table_privilege('maktab_storage_definer', 'drive_access_
                                  'SELECT'),
     'the fence role reads only what it moves');
 SELECT t_assert((
-    SELECT count(*) = 0 AND (SELECT count(*) FROM pg_auth_members m
-                               JOIN pg_roles r2 ON r2.oid IN (m.member, m.roleid)
-                              WHERE r2.rolname IN ('maktab_storage_definer',
-                                                   'maktab_epoch_fence_definer')) = 0
+    SELECT count(*) = 0
+       AND (SELECT count(*)
+              FROM pg_auth_members m
+              JOIN pg_roles r2 ON r2.oid = m.member
+             WHERE r2.rolname IN ('maktab_storage_definer', 'maktab_epoch_fence_definer')) = 0
+       AND (SELECT count(*)
+              FROM pg_auth_members m
+              JOIN pg_roles r2 ON r2.oid = m.roleid
+              JOIN pg_roles mr ON mr.oid = m.member
+             WHERE r2.rolname IN ('maktab_storage_definer', 'maktab_epoch_fence_definer')
+               AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                        AND mr.rolcreaterole)) = 0
       FROM pg_class c
       JOIN pg_roles r ON r.oid = c.relowner
      WHERE r.rolname IN ('maktab_storage_definer', 'maktab_epoch_fence_definer')
@@ -245,6 +253,22 @@ SELECT t_assert(NOT has_table_privilege('maktab_app', 'workspace_keys', 'SELECT'
     AND NOT has_table_privilege('maktab_app', 'acl_entries', 'SELECT')
     AND NOT has_table_privilege('maktab_app', 'item_identities', 'SELECT'),
     'the identity role has no storage grant');
+
+-- Non-superuser owners lack SET on roles they created until explicitly granted;
+-- grant temporary SET (rolled back at the end of this test transaction) so the
+-- assertions below can exercise each service role.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format(
+            'GRANT maktab_drive_app, maktab_drive_admin, maktab_drive_purge, '
+            'maktab_worker, maktab_indexer, maktab_epoch_fence_definer '
+            'TO %I WITH INHERIT FALSE, SET TRUE',
+            current_user
+        );
+    END IF;
+END
+$$;
 
 -- 1. A transaction with no bound scope sees nothing and writes nothing.
 SET LOCAL ROLE maktab_drive_app;

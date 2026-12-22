@@ -4,8 +4,8 @@
 -- Applied independently on each regional primary after 0601_drive.sql. Nothing here is
 -- replicated across regions.
 --
--- * Must run as a superuser (never a runtime login role): it provisions and verifies the
---   isolated `maktab_drive_locator` service role.
+-- * Must run as the database owner with CREATEROLE (or a superuser), never a runtime login
+--   role: it provisions and verifies the isolated `maktab_drive_locator` service role.
 -- * Every table carries composite (tenant_id, workspace_id) keys, ENABLEs and FORCEs
 --   row-level security and is scoped by the transaction-local `maktab.tenant_id`,
 --   `maktab.workspace_id` and `maktab.region` settings bound with parameterized
@@ -65,6 +65,8 @@ BEGIN
           FROM pg_catalog.pg_auth_members m
           JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
          WHERE m.roleid = v_oid
+           AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                    AND mr.rolcreaterole)
            AND (mr.rolsuper OR mr.rolbypassrls OR mr.rolinherit OR m.inherit_option
                 OR NOT mr.rolcanlogin)
     ) THEN
@@ -76,7 +78,10 @@ BEGIN
           FROM pg_catalog.pg_auth_members m1
           JOIN pg_catalog.pg_auth_members m2
             ON m2.member = m1.member AND m2.roleid <> m1.roleid
+          JOIN pg_catalog.pg_roles mr ON mr.oid = m1.member
          WHERE m1.roleid = v_oid
+           AND NOT (m1.admin_option AND NOT m1.inherit_option AND NOT m1.set_option
+                    AND mr.rolcreaterole)
     ) THEN
         RAISE EXCEPTION 'drive service role % shares a login member with another role', r;
     END IF;

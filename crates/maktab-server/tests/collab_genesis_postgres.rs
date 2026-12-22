@@ -138,7 +138,7 @@ impl TestDb {
                          CREATE ROLE {LOGIN_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                      END IF; \
                  END $$; \
-                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{password}'; \
+                 ALTER ROLE {LOGIN_ROLE} NOINHERIT NOBYPASSRLS PASSWORD '{password}'; \
                  GRANT {COLLAB_SERVICE_ROLE} TO {LOGIN_ROLE} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {db_name} TO {LOGIN_ROLE}; \
                  GRANT USAGE ON SCHEMA public TO {COLLAB_SERVICE_ROLE};",

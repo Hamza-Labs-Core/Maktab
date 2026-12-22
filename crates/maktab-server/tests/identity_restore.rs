@@ -465,14 +465,14 @@ impl IdentityDb {
                 "DO $$ BEGIN \
                      CREATE ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$; \
-                 ALTER ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS \
+                 ALTER ROLE {login} LOGIN NOINHERIT NOBYPASSRLS \
                      PASSWORD '{credential}'; \
                  GRANT maktab_app TO {login} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {name} TO {login}; \
                  DO $$ BEGIN \
                      CREATE ROLE {restorer} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$; \
-                 ALTER ROLE {restorer} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS \
+                 ALTER ROLE {restorer} LOGIN NOINHERIT NOBYPASSRLS \
                      PASSWORD '{credential}'; \
                  GRANT maktab_identity_restore TO {restorer} WITH INHERIT FALSE, SET TRUE; \
                  GRANT CONNECT ON DATABASE {name} TO {restorer};"
@@ -579,7 +579,10 @@ impl IdentityDb {
     }
 
     fn restore_from(&self, elsewhere: bool) {
-        let mut sql = String::from("BEGIN; SET LOCAL session_replication_role = replica; ");
+        let mut sql = String::from("BEGIN; ");
+        for table in RESTORED {
+            sql += &format!("ALTER TABLE {table} DISABLE TRIGGER USER; ");
+        }
         for table in RESTORED.iter().rev() {
             sql += &format!("DELETE FROM {table}; ");
         }
@@ -588,6 +591,9 @@ impl IdentityDb {
         }
         if elsewhere {
             sql += "UPDATE auth_restore_state SET system_identifier = system_identifier + 1; ";
+        }
+        for table in RESTORED {
+            sql += &format!("ALTER TABLE {table} ENABLE TRIGGER USER; ");
         }
         sql += "COMMIT;";
         self.superuser().batch_execute(&sql).unwrap();

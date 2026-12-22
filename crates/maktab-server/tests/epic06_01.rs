@@ -123,9 +123,9 @@ fn ensure_cluster_roles(base_url: &str) {
                     BEGIN CREATE ROLE {TEST_ADMIN_LOGIN} LOGIN NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
                     EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
                  END $$; \
-                 ALTER ROLE {TEST_APP_LOGIN} NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
-                 ALTER ROLE {TEST_PURGE_LOGIN} NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
-                 ALTER ROLE {TEST_ADMIN_LOGIN} NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
+                 ALTER ROLE {TEST_APP_LOGIN} NOINHERIT PASSWORD '{pass}' NOBYPASSRLS; \
+                 ALTER ROLE {TEST_PURGE_LOGIN} NOINHERIT PASSWORD '{pass}' NOBYPASSRLS; \
+                 ALTER ROLE {TEST_ADMIN_LOGIN} NOINHERIT PASSWORD '{pass}' NOBYPASSRLS; \
                  GRANT maktab_drive_app TO {TEST_APP_LOGIN} WITH INHERIT FALSE, SET TRUE; \
                  GRANT maktab_drive_purge TO {TEST_PURGE_LOGIN} WITH INHERIT FALSE, SET TRUE; \
                  GRANT maktab_drive_admin TO {TEST_ADMIN_LOGIN} WITH INHERIT FALSE, SET TRUE;"
@@ -1373,6 +1373,44 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
     let _write_guard = role_gate().write().unwrap_or_else(|e| e.into_inner());
     ensure_cluster_roles(&base_url);
 
+    fn drop_owned_test_db(c: &mut Client, db: &str, owner_role: &str) {
+        let is_super: bool = c
+            .query_one(
+                "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user",
+                &[],
+            )
+            .map(|r| r.get(0))
+            .unwrap_or(false);
+        let needs_role: bool = !is_super
+            && c.query_one(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pg_catalog.pg_database d \
+                     JOIN pg_catalog.pg_roles r ON r.oid = d.datdba \
+                    WHERE d.datname = $1 AND r.rolname = $2 \
+                 )",
+                &[&db, &owner_role],
+            )
+            .map(|r| r.get(0))
+            .unwrap_or(false);
+        if needs_role {
+            let _ = c.batch_execute(&format!(
+                "DO $$ BEGIN \
+                     EXECUTE format('GRANT {owner_role} TO %I WITH INHERIT FALSE, SET TRUE', current_user); \
+                 END $$; \
+                 SET ROLE {owner_role};"
+            ));
+        }
+        let _ = c.batch_execute(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"));
+        if needs_role {
+            let _ = c.batch_execute(&format!(
+                "RESET ROLE; \
+                 DO $$ BEGIN \
+                     EXECUTE format('REVOKE {owner_role} FROM %I GRANTED BY %I', current_user, current_user); \
+                 END $$;"
+            ));
+        }
+    }
+
     struct RestoreRoles {
         base_url: String,
     }
@@ -1381,8 +1419,11 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
             if let Ok(mut c) = Client::connect(&self.base_url, NoTls) {
                 let _ =
                     c.batch_execute("DROP DATABASE IF EXISTS maktab_s06_01_role_neg WITH (FORCE)");
-                let _ =
-                    c.batch_execute("DROP DATABASE IF EXISTS maktab_s06_01_owner_neg WITH (FORCE)");
+                drop_owned_test_db(
+                    &mut c,
+                    "maktab_s06_01_owner_neg",
+                    "maktab_test_db_owner_login",
+                );
                 let _ = c.batch_execute(
                     "ALTER ROLE maktab_drive_app NOBYPASSRLS; \
                      DO $$ BEGIN REVOKE maktab_drive_admin FROM maktab_drive_app; \
@@ -1521,9 +1562,7 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
 
     // 5. Login role owns the database (pg_database.datdba / pg_shdepend) -> verify_runtime_login_role fails!
     let owner_db = "maktab_s06_01_owner_neg";
-    admin
-        .batch_execute(&format!("DROP DATABASE IF EXISTS {owner_db} WITH (FORCE)"))
-        .unwrap();
+    drop_owned_test_db(&mut admin, owner_db, "maktab_test_db_owner_login");
     admin
         .batch_execute(&format!(
             "DO $$ BEGIN REVOKE maktab_drive_app FROM maktab_test_db_owner_login; \
@@ -1534,14 +1573,27 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
         ))
         .unwrap();
     admin
-        .batch_execute(&format!(
-            "CREATE DATABASE {owner_db} OWNER maktab_test_db_owner_login"
-        ))
+        .batch_execute(&format!("CREATE DATABASE {owner_db}"))
         .unwrap();
     let owner_db_url = with_db_name(&base_url, owner_db);
     let mut owner_migrator = Client::connect(&owner_db_url, NoTls).unwrap();
     apply_drive_migration(&mut owner_migrator).unwrap();
     drop(owner_migrator);
+    admin
+        .batch_execute(&format!(
+            "DO $$ BEGIN \
+                 IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN \
+                     EXECUTE format('GRANT maktab_test_db_owner_login TO %I WITH INHERIT FALSE, SET TRUE', current_user); \
+                 END IF; \
+             END $$; \
+             ALTER DATABASE {owner_db} OWNER TO maktab_test_db_owner_login; \
+             DO $$ BEGIN \
+                 IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN \
+                     EXECUTE format('REVOKE maktab_test_db_owner_login FROM %I GRANTED BY %I', current_user, current_user); \
+                 END IF; \
+             END $$;"
+        ))
+        .unwrap();
     let owner_login_url = role_url(&base_url, "maktab_test_db_owner_login", pass, owner_db);
     let mut owner_client = Client::connect(&owner_login_url, NoTls).unwrap();
     assert_eq!(
@@ -1552,9 +1604,7 @@ fn migration_rejects_precreated_bypassrls_and_nested_or_inheriting_roles() {
         "verify_runtime_login_role must reject a login role that owns the database"
     );
     drop(owner_client);
-    admin
-        .batch_execute(&format!("DROP DATABASE IF EXISTS {owner_db} WITH (FORCE)"))
-        .unwrap();
+    drop_owned_test_db(&mut admin, owner_db, "maktab_test_db_owner_login");
     admin
         .batch_execute(
             "REVOKE maktab_drive_app FROM maktab_test_db_owner_login; \
@@ -2663,7 +2713,7 @@ fn trash_719_720_holds_nested_tombstones_and_restore_purge_race() {
         // expires strictly AFTER anc_dir while keeping the 720h CHECK invariant intact.
         let mut su = db.connect_admin();
         let mut stx = su.transaction().unwrap();
-        stx.batch_execute("SET LOCAL session_replication_role = replica;")
+        stx.batch_execute("ALTER TABLE drive_items DISABLE TRIGGER fixed_drive_item;")
             .unwrap();
         stx.execute(
             "UPDATE drive_items \
@@ -2673,6 +2723,8 @@ fn trash_719_720_holds_nested_tombstones_and_restore_purge_race() {
             &[&sc.tenant_id.0, &sc.workspace_id.0, &nested_later.0],
         )
         .unwrap();
+        stx.batch_execute("ALTER TABLE drive_items ENABLE TRIGGER fixed_drive_item;")
+            .unwrap();
         stx.commit().unwrap();
         dl_anc
     };

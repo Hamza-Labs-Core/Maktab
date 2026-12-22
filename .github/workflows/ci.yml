@@ -143,6 +143,81 @@ jobs:
           # Every assertion file belongs to a listed migration and ran.
           test "$(ls tests/sql/*_test.sql | wc -l)" -eq "$ran"
 
+  # PostgreSQL 18 non-superuser owner job matching managed PostgreSQL 18.7:
+  # creates an unprivileged database owner (`LOGIN CREATEDB CREATEROLE BYPASSRLS NOSUPERUSER`),
+  # applies every migration in `MIGRATIONS` order with its SQL assertions, applies every
+  # migration a second time to prove rerun safety, and runs the full workspace Postgres
+  # test suite with nothing skipped.
+  postgres-18-non-superuser:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_bootstrap_password
+          POSTGRES_DB: postgres
+          POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Provision managed-shaped non-superuser owner login
+        env:
+          PGPASSWORD: postgres_bootstrap_password
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres <<'SQL'
+          CREATE ROLE maktab_owner
+              LOGIN CREATEDB CREATEROLE BYPASSRLS NOSUPERUSER
+              PASSWORD 'maktab_owner_ci_password';
+          CREATE DATABASE maktab_test OWNER maktab_owner;
+          SQL
+          PGPASSWORD=maktab_owner_ci_password psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U maktab_owner -d maktab_test <<'SQL'
+          DO $$
+          DECLARE
+              r record;
+          BEGIN
+              SELECT rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolcanlogin
+                INTO r
+                FROM pg_catalog.pg_roles
+               WHERE rolname = current_user;
+              IF r.rolsuper OR NOT r.rolcreatedb OR NOT r.rolcreaterole
+                 OR NOT r.rolbypassrls OR NOT r.rolcanlogin THEN
+                  RAISE EXCEPTION 'unexpected owner posture: %', r;
+              END IF;
+              IF NOT EXISTS (
+                  SELECT 1
+                    FROM pg_catalog.pg_database d
+                    JOIN pg_catalog.pg_roles o ON o.oid = d.datdba
+                   WHERE d.datname = current_database()
+                     AND o.rolname = current_user
+              ) THEN
+                  RAISE EXCEPTION 'maktab_owner does not own current_database()';
+              END IF;
+          END
+          $$;
+          SQL
+      - name: Apply every migration in MIGRATIONS order with SQL assertions, then prove rerun safety
+        env:
+          DATABASE_URL: postgres://maktab_owner:maktab_owner_ci_password@127.0.0.1:5432/maktab_test
+        run: |
+          set -euo pipefail
+          bash scripts/db/migrate.sh --with-sql-tests
+          echo "=== Re-applying migrations as maktab_owner to prove rerun safety ==="
+          bash scripts/db/migrate.sh
+      - name: Run full workspace test suite against PostgreSQL 18 as non-superuser owner
+        run: cargo test --workspace
+        env:
+          DATABASE_URL: postgres://maktab_owner:maktab_owner_ci_password@127.0.0.1:5432/maktab_test
+          MAKTAB_REQUIRE_POSTGRES: "1"
+
   # A short libFuzzer pass over the parsers that read untrusted bytes in the web
   # workers. It is a smoke run: it proves the targets build and survive a first sweep.
   fuzz-smoke:

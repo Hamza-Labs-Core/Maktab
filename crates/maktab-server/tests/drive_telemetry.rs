@@ -110,9 +110,9 @@ fn drive_telemetry_emits_allowlisted_fields_and_redacts_all_canaries() {
                     BEGIN CREATE ROLE {TEST_ADMIN_LOGIN} LOGIN NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
                     EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
                  END $$; \
-                 ALTER ROLE {TEST_APP_LOGIN} NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
-                 ALTER ROLE {TEST_PURGE_LOGIN} NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
-                 ALTER ROLE {TEST_ADMIN_LOGIN} NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
+                 ALTER ROLE {TEST_APP_LOGIN} NOINHERIT PASSWORD '{pass}' NOBYPASSRLS; \
+                 ALTER ROLE {TEST_PURGE_LOGIN} NOINHERIT PASSWORD '{pass}' NOBYPASSRLS; \
+                 ALTER ROLE {TEST_ADMIN_LOGIN} NOINHERIT PASSWORD '{pass}' NOBYPASSRLS; \
                  GRANT maktab_drive_app TO {TEST_APP_LOGIN} WITH INHERIT FALSE, SET TRUE; \
                  GRANT maktab_drive_purge TO {TEST_PURGE_LOGIN} WITH INHERIT FALSE, SET TRUE; \
                  GRANT maktab_drive_admin TO {TEST_ADMIN_LOGIN} WITH INHERIT FALSE, SET TRUE;"

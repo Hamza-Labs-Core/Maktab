@@ -119,8 +119,8 @@ fn setup(base_url: &str) -> Db {
                 BEGIN CREATE ROLE {ADMIN_LOGIN} LOGIN NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; \
              END $$; \
-             ALTER ROLE {APP_LOGIN} NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
-             ALTER ROLE {ADMIN_LOGIN} NOINHERIT PASSWORD '{pass}' NOSUPERUSER NOBYPASSRLS; \
+             ALTER ROLE {APP_LOGIN} NOINHERIT PASSWORD '{pass}' NOBYPASSRLS; \
+             ALTER ROLE {ADMIN_LOGIN} NOINHERIT PASSWORD '{pass}' NOBYPASSRLS; \
              GRANT maktab_drive_app TO {APP_LOGIN} WITH INHERIT FALSE, SET TRUE; \
              GRANT maktab_drive_admin TO {ADMIN_LOGIN} WITH INHERIT FALSE, SET TRUE;"
         ))
@@ -199,6 +199,9 @@ fn storage_runs_on_the_unified_schema_under_the_drive_roles() {
         .ok()
         .filter(|url| !url.trim().is_empty())
     else {
+        if std::env::var("MAKTAB_REQUIRE_POSTGRES").ok().as_deref() == Some("1") {
+            panic!("MAKTAB_REQUIRE_POSTGRES=1 requires DATABASE_URL to be set");
+        }
         return;
     };
     let mut db = setup(&base_url);

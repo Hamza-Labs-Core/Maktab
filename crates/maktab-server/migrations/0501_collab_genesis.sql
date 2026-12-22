@@ -19,6 +19,8 @@ BEGIN
     END IF;
 END $$;
 
+GRANT USAGE ON SCHEMA public TO maktab_collab;
+
 CREATE TABLE collab_sources (
     tenant_id    uuid NOT NULL,
     workspace_id uuid NOT NULL,

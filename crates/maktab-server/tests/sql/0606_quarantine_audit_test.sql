@@ -463,6 +463,23 @@ BEGIN
 END
 $$;
 
+-- Non-superuser owners lack SET on roles they created until explicitly granted;
+-- grant temporary SET (rolled back at the end of this test transaction) so the
+-- assertions below can exercise each service role.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format(
+            'GRANT maktab_drive_app, maktab_drive_admin, maktab_drive_purge, '
+            'maktab_worker, maktab_scanner, maktab_intake_definer, '
+            'maktab_audit_signer, maktab_auditor '
+            'TO %I WITH INHERIT FALSE, SET TRUE',
+            current_user
+        );
+    END IF;
+END
+$$;
+
 SET LOCAL ROLE maktab_drive_app;
 
 -- 2. Without a bound scope nothing is visible and nothing can be reserved.

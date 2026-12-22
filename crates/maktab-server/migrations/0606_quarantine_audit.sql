@@ -5,8 +5,9 @@
 -- 0301_drive_blob_grants.sql and 0605_storage.sql. Nothing here is replicated across
 -- regions.
 --
--- * NOTE: like 0601_drive.sql this MUST run as a superuser, never as a runtime login
---   role. It verifies cluster service roles and creates SECURITY DEFINER functions.
+-- * NOTE: like 0601_drive.sql this MUST run as the database owner with CREATEROLE (or a
+--   superuser), never as a runtime login role. It verifies cluster service roles and
+--   creates SECURITY DEFINER functions.
 -- * Uploads run under the Drive request role (`maktab_drive_app`) with the Drive
 --   transaction binding: `SET LOCAL ROLE`, a pinned `search_path`, and
 --   `maktab.tenant_id`, `maktab.workspace_id`, `maktab.region` and `maktab.actor_id` set
@@ -108,6 +109,8 @@ BEGIN
               FROM pg_catalog.pg_auth_members m
               JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
              WHERE m.roleid = v_oid
+               AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                        AND mr.rolcreaterole)
                AND (mr.rolsuper OR mr.rolbypassrls OR mr.rolinherit OR m.inherit_option)
         ) THEN
             RAISE EXCEPTION 'service role % has unexpected privileged or inheriting member', r;
@@ -118,11 +121,14 @@ BEGIN
               FROM pg_catalog.pg_auth_members m1
               JOIN pg_catalog.pg_auth_members m2
                 ON m2.member = m1.member AND m2.roleid <> m1.roleid
+              JOIN pg_catalog.pg_roles mr ON mr.oid = m1.member
               JOIN pg_catalog.pg_roles g2 ON g2.oid = m2.roleid
              WHERE m1.roleid = v_oid
                AND g2.rolname IN ('maktab_drive_app', 'maktab_drive_purge', 'maktab_drive_admin',
                                   'maktab_worker', 'maktab_indexer', 'maktab_auditor',
                                   'maktab_audit_signer', 'maktab_scanner')
+               AND NOT (m1.admin_option AND NOT m1.inherit_option AND NOT m1.set_option
+                        AND mr.rolcreaterole)
         ) THEN
             RAISE EXCEPTION 'service role % shares a login member with another service role', r;
         END IF;
@@ -178,7 +184,14 @@ BEGIN
         IF EXISTS (
             SELECT 1
               FROM pg_catalog.pg_auth_members m
-             WHERE m.member = v_oid OR m.roleid = v_oid
+             WHERE m.member = v_oid
+        ) OR EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_auth_members m
+              JOIN pg_catalog.pg_roles mr ON mr.oid = m.member
+             WHERE m.roleid = v_oid
+               AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                        AND mr.rolcreaterole)
         ) THEN
             RAISE EXCEPTION '% must have no members and belong to no role', r;
         END IF;
@@ -2408,41 +2421,6 @@ REVOKE ALL ON FUNCTION
     audit_read_entries(bigint, integer, uuid)
 FROM PUBLIC;
 
--- The restricted functions run as their owner, under the policies written for it.
-ALTER FUNCTION
-    quarantine_reserve(uuid, uuid, text, bigint, bigint, bytea, bytea, bigint, uuid, uuid)
-    OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_receive(uuid) OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_stage(uuid, bigint, uuid, bytea, bytea, bytea)
-    OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_lease(uuid, integer, uuid) OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_complete(uuid, uuid, text, text) OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_reject(uuid, uuid, text, text) OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_expire(uuid) OWNER TO maktab_intake_definer;
-ALTER FUNCTION
-    quarantine_publish(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea, bytea,
-        bigint)
-    OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_withdraw_orphans(integer) OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_lease_derive(uuid, uuid) OWNER TO maktab_intake_definer;
-ALTER FUNCTION
-    quarantine_register_tile(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea,
-        bigint, bytea)
-    OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_finish_derive(uuid, uuid) OWNER TO maktab_intake_definer;
-ALTER FUNCTION quarantine_active_jobs() OWNER TO maktab_intake_definer;
-ALTER FUNCTION quota_charge(text, bytea, bigint, bigint, bigint) OWNER TO maktab_intake_definer;
-ALTER FUNCTION quota_refund(text, bytea, bigint, bigint) OWNER TO maktab_intake_definer;
-
-ALTER FUNCTION audit_append(uuid, uuid, text, uuid, text, integer, uuid)
-    OWNER TO maktab_audit_definer;
-ALTER FUNCTION drive_audit_fold() OWNER TO maktab_audit_definer;
-ALTER FUNCTION audit_record_checkpoint(uuid, bigint, bytea, bigint, text, bytea, text)
-    OWNER TO maktab_audit_definer;
-ALTER FUNCTION audit_is_stale() OWNER TO maktab_audit_definer;
-ALTER FUNCTION audit_reader_approved() OWNER TO maktab_audit_definer;
-ALTER FUNCTION audit_read_entries(bigint, integer, uuid) OWNER TO maktab_audit_definer;
-
 -- What the intake functions read and write on the Drive tables, still filtered by the
 -- Drive scope policies, which apply to every role. Locking a row needs an UPDATE right
 -- on one of its columns.
@@ -2555,5 +2533,64 @@ TO maktab_audit_signer;
 
 GRANT EXECUTE ON FUNCTION audit_reader_approved(), audit_read_entries(bigint, integer, uuid)
     TO maktab_auditor;
+
+-- The restricted functions run as their owner, under the policies written for it.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format(
+            'GRANT maktab_intake_definer, maktab_audit_definer TO %I WITH INHERIT FALSE, SET TRUE',
+            current_user
+        );
+        GRANT CREATE ON SCHEMA public TO maktab_intake_definer, maktab_audit_definer;
+    END IF;
+END
+$$;
+
+ALTER FUNCTION
+    quarantine_reserve(uuid, uuid, text, bigint, bigint, bytea, bytea, bigint, uuid, uuid)
+    OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_receive(uuid) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_stage(uuid, bigint, uuid, bytea, bytea, bytea)
+    OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_lease(uuid, integer, uuid) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_complete(uuid, uuid, text, text) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_reject(uuid, uuid, text, text) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_expire(uuid) OWNER TO maktab_intake_definer;
+ALTER FUNCTION
+    quarantine_publish(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea, bytea,
+        bigint)
+    OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_withdraw_orphans(integer) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_lease_derive(uuid, uuid) OWNER TO maktab_intake_definer;
+ALTER FUNCTION
+    quarantine_register_tile(uuid, uuid, smallint, bytea, uuid, uuid, integer, bytea, bytea,
+        bigint, bytea)
+    OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_finish_derive(uuid, uuid) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quarantine_active_jobs() OWNER TO maktab_intake_definer;
+ALTER FUNCTION quota_charge(text, bytea, bigint, bigint, bigint) OWNER TO maktab_intake_definer;
+ALTER FUNCTION quota_refund(text, bytea, bigint, bigint) OWNER TO maktab_intake_definer;
+
+ALTER FUNCTION audit_append(uuid, uuid, text, uuid, text, integer, uuid)
+    OWNER TO maktab_audit_definer;
+ALTER FUNCTION drive_audit_fold() OWNER TO maktab_audit_definer;
+ALTER FUNCTION audit_record_checkpoint(uuid, bigint, bytea, bigint, text, bytea, text)
+    OWNER TO maktab_audit_definer;
+ALTER FUNCTION audit_is_stale() OWNER TO maktab_audit_definer;
+ALTER FUNCTION audit_reader_approved() OWNER TO maktab_audit_definer;
+ALTER FUNCTION audit_read_entries(bigint, integer, uuid) OWNER TO maktab_audit_definer;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        REVOKE CREATE ON SCHEMA public FROM maktab_intake_definer, maktab_audit_definer;
+        EXECUTE format(
+            'REVOKE maktab_intake_definer, maktab_audit_definer FROM %I GRANTED BY %I',
+            current_user, current_user
+        );
+    END IF;
+END
+$$;
 
 COMMIT;

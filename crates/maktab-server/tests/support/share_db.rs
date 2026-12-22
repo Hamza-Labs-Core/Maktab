@@ -138,16 +138,28 @@ fn ensure_cluster_roles(base_url: &str) {
                  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; "
             ));
         }
-        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN, PURGE_LOGIN, SIGNER_LOGIN] {
+        for login in [
+            APP_LOGIN,
+            ADMIN_LOGIN,
+            LOCATOR_LOGIN,
+            PURGE_LOGIN,
+            SIGNER_LOGIN,
+        ] {
             sql.push_str(&format!(
                 "BEGIN CREATE ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS; \
                  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; "
             ));
         }
         sql.push_str("END $$; ");
-        for login in [APP_LOGIN, ADMIN_LOGIN, LOCATOR_LOGIN, PURGE_LOGIN, SIGNER_LOGIN] {
+        for login in [
+            APP_LOGIN,
+            ADMIN_LOGIN,
+            LOCATOR_LOGIN,
+            PURGE_LOGIN,
+            SIGNER_LOGIN,
+        ] {
             sql.push_str(&format!(
-                "ALTER ROLE {login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '{credential}'; "
+                "ALTER ROLE {login} LOGIN NOINHERIT NOBYPASSRLS PASSWORD '{credential}'; "
             ));
         }
         sql.push_str(&format!(

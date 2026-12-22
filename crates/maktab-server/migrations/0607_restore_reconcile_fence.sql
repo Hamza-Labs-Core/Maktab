@@ -154,8 +154,26 @@ TO maktab_drive_app;
 
 -- Both run as the storage definer role of 0605_storage.sql (no login, no members, owns no
 -- table), so the scope policies of the bound workspace still apply.
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        EXECUTE format('GRANT maktab_storage_definer TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO maktab_storage_definer;
+    END IF;
+END
+$$;
+
 ALTER FUNCTION drive_reconcile_fence(uuid, uuid) OWNER TO maktab_storage_definer;
 ALTER FUNCTION drive_reconcile_lift(uuid, uuid, bigint, uuid[]) OWNER TO maktab_storage_definer;
+
+DO $$
+BEGIN
+    IF NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+        REVOKE CREATE ON SCHEMA public FROM maktab_storage_definer;
+        EXECUTE format('REVOKE maktab_storage_definer FROM %I GRANTED BY %I', current_user, current_user);
+    END IF;
+END
+$$;
 GRANT UPDATE (acl_epoch, reconcile_pending) ON workspaces TO maktab_storage_definer;
 GRANT SELECT ON drive_ledger_applied TO maktab_storage_definer;
 GRANT UPDATE (audit_pending) ON drive_ledger_applied TO maktab_storage_definer;

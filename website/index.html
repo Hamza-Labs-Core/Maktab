@@ -1380,7 +1380,7 @@
       align-items: center;
       gap: 8px;
       flex-wrap: wrap;
-      padding-bottom: 24px;
+      padding-block: 12px 24px;
       border-bottom: 1px solid var(--border-card);
     }
 
@@ -1431,25 +1431,15 @@
       color: var(--ink-body);
     }
 
-    .bundle-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .sha-badge {
-      margin-top: 12px;
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: #34d399;
-      background: rgba(52, 211, 153, 0.10);
-      border: 1px solid rgba(52, 211, 153, 0.25);
-      padding: 4px 10px;
-      border-radius: 6px;
+    [hidden] { display: none !important; }
+    #individual, #download-center, #downloads, .dl-app-card { scroll-margin-top: 100px; }
+    .dl-app-card:target { border-color: var(--app-accent); }
+    .checksum { color: var(--ink-secondary); padding: 6px; }
+    .checksum:hover { color: var(--app-accent); }
+    .dl-app-card noscript a { color: var(--ink-primary); text-decoration: underline; }
+    .dl-app-btn small { font-size: 12px; }
+    @media (max-width: 640px) {
+      .download-center, .suite-bundle-box { padding: 16px; }
     }
 
     .individual-heading {
@@ -1494,13 +1484,6 @@
       gap: 10px;
     }
 
-    .dl-app-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background-color: var(--app-accent);
-    }
-
     .dl-app-name {
       font-family: var(--font-display);
       font-size: 16px;
@@ -1510,7 +1493,8 @@
 
     .dl-app-btn {
       width: 100%;
-      height: 36px;
+      min-height: 58px;
+      flex-direction: column;
       border-radius: 7px;
       background-color: var(--bg-control);
       border: 1px solid var(--border-strong);
@@ -1771,7 +1755,7 @@
         <nav class="nav-links" aria-label="التنقل الرئيسي">
           <a href="#apps-showcase" class="nav-link" data-i18n="nav_apps">التطبيقات</a>
           <a href="#architecture" class="nav-link" data-i18n="nav_arch">المعمارية</a>
-          <a href="#downloads" class="nav-link" data-i18n="nav_downloads">التحميل</a>
+          <a href="#download-center" class="nav-link" data-i18n="nav_downloads">التحميل</a>
         </nav>
       </div>
 
@@ -1783,7 +1767,7 @@
           <span id="icon-sun"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></span>
           <span id="icon-moon" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span>
         </button>
-        <a href="#downloads" class="btn-header-dl" data-i18n="nav_get_maktab">تحميل مكتب</a>
+        <a href="#download-center" class="btn-header-dl" data-i18n="nav_get_maktab">تحميل مكتب</a>
       </div>
     </div>
   </header>
@@ -1800,8 +1784,8 @@
           حزمة مكتبية أصلية من مختبرات حمزة: ستة تطبيقات سريعة للمستندات والجداول والشرائح وملفات PDF والرسوم والبريد الإلكتروني، بالعربية والإنجليزية، صُمّمت والأداء أولويتها.
         </p>
         <div class="hero-actions">
-          <a href="#downloads" class="btn-primary" data-i18n="hero_cta_dl">تحميل حزمة مكتب</a>
-          <a href="https://maktab.hamzalabs.dev" target="_blank" rel="noopener" class="btn-secondary" data-i18n="hero_cta_web">فتح نسخة الويب</a>
+          <a href="#download-center" class="btn-primary" data-i18n="hero_cta_dl">تحميل تطبيقات مكتب</a>
+          <a data-web hidden target="_blank" rel="noopener" class="btn-secondary" data-i18n="hero_cta_web">فتح نسخة الويب</a>
         </div>
       </div>
 
@@ -1826,7 +1810,7 @@
               <button type="button" class="mode-btn icon-btn active" id="mode-desktop" data-mode="desktop" data-label="mode_desktop" aria-label="نوافذ سطح المكتب" aria-pressed="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
               </button>
-              <button type="button" class="mode-btn icon-btn" id="mode-web" data-mode="web" data-label="mode_web" aria-label="عرض الويب" aria-pressed="false">
+              <button type="button" class="mode-btn icon-btn" id="mode-web" hidden data-mode="web" data-label="mode_web" aria-label="عرض الويب" aria-pressed="false">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
               </button>
             </div>
@@ -1917,8 +1901,8 @@
                 <span class="format-badge">RTL / BiDi</span>
               </div>
               <div class="showcase-actions">
-                <a href="#downloads" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
-                <a href="https://maktab.hamzalabs.dev" target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
+                <a href="#get-nosos" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
+                <a data-web hidden target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
               </div>
             </div>
             <div class="showcase-visual">
@@ -1961,8 +1945,8 @@
                 <span class="format-badge">Hijri + Gregorian</span>
               </div>
               <div class="showcase-actions">
-                <a href="#downloads" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
-                <a href="https://maktab.hamzalabs.dev" target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
+                <a href="#get-jadawel" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
+                <a data-web hidden target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
               </div>
             </div>
             <div class="showcase-visual">
@@ -2005,8 +1989,8 @@
                 <span class="format-badge">16:9 Canvas</span>
               </div>
               <div class="showcase-actions">
-                <a href="#downloads" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
-                <a href="https://maktab.hamzalabs.dev" target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
+                <a href="#get-shara2e7" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
+                <a data-web hidden target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
               </div>
             </div>
             <div class="showcase-visual">
@@ -2049,8 +2033,8 @@
                                 <span class="format-badge">ختم زمني</span>
               </div>
               <div class="showcase-actions">
-                <a href="#downloads" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
-                <a href="https://maktab.hamzalabs.dev" target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
+                <a href="#get-wathaeq" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
+                <a data-web hidden target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
               </div>
             </div>
             <div class="showcase-visual">
@@ -2093,8 +2077,8 @@
                 <span class="format-badge">Bézier Vector</span>
               </div>
               <div class="showcase-actions">
-                <a href="#downloads" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
-                <a href="https://maktab.hamzalabs.dev" target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
+                <a href="#get-rosoom" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
+                <a data-web hidden target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
               </div>
             </div>
             <div class="showcase-visual">
@@ -2138,8 +2122,8 @@
                 <span class="format-badge">Proton</span>
               </div>
               <div class="showcase-actions">
-                <a href="#downloads" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
-                <a href="https://maktab.hamzalabs.dev" target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
+                <a href="#get-bareed" class="btn-app-dl" data-i18n="btn_dl_app">تحميل التطبيق</a>
+                <a data-web hidden target="_blank" rel="noopener" class="btn-app-web" data-i18n="btn_open_web">فتح في المتصفح</a>
               </div>
             </div>
             <div class="showcase-visual">
@@ -2174,7 +2158,7 @@
         <div class="section-eyebrow" data-i18n="arch_eyebrow">المعمارية والهندسة</div>
         <h2 class="section-heading" data-i18n="arch_heading">محرك واحد سريع، لسطح المكتب والويب</h2>
         <p class="section-lead" data-i18n="arch_lead">
-          صُمّمت تطبيقات مكتب الستة والأداء أولويتها: تفتح فوراً، وتستهلك القليل من الذاكرة، وتعمل بالسرعة نفسها على جهازك أو داخل المتصفح.
+          صُمّمت تطبيقات مكتب الستة والأداء أولويتها: تفتح فوراً، وتستهلك القليل من الذاكرة.
         </p>
 
         <div class="arch-grid">
@@ -2196,15 +2180,15 @@
 
           <article class="arch-card">
             <div class="arch-chrome-demo">
-              <span class="mono">🔒 maktab.hamzalabs.dev</span>
-              <span class="mono">بلا تثبيت</span>
+              <span class="mono">Web</span>
+              <span class="mono">WASM</span>
             </div>
             <h3 class="arch-title" data-i18n="arch_web_title">مساحة عمل الويب</h3>
             <p class="arch-desc" data-i18n="arch_web_desc">
-              المحرك نفسه يعمل مباشرة في متصفحك، لتفتح ملفاتك وتعدّلها وتصدّرها من أي جهاز دون تثبيت.
+              نعمل على إتاحة فتح الملفات وتعديلها وتصديرها في المتصفح دون تثبيت.
             </p>
             <div class="arch-specs">
-              <span class="format-badge">أي متصفح حديث</span>
+              <span class="format-badge">WebAssembly</span>
               
               <span class="format-badge">Zero Lock-in</span>
             </div>
@@ -2249,89 +2233,161 @@
     </section>
 
     <!-- Comprehensive Download Center -->
-    <section class="section-block" id="downloads">
+    <section class="section-block" id="download-center">
       <div class="container">
         <div class="section-eyebrow" data-i18n="dl_eyebrow">خيارات التحميل</div>
-        <h2 class="section-heading" data-i18n="dl_heading">حمّل حزمة مكتب أو اختر تطبيقك</h2>
+        <h2 class="section-heading" data-i18n="dl_heading">حمّل تطبيقات مكتب</h2>
         <p class="section-lead" data-i18n="dl_lead">
-          تتوفر جميع التطبيقات لأنظمة Windows وmacOS وLinux، إضافة إلى نسخة الويب المباشرة، مع بصمة تحقق SHA-256 لكل إصدار.
+          اختر نظام التشغيل. تتوفر بصمات SHA-256 لكل تطبيق.
         </p>
 
-        <div class="download-center">
-          <!-- OS Tabs -->
-          <div class="os-tabs" role="tablist" aria-label="أنظمة التشغيل">
+        <div class="download-center" id="downloads">
+          <div class="suite-bundle-box">
+            <div>
+              <h3 class="bundle-title" data-i18n="bundle_title">مثبّت مكتب — ستة تطبيقات في مثبّت واحد</h3>
+              <p class="bundle-meta" data-i18n="setup_pending">مثبّت Windows x64 قيد الإعداد. حمّل التطبيقات منفردة أدناه.</p>
+            </div>
+          <!-- setup -->
+
+          <!-- /setup -->
+          </div>
+
+          <h3 class="individual-heading" id="individual" data-i18n="individual_heading">تحميل التطبيقات منفردة</h3>
+          <div class="os-tabs" hidden role="tablist" aria-labelledby="individual">
             <button type="button" class="os-tab icon-btn active" role="tab" aria-selected="true" data-os="windows" data-label="os_windows" aria-label="Windows"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg></button>
             <button type="button" class="os-tab icon-btn" role="tab" aria-selected="false" data-os="macos" data-label="os_macos" aria-label="macOS"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 7.5c-1.4-1.2-4.2-1.5-5.8.3C4 10.2 4.8 15 7 18.2c1 1.5 2.2 2.6 3.4 2.1.8-.3 1.2-.6 1.6-.6s.8.3 1.6.6c1.2.5 2.4-.6 3.4-2.1 2.2-3.2 3-8-.8-10.4-1.6-1.8-4.4-1.5-5.2-.3z"/><path d="M12 7.5c0-2 1-3.8 3-4.5"/></svg></button>
             <button type="button" class="os-tab icon-btn" role="tab" aria-selected="false" data-os="linux" data-label="os_linux" aria-label="Linux"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.5c-2.2 0-3.5 1.9-3.5 4.2 0 1.6-.6 2.6-1.6 4C5.6 12.6 5 14.6 5 16.5c0 2.8 3 4.5 7 4.5s7-1.7 7-4.5c0-1.9-.6-3.9-1.9-5.8-1-1.4-1.6-2.4-1.6-4 0-2.3-1.3-4.2-3.5-4.2z"/><path d="M9.5 12.5c0-1.1 1.1-2 2.5-2s2.5.9 2.5 2v3c0 1.4-1.1 2.5-2.5 2.5s-2.5-1.1-2.5-2.5z"/><circle cx="10.6" cy="6.6" r=".5" fill="currentColor"/><circle cx="13.4" cy="6.6" r=".5" fill="currentColor"/><path d="M11 8.6h2l-1 1z"/></svg></button>
-            <button type="button" class="os-tab icon-btn" role="tab" aria-selected="false" data-os="web" data-label="os_web" aria-label="تطبيق الويب"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg></button>
           </div>
-
-          <!-- Full Suite Bundle -->
-          <div class="suite-bundle-box">
-            <div>
-              <h3 class="bundle-title" id="bundle-title" data-i18n="bundle_title">حزمة مكتب الكاملة (6 تطبيقات)</h3>
-              <p class="bundle-meta" id="bundle-meta">Windows x64 &amp; ARM64 — مثبّت .msi أو نسخة محمولة .exe</p>
-              <div class="sha-badge">
-                <span class="state-icon" role="img" data-label="sha_verified" aria-label="تم التحقق عبر SHA-256"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span>
-                <span id="bundle-sha">SHA256SUMS.txt · Signed</span>
-              </div>
-            </div>
-            <div class="bundle-actions" id="bundle-actions">
-              <a href="#downloads" class="btn-primary" id="bundle-btn-1">تحميل .msi (x64)</a>
-              <a href="#downloads" class="btn-secondary" id="bundle-btn-2">محمول .exe (ARM64)</a>
-            </div>
-          </div>
-
-          <!-- Individual Apps Grid -->
-          <div class="individual-heading" data-i18n="individual_heading">أو حمّل كل تطبيق بشكل مستقل:</div>
-          <div class="dl-apps-grid">
-            <div class="dl-app-card" style="--app-accent: var(--app-nosos);">
+          <p id="availability" class="bundle-meta" hidden data-i18n="availability"></p>
+          <div class="dl-apps-grid" id="packages">
+          <!-- cards -->
+            <article class="dl-app-card" id="get-nosos" data-repo="Nosos" style="--app-accent: var(--app-nosos)">
               <div class="dl-app-top">
-                <div class="dl-app-ident"><span class="dl-app-dot"></span><span class="dl-app-name" data-i18n="app_nosos">نصوص</span></div>
-                <span class="format-badge">.DOCX</span>
+                <div class="dl-app-ident">
+                  <img src="icons/nosos.svg" alt="" width="32" height="32">
+                  <h4 class="dl-app-name" data-i18n="app_nosos">نصوص</h4>
+                </div>
+                <a class="checksum icon-btn" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.7/SHA256SUMS.txt" data-label="checksums" aria-label="بصمات SHA-256">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h18M2 15h18"/></svg>
+                </a>
               </div>
-              <button type="button" class="dl-app-btn" data-dl-label>تحميل لنظام Windows (.msi)</button>
-            </div>
-
-            <div class="dl-app-card" style="--app-accent: var(--app-jadawel);">
+              <noscript><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/latest">أحدث إصدار · Latest release</a></noscript>
+              <a class="dl-app-btn" data-system="windows" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.7/NososSetup-0.1.7-windows-x64.exe">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Windows x64</bdi></span><small dir="ltr">v0.1.7 · 39.2 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="macos" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.7/Nosos-0.1.7-macos-arm64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>macOS Apple Silicon</bdi></span><small dir="ltr">v0.1.7 · 17.5 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="linux" href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.7/Nosos-0.1.7-linux-x64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Linux x64</bdi></span><small dir="ltr">v0.1.7 · 21.2 MB</small>
+              </a>
+            </article>
+            <article class="dl-app-card" id="get-jadawel" data-repo="Jadawel" style="--app-accent: var(--app-jadawel)">
               <div class="dl-app-top">
-                <div class="dl-app-ident"><span class="dl-app-dot"></span><span class="dl-app-name" data-i18n="app_jadawel">جداول</span></div>
-                <span class="format-badge">.XLSX</span>
+                <div class="dl-app-ident">
+                  <img src="icons/jadawel.svg" alt="" width="32" height="32">
+                  <h4 class="dl-app-name" data-i18n="app_jadawel">جداول</h4>
+                </div>
+                <a class="checksum icon-btn" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.8/SHA256SUMS.txt" data-label="checksums" aria-label="بصمات SHA-256">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h18M2 15h18"/></svg>
+                </a>
               </div>
-              <button type="button" class="dl-app-btn" data-dl-label>تحميل لنظام Windows (.msi)</button>
-            </div>
-
-            <div class="dl-app-card" style="--app-accent: var(--app-shara2e7);">
+              <noscript><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/latest">أحدث إصدار · Latest release</a></noscript>
+              <a class="dl-app-btn" data-system="windows" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.8/JadawelSetup-0.1.8-windows-x64.exe">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Windows x64</bdi></span><small dir="ltr">v0.1.8 · 39.1 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="macos" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.8/Jadawel-0.1.8-macos-arm64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>macOS Apple Silicon</bdi></span><small dir="ltr">v0.1.8 · 17.0 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="linux" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.8/Jadawel-0.1.8-linux-x64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Linux x64</bdi></span><small dir="ltr">v0.1.8 · 20.3 MB</small>
+              </a>
+            </article>
+            <article class="dl-app-card" id="get-shara2e7" data-repo="Shara2e7" style="--app-accent: var(--app-shara2e7)">
               <div class="dl-app-top">
-                <div class="dl-app-ident"><span class="dl-app-dot"></span><span class="dl-app-name" data-i18n="app_shara2e7">شرائح</span></div>
-                <span class="format-badge">.PPTX</span>
+                <div class="dl-app-ident">
+                  <img src="icons/shara2e7.svg" alt="" width="32" height="32">
+                  <h4 class="dl-app-name" data-i18n="app_shara2e7">شرائح</h4>
+                </div>
+                <a class="checksum icon-btn" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/SHA256SUMS.txt" data-label="checksums" aria-label="بصمات SHA-256">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h18M2 15h18"/></svg>
+                </a>
               </div>
-              <button type="button" class="dl-app-btn" data-dl-label>تحميل لنظام Windows (.msi)</button>
-            </div>
-
-            <div class="dl-app-card" style="--app-accent: var(--app-wathaeq);">
+              <noscript><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/latest">أحدث إصدار · Latest release</a></noscript>
+              <a class="dl-app-btn" data-system="windows" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/Shara2e7Setup-0.1.7-windows-x64.exe">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Windows x64</bdi></span><small dir="ltr">v0.1.7 · 38.8 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="macos" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/Shara2e7-0.1.7-macos-arm64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>macOS Apple Silicon</bdi></span><small dir="ltr">v0.1.7 · 17.1 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="linux" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.7/Shara2e7-0.1.7-linux-x64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Linux x64</bdi></span><small dir="ltr">v0.1.7 · 20.2 MB</small>
+              </a>
+            </article>
+            <article class="dl-app-card" id="get-wathaeq" data-repo="Wathaeq" style="--app-accent: var(--app-wathaeq)">
               <div class="dl-app-top">
-                <div class="dl-app-ident"><span class="dl-app-dot"></span><span class="dl-app-name" data-i18n="app_wathaeq">وثائق</span></div>
-                <span class="format-badge">PDF</span>
+                <div class="dl-app-ident">
+                  <img src="icons/wathaeq.svg" alt="" width="32" height="32">
+                  <h4 class="dl-app-name" data-i18n="app_wathaeq">وثائق</h4>
+                </div>
+                <a class="checksum icon-btn" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.7/SHA256SUMS.txt" data-label="checksums" aria-label="بصمات SHA-256">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h18M2 15h18"/></svg>
+                </a>
               </div>
-              <button type="button" class="dl-app-btn" data-dl-label>تحميل لنظام Windows (.msi)</button>
-            </div>
-
-            <div class="dl-app-card" style="--app-accent: var(--app-rosoom);">
+              <noscript><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/latest">أحدث إصدار · Latest release</a></noscript>
+              <a class="dl-app-btn" data-system="windows" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.7/WathaeqSetup-0.1.7-windows-x64.exe">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Windows x64</bdi></span><small dir="ltr">v0.1.7 · 37.1 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="macos" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.7/Wathaeq-0.1.7-macos-arm64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>macOS Apple Silicon</bdi></span><small dir="ltr">v0.1.7 · 15.0 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="linux" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.7/Wathaeq-0.1.7-linux-x64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Linux x64</bdi></span><small dir="ltr">v0.1.7 · 19.4 MB</small>
+              </a>
+            </article>
+            <article class="dl-app-card" id="get-rosoom" data-repo="Rosoom" style="--app-accent: var(--app-rosoom)">
               <div class="dl-app-top">
-                <div class="dl-app-ident"><span class="dl-app-dot"></span><span class="dl-app-name" data-i18n="app_rosoom">رسوم</span></div>
-                <span class="format-badge">.SVG</span>
+                <div class="dl-app-ident">
+                  <img src="icons/rosoom.svg" alt="" width="32" height="32">
+                  <h4 class="dl-app-name" data-i18n="app_rosoom">رسوم</h4>
+                </div>
+                <a class="checksum icon-btn" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/SHA256SUMS.txt" data-label="checksums" aria-label="بصمات SHA-256">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h18M2 15h18"/></svg>
+                </a>
               </div>
-              <button type="button" class="dl-app-btn" data-dl-label>تحميل لنظام Windows (.msi)</button>
-            </div>
-
-            <div class="dl-app-card" style="--app-accent: var(--app-bareed);">
+              <noscript><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/latest">أحدث إصدار · Latest release</a></noscript>
+              <a class="dl-app-btn" data-system="windows" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/RosoomSetup-0.1.5-windows-x64.exe">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Windows x64</bdi></span><small dir="ltr">v0.1.5 · 38.5 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="macos" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/Rosoom-0.1.5-macos-arm64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>macOS Apple Silicon</bdi></span><small dir="ltr">v0.1.5 · 16.7 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="linux" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.5/Rosoom-0.1.5-linux-x64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Linux x64</bdi></span><small dir="ltr">v0.1.5 · 20.5 MB</small>
+              </a>
+            </article>
+            <article class="dl-app-card" id="get-bareed" data-repo="Bareed" style="--app-accent: var(--app-bareed)">
               <div class="dl-app-top">
-                <div class="dl-app-ident"><span class="dl-app-dot"></span><span class="dl-app-name" data-i18n="app_bareed">بريد</span></div>
-                <span class="format-badge">IMAP</span>
+                <div class="dl-app-ident">
+                  <img src="icons/bareed.svg" alt="" width="32" height="32">
+                  <h4 class="dl-app-name" data-i18n="app_bareed">بريد</h4>
+                </div>
+                <a class="checksum icon-btn" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.57/SHA256SUMS.txt" data-label="checksums" aria-label="بصمات SHA-256">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h18M2 15h18"/></svg>
+                </a>
               </div>
-              <button type="button" class="dl-app-btn" data-dl-label>تحميل لنظام Windows (.msi)</button>
-            </div>
+              <noscript><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/latest">أحدث إصدار · Latest release</a></noscript>
+              <a class="dl-app-btn" data-system="windows" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.57/BareedSetup-0.6.57-windows-x64.exe">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Windows x64</bdi></span><small dir="ltr">v0.6.57 · 57.3 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="macos" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.57/BareedSetup-0.6.57-macos-arm64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>macOS Apple Silicon</bdi></span><small dir="ltr">v0.6.57 · 45.8 MB</small>
+              </a>
+              <a class="dl-app-btn" data-system="linux" href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.57/BareedSetup-0.6.57-linux-x64.tar.gz">
+                <span><span data-i18n="dl_verb">تحميل</span> <bdi>Linux x64</bdi></span><small dir="ltr">v0.6.57 · 54.5 MB</small>
+              </a>
+            </article>
+          <!-- /cards -->
           </div>
         </div>
       </div>
@@ -2372,8 +2428,8 @@
           <h3 class="footer-heading" data-i18n="footer_links">روابط</h3>
           <ul class="footer-links">
             <li><a href="#architecture" class="footer-link" data-i18n="nav_arch">المعمارية</a></li>
-            <li><a href="#downloads" class="footer-link" data-i18n="nav_downloads">التحميل</a></li>
-            <li><a href="https://maktab.hamzalabs.dev" target="_blank" rel="noopener" class="footer-link mono">maktab.hamzalabs.dev</a></li>
+            <li><a href="#download-center" class="footer-link" data-i18n="nav_downloads">التحميل</a></li>
+            <li><a data-web hidden target="_blank" rel="noopener" class="footer-link mono">maktab.hamzalabs.dev</a></li>
             <li><a href="#top" class="footer-link" data-i18n="footer_top">العودة إلى الأعلى</a></li>
           </ul>
         </div>
@@ -2404,10 +2460,15 @@
           os_windows: "Windows",
           os_macos: "macOS",
           os_linux: "Linux",
-          sha_verified: "تم التحقق عبر SHA-256",
+          checksums: "بصمات SHA-256",
+          availability: "لا يمكن تأكيد توافق جهازك. اختر نظامًا لتحميل ملف له. المتاح فقط هو Windows x64 وLinux x64 وmacOS Apple Silicon.",
+          setup_pending: "مثبّت Windows x64 قيد الإعداد. حمّل التطبيقات منفردة أدناه.",
+          setup_ready: "مثبّت واحد لجميع التطبيقات الستة لنظام Windows x64.",
+          dl_verb: "تحميل",
+          setup_dl: "تحميل مثبّت مكتب",
           shot_light: "الوضع الفاتح",
           hero_intro: "حزمة مكتبية أصلية من مختبرات حمزة: ستة تطبيقات سريعة للمستندات والجداول والشرائح وملفات PDF والرسوم والبريد الإلكتروني، بالعربية والإنجليزية، صُمّمت والأداء أولويتها.",
-          hero_cta_dl: "تحميل حزمة مكتب",
+          hero_cta_dl: "تحميل تطبيقات مكتب",
           hero_cta_web: "فتح نسخة الويب",
           mode_desktop: "نوافذ سطح المكتب",
           mode_web: "عرض الويب",
@@ -2454,11 +2515,11 @@
           btn_open_web: "فتح في المتصفح",
           arch_eyebrow: "المعمارية والهندسة",
           arch_heading: "محرك واحد سريع، لسطح المكتب والويب",
-          arch_lead: "صُمّمت تطبيقات مكتب الستة والأداء أولويتها: تفتح فوراً، وتستهلك القليل من الذاكرة، وتعمل بالسرعة نفسها على جهازك أو داخل المتصفح.",
+          arch_lead: "صُمّمت تطبيقات مكتب الستة والأداء أولويتها: تفتح فوراً، وتستهلك القليل من الذاكرة.",
           arch_desktop_title: "تطبيقات سطح المكتب",
           arch_desktop_desc: "نوافذ أصلية بلا حواف زائدة بشريط عنوان مخصص بارتفاع 40 بكسل، تفتح الملفات الكبيرة فوراً، وتعمل بالكامل دون اتصال بالإنترنت دون أي طبقة متصفح ثقيلة.",
           arch_web_title: "مساحة عمل الويب",
-          arch_web_desc: "المحرك نفسه يعمل مباشرة في متصفحك، لتفتح ملفاتك وتعدّلها وتصدّرها من أي جهاز دون تثبيت.",
+          arch_web_desc: "نعمل على إتاحة فتح الملفات وتعديلها وتصديرها في المتصفح دون تثبيت.",
           table_competitors: "البدائل التقليدية",
           row1_label: "دعم العربية والاتجاه RTL",
           row1_maktab: "كامل، من اليوم الأول",
@@ -2472,11 +2533,10 @@
           row4_maktab: "لا يوجد",
           row4_other: "شائع",
           dl_eyebrow: "خيارات التحميل",
-          dl_heading: "حمّل حزمة مكتب أو اختر تطبيقك",
-          dl_lead: "تتوفر جميع التطبيقات لأنظمة Windows وmacOS وLinux، إضافة إلى نسخة الويب المباشرة، مع بصمة تحقق SHA-256 لكل إصدار.",
-          os_web: "تطبيق الويب",
-          bundle_title: "حزمة مكتب الكاملة (6 تطبيقات)",
-          individual_heading: "أو حمّل كل تطبيق بشكل مستقل:",
+          dl_heading: "حمّل تطبيقات مكتب",
+          dl_lead: "اختر نظام التشغيل. تتوفر بصمات SHA-256 لكل تطبيق.",
+          bundle_title: "مثبّت مكتب — ستة تطبيقات في مثبّت واحد",
+          individual_heading: "تحميل التطبيقات منفردة",
           footer_by: "حزمة تطبيقات مكتبية عربية أصلية من مختبرات حمزة.",
           footer_apps: "التطبيقات",
           footer_links: "روابط",
@@ -2500,11 +2560,16 @@
           os_windows: "Windows",
           os_macos: "macOS",
           os_linux: "Linux",
-          sha_verified: "SHA-256 verified",
+          checksums: "SHA-256 checksums",
+          availability: "We can’t confirm compatibility with this device. Choose a target system. Only Windows x64, Linux x64 and macOS Apple Silicon are available.",
+          setup_pending: "The Windows x64 installer isn’t available yet. Download individual apps below.",
+          setup_ready: "Install all six apps on Windows x64.",
+          dl_verb: "Download",
+          setup_dl: "Download Maktab Setup",
           shot_dark: "Dark mode",
           shot_light: "Light mode",
           hero_intro: "An office suite by Hamza Labs built with performance as the priority: six fast apps for documents, spreadsheets, presentations, PDFs, diagrams, and email, in Arabic and English—built with performance as the priority.",
-          hero_cta_dl: "Download Maktab Suite",
+          hero_cta_dl: "Download Maktab apps",
           hero_cta_web: "Open Web Workspace",
           mode_desktop: "Desktop Windows",
           mode_web: "Web View",
@@ -2551,11 +2616,11 @@
           btn_open_web: "Open in Browser",
           arch_eyebrow: "Architecture & Engineering",
           arch_heading: "One fast engine, for desktop and web",
-          arch_lead: "All six Maktab apps are built with performance as the priority: they open instantly, stay light on memory, and run just as fast on your desktop or in your browser.",
+          arch_lead: "All six Maktab apps are built with performance as the priority: they open instantly, stay light on memory.",
           arch_desktop_title: "Desktop apps",
           arch_desktop_desc: "Borderless native windows with a unified 40px custom title bar. Opens large files instantaneously and works completely offline without heavy browser wrappers.",
           arch_web_title: "Web workspace",
-          arch_web_desc: "The same engine runs right in your browser—open, edit, and export from any device with nothing to install.",
+          arch_web_desc: "We’re working on opening, editing and exporting files in the browser without installation.",
           table_competitors: "Traditional Suites",
           row1_label: "Arabic & RTL support",
           row1_maktab: "Full, from day one",
@@ -2569,11 +2634,10 @@
           row4_maktab: "None",
           row4_other: "Common",
           dl_eyebrow: "Download Center",
-          dl_heading: "Download the Maktab Suite or individual apps",
-          dl_lead: "Available for Windows, macOS, Linux, and the Web—every desktop release includes SHA-256 verification.",
-          os_web: "Web App",
-          bundle_title: "Full Maktab Suite (All 6 Apps)",
-          individual_heading: "Or download each app individually:",
+          dl_heading: "Download Maktab apps",
+          dl_lead: "Choose your operating system. Each app includes a link to its SHA-256 checksums.",
+          bundle_title: "Maktab Setup — everything in one installer",
+          individual_heading: "Individual apps",
           footer_by: "Native Arabic office & productivity suite by Hamza Labs.",
           footer_apps: "Apps",
           footer_links: "Links",
@@ -2629,7 +2693,7 @@
 
       let currentLang = "ar";
       let currentTab = "bareed";
-      let currentOS = "windows";
+      let currentOS = null;
 
       const htmlEl = document.documentElement;
       const stageWindow = document.getElementById("stage-window");
@@ -2732,12 +2796,19 @@
         document.getElementById("theme-toggle").dataset.label = isLight ? "theme_to_dark" : "theme_to_light";
         labelTips(i18n[currentLang]);
       }
+      const systemLight = matchMedia("(prefers-color-scheme: light)");
+      function followTheme() {
+        htmlEl.dataset.theme = systemLight.matches ? "light" : "dark";
+        syncThemeIcons();
+      }
+      followTheme();
+      systemLight.addEventListener("change", followTheme);
       document.getElementById("theme-toggle").addEventListener("click", () => {
+        systemLight.removeEventListener("change", followTheme);
         const isLight = htmlEl.getAttribute("data-theme") === "light";
         htmlEl.setAttribute("data-theme", isLight ? "dark" : "light");
         syncThemeIcons();
       });
-      syncThemeIcons();
 
       // Hero Stage App Tabs
       document.querySelectorAll(".stage-tab").forEach((tab) => {
@@ -2838,61 +2909,105 @@
         });
       });
 
-      // Download Center OS Switcher
-      const osData = {
-        windows: {
-          metaAr: "Windows x64 & ARM64 — مثبّت .msi أو نسخة محمولة .exe",
-          metaEn: "Windows x64 & ARM64 — .msi Installer or .exe Portable",
-          btn1Ar: "تحميل .msi (x64)", btn1En: "Download .msi (x64)",
-          btn2Ar: "محمول .exe (ARM64)", btn2En: "Portable .exe (ARM64)",
-          appBtnAr: "تحميل لنظام Windows (.msi)", appBtnEn: "Download for Windows (.msi)",
-          sha: "SHA256SUMS.txt · Signed"
-        },
-        macos: {
-          metaAr: "macOS Universal — Apple Silicon وIntel (.dmg)",
-          metaEn: "macOS Universal — Apple Silicon & Intel (.dmg)",
-          btn1Ar: "تحميل .dmg (Universal)", btn1En: "Download .dmg (Universal)",
-          btn2Ar: "Apple Silicon فقط", btn2En: "Apple Silicon Only",
-          appBtnAr: "تحميل لنظام macOS (.dmg)", appBtnEn: "Download for macOS (.dmg)",
-          sha: "SHA256SUMS.txt · Notarized"
-        },
-        linux: {
-          metaAr: "Linux x64 & ARM64 — حزم .AppImage و.deb و.rpm",
-          metaEn: "Linux x64 & ARM64 — .AppImage, .deb & .rpm packages",
-          btn1Ar: "تحميل .AppImage", btn1En: "Download .AppImage",
-          btn2Ar: "حزم .deb / .rpm", btn2En: ".deb / .rpm Packages",
-          appBtnAr: "تحميل لنظام Linux (.AppImage)", appBtnEn: "Download for Linux (.AppImage)",
-          sha: "SHA256SUMS.txt · Verified"
-        },
-        web: {
-          metaAr: "تطبيق الويب الفوري — يعمل مباشرة في متصفحك",
-          metaEn: "Instant web workspace — runs right in your browser",
-          btn1Ar: "فتح في المتصفح", btn1En: "Open in Browser",
-          btn2Ar: "maktab.hamzalabs.dev", btn2En: "maktab.hamzalabs.dev",
-          appBtnAr: "فتح في المتصفح", appBtnEn: "Open in Browser",
-          sha: "Browser"
+      const tabs = [...document.querySelectorAll(".os-tab")];
+      const panel = document.getElementById("packages");
+      const showcaseLinks = [...document.querySelectorAll(".btn-app-dl")].map(link => ({
+        link, card: document.querySelector(link.hash)
+      }));
+      function syncShowcaseLinks() {
+        for (const {link, card} of showcaseLinks) {
+          const file = card.querySelector(".dl-app-btn:not([hidden])");
+          link.href = file ? file.href : "#individual";
+          link.textContent = i18n[currentLang].btn_dl_app + (file ? " · " + file.querySelector("bdi").textContent : "");
         }
-      };
-
+      }
       function updateDownloadPlatform(os) {
         currentOS = os;
-        document.querySelectorAll(".os-tab").forEach((t) => {
-          t.classList.toggle("active", t.getAttribute("data-os") === os);
-          t.setAttribute("aria-selected", String(t.getAttribute("data-os") === os));
+        tabs.forEach((tab, i) => {
+          const active = tab.dataset.os === os;
+          tab.classList.toggle("active", active);
+          tab.setAttribute("aria-selected", active);
+          tab.tabIndex = active || (!os && !i) ? 0 : -1;
         });
-        const d = osData[os];
-        const isAr = currentLang === "ar";
-        document.getElementById("bundle-meta").textContent = isAr ? d.metaAr : d.metaEn;
-        document.getElementById("bundle-btn-1").textContent = isAr ? d.btn1Ar : d.btn1En;
-        document.getElementById("bundle-btn-2").textContent = isAr ? d.btn2Ar : d.btn2En;
-        document.getElementById("bundle-sha").textContent = d.sha;
-        document.querySelectorAll("[data-dl-label]").forEach((btn) => {
-          btn.textContent = isAr ? d.appBtnAr : d.appBtnEn;
+        document.querySelectorAll("[data-system]").forEach(link => {
+          link.hidden = link.dataset.system !== os;
         });
+        syncShowcaseLinks();
+        document.getElementById("availability").hidden = !!os;
+        if (os) panel.setAttribute("aria-labelledby", "tab-" + os);
+        else panel.setAttribute("aria-labelledby", "individual");
       }
 
-      document.querySelectorAll(".os-tab").forEach((tab) => {
-        tab.addEventListener("click", () => updateDownloadPlatform(tab.getAttribute("data-os")));
+      tabs.forEach((tab, index) => {
+        tab.id = "tab-" + tab.dataset.os;
+        tab.setAttribute("aria-controls", panel.id);
+        tab.addEventListener("click", () => updateDownloadPlatform(tab.dataset.os));
+        tab.addEventListener("keydown", event => {
+          const step = htmlEl.dir === "rtl" ? -1 : 1;
+          const next = {ArrowRight: index + step, ArrowLeft: index - step,
+                        Home: 0, End: tabs.length - 1}[event.key];
+          if (next === undefined) return;
+          event.preventDefault();
+          const target = tabs[(next + tabs.length) % tabs.length];
+          target.click();
+          target.focus();
+        });
+      });
+      panel.setAttribute("role", "tabpanel");
+      document.querySelector(".os-tabs").hidden = false;
+      applyLanguage(currentLang);
+      async function detectSystem() {
+        const hints = navigator.userAgentData;
+        const ua = navigator.userAgent;
+        if (hints?.mobile || /Mobile|Android|iPhone|iPad|CrOS/i.test(ua) ||
+            (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) return null;
+        const platform = hints?.platform || navigator.platform || ua;
+        let cpu;
+        try {
+          cpu = await hints?.getHighEntropyValues(["architecture", "bitness"]);
+        } catch { /* The browser can withhold CPU details. */ }
+        if (cpu?.bitness === "32") return null;
+        if (/Mac/i.test(platform)) {
+          // Even Apple Silicon browsers can report MacIntel. Require an explicit choice if unsure.
+          return cpu?.architecture === "arm" || /MacARM/i.test(platform) ? "macos" : null;
+        }
+        if (cpu?.architecture && cpu.architecture !== "x86") return null;
+        if (/arm|aarch|i[3-6]86/i.test(platform + " " + ua)) return null;
+        if (!cpu?.bitness && !/x64|x86_64|amd64|Win64|WOW64/i.test(platform + " " + ua)) return null;
+        return /^Win/i.test(platform) ? "windows" : /Linux/i.test(platform) ? "linux" : null;
+      }
+      detectSystem().then(os => {
+        if (!currentOS) updateDownloadPlatform(os);
+      });
+
+      // Replace a card only when the entire release, including checksums, is available.
+      async function refreshCard(card) {
+        const app = card.dataset.repo;
+        const repo = "Hamza-Labs-Core/" + app;
+        const response = await fetch("https://api.github.com/repos/" + repo + "/releases/latest",
+                                     {credentials: "omit", referrerPolicy: "no-referrer"});
+        if (!response.ok) return;
+        const {tag_name: tag, assets} = await response.json();
+        if (!/^v\d+\.\d+\.\d+$/.test(tag)) return;
+        const root = "https://github.com/" + repo + "/releases/download/" + tag + "/";
+        const files = new Map(assets.map(asset => [asset.browser_download_url, asset.size]));
+        const checksum = root + "SHA256SUMS.txt";
+        if (!files.has(checksum)) return;
+        const updates = [...card.querySelectorAll("[data-system]")].map(link => {
+          const name = link.href.split("/").pop().replace(/-\d+\.\d+\.\d+-/, "-" + tag.slice(1) + "-");
+          const url = root + name;
+          return {link, url, size: files.get(url)};
+        });
+        if (!updates.every(file => file.size > 0)) return;
+        card.querySelector(".checksum").href = checksum;
+        for (const {link, url, size} of updates) {
+          link.href = url;
+          link.querySelector("small").textContent = tag + " · " + (size / 1e6).toFixed(1) + " MB";
+        }
+        syncShowcaseLinks();
+      }
+      document.querySelectorAll(".dl-app-card").forEach(card => {
+        refreshCard(card).catch(() => {}); // Offline or rate limited — retain baked links.
       });
 
       const SHOT_SRC = {
