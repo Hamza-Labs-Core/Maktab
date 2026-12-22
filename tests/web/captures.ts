@@ -239,7 +239,15 @@ async function main() {
         await page.locator("#shara2e7BeginEdit").waitFor({ timeout: 20_000 });
         await page.locator("#shara2e7BeginEdit").click();
         await page.locator("#shara2e7SlideList").waitFor({ timeout: 15_000 });
-        await page.waitForTimeout(700);
+        await page.waitForFunction(() => {
+          const thumbs = document.querySelectorAll<HTMLCanvasElement>(".slide-thumb-canvas");
+          return thumbs.length === 6 && Array.from(thumbs).every(canvas => {
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return false;
+            const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            return new Set(new Uint32Array(pixels.buffer)).size > 1;
+          });
+        });
         await checkCommands(page, "shara2e7");
         await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-shara2e7-${tag}.png`) });

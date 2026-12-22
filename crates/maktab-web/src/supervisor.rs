@@ -398,6 +398,7 @@ pub struct WorkerSupervisor {
     worker_page: u32,
     font_epoch: u32,
     pending: BTreeMap<u32, Pending>,
+    sorter: VecDeque<u64>,
     in_flight: Option<InFlight>,
     /// Edits the worker refused, and the ones queued behind them, which were not sent.
     refused: Vec<Op>,
@@ -455,6 +456,7 @@ impl WorkerSupervisor {
             worker_page: 0,
             font_epoch: 0,
             pending: BTreeMap::new(),
+            sorter: VecDeque::new(),
             in_flight: None,
             refused: Vec::new(),
             queued: VecDeque::new(),
@@ -601,6 +603,7 @@ impl WorkerSupervisor {
         self.worker_page = 0;
         self.stage = Stage::Booting;
         self.pending.clear();
+        self.sorter.clear();
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
@@ -2071,6 +2074,7 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneDiagram(summary));
             }
             (Pending::SceneInspect, Reply::Scene(SceneReply::Deck(summary))) => {
+                self.sorter = summary.slides.iter().take(12).map(|s| s.id).collect();
                 out.push(HostAction::SceneDeck(summary));
             }
             (Pending::SceneInspect, Reply::Failed { code, .. }) => {
@@ -2120,6 +2124,23 @@ impl WorkerSupervisor {
                 }
                 discard(&mut out);
                 self.fail(&mut out, Fault::Decode);
+            }
+        }
+        // The viewport and active slide can occupy both worker frame credits.
+        // Send one preview after their releases, then advance on each reply.
+        if !self.sorter.is_empty()
+            && self.visible
+            && self.stage == Stage::Ready
+            && !self
+                .pending
+                .values()
+                .any(|p| matches!(p, Pending::Paint(_) | Pending::SceneRenderSlide { .. }))
+            && !out
+                .iter()
+                .any(|action| matches!(action, HostAction::SceneDeck(_)))
+        {
+            if let Some(slide) = self.sorter.pop_front() {
+                out.extend(self.scene_render_slide(slide, 180, true));
             }
         }
         out

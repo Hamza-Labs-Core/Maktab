@@ -1399,7 +1399,6 @@ pub fn AppShell() -> impl IntoView {
                 rosoom_state.update(|st| st.on_summary(summary));
             }
             SceneHostEvent::Deck(summary) => {
-                let slide_ids: Vec<u64> = summary.slides.iter().take(12).map(|s| s.id).collect();
                 shara2e7_state.update(|st| st.on_summary(summary));
                 let detail_target = shara2e7_state.with_untracked(|d| {
                     if d.presenter.is_presenting() {
@@ -1413,9 +1412,6 @@ pub fn AppShell() -> impl IntoView {
                     host.scene_slide_detail(sid);
                 }
                 sync_presenter_host_slides();
-                for sid in slide_ids {
-                    host.scene_render_slide(sid, 180, true);
-                }
             }
             SceneHostEvent::SlideDetail { rev, detail } => {
                 shara2e7_state.update(|st| st.on_slide_detail(detail, rev));

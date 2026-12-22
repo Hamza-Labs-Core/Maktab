@@ -53,7 +53,7 @@ type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 type OutlineSig = Vec<(u64, bool, bool, bool, String)>;
 type SlideEntrySig = (u64, bool, bool, String);
 type SlidesSig = (Locale, bool, Option<u64>, Vec<SlideEntrySig>);
-type ShapesSig = (Option<u64>, Vec<(u64, bool, String)>);
+type ShapesSig = (Locale, Option<u64>, Vec<(u64, bool, String)>);
 
 #[derive(Default)]
 struct Listeners {
@@ -1027,7 +1027,7 @@ pub fn Shara2e7EditorView(
     let mounted = Rc::new(RefCell::new(false));
     let slides_sig: Rc<RefCell<SlidesSig>> =
         Rc::new(RefCell::new((Locale::En, false, None, Vec::new())));
-    let shapes_sig: Rc<RefCell<ShapesSig>> = Rc::new(RefCell::new((None, Vec::new())));
+    let shapes_sig: Rc<RefCell<ShapesSig>> = Rc::new(RefCell::new((Locale::En, None, Vec::new())));
 
     Effect::new(move |_| {
         let Some(host) = host_ref.get() else {
@@ -1647,6 +1647,7 @@ pub fn Shara2e7EditorView(
                 .map(|x| x.shapes.clone())
                 .unwrap_or_default();
             let sh_sig = (
+                loc,
                 st.selected_shape,
                 shapes
                     .iter()
@@ -1659,11 +1660,12 @@ pub fn Shara2e7EditorView(
                     shape_listeners.update_value(|bag| {
                         bag.clear();
                         ul.set_text_content(None);
-                        for sh in shapes {
+                        for (index, sh) in shapes.into_iter().enumerate() {
                             let is_sel = st.selected_shape == Some(sh.id);
                             let dir = if sh.rtl { "rtl" } else { "ltr" };
                             let label = if sh.text.is_empty() {
-                                format!("#{}", sh.id)
+                                let kind = if loc == Locale::Ar { "شكل" } else { "Shape" };
+                                format!("{kind} {}", index + 1)
                             } else {
                                 sh.text
                             };

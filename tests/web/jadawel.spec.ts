@@ -517,6 +517,8 @@ for (const engine of [chromium, firefox, webkit]) {
       await crash.page.waitForFunction(
         () => document.querySelector("#grid-cell-r0-c1")?.textContent === "بعد التعديل",
       );
+      // Return to the canvas to verify visible recovery as well as semantic replay.
+      await crash.page.locator("#sheetGridMode").click();
       // Trigger additional viewport messages until the injected trap fires and generation 2 recovers.
       for (let i = 0; i < 12; i++) {
         if ((await crash.page.locator("#enginePanel").getAttribute("data-engine-generation")) === "2") break;
