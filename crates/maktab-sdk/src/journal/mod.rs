@@ -16,7 +16,8 @@ pub mod sqlite;
 use maktab_crypto::envelope::{open, seal, StandardContext};
 use maktab_crypto::SecureRandom;
 use maktab_protocol::collab::{
-    Checkpoint, CollabError, CorruptInputCode, Digest, Intent, PeerId, Stamp, WireErrorCode,
+    Checkpoint, CollabError, CorruptInputCode, Digest, Intent, PeerId, Stamp, UndoBlockReason,
+    WireErrorCode,
 };
 use maktab_protocol::objects::{ObjectScope, Purpose, SALT_BYTES, STANDARD_SCHEMA_VER};
 use maktab_protocol::{
@@ -114,6 +115,12 @@ pub enum JournalError {
     Revoked,
     /// Edit or wire frame exceeds protocol control/update frame size limits.
     BudgetExceeded,
+    /// Local undo or redo stack is empty.
+    UndoStackEmpty,
+    /// Local undo history was cleared by a prior clock-divergence resync or epoch transition.
+    UndoHistoryCleared,
+    /// Local undo or redo was blocked by selective-undo policy (e.g. concurrent foreign content).
+    UndoBlocked(UndoBlockReason),
     /// Underlying SQLite/IDB/OPFS I/O error.
     IoFailed,
     /// Encryption/randomness failure.
@@ -128,6 +135,13 @@ impl From<JournalError> for CollabError {
             },
             JournalError::Revoked => CollabError::PermissionDenied,
             JournalError::BudgetExceeded => CollabError::BudgetExceeded,
+            JournalError::UndoStackEmpty => CollabError::BlockedUndo {
+                reason: UndoBlockReason::EmptyStack,
+            },
+            JournalError::UndoHistoryCleared => CollabError::BlockedUndo {
+                reason: UndoBlockReason::EpochChanged,
+            },
+            JournalError::UndoBlocked(reason) => CollabError::BlockedUndo { reason },
             JournalError::QuotaExhausted | JournalError::IoFailed | JournalError::LeaseConflict => {
                 CollabError::StorageFailed
             }

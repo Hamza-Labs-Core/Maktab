@@ -823,9 +823,26 @@ fn extract_normalized_loro_ops(
         for change in changes {
             if let Some(ops) = change.get("ops").and_then(|v| v.as_array()) {
                 for op in ops {
+                    let mut content = op.get("content").cloned().unwrap_or(serde_json::Value::Null);
+                    // Normalize Loro's signed delete direction (`signed_len < 0` from backward RLE
+                    // merging on consecutive backspaces / multi-step undo) to canonical forward
+                    // `(start_pos, abs_len, start_id)` without relaxing target ID or span checks.
+                    if let Some(obj) = content.as_object_mut() {
+                        if obj.get("type").and_then(|v| v.as_str()) == Some("delete") {
+                            if let (Some(pos), Some(len)) = (
+                                obj.get("pos").and_then(|v| v.as_i64()),
+                                obj.get("len").and_then(|v| v.as_i64()),
+                            ) {
+                                if len < 0 {
+                                    obj.insert("pos".into(), serde_json::json!(pos + 1 + len));
+                                    obj.insert("len".into(), serde_json::json!(-len));
+                                }
+                            }
+                        }
+                    }
                     normalized.push(serde_json::json!({
                         "container": op.get("container"),
-                        "content": op.get("content"),
+                        "content": content,
                     }));
                 }
             }
@@ -1238,6 +1255,99 @@ pub fn yrs_update_covered_by_checkpoint(
 
 #[cfg(not(feature = "yrs-engine"))]
 pub fn yrs_update_covered_by_checkpoint(
+    _committed_cp: &Checkpoint,
+    _raw: &[u8],
+) -> Result<bool, VerifyRejection> {
+    Ok(false)
+}
+
+/// B1: Strict coverage proof for Yrs v1 concurrent-delete retirement.
+///
+/// Returns `true` ONLY iff ALL of the following hold:
+/// 1. `raw` is a well-formed, acyclic pure deletion-only update (`covered.is_empty()`,
+///    `item_count == 0`, `required.is_empty()`, `acyclic`, `!deletes.is_empty()`) carrying
+///    ZERO inserted blocks, metadata/mark mutations, or dangling causal dependencies.
+/// 2. `base_stamp` matches `committed_cp`'s codec/schema/epoch and decodes to a valid Yrs
+///    snapshot whose delete set did NOT already cover every delete range in `raw` (so a
+///    replay or stale no-op built against an already-deleted state is NEVER dropped).
+/// 3. EVERY delete range in `raw` is already covered by `committed_cp`'s delete set (so
+///    partly covered deletes are NEVER dropped).
+#[cfg(feature = "yrs-engine")]
+pub fn yrs_update_is_superseded_pure_delete(
+    base_stamp: &Stamp,
+    committed_cp: &Checkpoint,
+    raw: &[u8],
+) -> Result<bool, VerifyRejection> {
+    use yrs::updates::decoder::Decode as _;
+
+    if base_stamp.codec != Codec::YrsV1
+        || committed_cp.at.codec != Codec::YrsV1
+        || base_stamp.schema != committed_cp.at.schema
+        || base_stamp.epoch != committed_cp.at.epoch
+        || base_stamp.frontier.is_empty()
+    {
+        return Ok(false);
+    }
+
+    let upd = crate::engine::yrs::inspect_yrs_raw(raw, MAX_UPDATE_FRAME_BYTES)
+        .map_err(|e| map_collab_err(e, VerifyRejection::Corrupt))?;
+    if !upd.covered.is_empty()
+        || upd.item_count != 0
+        || !upd.required.is_empty()
+        || !upd.acyclic
+        || upd.deletes.is_empty()
+    {
+        return Ok(false);
+    }
+
+    // Decode `base_stamp.frontier` (canonical Yrs Snapshot) and verify `raw` actually
+    // deleted at least one range NOT already deleted in `base_stamp` (refuses replays /
+    // stale no-ops built on an already-deleted state).
+    let Ok(base_snap) = yrs::Snapshot::decode_v1(&base_stamp.frontier) else {
+        return Ok(false);
+    };
+    let mut base_deletes: BTreeMap<u64, Vec<(u32, u32)>> = BTreeMap::new();
+    for (client, ranges) in base_snap.delete_set.iter() {
+        let mut rlist: Vec<(u32, u32)> = ranges
+            .iter()
+            .filter(|r| r.end > r.start)
+            .map(|r| (r.start, r.end))
+            .collect();
+        if !rlist.is_empty() {
+            rlist.sort_unstable();
+            base_deletes.insert(client.get(), rlist);
+        }
+    }
+    let already_deleted_in_base = upd.deletes.iter().all(|(client, ranges)| {
+        let existing = base_deletes.get(client).map(Vec::as_slice).unwrap_or(&[]);
+        ranges_covered_by(ranges, existing)
+    });
+    if already_deleted_in_base {
+        return Ok(false);
+    }
+
+    let head_deletes = if committed_cp.snapshot.is_empty() {
+        BTreeMap::new()
+    } else {
+        crate::engine::yrs::inspect_yrs_raw(
+            &committed_cp.snapshot,
+            crate::engine::yrs::MAX_YRS_SNAPSHOT_BYTES,
+        )
+        .map_err(|e| map_collab_err(e, VerifyRejection::Corrupt))?
+        .deletes
+    };
+    for (client, ranges) in &upd.deletes {
+        let existing = head_deletes.get(client).map(Vec::as_slice).unwrap_or(&[]);
+        if !ranges_covered_by(ranges, existing) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(not(feature = "yrs-engine"))]
+pub fn yrs_update_is_superseded_pure_delete(
+    _base_stamp: &Stamp,
     _committed_cp: &Checkpoint,
     _raw: &[u8],
 ) -> Result<bool, VerifyRejection> {

@@ -96,6 +96,9 @@ impl ReceiptReconciler for ReceiptMap {
 /// One unsent operation candidate surfaced to the user for reviewed replay after an epoch reset.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReplayCandidate {
+    /// D3: Permanent 0-based index of this entry in `branch.unsent_outbox` (NEVER renumbered
+    /// after filtering reconciled/unselected items).
+    pub intent_index: u32,
     pub original_op_id: OperationId,
     pub local_seq: u64,
     pub intent: Intent,
@@ -281,8 +284,10 @@ pub fn build_recovery_diff(
         branch
             .unsent_outbox
             .iter()
-            .filter(|e| !branch.reconciled_op_ids.contains_key(&e.op_id))
-            .map(|e| ReplayCandidate {
+            .enumerate()
+            .filter(|(_, e)| !branch.reconciled_op_ids.contains_key(&e.op_id))
+            .map(|(idx, e)| ReplayCandidate {
+                intent_index: idx as u32,
                 original_op_id: e.op_id,
                 local_seq: e.local_seq,
                 intent: e.intent.clone(),
@@ -308,15 +313,16 @@ pub fn build_recovery_diff(
     })
 }
 
-/// Extract reviewed intents selected by the user to replay as fresh authorized operations
-/// on the new epoch. Fails closed if the user is revoked, lacks write access, or attempts
-/// to replay an operation whose prior-epoch receipt status is still `Unavailable`.
+/// Extract reviewed `(intent_index, Intent)` pairs selected by the user to replay as fresh
+/// authorized operations on the new epoch, preserving each entry's permanent index in
+/// `branch.unsent_outbox` (D3). Fails closed if the user is revoked, lacks write access, or
+/// attempts to replay an operation whose prior-epoch receipt status is still `Unavailable`.
 pub fn select_intents_for_replay(
     diff: &RecoveryDiff,
     selected_original_ops: &BTreeSet<OperationId>,
     role: DocumentRole,
     revoked: bool,
-) -> Result<Vec<Intent>, CollabError> {
+) -> Result<Vec<(u32, Intent)>, CollabError> {
     if revoked || !matches!(role, DocumentRole::Owner | DocumentRole::Editor) {
         return Err(CollabError::PermissionDenied);
     }
@@ -327,7 +333,7 @@ pub fn select_intents_for_replay(
                 return Err(CollabError::StorageFailed);
             }
             if cand.already_committed_lsn.is_none() {
-                intents.push(cand.intent.clone());
+                intents.push((cand.intent_index, cand.intent.clone()));
             }
         }
     }

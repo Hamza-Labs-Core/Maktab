@@ -580,12 +580,11 @@ fn shallow_epoch_reset_preserves_recovery_branch_reconciles_lost_ack_and_blocks_
     assert!(select_intents_for_replay(&diff, &selected, DocumentRole::Viewer, false).is_err());
     assert!(export_recovery_copy(&diff, sc.doc_id, false, false).is_err());
 
-    let intents = select_intents_for_replay(&diff, &selected, DocumentRole::Editor, false).unwrap();
-    let indexed: Vec<(u32, Intent)> = intents
-        .into_iter()
-        .enumerate()
-        .map(|(i, intent)| (i as u32, intent))
-        .collect();
+    let indexed = select_intents_for_replay(&diff, &selected, DocumentRole::Editor, false).unwrap();
+    // D3: `b_unsent` sits at original index 1 in `branch.unsent_outbox` (after `b_acked` at 0);
+    // `select_intents_for_replay` preserves the permanent index instead of renumbering to 0!
+    assert_eq!(indexed.len(), 1);
+    assert_eq!(indexed[0].0, 1);
     let reapplied_ids = client
         .reapply_recovered_branch_selection(branch.branch_id, DocumentRole::Editor, indexed)
         .expect("reapply selected intents");
@@ -1800,6 +1799,7 @@ fn receipt_lookup_unavailable_blocks_replay_and_preserves_full_causal_branch() {
         build_recovery_diff(&branch, &head_doc, DocumentRole::Editor, false, caps()).unwrap();
     let intents = select_intents_for_replay(&diff2, &sel, DocumentRole::Editor, false).unwrap();
     assert_eq!(intents.len(), 1);
+    assert_eq!(intents[0].0, 1);
 }
 
 #[test]

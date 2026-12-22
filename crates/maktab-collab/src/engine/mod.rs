@@ -126,6 +126,13 @@ pub trait CollabEngine {
     /// `(client, clock)` identity and current marks.
     fn inspect_text_identities(&self, target: EntityId) -> Result<Vec<TextCharIdentity>>;
 
+    /// E2: Returns `true` if `target` holds any live content (text characters, text marks,
+    /// list items, or attributes) authored by a peer other than `local_peer`.
+    fn node_has_foreign_live_content(&self, target: EntityId, local_peer: PeerId) -> Result<bool> {
+        let _ = (target, local_peer);
+        Ok(false)
+    }
+
     /// D4: Merge a verified same-epoch checkpoint snapshot (up to snapshot-sized limits,
     /// > 1 MiB) into this engine WITHOUT resetting local undo/redo history or tracker state.
     fn import_snapshot_preserving_history(&mut self, cp: &Checkpoint) -> Result<Applied>;

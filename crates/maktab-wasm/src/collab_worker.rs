@@ -13,10 +13,10 @@
 //!   the recovery branch is durably stored.
 
 use maktab_protocol::collab::{
-    decode_frame, encode_frame, Digest, FrameBody, FrameHeader, HelloPayload, InboundEvent,
-    InboundSequencer, NeedPayload, NeedReason, OfferMetadata, OutboundSequencer, PeerId,
-    PingPongPayload, StreamDirection, SyncState, SyncStatusLabel, WireErrorCode, WireFrame,
-    COLLAB_SUBPROTOCOL, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES,
+    decode_frame, encode_frame, Digest, EntityId, FrameBody, FrameHeader, HelloPayload,
+    InboundEvent, InboundSequencer, NeedPayload, NeedReason, OfferMetadata, OutboundSequencer,
+    PeerId, PingPongPayload, StreamDirection, SyncState, SyncStatusLabel, WireErrorCode,
+    WireFrame, COLLAB_SUBPROTOCOL, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES,
 };
 use maktab_protocol::native::Locale;
 use maktab_protocol::{DocumentId, OperationId};
@@ -43,9 +43,22 @@ pub enum WorkerBridgeOutput {
         offer: OfferMetadata,
         raw: Vec<u8>,
     },
-    /// D9: Instruct the host to durably prune a confirmed/retired outbox operation (e.g.
-    /// when a matching `ACK` arrives with `ack.lsn <= committed_lsn` after compaction).
+    /// D9 & E4: Instruct the host to durably prune a confirmed/retired outbox operation (e.g.
+    /// when a matching `ACK` arrives with `ack.lsn <= committed_lsn`, or when a snapshot
+    /// covers previously ACKed operations).
     PruneOutboxOp {
+        op_id: OperationId,
+        lsn: u64,
+    },
+    /// Instruct the host to isolate a terminally rejected local outbox operation and expose
+    /// recovery / separate-copy review rather than keeping it pending forever.
+    IsolateOutboxOp {
+        op_id: OperationId,
+        code: WireErrorCode,
+    },
+    /// E3: Instruct the host to save an encrypted recovery branch for an accepted local edit
+    /// whose target node was concurrently deleted (invisible in the projected document).
+    SaveShadowedEditRecovery {
         op_id: OperationId,
         lsn: u64,
     },
@@ -68,9 +81,18 @@ pub struct CollabWorkerBridge {
     server_head_lsn: u64,
     state: SyncState,
     pending_ops: BTreeMap<OperationId, Digest>,
-    acked_ops: BTreeSet<OperationId>,
-    in_flight_deliveries: BTreeMap<u64, (OperationId, Digest)>,
+    /// E4: Track each ACKed operation alongside its server-assigned LSN so a subsequent
+    /// snapshot installation settles and prunes every covered ACK cleanly.
+    acked_ops: BTreeMap<OperationId, u64>,
+    in_flight_deliveries: BTreeMap<u64, (OperationId, Digest, Vec<u8>)>,
     rejected_ops: BTreeSet<OperationId>,
+    /// E3: Local content-adding operation targets tracked for shadowed-edit detection.
+    local_op_targets: BTreeMap<OperationId, Vec<EntityId>>,
+    /// E3: Entity IDs observed as deleted in committed remote updates (cleared on recreate).
+    deleted_targets: BTreeSet<EntityId>,
+    /// E3: Accepted local operations whose target became invisible due to a concurrent delete
+    /// and must be preserved in a recovery branch (never plain `Synced`).
+    shadowed_recovery_ops: BTreeSet<OperationId>,
     storage_persisted: bool,
     session_expired: bool,
     pending_snapshot: bool,
@@ -98,9 +120,12 @@ impl CollabWorkerBridge {
             server_head_lsn: committed_lsn,
             state: SyncState::Offline,
             pending_ops: BTreeMap::new(),
-            acked_ops: BTreeSet::new(),
+            acked_ops: BTreeMap::new(),
             in_flight_deliveries: BTreeMap::new(),
             rejected_ops: BTreeSet::new(),
+            local_op_targets: BTreeMap::new(),
+            deleted_targets: BTreeSet::new(),
+            shadowed_recovery_ops: BTreeSet::new(),
             // B5: Assume storage is NOT durable until host explicitly confirms it.
             storage_persisted: false,
             session_expired: false,
@@ -151,16 +176,37 @@ impl CollabWorkerBridge {
         if lsn != self.committed_lsn + 1 {
             return Err(WireErrorCode::InvalidFrame);
         }
-        let Some((op_id, digest)) = self.in_flight_deliveries.remove(&lsn) else {
+        let Some((op_id, digest, intent_json)) = self.in_flight_deliveries.remove(&lsn) else {
             return Err(WireErrorCode::InvalidFrame);
         };
         self.committed_lsn = lsn;
         self.has_installed_snapshot = true;
+        // E3: Track node deletions/creations from committed intent JSON.
+        let (deleted_ids, created_ids, _) = scan_intent_json_entities(&intent_json);
+        for id in created_ids {
+            self.deleted_targets.remove(&id);
+        }
+        for id in deleted_ids {
+            self.deleted_targets.insert(id);
+        }
+        let mut was_local = false;
         if self.pending_ops.get(&op_id) == Some(&digest) {
             self.pending_ops.remove(&op_id);
+            was_local = true;
         }
-        self.acked_ops.remove(&op_id);
+        if self.acked_ops.remove(&op_id).is_some() {
+            was_local = true;
+        }
         let mut outputs = Vec::new();
+        if was_local {
+            if let Some(targets) = self.local_op_targets.remove(&op_id) {
+                if targets.iter().any(|t| self.deleted_targets.contains(t)) {
+                    self.shadowed_recovery_ops.insert(op_id);
+                    self.recovery_branch_saved = false;
+                    outputs.push(WorkerBridgeOutput::SaveShadowedEditRecovery { op_id, lsn });
+                }
+            }
+        }
         if !self.pending_snapshot
             && self.in_flight_deliveries.is_empty()
             && self.committed_lsn >= self.server_head_lsn
@@ -248,28 +294,110 @@ impl CollabWorkerBridge {
         self.pending_ops.insert(op_id, digest);
     }
 
+    /// Record a locally persisted outbox edit together with its content target entities (E3).
+    pub fn track_local_pending_op_with_targets(
+        &mut self,
+        op_id: OperationId,
+        digest: Digest,
+        targets: Vec<EntityId>,
+    ) {
+        self.pending_ops.insert(op_id, digest);
+        if !targets.is_empty() {
+            self.local_op_targets.insert(op_id, targets);
+        }
+    }
+
+    /// E3: Report from the host engine that an accepted local edit targeted a node that is
+    /// no longer visible in the projected document (e.g. after a compacted snapshot install).
+    /// Transitions status away from plain `Synced` and instructs the host to preserve it in a
+    /// durable recovery branch.
+    pub fn report_shadowed_local_edit(
+        &mut self,
+        op_id: OperationId,
+        lsn: u64,
+    ) -> Vec<WorkerBridgeOutput> {
+        self.shadowed_recovery_ops.insert(op_id);
+        self.recovery_branch_saved = false;
+        vec![
+            WorkerBridgeOutput::SaveShadowedEditRecovery { op_id, lsn },
+            WorkerBridgeOutput::Notice(self.notice(self.derive_status_label(), None)),
+        ]
+    }
+
+    /// Dismiss reviewed shadowed-edit / recovery-branch notifications once the user has
+    /// reapplied or saved a separate copy.
+    pub fn dismiss_recovery_branch(&mut self) -> WorkerBridgeNotice {
+        self.shadowed_recovery_ops.clear();
+        self.recovery_branch_saved = false;
+        if self.state == SyncState::Recovering {
+            self.state = if self.committed_lsn < self.server_head_lsn {
+                SyncState::CatchingUp
+            } else {
+                SyncState::Live
+            };
+        }
+        self.notice(self.derive_status_label(), None)
+    }
+
     /// Clear rejected operations after the user has reviewed them.
     pub fn clear_rejected_ops(&mut self) -> WorkerBridgeNotice {
         self.rejected_ops.clear();
         self.notice(self.derive_status_label(), None)
     }
 
-    /// Mark that the recovery branch for an epoch `RESET` has been durably saved.
+    /// Mark that the recovery branch for an epoch `RESET` or E3 shadowed edit has been durably saved.
     pub fn mark_recovery_branch_saved(&mut self) -> WorkerBridgeNotice {
         self.recovery_branch_saved = true;
         self.notice(self.derive_status_label(), None)
     }
 
-    /// Mark that a fetched verified snapshot has been installed at `at_lsn`.
-    pub fn mark_snapshot_installed(&mut self, at_lsn: u64) -> WorkerBridgeNotice {
+    /// E4: Mark that a fetched verified snapshot has been installed at `at_lsn`.
+    /// Settles every previously ACKed operation with `ack_lsn <= committed_lsn`, emits
+    /// `PruneOutboxOp` instructions to the host so the browser outbox is durably pruned,
+    /// checks E3 shadowed targets, and emits the updated status `Notice`.
+    pub fn mark_snapshot_installed(&mut self, at_lsn: u64) -> Vec<WorkerBridgeOutput> {
         self.pending_snapshot = false;
         self.has_installed_snapshot = true;
         self.committed_lsn = self.committed_lsn.max(at_lsn);
+
+        let covered: Vec<(OperationId, u64)> = self
+            .acked_ops
+            .iter()
+            .filter(|(_, &ack_lsn)| ack_lsn <= self.committed_lsn)
+            .map(|(&op_id, &ack_lsn)| (op_id, ack_lsn))
+            .collect();
+        let mut outputs = Vec::new();
+        for (op_id, ack_lsn) in covered {
+            self.acked_ops.remove(&op_id);
+            if let Some(targets) = self.local_op_targets.remove(&op_id) {
+                if targets.iter().any(|t| self.deleted_targets.contains(t)) {
+                    self.shadowed_recovery_ops.insert(op_id);
+                    self.recovery_branch_saved = false;
+                    outputs.push(WorkerBridgeOutput::SaveShadowedEditRecovery {
+                        op_id,
+                        lsn: ack_lsn,
+                    });
+                }
+            }
+            outputs.push(WorkerBridgeOutput::PruneOutboxOp {
+                op_id,
+                lsn: ack_lsn,
+            });
+        }
+
         if self.committed_lsn >= self.server_head_lsn {
             self.continuation_needed = false;
             self.state = SyncState::Live;
+        } else if self.continuation_needed && self.in_flight_deliveries.is_empty() {
+            self.continuation_needed = false;
+            if let Some(frame) = self.encode_need_tail() {
+                outputs.push(WorkerBridgeOutput::SendBinary(frame));
+            }
         }
-        self.notice(self.derive_status_label(), None)
+        outputs.push(WorkerBridgeOutput::Notice(
+            self.notice(self.derive_status_label(), None),
+        ));
+        outputs
     }
 
     /// B7: Complete an atomic epoch reset ONLY after the host durably saved the recovery
@@ -287,6 +415,9 @@ impl CollabWorkerBridge {
         self.pending_ops.clear();
         self.acked_ops.clear();
         self.in_flight_deliveries.clear();
+        self.local_op_targets.clear();
+        self.deleted_targets.clear();
+        self.shadowed_recovery_ops.clear();
         self.pending_snapshot = false;
         self.has_installed_snapshot = true;
         self.continuation_needed = false;
@@ -303,7 +434,7 @@ impl CollabWorkerBridge {
         if self.session_expired {
             return SyncStatusLabel::SessionExpired;
         }
-        if self.state == SyncState::Recovering {
+        if self.state == SyncState::Recovering || !self.shadowed_recovery_ops.is_empty() {
             return if self.recovery_branch_saved {
                 SyncStatusLabel::RecoveryBranchReady
             } else {
@@ -392,6 +523,7 @@ impl CollabWorkerBridge {
         }
         let op_id = offer.op_id;
         let digest = offer.sha256;
+        let (_, _, targets) = scan_intent_json_entities(&offer.intent_json);
         let (o_seq, u_seq) = self
             .outbound
             .next_pair()
@@ -401,6 +533,9 @@ impl CollabWorkerBridge {
         let update_bytes = encode_frame(self.doc_id, self.epoch, u_seq, &FrameBody::Update(raw))
             .map_err(|_| WireErrorCode::BudgetExceeded)?;
         self.pending_ops.insert(op_id, digest);
+        if !targets.is_empty() {
+            self.local_op_targets.insert(op_id, targets);
+        }
         Ok((offer_bytes, update_bytes))
     }
 
@@ -472,8 +607,14 @@ impl CollabWorkerBridge {
                 }
                 // Do NOT advance `committed_lsn`, drop pending ops, or emit `Synced` until
                 // the host explicitly confirms durable storage via `confirm_update_persisted(lsn)`.
-                self.in_flight_deliveries
-                    .insert(lsn, (pair.offer.op_id, pair.offer.sha256));
+                self.in_flight_deliveries.insert(
+                    lsn,
+                    (
+                        pair.offer.op_id,
+                        pair.offer.sha256,
+                        pair.offer.intent_json.clone(),
+                    ),
+                );
                 let label = self.derive_status_label();
                 vec![
                     WorkerBridgeOutput::DeliverUpdate {
@@ -591,12 +732,22 @@ impl CollabWorkerBridge {
                     // lost ACK followed by compaction/snapshot) -> retire immediately and
                     // instruct the host to durably prune it from the outbox!
                     self.acked_ops.remove(&ack.op_id);
+                    if let Some(targets) = self.local_op_targets.remove(&ack.op_id) {
+                        if targets.iter().any(|t| self.deleted_targets.contains(t)) {
+                            self.shadowed_recovery_ops.insert(ack.op_id);
+                            self.recovery_branch_saved = false;
+                            outs.push(WorkerBridgeOutput::SaveShadowedEditRecovery {
+                                op_id: ack.op_id,
+                                lsn: ack.lsn,
+                            });
+                        }
+                    }
                     outs.push(WorkerBridgeOutput::PruneOutboxOp {
                         op_id: ack.op_id,
                         lsn: ack.lsn,
                     });
                 } else {
-                    self.acked_ops.insert(ack.op_id);
+                    self.acked_ops.insert(ack.op_id, ack.lsn);
                 }
                 let label = self.derive_status_label();
                 outs.push(WorkerBridgeOutput::Notice(self.notice(label, None)));
@@ -658,16 +809,33 @@ impl CollabWorkerBridge {
                 }
                 if matches!(
                     err.code,
-                    WireErrorCode::Denied | WireErrorCode::Protected | WireErrorCode::StaleEpoch
+                    WireErrorCode::Denied
+                        | WireErrorCode::Protected
+                        | WireErrorCode::StaleEpoch
+                        | WireErrorCode::DuplicateConflict
+                        | WireErrorCode::BudgetExceeded
+                        | WireErrorCode::InvalidFrame
+                        | WireErrorCode::CorruptCheckpoint
                 ) {
+                    let mut outs = Vec::new();
                     if let Some(op_id) = err.op_id {
                         self.pending_ops.remove(&op_id);
                         self.acked_ops.remove(&op_id);
+                        self.local_op_targets.remove(&op_id);
                         self.rejected_ops.insert(op_id);
+                        outs.push(WorkerBridgeOutput::Notice(
+                            self.notice(SyncStatusLabel::EditRejected, Some(err.code)),
+                        ));
+                        outs.push(WorkerBridgeOutput::IsolateOutboxOp {
+                            op_id,
+                            code: err.code,
+                        });
+                    } else {
+                        outs.push(WorkerBridgeOutput::Notice(
+                            self.notice(SyncStatusLabel::EditRejected, Some(err.code)),
+                        ));
                     }
-                    return vec![WorkerBridgeOutput::Notice(
-                        self.notice(SyncStatusLabel::EditRejected, Some(err.code)),
-                    )];
+                    return outs;
                 }
                 let label = self.derive_status_label();
                 vec![WorkerBridgeOutput::Notice(
@@ -732,6 +900,89 @@ fn sha256_array(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hasher.finalize().into()
+}
+
+/// Zero-dependency scanner over canonical `Intent` JSON (`#[serde(tag = "kind", rename_all = "snake_case")]`)
+/// returning `(deleted_nodes, created_nodes, content_target_nodes)` so `maktab-wasm` stays
+/// free of `serde_json` in wasm32 builds while detecting E3 shadowed edits automatically.
+fn scan_intent_json_entities(json: &[u8]) -> (Vec<EntityId>, Vec<EntityId>, Vec<EntityId>) {
+    let Ok(s) = core::str::from_utf8(json) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let mut deleted = Vec::new();
+    let mut created = Vec::new();
+    let mut targets = Vec::new();
+    let mut rest = s;
+    while let Some(pos) = rest.find("\"kind\"") {
+        let after_key = &rest[pos + 6..];
+        let Some(colon) = after_key.find(':') else {
+            break;
+        };
+        let after_colon = after_key[colon + 1..].trim_start();
+        let Some(after_quote) = after_colon.strip_prefix('"') else {
+            rest = after_colon;
+            continue;
+        };
+        let Some(end_quote) = after_quote.find('"') else {
+            break;
+        };
+        let kind = &after_quote[..end_quote];
+        let after_kind = &after_quote[end_quote + 1..];
+        let segment = match after_kind.find("\"kind\"") {
+            Some(next) => &after_kind[..next],
+            None => after_kind,
+        };
+        match kind {
+            "delete_node" => {
+                if let Some(id) = extract_json_uuid_field(segment, "\"id\"") {
+                    if !deleted.contains(&id) {
+                        deleted.push(id);
+                    }
+                }
+            }
+            "create_node" => {
+                if let Some(id) = extract_json_uuid_field(segment, "\"id\"") {
+                    if !created.contains(&id) {
+                        created.push(id);
+                    }
+                    if extract_json_uuid_field(segment, "\"parent\"").is_some()
+                        && !targets.contains(&id)
+                    {
+                        targets.push(id);
+                    }
+                }
+            }
+            "text_insert" | "text_mark" => {
+                if let Some(id) = extract_json_uuid_field(segment, "\"target\"") {
+                    if !targets.contains(&id) {
+                        targets.push(id);
+                    }
+                }
+            }
+            "set_attr" | "move_node" => {
+                if let Some(id) = extract_json_uuid_field(segment, "\"id\"") {
+                    if !targets.contains(&id) {
+                        targets.push(id);
+                    }
+                }
+            }
+            _ => {}
+        }
+        rest = after_kind;
+    }
+    targets.retain(|id| !deleted.contains(id));
+    (deleted, created, targets)
+}
+
+fn extract_json_uuid_field(segment: &str, field_token: &str) -> Option<EntityId> {
+    let pos = segment.find(field_token)?;
+    let after = &segment[pos + field_token.len()..];
+    let colon = after.find(':')?;
+    let val = after[colon + 1..].trim_start();
+    let val = val.strip_prefix('"')?;
+    let end = val.find('"')?;
+    let uuid = uuid::Uuid::parse_str(&val[..end]).ok()?;
+    Some(EntityId(uuid))
 }
 
 #[cfg(test)]
@@ -1564,5 +1815,315 @@ mod tests {
             SyncStatusLabel::Synced,
             "D9: worker MUST retire matching ACK with ack.lsn <= committed_lsn immediately and reach Synced, outs={outs:?}"
         );
+    }
+
+    #[test]
+    fn review_ack_before_snapshot_retires_matching_ack_at_or_below_committed_lsn_immediately() {
+        let doc = DocumentId(Uuid::from_u128(0xE401));
+        let mut bridge = CollabWorkerBridge::new(doc, PeerId(84), 1, 2);
+        bridge.set_storage_persisted(true);
+        let op1 = OperationId(Uuid::from_u128(0xE402));
+        let raw1 = b"e4-payload".to_vec();
+        let dig1 = Digest(sha256_array(&raw1));
+        bridge.track_local_pending_op(op1, dig1);
+
+        let _ = bridge
+            .start_session(
+                HelloPayload {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    peer: PeerId(84),
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                    last_lsn: 2,
+                    generation: 1,
+                    capabilities: 1,
+                },
+                1_000,
+                false,
+            )
+            .unwrap();
+        let welcome = encode_frame(
+            doc,
+            1,
+            1,
+            &FrameBody::Welcome(WelcomePayload {
+                session: Uuid::from_u128(0xE403),
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                head_lsn: 2,
+                floor_lsn: 0,
+                vector: Vec::new(),
+                generation: 1,
+                limits: WireLimits::default(),
+                heartbeat_ms: 10_000,
+            }),
+        )
+        .unwrap();
+        let _ = bridge.on_binary_message(&welcome, 1_010);
+
+        // ACK arrives at LSN 5 BEFORE the snapshot at LSN 6!
+        let ack = encode_frame(
+            doc,
+            1,
+            2,
+            &FrameBody::Ack(AckPayload {
+                op_id: op1,
+                lsn: 5,
+                sha256: dig1,
+                vector: Vec::new(),
+            }),
+        )
+        .unwrap();
+        let _ = bridge.on_binary_message(&ack, 1_020);
+        assert_eq!(bridge.derive_status_label(), SyncStatusLabel::SavedOnDevice);
+
+        // Server sends SNAPSHOT at LSN 6 covering LSN 5 (after compaction).
+        let snap = encode_frame(
+            doc,
+            1,
+            3,
+            &FrameBody::Snapshot(maktab_protocol::collab::SnapshotPayload {
+                checkpoint_id: Uuid::from_u128(0xE404),
+                stamp: maktab_protocol::collab::Stamp {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    epoch: 1,
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                },
+                at_lsn: 6,
+                size: 16,
+                digest: Digest([0xE4; 32]),
+                pending_digest: None,
+                manifest: Digest([0x11; 32]),
+            }),
+        )
+        .unwrap();
+        let _ = bridge.on_binary_message(&snap, 1_030);
+        let snap_outs = bridge.mark_snapshot_installed(6);
+        assert!(
+            snap_outs.iter().any(|o| matches!(
+                o,
+                WorkerBridgeOutput::PruneOutboxOp { op_id, lsn } if *op_id == op1 && *lsn == 5
+            )),
+            "E4: mark_snapshot_installed(6) MUST emit PruneOutboxOp for ACKed op1 at LSN 5, got {snap_outs:?}"
+        );
+        assert_eq!(
+            bridge.derive_status_label(),
+            SyncStatusLabel::Synced,
+            "E4: installing snapshot at LSN 6 MUST settle ACKed op at LSN 5 and reach Synced"
+        );
+    }
+
+    #[test]
+    fn e3_worker_detects_shadowed_edit_on_concurrent_delete_and_never_reports_synced() {
+        let doc = DocumentId(Uuid::from_u128(0xE301));
+        let p = EntityId(Uuid::from_u128(0xE302));
+        let mut bridge = CollabWorkerBridge::new(doc, PeerId(83), 1, 1);
+        bridge.set_storage_persisted(true);
+        let _ = bridge
+            .start_session(
+                HelloPayload {
+                    codec: Codec::LoroV1,
+                    schema: COLLAB_SCHEMA_VERSION,
+                    peer: PeerId(83),
+                    vector: Vec::new(),
+                    frontier: Vec::new(),
+                    last_lsn: 1,
+                    generation: 1,
+                    capabilities: 1,
+                },
+                1_000,
+                false,
+            )
+            .unwrap();
+        let welcome = encode_frame(
+            doc,
+            1,
+            1,
+            &FrameBody::Welcome(WelcomePayload {
+                session: Uuid::from_u128(0xE303),
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                head_lsn: 2,
+                floor_lsn: 0,
+                vector: Vec::new(),
+                generation: 1,
+                limits: WireLimits::default(),
+                heartbeat_ms: 10_000,
+            }),
+        )
+        .unwrap();
+        let _ = bridge.on_binary_message(&welcome, 1_010);
+
+        let op_local = OperationId(Uuid::from_u128(0xE304));
+        let raw_local = b"offline-worker-edit".to_vec();
+        let dig_local = Digest(sha256_array(&raw_local));
+        let local_intent_json =
+            format!(r#"{{"kind":"text_insert","target":"{}","pos":0,"text":"hi"}}"#, p.0)
+                .into_bytes();
+        let local_offer = OfferMetadata::from_parts(
+            op_local,
+            PeerId(83),
+            Stamp {
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                vector: Vec::new(),
+                frontier: Vec::new(),
+            },
+            local_intent_json.clone(),
+            raw_local.len(),
+            dig_local,
+            1,
+        )
+        .unwrap();
+        let _ = bridge.encode_offer_pair(local_offer, raw_local.clone()).unwrap();
+
+        // Remote LSN 2 deletes paragraph `p`.
+        let del_raw = b"remote-delete".to_vec();
+        let del_dig = Digest(sha256_array(&del_raw));
+        let del_intent_json = format!(r#"{{"kind":"delete_node","id":"{}"}}"#, p.0).into_bytes();
+        let mut del_offer = OfferMetadata::from_parts(
+            OperationId(Uuid::from_u128(0xE305)),
+            PeerId(80),
+            Stamp {
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                vector: Vec::new(),
+                frontier: Vec::new(),
+            },
+            del_intent_json,
+            del_raw.len(),
+            del_dig,
+            1,
+        )
+        .unwrap();
+        del_offer.lsn = Some(2);
+        del_offer.actor = Some(maktab_protocol::ActorId(Uuid::from_u128(0xE380)));
+        let f2a = encode_frame(doc, 1, 2, &FrameBody::Offer(del_offer)).unwrap();
+        let f2b = encode_frame(doc, 1, 3, &FrameBody::Update(del_raw)).unwrap();
+        let _ = bridge.on_binary_message(&f2a, 1_020);
+        let _ = bridge.on_binary_message(&f2b, 1_021);
+        let _ = bridge.confirm_update_persisted(2).unwrap();
+
+        // Server accepts & echoes local op at LSN 3.
+        let mut echo_offer = OfferMetadata::from_parts(
+            op_local,
+            PeerId(83),
+            Stamp {
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                vector: Vec::new(),
+                frontier: Vec::new(),
+            },
+            local_intent_json,
+            raw_local.len(),
+            dig_local,
+            1,
+        )
+        .unwrap();
+        echo_offer.lsn = Some(3);
+        echo_offer.actor = Some(maktab_protocol::ActorId(Uuid::from_u128(0xE383)));
+        let f3a = encode_frame(doc, 1, 4, &FrameBody::Offer(echo_offer)).unwrap();
+        let f3b = encode_frame(doc, 1, 5, &FrameBody::Update(raw_local)).unwrap();
+        let _ = bridge.on_binary_message(&f3a, 1_030);
+        let _ = bridge.on_binary_message(&f3b, 1_031);
+        let confirm_outs = bridge.confirm_update_persisted(3).unwrap();
+        assert!(
+            confirm_outs.iter().any(|o| matches!(
+                o,
+                WorkerBridgeOutput::SaveShadowedEditRecovery { op_id, lsn }
+                    if *op_id == op_local && *lsn == 3
+            )),
+            "E3: worker MUST emit SaveShadowedEditRecovery for hidden local edit, got {confirm_outs:?}"
+        );
+        assert_ne!(
+            bridge.derive_status_label(),
+            SyncStatusLabel::Synced,
+            "E3: worker MUST NEVER show plain Synced when an accepted edit was hidden by concurrent delete"
+        );
+        let notice = bridge.mark_recovery_branch_saved();
+        assert_eq!(notice.status_en, SyncStatusLabel::RecoveryBranchReady.text(Locale::En));
+        assert_eq!(notice.status_ar, SyncStatusLabel::RecoveryBranchReady.text(Locale::Ar));
+        assert_eq!(
+            bridge.derive_status_label(),
+            SyncStatusLabel::RecoveryBranchReady
+        );
+        let _ = bridge.dismiss_recovery_branch();
+        assert_eq!(bridge.derive_status_label(), SyncStatusLabel::Synced);
+    }
+
+    #[test]
+    fn worker_terminal_rejections_isolate_op_and_report_edit_rejected() {
+        for (idx, code) in [
+            WireErrorCode::InvalidFrame,
+            WireErrorCode::CorruptCheckpoint,
+            WireErrorCode::DuplicateConflict,
+            WireErrorCode::BudgetExceeded,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let doc = DocumentId(Uuid::from_u128(0xE500 + idx as u128));
+            let mut bridge = CollabWorkerBridge::new(doc, PeerId(85 + idx as u64), 1, 0);
+            bridge.set_storage_persisted(true);
+            let op_id = OperationId(Uuid::from_u128(0xE550 + idx as u128));
+            bridge.track_local_pending_op(op_id, Digest([0xAB; 32]));
+            let _ = bridge
+                .start_session(
+                    HelloPayload {
+                        codec: Codec::LoroV1,
+                        schema: COLLAB_SCHEMA_VERSION,
+                        peer: PeerId(85 + idx as u64),
+                        vector: Vec::new(),
+                        frontier: Vec::new(),
+                        last_lsn: 0,
+                        generation: 1,
+                        capabilities: 1,
+                    },
+                    1_000,
+                    false,
+                )
+                .unwrap();
+            let err_frame = encode_frame(
+                doc,
+                1,
+                1,
+                &FrameBody::Error(ErrorPayload {
+                    code,
+                    op_id: Some(op_id),
+                    retryable: false,
+                    policy_rev: Some(1),
+                }),
+            )
+            .unwrap();
+            let outs = bridge.on_binary_message(&err_frame, 1_010);
+            assert!(
+                matches!(
+                    outs.first(),
+                    Some(WorkerBridgeOutput::Notice(n))
+                        if n.status_en == SyncStatusLabel::EditRejected.text(Locale::En)
+                            && n.status_ar == SyncStatusLabel::EditRejected.text(Locale::Ar)
+                ),
+                "terminal rejection {code:?} MUST emit EditRejected notice, got {outs:?}"
+            );
+            assert!(
+                outs.iter().any(|o| matches!(
+                    o,
+                    WorkerBridgeOutput::IsolateOutboxOp { op_id: id, code: c }
+                        if *id == op_id && *c == code
+                )),
+                "terminal rejection {code:?} MUST emit IsolateOutboxOp for host recovery, got {outs:?}"
+            );
+            assert_eq!(bridge.derive_status_label(), SyncStatusLabel::EditRejected);
+            assert!(
+                !bridge.pending_ops.contains_key(&op_id),
+                "terminal rejection {code:?} MUST remove op from pending_ops"
+            );
+        }
     }
 }

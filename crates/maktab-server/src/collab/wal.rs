@@ -2345,14 +2345,15 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
 
             tx.execute(
                 "INSERT INTO collab_outbox \
-                    (tenant_id, workspace_id, doc_id, event_id, lsn, dek_id, encrypted_event) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    (tenant_id, workspace_id, doc_id, event_id, lsn, epoch, dek_id, encrypted_event) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                 &[
                     &input.scope.tenant_id.0,
                     &input.scope.workspace_id.0,
                     &input.scope.doc_id.0,
                     &input.outbox_event_id,
                     &new_lsn_i64,
+                    &epoch_i32,
                     &active_dek,
                     &encrypted_event.as_slice(),
                 ],
@@ -2458,24 +2459,8 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             let mut tx = begin_tx(&mut client, scope)?;
             let rows = tx
                 .query(
-                    "SELECT o.event_id, o.lsn, o.dek_id, o.encrypted_event, \
-                            coalesce( \
-                                c.epoch, \
-                                (SELECT rc.epoch FROM collab_receipts rc \
-                                  WHERE rc.tenant_id = o.tenant_id \
-                                    AND rc.workspace_id = o.workspace_id \
-                                    AND rc.doc_id = o.doc_id \
-                                    AND rc.lsn = o.lsn \
-                                  LIMIT 1), \
-                                r.epoch \
-                            ) \
+                    "SELECT o.event_id, o.lsn, o.dek_id, o.encrypted_event, o.epoch \
                        FROM collab_outbox o \
-                       JOIN collab_rooms r \
-                         ON r.tenant_id = o.tenant_id AND r.workspace_id = o.workspace_id \
-                        AND r.doc_id = o.doc_id \
-                       LEFT JOIN collab_changes c \
-                         ON c.tenant_id = o.tenant_id AND c.workspace_id = o.workspace_id \
-                        AND c.doc_id = o.doc_id AND c.lsn = o.lsn \
                       WHERE o.tenant_id = $1 AND o.workspace_id = $2 AND o.doc_id = $3 \
                         AND o.dispatched_at IS NULL \
                       ORDER BY o.lsn ASC, o.event_id ASC",
@@ -2488,7 +2473,11 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
                 let lsn = row.get::<_, i64>(1) as u64;
                 let row_dek = KeyId(row.get(2));
                 let enc: Vec<u8> = row.get(3);
-                let epoch = row.get::<_, i32>(4) as u32;
+                let epoch_i32: i32 = row.get(4);
+                if epoch_i32 < 1 {
+                    return Err(WireErrorCode::CorruptCheckpoint);
+                }
+                let epoch = epoch_i32 as u32;
                 let payload = open_collab_payload_with_dek(
                     cipher_key,
                     row_dek,

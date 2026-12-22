@@ -356,6 +356,8 @@ enum ScannedAny {
 enum ScannedContent {
     /// Tag 1: a tombstone that carries only a length.
     Deleted,
+    /// Tag 6: rich-text formatting mark (`Format(key, value)`).
+    Format { key: String, is_null: bool },
     /// Tag 8: `ItemContent::Any` values (squashed map entries carry several).
     Values(Vec<ScannedAny>),
     /// Any other content tag.
@@ -756,7 +758,7 @@ impl ItemKeyIndex {
                                 ScannedContent::Values(values) => {
                                     !values.is_empty() && values.iter().all(|v| root.accepts(v))
                                 }
-                                ScannedContent::Other => false,
+                                ScannedContent::Other | ScannedContent::Format { .. } => false,
                             };
                             if !ok {
                                 return Err(corrupt_update());
@@ -3814,6 +3816,26 @@ impl CollabEngine for YrsEngine {
             );
             return Err(err);
         }
+        // E2: Refuse structural undo that would hide another actor's live text, marks,
+        // attributes, or list items inside any node created by this undo group.
+        for &created_id in self.undo_tracker.peek_undo_created_nodes() {
+            if self.node_has_foreign_live_content(created_id, self.peer)? {
+                let err = CollabError::BlockedUndo {
+                    reason: UndoBlockReason::ConcurrentDescendant,
+                };
+                tracing::info!(
+                    name: "engine.undo",
+                    codec = Codec::YrsV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_frames.len() as u64,
+                    changed_parts = 0u64,
+                    outcome = "rejected",
+                    reason = err.code().as_str(),
+                );
+                return Err(err);
+            }
+        }
 
         if let Some(ref staged) = self.undo_shadow.staged {
             if staged.kind == PreparedKind::Undo && self.matches_live_base(&staged.batch.base)? {
@@ -4428,6 +4450,135 @@ impl CollabEngine for YrsEngine {
         Ok(out)
     }
 
+    fn node_has_foreign_live_content(&self, target: EntityId, local_peer: PeerId) -> Result<bool> {
+        self.check_not_poisoned()?;
+        let identities = self.inspect_text_identities(target)?;
+        if identities.iter().any(|c| c.client != local_peer.0) {
+            return Ok(true);
+        }
+
+        // Check live list items authored by another peer.
+        {
+            let txn = self.doc.transact();
+            if let Some(lc_map) = txn.get_map("list_claims") {
+                let all_claims = read_list_claims(&lc_map, &txn);
+                let resolved = resolve_lists(&all_claims);
+                if let Some(items) = resolved.get(&target) {
+                    if items.iter().any(|c| c.peer != local_peer.0) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+
+        let mut live_mark_keys: BTreeSet<String> = BTreeSet::new();
+        for ch in &identities {
+            for k in ch.marks.keys() {
+                live_mark_keys.insert(k.clone());
+            }
+        }
+        let doc_proj = self.project()?;
+        let live_attrs: BTreeSet<String> = doc_proj
+            .nodes
+            .get(&target)
+            .map(|n| n.attrs.keys().cloned().collect())
+            .unwrap_or_default();
+
+        if live_mark_keys.is_empty() && live_attrs.is_empty() {
+            return Ok(false);
+        }
+
+        let state_bytes = self
+            .doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let (scan, _) = scan_yrs_bytes_v1(&state_bytes, true, MAX_YRS_SNAPSHOT_BYTES)?;
+
+        // Resolve each scanned item to its root name via explicit `root` or origin chain.
+        let by_start: BTreeMap<(u64, u32), usize> = scan
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| ((it.client, it.clock), i))
+            .collect();
+        let find_item = |(client, clock): (u64, u32)| -> Option<usize> {
+            let (&(c, start), &idx) = by_start.range(..=(client, clock)).next_back()?;
+            let len = scan.items[idx].len;
+            (c == client && u64::from(clock) < u64::from(start) + u64::from(len)).then_some(idx)
+        };
+        let mut resolved_roots: Vec<Option<Option<String>>> = vec![None; scan.items.len()];
+        for start in 0..scan.items.len() {
+            if resolved_roots[start].is_some() {
+                continue;
+            }
+            let mut stack = vec![start];
+            let mut visiting: BTreeSet<usize> = BTreeSet::new();
+            while let Some(&idx) = stack.last() {
+                if resolved_roots[idx].is_some() {
+                    stack.pop();
+                    continue;
+                }
+                let item = &scan.items[idx];
+                if let Some(ref root) = item.root {
+                    resolved_roots[idx] = Some(Some(root.clone()));
+                    stack.pop();
+                    continue;
+                }
+                let next_dep = item
+                    .origin
+                    .and_then(&find_item)
+                    .or_else(|| item.right_origin.and_then(&find_item));
+                match next_dep {
+                    Some(dep) if resolved_roots[dep].is_some() => {
+                        resolved_roots[idx] = resolved_roots[dep].clone();
+                        stack.pop();
+                    }
+                    Some(dep) if visiting.insert(dep) => {
+                        stack.push(dep);
+                    }
+                    _ => {
+                        resolved_roots[idx] = Some(None);
+                        stack.pop();
+                    }
+                }
+            }
+        }
+
+        let text_root = format!("text:{}", target.0);
+        let attr_prefix = format!("attr:{}:", target.0);
+        for (idx, item) in scan.items.iter().enumerate() {
+            if item.client == local_peer.0 {
+                continue;
+            }
+            let is_deleted = scan
+                .deletes
+                .get(&item.client)
+                .is_some_and(|ranges| ranges_contain(ranges, item.clock));
+            if is_deleted {
+                continue;
+            }
+            let root = resolved_roots[idx].as_ref().and_then(|r| r.as_deref());
+            match (&item.content, root) {
+                (ScannedContent::Format { key, is_null: false }, Some(r))
+                    if r == text_root && live_mark_keys.contains(key) =>
+                {
+                    return Ok(true);
+                }
+                (ScannedContent::Values(_), Some(r)) if r == "nodes_meta" => {
+                    if let Some(ref full_key) = item.key {
+                        if let Some(attr_name) = full_key.strip_prefix(&attr_prefix) {
+                            if live_attrs.contains(attr_name) {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     fn import_snapshot_preserving_history(&mut self, cp: &Checkpoint) -> Result<Applied> {
         self.check_not_poisoned()?;
         validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, &cp.at)?;
@@ -5023,8 +5174,16 @@ fn scan_yrs_bytes_v1(raw: &[u8], collect: bool, max_len: usize) -> Result<(Frame
                             1
                         }
                         6 => {
-                            cur.skip_var_bytes()?;
-                            cur.skip_var_bytes()?;
+                            let key_bytes = cur.read_var_bytes()?;
+                            let val_bytes = cur.read_var_bytes()?;
+                            if collect {
+                                if let Ok(k) = core::str::from_utf8(key_bytes) {
+                                    content = ScannedContent::Format {
+                                        key: String::from(k),
+                                        is_null: val_bytes == b"null",
+                                    };
+                                }
+                            }
                             1
                         }
                         7 => {

@@ -3095,9 +3095,11 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
         .expect("shallow-epoch exception permits pruning epoch < active.epoch covered by archived full checkpoint");
     assert_eq!(pruned, 1);
 
-    // 4. Regression (found by randomized convergence test): after pruning epoch-1 WAL row 1
-    //    and advancing collab_rooms.epoch to 2, reopening the room MUST still decrypt the
-    //    undispatched epoch-1 collab_outbox row using its real epoch from collab_receipts!
+    // 4. Regression (found by randomized convergence test + Small-3): after pruning epoch-1 WAL
+    //    row 1 and advancing collab_rooms.epoch to 2, reopening the room MUST decrypt the
+    //    undispatched epoch-1 collab_outbox row using its own stored `collab_outbox.epoch`
+    //    (NEVER falling back to `collab_rooms.epoch`), and tampering `collab_outbox.epoch` to 2
+    //    MUST fail closed with `CorruptCheckpoint`!
     let mut admin = postgres::Client::connect(&fx.db_url, postgres::NoTls).unwrap();
     admin
         .execute(
@@ -3113,6 +3115,26 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
         );
     assert_eq!(reopened.room().epoch, 2);
     assert_eq!(reopened.pending_outbox_events().len(), 1);
+    drop(reopened);
+
+    // Tamper `collab_outbox.epoch` to 2 (the current room epoch) and expire lease -> MUST fail explicitly!
+    admin
+        .execute(
+            "UPDATE collab_outbox SET epoch = 2 WHERE doc_id = $1",
+            &[&fx.scope.doc_id.0],
+        )
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE collab_rooms SET lease_until = pg_catalog.clock_timestamp() - interval '1 second'",
+            &[],
+        )
+        .unwrap();
+    let tampered_err = fx.open_room(Uuid::from_u128(0x920A), fx.key.clone());
+    assert!(
+        matches!(tampered_err, Err(WireErrorCode::CorruptCheckpoint)),
+        "mismatched collab_outbox.epoch MUST fail explicitly with CorruptCheckpoint"
+    );
 }
 
 #[test]

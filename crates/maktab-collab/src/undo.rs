@@ -66,6 +66,15 @@ impl ScopedUndoTracker {
         self.redo_stack.back().map(|s| s.group)
     }
 
+    /// Return the nodes created by the top undo step (used to guard against hiding another
+    /// actor's live text, marks, attributes, list items, or descendants).
+    pub fn peek_undo_created_nodes(&self) -> &[EntityId] {
+        self.undo_stack
+            .back()
+            .map(|s| s.created_nodes.as_slice())
+            .unwrap_or(&[])
+    }
+
     /// Record a committed local undoable intent.
     ///
     /// Returns `(account_reset, start_new_group)` so the engine adapter knows whether to clear
@@ -147,12 +156,14 @@ impl ScopedUndoTracker {
                 reason: UndoBlockReason::EmptyStack,
             });
         };
-        // Refuse to undo creating a parent node if a collaborator has live descendants inside it.
+        // Refuse to undo creating a parent node if a collaborator has live descendants inside
+        // its subtree.
         for &parent_id in &top.created_nodes {
-            let has_external_child = current_doc.nodes.values().any(|node| {
-                node.parent == Some(parent_id) && !top.created_nodes.contains(&node.id)
+            let has_external_descendant = current_doc.nodes.values().any(|node| {
+                !top.created_nodes.contains(&node.id)
+                    && is_descendant_of(&current_doc.nodes, node.id, parent_id)
             });
-            if has_external_child {
+            if has_external_descendant {
                 return Err(CollabError::BlockedUndo {
                     reason: UndoBlockReason::ConcurrentDescendant,
                 });
@@ -230,6 +241,28 @@ fn collect_created_nodes(intent: &Intent) -> Vec<EntityId> {
     let mut out = Vec::new();
     collect_created_nodes_inner(intent, &mut out);
     out
+}
+
+fn is_descendant_of(
+    nodes: &std::collections::BTreeMap<EntityId, crate::semantic::SemanticNode>,
+    mut id: EntityId,
+    ancestor: EntityId,
+) -> bool {
+    let mut steps = 0usize;
+    while let Some(node) = nodes.get(&id) {
+        let Some(parent) = node.parent else {
+            return false;
+        };
+        if parent == ancestor {
+            return true;
+        }
+        id = parent;
+        steps += 1;
+        if steps > nodes.len() {
+            return false;
+        }
+    }
+    false
 }
 
 fn collect_created_nodes_inner(intent: &Intent, out: &mut Vec<EntityId>) {
@@ -405,13 +438,11 @@ pub fn derive_typed_intent_from_engines(
                 continue;
             }
         }
-        let b_ids = if is_surviving {
-            oracle_before.inspect_text_identities(target)?
-        } else {
-            // D1: Inspect the ACTUAL retained CRDT text container in `live_before` even
-            // though the node was deleted from `before.nodes`!
-            live_before.inspect_text_identities(target)?
-        };
+        // D1 & D2: Always inspect `live_before` (never `oracle_before`) so all emitted
+        // `TextDelete` / `TextInsert` positions are strictly in `live_before`'s exact CRDT
+        // coordinate system and retained text container!
+        let _ = oracle_before;
+        let b_ids = live_before.inspect_text_identities(target)?;
         let a_ids = oracle_after.inspect_text_identities(target)?;
 
         // Fast path: exact character + mark match (covers recreated paragraphs whose retained

@@ -626,6 +626,7 @@ CREATE TABLE collab_outbox (
     doc_id          uuid NOT NULL,
     event_id        uuid NOT NULL,
     lsn             bigint NOT NULL CHECK (lsn >= 1),
+    epoch           integer NOT NULL CHECK (epoch >= 1),
     dek_id          uuid NOT NULL,
     encrypted_event bytea NOT NULL CHECK (octet_length(encrypted_event) > 0),
     dispatched_at   timestamptz,
