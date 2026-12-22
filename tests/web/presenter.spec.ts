@@ -697,6 +697,22 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(await at(), [x, y, w, h]);
     assert.deepEqual(errors, []);
   });
+  test(name + " reorders numbered slide previews by keyboard and menu", async t => {
+    const { page } = await openNotes(t);
+    const rows = page.locator("#shara2e7SlideList .slide-sorter-item");
+    const id = await rows.first().getAttribute("data-slide-id");
+    const moved = page.locator(`#shara2e7SlideList [data-slide-id="${id}"]`);
+    await moved.locator(".slide-select-btn").press("Alt+ArrowDown");
+    await page.locator(`[data-slide-id="${id}"][data-slide-index="1"]`).waitFor();
+    await moved.locator("summary").click();
+    await moved.locator("[data-slide-move-earlier]").click();
+    await page.locator(`[data-slide-id="${id}"][data-slide-index="0"]`).waitFor();
+    if (name === "chromium") {
+      await moved.locator(".slide-select-btn").dragTo(rows.nth(2));
+      await page.locator(`[data-slide-id="${id}"][data-slide-index="2"]`).waitFor();
+    }
+  });
+
   test(name + " digits 1 to 5 typed in the text box, the notes and the show keep the open deck", async t => {
     const { context, page, open } = await openNotes(t);
     for (const box of ["#shara2e7ShapeText", "#shara2e7NotesInput"]) {

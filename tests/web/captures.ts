@@ -249,6 +249,9 @@ async function main() {
           });
         });
         await checkCommands(page, "shara2e7");
+        for (const id of ["shara2e7AddSlide", "shara2e7AddShape", "shara2e7PresentBtn"]) {
+          assert.ok(await page.locator("#" + id).evaluate(el => el.scrollHeight <= el.clientHeight + 1), id);
+        }
         await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-shara2e7-${tag}.png`) });
 

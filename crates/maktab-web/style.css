@@ -2620,6 +2620,10 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 #jadawelWorkspace { border: 0; border-radius: 0; padding: 7px 10px; gap: 5px; background: var(--bg-pane); }
 #sheetToolbar, #sheetToolbar .sheet-toolbar-group { flex-wrap: nowrap; }
 #sheetToolbar { overflow-x: auto; }
+#sheetToolbar button { min-height: 34px; white-space: nowrap; }
+#sheetToolbar button svg { width: 17px; height: 17px; flex: none; }
+#sheetToolbar :is(#sheetRecalcBtn, #sheetExportXlsx, #sheetExportCsv, #sheetFillDownBtn)::after { content: attr(aria-label); }
+#sheetToolbar .tipw:has(button[hidden]) { display: none; }
 #sheetToolbar .sheet-toolbar-group { flex: none; }
 #sheetGridMode[aria-pressed="true"] { border-color: var(--accent-jadawel); }
 #sheetTabs {
@@ -2700,8 +2704,8 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 }
 .editor-view:has(#shara2e7Editor) .editor-footer-bar { grid-area: 5 / 1 / 6 / -1; }
 #shara2e7PresentBtn { background: var(--accent-shara2e7); color: #171717; }
-#shara2e7PresentBtn::after { content: attr(aria-label); }
-#shara2e7PresentBtn { width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; }
+
+#shara2e7PresentBtn, #shara2e7AddSlide, #shara2e7AddShape { white-space: nowrap; width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; }
 @media (max-width: 800px) {
   .editor-view:has(#shara2e7Editor) {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

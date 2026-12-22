@@ -267,7 +267,7 @@ pub fn JadawelWorkspaceView(
 
         let zoom_out = mk(&d, "button", "btn btn-secondary btn-xs", "sheetZoomOut");
         attr(&zoom_out, "type", "button");
-        let _ = g1.append_child(&zoom_out);
+        crate::scene_views::with_tip(&d, &g1, &zoom_out);
 
         let zoom_form = mk(&d, "form", "sheet-toolbar-group", "sheetZoomForm");
         let zoom_input = mk(&d, "input", "sheet-zoom-input", "sheetZoomInput");
@@ -279,7 +279,7 @@ pub fn JadawelWorkspaceView(
 
         let zoom_in = mk(&d, "button", "btn btn-secondary btn-xs", "sheetZoomIn");
         attr(&zoom_in, "type", "button");
-        let _ = g1.append_child(&zoom_in);
+        crate::scene_views::with_tip(&d, &g1, &zoom_in);
         let _ = toolbar.append_child(&g1);
 
         let g2 = mk(&d, "div", "sheet-toolbar-group", "");
@@ -298,7 +298,7 @@ pub fn JadawelWorkspaceView(
             &csv_btn,
         ] {
             attr(b, "type", "button");
-            let _ = g2.append_child(b);
+            crate::scene_views::with_tip(&d, &g2, b);
         }
         let grid_mode = mk(&d, "button", "btn btn-secondary btn-xs", "sheetGridMode");
         attr(&grid_mode, "type", "button");
@@ -848,15 +848,23 @@ pub fn JadawelWorkspaceView(
                         },
                     );
                     attr(&name_input, "aria-label", &s.sheet_name_box_label);
-                    set_text(&zoom_out, &s.pdf_zoom_out);
+                    crate::scene_views::dress(&zoom_out, crate::icons::ZOOM_OUT, &s.pdf_zoom_out);
                     attr(&zoom_input, "aria-label", &s.sheet_zoom_label);
-                    set_text(&zoom_in, &s.pdf_zoom_in);
-                    set_text(&recalc_btn, &s.sheet_recalc);
-                    set_text(&undo_btn, &s.pdf_undo);
-                    set_text(&redo_btn, &s.pdf_redo);
-                    set_text(&fill_btn, &s.sheet_fill_down);
-                    set_text(&xlsx_btn, &s.sheet_export_xlsx);
-                    set_text(&csv_btn, &s.sheet_export_csv);
+                    crate::scene_views::dress(&zoom_in, crate::icons::ZOOM_IN, &s.pdf_zoom_in);
+                    crate::scene_views::dress(&recalc_btn, crate::icons::ROTATE, &s.sheet_recalc);
+                    crate::scene_views::dress(&undo_btn, crate::icons::UNDO, &s.pdf_undo);
+                    crate::scene_views::dress(&redo_btn, crate::icons::REDO, &s.pdf_redo);
+                    crate::scene_views::dress(
+                        &fill_btn,
+                        crate::icons::ARROW_DOWN,
+                        &s.sheet_fill_down,
+                    );
+                    crate::scene_views::dress(&xlsx_btn, crate::icons::SAVE, &s.sheet_export_xlsx);
+                    crate::scene_views::dress(
+                        &csv_btn,
+                        crate::icons::DOWNLOAD,
+                        &s.sheet_export_csv,
+                    );
                     attr(&formula_input, "aria-label", &s.sheet_formula_bar_label);
                     attr(&formula_input, "placeholder", &s.sheet_formula_placeholder);
                     attr(
