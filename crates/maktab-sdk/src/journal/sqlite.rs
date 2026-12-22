@@ -825,6 +825,83 @@ impl OfflineJournal for SqliteJournal {
         Ok(())
     }
 
+    fn append_outbox_batch_atomic(
+        &mut self,
+        scope: JournalScope,
+        entries: &[OutboxEntry],
+        peer_counter: u64,
+        max_engine_clock: u64,
+    ) -> Result<(), JournalError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut sealed_entries = Vec::with_capacity(entries.len());
+        let mut total_len = 0usize;
+        for entry in entries {
+            let plain = serde_json::to_vec(entry).map_err(|_| JournalError::CryptoFailed)?;
+            let sealed = seal_journal_blob(
+                &self.cipher_key,
+                self.rng.as_ref(),
+                scope,
+                entry.epoch,
+                JournalRecordKind::OutboxEntry,
+                entry.local_seq,
+                &plain,
+            )?;
+            total_len = total_len.saturating_add(sealed.len());
+            sealed_entries.push((entry, sealed));
+        }
+        self.check_quota(total_len)?;
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+        Self::check_not_revoked(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
+        let last = entries[entries.len() - 1].epoch;
+        let peer = entries[entries.len() - 1].peer;
+        tx.execute(
+            "INSERT INTO journal_docs \
+                (account_id, region, doc_id, epoch, committed_lsn, peer_id, peer_counter, max_engine_clock) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7) \
+             ON CONFLICT (account_id, region, doc_id) DO UPDATE SET \
+                peer_id = excluded.peer_id, \
+                peer_counter = max(journal_docs.peer_counter, excluded.peer_counter), \
+                max_engine_clock = max(journal_docs.max_engine_clock, excluded.max_engine_clock)",
+            params![
+                scope.account_id.0.to_string(),
+                scope.region.as_str(),
+                scope.doc_id.0.to_string(),
+                i64::from(last),
+                peer.0 as i64,
+                peer_counter as i64,
+                max_engine_clock as i64,
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+        for (entry, sealed) in &sealed_entries {
+            tx.execute(
+                "INSERT INTO journal_outbox \
+                    (account_id, region, doc_id, epoch, local_seq, op_id, entry_cipher) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    scope.account_id.0.to_string(),
+                    scope.region.as_str(),
+                    scope.doc_id.0.to_string(),
+                    i64::from(entry.epoch),
+                    entry.local_seq as i64,
+                    entry.op_id.0.to_string(),
+                    sealed,
+                ],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        tx.commit().map_err(map_sqlite_err)?;
+        self.refresh_used_bytes_best_effort(total_len);
+        Ok(())
+    }
+
     fn update_outbox_state(
         &mut self,
         scope: JournalScope,
@@ -923,6 +1000,15 @@ impl OfflineJournal for SqliteJournal {
         scope: JournalScope,
         row: &CommittedRemoteRow,
     ) -> Result<(), JournalError> {
+        self.append_committed_remote_and_prune_outbox_atomic(scope, row, None)
+    }
+
+    fn append_committed_remote_and_prune_outbox_atomic(
+        &mut self,
+        scope: JournalScope,
+        row: &CommittedRemoteRow,
+        prune_op_id: Option<OperationId>,
+    ) -> Result<(), JournalError> {
         let plain = serde_json::to_vec(row).map_err(|_| JournalError::CryptoFailed)?;
         let sealed = seal_journal_blob(
             &self.cipher_key,
@@ -958,6 +1044,21 @@ impl OfflineJournal for SqliteJournal {
             .unwrap_or(0);
         let cur = cur_lsn.max(0) as u64;
         if row.lsn <= cur {
+            if let Some(op_id) = prune_op_id {
+                tx.execute(
+                    "DELETE FROM journal_outbox \
+                      WHERE account_id = ?1 AND region = ?2 AND doc_id = ?3 AND op_id = ?4",
+                    params![
+                        scope.account_id.0.to_string(),
+                        scope.region.as_str(),
+                        scope.doc_id.0.to_string(),
+                        op_id.0.to_string()
+                    ],
+                )
+                .map_err(map_sqlite_err)?;
+                tx.commit().map_err(map_sqlite_err)?;
+                self.refresh_used_bytes_best_effort(0);
+            }
             return Ok(());
         }
         if row.lsn != cur + 1 {
@@ -994,6 +1095,19 @@ impl OfflineJournal for SqliteJournal {
             ],
         )
         .map_err(map_sqlite_err)?;
+        if let Some(op_id) = prune_op_id {
+            tx.execute(
+                "DELETE FROM journal_outbox \
+                  WHERE account_id = ?1 AND region = ?2 AND doc_id = ?3 AND op_id = ?4",
+                params![
+                    scope.account_id.0.to_string(),
+                    scope.region.as_str(),
+                    scope.doc_id.0.to_string(),
+                    op_id.0.to_string()
+                ],
+            )
+            .map_err(map_sqlite_err)?;
+        }
         tx.commit().map_err(map_sqlite_err)?;
         self.refresh_used_bytes_best_effort(sealed_len);
         Ok(())
@@ -1102,7 +1216,7 @@ impl OfflineJournal for SqliteJournal {
         Self::check_not_revoked(&tx, scope)?;
         Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
         tx.execute(
-            "INSERT OR REPLACE INTO journal_recovery_branches \
+            "INSERT INTO journal_recovery_branches \
                 (account_id, region, doc_id, branch_id, old_epoch, created_at_ms, branch_cipher) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -1186,7 +1300,7 @@ impl OfflineJournal for SqliteJournal {
             return Err(JournalError::IoFailed);
         }
         tx.execute(
-            "INSERT OR REPLACE INTO journal_recovery_branches \
+            "INSERT INTO journal_recovery_branches \
                 (account_id, region, doc_id, branch_id, old_epoch, created_at_ms, branch_cipher) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![

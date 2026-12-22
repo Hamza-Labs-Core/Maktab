@@ -353,7 +353,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         caps: EngineCapabilities,
     ) -> Result<Self, WireErrorCode> {
         let lease = wal.acquire_lease(scope, owner, ROOM_LEASE_MS)?;
-        let room = wal.load_room(scope)?.ok_or(WireErrorCode::Denied)?;
+        let mut room = wal.load_room(scope)?.ok_or(WireErrorCode::Denied)?;
         if room.restore_fenced {
             return Err(WireErrorCode::Unavailable);
         }
@@ -363,6 +363,12 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
 
         let (loaded_rec, floor_cp, used_fallback, engine, tail, peer_hwm) =
             load_and_replay_room_state(&wal, &blobs, &cipher_key, scope, &room, caps)?;
+        // When fallback loads an earlier verified checkpoint below `room.floor_lsn`,
+        // advertise the loaded checkpoint's LSN as the active floor so reconnecting clients
+        // do not reject valid WAL rows between the fallback checkpoint and the corrupt one.
+        if loaded_rec.at_lsn < room.floor_lsn {
+            room.floor_lsn = loaded_rec.at_lsn;
+        }
 
         // Load undispatched outbox events WITHOUT marking them dispatched until a durable
         // consumer explicitly accepts them!
@@ -936,7 +942,8 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         let replay_from = if hello.last_lsn < self.room.floor_lsn
             || (hello.last_lsn == 0
                 && self.active_checkpoint_record.at_lsn == 0
-                && !self.floor_checkpoint.snapshot.is_empty())
+                && !self.floor_checkpoint.snapshot.is_empty()
+                && self.active_checkpoint_record.stamp.vector != hello.vector)
         {
             out.push(RoomOutbound::Control(FrameBody::Snapshot(
                 SnapshotPayload {
@@ -957,6 +964,13 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         // Paged replay of contiguous committed tail in LSN order up to the frozen boundary.
         let (page, delivered) = self.build_replay_page(replay_from, Some(boundary_lsn));
         out.extend(page);
+        if delivered < boundary_lsn {
+            out.push(RoomOutbound::Control(FrameBody::Need(NeedPayload {
+                after_lsn: boundary_lsn,
+                vector: head_stamp.vector,
+                reason: NeedReason::MissingTail,
+            })));
+        }
 
         // Register live subscriber starting at `delivered` (replacing any stale prior entry).
         self.disconnect_subscriber(session.session_id);
@@ -1257,9 +1271,16 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 },
             ))];
         }
-        let (page, delivered) = self.build_replay_page(need.after_lsn, None);
+        let (mut page, delivered) = self.build_replay_page(need.after_lsn, None);
         if let Some(s) = self.subscribers.get_mut(&session_id) {
             s.last_delivered_lsn = s.last_delivered_lsn.max(delivered);
+        }
+        if delivered < self.room.head_lsn {
+            page.push(RoomOutbound::Control(FrameBody::Need(NeedPayload {
+                after_lsn: self.room.head_lsn,
+                vector: self.engine.stamp().vector,
+                reason: NeedReason::MissingTail,
+            })));
         }
         page
     }
@@ -1485,7 +1506,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
     }
 
     fn reload_engine_from_durable(&mut self) -> Result<(), WireErrorCode> {
-        let fresh_room = self
+        let mut fresh_room = self
             .wal
             .load_room(self.scope)?
             .ok_or(WireErrorCode::Denied)?;
@@ -1498,6 +1519,9 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 &fresh_room,
                 self.caps,
             )?;
+        if loaded_rec.at_lsn < fresh_room.floor_lsn {
+            fresh_room.floor_lsn = loaded_rec.at_lsn;
+        }
         self.room = fresh_room;
         self.active_checkpoint_record = loaded_rec;
         self.floor_checkpoint = floor_cp;

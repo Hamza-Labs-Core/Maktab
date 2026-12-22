@@ -474,6 +474,55 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         Ok(())
     }
 
+    fn append_outbox_batch_atomic(
+        &mut self,
+        scope: JournalScope,
+        entries: &[OutboxEntry],
+        peer_counter: u64,
+        max_engine_clock: u64,
+    ) -> Result<(), JournalError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        {
+            let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        }
+        let mut prepared = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let plain = serde_json::to_vec(entry).map_err(|_| JournalError::CryptoFailed)?;
+            let sealed = seal_journal_blob(
+                &self.cipher_key,
+                self.rng.as_ref(),
+                scope,
+                entry.epoch,
+                JournalRecordKind::OutboxEntry,
+                entry.local_seq,
+                &plain,
+            )?;
+            let path = self.alloc_opfs_path(scope, "outbox");
+            let obj_ref = write_immutable_verified(&mut self.opfs, path, &sealed)?;
+            prepared.push((entry, obj_ref));
+        }
+        self.check_idb_commit_fault()?;
+
+        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_not_revoked_and_fenced(&guard, scope)?;
+        let rec = guard
+            .docs
+            .entry(Self::doc_key(scope))
+            .or_insert_with(|| IdbDocRecord::new(scope));
+        let last = &entries[entries.len() - 1];
+        rec.peer = last.peer;
+        rec.peer_counter = rec.peer_counter.max(peer_counter);
+        rec.max_engine_clock = rec.max_engine_clock.max(max_engine_clock);
+        for (entry, obj_ref) in prepared {
+            rec.outbox
+                .insert(entry.op_id, (entry.epoch, entry.local_seq, obj_ref));
+        }
+        Ok(())
+    }
+
     fn update_outbox_state(
         &mut self,
         scope: JournalScope,
@@ -551,6 +600,15 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         scope: JournalScope,
         row: &CommittedRemoteRow,
     ) -> Result<(), JournalError> {
+        self.append_committed_remote_and_prune_outbox_atomic(scope, row, None)
+    }
+
+    fn append_committed_remote_and_prune_outbox_atomic(
+        &mut self,
+        scope: JournalScope,
+        row: &CommittedRemoteRow,
+        prune_op_id: Option<OperationId>,
+    ) -> Result<(), JournalError> {
         let cur_lsn = {
             let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
             self.ensure_not_revoked_and_fenced(&guard, scope)?;
@@ -560,6 +618,9 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
                 .map_or(0, |d| d.committed_lsn)
         };
         if row.lsn <= cur_lsn {
+            if let Some(op_id) = prune_op_id {
+                self.prune_outbox_entry(scope, op_id)?;
+            }
             return Ok(());
         }
         if row.lsn != cur_lsn + 1 {
@@ -579,15 +640,21 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         let obj_ref = write_immutable_verified(&mut self.opfs, path, &sealed)?;
         self.check_idb_commit_fault()?;
 
-        let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
-        self.ensure_not_revoked_and_fenced(&guard, scope)?;
-        let rec = guard
-            .docs
-            .entry(Self::doc_key(scope))
-            .or_insert_with(|| IdbDocRecord::new(scope));
-        rec.epoch = row.epoch;
-        rec.committed_lsn = row.lsn;
-        rec.remote_tail.insert(row.lsn, (row.epoch, obj_ref));
+        let pruned_old = {
+            let mut guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            let rec = guard
+                .docs
+                .entry(Self::doc_key(scope))
+                .or_insert_with(|| IdbDocRecord::new(scope));
+            rec.epoch = row.epoch;
+            rec.committed_lsn = row.lsn;
+            rec.remote_tail.insert(row.lsn, (row.epoch, obj_ref));
+            prune_op_id.and_then(|op_id| rec.outbox.remove(&op_id))
+        };
+        if let Some((_, _, old_ref)) = pruned_old {
+            let _ = self.opfs.delete_file(&old_ref.path);
+        }
         Ok(())
     }
 
@@ -680,6 +747,13 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         {
             let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
             self.ensure_not_revoked_and_fenced(&guard, scope)?;
+            if guard
+                .docs
+                .get(&Self::doc_key(scope))
+                .is_some_and(|d| d.recovery_branches.contains_key(&branch.branch_id))
+            {
+                return Err(JournalError::IoFailed);
+            }
         }
         let plain = serde_json::to_vec(branch).map_err(|_| JournalError::CryptoFailed)?;
         let sealed = seal_journal_blob(
@@ -701,6 +775,9 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
             .docs
             .entry(Self::doc_key(scope))
             .or_insert_with(|| IdbDocRecord::new(scope));
+        if rec.recovery_branches.contains_key(&branch.branch_id) {
+            return Err(JournalError::IoFailed);
+        }
         rec.recovery_branches.insert(
             branch.branch_id,
             (branch.old_epoch, branch.created_at_ms, obj_ref),
@@ -789,6 +866,9 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
                 .docs
                 .entry(Self::doc_key(scope))
                 .or_insert_with(|| IdbDocRecord::new(scope));
+            if rec.recovery_branches.contains_key(&branch.branch_id) {
+                return Err(JournalError::IoFailed);
+            }
             rec.recovery_branches.insert(
                 branch.branch_id,
                 (branch.old_epoch, branch.created_at_ms, branch_ref),

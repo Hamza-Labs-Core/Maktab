@@ -332,6 +332,17 @@ pub trait OfflineJournal {
         max_engine_clock: u64,
     ) -> Result<(), JournalError>;
 
+    /// Atomically append multiple encrypted outbox batches together with the final
+    /// `peer_counter` and `max_engine_clock` in ONE durable transaction so partial
+    /// multi-intent operations (such as recovery reapply) never duplicate on retry.
+    fn append_outbox_batch_atomic(
+        &mut self,
+        scope: JournalScope,
+        entries: &[OutboxEntry],
+        peer_counter: u64,
+        max_engine_clock: u64,
+    ) -> Result<(), JournalError>;
+
     /// Update the state (`Acked`, `Confirmed`, `Isolated`) of a local outbox entry.
     fn update_outbox_state(
         &mut self,
@@ -353,6 +364,16 @@ pub trait OfflineJournal {
         &mut self,
         scope: JournalScope,
         row: &CommittedRemoteRow,
+    ) -> Result<(), JournalError>;
+
+    /// Atomically store a contiguous inbound committed row, advance `committed_lsn`, AND
+    /// prune a matching covered local outbox entry in ONE durable transaction so a crash
+    /// between echo commit and outbox pruning cannot strand an already-committed operation.
+    fn append_committed_remote_and_prune_outbox_atomic(
+        &mut self,
+        scope: JournalScope,
+        row: &CommittedRemoteRow,
+        prune_op_id: Option<OperationId>,
     ) -> Result<(), JournalError>;
 
     /// Atomically install a verified committed checkpoint + optional pending sidecar at `at_lsn`,

@@ -26,11 +26,13 @@ use maktab_sdk::collab::{
 use maktab_sdk::journal::indexed_db::{IdbResetFault, IndexedDbOpfsJournal, SharedIdbStore};
 use maktab_sdk::journal::opfs::{InMemoryOpfs, OpfsBackend, SharedOpfs};
 use maktab_sdk::journal::sqlite::{SqliteJournal, SqliteResetFault};
-use maktab_sdk::journal::{JournalCipherKey, JournalError, JournalScope, OfflineJournal};
+use maktab_sdk::journal::{
+    CommittedRemoteRow, JournalCipherKey, JournalError, JournalScope, OfflineJournal, OutboxState,
+};
 use maktab_server::collab::{
     upload_and_verify_checkpoint, AuthenticatedSession, CheckpointCutKind, CollabSocketSession,
-    InMemoryCheckpointBlobStore, InMemoryRoomWalStore, RoomActor, RoomCipherKey, RoomRow,
-    RoomScope, RoomWalStore, TestRoomPolicyGuard, WsMessage,
+    CompactionConfig, InMemoryCheckpointBlobStore, InMemoryRoomWalStore, RoomActor, RoomCipherKey,
+    RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, WsMessage,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
@@ -2104,4 +2106,1125 @@ fn three_real_sdk_clients_over_encoded_sockets_with_reconnects_converge_and_surv
             expected_digest
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Correctness re-review regression tests: C1, C2, C3, C4, C5, C11, C12, C16
+// ---------------------------------------------------------------------------
+
+#[test]
+fn c1_recovery_branches_across_restart_never_overwrite_earlier_unsent_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("c1.sqlite");
+    let sc = test_scope(301);
+    let manifest = Digest([0xC1; 32]);
+    let mut reg = PeerRegistry::new();
+    let lease = reg
+        .allocate_exclusive(sc.doc_id, String::from("tab1"))
+        .unwrap();
+    let peer = lease.peer();
+
+    let j1 = SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+    let mut c1 = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xC101),
+        caps(),
+        lease,
+        j1,
+    )
+    .unwrap();
+    c1.apply_local_edit(
+        editor_origin(sc, peer),
+        Intent::SetMetadata {
+            key: String::from("branch_a"),
+            value: Some(String::from("unsent_a")),
+        },
+    )
+    .unwrap();
+    let need_a = encode_frame(
+        sc.doc_id,
+        1,
+        1,
+        &FrameBody::Need(NeedPayload {
+            after_lsn: 0,
+            vector: Vec::new(),
+            reason: NeedReason::MissingBase,
+        }),
+    )
+    .unwrap();
+    c1.on_server_binary(&need_a, 1_000, false).unwrap();
+    let branch_a = c1.last_recovery_branch().unwrap().clone();
+    let ctr = c1.peer_counter();
+    let _ = c1.close(&mut reg);
+
+    // Restart client with a brand-new SyncClient on the SAME journal, make edit B,
+    // and trigger a SECOND MissingBase recovery -> MUST NOT overwrite branch A!
+    let lease2 = reg
+        .claim_existing(sc.doc_id, peer, ctr, String::from("tab2"))
+        .unwrap();
+    let j2 = SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+    let mut c2 = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xC102),
+        caps(),
+        lease2,
+        j2,
+    )
+    .unwrap();
+    c2.apply_local_edit(
+        editor_origin(sc, peer),
+        Intent::SetMetadata {
+            key: String::from("branch_b"),
+            value: Some(String::from("unsent_b")),
+        },
+    )
+    .unwrap();
+    let need_b = encode_frame(
+        sc.doc_id,
+        1,
+        1,
+        &FrameBody::Need(NeedPayload {
+            after_lsn: 0,
+            vector: Vec::new(),
+            reason: NeedReason::MissingBase,
+        }),
+    )
+    .unwrap();
+    c2.on_server_binary(&need_b, 2_000, false).unwrap();
+    let branch_b = c2.last_recovery_branch().unwrap().clone();
+
+    assert_ne!(
+        branch_a.branch_id, branch_b.branch_id,
+        "C1: recovery branch IDs after restart must be unique"
+    );
+    let branches = c2.journal().load_recovery_branches(sc).unwrap();
+    assert_eq!(
+        branches.len(),
+        2,
+        "C1: both recovery branch A and branch B must be preserved"
+    );
+    assert!(
+        branches.iter().any(|b| b.branch_id == branch_a.branch_id),
+        "C1: branch A was overwritten by branch B"
+    );
+    // Explicit collision check: re-saving an existing branch_id MUST be rejected, not silently replaced.
+    assert!(
+        c2.journal_mut()
+            .save_recovery_branch(sc, &branch_a)
+            .is_err(),
+        "C1: duplicate recovery branch_id must be rejected"
+    );
+}
+
+#[test]
+fn c2_fresh_client_installs_non_empty_genesis_snapshot_at_lsn_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let sc = test_scope(302);
+    let manifest = Digest([0xC2; 32]);
+    let room_scope = RoomScope {
+        tenant_id: TenantId(Uuid::from_u128(0x9002)),
+        workspace_id: WorkspaceId(Uuid::from_u128(0x9102)),
+        doc_id: sc.doc_id,
+        region: sc.region,
+    };
+    let key = RoomCipherKey::new(sc.region, KeyId(Uuid::from_u128(0xD202)), [0x22; 32]);
+
+    // Build a NON-EMPTY genesis checkpoint at LSN 0 (published document with Arabic + Latin text!).
+    let mut gen_eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(1),
+            manifest,
+        },
+        caps(),
+    )
+    .unwrap();
+    let gen_node = EntityId(Uuid::from_u128(0xE202));
+    gen_eng
+        .transact(
+            LocalOrigin {
+                doc_id: sc.doc_id,
+                account_id: sc.account_id,
+                peer: PeerId(1),
+                action_group: Uuid::nil(),
+                source: ActionSource::Import,
+                role: DocumentRole::Owner,
+            },
+            Intent::Compound(vec![
+                Intent::CreateNode {
+                    id: gen_node,
+                    parent: None,
+                    index: Some(0),
+                    node_kind: String::from("paragraph"),
+                    attrs: BTreeMap::new(),
+                },
+                Intent::TextInsert {
+                    target: gen_node,
+                    pos: 0,
+                    text: String::from("Published genesis تَقْرِير"),
+                },
+            ]),
+        )
+        .unwrap();
+    let gen_cp = gen_eng.checkpoint(Cut::Full).unwrap();
+    let expected_digest = gen_eng.project().unwrap().canonical_digest();
+
+    let blobs = InMemoryCheckpointBlobStore::new();
+    let cp_id = Uuid::from_u128(0x8202);
+    let cp_rec = upload_and_verify_checkpoint(
+        &blobs,
+        &key,
+        &OsRandom,
+        room_scope,
+        cp_id,
+        0,
+        &gen_cp,
+        BTreeMap::new(),
+        CheckpointCutKind::Full,
+    )
+    .unwrap();
+    let wal = InMemoryRoomWalStore::new(10_000);
+    wal.create_room(
+        RoomRow {
+            scope: room_scope,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            head_lsn: 0,
+            floor_lsn: 0,
+            checkpoint_id: Some(cp_id),
+            prev_checkpoint_id: None,
+            manifest_digest: manifest,
+            acl_generation: 1,
+            restore_generation: Uuid::nil(),
+            policy_rev: 1,
+            writer_fence: 0,
+            lease_owner: None,
+            lease_until_ms: None,
+            restore_fenced: false,
+            is_vault: false,
+            trashed: false,
+        },
+        cp_rec,
+    )
+    .unwrap();
+    let mut room = RoomActor::open(
+        room_scope,
+        Uuid::from_u128(0x9902),
+        wal,
+        blobs,
+        TestRoomPolicyGuard::permissive(),
+        key,
+        caps(),
+    )
+    .unwrap();
+
+    let mut reg = PeerRegistry::new();
+    let lease = reg
+        .allocate_exclusive(sc.doc_id, String::from("fresh"))
+        .unwrap();
+    let peer = lease.peer();
+    let j = SqliteJournal::open(
+        dir.path().join("c2.sqlite"),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+        None,
+    )
+    .unwrap();
+    let mut client = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xC202),
+        caps(),
+        lease,
+        j,
+    )
+    .unwrap();
+
+    let sess = AuthenticatedSession {
+        session_id: Uuid::from_u128(0x5202),
+        scope: room_scope,
+        request_region: sc.region,
+        actor_id: sc.account_id,
+        role: DocumentRole::Editor,
+        bound_peer: peer,
+        acl_generation: 1,
+        restore_generation: Uuid::nil(),
+        expires_at_ms: None,
+        auth_session: None,
+        tile_only: false,
+        revoked: false,
+    };
+    let mut sock = CollabSocketSession::new(sess, 10_000);
+    let hello = client.begin_connect(10_000, false).unwrap();
+    let replies = sock.on_message(WsMessage::Binary(hello), 10_000, &mut room, &OsRandom);
+    let mut fetch_req: Option<SnapshotPayload> = None;
+    for msg in replies {
+        if let WsMessage::Binary(b) = msg {
+            for act in client.on_server_binary(&b, 10_010, false).unwrap() {
+                if let ClientAction::FetchSnapshot(s) = act {
+                    fetch_req = Some(s);
+                }
+            }
+        }
+    }
+    let snap =
+        fetch_req.expect("C2: fresh client MUST request genesis snapshot at LSN 0, not drop it");
+    assert_eq!(snap.at_lsn, 0);
+    client.install_verified_snapshot(&snap, gen_cp).unwrap();
+    assert_eq!(client.save_status(), SaveStatus::Synced);
+    assert_eq!(
+        client.project_live().unwrap().canonical_digest(),
+        expected_digest,
+        "C2: fresh client must display published genesis content, not empty doc"
+    );
+}
+
+#[test]
+fn c3_crash_between_echo_commit_and_outbox_prune_reconciles_on_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("c3.sqlite");
+    let sc = test_scope(303);
+    let manifest = Digest([0xC3; 32]);
+    let mut reg = PeerRegistry::new();
+    let lease = reg
+        .allocate_exclusive(sc.doc_id, String::from("tab1"))
+        .unwrap();
+    let peer = lease.peer();
+
+    let j1 = SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+    let mut c1 = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xC301),
+        caps(),
+        lease,
+        j1,
+    )
+    .unwrap();
+    let b1 = c1
+        .apply_local_edit(
+            editor_origin(sc, peer),
+            Intent::SetMetadata {
+                key: String::from("echoed"),
+                value: Some(String::from("yes")),
+            },
+        )
+        .unwrap();
+    // Simulate ACK received + durable remote echo committed, THEN crash BEFORE `prune_outbox_entry`!
+    c1.journal_mut()
+        .update_outbox_state(sc, b1.op_id, OutboxState::Acked { lsn: 1 })
+        .unwrap();
+    c1.journal_mut()
+        .append_committed_remote_atomic(
+            sc,
+            &CommittedRemoteRow {
+                lsn: 1,
+                epoch: 1,
+                op_id: b1.op_id,
+                raw: b1.raw.clone(),
+            },
+        )
+        .unwrap();
+    let ctr = c1.peer_counter();
+    drop(c1);
+
+    // Reopen fresh SyncClient on same SQLite DB -> covered outbox entry MUST be reconciled & pruned!
+    let mut reg2 = PeerRegistry::new();
+    let lease2 = reg2
+        .claim_existing(sc.doc_id, peer, ctr, String::from("tab2"))
+        .unwrap();
+    let j2 = SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
+    let c2 = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xC302),
+        caps(),
+        lease2,
+        j2,
+    )
+    .unwrap();
+    assert!(
+        c2.outbox().is_empty(),
+        "C3: startup must reconcile and prune outbox entries already covered by committed mirror"
+    );
+    assert_eq!(c2.committed_lsn(), 1);
+    assert_eq!(c2.journal().load_doc(sc).unwrap().unwrap().outbox.len(), 0);
+}
+
+#[test]
+fn c4_fallback_server_advertises_fallback_floor_so_reconnecting_client_applies_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let sc = test_scope(304);
+    let manifest = Digest([0xC4; 32]);
+    let room_scope = RoomScope {
+        tenant_id: TenantId(Uuid::from_u128(0x9004)),
+        workspace_id: WorkspaceId(Uuid::from_u128(0x9104)),
+        doc_id: sc.doc_id,
+        region: sc.region,
+    };
+    let key = RoomCipherKey::new(sc.region, KeyId(Uuid::from_u128(0xD204)), [0x24; 32]);
+    let mut gen_eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(1),
+            manifest,
+        },
+        caps(),
+    )
+    .unwrap();
+    let gen_cp = gen_eng.checkpoint(Cut::Full).unwrap();
+    let blobs = InMemoryCheckpointBlobStore::new();
+    let cp0_id = Uuid::from_u128(0x8400);
+    let cp0_rec = upload_and_verify_checkpoint(
+        &blobs,
+        &key,
+        &OsRandom,
+        room_scope,
+        cp0_id,
+        0,
+        &gen_cp,
+        BTreeMap::new(),
+        CheckpointCutKind::Full,
+    )
+    .unwrap();
+    let wal = InMemoryRoomWalStore::new(10_000);
+    wal.create_room(
+        RoomRow {
+            scope: room_scope,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            head_lsn: 0,
+            floor_lsn: 0,
+            checkpoint_id: Some(cp0_id),
+            prev_checkpoint_id: None,
+            manifest_digest: manifest,
+            acl_generation: 1,
+            restore_generation: Uuid::nil(),
+            policy_rev: 1,
+            writer_fence: 0,
+            lease_owner: None,
+            lease_until_ms: None,
+            restore_fenced: false,
+            is_vault: false,
+            trashed: false,
+        },
+        cp0_rec,
+    )
+    .unwrap();
+    let mut room = RoomActor::open(
+        room_scope,
+        Uuid::from_u128(0x9904),
+        wal.clone(),
+        blobs.clone(),
+        TestRoomPolicyGuard::permissive(),
+        key.clone(),
+        caps(),
+    )
+    .unwrap();
+
+    // Commit LSN 1, 2 -> compact full at LSN 2 (cp2) -> commit LSN 3 -> compact full at LSN 3 (cp3).
+    let ed = AuthenticatedSession {
+        session_id: Uuid::from_u128(0x5401),
+        scope: room_scope,
+        request_region: sc.region,
+        actor_id: sc.account_id,
+        role: DocumentRole::Editor,
+        bound_peer: PeerId(41),
+        acl_generation: 1,
+        restore_generation: Uuid::nil(),
+        expires_at_ms: None,
+        auth_session: None,
+        tile_only: false,
+        revoked: false,
+    };
+    let _ = room.handle_hello(
+        ed.clone(),
+        0,
+        &maktab_protocol::collab::HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: ed.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut ed_eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: ed.bound_peer,
+            manifest,
+        },
+        caps(),
+    )
+    .unwrap();
+    let prod_cfg = CompactionConfig {
+        batch_threshold: 1,
+        tail_bytes_threshold: 1,
+        prune_covered_hot_rows: true,
+    };
+    for idx in 1u64..=2 {
+        let b = ed_eng
+            .transact(
+                editor_origin(sc, ed.bound_peer),
+                Intent::SetMetadata {
+                    key: format!("k{idx}"),
+                    value: Some(format!("v{idx}")),
+                },
+            )
+            .unwrap();
+        let o = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(idx);
+        let _ = room.handle_client_offer(ed.session_id, &o, &b.raw, idx, &OsRandom);
+    }
+    let cp2 = room.compact_full(&OsRandom, prod_cfg).unwrap();
+    let b3 = ed_eng
+        .transact(
+            editor_origin(sc, ed.bound_peer),
+            Intent::SetMetadata {
+                key: String::from("k3"),
+                value: Some(String::from("v3_after_cp2")),
+            },
+        )
+        .unwrap();
+    let o3 = OfferMetadata::from_parts(
+        b3.op_id,
+        b3.peer,
+        b3.base.clone(),
+        serde_json::to_vec(&b3.intent).unwrap(),
+        b3.raw.len(),
+        Digest(maktab_crypto::sha256(&b3.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(3);
+    let _ = room.handle_client_offer(ed.session_id, &o3, &b3.raw, 3, &OsRandom);
+    let cp3 = room.compact_full(&OsRandom, prod_cfg).unwrap();
+
+    // Corrupt cp3 blob -> reopen server via fallback to cp2 + WAL row 3!
+    blobs.corrupt_blob(&cp3.checkpoint.blob_handle);
+    wal.advance_clock_ms(20_000);
+    let mut recovered = RoomActor::open(
+        room_scope,
+        Uuid::from_u128(0x9905),
+        wal,
+        blobs.clone(),
+        TestRoomPolicyGuard::permissive(),
+        key.clone(),
+        caps(),
+    )
+    .unwrap();
+    assert!(recovered.recovered_from_fallback());
+    let server_digest = recovered.project().unwrap().canonical_digest();
+
+    // Now connect a REAL fresh SyncClient through encoded socket frames!
+    let mut reg = PeerRegistry::new();
+    let lease = reg
+        .allocate_exclusive(sc.doc_id, String::from("c4"))
+        .unwrap();
+    let peer = lease.peer();
+    let j = SqliteJournal::open(
+        dir.path().join("c4.sqlite"),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+        None,
+    )
+    .unwrap();
+    let mut client = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xC401),
+        caps(),
+        lease,
+        j,
+    )
+    .unwrap();
+    let c_sess = AuthenticatedSession {
+        session_id: Uuid::from_u128(0x5402),
+        scope: room_scope,
+        request_region: sc.region,
+        actor_id: sc.account_id,
+        role: DocumentRole::Editor,
+        bound_peer: peer,
+        acl_generation: 1,
+        restore_generation: Uuid::nil(),
+        expires_at_ms: None,
+        auth_session: None,
+        tile_only: false,
+        revoked: false,
+    };
+    let mut sock = CollabSocketSession::new(c_sess, 30_000);
+    let hello = client.begin_connect(30_000, false).unwrap();
+    let replies = sock.on_message(WsMessage::Binary(hello), 30_000, &mut recovered, &OsRandom);
+    let mut snap_req = None;
+    for msg in replies {
+        if let WsMessage::Binary(b) = msg {
+            for act in client.on_server_binary(&b, 30_010, false).unwrap() {
+                if let ClientAction::FetchSnapshot(s) = act {
+                    snap_req = Some(s);
+                }
+            }
+        }
+    }
+    let snap = snap_req.expect("C4: client receives fallback snapshot at LSN 2");
+    assert_eq!(snap.at_lsn, 2);
+    // Load the actual verified cp2 blob and install it on client -> buffered tail row 3 MUST apply!
+    let dl = maktab_server::collab::load_and_verify_checkpoint(
+        &blobs,
+        &key,
+        room_scope,
+        &cp2.checkpoint,
+        Codec::LoroV1,
+        manifest,
+        caps(),
+    )
+    .unwrap();
+    client.install_verified_snapshot(&snap, dl).unwrap();
+    assert_eq!(
+        client.committed_lsn(),
+        3,
+        "C4: client MUST apply WAL row 3 after installing fallback checkpoint at LSN 2"
+    );
+    assert_eq!(
+        client.project_live().unwrap().canonical_digest(),
+        server_digest
+    );
+}
+
+#[test]
+fn c5_discovery_with_unsent_old_epoch_edits_must_trigger_epoch_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let sc = test_scope(305);
+    let manifest = Digest([0xC5; 32]);
+    let mut reg = PeerRegistry::new();
+    let lease = reg
+        .allocate_exclusive(sc.doc_id, String::from("c5"))
+        .unwrap();
+    let peer = lease.peer();
+    let j = SqliteJournal::open(
+        dir.path().join("c5.sqlite"),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+        None,
+    )
+    .unwrap();
+    let mut client = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xC501),
+        caps(),
+        lease,
+        j,
+    )
+    .unwrap();
+    client
+        .apply_local_edit(
+            editor_origin(sc, peer),
+            Intent::SetMetadata {
+                key: String::from("unsent_e1"),
+                value: Some(String::from("must_recover")),
+            },
+        )
+        .unwrap();
+
+    // Even if caller passes `discovery_zero_epoch = true`, a journal that already has local
+    // epoch-1 edits MUST NOT silently jump to epoch 2 without epoch recovery!
+    let hello = client.begin_connect(10_000, true).unwrap();
+    let hello_hdr = decode_frame(&hello, Some(sc.doc_id)).unwrap().header;
+    // If WELCOME arrives on epoch 2 (e.g., if wire epoch was 0), client MUST trigger EpochResetRequired
+    // instead of silently advancing epoch and stranding epoch-1 outbox!
+    let welcome_e2 = encode_frame(
+        sc.doc_id,
+        2,
+        1,
+        &FrameBody::Welcome(WelcomePayload {
+            session: Uuid::from_u128(0x5505),
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            head_lsn: 10,
+            floor_lsn: 10,
+            vector: Vec::new(),
+            generation: 1,
+            limits: WireLimits::default(),
+            heartbeat_ms: 10_000,
+        }),
+    )
+    .unwrap();
+    let actions = client.on_server_binary(&welcome_e2, 10_010, false).unwrap();
+    assert!(
+        hello_hdr.epoch == 1
+            || actions
+                .iter()
+                .any(|a| matches!(a, ClientAction::EpochResetRequired(_))),
+        "C5: discovery with unsent epoch-1 edits must either send epoch=1 or force EpochResetRequired on epoch-2 WELCOME (got hdr.epoch={}, actions={actions:?})",
+        hello_hdr.epoch
+    );
+    // And even if a server DOES send an epoch-2 WELCOME directly, client MUST NOT silently set epoch=2!
+    assert_eq!(
+        client.epoch(),
+        1,
+        "C5: client must never silently advance epoch past unsent local edits without recovery"
+    );
+    assert!(actions
+        .iter()
+        .any(|a| matches!(a, ClientAction::EpochResetRequired(_))));
+}
+
+#[test]
+fn c11_paged_replay_beyond_64_updates_requests_continuation_until_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let sc = test_scope(311);
+    let manifest = Digest([0xCB; 32]);
+    let room_scope = RoomScope {
+        tenant_id: TenantId(Uuid::from_u128(0x9011)),
+        workspace_id: WorkspaceId(Uuid::from_u128(0x9111)),
+        doc_id: sc.doc_id,
+        region: sc.region,
+    };
+    let key = RoomCipherKey::new(sc.region, KeyId(Uuid::from_u128(0xD211)), [0x2B; 32]);
+    let mut gen_eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(1),
+            manifest,
+        },
+        caps(),
+    )
+    .unwrap();
+    let gen_cp = gen_eng.checkpoint(Cut::Full).unwrap();
+    let blobs = InMemoryCheckpointBlobStore::new();
+    let cp_id = Uuid::from_u128(0x8B00);
+    let cp_rec = upload_and_verify_checkpoint(
+        &blobs,
+        &key,
+        &OsRandom,
+        room_scope,
+        cp_id,
+        0,
+        &gen_cp,
+        BTreeMap::new(),
+        CheckpointCutKind::Full,
+    )
+    .unwrap();
+    let wal = InMemoryRoomWalStore::new(10_000);
+    wal.create_room(
+        RoomRow {
+            scope: room_scope,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            head_lsn: 0,
+            floor_lsn: 0,
+            checkpoint_id: Some(cp_id),
+            prev_checkpoint_id: None,
+            manifest_digest: manifest,
+            acl_generation: 1,
+            restore_generation: Uuid::nil(),
+            policy_rev: 1,
+            writer_fence: 0,
+            lease_owner: None,
+            lease_until_ms: None,
+            restore_fenced: false,
+            is_vault: false,
+            trashed: false,
+        },
+        cp_rec,
+    )
+    .unwrap();
+    let mut room = RoomActor::open(
+        room_scope,
+        Uuid::from_u128(0x9911),
+        wal,
+        blobs,
+        TestRoomPolicyGuard::permissive(),
+        key,
+        caps(),
+    )
+    .unwrap();
+
+    // Commit 65 small updates (> DEFAULT_REPLAY_PAGE_LIMIT = 64) on a quiet room!
+    let ed = AuthenticatedSession {
+        session_id: Uuid::from_u128(0x5B01),
+        scope: room_scope,
+        request_region: sc.region,
+        actor_id: sc.account_id,
+        role: DocumentRole::Editor,
+        bound_peer: PeerId(61),
+        acl_generation: 1,
+        restore_generation: Uuid::nil(),
+        expires_at_ms: None,
+        auth_session: None,
+        tile_only: false,
+        revoked: false,
+    };
+    let _ = room.handle_hello(
+        ed.clone(),
+        0,
+        &maktab_protocol::collab::HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: ed.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut ed_eng = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: ed.bound_peer,
+            manifest,
+        },
+        caps(),
+    )
+    .unwrap();
+    for i in 1u64..=65 {
+        let b = ed_eng
+            .transact(
+                editor_origin(sc, ed.bound_peer),
+                Intent::SetMetadata {
+                    key: format!("k{i}"),
+                    value: Some(format!("v{i}")),
+                },
+            )
+            .unwrap();
+        let o = OfferMetadata::from_parts(
+            b.op_id,
+            b.peer,
+            b.base.clone(),
+            serde_json::to_vec(&b.intent).unwrap(),
+            b.raw.len(),
+            Digest(maktab_crypto::sha256(&b.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(i);
+        let _ = room.handle_client_offer(ed.session_id, &o, &b.raw, i, &OsRandom);
+    }
+
+    // Fresh client connects to the quiet room -> MUST request continuation page(s) and reach Live at LSN 65!
+    let mut reg = PeerRegistry::new();
+    let lease = reg
+        .allocate_exclusive(sc.doc_id, String::from("c11"))
+        .unwrap();
+    let peer = lease.peer();
+    let j = SqliteJournal::open(
+        dir.path().join("c11.sqlite"),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+        None,
+    )
+    .unwrap();
+    let mut client = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xCB01),
+        caps(),
+        lease,
+        j,
+    )
+    .unwrap();
+    let c_sess = AuthenticatedSession {
+        session_id: Uuid::from_u128(0x5B02),
+        scope: room_scope,
+        request_region: sc.region,
+        actor_id: sc.account_id,
+        role: DocumentRole::Editor,
+        bound_peer: peer,
+        acl_generation: 1,
+        restore_generation: Uuid::nil(),
+        expires_at_ms: None,
+        auth_session: None,
+        tile_only: false,
+        revoked: false,
+    };
+    let mut sock = CollabSocketSession::new(c_sess, 10_000);
+    let mut outbound = vec![client.begin_connect(10_000, false).unwrap()];
+    for round in 0..8 {
+        if outbound.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        for frame in outbound {
+            let replies = sock.on_message(
+                WsMessage::Binary(frame),
+                10_000 + round * 10,
+                &mut room,
+                &OsRandom,
+            );
+            for m in replies {
+                if let WsMessage::Binary(b) = m {
+                    for act in client
+                        .on_server_binary(&b, 10_005 + round * 10, false)
+                        .unwrap()
+                    {
+                        if let ClientAction::SendBinary(f) = act {
+                            next.push(f);
+                        }
+                    }
+                }
+            }
+        }
+        outbound = next;
+    }
+    assert_eq!(
+        client.committed_lsn(),
+        65,
+        "C11: client must paginate past 64 updates and reach LSN 65"
+    );
+    assert_eq!(client.state(), SyncState::Live);
+    assert_eq!(client.save_status(), SaveStatus::Synced);
+}
+
+#[test]
+fn c12_pending_crdt_import_does_not_advance_committed_lsn_or_prune_outbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let sc = test_scope(312);
+    let manifest = Digest([0xCC; 32]);
+    let mut reg = PeerRegistry::new();
+    let lease = reg
+        .allocate_exclusive(sc.doc_id, String::from("c12"))
+        .unwrap();
+    let j = SqliteJournal::open(
+        dir.path().join("c12.sqlite"),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+        None,
+    )
+    .unwrap();
+    let mut client = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xCC01),
+        caps(),
+        lease,
+        j,
+    )
+    .unwrap();
+
+    // Build two dependent Loro updates from remote peer 77: B1 then B2 (depends on B1).
+    let mut remote = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(77),
+            manifest,
+        },
+        caps(),
+    )
+    .unwrap();
+    let r_origin = editor_origin(sc, PeerId(77));
+    let _b1 = remote
+        .transact(
+            r_origin,
+            Intent::SetMetadata {
+                key: String::from("m1"),
+                value: Some(String::from("v1")),
+            },
+        )
+        .unwrap();
+    let b2 = remote
+        .transact(
+            r_origin,
+            Intent::SetMetadata {
+                key: String::from("m2"),
+                value: Some(String::from("v2")),
+            },
+        )
+        .unwrap();
+
+    // Deliver B2 WITHOUT B1 as LSN 1 -> Loro returns `Ok(Applied { pending: true, .. })`!
+    let mut offer = OfferMetadata::from_parts(
+        b2.op_id,
+        b2.peer,
+        b2.base.clone(),
+        serde_json::to_vec(&b2.intent).unwrap(),
+        b2.raw.len(),
+        Digest(maktab_crypto::sha256(&b2.raw)),
+        1,
+    )
+    .unwrap();
+    offer.lsn = Some(1);
+    offer.actor = Some(sc.account_id);
+    let f_o = encode_frame(sc.doc_id, 1, 1, &FrameBody::Offer(offer)).unwrap();
+    let f_u = encode_frame(sc.doc_id, 1, 2, &FrameBody::Update(b2.raw)).unwrap();
+    let _ = client.on_server_binary(&f_o, 1_000, false).unwrap();
+    let acts = client.on_server_binary(&f_u, 1_001, false).unwrap();
+
+    assert_eq!(
+        client.committed_lsn(),
+        0,
+        "C12: pending CRDT import must NOT advance committed_lsn"
+    );
+    assert!(
+        acts.iter()
+            .any(|a| matches!(a, ClientAction::SendBinary(b) if matches!(
+                decode_frame(b, Some(sc.doc_id)).map(|f| f.body),
+                Ok(FrameBody::Need(_))
+            ))),
+        "C12: pending CRDT import must request NEED resync"
+    );
+}
+
+#[test]
+fn c16_partial_recovery_reapply_retry_is_idempotent_without_duplicating_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let sc = test_scope(316);
+    let manifest = Digest([0xCF; 32]);
+    let mut reg = PeerRegistry::new();
+    let lease = reg
+        .allocate_exclusive(sc.doc_id, String::from("c16"))
+        .unwrap();
+    let peer = lease.peer();
+    let j = SqliteJournal::open(
+        dir.path().join("c16.sqlite"),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+        None,
+    )
+    .unwrap();
+    let mut client = SyncClient::open(
+        sc,
+        Codec::LoroV1,
+        COLLAB_SCHEMA_VERSION,
+        1,
+        manifest,
+        1,
+        1,
+        Uuid::from_u128(0xCF01),
+        caps(),
+        lease,
+        j,
+    )
+    .unwrap();
+    let node_id = EntityId(Uuid::from_u128(0xE316));
+    client
+        .apply_local_edit(
+            editor_origin(sc, peer),
+            Intent::CreateNode {
+                id: node_id,
+                parent: None,
+                index: Some(0),
+                node_kind: String::from("paragraph"),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+
+    // Two selected recovery intents: first inserts "A", second inserts a huge string that hits quota!
+    let intents = vec![
+        Intent::TextInsert {
+            target: node_id,
+            pos: 0,
+            text: String::from("A"),
+        },
+        Intent::SetMetadata {
+            key: String::from("huge"),
+            value: Some("Z".repeat(4096)),
+        },
+    ];
+    // Set quota large enough for the first intent ("A"), too small for the second 4 KiB intent.
+    client.journal_mut().set_quota_bytes(Some(3_000));
+    let first_attempt = client.reapply_recovered_intents(DocumentRole::Editor, intents.clone());
+    assert!(
+        first_attempt.is_err(),
+        "C16: second intent must fail on quota exhaustion"
+    );
+
+    // Clear quota exhaustion and retry the exact same selection -> "A" MUST appear ONCE, never "AA"!
+    client.journal_mut().set_quota_bytes(None);
+    client.clear_quota_exhaustion();
+    client
+        .reapply_recovered_intents(DocumentRole::Editor, intents)
+        .expect("C16: retry after quota recovery succeeds");
+
+    let doc = client.project_live().unwrap();
+    let text: String = doc
+        .texts
+        .get(&node_id)
+        .map(|runs| runs.iter().map(|r| r.text.as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        text, "A",
+        "C16: retrying a partially failed recovery reapply must NOT duplicate the first edit"
+    );
 }

@@ -32,7 +32,7 @@ use maktab_protocol::collab::{
     decode_frame, encode_frame, AckPayload, Batch, Checkpoint, Codec, CollabError,
     CorruptInputCode, Cut, Digest, FrameBody, HelloPayload, InboundEvent, InboundSequencer, Intent,
     LocalOrigin, NeedPayload, NeedReason, OfferMetadata, OutboundSequencer, PeerId,
-    PingPongPayload, ResetPayload, SnapshotPayload, Stamp, StreamDirection, SyncState,
+    PingPongPayload, ResetPayload, ResetReason, SnapshotPayload, Stamp, StreamDirection, SyncState,
     SyncStatusLabel, WireErrorCode, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES, RECONNECT_BASE_MS,
     RECONNECT_MAX_MS,
 };
@@ -154,6 +154,8 @@ pub struct SyncClient<J: OfflineJournal> {
     dropped_remote_changes: u64,
     last_recovery_branch: Option<RecoveryBranchRecord>,
     next_recovery_seq: u64,
+    used_recovery_branch_ids: BTreeSet<Uuid>,
+    has_installed_snapshot: bool,
 }
 
 impl<J: OfflineJournal> SyncClient<J> {
@@ -225,21 +227,98 @@ impl<J: OfflineJournal> SyncClient<J> {
             dropped_remote_changes =
                 dropped_remote_changes.saturating_add(committed_engine.dropped_waiting_changes());
         }
+        let has_installed_snapshot = committed_cp.is_some() || committed_lsn > 0;
 
-        // 2. Replay contiguous remote tail onto committed mirror.
+        // 2. Replay contiguous remote tail onto committed mirror using a disposable probe so
+        //    failed OR pending CRDT imports never advance `committed_lsn` or mutate state.
+        let mut seen_committed_ops: BTreeMap<OperationId, Digest> = BTreeMap::new();
+        let tail_base_lsn = remote_tail
+            .iter()
+            .filter(|r| r.epoch == epoch)
+            .map(|r| r.lsn)
+            .min()
+            .map_or(committed_lsn, |first| first.saturating_sub(1));
+        let mut applied_lsn = tail_base_lsn;
         for row in &remote_tail {
-            if row.epoch == epoch {
-                if committed_engine.import(&row.raw).is_err() {
+            if row.epoch != epoch {
+                continue;
+            }
+            if row.lsn != applied_lsn + 1 {
+                dropped_remote_changes = dropped_remote_changes.saturating_add(1);
+                break;
+            }
+            let mut probe = clone_engine(cfg, caps, committed_engine.as_mut())
+                .map_err(|_| JournalError::CorruptStorage)?;
+            match probe.import(&row.raw) {
+                Ok(applied) if !applied.pending => {
+                    committed_engine = probe;
+                    applied_lsn = row.lsn;
+                    seen_committed_ops.insert(row.op_id, sha256_digest(&row.raw));
+                }
+                _ => {
                     dropped_remote_changes = dropped_remote_changes.saturating_add(1);
-                } else {
-                    committed_lsn = committed_lsn.max(row.lsn);
+                    break;
                 }
             }
+        }
+        committed_lsn = applied_lsn;
+
+        // 2b. Reconcile local outbox against durable committed state on startup (covers a crash
+        //     between committing a remote echo/checkpoint and pruning the matching outbox row).
+        let committed_stamp = committed_engine.stamp();
+        let mut startup_prune_ops = Vec::new();
+        for entry in &outbox {
+            if entry.epoch != epoch
+                || !matches!(
+                    entry.state,
+                    OutboxState::Pending
+                        | OutboxState::Acked { .. }
+                        | OutboxState::Confirmed { .. }
+                )
+            {
+                continue;
+            }
+            let covered_by_tail = seen_committed_ops
+                .get(&entry.op_id)
+                .is_some_and(|d| *d == entry.digest);
+            let covered_by_ack = matches!(
+                entry.state,
+                OutboxState::Acked { lsn } | OutboxState::Confirmed { lsn }
+                    if lsn <= committed_lsn
+            );
+            let covered_by_engine = if !covered_by_tail && !covered_by_ack && !entry.raw.is_empty()
+            {
+                clone_engine(cfg, caps, committed_engine.as_mut())
+                    .ok()
+                    .and_then(|mut probe| {
+                        probe
+                            .import(&entry.raw)
+                            .ok()
+                            .map(|applied| !applied.pending && probe.stamp() == committed_stamp)
+                    })
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if covered_by_tail || covered_by_ack || covered_by_engine {
+                startup_prune_ops.push(entry.op_id);
+            }
+        }
+        if !revoked && !startup_prune_ops.is_empty() {
+            for op_id in &startup_prune_ops {
+                journal.prune_outbox_entry(scope, *op_id)?;
+            }
+            outbox.retain(|e| !startup_prune_ops.contains(&e.op_id));
         }
 
         // 3. Build speculative live engine over committed mirror + active local outbox.
         let live_engine = rebuild_live_engine(cfg, caps, committed_engine.as_mut(), &outbox)
             .map_err(|_| JournalError::CorruptStorage)?;
+
+        let existing_branches = journal.load_recovery_branches(scope)?;
+        let used_recovery_branch_ids: BTreeSet<Uuid> =
+            existing_branches.iter().map(|b| b.branch_id).collect();
+        let next_recovery_seq = (used_recovery_branch_ids.len() as u64).saturating_add(1);
 
         let next_local_seq = outbox
             .iter()
@@ -301,7 +380,9 @@ impl<J: OfflineJournal> SyncClient<J> {
             next_ping_nonce: 1,
             dropped_remote_changes,
             last_recovery_branch: None,
-            next_recovery_seq: 1,
+            next_recovery_seq,
+            used_recovery_branch_ids,
+            has_installed_snapshot,
         })
     }
 
@@ -539,8 +620,31 @@ impl<J: OfflineJournal> SyncClient<J> {
             capabilities: 1,
         };
         let seq = self.outbound.next_single()?;
-        let wire_epoch = if discovery_zero_epoch { 0 } else { self.epoch };
+        // Reserve zero-epoch discovery strictly for genuinely empty, brand-new journals so
+        // discovery can NEVER silently bypass epoch recovery over unsent/local edits.
+        let is_genuinely_new =
+            self.committed_lsn == 0 && !self.has_installed_snapshot && self.outbox.is_empty();
+        let wire_epoch = if discovery_zero_epoch && is_genuinely_new {
+            0
+        } else {
+            self.epoch
+        };
         encode_frame(self.scope.doc_id, wire_epoch, seq, &FrameBody::Hello(hello))
+    }
+
+    /// Emit `NEED(MissingTail)` if the client is still behind `server_head_lsn` after a
+    /// paged replay or snapshot install without an in-flight snapshot fetch.
+    pub fn poll_catchup_need(&mut self) -> Result<Option<Vec<u8>>, CollabError> {
+        if matches!(
+            self.state,
+            SyncState::Offline | SyncState::Revoked | SyncState::Recovering
+        ) {
+            return Ok(None);
+        }
+        if self.pending_snapshot.is_none() && self.committed_lsn < self.server_head_lsn {
+            return self.encode_need_frame(NeedReason::MissingTail).map(Some);
+        }
+        Ok(None)
     }
 
     /// Emit `NEED` from the current committed vector whenever `take_resync_request()` fires
@@ -621,6 +725,15 @@ impl<J: OfflineJournal> SyncClient<J> {
             return Vec::new();
         }
         self.last_activity_ms = now_ms;
+        let mut actions = Vec::new();
+        if self.state == SyncState::CatchingUp
+            && self.pending_snapshot.is_none()
+            && self.committed_lsn < self.server_head_lsn
+        {
+            if let Ok(need) = self.encode_need_frame(NeedReason::MissingTail) {
+                actions.push(ClientAction::SendBinary(need));
+            }
+        }
         if self.pending_ping_nonce.is_some() {
             self.missed_heartbeats = self.missed_heartbeats.saturating_add(1);
             if self.missed_heartbeats >= HEARTBEAT_MAX_MISSES {
@@ -641,7 +754,10 @@ impl<J: OfflineJournal> SyncClient<J> {
             seq,
             &FrameBody::Ping(PingPongPayload { nonce }),
         ) {
-            Ok(bytes) => vec![ClientAction::SendBinary(bytes)],
+            Ok(bytes) => {
+                actions.push(ClientAction::SendBinary(bytes));
+                actions
+            }
             Err(_) => {
                 self.on_disconnect();
                 vec![ClientAction::CloseSocket { retryable: true }]
@@ -731,18 +847,33 @@ impl<J: OfflineJournal> SyncClient<J> {
                     return Ok(vec![ClientAction::SendBinary(need)]);
                 }
 
-                // Validate remote update in a disposable engine FIRST! If import fails, do NOT
-                // persist the row, do NOT advance `committed_lsn`, and do NOT prune local outbox.
+                // Validate remote update in a disposable engine FIRST! If import fails OR leaves
+                // pending causal dependencies, do NOT persist the row, do NOT advance
+                // `committed_lsn`, and do NOT prune local outbox.
                 let mut probe = self.clone_committed_engine()?;
-                if probe.import(&pair.raw).is_err() {
-                    self.dropped_remote_changes = self.dropped_remote_changes.saturating_add(1);
-                    let need = self
-                        .encode_need_frame(NeedReason::ResyncRequested)
-                        .map_err(|_| JournalError::IoFailed)?;
-                    return Ok(vec![ClientAction::SendBinary(need)]);
+                match probe.import(&pair.raw) {
+                    Ok(applied) if !applied.pending => {}
+                    _ => {
+                        self.dropped_remote_changes = self.dropped_remote_changes.saturating_add(1);
+                        let need = self
+                            .encode_need_frame(NeedReason::ResyncRequested)
+                            .map_err(|_| JournalError::IoFailed)?;
+                        return Ok(vec![ClientAction::SendBinary(need)]);
+                    }
                 }
 
-                // Pre-validation succeeded: atomically persist contiguous inbound row + cursor.
+                // Prune matching local outbox batch ONLY when digest & payload coverage verify,
+                // atomically in the SAME durable transaction as the remote echo commit.
+                let covered_local = self.outbox.iter().any(|e| {
+                    e.op_id == pair.offer.op_id
+                        && e.digest == pair.offer.sha256
+                        && e.digest == sha256_digest(&pair.raw)
+                });
+                let prune_op = if covered_local {
+                    Some(pair.offer.op_id)
+                } else {
+                    None
+                };
                 let row = CommittedRemoteRow {
                     lsn,
                     epoch: pair.epoch,
@@ -750,20 +881,11 @@ impl<J: OfflineJournal> SyncClient<J> {
                     raw: pair.raw.clone(),
                 };
                 self.journal
-                    .append_committed_remote_atomic(self.scope, &row)?;
+                    .append_committed_remote_and_prune_outbox_atomic(self.scope, &row, prune_op)?;
                 self.committed_engine = probe;
                 self.committed_lsn = lsn;
-
-                // Prune matching local outbox batch ONLY when digest & payload coverage verify.
-                let covered_local = self.outbox.iter().any(|e| {
-                    e.op_id == pair.offer.op_id
-                        && e.digest == pair.offer.sha256
-                        && e.digest == sha256_digest(&pair.raw)
-                });
-                if covered_local {
-                    self.journal
-                        .prune_outbox_entry(self.scope, pair.offer.op_id)?;
-                    self.outbox.retain(|e| e.op_id != pair.offer.op_id);
+                if let Some(op_id) = prune_op {
+                    self.outbox.retain(|e| e.op_id != op_id);
                 }
 
                 self.rebuild_speculative_live()?;
@@ -781,6 +903,22 @@ impl<J: OfflineJournal> SyncClient<J> {
                         self.on_disconnect();
                         return Ok(vec![ClientAction::CloseSocket { retryable: false }]);
                     }
+                    let has_local_state = !self.outbox.is_empty()
+                        || self.committed_lsn > 0
+                        || self.has_installed_snapshot;
+                    if ctrl.header.epoch > self.epoch && has_local_state {
+                        self.pending_snapshot = None;
+                        self.buffered_during_snapshot.clear();
+                        self.buffered_snapshot_bytes = 0;
+                        self.recovery_saved = false;
+                        self.state = SyncState::Recovering;
+                        return Ok(vec![ClientAction::EpochResetRequired(ResetPayload {
+                            reason: ResetReason::StaleEpoch,
+                            current_epoch: ctrl.header.epoch,
+                            checkpoint_id: Uuid::nil(),
+                            floor_lsn: w.floor_lsn,
+                        })]);
+                    }
                     self.epoch = ctrl.header.epoch.max(self.epoch);
                     self.floor_lsn = w.floor_lsn;
                     self.server_head_lsn = w.head_lsn;
@@ -794,8 +932,13 @@ impl<J: OfflineJournal> SyncClient<J> {
                     Ok(Vec::new())
                 }
                 FrameBody::Snapshot(snap) => {
-                    // Reject/ignore stale snapshot behind our already-applied cursor in same epoch.
-                    if snap.stamp.epoch == self.epoch && snap.at_lsn <= self.committed_lsn {
+                    // Reject/ignore stale snapshot behind our already-applied cursor in same epoch,
+                    // while allowing an initial genesis snapshot at LSN 0 before any snapshot is
+                    // installed.
+                    let is_stale_same_epoch = snap.stamp.epoch == self.epoch
+                        && (snap.at_lsn < self.committed_lsn
+                            || (snap.at_lsn == self.committed_lsn && self.has_installed_snapshot));
+                    if is_stale_same_epoch {
                         return Ok(Vec::new());
                     }
                     self.server_head_lsn = self.server_head_lsn.max(snap.at_lsn);
@@ -854,8 +997,12 @@ impl<J: OfflineJournal> SyncClient<J> {
     ) -> Result<Vec<ClientAction>, JournalError> {
         self.server_head_lsn = self.server_head_lsn.max(need.after_lsn);
         if need.after_lsn > self.committed_lsn {
-            // We are behind the server floor/head: ask for missing tail (or snapshot) first.
+            // We are behind the server floor/head: ask for missing tail (or snapshot) first,
+            // unless a snapshot fetch is already in flight.
             self.state = SyncState::CatchingUp;
+            if self.pending_snapshot.is_some() {
+                return Ok(Vec::new());
+            }
             let frame = self
                 .encode_need_frame(NeedReason::MissingTail)
                 .map_err(|_| JournalError::IoFailed)?;
@@ -873,11 +1020,7 @@ impl<J: OfflineJournal> SyncClient<J> {
                     .committed_engine
                     .checkpoint(Cut::Full)
                     .map_err(|_| JournalError::CorruptStorage)?;
-                let branch_id = Uuid::from_u128(
-                    (self.scope.doc_id.0.as_u128() ^ 0x5EED_BA5E_0000_0000)
-                        .wrapping_add(u128::from(self.next_recovery_seq)),
-                );
-                self.next_recovery_seq = self.next_recovery_seq.saturating_add(1);
+                let branch_id = self.allocate_unique_recovery_branch_id();
                 let branch = build_recovery_branch_record(
                     self.scope.doc_id,
                     branch_id,
@@ -890,6 +1033,7 @@ impl<J: OfflineJournal> SyncClient<J> {
                 );
                 // Save encrypted recovery branch FIRST before isolating stuck outbox entries.
                 self.journal.save_recovery_branch(self.scope, &branch)?;
+                self.used_recovery_branch_ids.insert(branch_id);
                 for entry in &mut self.outbox {
                     if entry.epoch == self.epoch && entry.state.is_active_speculative() {
                         entry.state = OutboxState::isolated(WireErrorCode::NeedBase);
@@ -1010,7 +1154,9 @@ impl<J: OfflineJournal> SyncClient<J> {
         }
         // Reject stale snapshot completions that would rewind committed state or disagree
         // with the active snapshot barrier.
-        if expected.at_lsn < self.committed_lsn {
+        if expected.at_lsn < self.committed_lsn
+            || (expected.at_lsn == self.committed_lsn && self.has_installed_snapshot)
+        {
             return Err(JournalError::CorruptStorage);
         }
         if let Some(ref active) = self.pending_snapshot {
@@ -1040,11 +1186,17 @@ impl<J: OfflineJournal> SyncClient<J> {
             if buf_pair.epoch != self.epoch {
                 break;
             }
-            if fresh_committed.import(&buf_pair.raw).is_err() {
+            let Ok(mut probe) = clone_engine(cfg, self.caps, fresh_committed.as_mut()) else {
                 break;
+            };
+            match probe.import(&buf_pair.raw) {
+                Ok(applied) if !applied.pending => {
+                    fresh_committed = probe;
+                    contiguous_tail.push((next_lsn, buf_pair.clone()));
+                    next_lsn = next_lsn.saturating_add(1);
+                }
+                _ => break,
             }
-            contiguous_tail.push((next_lsn, buf_pair.clone()));
-            next_lsn = next_lsn.saturating_add(1);
         }
 
         // Persist checkpoint + contiguous replayed tail durably.
@@ -1068,6 +1220,7 @@ impl<J: OfflineJournal> SyncClient<J> {
         // Publish engine, cursor, and cleared barrier together.
         self.committed_engine = fresh_committed;
         self.committed_lsn = final_lsn;
+        self.has_installed_snapshot = true;
         self.server_head_lsn = self.server_head_lsn.max(final_lsn);
         self.floor_lsn = self.floor_lsn.max(expected.at_lsn);
         self.pending_snapshot = None;
@@ -1210,6 +1363,8 @@ impl<J: OfflineJournal> SyncClient<J> {
         self.pending_snapshot = None;
         self.buffered_during_snapshot.clear();
         self.buffered_snapshot_bytes = 0;
+        self.has_installed_snapshot = true;
+        self.used_recovery_branch_ids.insert(branch_id);
         self.last_recovery_branch = Some(branch.clone());
         self.recovery_saved = true;
         self.state = SyncState::Recovering;
@@ -1217,7 +1372,9 @@ impl<J: OfflineJournal> SyncClient<J> {
     }
 
     /// Reapply selected reviewed intents from a recovery branch as NEW authorized operations
-    /// with fresh `op_id`s on the current epoch.
+    /// with fresh `op_id`s on the current epoch, atomically in ONE journal transaction so a
+    /// partial failure (e.g. quota exhaustion on a later intent) leaves ZERO edits applied
+    /// and retrying the selection never duplicates earlier intents.
     pub fn reapply_recovered_intents(
         &mut self,
         role: DocumentRole,
@@ -1226,7 +1383,32 @@ impl<J: OfflineJournal> SyncClient<J> {
         if self.revoked || !matches!(role, DocumentRole::Owner | DocumentRole::Editor) {
             return Err(JournalError::Revoked);
         }
+        if self.quota_exhausted {
+            return Err(JournalError::QuotaExhausted);
+        }
+        if intents.is_empty() {
+            self.recovery_saved = false;
+            self.state = SyncState::Live;
+            return Ok(Vec::new());
+        }
+
+        let cfg = EngineConfig {
+            doc_id: self.scope.doc_id,
+            codec: self.codec,
+            schema: self.schema,
+            epoch: self.epoch,
+            peer: self.lease.peer(),
+            manifest: self.manifest,
+        };
+        let mut probe_live = clone_engine(cfg, self.caps, self.live_engine.as_mut())
+            .map_err(|_| JournalError::CorruptStorage)?;
+
+        let prev_counter = self.lease.counter();
+        let mut next_seq = self.next_local_seq;
+        let mut max_engine_clock = 0u64;
+        let mut entries = Vec::with_capacity(intents.len());
         let mut created = Vec::with_capacity(intents.len());
+
         for intent in intents {
             let origin = LocalOrigin {
                 doc_id: self.scope.doc_id,
@@ -1236,9 +1418,59 @@ impl<J: OfflineJournal> SyncClient<J> {
                 source: maktab_protocol::collab::ActionSource::UserEdit,
                 role,
             };
-            let batch = self.apply_local_edit(origin, intent)?;
+            let mut prepared = match probe_live.prepare_transact(origin, intent) {
+                Ok(p) => p,
+                Err(_) => {
+                    self.lease.rollback_counter(prev_counter);
+                    return Err(JournalError::IoFailed);
+                }
+            };
+            let new_counter = self.lease.next_counter();
+            let op_id = mint_op_id(self.scope.doc_id, self.lease.peer(), new_counter);
+            prepared.batch.op_id = op_id;
+            max_engine_clock = max_engine_clock.max(prepared.post_engine_clock);
+
+            let entry = OutboxEntry {
+                epoch: self.epoch,
+                local_seq: next_seq,
+                peer_counter: new_counter,
+                op_id,
+                peer: self.lease.peer(),
+                base: prepared.batch.base.clone(),
+                intent: prepared.batch.intent.clone(),
+                raw: prepared.batch.raw.clone(),
+                digest: sha256_digest(&prepared.batch.raw),
+                state: OutboxState::Pending,
+            };
+            let batch = match probe_live.commit_prepared(prepared) {
+                Ok(b) => b,
+                Err(_) => {
+                    self.lease.rollback_counter(prev_counter);
+                    return Err(JournalError::CorruptStorage);
+                }
+            };
+            next_seq = next_seq.saturating_add(1);
+            entries.push(entry);
             created.push(batch);
         }
+
+        let final_counter = self.lease.counter();
+        if let Err(err) = self.journal.append_outbox_batch_atomic(
+            self.scope,
+            &entries,
+            final_counter,
+            max_engine_clock,
+        ) {
+            self.lease.rollback_counter(prev_counter);
+            if err == JournalError::QuotaExhausted {
+                self.quota_exhausted = true;
+            }
+            return Err(err);
+        }
+
+        self.live_engine = probe_live;
+        self.next_local_seq = next_seq;
+        self.outbox.extend(entries);
         self.recovery_saved = false;
         self.state = SyncState::Live;
         Ok(created)
@@ -1319,6 +1551,20 @@ impl<J: OfflineJournal> SyncClient<J> {
         }
     }
 
+    fn allocate_unique_recovery_branch_id(&mut self) -> Uuid {
+        loop {
+            let seq = self.next_recovery_seq;
+            self.next_recovery_seq = self.next_recovery_seq.saturating_add(1);
+            let candidate = Uuid::from_u128(
+                (self.scope.doc_id.0.as_u128() ^ 0x5EED_BA5E_0000_0000)
+                    .wrapping_add(u128::from(seq)),
+            );
+            if !self.used_recovery_branch_ids.contains(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
     fn clone_committed_engine(&mut self) -> Result<Box<dyn CollabEngine>, JournalError> {
         let cfg = EngineConfig {
             doc_id: self.scope.doc_id,
@@ -1328,17 +1574,8 @@ impl<J: OfflineJournal> SyncClient<J> {
             peer: self.lease.peer(),
             manifest: self.manifest,
         };
-        let cp = self
-            .committed_engine
-            .checkpoint(Cut::Full)
-            .map_err(|_| JournalError::CorruptStorage)?;
-        let mut probe = open_engine(cfg, self.caps).map_err(|_| JournalError::CorruptStorage)?;
-        if !cp.snapshot.is_empty() {
-            probe
-                .restore(&cp)
-                .map_err(|_| JournalError::CorruptStorage)?;
-        }
-        Ok(probe)
+        clone_engine(cfg, self.caps, self.committed_engine.as_mut())
+            .map_err(|_| JournalError::CorruptStorage)
     }
 
     fn rebuild_speculative_live(&mut self) -> Result<(), JournalError> {
@@ -1355,6 +1592,19 @@ impl<J: OfflineJournal> SyncClient<J> {
                 .map_err(|_| JournalError::CorruptStorage)?;
         Ok(())
     }
+}
+
+fn clone_engine(
+    cfg: EngineConfig,
+    caps: EngineCapabilities,
+    source: &mut dyn CollabEngine,
+) -> Result<Box<dyn CollabEngine>, CollabError> {
+    let cp = source.checkpoint(Cut::Full)?;
+    let mut cloned = open_engine(cfg, caps)?;
+    if !cp.snapshot.is_empty() {
+        cloned.restore(&cp)?;
+    }
+    Ok(cloned)
 }
 
 fn rebuild_live_engine(
