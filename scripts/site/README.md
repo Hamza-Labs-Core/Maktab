@@ -1,6 +1,6 @@
 # Desktop product sites
 
-Run `python scripts/site/apps.py` after changing the copy, template, assets or suite download data. Commit the generated `sites/` trees. Use `python scripts/site/apps.py --check` for a local comparison without network access. The Website downloads workflow installs Playwright and axe-core for the full `python scripts/site/check.py` run. Its screenshots are in `shots/<app>-<width>-<theme>-<lang>.png`.
+Run `python scripts/site/apps.py` after changing the copy, template, assets or suite download data. Commit the generated `website/` and `sites/` files. The home page uses the same shell, stylesheet, script and platform cards. Run `python scripts/site/downloads.py` to update only the marked download blocks in the existing home page. Use `python scripts/site/apps.py --check` for a local comparison without network access. The Website downloads workflow installs Playwright and axe-core for the full `python scripts/site/check.py` run. Its screenshots are in `shots/<app>-<width>-<theme>-<lang>.png`.
 
 Each directory is a standalone Workers static site. Pushes to main publish changed directories. Manual deployment on main republishes all sites. Download refresh reads the same manifest as the suite and regenerates the sites before verification and again on the branch that proposes the change.
 
@@ -38,10 +38,15 @@ The shared screenshot library is read-only. Paths below are relative to its app 
 
 | App | Main windows | Feature details |
 | --- | --- | --- |
-| Nosos | `editor-{ar-dark,ar-light,en-dark}.png` for the longer report and `kit/editor-en-light.png` | `kit/viewer-{ar-dark,ar-light,en-light}.png` (0,0,1440,500). The populated English dark viewer is missing, so `kit/editor-en-dark.png` (1190,0,250,451) shows paragraph direction. |
-| Jadawel | `jadawel-{ar,en}-{dark,light}.png` (0,0,1440,280) shows the monthly figures above the washed-out dark total row. | `jadawel-ar-dark-command-palette.png` (440,0,560,392), `icons/after/editor-en-dark.png` (992,0,448,615) for formatting, and the sales table from `jadawel-{ar,en}-light.png` (x=410 for Arabic or 438 for English, y=112, 731 × 194). |
-| Shara2e7 | `editor-{ar,en}-{dark,light}.png` with the Cities on Water sample | `viewer-ar-{dark,light}.png` and the speaker notes panel from `kit/english-{dark,light}-1440.png` (1190,0,250,368). No populated English viewer pair was available. The strip uses rendered slides from [the app's docs](https://github.com/Hamza-Labs-Core/Shara2e7/tree/v0.1.7/docs) named arabic-slide, english-slide, pptx-table and pptx-text. |
-| Rosoom | `kit/editor-{dark,light,english-dark,english}.png` | `icons/after/editor-{ar,en}-{dark,light}.png` shapes panel (x=1120 for Arabic or 0 for English, y=0, 320 × 480). |
-| Wathaeq | `wathaeq-{ar,en}-{dark,light}.png` (0,90,1440,740) shows the sample supply contract and thumbnails without the older toolbar. | `kit-0.3/after-{ar,en}-{dark,light}-organize.png` (x=0 for Arabic or 1140 for English, y=0, 300 × 900). Only the organizer panel is shown because the adjacent canvas is empty. |
+| Nosos | `editor-{ar-dark,ar-light,en-dark}.png` and `kit/editor-en-light.png` | Paragraph panel from the main window (x=0 Arabic, 1190 English, y=0, 245 × 334). |
+| Jadawel | `jadawel-{ar,en}-{dark,light}.png` (0,0,1440,280) | Columns A and B from the main window (x=803 Arabic, 831 English, y=93, 338 × 187). |
+| Shara2e7 | `editor-{ar,en}-{dark,light}.png` with Cities on Water | Notes from the main window (x=0 Arabic, 1190 English, y=0, 246 × 350). |
+| Rosoom | `kit/editor-{dark,light,english-dark,english}.png` | Decision branches from the main window (312,307,379,398). |
+| Wathaeq | `wathaeq-{ar,en}-{dark,light}.png` (0,90,1440,740) | Watermark controls from `kit-0.3/after-{ar,en}-{dark,light}-organize.png` (x=0 Arabic, 1140 English, y=0, 300 × 420). |
+| Bareed | Folder list from the website’s `inbox.png`, `inbox-light.png` and `inbox-ar.png` (x=78 English, 1355 Arabic, y=233, 337 × 457). The crop excludes names and addresses. | No Arabic dark capture. Omit the picture in that combination. |
 
-The four existing Bareed images match Bareed’s website files inbox-ar, calendar-ar, rules and inbox-light byte for byte. The app marks in `website/icons` match the app repositories’ `assets/logo.svg` files. The accents come from the suite’s CSS. Bareed’s website supplies the Slint badge. Each site includes the suite's Alexandria Arabic subset, [Roboto Latin variable](https://cdn.jsdelivr.net/fontsource/fonts/roboto:vf@latest/latin-wght-normal.woff2) and both OFL notices.
+Replace main images in `website/assets/ui/` and phone crops in `scripts/site/assets/`. Keep lossless WebP and the same filenames. Run the generator to copy the crops and update image dimensions. Check both languages at phone and desktop sizes before publishing.
+
+The check measures mean luma on a 0–255 scale. Dark captures must fall below 70 and light captures above 200. For document and slide windows it samples the top 80 pixels of the toolbar, or the 85 × 34 outer corner of the PDF sidebar containing its tabs. Paper and slides retain their actual colours. All close-ups and the remaining windows are measured in full. Update the sample coordinates when controls move.
+
+`measure.js` checks computed text, link and boundary colours against the nearest opaque background, including selected tabs. App marks are decorative beside visible names. Screenshot contents are checked separately from page contrast. The browser suite exercises both languages, both themes and widths from 360 to 1920 pixels. Set `AXE_PATH` to override the location of axe.min.js.
