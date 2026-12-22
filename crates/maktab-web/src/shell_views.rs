@@ -7,15 +7,13 @@ use crate::commands::CommandId;
 use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::nosos::semantics::Mode;
-use crate::regions::REGIONAL_TARGETS;
 use crate::session::Route;
 use crate::suite::SUITE_APPS;
 use crate::supervisor::EngineStatus;
 use crate::worker_host::EngineView;
 use leptos::html::{Aside, Div, Footer, Nav};
 use leptos::prelude::*;
-use maktab_protocol::web::{RegionalCloudStatus, WebEngine, WebErrorCode};
-use maktab_protocol::HomeRegion;
+use maktab_protocol::web::{WebEngine, WebErrorCode};
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -439,8 +437,6 @@ pub fn EngineBarView(
     }
 }
 
-const SVG_REGION_ARROW: &str = r#"<svg class="region-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>"#;
-
 #[component]
 pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
     let root = NodeRef::<Aside>::new();
@@ -459,66 +455,12 @@ pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
         mounted.set_value(true);
         let aside: Element = host.into();
 
-        // Regional cloud card
-        let rail_card = mk(&d, "div", "rail-card", "");
-        let rail_title = mk(&d, "h2", "rail-title", "");
-        let rail_sub = mk(&d, "p", "rail-sub", "");
-        let region_list = mk(&d, "div", "region-list", "");
-
-        let mut region_names: Vec<(HomeRegion, Element)> = Vec::new();
-        let mut soon_pills: Vec<(Element, Element)> = Vec::new();
-
-        for entry in REGIONAL_TARGETS {
-            let meta = mk(&d, "span", "region-meta", "");
-            let name_el = mk(&d, "span", "region-name", "");
-            let host_el = mk(&d, "span", "region-host", "");
-            set_text(&host_el, entry.host);
-            let _ = meta.append_child(&name_el);
-            let _ = meta.append_child(&host_el);
-            region_names.push((entry.region, name_el));
-
-            if entry.status == RegionalCloudStatus::Active {
-                let a = mk(&d, "a", "region-item", "");
-                attr(&a, "href", entry.origin_url);
-                attr(&a, "target", "_blank");
-                attr(&a, "rel", "noopener noreferrer");
-                attr(&a, "referrerpolicy", "no-referrer");
-                let arrow = mk(&d, "span", "svg-slot", "");
-                attr(&arrow, "aria-hidden", "true");
-                arrow.set_inner_html(SVG_REGION_ARROW);
-                let _ = a.append_child(&meta);
-                let _ = a.append_child(&arrow);
-                let _ = region_list.append_child(&a);
-            } else {
-                let item = mk(&d, "div", "region-item coming-soon", "");
-                attr(&item, "aria-disabled", "true");
-                let tip_id = format!("tip-soon-{}", entry.host);
-                let pill = mk(&d, "span", "state-icon soon-pill", "");
-                attr(&pill, "role", "img");
-                attr(&pill, "aria-describedby", &tip_id);
-                attr(&pill, "data-tip", &tip_id);
-                pill.set_inner_html(icons::CLOCK);
-                let tip = mk(&d, "span", "tip", &tip_id);
-                attr(&tip, "role", "tooltip");
-                let tip_txt = mk(&d, "span", "tip-text", "");
-                let _ = tip.append_child(&tip_txt);
-                let _ = item.append_child(&meta);
-                let _ = item.append_child(&pill);
-                let _ = item.append_child(&tip);
-                let _ = region_list.append_child(&item);
-                soon_pills.push((pill, tip_txt));
-            }
-        }
-        let _ = rail_card.append_child(&rail_title);
-        let _ = rail_card.append_child(&rail_sub);
-        let _ = rail_card.append_child(&region_list);
-
         // Shortcuts card
         let sc_card = mk(&d, "div", "shortcuts-card", "");
         let sc_title = mk(&d, "div", "shortcuts-title", "");
         let sc_list = mk(&d, "div", "shortcut-list", "");
         let mut sc_labels = Vec::with_capacity(4);
-        for key in ["⌘O", "⌘S", "⌘E", "⌘L"] {
+        for key in ["Ctrl+O", "Ctrl+S", "Ctrl+E", "Ctrl+L"] {
             let row = mk(&d, "div", "shortcut-row", "");
             let lbl = mk(&d, "span", "", "");
             let kbd = mk(&d, "kbd", "kbd", "");
@@ -531,27 +473,11 @@ pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
         let _ = sc_card.append_child(&sc_title);
         let _ = sc_card.append_child(&sc_list);
 
-        let _ = aside.append_child(&rail_card);
         let _ = aside.append_child(&sc_card);
 
         Effect::new(move |_| {
             let s = strings.get();
-            attr(&aside, "aria-label", &s.side_rail_label);
-            set_text(&rail_title, &s.cloud_title);
-            set_text(&rail_sub, &s.cloud_sub);
-            for (region, el) in &region_names {
-                let text = match region {
-                    HomeRegion::MeKsa => &s.region_sa,
-                    HomeRegion::Eu => &s.region_eu,
-                    HomeRegion::Us => &s.region_us,
-                    HomeRegion::Ae => &s.region_ae,
-                };
-                set_text(el, text);
-            }
-            for (pill, tip_txt) in &soon_pills {
-                attr(pill, "aria-label", &s.coming_soon);
-                set_text(tip_txt, &s.coming_soon);
-            }
+            attr(&aside, "aria-label", &s.shortcuts_title);
             set_text(&sc_title, &s.shortcuts_title);
             set_text(&sc_labels[0], &s.open_file);
             set_text(&sc_labels[1], &s.save_copy);

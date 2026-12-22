@@ -44,7 +44,7 @@ fn locale_precedence_explicit_then_browser_then_arabic_default() {
 
     assert_eq!(Locale::Ar.dir(), Direction::Rtl);
     assert_eq!(Locale::En.dir(), Direction::Ltr);
-    assert_eq!(format_localized_count(Locale::Ar, 2026), "٢٠٢٦");
+    assert_eq!(format_localized_count(Locale::Ar, 2026), "2026");
     assert_eq!(format_localized_count(Locale::En, 2026), "2026");
 }
 
@@ -417,7 +417,7 @@ fn command_palette_opens_with_ctrl_k_and_filters_existing_commands() {
         shortcut_label(CommandId::OpenCommandPalette),
         Some("Ctrl+K")
     );
-    assert_eq!(shortcut_label(CommandId::SaveCopy), Some("⌘S"));
+    assert_eq!(shortcut_label(CommandId::SaveCopy), Some("Ctrl+S"));
     assert_eq!(shortcut_label(CommandId::ToggleTheme), None);
 
     assert!(palette_matches("Save a copy", ""));

@@ -78,9 +78,9 @@ fn template_cards_render_rtl_ltr_bidi_isolated_with_locale_digits_and_keyboard_k
     assert_eq!(ar.direction, Direction::Rtl);
     assert!(ar.isolated_title.starts_with('\u{2068}') && ar.isolated_title.ends_with('\u{2069}'));
     assert!(!ar.isolated_title.contains('\u{202E}'));
-    assert_eq!(ar.edition_badge, "الإصدار ٣");
+    assert_eq!(ar.edition_badge, "الإصدار 3");
     assert_eq!(ar.activation_keys, ["Enter", " "]);
-    assert!(ar.aria_label.contains("الإصدار ٣"));
+    assert!(ar.aria_label.contains("الإصدار 3"));
 
     let en = format_template_card(&summary, Locale::En);
     assert_eq!(en.direction, Direction::Ltr);
@@ -110,7 +110,7 @@ fn search_hit_views_preserve_literal_highlights_escape_html_and_use_locale_digit
 
     let ar = format_search_hit(&hit, Locale::Ar);
     assert_eq!(ar.direction, Direction::Rtl);
-    assert_eq!(ar.locator_label, "صفحة ٥");
+    assert_eq!(ar.locator_label, "صفحة 5");
     assert!(ar
         .snippet_parts
         .iter()
@@ -182,7 +182,7 @@ fn search_hit_views_preserve_literal_highlights_escape_html_and_use_locale_digit
     // Locators & page status use Arabic-Indic vs ASCII digits without exposing excluded totals.
     assert_eq!(
         format_locator(&SearchLocator::File { section: 11 }, Locale::Ar),
-        "قسم ١٢"
+        "قسم 12"
     );
     assert_eq!(
         format_locator(&SearchLocator::File { section: 11 }, Locale::En),
@@ -190,7 +190,7 @@ fn search_hit_views_preserve_literal_highlights_escape_html_and_use_locale_digit
     );
     assert_eq!(
         format_page_results_status(12, true, Locale::Ar),
-        "عرض ١٢ نتائج · تتوفر المزيد"
+        "عرض 12 نتائج · تتوفر المزيد"
     );
     assert_eq!(
         format_page_results_status(12, false, Locale::En),

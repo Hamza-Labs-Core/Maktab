@@ -61,7 +61,7 @@ pub const SHORTCUT_BINDINGS: [(CommandId, Shortcut); 10] = [
         Shortcut {
             require_primary_mod: true,
             key: "o",
-            display_label: "⌘O",
+            display_label: "Ctrl+O",
             allow_inside_editor: true,
         },
     ),
@@ -70,7 +70,7 @@ pub const SHORTCUT_BINDINGS: [(CommandId, Shortcut); 10] = [
         Shortcut {
             require_primary_mod: true,
             key: "s",
-            display_label: "⌘S",
+            display_label: "Ctrl+S",
             allow_inside_editor: true,
         },
     ),
@@ -79,7 +79,7 @@ pub const SHORTCUT_BINDINGS: [(CommandId, Shortcut); 10] = [
         Shortcut {
             require_primary_mod: true,
             key: "e",
-            display_label: "⌘E",
+            display_label: "Ctrl+E",
             allow_inside_editor: true,
         },
     ),
@@ -88,7 +88,7 @@ pub const SHORTCUT_BINDINGS: [(CommandId, Shortcut); 10] = [
         Shortcut {
             require_primary_mod: true,
             key: "l",
-            display_label: "⌘L",
+            display_label: "Ctrl+L",
             allow_inside_editor: true,
         },
     ),

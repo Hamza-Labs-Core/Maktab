@@ -154,7 +154,7 @@ for (const engine of [chromium, firefox, webkit]) {
       // Hover shows the tooltip, with the shortcut.
       await page.locator("#btnKeepTop").hover();
       await page.locator("#tip-keep-top.open").waitFor();
-      assert.match(await page.locator("#tip-keep-top").textContent() ?? "", /⌘E/);
+      assert.match(await page.locator("#tip-keep-top").textContent() ?? "", /Ctrl\+E/);
       await page.mouse.move(1, 1000);
       await page.locator("#tip-keep-top:not(.open)").waitFor({ state: "attached" });
       // Keyboard focus shows it too, and Escape dismisses it.

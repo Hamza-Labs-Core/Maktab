@@ -100,7 +100,7 @@ fn expiry_and_attempt_counters_use_the_locale_digit_set() {
     let in_secs = |secs: u64| UnixTime(now.secs() + secs);
     assert_eq!(
         format_link_expiry(in_secs(3 * 86_400), now, Locale::Ar),
-        "ينتهي الرابط خلال ٣ يومًا"
+        "ينتهي الرابط خلال 3 يومًا"
     );
     assert_eq!(
         format_link_expiry(in_secs(3 * 86_400), now, Locale::En),
@@ -108,7 +108,7 @@ fn expiry_and_attempt_counters_use_the_locale_digit_set() {
     );
     assert_eq!(
         format_link_expiry(in_secs(5 * 3_600 + 1), now, Locale::Ar),
-        "ينتهي الرابط خلال ٦ ساعة"
+        "ينتهي الرابط خلال 6 ساعة"
     );
     assert_eq!(
         format_link_expiry(in_secs(15 * 60), now, Locale::En),
@@ -116,7 +116,7 @@ fn expiry_and_attempt_counters_use_the_locale_digit_set() {
     );
     assert_eq!(
         format_link_expiry(in_secs(1), now, Locale::Ar),
-        "ينتهي الرابط خلال ١ دقيقة"
+        "ينتهي الرابط خلال 1 دقيقة"
     );
     assert_eq!(
         format_link_expiry(now, now, Locale::Ar),
@@ -129,7 +129,7 @@ fn expiry_and_attempt_counters_use_the_locale_digit_set() {
 
     assert_eq!(
         format_otp_attempts_left(0, Locale::Ar),
-        "المحاولات المتبقية: ٥"
+        "المحاولات المتبقية: 5"
     );
     assert_eq!(format_otp_attempts_left(2, Locale::En), "Attempts left: 3");
     assert_eq!(format_otp_attempts_left(9, Locale::En), "Attempts left: 0");

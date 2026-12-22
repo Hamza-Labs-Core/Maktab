@@ -267,13 +267,21 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             let idle = editor.surface.get().is_none() || editor.busy.get();
             let p = editor.pressed.get();
             attr(&bar, "aria-label", &s.rich_toolbar_label);
-            set_text(&bold, &s.rich_bold);
-            set_text(&italic, &s.rich_italic);
-            set_text(&underline, &s.rich_underline);
-            set_text(&clear, &s.rich_clear_format);
-            set_text(&undo, &s.rich_undo);
-            set_text(&redo, &s.rich_redo);
-            for b in [&bold, &italic, &underline, &clear, &undo, &redo] {
+            for (b, label, glyph) in [
+                (&bold, &s.rich_bold, "B"),
+                (&italic, &s.rich_italic, "I"),
+                (&underline, &s.rich_underline, "U"),
+                (&clear, &s.rich_clear_format, "Tx"),
+                (&undo, &s.rich_undo, crate::icons::UNDO),
+                (&redo, &s.rich_redo, crate::icons::REDO),
+            ] {
+                attr(b, "aria-label", label);
+                attr(b, "title", label);
+                if glyph.starts_with('<') {
+                    b.set_inner_html(glyph);
+                } else {
+                    set_text(b, glyph);
+                }
                 set_flag(b, "disabled", idle);
             }
             attr(

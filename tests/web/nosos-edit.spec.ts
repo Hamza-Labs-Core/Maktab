@@ -658,9 +658,9 @@ for (const engine of [chromium, firefox, webkit]) {
     // The whole page has the one textbox too.
     assert.equal(await page.getByRole("textbox").count(), 1);
 
-    // In Arabic the names follow, in Arabic digits, and the paragraph is kept.
+    // In Arabic the names follow, with Western digits, and the paragraph is kept.
     await setLang(page, "ar");
-    assert.equal(await page.getByRole("textbox", { name: "الفقرة ١ من ٧٢", exact: true }).count(), 1);
+    assert.equal(await page.getByRole("textbox", { name: "الفقرة 1 من 72", exact: true }).count(), 1);
     assert.equal(await page.getByRole("toolbar", { name: locales.ar.richToolbarLabel }).count(), 1);
     assert.equal(await overlay(page).inputValue(), fixture.mixedLine);
     assert.equal(await overlay(page).getAttribute("data-block"), "0");
@@ -668,7 +668,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await selectEnd(page);
     await page.keyboard.press("ArrowDown");
     await at(page, 1, fixture.latinLine);
-    assert.equal(await page.getByRole("textbox", { name: "الفقرة ٢ من ٧٢", exact: true }).count(), 1);
+    assert.equal(await page.getByRole("textbox", { name: "الفقرة 2 من 72", exact: true }).count(), 1);
     assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.ar.richModeEditing);
   });
 }

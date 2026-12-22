@@ -340,7 +340,16 @@ fn project(patch: &Patch) {
     let Some(mirror) = document.get_element_by_id(SEMANTICS_ID) else {
         return;
     };
+    let outline = document.get_element_by_id("documentOutline").filter(|_| {
+        patch
+            .upserts
+            .iter()
+            .any(|n| n.role == maktab_protocol::web::patch::Role::Paragraph)
+    });
     for id in &patch.removed {
+        if let Some(row) = document.get_element_by_id(&format!("outline-{id}")) {
+            row.remove();
+        }
         if let Some(node) = document.get_element_by_id(&format!("engine-node-{id}")) {
             node.remove();
         }
@@ -362,10 +371,37 @@ fn project(patch: &Patch) {
         };
         let _ = element.set_attribute("dir", if node.rtl { "rtl" } else { "ltr" });
         element.set_text_content(Some(&node.text));
+        // Short paragraphs form the outline. Keep long body text in the accessible mirror.
+        if let Some(list) = &outline {
+            let id = format!("outline-{}", node.id);
+            let row = document.get_element_by_id(&id);
+            if node.text.trim().is_empty() || node.text.chars().count() > 72 {
+                if let Some(row) = row {
+                    row.remove();
+                }
+                continue;
+            }
+            let Some(row) = row.or_else(|| {
+                let row = document.create_element("p").ok()?;
+                row.set_id(&id);
+                list.append_child(&row).ok()?;
+                Some(row)
+            }) else {
+                continue;
+            };
+            let _ = row.set_attribute("dir", "auto");
+            row.set_text_content(Some(&node.text));
+        }
     }
 }
 
 fn clear_surface() {
+    if let Some(list) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("documentOutline"))
+    {
+        list.set_text_content(None);
+    }
     if let Some(mirror) = web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.get_element_by_id(SEMANTICS_ID))

@@ -3007,6 +3007,28 @@ pub fn AppShell() -> impl IntoView {
         true
     };
 
+    let is_editor_open = move || filename.get().is_some();
+    let current_app = move || {
+        if !is_editor_open() {
+            SuiteApp::Maktab
+        } else if is_pdf_document.get() {
+            SuiteApp::Wathaeq
+        } else if is_sheet_document.get() {
+            SuiteApp::Jadawel
+        } else if is_rosoom_document.get() {
+            SuiteApp::Rosoom
+        } else if is_shara2e7_document.get() {
+            SuiteApp::Shara2e7
+        } else {
+            SuiteApp::Nosos
+        }
+    };
+    let ar = move || locale.get() == Locale::Ar;
+    let dark_paper = RwSignal::new(false);
+    let paper_tone = RwSignal::new(String::from("graphite"));
+    let paper_available =
+        move || theme.get() == Theme::Dark && (engine_view.get().rich || is_pdf_document.get());
+
     // Global keyboard shortcut listener respecting IME `isComposing`.
     {
         let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
@@ -3019,6 +3041,17 @@ pub fn AppShell() -> impl IntoView {
             let composing = ev.is_composing()
                 || is_composing.get_untracked()
                 || pdf_search.with_untracked(|s| s.is_composing);
+            if !composing
+                && (ev.ctrl_key() || ev.meta_key())
+                && ev.shift_key()
+                && !ev.alt_key()
+                && ev.code() == "Digit9"
+                && untrack(paper_available)
+            {
+                ev.prevent_default();
+                dark_paper.update(|dark| *dark = !*dark);
+                return;
+            }
             let in_editor = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
@@ -3082,7 +3115,6 @@ pub fn AppShell() -> impl IntoView {
         on_cleanup(move || handle.remove());
     }
 
-    let is_editor_open = move || filename.get().is_some();
     let app_grid_launch = StoredValue::new_local(Box::new(move |engine: WebEngine| {
         launch_engine_action(engine);
     }) as Box<dyn Fn(WebEngine)>);
@@ -3197,7 +3229,7 @@ pub fn AppShell() -> impl IntoView {
                         data-tip="tip-suite"
                         on:click=move |_| switcher_open.update(|open| *open = !*open)
                     >
-                        <span class="tb-app-icon" inner_html=SuiteApp::Maktab.icon_svg()></span>
+                        <span class="tb-app-icon" inner_html=move || current_app().icon_svg()></span>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_CHEVRON></span>
                     </button>
                     {tip("tip-suite", move || strings.get().suite_switcher_label, None)}
@@ -3206,13 +3238,58 @@ pub fn AppShell() -> impl IntoView {
                     </Show>
                 </div>
                 <a class="brand" href="/" on:click=on_back_to_launcher aria-describedby="tip-brand" data-tip="tip-brand">
-                    <span class="wordmark">{move || strings.get().brand}</span>
+                    <span class="wordmark">{move || current_app().name(&strings.get())}</span>
                 </a>
                 {tip("tip-brand", move || strings.get().host_tag, None)}
+                <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
+                    <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
+                        <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
+                        <span>{move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file }}</span>
+                        <kbd class="kbd hide-sm">"Ctrl+O"</kbd>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        id="btnSaveTop"
+                        disabled=move || !save_enabled.get()
+                        aria-label=move || strings.get().save_copy
+                        aria-keyshortcuts="Control+S Meta+S"
+                        aria-describedby="tip-save-top"
+                        data-tip="tip-save-top"
+                        inner_html=icons::SAVE
+                        on:click=move |_| trigger_save_copy()
+                    ></button>
+                    {tip("tip-save-top", move || strings.get().save_copy, shortcut_label(CommandId::SaveCopy))}
+
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        id="btnKeepTop"
+                        aria-label=move || strings.get().keep_editing
+                        aria-keyshortcuts="Control+E Meta+E"
+                        aria-describedby="tip-keep-top"
+                        data-tip="tip-keep-top"
+                        inner_html=icons::EDIT
+                        on:click=move |_| keep_editing_action()
+                    ></button>
+                    {tip("tip-keep-top", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
+                </nav>
                 <span class="tb-divider" aria-hidden="true"></span>
                 <span class="tb-doc-title" class:has-file=is_editor_open id="tbDocTitle">
-                    <bdi>{move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}</bdi>
+                    <span id="docFilename"><bdi>{move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}</bdi></span>
                 </span>
+                <span
+                    class="state-icon mode-chip"
+                    class:dirty=move || is_dirty.get()
+                    id="modeChip"
+                    role="img"
+                    aria-label=mode_label
+                    aria-describedby="tip-mode"
+                    data-tip="tip-mode"
+                    inner_html=move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER }
+                ></span>
+                {tip("tip-mode", mode_label, None)}
                 <Show when=move || saved_on_device.get() && !is_dirty.get()>
                     <span
                         class="state-icon state-ok"
@@ -3247,6 +3324,24 @@ pub fn AppShell() -> impl IntoView {
             </div>
 
             <div class="tb-end">
+                <Show when=paper_available>
+                    <button type="button" id="paperToggle" class="paper-control"
+                        aria-keyshortcuts="Control+Shift+9 Meta+Shift+9"
+                        on:click=move |_| dark_paper.update(|v| *v = !*v)>
+                        {move || match (ar(),dark_paper.get()) {
+                            (true,true) => "صفحة بيضاء", (true,false) => "صفحة داكنة",
+                            (false,true) => "White page", (false,false) => "Dark page",
+                        }}
+                    </button>
+                    <select id="paperTone" class="paper-control"
+                        aria-label=move || if ar() { "لون الصفحة" } else { "Page colour" }
+                        prop:value=move || paper_tone.get()
+                        on:change=move |ev| { paper_tone.set(event_target_value(&ev)); dark_paper.set(true); }>
+                        <option value="graphite">{move || if ar() {"غرافيت"} else {"Graphite"}}</option>
+                        <option value="slate">{move || if ar() {"أردوازي"} else {"Slate"}}</option>
+                        <option value="warm">{move || if ar() {"فحمي دافئ"} else {"Warm charcoal"}}</option>
+                    </select>
+                </Show>
                 <button
                     type="button"
                     class="icon-btn tb-icon-btn"
@@ -3274,40 +3369,7 @@ pub fn AppShell() -> impl IntoView {
             </div>
         </header>
 
-        <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
-            <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
-                <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                <span>{move || strings.get().open_file}</span>
-                <kbd class="kbd hide-sm">"⌘O"</kbd>
-            </button>
 
-            <button
-                type="button"
-                class="icon-btn"
-                id="btnSaveTop"
-                disabled=move || !save_enabled.get()
-                aria-label=move || strings.get().save_copy
-                aria-keyshortcuts="Control+S Meta+S"
-                aria-describedby="tip-save-top"
-                data-tip="tip-save-top"
-                inner_html=icons::SAVE
-                on:click=move |_| trigger_save_copy()
-            ></button>
-            {tip("tip-save-top", move || strings.get().save_copy, shortcut_label(CommandId::SaveCopy))}
-
-            <button
-                type="button"
-                class="icon-btn"
-                id="btnKeepTop"
-                aria-label=move || strings.get().keep_editing
-                aria-keyshortcuts="Control+E Meta+E"
-                aria-describedby="tip-keep-top"
-                data-tip="tip-keep-top"
-                inner_html=icons::EDIT
-                on:click=move |_| keep_editing_action()
-            ></button>
-            {tip("tip-keep-top", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
-        </nav>
 
         <Show when=move || palette_open.get()>
             <CommandPaletteView
@@ -3321,33 +3383,9 @@ pub fn AppShell() -> impl IntoView {
             />
         </Show>
 
-        <main class="shell" id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
+        <main class="shell" data-editor=move || current_app().slug() id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
             <section class="main-col" aria-label=move || strings.get().workspace_label>
                 <div class="workspace-window">
-                    <div class="window-toolbar">
-                        <div class="toolbar-left">
-                            <span class="doc-badge" aria-hidden="true">"M"</span>
-                            <span class="doc-filename" class:has-file=is_editor_open id="docFilename">
-                                <bdi>
-                                    {move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}
-                                </bdi>
-                            </span>
-                        </div>
-                        <div class="toolbar-right">
-                            <span
-                                class="state-icon mode-chip"
-                                class:dirty=move || is_dirty.get()
-                                id="modeChip"
-                                role="img"
-                                aria-label=mode_label
-                                aria-describedby="tip-mode"
-                                data-tip="tip-mode"
-                                inner_html=move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER }
-                            ></span>
-                            {tip("tip-mode", mode_label, None)}
-                        </div>
-                    </div>
-
                     <Show when=move || downloads.available.get()>
                         <a
                             id="retryDownload"
@@ -3489,6 +3527,7 @@ pub fn AppShell() -> impl IntoView {
                             // has the caret overlay.
                             hidden=move || {
                                 is_pdf_document.get()
+                                    || is_rosoom_document.get()
                                     || is_sheet_document.get()
                                     || engine_view.get().rich
                             }
@@ -3579,6 +3618,7 @@ pub fn AppShell() -> impl IntoView {
                         <section
                             class="engine-panel"
                             id="enginePanel"
+                            data-paper=move || if paper_available() && dark_paper.get() {paper_tone.get()} else {"white".to_string()}
                             node_ref=engine_panel_ref
                         >
                             <div hidden=move || !engine_view.get().rich>
@@ -3699,6 +3739,10 @@ pub fn AppShell() -> impl IntoView {
                                 on_discard=discard_draft
                                 strings=strings
                             />
+                            <aside class="document-outline" hidden=move || !engine_view.get().rich>
+                                <h2>{move || if ar() { "مخطط المستند" } else { "Outline" }}</h2>
+                                <div id="documentOutline"></div>
+                            </aside>
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
                             <EngineBarView
                                 engine_view=engine_view

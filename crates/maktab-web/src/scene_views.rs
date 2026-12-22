@@ -853,11 +853,27 @@ pub fn RosoomEditorView(
                 }
             }
 
-            let items = st
+            let mut items = st
                 .active_page_summary()
                 .map(build_outline)
                 .unwrap_or_default();
-            let sig: Vec<(u64, bool, bool, bool, String)> = items
+            let arabic = locale.get() == Locale::Ar;
+            let mut counts = [0, 0];
+            for item in &mut items {
+                let count = &mut counts[usize::from(item.is_edge)];
+                *count += 1;
+                if item.label.is_empty() {
+                    let label = match (arabic, item.is_edge) {
+                        (true, true) => "موصل",
+                        (true, false) => "شكل",
+                        (false, true) => "Connector",
+                        (false, false) => "Shape",
+                    };
+                    item.label = format!("{label} {count}");
+                    item.rtl = arabic;
+                }
+            }
+            let sig: OutlineSig = items
                 .iter()
                 .map(|it| {
                     (
@@ -879,11 +895,7 @@ pub fn RosoomEditorView(
                             let is_sel = st.selected == Some(item.target);
                             let dir = if item.rtl { "rtl" } else { "ltr" };
                             let kind = if item.is_edge { "edge" } else { "node" };
-                            let text = if item.label.is_empty() {
-                                format!("#{kind}-{}", item.id)
-                            } else {
-                                item.label
-                            };
+                            let text = item.label;
                             let li_cls = if is_sel {
                                 "pdf-org-item scene-outline-item active"
                             } else {
