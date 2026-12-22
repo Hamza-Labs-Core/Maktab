@@ -1380,13 +1380,9 @@ impl CollabEngine for LoroEngine {
                 }
             }
         }
-        if attr_latest
+        Ok(attr_latest
             .values()
-            .any(|&(_, peer)| peer != 0 && peer != local_peer.0)
-        {
-            return Ok(true);
-        }
-        Ok(false)
+            .any(|&(_, peer)| peer != 0 && peer != local_peer.0))
     }
 
     fn import_snapshot_preserving_history(&mut self, cp: &Checkpoint) -> Result<Applied> {

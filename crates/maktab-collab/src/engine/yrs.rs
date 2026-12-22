@@ -4568,7 +4568,7 @@ impl CollabEngine for YrsEngine {
                 ) if r == text_root && live_mark_keys.contains(key) => {
                     return Ok(true);
                 }
-                (ScannedContent::Values(_), Some(r)) if r == "nodes_meta" => {
+                (ScannedContent::Values(_), Some("nodes_meta")) => {
                     if let Some(ref full_key) = item.key {
                         if let Some(attr_name) = full_key.strip_prefix(&attr_prefix) {
                             if live_attrs.contains(attr_name) {
