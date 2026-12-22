@@ -45,6 +45,8 @@ DATABASE_URL="$DIRECT_OWNER_DATABASE_URL" bash scripts/db/migrate.sh
 
 Expected: `applied=0 skipped=<total> total=<total>` with exit code `0`.
 
+**If a run is cut off** (for example, the connection drops): each migration commits first and is recorded in `public.schema_migrations` right after. A cut between the two leaves a migration applied but not recorded, and the next run stops with an "already exists" error on that file. Nothing is half-applied inside a migration's transaction, but do not insert the missing row by hand on a guess. On a new, empty database, recreate the database and run again. On a database with data, go back to the snapshot from step 0 and run again.
+
 ## 2. Create Runtime Logins with Random Passwords
 
 Each service role receives its **own dedicated** `LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION` login granted **only** that single service role `WITH INHERIT FALSE, SET TRUE` (and no `ADMIN`).
@@ -64,7 +66,7 @@ Each service role receives its **own dedicated** `LOGIN NOINHERIT NOSUPERUSER NO
 | `maktab_login_auditor` | `maktab_auditor` | Pooled (PgBouncer tx) |
 | `maktab_login_audit_signer` | `maktab_audit_signer` | Pooled (PgBouncer tx) |
 
-Provision the logins by generating fresh 256-bit random passwords from the OS CSPRNG, passing each password via a `psql` variable (never interpolated into a script file or logged), and storing each secret directly in your regional secret manager:
+Provision the logins by generating fresh 256-bit random passwords from the OS CSPRNG, passing each password through the environment of one `psql` process (never on a command line, in a script file or in a log), and storing each secret directly in your regional secret manager:
 
 ```bash
 set -euo pipefail
@@ -95,8 +97,11 @@ for pair in "${pairs[@]}"; do
 
   # Create or rotate password without mentioning SUPERUSER/REPLICATION in ALTER ROLE
   # (non-superuser CREATEROLE owners cannot specify NOSUPERUSER/NOREPLICATION in ALTER ROLE).
-  psql "$DIRECT_OWNER_DATABASE_URL" -v ON_ERROR_STOP=1 -q \
-    -v login="$login" -v role="$role" -v db="$db_name" -v pw="$pw" <<'SQL'
+  # The password reaches psql through its environment, never its arguments, which other
+  # processes on the machine can list.
+  MAKTAB_NEW_LOGIN_PW="$pw" psql "$DIRECT_OWNER_DATABASE_URL" -v ON_ERROR_STOP=1 -q \
+    -v login="$login" -v role="$role" -v db="$db_name" <<'SQL'
+\getenv pw MAKTAB_NEW_LOGIN_PW
 SELECT format(
     'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION',
     :'login'

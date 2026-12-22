@@ -834,13 +834,32 @@ fn posture_check_refuses_misprovisioned_roles() {
     );
     assert_eq!(refused(&mut client), Err(RolePostureError::Owner));
 
-    // CREATEDB / BYPASSRLS is a privileged login.
+    // CREATEDB is a privileged login.
     let mut client = case_login(
         &db,
-        "maktab_test_case_replication",
+        "maktab_test_case_createdb",
         &format!("{proper} ALTER ROLE {{login}} CREATEDB;"),
     );
     assert_eq!(refused(&mut client), Err(RolePostureError::Privileged));
+
+    // So is REPLICATION. Only a superuser can grant it here, so a job that runs as the
+    // non-superuser owner leaves this case to the job that runs as a superuser.
+    let superuser: bool = db
+        .admin()
+        .query_one(
+            "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user",
+            &[],
+        )
+        .expect("migrator role")
+        .get(0);
+    if superuser {
+        let mut client = case_login(
+            &db,
+            "maktab_test_case_replication",
+            &format!("{proper} ALTER ROLE {{login}} REPLICATION;"),
+        );
+        assert_eq!(refused(&mut client), Err(RolePostureError::Privileged));
+    }
 
     // A privilege granted to the login directly.
     let mut client = case_login(
