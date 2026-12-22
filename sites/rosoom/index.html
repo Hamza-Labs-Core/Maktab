@@ -1,66 +1,464 @@
-<!doctype html>
-<html lang="en" dir="ltr">
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Rosoom — Draw an Arabic approval workflow</title>
-  <meta name="description" content="Map a review from right to left and label each decision branch in Arabic.">
-  <link rel="icon" href="icons/rosoom.svg">
-  <link rel="stylesheet" href="app.css">
-  <script src="app.js" defer></script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rosoom — Draw Arabic and English workflows cleanly</title>
+  <meta name="description" content="Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG." />
+  <link rel="icon" type="image/svg+xml" href="img/rosoom.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
+  <link rel="stylesheet" href="site.css" />
 </head>
-<body>
-<a class="skip" href="#main">Skip to content</a>
-<header class="wrap">
-  <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en"><img src="icons/maktab.svg" alt="" width="36" height="36">Maktab</a>
-  <a class="switch" lang="ar" href="ar/">العربية</a>
-  <button id="theme" hidden><span class="dark">Light mode</span><span class="light">Dark mode</span></button>
-</header>
-<main id="main">
-<div class="band" style="--dark:#074858;--light:#d3f4fa"><div class="wrap">
-      <div class="opening"><div><div class="brand"><img src="icons/rosoom.svg" alt="" width="36" height="36">Rosoom</div>
-      <h1>Draw an Arabic approval workflow</h1></div><div><p>Map a review from right to left and label each decision branch in Arabic.</p>
-      <a id="primary" class="btn" href="#downloads">Download Rosoom ↓</a></div></div>
-      <div class="photos rosoom en"><div class="window"><a class="picture dark" href="dark.webp"><img loading="lazy" width="1440" height="900" src="dark.webp" alt="A document review flowchart in Rosoom"></a>
-<a class="picture light" href="light.webp"><img loading="lazy" width="1440" height="900" src="light.webp" alt="A document review flowchart in Rosoom"></a></div></div></div></div>
-    <div id="measurements" class="wrap measurements rosoom">
-      <section class="timing sample">
-          <h2>Rosoom showed the first content of our <span class="quantity">60-page</span> DRAWIO diagram at the first check (<span class="duration"><bdi>0.05 s</bdi></span>)</h2>
-          <ul><li class="own"><bdi class="program">Rosoom</bdi>
-              <span class="track" aria-hidden="true"><span style="width:3.846154%"></span></span>
-              <span class="elapsed">At the first check, <bdi>0.05 s</bdi></span></li><li><bdi class="program">draw.io Desktop</bdi>
-              <span class="track" aria-hidden="true"><span style="width:100.000000%"></span></span>
-              <span class="elapsed"><bdi>1.3 s</bdi></span></li></ul>
-          <p class="method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready.</p></section>
-      <details><summary>How we measured</summary>
-        <p>On a GitHub-hosted Ubuntu 24.04 runner, we sampled the main document area every 50 ms. Times to first content are rounded to the nearest sample. A result at the first sample gives no finer timing. Window sizes and default zoom varied. Compare only programs showing the same file.</p>
-        <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary">Read the report on GitHub</a>
-      </details></div>
-    <div class="stories"><section class="wrap story"><div><h2>Label decision branches in Arabic</h2><p>Use نعم for approval and لا for the route back to revision.</p></div><div class="close"><a class="picture dark" href="detail-dark.webp"><img loading="lazy" width="379" height="398" src="detail-dark.webp" alt="Decision branches"></a>
-<a class="picture light" href="detail-light.webp"><img loading="lazy" width="379" height="398" src="detail-light.webp" alt="Decision branches"></a></div></section></div>
-    <section class="wrap row section"><div><h2>Draw from the keyboard</h2><p>Press R for a rectangle, D for a diamond and C to connect them.</p></div><div><h2>Two languages in one diagram</h2><p>Write the steps in Arabic and keep technical terms in English.</p></div></section>
-    <section class="wrap keys"><h2>Keyboard shortcuts</h2>
-      <ul><li><kbd dir="ltr">R</kbd>Rectangle</li><li><kbd dir="ltr">D</kbd>Diamond</li><li><kbd dir="ltr">C</kbd>Connect</li></ul></section>
-    <section class="band" style="--dark:#074858;--light:#d3f4fa" id="downloads"><div class="wrap row">
-      <div><h2>Download Rosoom</h2><p class="formats">Open supported draw.io diagrams. Save all pages in a new .drawio file or export one page as SVG or PNG.</p>
-      <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/tag/v0.1.6">Release notes</a></div>
-      <div><div class="platforms"><a class="platform" data-system="windows" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.6/RosoomSetup-0.1.6-windows-x64.exe">
-          <span class="sr">Download Rosoom</span><strong dir="ltr">Windows x64</strong>
-          <span dir="ltr">EXE · 38.5 MB ↓</span></a>
-<a class="platform" data-system="macos" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.6/Rosoom-0.1.6-macos-arm64.tar.gz">
-          <span class="sr">Download Rosoom</span><strong dir="ltr">macOS arm64</strong>
-          <span dir="ltr">tar.gz · 16.7 MB ↓</span></a>
-<a class="platform" data-system="linux" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.6/Rosoom-0.1.6-linux-x64.tar.gz">
-          <span class="sr">Download Rosoom</span><strong dir="ltr">Linux x64</strong>
-          <span dir="ltr">tar.gz · 20.5 MB ↓</span></a></div><a class="checksum" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.6/SHA256SUMS.txt">Rosoom checksums <bdi>SHA-256 · v0.1.6</bdi></a></div></div></section>
-    <section class="wrap row section">
-      <div><h2>No account needed</h2><p>Open local files offline without signing in.</p></div>
-      <div><h2>Open source</h2>
-      <a href="https://github.com/Hamza-Labs-Core/Rosoom">Read the Rosoom source · <bdi>MPL-2.0</bdi></a></div>
+<body class="app-rosoom" data-fixed-lang="en">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/?lang=en">
+          <img src="img/maktab.svg" alt="" width="20" height="20" />
+          Maktab
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="./" aria-current="page">
+          <img src="img/rosoom.svg" alt="" width="32" height="32" />
+          Rosoom
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="./" aria-current="page">
+              <img src="img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs, search in Arabic, and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
+              <img src="img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/?lang=en">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">In development</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/?lang=en">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="ar/" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="./" aria-current="page">
+              <img src="img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
+              <img src="img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="https://maktab.hamzalabs.dev/?lang=en"><span>Home</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/?lang=en">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">In development</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/?lang=en"><span>Downloads</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/?lang=en"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            Diagrams in Maktab · v0.1.7
+          </div>
+          <h1>Rosoom — Draw Arabic and English workflows cleanly.</h1>
+          <p class="hero-lead">Map approval workflows right to left with curved connectors, layers, and smart guides—saving .drawio files locally or exporting SVG and PNG.</p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" id="app-primary-dl" data-app-key="Rosoom" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe">Download Rosoom for Windows (38.5 MB)</a>
+            <a class="btn btn-secondary" href="#download">All systems</a>
+          </div>
+          <ul class="hero-facts"><li>Opens & saves .drawio files</li><li>Curved connectors, layers & smart guides</li><li>SVG & PNG export</li><li>MPL-2.0 open source</li></ul>
+        </div>
+
+        <figure class="shot-frame">
+          <img data-shot="rosoom" src="img/rosoom-en-dark.webp" width="1280" height="800" alt="Rosoom showing a Contract approval workflow with curved connectors, layers, and properties" />
+          <figcaption>
+            <span>Contract approval workflow in Rosoom with layers and smart guides</span>
+            <span class="mono">Rosoom v0.1.7</span>
+          </figcaption>
+        </figure>
+      </div>
     </section>
-    <nav class="wrap section"><a href="https://nosos.hamzalabs.dev/"><img src="icons/nosos.svg" alt="" width="36" height="36">Nosos</a><a href="https://jadawel.hamzalabs.dev/"><img src="icons/jadawel.svg" alt="" width="36" height="36">Jadawel</a><a href="https://shara2e7.hamzalabs.dev/"><img src="icons/shara2e7.svg" alt="" width="36" height="36">Shara2e7</a><a href="https://wathaeq.hamzalabs.dev/"><img src="icons/wathaeq.svg" alt="" width="36" height="36">Wathaeq</a><a href="https://bareed.hamzalabs.dev/"><img src="icons/bareed.svg" alt="" width="36" height="36">Bareed</a></nav>
-<!-- Comparison stays unpublished until the entries have supporting evidence. -->
-</main>
-<footer class="wrap"><a href="#main">Back to top ↑</a></footer>
+
+    
+    <section class="section section-band" id="features">
+      <div class="container feature-split">
+        <div class="feat-copy">
+          <span class="section-kicker">Decision branches & detail</span>
+          <h3>Label decision branches in Arabic and zoom in on every link</h3>
+          <p>Place labels like نعم and إعادة right on curved or dashed connectors, and fine-tune subtitles, size, and stroke colors from the inspector.</p>
+          <ul class="feat-list"><li>Independent text direction per shape so Arabic steps and English terms sit cleanly together.</li><li>Separate layers for shapes and flow connectors with hide and lock controls.</li><li>Curved bezier connectors and smart guides keep shapes aligned.</li></ul>
+        </div>
+        <figure class="shot-frame feat-media">
+          <img data-shot="rosoom-detail" src="img/rosoom-detail-en-dark.webp" width="1280" height="800" loading="lazy" alt="Zoomed-in view of Legal review, Budget check, and decision connectors in Rosoom" />
+          <figcaption>
+            <span>Zoomed-in detail of review stages and decision connectors in Rosoom</span>
+            <span class="mono">Rosoom · 174% zoom</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+    <section class="section section-base">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">What you can do in Rosoom</span>
+          <h2>Fast tools for drawing diagrams</h2>
+        </div>
+        <div class="cards-2">
+          <article class="info-card">
+          <span class="info-card-num">01</span>
+          <h3>Draw from the keyboard</h3>
+          <p>Press R for a rectangle, D for a diamond, and C to connect them without leaving the keyboard.</p>
+        </article><article class="info-card">
+          <span class="info-card-num">02</span>
+          <h3>Two languages in one diagram</h3>
+          <p>Write workflow steps in Arabic and keep technical terms in English without broken alignment.</p>
+        </article><article class="info-card">
+          <span class="info-card-num">03</span>
+          <h3>Export crisp SVG or PNG</h3>
+          <p>Export the current page as sharp vector SVG for docs and web, or PNG for slides.</p>
+        </article><article class="info-card">
+          <span class="info-card-num">04</span>
+          <h3>Local .drawio files</h3>
+          <p>Open supported draw.io diagrams and save every page together in one .drawio file offline.</p>
+        </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="formats">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Files & formats</span>
+          <h2>What Rosoom opens and saves</h2>
+        </div>
+        <div class="spec-grid">
+          <div class="spec-card supported">
+            <h3>What you can open and save</h3>
+            <dl class="spec-dl"><div class="spec-row"><dt>Open</dt><dd>Supported .drawio diagram files.</dd></div><div class="spec-row"><dt>Save</dt><dd>Saves all diagram pages in a .drawio file.</dd></div><div class="spec-row"><dt>Export</dt><dd>Exports one page as SVG or PNG.</dd></div></dl>
+          </div>
+          <div class="spec-card limits">
+            <h3>Good to know</h3>
+            <dl class="spec-dl"><div class="spec-row"><dt>Single-page export</dt><dd>Export saves one page at a time as SVG or PNG. Save as .drawio to keep all pages.</dd></div><div class="spec-row"><dt>Specialized shape libraries</dt><dd>Standard draw.io shapes open cleanly; specialized third-party shape packs may simplify.</dd></div></dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-base" id="shortcuts">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Keyboard shortcuts</span>
+          <h2>Rosoom shortcuts</h2>
+        </div>
+        <div class="keys-grid"><div class="key-card"><span>Rectangle</span><kbd>R</kbd></div><div class="key-card"><span>Diamond</span><kbd>D</kbd></div><div class="key-card"><span>Connect</span><kbd>C</kbd></div><div class="key-card"><span>Find a command</span><kbd>Ctrl+K</kbd></div><div class="key-card"><span>Undo</span><kbd>Ctrl+Z</kbd></div><div class="key-card"><span>Delete selected</span><kbd>Delete</kbd></div></div>
+      </div>
+    </section>
+
+    
+    <section class="section section-base" id="measurements">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Linux timings</span>
+          <h2>Opening large files on Linux</h2>
+        </div>
+        <div class="timing-stack">
+          <div class="timing-card">
+              <h3><span>Rosoom showed the first content of our 60-page DRAWIO diagram at the first check (<bdi class="ltr">0.05 s</bdi>)</span></h3>
+              <ul class="timing-bars"><li class="own">
+                  <span class="program">Rosoom</span>
+                  <span class="track" aria-hidden="true"><span style="width:3.8462%"></span></span>
+                  <span class="elapsed"><span>At the first check, <bdi class="ltr">0.05 s</bdi></span></span>
+                </li><li>
+                  <span class="program">draw.io Desktop</span>
+                  <span class="track" aria-hidden="true"><span style="width:100.0000%"></span></span>
+                  <span class="elapsed"><span><bdi class="ltr">1.3 s</bdi></span></span>
+                </li></ul>
+              <p class="timing-method">Median of 10 warm launches with a synthetic file on Linux. We timed when each program showed the first content, not when editing was ready.</p>
+            </div>
+          <details class="timing-details">
+            <summary>How we measured</summary>
+            <p>On a GitHub-hosted Ubuntu 24.04 runner, we sampled the main document area every 50 ms. Times to first content are rounded to the nearest sample. A result at the first sample gives no finer timing. Window sizes and default zoom varied. Compare only programs showing the same file.</p>
+            <a href="https://github.com/Hamza-Labs-Core/Maktab/blob/main/bench/office/results/report.md#public-summary" rel="noopener noreferrer">Read the report on GitHub</a>
+          </details>
+        </div>
+      </div>
+    </section>
+    
+    <section class="section section-band" id="download">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Download Rosoom</span>
+          <h2>Download Rosoom for your device (v0.1.7)</h2>
+          <p>Choose your operating system to download the app directly.</p>
+        </div>
+
+        <div class="dl-3">
+          <article class="plat-card" id="card-windows">
+              <div class="plat-top">
+                <span class="plat-name">Windows</span>
+                <span class="plat-arch">x64 · .exe</span>
+              </div>
+              <div class="plat-file mono">RosoomSetup-0.1.7-windows-x64.exe</div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/RosoomSetup-0.1.7-windows-x64.exe">Download for Windows (38.5 MB)</a>
+            </article><article class="plat-card" id="card-macos">
+              <div class="plat-top">
+                <span class="plat-name">macOS</span>
+                <span class="plat-arch">arm64 · .tar.gz</span>
+              </div>
+              <div class="plat-file mono">Rosoom-0.1.7-macos-arm64.tar.gz</div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-macos-arm64.tar.gz">Download for macOS (16.8 MB)</a>
+            </article><article class="plat-card" id="card-linux">
+              <div class="plat-top">
+                <span class="plat-name">Linux</span>
+                <span class="plat-arch">x64 · .tar.gz</span>
+              </div>
+              <div class="plat-file mono">Rosoom-0.1.7-linux-x64.tar.gz</div>
+              <a class="btn btn-primary" href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.7/Rosoom-0.1.7-linux-x64.tar.gz">Download for Linux (20.5 MB)</a>
+            </article>
+        </div>
+
+        <div class="dl-verify-bar">
+          <span>Need checksums or release notes for v0.1.7?</span>
+          <span>
+            <a href="https://maktab.hamzalabs.dev/downloads/?lang=en#verify">Downloads & verification</a>
+            ·
+            <a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/tag/v0.1.7" rel="noopener noreferrer">Release notes</a>
+             · <a href="https://github.com/Hamza-Labs-Core/Rosoom/blob/v0.1.7/LICENSE" rel="noopener noreferrer">MPL-2.0 License</a>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Rosoom questions</span>
+          <h2>Direct answers</h2>
+        </div>
+        <div class="faq-list"><details class="faq-item" open>
+          <summary>Does Rosoom save every page in a multi-page diagram?</summary>
+          <div class="faq-body">Yes when saving as .drawio. SVG and PNG export one page at a time.</div>
+        </details><details class="faq-item">
+          <summary>Can I open files made in draw.io?</summary>
+          <div class="faq-body">Yes. Supported .drawio diagrams open locally offline.</div>
+        </details><details class="faq-item">
+          <summary>How do I draw a flowchart quickly?</summary>
+          <div class="faq-body">Press R for a rectangle, D for a decision diamond, and C to connect them.</div>
+        </details></div>
+      </div>
+    </section>
+
+    
+    <section class="section section-base" id="family">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">More in Maktab</span>
+          <h2>Five more apps in the same suite</h2>
+        </div>
+        <div class="family-grid">
+          <a class="sibling-card" href="https://nosos.hamzalabs.dev/" style="--sib-color: var(--app-nosos);">
+              <div class="sibling-head">
+                <img src="img/nosos.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>Nosos</strong>
+                  <span class="ltr">Nosos · v0.1.9</span>
+                </div>
+              </div>
+              <p>Write Arabic and English reports on one page</p>
+            </a><a class="sibling-card" href="https://jadawel.hamzalabs.dev/" style="--sib-color: var(--app-jadawel);">
+              <div class="sibling-head">
+                <img src="img/jadawel.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>Jadawel</strong>
+                  <span class="ltr">Jadawel · v0.1.10</span>
+                </div>
+              </div>
+              <p>Right-to-left sheets with Umm al-Qura dates and formulas</p>
+            </a><a class="sibling-card" href="https://shara2e7.hamzalabs.dev/" style="--sib-color: var(--app-shara2e7);">
+              <div class="sibling-head">
+                <img src="img/shara2e7.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>Shara2e7</strong>
+                  <span class="ltr">Shara2e7 · v0.1.8</span>
+                </div>
+              </div>
+              <p>Right-to-left decks with separate speaker notes</p>
+            </a><a class="sibling-card" href="https://wathaeq.hamzalabs.dev/" style="--sib-color: var(--app-wathaeq);">
+              <div class="sibling-head">
+                <img src="img/wathaeq.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>Wathaeq</strong>
+                  <span class="ltr">Wathaeq · v0.1.8</span>
+                </div>
+              </div>
+              <p>Read PDFs, search in Arabic, and watermark a copy</p>
+            </a><a class="sibling-card" href="https://maktab.hamzalabs.dev/bareed/?lang=en" style="--sib-color: var(--app-bareed);">
+              <div class="sibling-head">
+                <img src="img/bareed.svg" alt="" width="30" height="30" />
+                <div>
+                  <strong>Bareed</strong>
+                  <span class="ltr">Bareed · v0.6.59</span>
+                </div>
+              </div>
+              <p>Encrypted desktop mail, calendar, and local rules</p>
+            </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en">
+            <img src="img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, opening files on your device with no account.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>Apps</h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/">Nosos — Documents</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/">Shara2e7 — Presentations</a></li>
+            <li><a href="./">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/">Wathaeq — PDF Viewer</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/?lang=en">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Web & Downloads</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/?lang=en">Maktab on the web — In development</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Help & Source</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/help/?lang=en">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">rosoom.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="site.js"></script>
 </body>
 </html>

@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>مكتب على الويب (قيد التطوير، غير متاح بعد) — مكتب</title>
+  <meta name="description" content="مكتب على الويب قيد التطوير وغير متاح بعد: تحرير المستندات والجداول والشرائح والمخططات وملفات PDF في المتصفح ومشاركتها." />
+  <link rel="icon" type="image/svg+xml" href="../img/maktab.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var l=p.get('lang')||localStorage.getItem('maktab_lang')||'ar';var t=p.get('theme')||localStorage.getItem('maktab_theme')||'dark';document.documentElement.lang=l==='en'?'en':'ar';document.documentElement.dir=l==='en'?'ltr':'rtl';document.documentElement.setAttribute('data-theme',t==='light'?'light':'dark');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../site.css" />
+</head>
+<body class="page-web" data-title-ar="مكتب على الويب (قيد التطوير، غير متاح بعد) — مكتب" data-title-en="Maktab on the web (In development, not open yet) — Maktab" data-asset-prefix="../">
+
+  <a class="skip-link" href="#main"><span class="ar">تخطّي إلى المحتوى</span><span class="en">Skip to content</span></a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <a class="brand" href="../">
+        <img src="../img/maktab.svg" alt="" width="34" height="34" />
+        <span class="ar">مكتب</span><span class="en">Maktab</span>
+        <span class="brand-sub"><span class="ar">مختبرات حمزة</span><span class="en">Hamza Labs</span></span>
+      </a>
+
+      <nav class="main-nav" aria-label="التنقل الرئيسي" data-aria-ar="التنقل الرئيسي" data-aria-en="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span><span class="ar">التطبيقات</span><span class="en">Apps</span></span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos">
+              <img src="../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">نصوص</span><span class="en">Nosos</span></strong>
+                <span class="drop-line"><span class="ar">اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</span><span class="en">Write Arabic and English reports on one page</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel">
+              <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">جداول</span><span class="en">Jadawel</span></strong>
+                <span class="drop-line"><span class="ar">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span><span class="en">Right-to-left sheets with Umm al-Qura dates and formulas</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7">
+              <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">شرائح</span><span class="en">Shara2e7</span></strong>
+                <span class="drop-line"><span class="ar">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span><span class="en">Right-to-left decks with separate speaker notes</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom">
+              <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">رسوم</span><span class="en">Rosoom</span></strong>
+                <span class="drop-line"><span class="ar">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span><span class="en">Draw workflows and approvals with Arabic and English labels</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq">
+              <img src="../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">وثائق</span><span class="en">Wathaeq</span></strong>
+                <span class="drop-line"><span class="ar">اقرأ العقود وابحث فيها بالعربية وضع علامة مائية</span><span class="en">Read PDFs, search in Arabic, and watermark a copy</span></span>
+              </span>
+            </a><a class="dropdown-app" href="../bareed/" data-app-site="bareed">
+              <img src="../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong><span class="ar">بريد</span><span class="en">Bareed</span></strong>
+                <span class="drop-line"><span class="ar">بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</span><span class="en">Encrypted desktop mail, calendar, and local rules</span></span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="../web/" aria-current="page">
+          <span><span class="ar">مكتب على الويب</span><span class="en">Maktab on the web</span></span>
+          <span class="nav-dev-tag"><span class="ar">قيد التطوير</span><span class="en">In development</span></span>
+        </a>
+        <a class="nav-link" href="../downloads/"><span class="ar">التنزيل</span><span class="en">Downloads</span></a>
+        <a class="nav-link" href="../help/"><span class="ar">المساعدة</span><span class="en">Help</span></a>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" class="chip-btn" id="lang-toggle" aria-label="Switch language to English"><span id="lang-toggle-text">English</span></button>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="التبديل إلى المظهر الفاتح">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text"><span class="ar">فاتح</span><span class="en">Light</span></span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="فتح القائمة" data-aria-ar="فتح القائمة" data-aria-en="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span><span class="ar">القائمة</span><span class="en">Menu</span></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title"><span class="ar">التطبيقات الستة</span><span class="en">Six apps</span></div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos">
+              <img src="../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">نصوص</span><span class="en">Nosos</span></strong>
+                <span class="drop-line"><span class="ar">المستندات</span><span class="en">Documents</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel">
+              <img src="../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">جداول</span><span class="en">Jadawel</span></strong>
+                <span class="drop-line"><span class="ar">الجداول الحسابية</span><span class="en">Spreadsheets</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7">
+              <img src="../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">شرائح</span><span class="en">Shara2e7</span></strong>
+                <span class="drop-line"><span class="ar">العروض التقديمية</span><span class="en">Presentations</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom">
+              <img src="../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">رسوم</span><span class="en">Rosoom</span></strong>
+                <span class="drop-line"><span class="ar">المخططات</span><span class="en">Diagrams</span></span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq">
+              <img src="../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">وثائق</span><span class="en">Wathaeq</span></strong>
+                <span class="drop-line"><span class="ar">ملفات PDF</span><span class="en">PDF Viewer</span></span>
+              </span>
+            </a><a class="dropdown-app" href="../bareed/" data-app-site="bareed">
+              <img src="../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong><span class="ar">بريد</span><span class="en">Bareed</span></strong>
+                <span class="drop-line"><span class="ar">البريد والتقويم</span><span class="en">Mail & Calendar</span></span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title"><span class="ar">المزيد</span><span class="en">More</span></div>
+          <div class="mobile-links">
+            <a href="../"><span><span class="ar">الرئيسية</span><span class="en">Home</span></span></a>
+            <a href="../web/">
+              <span><span class="ar">مكتب على الويب</span><span class="en">Maktab on the web</span></span>
+              <span class="nav-dev-tag"><span class="ar">قيد التطوير</span><span class="en">In development</span></span>
+            </a>
+            <a href="../downloads/"><span><span class="ar">التنزيل</span><span class="en">Downloads</span></span></a>
+            <a href="../help/"><span><span class="ar">المساعدة</span><span class="en">Help</span></span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <section class="hero">
+      <div class="container hero-single">
+        <span class="dev-pill"><span class="ar">قيد التطوير، غير متاح بعد</span><span class="en">In development, not open yet</span></span>
+        <h1><span class="ar">مكتب على الويب — حرّر في متصفحك وشارك مستندك.</span><span class="en">Maktab on the web — edit in your browser and share a document.</span></h1>
+        <p class="hero-lead"><span class="ar">افتح مستندًا أو جدولًا أو عرضًا أو مخططًا أو ملف <bdi class="ltr">PDF</bdi> مباشرة في المتصفح دون تثبيت شيء، وشارك وثيقة واحدة برابط محمي عندما تحتاج إلى مراجعة الآخرين. لا يمكن لأحد التسجيل بعد.</span><span class="en">Open a document, sheet, deck, diagram, or PDF right in your browser without installing anything, and share one document by link when others need to review it. Nobody can sign up yet.</span></p>
+        <ul class="hero-facts">
+          <li><span class="ar">لا حاجة للتثبيت لفتح الملفات</span><span class="en">Edit in a browser without installing</span></li>
+          <li><span class="ar">مشاركة مستندات لا تخزين سحابي</span><span class="en">Share documents, not a cloud drive</span></li>
+          <li><span class="ar">قيد التطوير، غير متاح بعد</span><span class="en">In development, not open yet</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section-band" id="browser-editors">
+      <div class="container feature-split">
+        <div class="feat-copy">
+          <span class="section-kicker"><span class="ar">تحرير في المتصفح</span><span class="en">Edit in your browser</span></span>
+          <h3><span class="ar">حرّر المستندات والجداول والشرائح والمخططات وملفات PDF دون تثبيت</span><span class="en">Edit documents, sheets, decks, diagrams, and PDFs without installing</span></h3>
+          <p><span class="ar">أسقط ملفك في المتصفح ليُفتح مباشرة على جهازك دون رفعه إلى الإنترنت. يمكنك تعديل نص <bdi class="ltr">DOCX</bdi> بالعربية والإنجليزية، وتحرير خلايا وصيغ <bdi class="ltr">XLSX</bdi>، وتعديل الشرائح والمخططات، وترتيب صفحات <bdi class="ltr">PDF</bdi> وتدويرها ثم حفظ نسخة جديدة.</span><span class="en">Drop a file into your browser to open it locally without uploading it. Edit bilingual DOCX paragraphs, adjust XLSX cells and formulas, update slides and diagrams, organize PDF pages, and save a copy.</span></p>
+          <ul class="feat-list">
+            <li><span class="ar">يدعم الكتابة العربية والإنجليزية والتنسيق والبحث في الملفات.</span><span class="en">Supports Arabic and English typing, formatting, and in-document search.</span></li>
+            <li><span class="ar">يحفظ تعديلاتك في الذاكرة إن توقف التبويب لتستعيدها فورًا.</span><span class="en">Keeps local edits in memory so you can recover your work if a session stops.</span></li>
+            <li><span class="ar">في ملفات <bdi class="ltr">PDF</bdi> الموقّعة: وجود توقيع في الملف لا يكفي لإثبات صحته ولا لإثبات أنه لم يُعدَّل.</span><span class="en">For signed PDFs: a signature alone doesn't establish its validity or tell you whether the file was modified.</span></li>
+          </ul>
+        </div>
+        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-nosos);">
+          <img data-shot="nosos" data-alt-ar="تحرير تقرير عربي وإنجليزي في نصوص" data-alt-en="Editing a bilingual report in Nosos" src="../img/nosos-ar-dark.webp" width="1280" height="800" loading="lazy" alt="تحرير تقرير عربي وإنجليزي في نصوص" />
+          <figcaption>
+            <span><span class="ar">نموذج التقرير نفسه الذي يعمل عليه «نصوص» على سطح المكتب والويب</span><span class="en">The same bilingual report workflow supported across desktop and web</span></span>
+            <span class="mono">DOCX · XLSX · PPTX · .drawio · PDF</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-base" id="presenter">
+      <div class="container feature-split flip">
+        <div class="feat-copy">
+          <span class="section-kicker"><span class="ar">وضع المقدّم</span><span class="en">Presenter mode</span></span>
+          <h3><span class="ar">اعرض الشرائح في نافذة للجمهور وتابع ملاحظاتك وحدك</span><span class="en">Present to an audience window while you read your notes</span></h3>
+          <p><span class="ar">تفتح «شرائح» على الويب نافذة عرض مستقلة للجمهور خالية تمامًا من أدوات التحرير وملاحظاتك، بينما تتحكّم من شاشتك بالملاحظات ومؤقّت العرض والشريحة القادمة.</span><span class="en">Shara2e7 on the web opens a clean audience window with zero editor tools or private notes, while your screen shows speaker notes, an elapsed timer, and the next slide.</span></p>
+          <ul class="feat-list">
+            <li><span class="ar">شاشة سوداء (<bdi class="ltr">B</bdi>) أو بيضاء (<bdi class="ltr">W</bdi>) مؤقتة، وقفز مباشر لرقم الشريحة.</span><span class="en">Blank the screen black (B) or white (W), or jump straight to any slide number.</span></li>
+            <li><span class="ar">يعمل مع أزرار أجهزة التقديم عن بُعد، ويتخطّى الشرائح المخفية تلقائيًا.</span><span class="en">Works with presentation clickers and skips hidden slides automatically.</span></li>
+          </ul>
+        </div>
+        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-shara2e7);">
+          <img data-shot="shara2e7" data-alt-ar="عرض شرائح نتائج الربع الثالث مع ملاحظات المتحدث" data-alt-en="Quarterly results slide deck with speaker notes" src="../img/shara2e7-ar-dark.webp" width="1280" height="800" loading="lazy" alt="عرض شرائح نتائج الربع الثالث مع ملاحظات المتحدث" />
+          <figcaption>
+            <span><span class="ar">شرائح النتائج وملاحظات المتحدث في «شرائح»</span><span class="en">Results deck and speaker notes in Shara2e7</span></span>
+            <span class="mono">Shara2e7 · Presenter</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-band" id="share-links">
+      <div class="container feature-split">
+        <div class="feat-copy">
+          <span class="section-kicker"><span class="ar">مشاركة مستند برابط</span><span class="en">Share a document by link</span></span>
+          <h3><span class="ar">شارك مستندًا واحدًا بصلاحية محددة وكلمة مرور وتاريخ انتهاء</span><span class="en">Share one document with access roles, a password, and an end date</span></h3>
+          <p><span class="ar">اختر من يقرأ أو يعلّق أو يحرّر، وأضف كلمة مرور أو رمز تحقق عبر البريد وتاريخ انتهاء للرابط. وفي وضع العرض فقط تُعرض الصفحات بعلامة مائية مع تعطيل التنزيل والطباعة والنسخ.</span><span class="en">Choose view, comment, or edit access, and protect links with a password, email verification code, and an end date. View-only links can add a watermark and disable download, print, and copy.</span></p>
+          <ul class="feat-list">
+            <li><span class="ar">«مكتب» مخصص لمشاركة المستندات لا للتخزين السحابي: ملفاتك تبقى على جهازك ولا تُنسخ إلا الوثيقة التي تختار مشاركتها.</span><span class="en">Maktab is for sharing documents, not a cloud drive: files stay on your device, and only a document you choose to share is copied.</span></li>
+            <li><span class="ar">التحرير الجماعي المباشر مع الآخرين قيد العمل ضمن هذه النسخة.</span><span class="en">Live editing together on a shared document is being built alongside the web version.</span></li>
+          </ul>
+        </div>
+        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-wathaeq);">
+          <img data-shot="wathaeq" data-alt-ar="عقد للمراجعة في تطبيق وثائق" data-alt-en="Contract ready for review in Wathaeq" src="../img/wathaeq-ar-dark.webp" width="1280" height="800" loading="lazy" alt="عقد للمراجعة في تطبيق وثائق" />
+          <figcaption>
+            <span><span class="ar">مراجعة العقود ومشاركتها بصلاحية محددة</span><span class="en">Reviewing and sharing contracts with controlled access</span></span>
+            <span class="mono">View · Comment · Edit</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-base" id="search">
+      <div class="container feature-split flip">
+        <div class="feat-copy">
+          <span class="section-kicker"><span class="ar">البحث بالعربية والإنجليزية</span><span class="en">Arabic & English search</span></span>
+          <h3><span class="ar">اعثر على أي كلمة في المستندات المشتركة بالعربية أو الإنجليزية</span><span class="en">Find a word across shared documents in Arabic or English</span></h3>
+          <p><span class="ar">ابحث في المستندات المصرح لك بالوصول إليها فقط، مع فهم صيغ الكلمات العربية وتصحيح الأخطاء الإملائية البسيطة («هل تقصد…؟») للانتقال مباشرة إلى الفقرة أو الخلية أو الشريحة أو الصفحة المطابقة.</span><span class="en">Search only the shared documents you are permitted to see, with Arabic word matching, typo suggestions (“Did you mean…?”), and jumps straight to the matching paragraph, cell, slide, shape, or page.</span></p>
+        </div>
+        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-jadawel);">
+          <img data-shot="jadawel" data-alt-ar="جدول مبيعات الفروع بالتاريخ الهجري في جداول" data-alt-en="Branch sales sheet with Hijri dates in Jadawel" src="../img/jadawel-ar-dark.webp" width="1280" height="800" loading="lazy" alt="جدول مبيعات الفروع بالتاريخ الهجري في جداول" />
+          <figcaption>
+            <span><span class="ar">تحديد النتيجة بالورقة والخلية أو الفقرة أو الصفحة</span><span class="en">Jump directly to the matching sheet and cell, paragraph, or page</span></span>
+            <span class="mono">AR / EN Search</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-band" id="templates">
+      <div class="container feature-split">
+        <div class="feat-copy">
+          <span class="section-kicker"><span class="ar">قوالب ثنائية اللغة</span><span class="en">Bilingual templates</span></span>
+          <h3><span class="ar">ابدأ عملك من قالب عربي وإنجليزي جاهز</span><span class="en">Start from a ready-made Arabic and English template</span></h3>
+          <p><span class="ar">بدل البدء من صفحة فارغة، اختر قالبًا جاهزًا ومفحوصًا وانسخه في مستند جديد تمامًا يخصّك وحدك:</span><span class="en">Instead of starting from a blank page, pick a clean bilingual template and create a fresh copy of your own:</span></p>
+          <ul class="feat-list">
+            <li><span class="ar">عقد خدمات مهنية في «نصوص»</span><span class="en">Professional Services Contract in Nosos</span></li>
+            <li><span class="ar">ميزانية مشروع سنوية في «جداول»</span><span class="en">Annual Project Budget in Jadawel</span></li>
+            <li><span class="ar">عرض تقديمي للمشروع في «شرائح»</span><span class="en">Project Pitch Deck in Shara2e7</span></li>
+            <li><span class="ar">مخطط تدفق إجراءات العمل في «رسوم»</span><span class="en">Process Workflow Flowchart in Rosoom</span></li>
+          </ul>
+        </div>
+        <figure class="shot-frame feat-media" style="--frame-accent: var(--app-rosoom);">
+          <img data-shot="rosoom" data-alt-ar="مخطط اعتماد العقود في تطبيق رسوم" data-alt-en="Contract approval flowchart in Rosoom" src="../img/rosoom-ar-dark.webp" width="1280" height="800" loading="lazy" alt="مخطط اعتماد العقود في تطبيق رسوم" />
+          <figcaption>
+            <span><span class="ar">مخطط تدفق عمل جاهز للبدء والتعديل</span><span class="en">Ready-to-adapt workflow template</span></span>
+            <span class="mono">Templates Gallery</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-base">
+      <div class="container">
+        <div class="dl-verify-bar">
+          <span><span class="ar">تطبيقات سطح المكتب الستة جاهزة للاستخدام اليوم على <bdi class="ltr">Windows</bdi> و<bdi class="ltr">macOS</bdi> و<bdi class="ltr">Linux</bdi>.</span><span class="en">All six desktop apps are ready to use today on Windows, macOS, and Linux.</span></span>
+          <a class="btn btn-primary btn-sm" href="../downloads/"><span class="ar">تنزيل تطبيقات سطح المكتب</span><span class="en">Download desktop apps</span></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="../">
+            <img src="../img/maktab.svg" alt="" width="32" height="32" />
+            <span class="ar">مكتب</span><span class="en">Maktab</span>
+          </a>
+          <p><span class="ar">ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على ملفاتك على جهازك دون حساب.</span><span class="en">Six desktop office apps by Hamza Labs in Arabic and English, opening files on your device with no account.</span></p>
+        </div>
+
+        <div class="footer-col">
+          <h3><span class="ar">التطبيقات</span><span class="en">Apps</span></h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/ar/" data-app-site="nosos"><span class="ar">نصوص — المستندات</span><span class="en">Nosos — Documents</span></a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel"><span class="ar">جداول — الجداول الحسابية</span><span class="en">Jadawel — Spreadsheets</span></a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7"><span class="ar">شرائح — العروض التقديمية</span><span class="en">Shara2e7 — Presentations</span></a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom"><span class="ar">رسوم — المخططات</span><span class="en">Rosoom — Diagrams</span></a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq"><span class="ar">وثائق — ملفات <bdi class="ltr">PDF</bdi></span><span class="en">Wathaeq — PDF Viewer</span></a></li>
+            <li><a href="../bareed/" data-app-site="bareed"><span class="ar">بريد — البريد والتقويم</span><span class="en">Bareed — Mail & Calendar</span></a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3><span class="ar">الويب والتنزيل</span><span class="en">Web & Downloads</span></h3>
+          <ul>
+            <li><a href="../web/"><span class="ar">مكتب على الويب — قيد التطوير</span><span class="en">Maktab on the web — In development</span></a></li>
+            <li><a href="../downloads/"><span class="ar">التنزيل لكل الأنظمة</span><span class="en">Downloads for all systems</span></a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" data-bareed-site rel="noopener noreferrer"><span class="ar">موقع تطبيق «بريد»</span><span class="en">Bareed website</span></a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3><span class="ar">المساعدة والمصدر</span><span class="en">Help & Source</span></h3>
+          <ul>
+            <li><a href="../help/"><span class="ar">الأسئلة والاختصارات</span><span class="en">Questions & shortcuts</span></a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span class="ar">الشفرة المصدرية على <bdi class="ltr">GitHub</bdi></span><span class="en">Source code on GitHub</span></a></li>
+            <li><span><span class="ar">رخصة <bdi class="ltr">MPL-2.0</bdi> مفتوحة المصدر</span><span class="en">MPL-2.0 open-source license</span></span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span><span class="ar">مختبرات حمزة — حزمة «مكتب». لا ملفات تتبّع ولا إعلانات.</span><span class="en">Hamza Labs — Maktab suite. No tracking, no ads.</span></span>
+        <span class="mono">maktab.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../site.js"></script>
+</body>
+</html>
