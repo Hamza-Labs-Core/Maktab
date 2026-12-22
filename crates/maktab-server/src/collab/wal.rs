@@ -865,6 +865,9 @@ impl RoomWalStore for InMemoryRoomWalStore {
         let bound = up_to_lsn.unwrap_or(u64::MAX);
         let mut out = Vec::new();
         for (&lsn, ch) in st.changes.range((after_lsn.saturating_add(1))..=bound) {
+            if ch.lsn != lsn {
+                return Err(WireErrorCode::CorruptCheckpoint);
+            }
             let intent_json = open_collab_payload_with_dek(
                 cipher_key,
                 ch.dek_id,

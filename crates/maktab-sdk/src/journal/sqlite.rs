@@ -344,9 +344,9 @@ impl SqliteJournal {
     }
 
     /// Verify inside a `BEGIN IMMEDIATE` transaction that no newer fenced writer has taken
-    /// over `scope`.
+    /// over `scope`. Takes `&active_leases` directly to avoid overlapping borrows with `tx`.
     fn verify_lease_fenced(
-        &self,
+        active_leases: &BTreeMap<JournalScope, (Uuid, u64)>,
         tx: &rusqlite::Transaction<'_>,
         scope: JournalScope,
     ) -> Result<(), JournalError> {
@@ -363,7 +363,7 @@ impl SqliteJournal {
             )
             .optional()
             .map_err(map_sqlite_err)?;
-        match (row, self.active_leases.get(&scope)) {
+        match (row, active_leases.get(&scope)) {
             (Some((Some(db_lease), db_fence)), Some((my_lease, my_fence))) => {
                 if db_lease != my_lease.to_string() || db_fence.max(0) as u64 != *my_fence {
                     return Err(JournalError::LeaseConflict);
@@ -600,7 +600,7 @@ impl OfflineJournal for SqliteJournal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_err)?;
         Self::check_not_revoked(&tx, scope)?;
-        self.verify_lease_fenced(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
         tx.execute(
             "INSERT INTO journal_docs \
                 (account_id, region, doc_id, epoch, committed_lsn, peer_id, peer_counter, max_engine_clock) \
@@ -787,7 +787,7 @@ impl OfflineJournal for SqliteJournal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_err)?;
         Self::check_not_revoked(&tx, scope)?;
-        self.verify_lease_fenced(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
         tx.execute(
             "INSERT INTO journal_docs \
                 (account_id, region, doc_id, epoch, committed_lsn, peer_id, peer_counter, max_engine_clock) \
@@ -839,7 +839,7 @@ impl OfflineJournal for SqliteJournal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_err)?;
         Self::check_not_revoked(&tx, scope)?;
-        self.verify_lease_fenced(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
         let row: Option<(i64, i64, Vec<u8>)> = tx
             .query_row(
                 "SELECT epoch, local_seq, entry_cipher FROM journal_outbox \
@@ -904,7 +904,7 @@ impl OfflineJournal for SqliteJournal {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_err)?;
-        self.verify_lease_fenced(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
         tx.execute(
             "DELETE FROM journal_outbox \
               WHERE account_id = ?1 AND region = ?2 AND doc_id = ?3 AND op_id = ?4",
@@ -944,7 +944,7 @@ impl OfflineJournal for SqliteJournal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_err)?;
         Self::check_not_revoked(&tx, scope)?;
-        self.verify_lease_fenced(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
         let cur_lsn: i64 = tx
             .query_row(
                 "SELECT committed_lsn FROM journal_docs \
@@ -1040,7 +1040,7 @@ impl OfflineJournal for SqliteJournal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_err)?;
         Self::check_not_revoked(&tx, scope)?;
-        self.verify_lease_fenced(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
         tx.execute(
             "INSERT INTO journal_docs \
                 (account_id, region, doc_id, epoch, committed_lsn, peer_id, peer_counter, \
@@ -1103,7 +1103,7 @@ impl OfflineJournal for SqliteJournal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_err)?;
         Self::check_not_revoked(&tx, scope)?;
-        self.verify_lease_fenced(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
         tx.execute(
             "INSERT OR REPLACE INTO journal_recovery_branches \
                 (account_id, region, doc_id, branch_id, old_epoch, created_at_ms, branch_cipher) \
@@ -1178,7 +1178,7 @@ impl OfflineJournal for SqliteJournal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_err)?;
         Self::check_not_revoked(&tx, scope)?;
-        self.verify_lease_fenced(&tx, scope)?;
+        Self::verify_lease_fenced(&self.active_leases, &tx, scope)?;
 
         let acc = scope.account_id.0.to_string();
         let reg = scope.region.as_str();

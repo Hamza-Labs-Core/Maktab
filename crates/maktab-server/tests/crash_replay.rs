@@ -1205,9 +1205,10 @@ fn full_compaction_fallback_with_production_pruning_enabled_recovers_exact_docum
     );
 
     // Pruning BEFORE any prior verified checkpoint (prev_checkpoint_id is None) MUST fail!
+    let fence = room.room().writer_fence;
     assert_eq!(
-        wal.prune_covered_changes(sc, 1),
-        Err(WireErrorCode::CorruptCheckpoint)
+        wal.prune_covered_changes(sc, fence, 1),
+        Err(WireErrorCode::DuplicateConflict)
     );
 
     let prod_cfg = CompactionConfig {
@@ -1220,8 +1221,8 @@ fn full_compaction_fallback_with_production_pruning_enabled_recovers_exact_docum
     assert_eq!(cp1.pruned_rows, 0);
     // Attempting to prune past prev.at_lsn (0) MUST be rejected!
     assert_eq!(
-        wal.prune_covered_changes(sc, 2),
-        Err(WireErrorCode::CorruptCheckpoint)
+        wal.prune_covered_changes(sc, fence, 2),
+        Err(WireErrorCode::DuplicateConflict)
     );
 
     commit(
@@ -2679,9 +2680,10 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
     let _ = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
 
     // 1. Pruning with prev_checkpoint_id IS NULL MUST fail in Postgres!
+    let fence1 = room.room().writer_fence;
     assert_eq!(
-        room.wal().prune_covered_changes(fx.scope, 1),
-        Err(WireErrorCode::CorruptCheckpoint)
+        room.wal().prune_covered_changes(fx.scope, fence1, 1),
+        Err(WireErrorCode::DuplicateConflict)
     );
 
     // 2. Full compaction at LSN 1 sets prev = genesis@0 -> pruning up_to=1 MUST fail!
@@ -2696,12 +2698,12 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
         )
         .unwrap();
     assert_eq!(
-        room.wal().prune_covered_changes(fx.scope, 1),
-        Err(WireErrorCode::CorruptCheckpoint)
+        room.wal().prune_covered_changes(fx.scope, fence1, 1),
+        Err(WireErrorCode::DuplicateConflict)
     );
 
-    // 3. Shallow epoch publish in Postgres rejects stale expected_head_lsn=0 when head_lsn=1,
-    //    then succeeds with exact head_lsn=1 and allows shallow-epoch pruning of epoch-1 WAL row!
+    // 3. Shallow epoch publish in Postgres succeeds with exact head_lsn=1 and allows
+    //    shallow-epoch pruning of epoch-1 WAL row under the new writer_fence!
     let cut_frontier = room.stamp().frontier;
     let shallow_res = room
         .compact_shallow(&OsRandom, cut_frontier)
@@ -2709,7 +2711,7 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
     assert_eq!(shallow_res.new_epoch, 2);
     let pruned = room
         .wal()
-        .prune_covered_changes(fx.scope, 1)
+        .prune_covered_changes(fx.scope, shallow_res.new_fence, 1)
         .expect("shallow-epoch exception permits pruning epoch < active.epoch covered by archived full checkpoint");
     assert_eq!(pruned, 1);
 }

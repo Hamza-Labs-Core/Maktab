@@ -127,7 +127,7 @@ fn derived_object_id(doc_id: DocumentId, epoch: u32, kind: CollabPayloadKind) ->
     ObjectId(Uuid::from_bytes(bytes))
 }
 
-fn build_context(
+struct PayloadContextParams {
     region: HomeRegion,
     dek_id: KeyId,
     tenant_id: TenantId,
@@ -136,16 +136,18 @@ fn build_context(
     epoch: u32,
     seq: u64,
     kind: CollabPayloadKind,
-) -> StandardContext {
+}
+
+fn build_context(params: PayloadContextParams) -> StandardContext {
     StandardContext {
-        region,
-        dek_id,
+        region: params.region,
+        dek_id: params.dek_id,
         scope: ObjectScope {
-            tenant_id,
-            workspace_id,
-            object_id: derived_object_id(doc_id, epoch, kind),
-            version: seq.max(1),
-            purpose: kind.purpose(),
+            tenant_id: params.tenant_id,
+            workspace_id: params.workspace_id,
+            object_id: derived_object_id(params.doc_id, params.epoch, params.kind),
+            version: params.seq.max(1),
+            purpose: params.kind.purpose(),
             schema_ver: STANDARD_SCHEMA_VER,
         },
     }
@@ -171,16 +173,16 @@ pub fn seal_collab_payload(
     let salt: [u8; SALT_BYTES] = salt_vec
         .try_into()
         .map_err(|_| CollabError::EntropyUnavailable)?;
-    let ctx = build_context(
-        key.region,
-        key.dek_id,
+    let ctx = build_context(PayloadContextParams {
+        region: key.region,
+        dek_id: key.dek_id,
         tenant_id,
         workspace_id,
         doc_id,
         epoch,
         seq,
         kind,
-    );
+    });
     seal(&ctx, &key.dek, &salt, plaintext).map_err(|_| CollabError::StorageFailed)
 }
 
@@ -201,8 +203,8 @@ pub fn open_collab_payload_with_dek(
     let dek = key.key_for(dek_id).ok_or(CollabError::CorruptInput {
         code: CorruptInputCode::DigestMismatch,
     })?;
-    let ctx = build_context(
-        key.region,
+    let ctx = build_context(PayloadContextParams {
+        region: key.region,
         dek_id,
         tenant_id,
         workspace_id,
@@ -210,7 +212,7 @@ pub fn open_collab_payload_with_dek(
         epoch,
         seq,
         kind,
-    );
+    });
     let plain = open(&ctx, dek, sealed).map_err(|_| CollabError::CorruptInput {
         code: CorruptInputCode::DigestMismatch,
     })?;

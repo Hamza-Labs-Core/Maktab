@@ -755,15 +755,15 @@ impl<J: OfflineJournal> SyncClient<J> {
                 self.committed_lsn = lsn;
 
                 // Prune matching local outbox batch ONLY when digest & payload coverage verify.
-                if let Some(local_entry) = self.outbox.iter().find(|e| e.op_id == pair.offer.op_id)
-                {
-                    if local_entry.digest == pair.offer.sha256
-                        && local_entry.digest == sha256_digest(&pair.raw)
-                    {
-                        self.journal
-                            .prune_outbox_entry(self.scope, pair.offer.op_id)?;
-                        self.outbox.retain(|e| e.op_id != pair.offer.op_id);
-                    }
+                let covered_local = self.outbox.iter().any(|e| {
+                    e.op_id == pair.offer.op_id
+                        && e.digest == pair.offer.sha256
+                        && e.digest == sha256_digest(&pair.raw)
+                });
+                if covered_local {
+                    self.journal
+                        .prune_outbox_entry(self.scope, pair.offer.op_id)?;
+                    self.outbox.retain(|e| e.op_id != pair.offer.op_id);
                 }
 
                 self.rebuild_speculative_live()?;

@@ -257,6 +257,7 @@ fn sqlite_wal_encrypted_journal_survives_restart_and_enforces_quota_and_tab_leas
     )
     .unwrap();
     echo_offer.lsn = Some(1);
+    echo_offer.actor = Some(sc.account_id);
     let echo_o = encode_frame(sc.doc_id, 1, 3, &FrameBody::Offer(echo_offer)).unwrap();
     let echo_u = encode_frame(sc.doc_id, 1, 4, &FrameBody::Update(b1.raw)).unwrap();
     reopened.on_server_binary(&echo_o, 1250, false).unwrap();
@@ -990,7 +991,8 @@ fn shared_idb_opfs_reopen_preserves_edits_and_coordinates_leases_and_gc() {
     );
     assert_eq!(j1.recover_unreferenced_opfs().unwrap(), 1);
     assert_eq!(opfs.file_count(), 1);
-    let lease2 = reg.claim_existing(sc.doc_id, peer1, 1, "tab2").unwrap();
+    let mut reg2 = PeerRegistry::new();
+    let lease2 = reg2.claim_existing(sc.doc_id, peer1, 1, "tab2").unwrap();
     let reopened = SyncClient::open(
         sc,
         Codec::LoroV1,
@@ -1108,6 +1110,7 @@ fn snapshot_install_barrier_buffers_later_pairs_and_rejects_stale_snapshot() {
     )
     .unwrap();
     o2.lsn = Some(2);
+    o2.actor = Some(r_origin.account_id);
     let f2o = encode_frame(sc.doc_id, 1, 2, &FrameBody::Offer(o2)).unwrap();
     let f2u = encode_frame(sc.doc_id, 1, 3, &FrameBody::Update(b2.raw)).unwrap();
     client.on_server_binary(&f2o, 1020, false).unwrap();
@@ -1204,6 +1207,7 @@ fn failed_remote_import_preserves_cursor_and_outbox_and_requests_resync() {
     )
     .unwrap();
     bad_offer.lsn = Some(1);
+    bad_offer.actor = Some(sc.account_id);
     let fo = encode_frame(sc.doc_id, 1, 2, &FrameBody::Offer(bad_offer)).unwrap();
     let fu = encode_frame(sc.doc_id, 1, 3, &FrameBody::Update(corrupt_raw)).unwrap();
     client.on_server_binary(&fo, 1020, false).unwrap();
@@ -1413,7 +1417,10 @@ fn sqlite_ungraceful_crash_restart_reopens_fresh_journal_instance() {
 
     let journal2 =
         SqliteJournal::open(&db_path, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
-    let lease2 = reg.claim_existing(sc.doc_id, peer1, 1, "reopened").unwrap();
+    let mut reg2 = PeerRegistry::new();
+    let lease2 = reg2
+        .claim_existing(sc.doc_id, peer1, 1, "reopened")
+        .unwrap();
     let c2 = SyncClient::open(
         sc,
         Codec::LoroV1,
@@ -2066,9 +2073,10 @@ fn three_real_sdk_clients_over_encoded_sockets_with_reconnects_converge_and_surv
     drop(c2);
     drop(c3);
 
+    let mut reg2 = PeerRegistry::new();
     for (idx, (db, sc, peer, ctr)) in peers.into_iter().enumerate() {
         let j = SqliteJournal::open(&db, test_cipher_key(), Arc::new(OsRandom), None).unwrap();
-        let lease = reg
+        let lease = reg2
             .claim_existing(sc.doc_id, peer, ctr, format!("reopen-{idx}"))
             .unwrap();
         let reopened = SyncClient::open(

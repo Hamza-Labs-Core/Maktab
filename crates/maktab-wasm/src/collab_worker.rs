@@ -606,7 +606,13 @@ mod tests {
         let mut echo_offer = OfferMetadata::from_parts(
             op1,
             PeerId(9),
-            Stamp::empty(Codec::LoroV1, COLLAB_SCHEMA_VERSION, 1),
+            Stamp {
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                epoch: 1,
+                vector: Vec::new(),
+                frontier: Vec::new(),
+            },
             b"{}".to_vec(),
             raw1.len(),
             dig1,
@@ -614,6 +620,7 @@ mod tests {
         )
         .unwrap();
         echo_offer.lsn = Some(1);
+        echo_offer.actor = Some(maktab_protocol::ActorId(Uuid::from_u128(9)));
         let echo_o = encode_frame(doc, 1, 3, &FrameBody::Offer(echo_offer)).unwrap();
         let echo_u = encode_frame(doc, 1, 4, &FrameBody::Update(raw1)).unwrap();
         assert!(bridge.on_binary_message(&echo_o, 1330).is_empty());
