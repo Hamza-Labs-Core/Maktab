@@ -558,6 +558,33 @@ pub fn WathaeqViewerView(
         let org_title = mk(&d, "div", "pdf-organizer-title", "");
         let org_list = mk(&d, "ul", "pdf-organizer-list", "pdfOrganizerList");
         attr(&org_list, "role", "list");
+        // Keep only the visible rows and a small margin rasterized, even for very long PDFs.
+        let rail = organizer.clone();
+        let rows = org_list.clone();
+        bag.on(&organizer, "scroll", move |_| {
+            let Some(first) = rows.first_element_child() else {
+                return;
+            };
+            let Some(second) = first.next_element_sibling() else {
+                return;
+            };
+            let top = first.get_bounding_client_rect().top();
+            let stride = second.get_bounding_client_rect().top() - top;
+            if stride <= 0.0 {
+                return;
+            }
+            let visible =
+                ((rail.get_bounding_client_rect().top() - top) / stride).max(0.0) as usize;
+            let start = pdf_viewer.with_untracked(|v| {
+                visible
+                    .saturating_sub(2)
+                    .min(v.pages().len().saturating_sub(9))
+            });
+            if pdf_viewer.with_untracked(|v| v.thumbnail_start != start) {
+                pdf_viewer.update(|v| v.thumbnail_start = start);
+                actions.render_pdf_tiles.with_value(|f| f());
+            }
+        });
         let _ = organizer.append_child(&org_title);
         let _ = organizer.append_child(&org_list);
 
@@ -875,27 +902,29 @@ pub fn WathaeqViewerView(
 
         // Effect C: organizer list items
         {
+            // Tile statistics change after each paint. Keep the focused page and its
+            // menu mounted until the actual organizer state changes.
+            let organizer_state = Memo::new(move |_| {
+                pdf_viewer.with(|v| {
+                    (
+                        v.can_organize(),
+                        v.active_slot,
+                        v.pages().to_vec(),
+                        v.total_pages() as usize,
+                        v.thumbnail_start,
+                    )
+                })
+            });
             Effect::new(move |_| {
                 let Some(d) = doc() else {
                     return;
                 };
                 let s = strings.get();
                 let loc = locale.get();
-                let (can_org, active_slot, pages, total) = pdf_viewer.with(|v| {
-                    (
-                        v.can_organize(),
-                        v.active_slot,
-                        v.pages().to_vec(),
-                        v.total_pages() as usize,
-                    )
-                });
-                let current = pages
-                    .iter()
-                    .position(|p| Some(p.slot) == active_slot)
-                    .unwrap_or(0);
+                let (can_org, active_slot, pages, total, start) = organizer_state.get();
                 let mut previews: std::collections::BTreeMap<_, _> = pages
                     .iter()
-                    .skip(current.saturating_sub(4))
+                    .skip(start)
                     .take(9)
                     .map(|p| {
                         let key = p.slot.to_hex();

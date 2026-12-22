@@ -49,6 +49,8 @@ pub enum LinkActivation {
 pub struct WathaeqViewerState {
     pub summary: Option<PdfDocumentSummary>,
     pub active_slot: Option<PageSlotId>,
+    /// First slot in the organizer's bounded window, independent of document navigation.
+    pub thumbnail_start: usize,
     pub active_index: Option<usize>,
     pub pending_page_index: Option<usize>,
     pub pending_page_slot: Option<PageSlotId>,
@@ -78,6 +80,7 @@ impl Default for WathaeqViewerState {
         Self {
             summary: None,
             active_slot: None,
+            thumbnail_start: 0,
             active_index: None,
             pending_page_index: None,
             pending_page_slot: None,
@@ -401,7 +404,7 @@ impl WathaeqViewerState {
         )
     }
 
-    /// Keep the current page and nearby organizer previews inside the same bounded queue.
+    /// Keep the visible organizer previews inside the same bounded queue.
     pub fn append_thumbnails(&self, tiles: &mut Vec<PdfTileRequest>) {
         let Some(summary) = self.summary.as_ref() else {
             return;
@@ -409,8 +412,7 @@ impl WathaeqViewerState {
         if tiles.is_empty() || self.is_locked() {
             return;
         }
-        let current = self.active_page_index().unwrap_or(0);
-        for page in self.pages().iter().skip(current.saturating_sub(4)).take(9) {
+        for page in self.pages().iter().skip(self.thumbnail_start).take(9) {
             if tiles.len() >= DEFAULT_MAX_QUEUED_TILES {
                 break;
             }

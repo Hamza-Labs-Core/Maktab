@@ -2850,9 +2850,9 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
 
 #pdfToolbar .tipw button { padding: 6px 9px; min-height: 34px; }
 #pdfToolbar .tipw button svg { width: 18px; height: 18px; }
-#pdfOrganizerList .pdf-org-item { position: relative; }
+#pdfOrganizerList .pdf-org-item { position: relative; min-height: 225px; justify-content: center; }
 #pdfOrganizerList .pdf-page-select { display: flex; flex-direction: column; gap: 6px; width: 100%; height: auto; }
-#pdfOrganizerList .pdf-thumbnail { width: 100%; max-width: 132px; height: auto; box-shadow: 0 2px 6px #0002; }
+#pdfOrganizerList .pdf-thumbnail { width: 100%; max-width: 132px; max-height: 160px; object-fit: contain; height: auto; box-shadow: 0 2px 6px #0002; }
 #pdfOrganizerList .pdf-thumbnail:not([data-painted]) { display: none; }
 #pdfOrganizerList .item-menu[open] { z-index: 2; padding: 4px; box-shadow: 0 3px 12px #0003; }
 #pdfOrganizerList .pdf-org-actions { flex-direction: column; align-items: stretch; }

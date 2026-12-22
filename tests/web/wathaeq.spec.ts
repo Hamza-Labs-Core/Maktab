@@ -565,6 +565,13 @@ for (const engine of [chromium, firefox, webkit]) {
 
     await openPdf(page, "arabic-rotated.pdf", arabicRotatedPdf);
     await page.locator('#wathaeqViewer[data-pdf-pages="12"]:not([data-pdf-tiles="0"])').waitFor();
+    const organizer = page.locator("#pdfOrganizer");
+    await organizer.locator('[data-page-index="0"] canvas[data-painted]').waitFor();
+    await organizer.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await organizer.locator('[data-page-index="11"] canvas[data-painted]').waitFor();
+    assert.ok(await organizer.locator("canvas").count() <= 9);
+    await organizer.evaluate(el => { el.scrollTop = 0; });
+    await organizer.locator('[data-page-index="0"] canvas[data-painted]').waitFor();
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-label"), "A-1");
     assert.equal(await page.locator("#wathaeqViewer").getAttribute("data-pdf-rotation"), "90");
 
