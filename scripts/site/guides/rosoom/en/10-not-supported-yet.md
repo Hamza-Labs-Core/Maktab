@@ -9,7 +9,7 @@ Rosoom does not have these features in this version.
 - **Open a file larger than 80 MB, or make more than 64 pages.**
 - **Rename or reorder pages.** You can add and delete them.
 - **Delete or reorder layers.** You can add, rename, hide and lock them.
-- **Choose the font, size or alignment of a label, or format a part of it.**
+- **Format only a part of a label.** Changes under [Text](04-change-properties.md#text) are for the whole label.
 - **Find and replace text in the diagram.**
 - **Flip shapes, or space them out evenly.**
 - **Edit the data stored with a shape.**

@@ -16,6 +16,8 @@ If the update fails, the bar says **Update failed.** Choose **Try again**.
 
 On Windows, open **Settings** > **Apps** > **Installed apps**, choose Jadawel and uninstall it. Your workbooks are not touched.
 
+The list of recent files stays on your computer. To delete it too, delete the folder `%LOCALAPPDATA%\Jadawel` after you uninstall. On macOS and Linux, if you remove Jadawel with Maktab Setup, **Delete my data** deletes the list.
+
 ## The app warns before it opens
 
 On macOS, the system may warn before the first launch. The archive is not signed for macOS.
@@ -34,6 +36,10 @@ A line at the bottom of the grid says why. See [Open and save](02-open-and-save.
 ## A sheet with Hijri dates does not open in Excel
 
 Excel may refuse a workbook that an older Jadawel saved after the **Hijri date** button was used. Open the workbook in Jadawel, change any cell, and save a new copy. The dates are kept in the copy.
+
+## A cell shows #SPILL!
+
+The formula needs more than one cell, and something is in the way: text, a merged cell, a table or the edge of the sheet. Clear those cells or move the formula. See [Formulas that fill more than one cell](03-enter-and-edit.md#formulas-that-fill-more-than-one-cell).
 
 ## Undo does not work
 

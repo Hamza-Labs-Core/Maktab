@@ -6,7 +6,7 @@ Shara2e7 saves PowerPoint files only, as `.pptx`. When a save would lose part of
 
 Press <kbd>Ctrl+S</kbd>, or click **Save** in the title bar. Shara2e7 writes to the open file. It writes the new version beside the file, checks it, and only then puts it in place of the old one.
 
-A new presentation has no file yet, and an OpenDocument file cannot be saved in its own format. For these, the **Save as .pptx** box opens.
+A new presentation has no file yet, and an OpenDocument file cannot be saved in its own format. For these, Shara2e7 asks where to save, as in [Save as](#save-as).
 
 A question opens first in these cases:
 
@@ -19,13 +19,15 @@ If the file cannot be replaced, a message says why. It can be read-only, open in
 
 ## Save as
 
-1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, or click **File** and then **Save as .pptx**.
-2. The **Save as .pptx** box shows a path. It is always `Presentation.pptx` in your Documents folder, also when you opened a file with another name.
-3. Type the name and folder you want, then press <kbd>Enter</kbd> or click **Save**.
+1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, or click **File** and then **Save as**.
+2. The window of your system for saving files appears. It suggests the name and folder of the open file. For a new presentation, it suggests `Presentation.pptx` in the folder you used last.
+3. Choose the name and folder, then save.
 
-The name must end in `.pptx`. **Save as** never replaces a file. If the path is taken, the line says **Save failed. Choose an unused .pptx path and check write access.** Type a new name in the box.
+If a file of that name is there, your system asks before it is replaced. If you leave out `.pptx`, it is added.
 
 After a save, the name in the title bar is the name of the new file, and <kbd>Ctrl+S</kbd> saves there.
+
+Some Linux desktops have no such window. There, a box asks for the path. Type a name that ends in `.pptx` and is not taken yet: the box never replaces a file.
 
 ## If a save was cut short
 
@@ -34,14 +36,13 @@ If the computer stops in the middle of a save, the file on the disk stays whole.
 ## Export a copy
 
 1. Click **Export** in the toolbar, or click **File** and then **Export a .pptx copy**.
-2. The box shows `Export.pptx` in your Documents folder. Change it if you want.
-3. Press <kbd>Enter</kbd> or click **Export**.
+2. Choose the name and folder in the window of your system. The copy needs a name other than that of the open file.
 
 Export writes a copy of the presentation as it is now. The presentation keeps its unsaved changes, and its name does not change.
 
 ## What a saved file loses
 
-A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation.
+A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation. Text keeps the names of its fonts for Latin, Arabic and East Asian letters, also when this computer does not have them.
 
 These are lost:
 

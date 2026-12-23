@@ -26,22 +26,74 @@ A draw.io file can fill in parts of a label. Where the label has `%project%`, fo
 
 ## Connect two shapes
 
-1. Choose **Curved connector** on the toolbar, or press <kbd>C</kbd>. A bar at the top of the canvas says *Choose a source port*.
-2. Click a source port on the first shape. The bar says *Choose a target port*.
-3. Click a target port on the second shape.
+1. Point at a shape. Its connection points show.
+2. Drag from a point to the other shape.
+3. Let go on a point to fix the line there, or anywhere else on the shape to let the line find the best side.
 
-A line joins the two shapes. It ends at the edge of a shape, not in the middle.
+The line stays attached when you move or resize a shape. The shape that the line will attach to is marked while you drag.
 
-Press <kbd>Esc</kbd> to leave the connect tool.
+- **From the selected shape.** Four arrows show around it when the pointer is close. Drag one to another shape, or click it to add a new shape on that side.
+- **On an empty place.** Let go there and a row of shapes shows. Choose one to add it, or press <kbd>Esc</kbd> to leave the end free.
+- **A level line.** Hold <kbd>Shift</kbd> while you drag to keep it level, upright or diagonal.
+- **With two shapes selected.** Press <kbd>C</kbd> to connect them.
+
+Choose **Connector** on the toolbar, or press <kbd>C</kbd>, to draw with two clicks: one on each shape. Press <kbd>Esc</kbd> to stop.
+
+### With the keyboard
+
+1. Press <kbd>Tab</kbd> or an arrow key until the first shape is selected.
+2. Press <kbd>C</kbd>.
+3. Choose the other shape with the arrow keys or <kbd>Tab</kbd>.
+4. Press <kbd>Enter</kbd>.
+
+## Attach, detach and reverse
+
+Click a line to select it. A filled end is attached to a shape. A hollow end is free.
+
+- Drag an end to another shape or point to attach it there, or to an empty place to detach it.
+- Beside **Arrowheads**, choose **Reverse** to swap the two ends.
+
+## Bend a line
+
+Click a line to select it. Small handles show where it can be bent.
+
+- **Add a bend.** Drag the line anywhere.
+- **Move a bend.** Drag it. It settles in line with the bends beside it. Hold <kbd>Shift</kbd> to keep the line level or upright.
+- **Remove a bend.** Double-click it, or click it and press <kbd>Delete</kbd>. A bend that you drag back in line goes away too.
+- **Move part of a right-angled line.** Drag that part sideways.
+
+Bends stay where you put them when a shape moves. A right-angled line without bends of yours finds its own way around other shapes.
+
+With the keyboard, press <kbd>Page Down</kbd> or <kbd>Page Up</kbd> to choose a part of the selected line, then move it with the arrow keys.
 
 ## Change a connector
 
 Click the line. The inspector shows its properties.
 
-- **Curved** and **Dashed** switch the line style.
-- Under **Arrowheads**, click **Start** or **End** to step through the heads: none, triangle, open, diamond and oval.
-- Under **Stroke**, pick a colour and type a **Width**.
-- Under **Connector label**, type the text on the line.
+- **Straight**, **Right-angled** and **Curved** choose how the line runs. The next connector you draw runs the same way.
+- **Rounded corners** rounds the corners of a line that is not curved.
+- **Line jumps** makes the line jump over the lines below it.
+- **Reset route** removes the bends you made.
+- Under **Arrowheads**, click **Start** or **End** and choose one of 35 heads. The numbers beside them set their size.
+- Under **Line**, pick a colour and a kind of dash, and type a **Width** and an **Opacity %**.
+
+The next connector you draw looks like the last one you changed.
+
+### Several connectors at once
+
+Hold <kbd>Shift</kbd> and click each line, or drag a box around them. Press <kbd>Ctrl+Shift+E</kbd> to select all connectors on the page. Then change the colour, width, dash, opacity, arrowheads or the way they run for all of them in one step. A value that is not the same for all is left empty.
+
+## Labels on a connector
+
+A line can have as many labels as you need.
+
+- **Write.** Select the line and start typing, or press <kbd>Enter</kbd>. Press <kbd>Enter</kbd> again to finish, or <kbd>Esc</kbd> to leave the text as it was.
+- **Add another.** Double-click the line where the label should go.
+- **Change.** Double-click the label.
+- **Move.** Drag the label along the line or away from it. Hold <kbd>Shift</kbd> to keep it on the line. The arrow keys move it one step at a time.
+- **Remove.** Click the label and press <kbd>Delete</kbd>.
+
+A label keeps its place along the line when the line changes.
 
 To go back to the **Select** tool, press <kbd>V</kbd>.
 

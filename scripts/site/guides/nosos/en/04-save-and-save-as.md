@@ -25,10 +25,12 @@ This works for Word files: `.docx` and `.docm`.
 ## Save As
 
 1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, click **File** and then **Save as…**, or click **Save as** in the **More** row.
-2. The **Save as** box shows a path. For a new document it is `Untitled.docx` in your Documents folder. For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
-3. Change the path if you want, then press <kbd>Enter</kbd> or click **Save**.
+2. Your system's own window opens and suggests a name. For a new document it is `Untitled.docx` in your Documents folder. For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
+3. Choose the folder and the name, then click **Save**. If you leave out the ending, Nosos adds `.docx`, or `.docm` when the document holds macros.
 
-**Save as** never replaces a file that already exists. If the path is taken, enter a new name in the same box. The name must end in `.docx`, or in `.docm` when the document holds macros.
+If there is already a file with that name, the system asks before it is replaced. **Cancel** changes nothing.
+
+On a Linux desktop that has no such window, Nosos asks for the path instead. There, it never replaces a file that already exists: enter another name.
 
 After **Save as**, the new file is the one you are editing. <kbd>Ctrl+S</kbd> saves over it from then on.
 
@@ -53,6 +55,15 @@ Saving or discarding removes the copy.
 ## If a save was cut short
 
 If the computer stops in the middle of a save, the file on the disk stays whole. If another version was left beside it, a notice gives its name the next time you open the document. Nosos tells you once and does not delete that version.
+
+## If the file can't take your changes
+
+A change can be refused when you save, because the file has no safe way to hold it. Nothing is written then, and the file stays as it was. The box **Save a copy of your work?** says why and offers a new file.
+
+1. Change the path if you want, then click **Save a copy**. The new file has all of your text. The box names what it lacks, such as the styles of the file or its macros.
+2. Your changes are still in the window. Undo the change that was refused to save into the file itself.
+
+The copy that Nosos keeps for a crash is made in the same way. If you restore one like that, a notice names what it lacks, and saving asks for a new name.
 
 ## What you cannot do
 

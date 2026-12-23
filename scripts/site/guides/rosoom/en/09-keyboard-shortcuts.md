@@ -19,9 +19,11 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+V</kbd> | Paste |
 | <kbd>Ctrl+D</kbd> | Duplicate |
+| <kbd>Ctrl+B</kbd>, <kbd>Ctrl+I</kbd>, <kbd>Ctrl+U</kbd> | Bold, italic, underline |
 | <kbd>Ctrl+G</kbd> | Group |
 | <kbd>Ctrl+Shift+G</kbd> | Ungroup |
 | <kbd>Ctrl+A</kbd> | Select all |
+| <kbd>Ctrl+Shift+E</kbd> | Select all connectors |
 | <kbd>Shift+F10</kbd> | Open the menu for the selection |
 | <kbd>F6</kbd> or <kbd>Alt+U</kbd> | Go to the update bar, when it is shown |
 | <kbd>Esc</kbd> | Close a menu or a dialog, and return to **Select** |
@@ -31,7 +33,11 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | Keys | What it does |
 | --- | --- |
 | <kbd>V</kbd> | Select tool |
-| <kbd>C</kbd> | Connect tool |
+| <kbd>C</kbd> | Connect tool. With two shapes selected, connect them |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Select the next or the previous shape or line |
+| <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Choose a part of the selected line |
+| Arrow keys | Move the selection. With <kbd>Shift</kbd>, by a larger step |
+| Any letter, or <kbd>Enter</kbd> | Write the label of the selected connector |
 | <kbd>R</kbd> | Insert rectangle |
 | <kbd>O</kbd> | Insert ellipse |
 | <kbd>D</kbd> | Insert diamond |
@@ -46,7 +52,7 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Alt+5</kbd> | Center vertically |
 | <kbd>Alt+6</kbd> | Align bottom |
 | <kbd>G</kbd> | Show or hide the grid |
-| <kbd>F2</kbd> | Rename the selected layer |
+| <kbd>F2</kbd> | Write the label of the selected connector, or rename the selected layer |
 | Mouse wheel | Zoom towards the pointer |
 | Middle or right button drag | Pan the view |
 | <kbd>Alt</kbd> + drag | Move a copy |

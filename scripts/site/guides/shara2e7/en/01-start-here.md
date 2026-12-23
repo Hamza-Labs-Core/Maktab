@@ -10,6 +10,10 @@ Shara2e7 is the presentation app of the Maktab suite. It opens PowerPoint (`.ppt
 
 Shara2e7 always opens in Arabic. To work in English, click **اللغة** (Language) in the title bar.
 
+## New presentation
+
+Press <kbd>Ctrl+N</kbd>, or click **File** and then **New presentation**. A new window opens with one blank 16:9 slide, in the language and the theme of the window you came from. The presentation you had open stays as it is.
+
 ## The window
 
 - **Title bar.** The app button, which lists the Maktab apps, **File**, **Save**, the name of the file, the saved state, the command field **Search or run a command…**, **Appearance**, **Language**, and **Minimize**, **Maximize**, **Close**.

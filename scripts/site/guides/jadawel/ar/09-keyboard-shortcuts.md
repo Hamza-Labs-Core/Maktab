@@ -7,13 +7,22 @@
 | المفاتيح | ما تفعله |
 | --- | --- |
 | <kbd>Ctrl+K</kbd> | فتح حقل الأوامر |
+| <kbd>Ctrl+N</kbd> | مصنف جديد |
+| <kbd>Ctrl+O</kbd> | فتح ملفات |
 | <kbd>Ctrl+S</kbd> | حفظ |
 | <kbd>Ctrl+Shift+S</kbd>، <kbd>F12</kbd> | حفظ باسم |
 | <kbd>Ctrl+F</kbd> | بحث في الورقة |
+| <kbd>Ctrl+H</kbd> | بحث واستبدال |
 | <kbd>Ctrl+Shift+L</kbd> | فرز وتصفية |
 | <kbd>Alt+F1</kbd> | إدراج مخطط |
+| <kbd>Ctrl+T</kbd> أو <kbd>Ctrl+L</kbd> | تنسيق كجدول، أو تغيير الجدول |
 | <kbd>Ctrl+B</kbd> | غامق |
 | <kbd>Ctrl+I</kbd> | مائل |
+| <kbd>Ctrl+U</kbd> | تسطير |
+| <kbd>Ctrl+5</kbd> | يتوسطه خط |
+| <kbd>Ctrl+1</kbd> | تنسيق رقم مخصص |
+| <kbd>Ctrl+Shift+7</kbd> | حدود خارجية |
+| <kbd>Ctrl+Shift+-</kbd> | بلا حدود |
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd> أو <kbd>Ctrl+Shift+Z</kbd> | إعادة |
 | <kbd>Ctrl+Shift+9</kbd> | صفحة بيضاء أو داكنة في المظهر الداكن |
@@ -44,6 +53,12 @@
 | <kbd>Ctrl+D</kbd> | تعبئة إلى الأسفل |
 | <kbd>Ctrl+R</kbd> | تعبئة إلى اليسار، أو إلى اليمين في الورقة التي تبدأ من اليسار |
 | <kbd>Delete</kbd> أو <kbd>Backspace</kbd> | مسح المحتوى |
+| <kbd>Ctrl+A</kbd> | تحديد الورقة كلها |
+| <kbd>Ctrl+Space</kbd> | تحديد العمود |
+| <kbd>Shift+Space</kbd> | تحديد الصف |
+| <kbd>Ctrl+9</kbd> | إخفاء الصفوف |
+| <kbd>Ctrl+0</kbd> | إخفاء الأعمدة |
+| مفتاح القائمة أو <kbd>Shift+F10</kbd> | فتح قائمة الأعمدة أو الصفوف المحددة |
 | <kbd>F2</kbd> | تحرير الخلية |
 | أي حرف | بدء الكتابة في الخلية |
 | <kbd>Esc</kbd> | إلغاء ما كتبته، أو إلغاء القص |
@@ -64,6 +79,7 @@
 | --- | --- |
 | <kbd>F3</kbd> أو <kbd>Enter</kbd> | النتيجة التالية |
 | <kbd>Shift+F3</kbd> أو <kbd>Shift+Enter</kbd> | النتيجة السابقة |
+| <kbd>Enter</kbd> في **استبدال بـ** | استبدال هذه النتيجة والانتقال إلى التالية |
 | <kbd>Esc</kbd> | إغلاق مربع البحث |
 | <kbd>Tab</kbd>، <kbd>Shift+Tab</kbd> | التنقل بين المربع وأزراره |
 

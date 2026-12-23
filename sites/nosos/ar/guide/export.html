@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>التصدير — دليل نصوص</title>
-  <meta name="description" content="يكتب التصدير المستند في ملف جديد. ولا يتغير الملف الذي فتحته. انقر تصدير في شريط الأدوات، أو شغّل تصدير… من حقل الأوامر أو من قائمة ملف. يعرض مربع تصدير…" />
+  <meta name="description" content="يكتب التصدير المستند في ملف جديد. ولا يتغير الملف الذي فتحته. انقر تصدير في شريط الأدوات، أو شغّل تصدير… من حقل الأوامر أو من قائمة ملف. تظهر نافذة الحفظ…" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="التصدير — دليل نصوص" />
-  <meta property="og:description" content="يكتب التصدير المستند في ملف جديد. ولا يتغير الملف الذي فتحته. انقر تصدير في شريط الأدوات، أو شغّل تصدير… من حقل الأوامر أو من قائمة ملف. يعرض مربع تصدير…" />
+  <meta property="og:description" content="يكتب التصدير المستند في ملف جديد. ولا يتغير الملف الذي فتحته. انقر تصدير في شريط الأدوات، أو شغّل تصدير… من حقل الأوامر أو من قائمة ملف. تظهر نافذة الحفظ…" />
   <meta property="og:image" content="https://nosos.hamzalabs.dev/img/og-nosos-ar.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -193,7 +193,9 @@
 <h1 id="التصدير">التصدير</h1>
 <p>يكتب التصدير المستند في ملف جديد. ولا يتغير الملف الذي فتحته.</p>
 <h2 id="تصدير-نسخة">تصدير نسخة <a class="guide-anchor" href="#تصدير-نسخة" aria-label="رابط هذا القسم: تصدير نسخة">#</a></h2>
-<ol><li>انقر <strong>تصدير</strong> في شريط الأدوات، أو شغّل <strong>تصدير…</strong> من حقل الأوامر أو من قائمة <strong>ملف</strong>.</li><li>يعرض مربع <strong>تصدير</strong> مسارًا. غيّره إن أردت.</li><li>اختر الصيغة: <code dir="ltr">.docx</code> أو <code dir="ltr">.md</code> أو <code dir="ltr">.html</code> أو <code dir="ltr">.txt</code>. يتغير امتداد المسار مع اختيارك.</li><li>اضغط <kbd>Enter</kbd> أو انقر <strong>تصدير</strong>.</li></ol>
+<ol><li>انقر <strong>تصدير</strong> في شريط الأدوات، أو شغّل <strong>تصدير…</strong> من حقل الأوامر أو من قائمة <strong>ملف</strong>.</li><li>تظهر نافذة الحفظ الخاصة بنظامك. اختر المجلد واكتب الاسم.</li><li>اختم الاسم بالصيغة التي تريدها: <code dir="ltr">.docx</code> أو <code dir="ltr">.md</code> أو <code dir="ltr">.html</code> أو <code dir="ltr">.txt</code>. ويمكنك أيضًا اختيار نوع الملف إذا كانت في النافذة قائمة للأنواع.</li><li>انقر <strong>حفظ</strong>.</li></ol>
+<p>إذا وُجد ملف بالاسم نفسه، يسألك النظام قبل استبداله. و<strong>إلغاء</strong> لا يغيّر شيئًا.</p>
+<p>في سطح مكتب لينكس ليست فيه هذه النافذة، يطلب نصوص المسار بدلًا منها، ومعه زر لكل صيغة. وهناك لا يستبدل ملفًا موجودًا أبدًا: اكتب اسمًا آخر.</p>
 <h2 id="الصيغ">الصيغ <a class="guide-anchor" href="#الصيغ" aria-label="رابط هذا القسم: الصيغ">#</a></h2>
 <div class="guide-table"><table><thead><tr><th scope="col">الاختيار</th><th scope="col">نوع الملف</th><th scope="col">ما تحصل عليه</th></tr></thead><tbody>
 <tr><td><code dir="ltr">.docx</code></td><td>ملف <bdi dir="ltr">Word</bdi></td><td>المستند، كما في <strong>حفظ باسم</strong></td></tr>
@@ -201,9 +203,9 @@
 <tr><td><code dir="ltr">.html</code></td><td>صفحة ويب</td><td>النص في صفحة ويب</td></tr>
 <tr><td><code dir="ltr">.txt</code></td><td>نص عادي</td><td>النص فقط</td></tr>
 </tbody></table></div>
-<p>لا يستبدل نصوص ملفًا موجودًا أبدًا. اختر اسمًا جديدًا.</p>
+<p>إذا لم تكتب امتدادًا، يُكتب ملف <bdi dir="ltr">Word</bdi>.</p>
 <h2 id="انتبه">انتبه <a class="guide-anchor" href="#انتبه" aria-label="رابط هذا القسم: انتبه">#</a></h2>
-<ul><li>التصدير بصيغة <code dir="ltr">.docx</code> مثل <strong>حفظ باسم</strong>: يصبح الملف الجديد هو المفتوح أمامك، وفيه يحفظ <kbd>Ctrl+S</kbd> بعد ذلك. وإذا كانت في المستند وحدات ماكرو، يجب أن ينتهي الاسم بـ <code dir="ltr">.docm</code>.</li><li>تصدير النص (<code dir="ltr">.md</code> أو <code dir="ltr">.html</code> أو <code dir="ltr">.txt</code>) لا يحفظ عملك. وتبقى تغييراتك غير محفوظة. استخدم <kbd>Ctrl+S</kbd> للحفظ. راجع <a href="save-and-save-as">الحفظ وحفظ باسم</a>.</li><li>لا يمكنك التصدير إلى مجلد برنامج نصوص. اختر مجلد المستندات أو مجلدًا آخر.</li><li>ألوان الصفحة للشاشة فقط. الصفحة الداكنة لا تغيّر ما تصدّره. راجع <a href="settings-and-themes#الصفحة-الداكنة">الإعدادات والمظاهر</a>.</li></ul>
+<ul><li>التصدير بصيغة <code dir="ltr">.docx</code> مثل <strong>حفظ باسم</strong>: يصبح الملف الجديد هو المفتوح أمامك، وفيه يحفظ <kbd>Ctrl+S</kbd> بعد ذلك. وإذا كانت في المستند وحدات ماكرو، يُكتب بصيغة <code dir="ltr">.docm</code>.</li><li>تصدير النص (<code dir="ltr">.md</code> أو <code dir="ltr">.html</code> أو <code dir="ltr">.txt</code>) لا يحفظ عملك. وتبقى تغييراتك غير محفوظة. استخدم <kbd>Ctrl+S</kbd> للحفظ. راجع <a href="save-and-save-as">الحفظ وحفظ باسم</a>.</li><li>لا يمكنك التصدير إلى مجلد برنامج نصوص. اختر مجلد المستندات أو مجلدًا آخر.</li><li>ألوان الصفحة للشاشة فقط. الصفحة الداكنة لا تغيّر ما تصدّره. راجع <a href="settings-and-themes#الصفحة-الداكنة">الإعدادات والمظاهر</a>.</li></ul>
         </article>
         <nav class="guide-steps" aria-label="السابق / التالي"><a class="guide-prev" rel="prev" href="move-through-the-document"><span>السابق</span><strong>التنقل في المستند</strong></a><a class="guide-next" rel="next" href="settings-and-themes"><span>التالي</span><strong>الإعدادات والمظاهر</strong></a></nav>
       </div>

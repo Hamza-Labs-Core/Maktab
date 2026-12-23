@@ -13,7 +13,7 @@ In the dark appearance you can still work on a white page. Choose **White page**
 
 Jadawel does not remember the appearance. The next time you start it, it is light again.
 
-The colours you gave your cells stay in the file. Saved and exported files do not change with the appearance or the page.
+The colors you gave your cells stay in the file. Saved and exported files do not change with the appearance or the page.
 
 You can also run **Switch dark / light appearance** from the command field.
 
@@ -52,4 +52,4 @@ Press <kbd>Ctrl+K</kbd>. The command field lists the commands, with a shortcut w
 
 ## About Jadawel
 
-Choose **File** > **About Jadawel**, or run **About Jadawel** from the command field. The window shows the version, the licence and **Check for updates**. Choose **Close**.
+Choose **File** > **About Jadawel**, or run **About Jadawel** from the command field. The window shows the version, the license and **Check for updates**. Choose **Close**.
