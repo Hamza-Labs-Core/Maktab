@@ -4,7 +4,8 @@
 
 Press <kbd>Ctrl+S</kbd>, click **Save** in the title bar, or click **File** and then **Save**.
 
-- The new file is written in full beside the old one, then it takes the place of the old one. If saving fails, the old file stays as it was.
+- The new file is written in full beside the old one and checked, then it takes the place of the old one. If saving fails, the old file stays as it was.
+- If another program changes the file at the very moment of the save, its version is kept beside the file. A notice gives its name.
 - Only the paragraphs you changed are written. Pictures, headers, footers, notes, comments, tracked changes, styles and everything else in the file stay as they were.
 - Nothing is written when there is nothing to save.
 
@@ -18,7 +19,8 @@ This works for Word files: `.docx` and `.docm`.
 - the file is an `.odt` file. The lock button in the status bar is named **Not a Word file. Your work is saved to a new file**;
 - the file is read-only for you, or it is a temporary copy, such as a mail attachment;
 - the file changed on disk since you opened it. Nosos tells you, so that neither version is lost;
-- the file is open in another program. Close it there and try again, or save under a new name.
+- the file is open in another program. Close it there and try again, or save under a new name;
+- the file has more than one name on the disk (a hard link), or properties that a save cannot keep.
 
 ## Save As
 
@@ -47,6 +49,10 @@ While a document has unsaved changes, Nosos keeps a copy of it in its own folder
 - **Later** closes the box. The work is offered again next time.
 
 Saving or discarding removes the copy.
+
+## If a save was cut short
+
+If the computer stops in the middle of a save, the file on the disk stays whole. If another version was left beside it, a notice gives its name the next time you open the document. Nosos tells you once and does not delete that version.
 
 ## What you cannot do
 

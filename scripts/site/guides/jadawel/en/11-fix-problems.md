@@ -39,9 +39,9 @@ Excel may refuse a workbook that an older Jadawel saved after the **Hijri date**
 
 Jadawel keeps up to 128 steps or 16 MiB of history. When the limit is passed, the line *Undo unavailable* appears at the bottom of the grid.
 
-## Something is missing in the saved copy
+## Something is missing in the saved file
 
-Jadawel does not keep everything of an Excel file. Go back to the original file, and read [What the saved copy leaves out](02-open-and-save.md#what-the-saved-copy-leaves-out).
+Jadawel does not keep everything of an Excel file. Go back to the original file, and read [What a saved file loses](02-open-and-save.md#what-a-saved-file-loses).
 
 ## The sheet is cut off
 

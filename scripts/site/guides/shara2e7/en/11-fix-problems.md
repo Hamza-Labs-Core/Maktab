@@ -51,6 +51,7 @@ A line says **Unable to preview this slide**. Shara2e7 could not draw that slide
 ## Shara2e7 does not save
 
 - **Save failed. Choose an unused .pptx path and check write access.** The name is taken, it does not end in `.pptx`, or you cannot write in that folder. Type another path.
+- **Could not save. Check that the file is still there and writable. Close it in other programs or save a copy.** The open file could not be replaced. Your changes are still in the window.
 - **Cannot save inside the application installation folder because updates replace it.** Choose your Documents folder or another one.
 - **The presentation is still loading.** Wait a moment, then press <kbd>Ctrl+S</kbd> again.
 

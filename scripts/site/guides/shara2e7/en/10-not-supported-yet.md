@@ -4,9 +4,8 @@ These things do not work in this version of Shara2e7.
 
 ## Files
 
-- **Everything of the original in the saved file.** A saved file loses layouts, themes, fonts, animations, comments and more, most of it without a message. Read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses) before you work on a file that matters.
+- **Everything of the original in the saved file.** A saved file loses layouts, themes, fonts, animations, comments and more. Shara2e7 lists them before it saves. Read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses) before you work on a file that matters.
 - **Saving in formats other than `.pptx`.** You can open `.pptx` and `.odp` files. You can save only `.pptx`.
-- **Saving over a file.** Every save writes a new file. See [Save and export](07-save-and-export.md#a-save-never-replaces-a-file).
 - **Files over 32 MB.** They do not open.
 - **More than 512 slides.** Such a presentation opens for reading only.
 

@@ -18,26 +18,38 @@ If you have unsaved changes, Rosoom asks: *Discard unsaved changes and open temp
 
 If Rosoom cannot read the file, your diagram stays as it was. A message says: *Could not open “name”. The current diagram is unchanged.* A file larger than 80 MB is not opened.
 
+## Save
+
+Press <kbd>Ctrl+S</kbd>, or choose **File** > **Save**. Rosoom writes the whole diagram, with all its pages, to the open file. It writes the new version beside the file, checks it, and only then puts it in place of the old one.
+
+A new diagram has no file yet, so the **Save as · .drawio** dialog opens.
+
+Rosoom asks before it saves in two cases:
+
+- **The file would lose something.** The question names it. See [What can be lost](#what-can-be-lost).
+- **Another program changed the file after you opened it.** Replacing the file discards those changes.
+
+**Save a copy** keeps the file and asks for a new name. **Replace anyway** writes over the file. **Cancel** goes back.
+
+If the file cannot be replaced, a message says why. It can be read-only, open in another program or have more than one name on the disk. Save a copy instead.
+
+### After an interrupted save
+
+If the computer stops during a save, Rosoom tells you the next time you open the file. It asks once. **Open it** opens the other version, **Delete it** removes it, and **Keep it** leaves it beside your file.
+
 ## Save as
 
-Saving writes the whole diagram, with all its pages, to a new `.drawio` file. An existing file is never replaced, so each save needs a new name.
-
-1. Press <kbd>Ctrl+S</kbd>, or choose **File** > **Save as**.
+1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, or choose **File** > **Save as**.
 2. The **Save as · .drawio** dialog shows a path that ends in `diagram.drawio`. Keep it if no file has that name, or type a new one.
 3. Choose **Save**.
 
-Rosoom does not save inside its own program folder.
+**Save as** never replaces a file. Rosoom does not save inside its own program folder.
 
 ### What can be lost
 
-Rosoom writes your changes into the draw.io file you opened, and keeps nearly everything else. Two things can be lost:
+Rosoom writes your changes into the draw.io file you opened, and keeps everything else, also the parts it does not show.
 
-- **Variables and settings of the whole file** are always lost, and no message tells you. These are, for example, a value that fills in `%project%` on every page, the print scale and embedded fonts.
-- **The formatting of a label** can be lost when you change its words. Bold parts, colours, lists and links then become plain text. The dialog warns you: *Edited labels that could not keep their formatting will be saved as plain text, without inline styles or embedded links. Choose a new path.*
-
-For some draw.io files the dialog also says: *This copy flattens groups, omits metadata and simplifies styles. Choose a new path.*
-
-Your original file does not change. Keep it until you have checked the new one.
+Only **the formatting of a label** can be lost, when you change its words. Bold parts, colours, lists and links then become plain text. <kbd>Ctrl+S</kbd> asks first: *The text you edited will lose its formatting.*
 
 ## Export a copy
 
