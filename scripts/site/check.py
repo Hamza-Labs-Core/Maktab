@@ -419,7 +419,18 @@ def check_showcase_frames(page, width, dpr, file_widths):
             img = page.locator(selector)
             box, name = img.evaluate("""async img => {
               img.loading = 'eager';
-              await img.decode();
+              // Decoding also fails when the page picks another file meanwhile. Only a
+              // picture that has finished loading with nothing in it is broken.
+              for (const end = performance.now() + 10000; ;) {
+                const src = img.currentSrc;
+                try {
+                  await img.decode();
+                  if (src === img.currentSrc) break;
+                } catch (e) {
+                  if (img.complete && !img.naturalWidth || performance.now() > end) throw e;
+                }
+                await new Promise(requestAnimationFrame);
+              }
               const rect = img.getBoundingClientRect();
               const frame = img.closest('figure').getBoundingClientRect();
               const top = img.closest('section').getBoundingClientRect().top;
