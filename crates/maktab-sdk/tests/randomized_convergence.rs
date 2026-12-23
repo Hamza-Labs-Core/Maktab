@@ -3613,6 +3613,20 @@ fn review_loss_room() -> (Harness, EntityId) {
 
 #[test]
 fn review_loss_missing_tail_reopens_at_proven_checkpoint_and_resyncs() {
+    replay_with_gaps(2, &[2]);
+}
+
+#[test]
+fn replay_surviving_row_after_gap() {
+    replay_with_gaps(3, &[2]);
+}
+
+#[test]
+fn replay_surviving_rows_after_two_gaps() {
+    replay_with_gaps(5, &[2, 4]);
+}
+
+fn replay_with_gaps(head: u64, gaps: &[i64]) {
     let (mut h, p) = review_loss_room();
     h.clients[1]
         .client
@@ -3620,42 +3634,45 @@ fn review_loss_missing_tail_reopens_at_proven_checkpoint_and_resyncs() {
         .unwrap()
         .persist_local_checkpoint()
         .unwrap();
-    let origin = h.origin_for(0, ActionSource::UserEdit);
-    h.clients[0]
-        .client
-        .as_mut()
-        .unwrap()
-        .apply_local_edit(
-            origin,
-            Intent::TextInsert {
-                target: p,
-                pos: 0,
-                text: "word".into(),
-            },
-        )
-        .unwrap();
-    h.reach_quiet_point_and_assert(1, true);
-    assert_eq!(h.clients[1].client.as_ref().unwrap().committed_lsn(), 2);
-    assert_eq!(
-        rusqlite::Connection::open(&h.clients[1].db_path)
+    let mut expected = String::new();
+    for lsn in 2..=head {
+        let origin = h.origin_for(0, ActionSource::UserEdit);
+        let text = lsn.to_string();
+        h.clients[0]
+            .client
+            .as_mut()
             .unwrap()
-            .execute("DELETE FROM journal_remote_tail WHERE lsn = 2", [])
-            .unwrap(),
-        1
-    );
+            .apply_local_edit(
+                origin,
+                Intent::TextInsert {
+                    target: p,
+                    pos: expected.len() as u32,
+                    text: text.clone(),
+                },
+            )
+            .unwrap();
+        expected.push_str(&text);
+        h.reach_quiet_point_and_assert(lsn as usize, true);
+    }
+    assert_eq!(h.clients[1].client.as_ref().unwrap().committed_lsn(), head);
+    let db = rusqlite::Connection::open(&h.clients[1].db_path).unwrap();
+    for gap in gaps {
+        assert_eq!(
+            db.execute("DELETE FROM journal_remote_tail WHERE lsn = ?1", [gap])
+                .unwrap(),
+            1
+        );
+    }
+    drop(db);
     h.restart_client(1);
     assert_eq!(h.clients[1].client.as_ref().unwrap().committed_lsn(), 1);
-    h.reach_quiet_point_and_assert(2, true);
+    h.reach_quiet_point_and_assert(6, true);
+    h.restart_client(1);
+    let client = h.clients[1].client.as_ref().unwrap();
+    assert_eq!(client.committed_lsn(), head);
     assert_eq!(
-        h.clients[1]
-            .client
-            .as_ref()
-            .unwrap()
-            .project_committed()
-            .unwrap()
-            .plain_text(p)
-            .as_deref(),
-        Some("word")
+        client.project_committed().unwrap().plain_text(p),
+        Some(expected)
     );
 }
 

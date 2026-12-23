@@ -686,14 +686,31 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         row: &CommittedRemoteRow,
         prune_op_id: Option<OperationId>,
     ) -> Result<(), JournalError> {
-        let cur_lsn = {
+        let (cur_lsn, existing) = {
             let guard = self.idb.inner.lock().unwrap_or_else(|p| p.into_inner());
             self.ensure_not_revoked_and_fenced(&guard, scope)?;
-            guard
+            let doc = guard
                 .docs
                 .get(&Self::doc_key(scope))
-                .map_or(0, |d| d.committed_lsn)
+                .ok_or(JournalError::CorruptStorage)?;
+            (doc.committed_lsn, doc.remote_tail.get(&row.lsn).cloned())
         };
+        if let Some((epoch, reference)) = &existing {
+            let bytes = read_verified(&self.opfs, reference)?;
+            let plain = open_journal_blob(
+                &self.cipher_key,
+                scope,
+                *epoch,
+                JournalRecordKind::RemoteTail,
+                row.lsn,
+                &bytes,
+            )?;
+            let stored: CommittedRemoteRow =
+                serde_json::from_slice(&plain).map_err(|_| JournalError::CorruptStorage)?;
+            if *epoch != row.epoch || &stored != row {
+                return Err(JournalError::CorruptStorage);
+            }
+        }
         if row.lsn <= cur_lsn {
             if let Some(op_id) = prune_op_id {
                 self.prune_outbox_entry(scope, op_id)?;
@@ -703,18 +720,22 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
         if row.lsn != cur_lsn + 1 {
             return Err(JournalError::CorruptStorage);
         }
-        let plain = serde_json::to_vec(row).map_err(|_| JournalError::CryptoFailed)?;
-        let sealed = seal_journal_blob(
-            &self.cipher_key,
-            self.rng.as_ref(),
-            scope,
-            row.epoch,
-            JournalRecordKind::RemoteTail,
-            row.lsn,
-            &plain,
-        )?;
-        let path = self.alloc_opfs_path(scope, "remote");
-        let obj_ref = write_immutable_verified(&mut self.opfs, path, &sealed)?;
+        let obj_ref = if let Some((_, reference)) = &existing {
+            reference.clone()
+        } else {
+            let plain = serde_json::to_vec(row).map_err(|_| JournalError::CryptoFailed)?;
+            let sealed = seal_journal_blob(
+                &self.cipher_key,
+                self.rng.as_ref(),
+                scope,
+                row.epoch,
+                JournalRecordKind::RemoteTail,
+                row.lsn,
+                &plain,
+            )?;
+            let path = self.alloc_opfs_path(scope, "remote");
+            write_immutable_verified(&mut self.opfs, path, &sealed)?
+        };
         self.check_idb_commit_fault()?;
 
         let pruned_old = {
@@ -724,6 +745,9 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
                 .docs
                 .entry(Self::doc_key(scope))
                 .or_insert_with(|| IdbDocRecord::new(scope));
+            if rec.committed_lsn != cur_lsn || rec.remote_tail.get(&row.lsn) != existing.as_ref() {
+                return Err(JournalError::CorruptStorage);
+            }
             rec.epoch = row.epoch;
             rec.committed_lsn = row.lsn;
             rec.remote_tail.insert(row.lsn, (row.epoch, obj_ref));

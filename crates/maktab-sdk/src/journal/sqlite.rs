@@ -1152,19 +1152,6 @@ impl OfflineJournal for SqliteJournal {
         row: &CommittedRemoteRow,
         prune_op_id: Option<OperationId>,
     ) -> Result<(), JournalError> {
-        let plain = serde_json::to_vec(row).map_err(|_| JournalError::CryptoFailed)?;
-        let sealed = seal_journal_blob(
-            &self.cipher_key,
-            self.rng.as_ref(),
-            scope,
-            row.epoch,
-            JournalRecordKind::RemoteTail,
-            row.lsn,
-            &plain,
-        )?;
-        let sealed_len = sealed.len();
-        self.check_quota(sealed_len)?;
-
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1186,6 +1173,37 @@ impl OfflineJournal for SqliteJournal {
             .map_err(map_sqlite_err)?
             .unwrap_or(0);
         let cur = cur_lsn.max(0) as u64;
+        // A repaired gap can expose an already persisted suffix. Authenticate
+        // each survivor before advancing the cursor or pruning a local echo.
+        let existing: Option<(i64, Vec<u8>)> = tx
+            .query_row(
+                "SELECT epoch, row_cipher FROM journal_remote_tail
+             WHERE account_id=?1 AND region=?2 AND doc_id=?3 AND lsn=?4",
+                params![
+                    scope.account_id.0.to_string(),
+                    scope.region.as_str(),
+                    scope.doc_id.0.to_string(),
+                    row.lsn as i64
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        if let Some((epoch, cipher)) = &existing {
+            let plain = open_journal_blob(
+                &self.cipher_key,
+                scope,
+                row.epoch,
+                JournalRecordKind::RemoteTail,
+                row.lsn,
+                cipher,
+            )?;
+            let stored: CommittedRemoteRow =
+                serde_json::from_slice(&plain).map_err(|_| JournalError::CorruptStorage)?;
+            if *epoch != i64::from(row.epoch) || &stored != row {
+                return Err(JournalError::CorruptStorage);
+            }
+        }
         if row.lsn <= cur {
             if let Some(op_id) = prune_op_id {
                 tx.execute(
@@ -1224,20 +1242,42 @@ impl OfflineJournal for SqliteJournal {
             ],
         )
         .map_err(map_sqlite_err)?;
-        tx.execute(
-            "INSERT INTO journal_remote_tail \
+        let added = if existing.is_none() {
+            let plain = serde_json::to_vec(row).map_err(|_| JournalError::CryptoFailed)?;
+            let sealed = seal_journal_blob(
+                &self.cipher_key,
+                self.rng.as_ref(),
+                scope,
+                row.epoch,
+                JournalRecordKind::RemoteTail,
+                row.lsn,
+                &plain,
+            )?;
+            let sealed_len = sealed.len();
+            if self.quota_bytes.is_some_and(|limit| {
+                self.used_bytes_cache.saturating_add(sealed_len as u64) > limit
+            }) {
+                return Err(JournalError::QuotaExhausted);
+            }
+
+            tx.execute(
+                "INSERT INTO journal_remote_tail \
                 (account_id, region, doc_id, lsn, epoch, row_cipher) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                scope.account_id.0.to_string(),
-                scope.region.as_str(),
-                scope.doc_id.0.to_string(),
-                row.lsn as i64,
-                i64::from(row.epoch),
-                sealed,
-            ],
-        )
-        .map_err(map_sqlite_err)?;
+                params![
+                    scope.account_id.0.to_string(),
+                    scope.region.as_str(),
+                    scope.doc_id.0.to_string(),
+                    row.lsn as i64,
+                    i64::from(row.epoch),
+                    sealed,
+                ],
+            )
+            .map_err(map_sqlite_err)?;
+            sealed_len
+        } else {
+            0
+        };
         if let Some(op_id) = prune_op_id {
             tx.execute(
                 "DELETE FROM journal_outbox \
@@ -1252,7 +1292,7 @@ impl OfflineJournal for SqliteJournal {
             .map_err(map_sqlite_err)?;
         }
         tx.commit().map_err(map_sqlite_err)?;
-        self.refresh_used_bytes_best_effort(sealed_len);
+        self.refresh_used_bytes_best_effort(added);
         Ok(())
     }
 

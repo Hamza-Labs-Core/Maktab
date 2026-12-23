@@ -1092,6 +1092,53 @@ export class BrowserIndexedDbOpfsJournal {
     });
   }
 
+  // Restoring a gap may encounter an intact suffix. Reuse its authenticated
+  // object only when the operation, epoch, position and contents all match.
+  async appendCommittedRemoteAtomic(scope, row) {
+    row = structuredClone(row);
+    const scopeKey = scopeKeyOf(scope);
+    return this._withDocMutationLock(scopeKey, async () => {
+      const peek = this.db.transaction(["docs", "remote_tail"], "readonly");
+      const [doc, existing] = await Promise.all([
+        idbReq(peek.objectStore("docs").get(scopeKey)),
+        idbReq(peek.objectStore("remote_tail").get([scopeKey, row.lsn])),
+      ]);
+      this._verifyFencedInTx(doc, scopeKey);
+      if (row.epoch !== doc.epoch || !Number.isSafeInteger(row.lsn) ||
+          row.lsn <= (doc.checkpointLsn ?? 0) || row.lsn > doc.committedLsn + 1) {
+        throw new JournalError("CorruptStorage", "invalid remote position");
+      }
+      if (existing) {
+        const sealed = await this._readBlob(existing.objRef);
+        const plain = await openBlob(this.cryptoKey, scope, row.epoch, "remote", row.lsn, sealed);
+        if (existing.epoch !== row.epoch ||
+            canonicalEntry(JSON.parse(new TextDecoder().decode(plain))) !== canonicalEntry(row)) {
+          throw new JournalError("DuplicateConflict", "remote position already has different content");
+        }
+      }
+      const objRef = existing?.objRef ?? await this._writeBlob(this._allocFileName("remote"),
+        await sealBlob(this.cryptoKey, scope, row.epoch, "remote", row.lsn,
+          new TextEncoder().encode(JSON.stringify(row))));
+      const tx = this.db.transaction(["docs", "remote_tail"], "readwrite");
+      const done = idbTxDone(tx);
+      done.catch(() => {});
+      const docs = tx.objectStore("docs");
+      const tail = tx.objectStore("remote_tail");
+      const current = await idbReq(docs.get(scopeKey));
+      this._verifyFencedInTx(current, scopeKey);
+      const prior = await idbReq(tail.get([scopeKey, row.lsn]));
+      if (current.epoch !== row.epoch || current.committedLsn !== doc.committedLsn ||
+          prior?.objRef.path !== existing?.objRef.path) {
+        tx.abort();
+        throw new JournalError("CorruptStorage", "remote position changed during replay");
+      }
+      if (!prior) tail.add({ scopeKey, epoch: row.epoch, lsn: row.lsn, objRef });
+      current.committedLsn = Math.max(current.committedLsn, row.lsn);
+      docs.put(current);
+      await done;
+    });
+  }
+
   async saveCommittedCheckpointAtomic(scope, atLsn, checkpoint, assignedPeer = null) {
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
@@ -1401,6 +1448,7 @@ export class BrowserIndexedDbOpfsJournal {
 
     tailRows.sort((a, b) => a.lsn - b.lsn);
     const remoteTail = [];
+    let verifiedLsn = committedCheckpoint ? doc.checkpointLsn : 0;
     for (const row of tailRows) {
       const { bytes: sealed, discoveredBackend } = await this._readBlobWithDiscovery(row.objRef);
       const plain = await openBlob(this.cryptoKey, scope, row.epoch, "remote", row.lsn, sealed);
@@ -1410,7 +1458,12 @@ export class BrowserIndexedDbOpfsJournal {
           objRef: { ...row.objRef, backend: discoveredBackend },
         });
       }
-      remoteTail.push(JSON.parse(new TextDecoder().decode(plain)));
+      const entry = JSON.parse(new TextDecoder().decode(plain));
+      if (entry.epoch !== doc.epoch || entry.lsn !== row.lsn || row.epoch !== entry.epoch) {
+        throw new JournalError("CorruptStorage", "remote row metadata mismatch");
+      }
+      if (entry.lsn === verifiedLsn + 1) verifiedLsn++;
+      remoteTail.push(entry);
     }
 
     branchRows.sort((a, b) => a.createdAtMs - b.createdAtMs);
@@ -1496,7 +1549,7 @@ export class BrowserIndexedDbOpfsJournal {
     return {
       scope: doc.scope,
       epoch: doc.epoch,
-      committedLsn: doc.committedLsn,
+      committedLsn: verifiedLsn,
       peer: doc.peer,
       peerCounter: doc.peerCounter,
       maxEngineClock: doc.maxEngineClock,

@@ -50,6 +50,17 @@ self.onmessage = async (event) => {
     } else if (op === "acquireLease") {
       const fence = await journal.acquireWriterLease(args.scope, args.leaseId);
       result = { fence };
+    } else if (op === "remote") {
+      await journal.appendCommittedRemoteAtomic(args.scope, args.row);
+    } else if (op === "dropRows") {
+      const tx = journal.db.transaction(["remote_tail"], "readwrite");
+      const scope = args.scope;
+      const key = scope.accountId + "|" + scope.region + "|" + scope.docId;
+      for (const lsn of args.gaps) tx.objectStore("remote_tail").delete([key, lsn]);
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = reject;
+      });
     } else if (op === "appendOutbox") {
       journal.failNextIdbCommit = Boolean(args.failNextIdbCommit);
       const ref = await journal.appendOutboxAtomic(
@@ -1626,7 +1637,7 @@ test(
 );
 
 for (const backend of ["opfs", "indexeddb-blobs"]) {
-  for (const scenario of ["incomplete branch", "append collision", "reapply collision", "late reset"]) {
+  for (const scenario of ["incomplete branch", "append collision", "reapply collision", "late reset", "tail gaps"]) {
     test(`review loss: ${scenario} on ${backend}`, async t => {
       const origin = await serveHarness(t);
       const browser = await chromium.launch();
@@ -1645,6 +1656,27 @@ for (const backend of ["opfs", "indexeddb-blobs"]) {
       };
       await ok("open", { key: Array(32).fill(7), options: { forceBackend: backend } });
       await ok("acquireLease", { leaseId: "writer" });
+      if (scenario === "tail gaps") {
+        await ok("saveCheckpoint", { atLsn: 1, checkpoint: { epoch: 1, snapshot: "base" } });
+        const rows = [2, 3, 4, 5].map(lsn => ({ lsn, epoch: 1, opId: String(lsn), raw: [lsn] }));
+        for (const row of rows) await ok("remote", { row });
+        for (const gaps of [[2], [2, 4]]) {
+          await ok("dropRows", { gaps });
+          assert.equal((await ok("loadDoc")).committedLsn, 1);
+          for (const row of rows) {
+            if (!gaps.includes(row.lsn)) {
+              const conflict = await call("remote", { row: { ...row, raw: [99] } });
+              assert.equal(conflict.error.code, "DuplicateConflict");
+            }
+            await ok("remote", { row });
+          }
+          await ok("gcOrphans");
+          const doc = await ok("loadDoc");
+          assert.equal(doc.committedLsn, 5);
+          assert.deepEqual(doc.remoteTail, rows);
+        }
+        return;
+      }
       const entry = { epoch: 1, peer: 7, peerCounter: 1, localSeq: 1, opId: "one", text: "kept" };
       const counters = { peerCounter: 1, maxEngineClock: 1 };
       await ok("appendOutbox", { entry, ...counters });

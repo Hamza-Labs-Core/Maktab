@@ -5812,3 +5812,53 @@ fn d5_oversized_non_splittable_intent_rejected_before_journaling_both_engines() 
         );
     }
 }
+
+#[test]
+fn replay_survivors_must_match_before_advancing_the_cursor() {
+    fn check(mut journal: impl OfflineJournal) {
+        let scope = test_scope(831);
+        journal
+            .acquire_writer_lease(scope, Uuid::from_u128(44))
+            .unwrap();
+        let row = CommittedRemoteRow {
+            lsn: 1,
+            epoch: 1,
+            op_id: maktab_protocol::OperationId(Uuid::from_u128(12)),
+            raw: vec![1, 2, 3],
+        };
+        journal
+            .append_committed_remote_and_prune_outbox_atomic(scope, &row, None)
+            .unwrap();
+        journal
+            .save_doc_meta(scope, 1, 0, PeerId(22), 0, 0)
+            .unwrap();
+        let mut conflict = row.clone();
+        conflict.raw.push(4);
+        assert_eq!(
+            journal.append_committed_remote_and_prune_outbox_atomic(scope, &conflict, None),
+            Err(JournalError::CorruptStorage)
+        );
+        assert_eq!(journal.load_doc(scope).unwrap().unwrap().committed_lsn, 0);
+        journal
+            .append_committed_remote_and_prune_outbox_atomic(scope, &row, None)
+            .unwrap();
+        let state = journal.load_doc(scope).unwrap().unwrap();
+        assert_eq!(state.committed_lsn, 1);
+        assert_eq!(state.remote_tail, vec![row]);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    check(
+        SqliteJournal::open(
+            dir.path().join("replay.sqlite"),
+            test_cipher_key(),
+            Arc::new(OsRandom),
+            None,
+        )
+        .unwrap(),
+    );
+    check(IndexedDbOpfsJournal::new(
+        InMemoryOpfs::new(None),
+        test_cipher_key(),
+        Arc::new(OsRandom),
+    ));
+}
