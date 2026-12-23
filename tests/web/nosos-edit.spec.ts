@@ -32,6 +32,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await openFile(page, "outline.docx", docx(paragraph("First") + paragraph(body) + paragraph("Last")));
     await rich(page);
     await overlay(page).focus();
+    // The engine looks the first paragraph up. Until it is here there is no end to go to.
+    await at(page, 0, "First");
     await selectEnd(page);
     await page.keyboard.press("ArrowDown");
     await at(page, 1);
