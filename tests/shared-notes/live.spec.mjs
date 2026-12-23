@@ -559,3 +559,138 @@ for (const engine of [chromium, firefox, webkit]) {
     },
   );
 }
+
+async function retryPair(t, engine, failWrites = 0) {
+  const server = await host({ failWrites });
+  t.after(() => server.close());
+  const browser = await engine.launch();
+  t.after(() => browser.close());
+  const a = await browser.newPage(),
+    b = await browser.newPage();
+  if (failWrites) {
+    // Hold acknowledgements while the UI queues a second edit against
+    // temporary IDs. The worker and its real journal keep running.
+    await b.addInitScript(() => {
+      const Native = window.Worker;
+      window.Worker = class extends Native {
+        constructor(...args) {
+          super(...args);
+          const held = [];
+          this.addEventListener("message", (event) => {
+            if (!window.holdReplies) return;
+            event.stopImmediatePropagation();
+            held.push(event.data);
+            if (event.data.retryEdit) window.retryReady = true;
+          });
+          window.releaseReplies = () => {
+            window.holdReplies = false;
+            for (const data of held.splice(0))
+              this.dispatchEvent(new MessageEvent("message", { data }));
+          };
+        }
+      };
+    });
+  }
+  const synced = (page, text) =>
+    page.waitForFunction(
+      (expected) => {
+        const status = document.querySelector("#sharedStatus");
+        return (
+          status?.dataset.state === "synced" &&
+          status.dataset.pending === "0" &&
+          document.querySelector("#editorSurface").value === expected
+        );
+      },
+      text,
+      { timeout: 24000 },
+    );
+  for (const [i, page] of [a, b].entries()) {
+    page.setDefaultTimeout(10000);
+    await page.goto(server.links[i]);
+    await synced(page, "");
+  }
+  const area = b.locator("#editorSurface");
+  await area.click();
+  return { server, a, b, area, synced };
+}
+
+for (const engine of [chromium, firefox, webkit]) {
+  for (const failures of [1, 2]) {
+    test(
+      engine.name() +
+        " keeps a queued replacement and warns until saved after " +
+        failures +
+        " write failures",
+      { timeout: 60000 },
+      async (t) => {
+        const { a, b, area, synced } = await retryPair(t, engine, failures);
+        const warns = () =>
+          b.evaluate(
+            () =>
+              !window.dispatchEvent(
+                new Event("beforeunload", { cancelable: true }),
+              ),
+          );
+        assert.equal(await warns(), false);
+        await b.evaluate(() => {
+          window.holdReplies = true;
+        });
+        await b.keyboard.insertText("x");
+        await b.waitForFunction(() => window.retryReady);
+        await area.selectText();
+        await b.keyboard.insertText("y");
+        assert.equal(await warns(), true);
+        await b.evaluate(() => window.releaseReplies());
+        const retry = b.locator('#sharedStatus[data-state="retry"] button');
+        for (let attempt = 0; attempt < failures; attempt++) {
+          await retry.waitFor();
+          assert.equal(await area.inputValue(), "y");
+          assert.equal(
+            await warns(),
+            true,
+            "unsaved text must block navigation",
+          );
+          if (engine === chromium && attempt === 0) {
+            const dialog = b.waitForEvent("dialog");
+            await b.evaluate(() => {
+              setTimeout(() => location.reload(), 0);
+            });
+            const prompt = await dialog;
+            assert.equal(prompt.type(), "beforeunload");
+            await prompt.dismiss();
+            assert.equal(await area.inputValue(), "y");
+          }
+          await retry.click();
+        }
+        await Promise.all([synced(a, "y"), synced(b, "y")]);
+        assert.equal(
+          await warns(),
+          false,
+          "a durable edit no longer needs a warning",
+        );
+        await b.reload({ waitUntil: "domcontentloaded" });
+        await synced(b, "y");
+        assert.equal(await area.inputValue(), "y");
+      },
+    );
+  }
+  test(
+    engine.name() +
+      " lets a slow commit finish after a deadline and resets backoff",
+    { timeout: 75000 },
+    async (t) => {
+      const { server, a, b, synced } = await retryPair(t, engine);
+      server.delayOffers(3, 7500);
+      // Both edits should time out once, then succeed on the second socket.
+      // The first commit must reset the wait before the next offer.
+      let text = "";
+      for (const word of ["one", " two"]) {
+        const count = server.connections(3);
+        await b.keyboard.insertText(word);
+        text += word;
+        await Promise.all([synced(a, text), synced(b, text)]);
+        assert.equal(server.connections(3), count + 1);
+      }
+    },
+  );
+}

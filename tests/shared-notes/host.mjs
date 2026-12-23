@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { WebSocketServer } from "ws";
 
-export async function host() {
+export async function host({ failWrites = 0 } = {}) {
   if (process.env.MAKTAB_LOCAL_SHARED !== "1")
     throw Error("Local sharing is disabled");
   const room = spawn("target/debug/examples/shared_room", [], {
@@ -16,6 +16,7 @@ export async function host() {
   });
   await once(room, "spawn");
   const sockets = new Map();
+  const latency = new Map();
   const silent = new WeakMap();
   const connections = new Map();
   const blocked = new Set();
@@ -56,6 +57,25 @@ export async function host() {
       return res
         .writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
         .end(html);
+    if (req.url === "/journal.mjs" && failWrites) {
+      // Only the second test writer fails, and only with an actual pending
+      // edit. Use the real journal fault just before its IDB transaction.
+      const hook = `
+        let failures=${Number(failWrites)};
+        const proto=BrowserIndexedDbOpfsJournal.prototype;
+        const save=proto.saveCommittedCheckpointAtomic;
+        proto.saveCommittedCheckpointAtomic=function(scope,lsn,cp,peer){
+          if(scope.accountId==="3" && failures && JSON.parse(cp.saved).outbox.length) {
+            failures--;
+            this.failNextIdbCommit=true;
+          }
+          return save.call(this,scope,lsn,cp,peer);
+        };
+      `;
+      return res
+        .writeHead(200, { "Content-Type": mime.mjs })
+        .end(readFileSync(assets.get(req.url), "utf8") + hook);
+    }
     if (!assets.has(req.url)) return res.writeHead(404).end();
     res
       .writeHead(200, { "Content-Type": mime[req.url.split(".").pop()] })
@@ -84,11 +104,25 @@ export async function host() {
       sockets.set(id, socket);
       connections.set(id, (connections.get(id) ?? 0) + 1);
       send(id, "open");
+      let timer;
+      const held = [];
       socket.on("message", (bytes, binary) => {
         if (!binary || sockets.get(id) !== socket) return socket.close();
-        if (silent.get(socket) !== "both") send(id, "frame", Array.from(bytes));
+        if (silent.get(socket) === "both") return;
+        // Delay the OFFER (kind 3) and everything following it in order.
+        if (timer || (latency.has(id) && bytes[3] === 3)) {
+          held.push(Array.from(bytes));
+          timer ??= setTimeout(() => {
+            timer = undefined;
+            if (sockets.get(id) === socket)
+              for (const frame of held.splice(0)) send(id, "frame", frame);
+          }, latency.get(id));
+          return;
+        }
+        send(id, "frame", Array.from(bytes));
       });
       socket.on("close", () => {
+        clearTimeout(timer);
         if (sockets.get(id) === socket) {
           sockets.delete(id);
           send(id, "close");
@@ -114,6 +148,9 @@ export async function host() {
     links: [...tickets].map(
       ([ticket, id]) => origin + "/#" + id + "/" + ticket,
     ),
+    delayOffers(id, ms) {
+      latency.set(id, ms);
+    },
     silence(id, mode) {
       silent.set(sockets.get(id), mode);
     },

@@ -107,6 +107,23 @@ async function openNote(id, ticket) {
     composing = false,
     latest = null,
     failed = false;
+  // The shell tracks exports of local files. For this shared note a
+  // durable browser checkpoint is enough to survive navigation, even offline.
+  let savedRevision = 0,
+    retryPending = false;
+  function beforeLeave(event) {
+    if (
+      !area.isConnected ||
+      document.querySelector("#docFilename")?.textContent !== filename
+    )
+      return;
+    event.stopImmediatePropagation();
+    if (failed || composing || retryPending || savedRevision !== seq) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  }
+  window.addEventListener("beforeunload", beforeLeave, true);
   const send = (message) => worker.postMessage(message);
   const { remoteCursor } = await import("./cursor.mjs");
   const drawCursor = remoteCursor(area, 5 - id);
@@ -196,6 +213,7 @@ async function openNote(id, ticket) {
       return;
     }
     if (data.retryEdit) {
+      retryPending = true;
       show("retry");
       return;
     }
@@ -204,6 +222,8 @@ async function openNote(id, ticket) {
       fail();
       return;
     }
+    savedRevision = data.revision;
+    if (savedRevision === seq) retryPending = false;
     latest = data;
     update(data);
   };
@@ -279,6 +299,7 @@ async function openNote(id, ticket) {
       document.querySelector("#docFilename")?.textContent !== filename
     ) {
       drawCursor(null);
+      window.removeEventListener("beforeunload", beforeLeave, true);
       worker.terminate();
       sharedStyle.remove();
       status.remove();

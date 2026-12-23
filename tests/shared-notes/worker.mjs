@@ -3,6 +3,9 @@ import init, { Replica } from "./replica.js";
 import { BrowserIndexedDbOpfsJournal } from "./journal.mjs";
 
 let replica, journal, scope, socket, ticket, id;
+const initialCommitWait = 6000;
+const maxCommitWait = 30000;
+let commitWait = initialCommitWait;
 let needsSave = false,
   heartbeat,
   pendingDeadline,
@@ -52,18 +55,21 @@ async function publish(responses = [], persist = true) {
     }
   }
   if (needsSave) return;
+  // WELCOME proves connectivity, not delivery. Carry the longer wait across
+  // reconnects until the outstanding batch is actually acknowledged.
+  if (!view.pending) commitWait = initialCommitWait;
   if (socket?.readyState === WebSocket.OPEN) {
     const offers = JSON.parse(replica.flush());
     // A new batch can leave only after the previous batch has cleared.
     // Sustained typing with healthy acknowledgements must not reconnect.
-    if (offers.length) pendingDeadline = performance.now() + 6000;
+    if (offers.length) pendingDeadline = performance.now() + commitWait;
     for (const frame of [...responses, ...offers])
       socket.send(Uint8Array.from(frame));
   }
   // Presence and pongs cannot acknowledge an edit. Keep the deadline
   // independent of incoming traffic and further typing.
   if (!view.pending || !socket) pendingDeadline = null;
-  else pendingDeadline ??= performance.now() + 6000;
+  else pendingDeadline ??= performance.now() + commitWait;
   postMessage({
     ...view,
     commandError,
@@ -109,10 +115,9 @@ function connect() {
           enqueue(async () => {
             if (socket !== ws) return;
             const now = performance.now();
-            if (
-              ws.readyState !== WebSocket.OPEN ||
-              (pendingDeadline && now >= pendingDeadline)
-            ) {
+            const overdue = pendingDeadline && now >= pendingDeadline;
+            if (overdue) commitWait = Math.min(maxCommitWait, commitWait * 2);
+            if (ws.readyState !== WebSocket.OPEN || overdue) {
               await disconnect(ws);
               return;
             }
@@ -193,6 +198,13 @@ async function applyCommands() {
 onmessage = ({ data: m }) =>
   enqueue(async () => {
     if (m.kind === "retire") {
+      // The UI has replaced these IDs, but commands sent before that
+      // acknowledgement may still be waiting for a failed snapshot to save.
+      // Materialize their references before releasing the mapping.
+      for (const command of commands) {
+        if (command.kind === "edit")
+          command.ids = command.ids.map((id) => pendingIds.get(id) ?? id);
+      }
       for (const id of m.ids) pendingIds.delete(id);
       return;
     }
