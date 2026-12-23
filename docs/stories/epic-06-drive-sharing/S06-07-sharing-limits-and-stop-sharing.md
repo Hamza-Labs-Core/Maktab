@@ -3,7 +3,7 @@
 | Field | Plan |
 |---|---|
 | Epic | 6 · Sharing and collaboration |
-| Status | Planned · P0 |
+| Status | Server and native SDK in review · P0 |
 | Dependencies | S06-01, S06-02, S05-02 |
 | Design | [Sharing only](../../spec/03-sharing-only.md) |
 
@@ -23,11 +23,31 @@
 
 ## Tests and acceptance
 
-- [ ] Two simultaneous shares at 9 documents leave exactly 10.
-- [ ] 25 MB is accepted. One byte more is refused before it is stored.
-- [ ] Documents shared with me, trashed documents and signing records do not count.
-- [ ] Lowering a limit removes nothing and blocks only new sharing.
-- [ ] Stop sharing with a full disk, a lost connection or a crash at any step never leaves the owner without the latest version.
-- [ ] After Stop sharing, old links, invites and open editors lose access at once.
-- [ ] Sharing again within 30 days works, and earlier links stay off.
-- [ ] Every message exists in Arabic and English.
+- [x] Two simultaneous shares at 9 documents leave exactly 10.
+- [x] 25 MB is accepted. One byte more is refused before it is stored.
+- [x] Documents shared with me, trashed documents and signing records do not count.
+- [x] Lowering a limit removes nothing and blocks only new sharing.
+- [x] Stop sharing with a full disk, a lost connection or a crash at any step never leaves the owner without the latest version.
+- [x] After Stop sharing, old links, invites and open editors lose access at once.
+- [x] Sharing again within 30 days works, and earlier links stay off.
+- [x] Every message exists in Arabic and English.
+
+## Implementation and checks
+
+Sharing starts disabled. The server reads document and byte limits from
+`sharing_settings`. The initial file limit is 25,000,000 bytes. The original
+file is measured separately from the other parts of a version.
+
+The native SDK requires a new destination. It syncs the copy, publishes it
+without overwriting an existing file and checks the bytes read back from
+disk. If the server reply is lost, keep the local file and check the sharing
+status. A newer document revision or a room with edits beyond the sealed
+version leaves sharing active. The publisher must bind a live version to its
+room epoch and log position using `shared_frontier`.
+
+- `sharing_limits` covers simultaneous first versions, count exclusions,
+  lowered settings, upload boundaries, rollback, stale saves, session fencing
+  and restoring a document without restoring earlier grants.
+- `crash_replay` checks that two editor sockets close on revocation.
+- The native SDK's `shared_document` tests inject save errors, interruptions
+  and lost replies and check messages in both languages.

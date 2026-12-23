@@ -25,6 +25,8 @@ pub mod quota;
 pub mod search;
 pub mod share_blob;
 pub mod share_gateway;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sharing;
 pub mod template_sanitize;
 mod template_seed;
 pub mod templates;
@@ -89,6 +91,7 @@ pub struct DriveError {
     pub retry_after_secs: Option<u64>,
     /// Why a file could not become a template: said to the person in both languages.
     pub refusal: Option<TemplateRefusal>,
+    pub limit: Option<u64>,
 }
 
 /// How long a caller waits before retrying in a workspace whose restore reconcile is
@@ -96,10 +99,17 @@ pub struct DriveError {
 pub const RESTORE_PENDING_RETRY_SECS: u64 = 30;
 
 impl DriveError {
+    pub(crate) fn file_limit(limit: u64) -> Self {
+        Self {
+            limit: Some(limit),
+            ..Self::new(DriveErrorCode::PayloadTooLarge)
+        }
+    }
     pub const fn new(code: DriveErrorCode) -> Self {
         Self {
             code,
             retry_after_secs: None,
+            limit: None,
             refusal: None,
         }
     }
@@ -109,6 +119,7 @@ impl DriveError {
         Self {
             code: DriveErrorCode::InvalidInput,
             retry_after_secs: None,
+            limit: None,
             refusal: Some(reason),
         }
     }
@@ -117,6 +128,7 @@ impl DriveError {
         Self {
             code: DriveErrorCode::RateLimited,
             retry_after_secs: Some(retry_after_secs),
+            limit: None,
             refusal: None,
         }
     }
@@ -128,6 +140,7 @@ impl DriveError {
         Self {
             code: DriveErrorCode::Unavailable,
             retry_after_secs: Some(RESTORE_PENDING_RETRY_SECS),
+            limit: None,
             refusal: None,
         }
     }
@@ -138,6 +151,16 @@ impl DriveError {
 
     pub fn to_api_error(self) -> DriveApiError {
         let mut error = self.code.to_api_error(self.retry_after_secs);
+        if let Some(limit) = self.limit {
+            use maktab_protocol::shared_document::SharingError;
+            error.limit = Some(limit);
+            (error.message_en, error.message_ar) = if self.code == DriveErrorCode::QuotaExceeded {
+                SharingError::Documents(limit)
+            } else {
+                SharingError::FileBytes(limit)
+            }
+            .messages();
+        }
         if let Some(reason) = self.refusal {
             error.message_ar = String::from(reason.message_ar());
             error.message_en = String::from(reason.message_en());

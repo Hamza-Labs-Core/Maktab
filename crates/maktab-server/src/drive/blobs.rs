@@ -41,6 +41,17 @@ impl ByteStream {
         Self { chunks }
     }
 
+    /// Check all chunks before staging, without copying the body.
+    pub(crate) fn check_sharing_size(&self, limit: u64) -> Result<(), DriveError> {
+        let mut remaining = limit;
+        for chunk in &self.chunks {
+            remaining = remaining
+                .checked_sub(chunk.len() as u64)
+                .ok_or_else(|| DriveError::file_limit(limit))?;
+        }
+        Ok(())
+    }
+
     /// Collect all chunks while rejecting payloads exceeding `max_bytes` before buffering further.
     pub fn collect_bounded(self, max_bytes: u64) -> Result<Vec<u8>, DriveError> {
         let mut total: u64 = 0;

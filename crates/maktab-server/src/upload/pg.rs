@@ -125,6 +125,14 @@ fn intake_state(code: &str) -> Result<(Intake, bool), DriveError> {
         .ok_or_else(|| DriveError::new(DriveErrorCode::Conflict))
 }
 
+// The original has its own limit. A Drive lease also covers auxiliary blobs.
+fn sharing_limit(tx: &mut PgDriveTx<'_>) -> Result<Option<u64>, DriveError> {
+    let row = tx
+        .raw()
+        .query_one("SELECT enabled, file_bytes FROM sharing_settings", &[])
+        .map_err(map_pg_err)?;
+    Ok(row.get::<_, bool>(0).then(|| row.get::<_, i64>(1) as u64))
+}
 impl PgIntake<'_> {
     fn fresh_uuid(&self) -> Result<Uuid, DriveError> {
         let bytes: [u8; 16] = maktab_crypto::random_array(self.rng).map_err(|_| unavailable())?;
@@ -142,10 +150,15 @@ impl PgIntake<'_> {
         scope: DriveScope,
         request: &NewIntake,
     ) -> Result<UploadId, DriveError> {
+        let mut tx = PgDriveTx::begin_as(client, verified, scope, request.actor)?;
+        if let Some(limit) = sharing_limit(&mut tx)? {
+            if request.declared_bytes > limit {
+                return Err(DriveError::file_limit(limit));
+            }
+        }
         let declared = i64::try_from(request.declared_bytes)
             .map_err(|_| DriveError::new(DriveErrorCode::PayloadTooLarge))?;
         let upload = self.fresh_uuid()?;
-        let mut tx = PgDriveTx::begin_as(client, verified, scope, request.actor)?;
         if !self
             .blobs
             .may_publish(&mut tx.scoped(), request.actor, request.item_id)?
@@ -209,6 +222,9 @@ impl PgIntake<'_> {
     ) -> Result<(), DriveError> {
         {
             let mut tx = PgDriveTx::begin_as(client, verified, scope, lease.actor_id)?;
+            if let Some(limit) = sharing_limit(&mut tx)? {
+                bytes.check_sharing_size(limit)?;
+            }
             tx.raw()
                 .execute("SELECT public.quarantine_receive($1)", &[&upload.0])
                 .map_err(map_pg_err)?;

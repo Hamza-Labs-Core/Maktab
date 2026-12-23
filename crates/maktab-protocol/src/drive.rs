@@ -489,6 +489,7 @@ impl DriveErrorCode {
             message_en: String::from(self.message_en()),
             retry_after_secs,
             reason: None,
+            limit: None,
         }
     }
 }
@@ -613,6 +614,8 @@ pub struct DriveApiError {
     /// Why a file could not become a template, when that is the error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<TemplateRefusal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
 }
 
 /// Validate a Drive item name against the SQL constraint `length(btrim(name)) BETWEEN 1 AND 255`

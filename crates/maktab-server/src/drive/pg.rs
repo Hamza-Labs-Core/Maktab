@@ -357,6 +357,15 @@ pub(crate) fn map_pg_err(err: postgres::Error) -> DriveError {
         let state = db_err.code();
         // Storage guards of 0605_storage.sql.
         match state.code() {
+            "MS001" | "MS002" => {
+                let mut e = DriveError::new(if state.code() == "MS001" {
+                    DriveErrorCode::QuotaExceeded
+                } else {
+                    DriveErrorCode::PayloadTooLarge
+                });
+                e.limit = db_err.detail().and_then(|s| s.parse().ok());
+                return e;
+            }
             "MK401" => return DriveError::new(DriveErrorCode::Forbidden),
             "MK404" => return DriveError::new(DriveErrorCode::NotFound),
             "MK409" => return DriveError::new(DriveErrorCode::Conflict),

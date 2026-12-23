@@ -18,4 +18,6 @@ pub mod collab;
 pub mod drive;
 pub mod journal;
 pub mod search;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod shared_document;
 pub mod sharing;

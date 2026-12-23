@@ -4947,3 +4947,40 @@ fn postgres_b1_yrs_deletion_only_commit_and_exact_replay_rejection() {
         "Postgres B1: exact replay of Yrs deletion MUST fail DuplicateConflict, got {r_rep:?}"
     );
 }
+
+#[test]
+fn stop_sharing_closes_both_open_editor_sockets_before_another_edit() {
+    use maktab_server::drive::sharing::Editors;
+    let (sc, _, _, _, mut room) = create_room_world(607);
+    let mut sockets = [2, 3].map(|id| {
+        let session = make_session(sc, id, id as u64);
+        let hello = encode_frame(
+            sc.doc_id,
+            1,
+            1,
+            &FrameBody::Hello(HelloPayload {
+                codec: Codec::LoroV1,
+                schema: COLLAB_SCHEMA_VERSION,
+                peer: session.bound_peer,
+                vector: vec![],
+                frontier: vec![],
+                last_lsn: 0,
+                generation: 1,
+                capabilities: 1,
+            }),
+        )
+        .unwrap();
+        let mut socket = CollabSocketSession::new(session, 1000);
+        let reply = socket.on_message(WsMessage::Binary(hello), 1000, &mut room, &OsRandom);
+        assert!(!reply.is_empty() && !socket.is_closed());
+        socket
+    });
+    assert_eq!(room.subscriber_count(), 2);
+    room.revoke(sc, 2, Uuid::nil());
+    for sock in &mut sockets {
+        let queued = sock.flush_room_queue(&mut room);
+        assert!(matches!(queued.last(), Some(WsMessage::Close)));
+        assert!(sock.is_closed());
+    }
+    assert_eq!(room.subscriber_count(), 0);
+}

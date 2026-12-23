@@ -326,6 +326,16 @@ impl SearchWorld {
         policy: ShareOrgPolicy,
         quota_bytes: u64,
     ) -> Option<Self> {
+        Self::with_upload_policy(suffix, region, policy, quota_bytes, 8 * 1024 * 1024)
+    }
+
+    pub fn with_upload_policy(
+        suffix: &str,
+        region: HomeRegion,
+        policy: ShareOrgPolicy,
+        quota_bytes: u64,
+        max_upload_bytes: u64,
+    ) -> Option<Self> {
         let db = TestDb::create(suffix)?;
         let sc = scope(0x6300_0001, 0x0000_0301, region);
         let clock = Arc::new(ManualClock::new(now_unix()));
@@ -357,13 +367,13 @@ impl SearchWorld {
             clock.clone(),
             Arc::new(OsRandom),
             blob_keys.clone(),
-            8 * 1024 * 1024,
+            max_upload_bytes,
         ));
         let quota = Arc::new(DriveQuotaService::new(
             authority.clone(),
             clock.clone(),
             blob_keys.clone(),
-            8 * 1024 * 1024,
+            max_upload_bytes,
         ));
         let tree = DriveTreeService::new(
             authority.clone(),
