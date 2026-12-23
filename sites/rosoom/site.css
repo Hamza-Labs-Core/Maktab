@@ -1814,6 +1814,17 @@ html.theme-init #stage-img {
   box-shadow: var(--card-shadow);
 }
 
+.setup-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.setup-how {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .setup-banner[hidden] {
   display: none;
 }

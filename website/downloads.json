@@ -21,92 +21,92 @@
       }
     },
     "Jadawel": {
-      "tag": "v0.1.15",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/SHA256SUMS.txt",
+      "tag": "v0.1.17",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/JadawelSetup-0.1.15-windows-x64.exe",
-          "bytes": 39491000
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/JadawelSetup-0.1.17-windows-x64.exe",
+          "bytes": 39980984
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/Jadawel-0.1.15-macos-arm64.tar.gz",
-          "bytes": 17298324
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/Jadawel-0.1.17-macos-arm64.tar.gz",
+          "bytes": 17371797
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/Jadawel-0.1.15-linux-x64.tar.gz",
-          "bytes": 20635958
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/Jadawel-0.1.17-linux-x64.tar.gz",
+          "bytes": 20717848
         }
       }
     },
     "Shara2e7": {
-      "tag": "v0.1.10",
-      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/SHA256SUMS.txt",
+      "tag": "v0.1.12",
+      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7Setup-0.1.10-windows-x64.exe",
-          "bytes": 39110080
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7Setup-0.1.12-windows-x64.exe",
+          "bytes": 39688128
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7-0.1.10-macos-arm64.tar.gz",
-          "bytes": 17425759
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7-0.1.12-macos-arm64.tar.gz",
+          "bytes": 17565931
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7-0.1.10-linux-x64.tar.gz",
-          "bytes": 20496633
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7-0.1.12-linux-x64.tar.gz",
+          "bytes": 20680224
         }
       }
     },
     "Wathaeq": {
-      "tag": "v0.1.9",
-      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/SHA256SUMS.txt",
+      "tag": "v0.1.11",
+      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.11/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/WathaeqSetup-0.1.9-windows-x64.exe",
-          "bytes": 37177272
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.11/WathaeqSetup-0.1.11-windows-x64.exe",
+          "bytes": 37684152
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-macos-arm64.tar.gz",
-          "bytes": 15141551
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.11/Wathaeq-0.1.11-macos-arm64.tar.gz",
+          "bytes": 15223688
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-linux-x64.tar.gz",
-          "bytes": 19525661
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.11/Wathaeq-0.1.11-linux-x64.tar.gz",
+          "bytes": 19626207
         }
       }
     },
     "Rosoom": {
-      "tag": "v0.1.16",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.16/SHA256SUMS.txt",
+      "tag": "v0.1.20",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.20/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.16/RosoomSetup-0.1.16-windows-x64.exe",
-          "bytes": 40143800
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.20/RosoomSetup-0.1.20-windows-x64.exe",
+          "bytes": 40902072
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.16/Rosoom-0.1.16-macos-arm64.tar.gz",
-          "bytes": 18438736
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.20/Rosoom-0.1.20-macos-arm64.tar.gz",
+          "bytes": 18768578
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.16/Rosoom-0.1.16-linux-x64.tar.gz",
-          "bytes": 22330702
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.20/Rosoom-0.1.20-linux-x64.tar.gz",
+          "bytes": 22692134
         }
       }
     },
     "Bareed": {
-      "tag": "v0.6.61",
-      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/SHA256SUMS.txt",
+      "tag": "v0.6.62",
+      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.62/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-windows-x64.exe",
-          "bytes": 60145056
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.62/BareedSetup-0.6.62-windows-x64.exe",
+          "bytes": 60275104
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-macos-arm64.tar.gz",
-          "bytes": 48151909
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.62/BareedSetup-0.6.62-macos-arm64.tar.gz",
+          "bytes": 48147058
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-linux-x64.tar.gz",
-          "bytes": 57110812
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.62/BareedSetup-0.6.62-linux-x64.tar.gz",
+          "bytes": 56937666
         }
       }
     }

@@ -486,10 +486,20 @@
       if (DOWNLOADS.setupRepo) {
         setupBanner.hidden = false;
         if (setupNote) setupNote.hidden = true;
-        const setupLink = document.getElementById("setup-link");
-        if (setupLink) {
-          setupLink.href = "https://github.com/Hamza-Labs-Core/" + DOWNLOADS.setupRepo + "/releases/latest/download/MaktabSetup-windows-x64.exe";
-        }
+        const setupFiles = {
+          windows: "MaktabSetup-windows-x64.exe",
+          macos: "MaktabSetup-macos-arm64.zip",
+          linux: "MaktabSetup-linux-x64.tar.gz",
+        };
+        setupBanner.querySelectorAll("[data-setup]").forEach((link) => {
+          const key = link.getAttribute("data-setup");
+          link.href = "https://github.com/Hamza-Labs-Core/" + DOWNLOADS.setupRepo + "/releases/latest/download/" + setupFiles[key];
+          link.classList.toggle("btn-primary", key === os);
+          link.classList.toggle("btn-secondary", key !== os);
+        });
+        setupBanner.querySelectorAll("[data-setup-how]").forEach((note) => {
+          note.hidden = note.getAttribute("data-setup-how") !== os;
+        });
       } else {
         setupBanner.hidden = true;
         if (setupNote) setupNote.hidden = false;

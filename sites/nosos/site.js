@@ -31,7 +31,7 @@
       }
     },
     "Jadawel": {
-      "tag": "v0.1.15",
+      "tag": "v0.1.17",
       "color": "var(--app-jadawel)",
       "btnColor": "var(--btn-jadawel)",
       "icon": "img/jadawel.svg",
@@ -39,24 +39,24 @@
       "enName": "Jadawel",
       "arRole": "الجداول الحسابية",
       "enRole": "Spreadsheets",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/JadawelSetup-0.1.15-windows-x64.exe",
-          "bytes": 39491000
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/JadawelSetup-0.1.17-windows-x64.exe",
+          "bytes": 39980984
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/Jadawel-0.1.15-macos-arm64.tar.gz",
-          "bytes": 17298324
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/Jadawel-0.1.17-macos-arm64.tar.gz",
+          "bytes": 17371797
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/Jadawel-0.1.15-linux-x64.tar.gz",
-          "bytes": 20635958
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/Jadawel-0.1.17-linux-x64.tar.gz",
+          "bytes": 20717848
         }
       }
     },
     "Shara2e7": {
-      "tag": "v0.1.10",
+      "tag": "v0.1.12",
       "color": "var(--app-shara2e7)",
       "btnColor": "var(--btn-shara2e7)",
       "icon": "img/shara2e7.svg",
@@ -64,24 +64,24 @@
       "enName": "Shara2e7",
       "arRole": "العروض التقديمية",
       "enRole": "Presentations",
-      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7Setup-0.1.10-windows-x64.exe",
-          "bytes": 39110080
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7Setup-0.1.12-windows-x64.exe",
+          "bytes": 39688128
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7-0.1.10-macos-arm64.tar.gz",
-          "bytes": 17425759
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7-0.1.12-macos-arm64.tar.gz",
+          "bytes": 17565931
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7-0.1.10-linux-x64.tar.gz",
-          "bytes": 20496633
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7-0.1.12-linux-x64.tar.gz",
+          "bytes": 20680224
         }
       }
     },
     "Rosoom": {
-      "tag": "v0.1.16",
+      "tag": "v0.1.20",
       "color": "var(--app-rosoom)",
       "btnColor": "var(--btn-rosoom)",
       "icon": "img/rosoom.svg",
@@ -89,24 +89,24 @@
       "enName": "Rosoom",
       "arRole": "المخططات",
       "enRole": "Diagrams",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.16/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.20/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.16/RosoomSetup-0.1.16-windows-x64.exe",
-          "bytes": 40143800
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.20/RosoomSetup-0.1.20-windows-x64.exe",
+          "bytes": 40902072
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.16/Rosoom-0.1.16-macos-arm64.tar.gz",
-          "bytes": 18438736
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.20/Rosoom-0.1.20-macos-arm64.tar.gz",
+          "bytes": 18768578
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.16/Rosoom-0.1.16-linux-x64.tar.gz",
-          "bytes": 22330702
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.20/Rosoom-0.1.20-linux-x64.tar.gz",
+          "bytes": 22692134
         }
       }
     },
     "Wathaeq": {
-      "tag": "v0.1.9",
+      "tag": "v0.1.11",
       "color": "var(--app-wathaeq)",
       "btnColor": "var(--btn-wathaeq)",
       "icon": "img/wathaeq.svg",
@@ -114,24 +114,24 @@
       "enName": "Wathaeq",
       "arRole": "ملفات PDF",
       "enRole": "PDF Viewer",
-      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.11/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/WathaeqSetup-0.1.9-windows-x64.exe",
-          "bytes": 37177272
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.11/WathaeqSetup-0.1.11-windows-x64.exe",
+          "bytes": 37684152
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-macos-arm64.tar.gz",
-          "bytes": 15141551
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.11/Wathaeq-0.1.11-macos-arm64.tar.gz",
+          "bytes": 15223688
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/Wathaeq-0.1.9-linux-x64.tar.gz",
-          "bytes": 19525661
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.11/Wathaeq-0.1.11-linux-x64.tar.gz",
+          "bytes": 19626207
         }
       }
     },
     "Bareed": {
-      "tag": "v0.6.61",
+      "tag": "v0.6.62",
       "color": "var(--app-bareed)",
       "btnColor": "var(--btn-bareed)",
       "icon": "img/bareed.svg",
@@ -139,19 +139,19 @@
       "enName": "Bareed",
       "arRole": "البريد والتقويم",
       "enRole": "Mail & Calendar",
-      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.62/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-windows-x64.exe",
-          "bytes": 60145056
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.62/BareedSetup-0.6.62-windows-x64.exe",
+          "bytes": 60275104
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-macos-arm64.tar.gz",
-          "bytes": 48151909
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.62/BareedSetup-0.6.62-macos-arm64.tar.gz",
+          "bytes": 48147058
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-linux-x64.tar.gz",
-          "bytes": 57110812
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.62/BareedSetup-0.6.62-linux-x64.tar.gz",
+          "bytes": 56937666
         }
       }
     }
@@ -765,10 +765,20 @@
       if (DOWNLOADS.setupRepo) {
         setupBanner.hidden = false;
         if (setupNote) setupNote.hidden = true;
-        const setupLink = document.getElementById("setup-link");
-        if (setupLink) {
-          setupLink.href = "https://github.com/Hamza-Labs-Core/" + DOWNLOADS.setupRepo + "/releases/latest/download/MaktabSetup-windows-x64.exe";
-        }
+        const setupFiles = {
+          windows: "MaktabSetup-windows-x64.exe",
+          macos: "MaktabSetup-macos-arm64.zip",
+          linux: "MaktabSetup-linux-x64.tar.gz",
+        };
+        setupBanner.querySelectorAll("[data-setup]").forEach((link) => {
+          const key = link.getAttribute("data-setup");
+          link.href = "https://github.com/Hamza-Labs-Core/" + DOWNLOADS.setupRepo + "/releases/latest/download/" + setupFiles[key];
+          link.classList.toggle("btn-primary", key === os);
+          link.classList.toggle("btn-secondary", key !== os);
+        });
+        setupBanner.querySelectorAll("[data-setup-how]").forEach((note) => {
+          note.hidden = note.getAttribute("data-setup-how") !== os;
+        });
       } else {
         setupBanner.hidden = true;
         if (setupNote) setupNote.hidden = false;
