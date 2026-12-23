@@ -3,7 +3,10 @@ import init, { Replica } from "./replica.js";
 import { BrowserIndexedDbOpfsJournal } from "./journal.mjs";
 
 let replica, journal, scope, socket, ticket, id;
-let handshake,
+let needsSave = false,
+  heartbeat,
+  pendingDeadline,
+  handshake,
   delay = 500,
   stopped = false,
   revision = 0,
@@ -16,6 +19,7 @@ function enqueue(task) {
     })
     .catch((error) => {
       stopped = true;
+      clearInterval(heartbeat);
       socket?.close();
       postMessage({
         error: true,
@@ -26,23 +30,43 @@ function enqueue(task) {
 
 async function publish(responses = [], persist = true) {
   const view = JSON.parse(replica.view());
-  if (view.rejected) throw Error("Edit rejected");
+  if (view.rejected) commandError = true;
   if (persist) {
     // A single encrypted object covers the committed mirror, writer clock and pending
     // batches, including a crash between server acknowledgement and the local echo.
-    await journal.saveCommittedCheckpointAtomic(
-      scope,
-      view.lsn,
-      { epoch: 1, saved: replica.snapshot() },
-      id,
-    );
+    try {
+      await journal.saveCommittedCheckpointAtomic(
+        scope,
+        view.lsn,
+        { epoch: 1, saved: replica.snapshot() },
+        id,
+      );
+      needsSave = false;
+    } catch {
+      // The SDK already accepted the edit. Retry the snapshot, never the
+      // edit itself. Do not advertise a local save or offer unsaved frames.
+      needsSave = true;
+      if (socket) await disconnect(socket);
+      postMessage({ retryEdit: true });
+      return;
+    }
   }
+  if (needsSave) return;
   if (socket?.readyState === WebSocket.OPEN) {
-    for (const frame of [...responses, ...JSON.parse(replica.flush())])
+    const offers = JSON.parse(replica.flush());
+    // A new batch can leave only after the previous batch has cleared.
+    // Sustained typing with healthy acknowledgements must not reconnect.
+    if (offers.length) pendingDeadline = performance.now() + 6000;
+    for (const frame of [...responses, ...offers])
       socket.send(Uint8Array.from(frame));
   }
+  // Presence and pongs cannot acknowledge an edit. Keep the deadline
+  // independent of incoming traffic and further typing.
+  if (!view.pending || !socket) pendingDeadline = null;
+  else pendingDeadline ??= performance.now() + 6000;
   postMessage({
     ...view,
+    commandError,
     revision,
     connected: socket?.readyState === WebSocket.OPEN,
     storage: journal.localSaveStatus().code,
@@ -59,6 +83,8 @@ function retryLater() {
 async function disconnect(ws) {
   if (!ws || socket !== ws) return;
   clearTimeout(handshake);
+  clearInterval(heartbeat);
+  pendingDeadline = null;
   socket = null;
   ws.close();
   replica.disconnect();
@@ -67,7 +93,7 @@ async function disconnect(ws) {
 }
 function connect() {
   clearTimeout(retry);
-  if (socket || stopped) return;
+  if (socket || stopped || needsSave) return;
   const ws = (socket = new WebSocket(
     "ws://" + location.host + "/" + ticket,
     "maktab.collab.v1",
@@ -76,7 +102,28 @@ function connect() {
   ws.binaryType = "arraybuffer";
   ws.onopen = () =>
     enqueue(() => {
-      if (socket === ws && ws.readyState === 1) ws.send(replica.hello());
+      if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(replica.hello());
+      heartbeat = setInterval(
+        () =>
+          enqueue(async () => {
+            if (socket !== ws) return;
+            const now = performance.now();
+            if (
+              ws.readyState !== WebSocket.OPEN ||
+              (pendingDeadline && now >= pendingDeadline)
+            ) {
+              await disconnect(ws);
+              return;
+            }
+            const frames = replica.heartbeat(now);
+            if (frames == null) await disconnect(ws);
+            else
+              for (const frame of JSON.parse(frames))
+                ws.send(Uint8Array.from(frame));
+          }),
+        1000,
+      );
     });
   ws.onmessage = (e) =>
     enqueue(async () => {
@@ -96,7 +143,7 @@ function connect() {
 // A second keystroke can arrive before the first has its CRDT IDs. Resolve
 // temporary IDs in worker order and retire them after the UI acknowledges.
 const pendingIds = new Map();
-function edit({ ids, from, to, text, inserted, seq }) {
+function edit({ ids, from, to, text, inserted }) {
   const current = JSON.parse(replica.view()).ids;
   const positions = new Map(current.map((id, i) => [id, i]));
   const base = ids.map((id) => pendingIds.get(id) ?? id);
@@ -117,9 +164,32 @@ function edit({ ids, from, to, text, inserted, seq }) {
   );
   inserted.forEach((id, i) => pendingIds.set(id, assigned[i]));
   postMessage({ inserted, assigned });
-  revision = seq;
 }
 
+// Keep failed edits in order and retain the optimistic text in the editor.
+// A retry runs only commands that the SDK has not accepted yet.
+let commandError = false;
+const commands = [];
+async function applyCommands() {
+  commandError = false;
+  while (commands.length) {
+    const command = commands[0];
+    try {
+      if (command.kind === "undo") replica.undo();
+      else edit(command);
+    } catch {
+      if (command.kind === "edit") {
+        postMessage({ retryEdit: true });
+        return;
+      }
+      commandError = true;
+    }
+    revision = command.seq;
+    commands.shift();
+    await publish();
+    if (needsSave) return;
+  }
+}
 onmessage = ({ data: m }) =>
   enqueue(async () => {
     if (m.kind === "retire") {
@@ -139,8 +209,13 @@ onmessage = ({ data: m }) =>
       else retryLater();
     } else if (m.kind === "cursor") {
       if (socket?.readyState === 1 && revision === m.seq) {
-        const frame = replica.cursor(m.offset);
-        if (frame) socket.send(frame);
+        try {
+          const frame = replica.cursor(m.offset);
+          if (frame) socket.send(frame);
+        } catch {
+          // Presence is disposable and cannot invalidate a document edit.
+          await disconnect(socket);
+        }
       }
     } else if (m.kind === "online") {
       if (!m.value) await disconnect(socket);
@@ -150,10 +225,16 @@ onmessage = ({ data: m }) =>
         connect();
       }
     } else {
-      if (m.kind === "undo") {
-        replica.undo();
-        revision = m.seq;
-      } else edit(m);
-      await publish();
+      if (m.kind === "retry") {
+        if (needsSave) {
+          await publish();
+          if (needsSave) return;
+          connect();
+        }
+        await applyCommands();
+      } else if (m.kind === "edit" || m.kind === "undo") {
+        commands.push(m);
+        if (commands.length === 1 && !needsSave) await applyCommands();
+      }
     }
   });

@@ -476,3 +476,86 @@ for (const engine of [chromium, firefox, webkit]) {
     },
   );
 }
+
+for (const engine of [chromium, firefox, webkit]) {
+  test(
+    engine.name() +
+      " survives erased undo and silent sockets without duplicating edits",
+    { timeout: 90000 },
+    async (t) => {
+      const server = await host();
+      t.after(() => server.close());
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const pages = [await browser.newPage(), await browser.newPage()];
+      const [a, b] = pages;
+      const area = (p) => p.locator("#editorSurface");
+      const synced = (p, text) =>
+        p.waitForFunction(
+          (expected) => {
+            const el = document.querySelector("#editorSurface");
+            const status = document.querySelector("#sharedStatus");
+            return (
+              el &&
+              !el.readOnly &&
+              el.value === expected &&
+              status?.dataset.state === "synced" &&
+              status.dataset.pending === "0"
+            );
+          },
+          text,
+          { timeout: 18000 },
+        );
+      const check = (text) => Promise.all(pages.map((p) => synced(p, text)));
+      for (const [i, p] of pages.entries()) {
+        await p.goto(server.links[i]);
+        await synced(p, "");
+        await area(p).focus();
+      }
+      // Writer 3 has no bootstrap node or earlier undo history. Its only
+      // insertion is deleted remotely before it requests a real WASM undo.
+      await b.keyboard.insertText("موج");
+      await check("موج");
+      await area(a).selectText();
+      await a.keyboard.press("Backspace");
+      await check("");
+      const initial = server.connections(3);
+      await b.keyboard.press("Control+z");
+      await check("");
+      await b.keyboard.insertText("kept");
+      await check("kept");
+      assert.equal(
+        server.connections(3),
+        initial,
+        "empty undo must not restart the session",
+      );
+
+      // The old socket stays OPEN. First lose the entire offer, then lose
+      // only the response after the server committed the second edit.
+      let expected = "kept";
+      for (const [mode, word] of [
+        ["both", " one"],
+        ["replies", " اثنان"],
+      ]) {
+        const count = server.connections(3);
+        server.silence(3, mode);
+        await b.keyboard.insertText(word);
+        expected += word;
+        await b
+          .locator('#sharedStatus[data-pending="1"]')
+          .waitFor({ timeout: 5000 });
+        if (mode === "replies") await synced(a, expected);
+        await check(expected);
+        assert(
+          server.connections(3) > count,
+          "a new connection must have replaced the silent socket",
+        );
+      }
+      await area(a).evaluate((el) =>
+        el.setSelectionRange(el.value.length, el.value.length),
+      );
+      await a.keyboard.insertText("!");
+      await check(expected + "!");
+    },
+  );
+}

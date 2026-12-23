@@ -16,6 +16,8 @@ export async function host() {
   });
   await once(room, "spawn");
   const sockets = new Map();
+  const silent = new WeakMap();
+  const connections = new Map();
   const blocked = new Set();
   let blockHttp = false;
   const tickets = new Map(
@@ -80,10 +82,11 @@ export async function host() {
     ws.handleUpgrade(req, net, head, (socket) => {
       sockets.get(id)?.terminate();
       sockets.set(id, socket);
+      connections.set(id, (connections.get(id) ?? 0) + 1);
       send(id, "open");
       socket.on("message", (bytes, binary) => {
         if (!binary || sockets.get(id) !== socket) return socket.close();
-        send(id, "frame", Array.from(bytes));
+        if (silent.get(socket) !== "both") send(id, "frame", Array.from(bytes));
       });
       socket.on("close", () => {
         if (sockets.get(id) === socket) {
@@ -97,7 +100,7 @@ export async function host() {
   createInterface({ input: room.stdout }).on("line", (line) => {
     const [id, bytes] = JSON.parse(line);
     const socket = sockets.get(id);
-    if (socket?.readyState === 1) {
+    if (socket?.readyState === 1 && !silent.has(socket)) {
       if (bytes) socket.send(Buffer.from(bytes));
       else socket.close();
     }
@@ -111,6 +114,12 @@ export async function host() {
     links: [...tickets].map(
       ([ticket, id]) => origin + "/#" + id + "/" + ticket,
     ),
+    silence(id, mode) {
+      silent.set(sockets.get(id), mode);
+    },
+    connections(id) {
+      return connections.get(id) ?? 0;
+    },
     partition(id) {
       blocked.add(id);
       sockets.get(id)?.terminate();

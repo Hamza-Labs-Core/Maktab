@@ -52,12 +52,30 @@ async function openNote(id, ticket) {
       "دون اتصال · محفوظ في هذا المتصفح",
     ],
     saving: ["Saving changes…", "جارٍ حفظ التغييرات…"],
+    blocked: [
+      "Change not applied · Continue editing",
+      "لم يُطبّق التغيير · يمكنك متابعة التحرير",
+    ],
+    retry: ["Unsaved edit · Retry", "تعديل غير محفوظ · إعادة المحاولة"],
     error: [
       "Changes may be unsaved. Keep this tab open.",
       "قد لا تكون التغييرات محفوظة. أبقِ علامة التبويب مفتوحة.",
     ],
   };
+  const retryButton = document.createElement("button");
+  retryButton.type = "button";
+  retryButton.onclick = () => {
+    show("saving");
+    send({ kind: "retry" });
+  };
   function show(state) {
+    if (state === "retry") {
+      status.dataset.state = state;
+      retryButton.textContent =
+        labels.retry[document.documentElement.lang === "ar" ? 1 : 0];
+      status.replaceChildren(retryButton);
+      return;
+    }
     status.dataset.state = state;
     status.textContent =
       labels[state][document.documentElement.lang === "ar" ? 1 : 0];
@@ -153,11 +171,13 @@ async function openNote(id, ticket) {
     if (view.connected && view.synced) shareCursor();
     status.dataset.pending = String(view.pending);
     show(
-      !view.connected
-        ? "offline"
-        : view.text !== null && view.synced
-          ? "synced"
-          : "syncing",
+      view.commandError
+        ? "blocked"
+        : !view.connected
+          ? "offline"
+          : view.text !== null && view.synced
+            ? "synced"
+            : "syncing",
     );
   }
   worker.onmessage = ({ data }) => {
@@ -173,6 +193,10 @@ async function openNote(id, ticket) {
         clearTimeout(expire);
         expire = setTimeout(() => drawCursor(null), 15000);
       }
+      return;
+    }
+    if (data.retryEdit) {
+      show("retry");
       return;
     }
     if (data.error) {
@@ -211,7 +235,7 @@ async function openNote(id, ticket) {
     send({ kind: "edit", ids, from, to, text, inserted, seq: ++seq });
     ids = [...ids.slice(0, from), ...inserted, ...ids.slice(to)];
     previous = area.value;
-    show("saving");
+    if (status.dataset.state !== "retry") show("saving");
   }
   area.addEventListener("compositionstart", () => {
     before = selection("insertCompositionText");
@@ -227,7 +251,7 @@ async function openNote(id, ticket) {
   function undo(event) {
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (!composing && !failed) {
+    if (!composing && !failed && status.dataset.state !== "retry") {
       show("saving");
       send({ kind: "undo", seq: ++seq });
     }

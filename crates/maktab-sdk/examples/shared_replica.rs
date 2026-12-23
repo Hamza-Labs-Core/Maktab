@@ -172,12 +172,26 @@ impl Replica {
     }
     pub fn undo(&mut self) -> Result<(), JsValue> {
         if self.undo_depth > 0 {
-            self.client
-                .undo_local_edit(self.origin(ActionSource::Undo))
-                .map_err(fail)?;
-            self.undo_depth -= 1;
+            match self.client.undo_local_edit(self.origin(ActionSource::Undo)) {
+                Ok(_) => self.undo_depth -= 1,
+                // Another writer may have removed every character we inserted.
+                Err(maktab_sdk::journal::JournalError::UndoStackEmpty) => self.undo_depth = 0,
+                Err(error) => return Err(fail(error)),
+            }
         }
         Ok(())
+    }
+    /// None instructs the transport to reopen the session after missed pongs.
+    pub fn heartbeat(&mut self, now: f64) -> Result<Option<String>, JsValue> {
+        let mut frames = Vec::new();
+        for action in self.client.on_timer(now as u64) {
+            match action {
+                ClientAction::SendBinary(frame) => frames.push(frame),
+                ClientAction::CloseSocket { .. } => return Ok(None),
+                other => return Err(fail(std::mem::discriminant(&other))),
+            }
+        }
+        serde_json::to_string(&frames).map(Some).map_err(fail)
     }
     pub fn receive(&mut self, bytes: &[u8], now: f64) -> Result<String, JsValue> {
         let actions = self
