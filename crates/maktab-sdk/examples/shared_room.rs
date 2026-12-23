@@ -8,24 +8,20 @@ use uuid::Uuid;
 fn caps()->EngineCapabilities {EngineCapabilities{loro_enabled:false, yrs_enabled:true}}
 fn main(){
 if std::env::var("MAKTAB_LOCAL_SHARED").as_deref()!=Ok("1"){return;}
-let seed=1u64;
+
 let codec=Codec::YrsV1;
         let region = HomeRegion::MeKsa;
-        let doc_id = DocumentId(Uuid::from_u128(
-            0xF000_0000_0000_0000
-                + (u128::from(seed) << 16)
-                + if codec == Codec::LoroV1 { 1 } else { 2 },
-        ));
+        let doc_id = DocumentId(Uuid::from_u128(0xf000_0000_0001_0002));
         let room_scope = RoomScope {
-            tenant_id: TenantId(Uuid::from_u128(0x1000_0000 + u128::from(seed))),
-            workspace_id: WorkspaceId(Uuid::from_u128(0x2000_0000 + u128::from(seed))),
+            tenant_id: TenantId(Uuid::from_u128(0x1000_0000 + 1)),
+            workspace_id: WorkspaceId(Uuid::from_u128(0x2000_0000 + 1)),
             region,
             doc_id,
         };
-        let manifest = Digest([((seed & 0xFF) as u8) ^ 0x5A; 32]);
+        let manifest = Digest([0x5b; 32]);
         let room_key = RoomCipherKey::new(
             region,
-            KeyId(Uuid::from_u128(0x3000_0000 + u128::from(seed))),
+            KeyId(Uuid::from_u128(0x3000_0000 + 1)),
             [0x6C; 32],
         );
         let blobs = InMemoryCheckpointBlobStore::new();
@@ -47,7 +43,7 @@ let codec=Codec::YrsV1;
             &room_key,
             &OsRandom,
             room_scope,
-            Uuid::from_u128(0x4000_0000 + u128::from(seed)),
+            Uuid::from_u128(0x4000_0000 + 1),
             0,
             &cp0,
             BTreeMap::new(),
@@ -81,7 +77,7 @@ let codec=Codec::YrsV1;
         .unwrap();
         let mut room = RoomActor::open(
             room_scope,
-            Uuid::from_u128(0x5000_0000 + u128::from(seed)),
+            Uuid::from_u128(0x5000_0000 + 1),
             wal,
             blobs,
             TestRoomPolicyGuard::permissive(),

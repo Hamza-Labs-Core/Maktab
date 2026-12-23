@@ -8,69 +8,119 @@ import { randomBytes } from "node:crypto";
 import { WebSocketServer } from "ws";
 
 export async function host() {
-  if (process.env.MAKTAB_LOCAL_SHARED !== "1") throw Error("Local sharing is disabled");
-  const room = spawn("target/debug/examples/shared_room", [], { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+  if (process.env.MAKTAB_LOCAL_SHARED !== "1")
+    throw Error("Local sharing is disabled");
+  const room = spawn("target/debug/examples/shared_room", [], {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
   await once(room, "spawn");
   const sockets = new Map();
-  const tickets = new Map([2, 3].map(id => [randomBytes(24).toString("hex"), id]));
+  const tickets = new Map(
+    [2, 3].map((id) => [randomBytes(24).toString("hex"), id]),
+  );
   const base = "target/shared-notes/";
   const assets = new Map([
     ["/assets/style.css", "crates/maktab-web/style.css"],
     ["/alexandria.woff2", "crates/maktab-web/fonts/alexandria.woff2"],
     ["/journal.mjs", "crates/maktab-wasm/js/collab_journal.mjs"],
-    ...["shell.js", "shell_bg.wasm", "replica.js", "replica_bg.wasm"].map(n => ["/"+n,base+n]),
-    ...["open.mjs","worker.mjs","offline.js"].map(n => ["/"+n,"tests/shared-notes/"+n]),
+    ...["shell.js", "shell_bg.wasm", "replica.js", "replica_bg.wasm"].map(
+      (n) => ["/" + n, base + n],
+    ),
+    ...["open.mjs", "worker.mjs", "offline.js"].map((n) => [
+      "/" + n,
+      "tests/shared-notes/" + n,
+    ]),
   ]);
-  const html = readFileSync("crates/maktab-web/index.html","utf8")
-    .replace("/assets/launcher.js","/open.mjs")
-    .replace("</head>",`<style>@font-face{font-family:Alexandria;src:url(/alexandria.woff2) format("woff2");font-weight:100 900}</style></head>`);
-  const mime = {js:"text/javascript",mjs:"text/javascript",wasm:"application/wasm",css:"text/css",woff2:"font/woff2"};
-  const server=createServer((req,res)=>{
-    if (req.headers.host !== address || req.method!=="GET") return res.writeHead(403).end();
-    if (req.url === "/") return res.writeHead(200,{"Content-Type":"text/html; charset=utf-8"}).end(html);
+  const html = readFileSync("crates/maktab-web/index.html", "utf8")
+    .replace("/assets/launcher.js", "/open.mjs")
+    .replace(
+      "</head>",
+      `<style>@font-face{font-family:Alexandria;src:url(/alexandria.woff2) format("woff2");font-weight:100 900}</style></head>`,
+    );
+  const mime = {
+    js: "text/javascript",
+    mjs: "text/javascript",
+    wasm: "application/wasm",
+    css: "text/css",
+    woff2: "font/woff2",
+  };
+  const server = createServer((req, res) => {
+    if (req.headers.host !== address || req.method !== "GET")
+      return res.writeHead(403).end();
+    if (req.url === "/")
+      return res
+        .writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+        .end(html);
     if (!assets.has(req.url)) return res.writeHead(404).end();
-    res.writeHead(200,{"Content-Type":mime[req.url.split(".").pop()]}).end(readFileSync(assets.get(req.url)));
+    res
+      .writeHead(200, { "Content-Type": mime[req.url.split(".").pop()] })
+      .end(readFileSync(assets.get(req.url)));
   });
-  const ws = new WebSocketServer({noServer:true, maxPayload: 1024*1024+36,
-    handleProtocols: protocols => protocols.has("maktab.collab.v1") && "maktab.collab.v1"});
-  const send=(id,kind,bytes=[])=>room.stdin.write(JSON.stringify([id,kind,bytes])+"\n");
-  server.on("upgrade",(req,net,head)=>{
-    const id=tickets.get(req.url.slice(1));
-    if (!id || req.headers.origin!==origin || req.headers.host!==address ||
-        req.headers["sec-websocket-protocol"]!=="maktab.collab.v1") return net.destroy();
-    ws.handleUpgrade(req,net,head,socket=>{
+  const ws = new WebSocketServer({
+    noServer: true,
+    maxPayload: 1024 * 1024 + 36,
+    handleProtocols: (protocols) =>
+      protocols.has("maktab.collab.v1") && "maktab.collab.v1",
+  });
+  const send = (id, kind, bytes = []) =>
+    room.stdin.write(JSON.stringify([id, kind, bytes]) + "\n");
+  server.on("upgrade", (req, net, head) => {
+    const id = tickets.get(req.url.slice(1));
+    if (
+      !id ||
+      req.headers.origin !== origin ||
+      req.headers.host !== address ||
+      req.headers["sec-websocket-protocol"] !== "maktab.collab.v1"
+    )
+      return net.destroy();
+    ws.handleUpgrade(req, net, head, (socket) => {
       sockets.get(id)?.terminate();
-      sockets.set(id,socket);
-      send(id,"open");
-      socket.on("message",(bytes,binary)=>{
-        if (!binary || sockets.get(id)!==socket) return socket.close();
-        send(id,"frame",Array.from(bytes));
+      sockets.set(id, socket);
+      send(id, "open");
+      socket.on("message", (bytes, binary) => {
+        if (!binary || sockets.get(id) !== socket) return socket.close();
+        send(id, "frame", Array.from(bytes));
       });
-      socket.on("close",()=>{
-        if(sockets.get(id)===socket){sockets.delete(id);send(id,"close");}
+      socket.on("close", () => {
+        if (sockets.get(id) === socket) {
+          sockets.delete(id);
+          send(id, "close");
+        }
       });
-      socket.on("error",()=>socket.terminate());
+      socket.on("error", () => socket.terminate());
     });
   });
-  createInterface({input:room.stdout}).on("line",line=>{
-    const [id,bytes]=JSON.parse(line);
-    const socket=sockets.get(id);
-    if(socket?.readyState===1){if(bytes) socket.send(Buffer.from(bytes)); else socket.close();}
+  createInterface({ input: room.stdout }).on("line", (line) => {
+    const [id, bytes] = JSON.parse(line);
+    const socket = sockets.get(id);
+    if (socket?.readyState === 1) {
+      if (bytes) socket.send(Buffer.from(bytes));
+      else socket.close();
+    }
   });
-  server.listen(0,"127.0.0.1");
-  await once(server,"listening");
-  const address="127.0.0.1:"+server.address().port;
-  const origin="http://"+address;
-  return {origin,links:[...tickets].map(([ticket,id])=>origin+"/#"+id+"/"+ticket),
-    partition(id){sockets.get(id)?.terminate();},
-    async close(){
-      for(const socket of sockets.values())socket.terminate();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = "127.0.0.1:" + server.address().port;
+  const origin = "http://" + address;
+  return {
+    origin,
+    links: [...tickets].map(
+      ([ticket, id]) => origin + "/#" + id + "/" + ticket,
+    ),
+    partition(id) {
+      sockets.get(id)?.terminate();
+    },
+    async close() {
+      for (const socket of sockets.values()) socket.terminate();
       sockets.clear();
       server.closeAllConnections();
       server.close();
       ws.close();
-      const exited=room.exitCode===null?once(room,"exit"):Promise.resolve();
+      const exited =
+        room.exitCode === null ? once(room, "exit") : Promise.resolve();
       room.stdin.end();
       await exited;
-    }};
+    },
+  };
 }

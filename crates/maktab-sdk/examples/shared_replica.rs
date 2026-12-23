@@ -23,7 +23,7 @@ struct Saved {checkpoint:Checkpoint,lsn:u64,counter:u64,clock:u64,outbox:Vec<Out
 type Journal=IndexedDbOpfsJournal<InMemoryOpfs>;
 #[wasm_bindgen]
 pub struct Replica {client:SyncClient<Journal>,scope:JournalScope,undo_depth:usize, sent:Option<maktab_protocol::OperationId>}
-fn fail<T>(_:T)->JsValue {JsValue::from_str("Shared document operation failed")}
+fn fail<T:std::fmt::Debug>(error:T)->JsValue {JsValue::from_str(&format!("Shared document operation failed: {error:?}"))}
 #[wasm_bindgen]
 impl Replica {
 #[wasm_bindgen(constructor)]
@@ -71,7 +71,7 @@ pub fn receive(&mut self,bytes:&[u8],now:f64)->Result<String,JsValue>{
  }
  let mut frames=vec![];
  for action in actions{
- match action { ClientAction::SendBinary(bytes)=>frames.push(bytes),_=>return Err(fail(()))}
+ match action { ClientAction::SendBinary(bytes)=>frames.push(bytes),other=>return Err(fail(std::mem::discriminant(&other)))}
  }
  serde_json::to_string(&frames).map_err(fail)
 }
