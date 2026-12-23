@@ -34,6 +34,9 @@
 | <kbd>Ctrl+D</kbd> | تكرار العناصر أو الشرائح المحددة |
 | <kbd>Ctrl+A</kbd> | تحديد كل عناصر الشريحة |
 | <kbd>Ctrl+G</kbd>، <kbd>Ctrl+Shift+G</kbd> | تجميع، فك التجميع |
+| <kbd>Ctrl+F</kbd> | البحث |
+| <kbd>Ctrl+H</kbd> | البحث والاستبدال |
+| <kbd>F3</kbd>، <kbd>Shift+F3</kbd> | النتيجة التالية، النتيجة السابقة |
 | <kbd>Ctrl+S</kbd> | حفظ |
 | <kbd>Ctrl+Shift+S</kbd>، <kbd>F12</kbd> | حفظ باسم |
 | <kbd>Enter</kbd> | تأكيد مربع الحفظ |

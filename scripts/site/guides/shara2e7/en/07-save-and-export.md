@@ -41,21 +41,22 @@ Export writes a copy of the presentation as it is now. The presentation keeps it
 
 ## What a saved file loses
 
-If you only change the background of slides, or hide and show slides, the file usually keeps everything else as it was. Any other change writes the slides again from what the editor holds.
+A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation.
 
-When something would be lost, Shara2e7 lists it before it saves or exports. **Keep the original file** if the list names something you need.
+These are lost:
 
-These are saved: the slides and which of them are hidden, the notes as plain text, text boxes, shapes, pictures and tables, and for pictures the crop and the description, and for text the size, the colour, bold, italic, underline, direction, alignment and simple bullets.
-
-These are lost from a file you opened:
-
+- **Macros.** The saved file is a `.pptx`, which cannot hold them.
+- **A digital signature.** It is only good for the file as it was.
+- **Animations of some edited paragraphs.** An animation stays with its paragraph when you add, delete or move other lines. When you join or replace paragraphs and Shara2e7 cannot tell which text the animation was for, it takes the animation away.
+- **The animation of a group you take apart, and of steps that start with a click on an object you delete.** The objects stay, without that animation.
+- **A slide number, date or link whose text you replace together with the words around it.** It becomes ordinary text. A slide number or date also does when you change only its own text. Size, font and colour can change without that.
+- **Comments, and some links, of slides you paste into another presentation.** Slides pasted together keep their links to each other. A link to a slide that was not pasted is taken away. A slide you cut and paste in the same presentation keeps everything, unless you paste it with the design of another slide.
+- **Some "show slides 3 to 9" settings.** The show goes on to have the same slides when you add, delete or move slides. This is lost only when one range can no longer say which slides those are.
 - **Slides that opened as pictures.** They are saved as pictures. See [Slides that open as pictures](02-open-a-presentation.md#slides-that-open-as-pictures).
-- **The design.** Layouts, masters, theme colours and theme fonts. Titles become ordinary text boxes. Slide numbers, dates and footers go.
-- **Text formatting.** Fonts other than **Noto Naskh Arabic** and **Alexandria**, strikethrough, superscript, subscript, letter spacing, capitals, numbered lists, other bullets and levels, line and paragraph spacing, columns and the margins inside a box.
-- **Tables.** Table styles and cell margins.
-- **Transitions, animations and timings.** A plain fade between slides stays. Custom shows and the loop setting go.
-- **Comments, sections, and names and descriptions of shapes.** The description of a picture stays.
-- **Macros, add-ins and document properties.**
+
+A PowerPoint file that is built in an unusual way, such as one saved as "Strict Open XML Presentation", and every OpenDocument file, loses more: its design, animations and comments, for example.
+
+When something is lost, Shara2e7 says so before it saves or exports, with the slides it is on. Keep the original file if you need any of it.
 
 ## What Shara2e7 refuses
 

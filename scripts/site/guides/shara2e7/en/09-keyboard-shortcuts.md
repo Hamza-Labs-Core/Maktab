@@ -34,6 +34,9 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+D</kbd> | Duplicate the selected objects or slides |
 | <kbd>Ctrl+A</kbd> | Select all the objects on the slide |
 | <kbd>Ctrl+G</kbd>, <kbd>Ctrl+Shift+G</kbd> | Group, ungroup |
+| <kbd>Ctrl+F</kbd> | Find |
+| <kbd>Ctrl+H</kbd> | Find and replace |
+| <kbd>F3</kbd>, <kbd>Shift+F3</kbd> | Next place, previous place |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
 | <kbd>Enter</kbd> | Confirm the save box |

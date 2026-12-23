@@ -8,7 +8,7 @@ Speaker notes are the words that only you see while you present. Each slide has 
 2. Click the **Speaker notes** box under the slide.
 3. Type. Notes can hold up to 64 KB of text on a slide. A longer text is refused, and a line tells you.
 
-The notes are saved with the presentation as plain text. Bold and other formatting that the notes had in the original file is lost. See [Save and export](07-save-and-export.md#save-and-export).
+The notes are saved with the presentation. They show as plain text here. A line you do not change keeps the formatting it had in the original file. See [Save and export](07-save-and-export.md#save-and-export).
 
 ## Notes in a presentation for reading only
 

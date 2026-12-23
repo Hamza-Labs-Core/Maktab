@@ -4,20 +4,22 @@ Jadawel has no settings page. Change the appearance, the language and the panes 
 
 ## Appearance
 
-Choose **Appearance** in the title bar. In a narrow window the button reads **Theme**.
+Choose **Appearance** in the title bar.
 
 - **Light** is what Jadawel starts with.
-- **Dark** shows a grey sheet with light text.
+- **Dark** shows a dark page with light text.
 
-Jadawel does not remember this choice. The next time you start it, it is light again.
+In the dark appearance you can still work on a white page. Choose **White page** on the toolbar or press <kbd>Ctrl+Shift+9</kbd>. **Dark page** brings the dark one back. Jadawel remembers this choice.
 
-The colours you gave your cells stay in the file. Exported files do not change with the appearance.
+Jadawel does not remember the appearance. The next time you start it, it is light again.
+
+The colours you gave your cells stay in the file. Saved and exported files do not change with the appearance or the page.
 
 You can also run **Switch dark / light appearance** from the command field.
 
 ## Language
 
-Choose the language button in the title bar. In English it reads **English**, and in Arabic it reads **عربي**.
+Choose **Language** in the title bar. It switches between English and Arabic.
 
 The language of the window changes. The direction of each sheet does not change. Jadawel does not remember this choice: when it starts, the language follows the file you open, and a blank workbook is in Arabic. To change a sheet's direction, see [Sheets, rows and columns](05-sheets-rows-and-columns.md).
 
