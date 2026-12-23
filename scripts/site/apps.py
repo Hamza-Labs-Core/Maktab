@@ -1823,11 +1823,11 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
           </div>
           <div class="setup-links">
             <a class="btn btn-primary" data-setup="windows" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام Windows", "Download for Windows")}</a>
-            <a class="btn btn-secondary" data-setup="macos" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام macOS (Apple silicon)", "Download for macOS (Apple silicon)")}</a>
-            <a class="btn btn-secondary" data-setup="linux" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام Linux (x64)", "Download for Linux (x64)")}</a>
+            <a class="btn btn-secondary" data-setup="macos" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام macOS", "Download for macOS")}</a>
+            <a class="btn btn-secondary" data-setup="linux" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام Linux", "Download for Linux")}</a>
           </div>
-          <p class="suite-dl-note setup-how" data-setup-how="macos" hidden>{tr("نسخة macOS غير موثّقة لدى Apple. إذا منع النظام فتحها، فافتح إعدادات النظام ثم «الخصوصية والأمن» واختر «فتح على أي حال».", "The macOS version is not notarized by Apple. If macOS blocks it, open System Settings, then Privacy & Security, and choose Open Anyway.")}</p>
-          <p class="suite-dl-note setup-how" data-setup-how="linux" hidden>{tr("فك ضغط الملف، ثم شغّل MaktabSetup-linux-x64 بحسابك المعتاد دون sudo.", "Extract the file, then run MaktabSetup-linux-x64 from your own account, without sudo.")}</p>
+          <p class="suite-dl-note setup-how" data-setup-how="macos" hidden>{tr("لأجهزة Mac بمعالج Apple silicon. هذه النسخة غير موثّقة لدى Apple، فإذا منع النظام فتحها، فافتح إعدادات النظام ثم «الخصوصية والأمن» واختر «فتح على أي حال».", "For Macs with Apple silicon. This version is not notarized by Apple. If macOS blocks it, open System Settings, then Privacy & Security, and choose Open Anyway.")}</p>
+          <p class="suite-dl-note setup-how" data-setup-how="linux" hidden>{tr("لأنظمة Linux x64. فك ضغط الملف، ثم شغّل MaktabSetup-linux-x64 بحسابك المعتاد دون sudo.", "For Linux x64. Extract the file, then run MaktabSetup-linux-x64 from your own account, without sudo.")}</p>
         </div>
 
         <div class="os-bar">
