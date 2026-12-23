@@ -56,7 +56,7 @@
       }
     },
     "Shara2e7": {
-      "tag": "v0.1.12",
+      "tag": "v0.1.13",
       "color": "var(--app-shara2e7)",
       "btnColor": "var(--btn-shara2e7)",
       "icon": "img/shara2e7.svg",
@@ -64,19 +64,19 @@
       "enName": "Shara2e7",
       "arRole": "العروض التقديمية",
       "enRole": "Presentations",
-      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.13/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7Setup-0.1.12-windows-x64.exe",
-          "bytes": 39688128
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.13/Shara2e7Setup-0.1.13-windows-x64.exe",
+          "bytes": 39294912
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7-0.1.12-macos-arm64.tar.gz",
-          "bytes": 17565931
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.13/Shara2e7-0.1.13-macos-arm64.tar.gz",
+          "bytes": 17163315
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.12/Shara2e7-0.1.12-linux-x64.tar.gz",
-          "bytes": 20680224
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.13/Shara2e7-0.1.13-linux-x64.tar.gz",
+          "bytes": 20266764
         }
       }
     },
