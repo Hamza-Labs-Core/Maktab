@@ -6,7 +6,7 @@
   "setupRepo": "Maktab-Kit",
   "apps": {
     "Nosos": {
-      "tag": "v0.1.17",
+      "tag": "v0.1.18",
       "color": "var(--app-nosos)",
       "btnColor": "var(--btn-nosos)",
       "icon": "img/nosos.svg",
@@ -14,19 +14,19 @@
       "enName": "Nosos",
       "arRole": "المستندات",
       "enRole": "Documents",
-      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.17/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.18/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.17/NososSetup-0.1.17-windows-x64.exe",
-          "bytes": 39502768
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.18/NososSetup-0.1.18-windows-x64.exe",
+          "bytes": 39519152
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.17/Nosos-0.1.17-macos-arm64.tar.gz",
-          "bytes": 17378744
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.18/Nosos-0.1.18-macos-arm64.tar.gz",
+          "bytes": 17385678
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.17/Nosos-0.1.17-linux-x64.tar.gz",
-          "bytes": 21116097
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.18/Nosos-0.1.18-linux-x64.tar.gz",
+          "bytes": 21136140
         }
       }
     },
