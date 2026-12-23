@@ -3,12 +3,12 @@
     "ref": "main",
     "commit": "27159159db2065567f73c9b398fba29c5251e493",
     "tree": "12b161906cfd7bbc236a75e11a3169006b5b5572",
-    "after": "v0.1.19"
+    "after": "v0.1.20"
   },
   "jadawel": {
     "ref": "main",
-    "commit": "458e169f3d4e9d294d00e48239ae997ab14c70b4",
-    "tree": "088cf62c420281a32a17f6f8a2bed38653124857",
+    "commit": "8ab546905641c8dcbbdd3ae560b6ac5067ea88cb",
+    "tree": "5d768791f93094e3b13eb9cc005eb8d62ec66a76",
     "after": "v0.1.20"
   },
   "shara2e7": {
@@ -27,7 +27,7 @@
     "ref": "main",
     "commit": "8b8bc96e8796176baa6213f2d563b7835f955643",
     "tree": "1199eff68d128fc84ae0117bb5c8e1979fbe63ca",
-    "after": "v0.1.23"
+    "after": "v0.1.24"
   },
   "bareed": {
     "ref": "refs/pull/139/head",

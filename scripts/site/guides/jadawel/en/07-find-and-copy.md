@@ -1,4 +1,4 @@
-# Find and copy
+# Find, copy and paste
 
 ## Find in a sheet
 
@@ -16,17 +16,54 @@ The search box also has three buttons: **Previous match**, **Next match** and **
 
 There is no replace.
 
-## Copy cells
+## Copy and paste
 
-1. Select the cells.
-2. Press <kbd>Ctrl+C</kbd>, or run **Copy selected cells** from the command field.
-3. Paste in another program.
+1. Select the cells and press <kbd>Ctrl+C</kbd>.
+2. Select the cell where the copy starts. It can be on another sheet or in another Jadawel window.
+3. Press <kbd>Ctrl+V</kbd>.
 
-The text has a tab between two columns and a new line between two rows.
+Values, formulas, formats and merged cells are pasted together. References such as `A1` in a formula move with the cells. References with `$` stay. One undo takes the whole paste back.
+
+- To paste values without formulas or formats, press <kbd>Ctrl+Shift+V</kbd>.
+- To repeat the copy, select an area that is a whole number of times larger, such as four rows for a copy of two.
+- Rows hidden by a filter are not copied, and pasting does not change them.
+- You can also paste in another program. It gets the text, and a table with formats if it can use one.
+
+The same commands are in the command field, on the toolbar of a wide window and in the **Structure** tab of the sheet panel.
 
 A selection of more than 250,000 cells or 16 MiB is cut short. Jadawel says: *The selection is too large. Only … cells were copied.* The numbers are rows × columns.
 
-If the clipboard cannot be used, Jadawel says: *Could not copy. The clipboard is not available right now.*
+## Paste from another program
+
+- **Excel for Windows:** values, formulas and formats.
+- **Excel for Mac, LibreOffice and web pages:** values and formats.
+- **Google Sheets:** values, formats and some formulas.
+- **Plain text:** each tab starts a new column and each line a new row.
+
+Jadawel turns shown text into a number or a date only when it is sure what it means. Otherwise the text stays as it was shown.
+
+If a formula cannot work in its new place, its result is pasted instead, and a line at the bottom of the grid says so. This happens when a formula needs another sheet of its own workbook, for example.
+
+## Move cells
+
+1. Select the cells and press <kbd>Ctrl+X</kbd>. The status bar shows which cells are cut.
+2. Select the cell where they go, and press <kbd>Ctrl+V</kbd>.
+
+Formulas, names and charts that use the cells follow them. Press <kbd>Esc</kbd> before you paste to cancel. If you change the workbook in between, the cells are copied instead and the originals stay.
+
+## Fill down or across
+
+1. Select the cells you want to repeat together with the cells to fill.
+2. Press <kbd>Ctrl+D</kbd> to repeat the first row downwards, or <kbd>Ctrl+R</kbd> to repeat the first column across. In a right-to-left sheet, <kbd>Ctrl+R</kbd> fills to the left.
+
+If you select only one row, <kbd>Ctrl+D</kbd> fills it from the row above. If you select only one column, <kbd>Ctrl+R</kbd> fills it from the column before it.
+
+## When nothing is pasted
+
+- *Nothing to paste.* The clipboard is empty, or holds something that is not cells or text, such as a picture.
+- *Could not paste. The clipboard is not available right now.* Another program is using the clipboard or does not answer. Try again.
+- *The sheet changed after these cells were copied, so their formulas no longer fit. Copy them again, or paste only their values.*
+- *We can't do that to a merged cell.* The paste would split a merged cell. Choose another place, or run **Unmerge** on that cell first.
 
 ## Jump to a cell
 

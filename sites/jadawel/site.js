@@ -6,7 +6,7 @@
   "setupRepo": "Maktab-Kit",
   "apps": {
     "Nosos": {
-      "tag": "v0.1.19",
+      "tag": "v0.1.20",
       "color": "var(--app-nosos)",
       "btnColor": "var(--btn-nosos)",
       "icon": "img/nosos.svg",
@@ -14,19 +14,19 @@
       "enName": "Nosos",
       "arRole": "المستندات",
       "enRole": "Documents",
-      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.19/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.20/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.19/NososSetup-0.1.19-windows-x64.exe",
-          "bytes": 39560112
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.20/NososSetup-0.1.20-windows-x64.exe",
+          "bytes": 39538608
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.19/Nosos-0.1.19-macos-arm64.tar.gz",
-          "bytes": 17429964
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.20/Nosos-0.1.20-macos-arm64.tar.gz",
+          "bytes": 17419672
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.19/Nosos-0.1.19-linux-x64.tar.gz",
-          "bytes": 21179579
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.20/Nosos-0.1.20-linux-x64.tar.gz",
+          "bytes": 21165745
         }
       }
     },
@@ -81,7 +81,7 @@
       }
     },
     "Rosoom": {
-      "tag": "v0.1.23",
+      "tag": "v0.1.24",
       "color": "var(--app-rosoom)",
       "btnColor": "var(--btn-rosoom)",
       "icon": "img/rosoom.svg",
@@ -89,19 +89,19 @@
       "enName": "Rosoom",
       "arRole": "المخططات",
       "enRole": "Diagrams",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.23/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.24/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.23/RosoomSetup-0.1.23-windows-x64.exe",
-          "bytes": 40974776
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.24/RosoomSetup-0.1.24-windows-x64.exe",
+          "bytes": 41152952
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.23/Rosoom-0.1.23-macos-arm64.tar.gz",
-          "bytes": 19064209
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.24/Rosoom-0.1.24-macos-arm64.tar.gz",
+          "bytes": 19196566
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.23/Rosoom-0.1.23-linux-x64.tar.gz",
-          "bytes": 22771793
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.24/Rosoom-0.1.24-linux-x64.tar.gz",
+          "bytes": 22952569
         }
       }
     },

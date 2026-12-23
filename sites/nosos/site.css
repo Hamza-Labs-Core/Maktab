@@ -2223,7 +2223,8 @@ html.theme-init #stage-img {
   }
 }
 
-@media (max-width: 1160px) {
+/* The widest header (Shara2e7 in English) needs 1195px with wide system fonts. The rest is spare room. */
+@media (max-width: 1275px) {
   .main-nav {
     display: none;
   }
