@@ -254,7 +254,7 @@ SEARCH_JS = """async query => {
 
 
 # Null when the page fits, otherwise the element that reaches furthest outside.
-OVERFLOW_JS = """() => {
+OVERFLOW_JS = r"""() => {
   const page = document.documentElement.scrollWidth;
   if (page <= window.innerWidth) return null;
   let worst = null, most = 0;
@@ -265,7 +265,7 @@ OVERFLOW_JS = """() => {
     if (over > 0.5 && over >= most) { worst = el; most = over; }
   }
   const name = !worst ? 'no single element' : worst.tagName.toLowerCase() + (worst.id ? '#' + worst.id : '')
-    + [...worst.classList].map(c => '.' + c).join('') + ' "' + worst.textContent.trim().slice(0, 40) + '"';
+    + [...worst.classList].map(c => '.' + c).join('') + ' "' + worst.textContent.trim().replace(/\s+/g, ' ').slice(0, 40) + '"';
   return `page is ${page} wide, ${name} is ${Math.round(most)}px outside`;
 }"""
 
