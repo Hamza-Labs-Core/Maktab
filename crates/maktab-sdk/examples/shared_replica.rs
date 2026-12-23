@@ -1,7 +1,15 @@
 //! Opt-in loopback demo. Each worker owns one real SDK replica.
 #![cfg(target_arch = "wasm32")]
 use maktab_collab::{engine::EngineCapabilities,identity::PeerRegistry};
-use maktab_crypto::OsRandom;
+use maktab_crypto::{CryptoError, SecureRandom};
+struct BrowserRandom;
+impl SecureRandom for BrowserRandom {
+ fn generate(&self, len:usize)->Result<Vec<u8>,CryptoError>{
+ let mut bytes=vec![0;len];
+ getrandom::getrandom(&mut bytes).map_err(|_|CryptoError::Random)?;
+ Ok(bytes)
+ }
+}
 use maktab_protocol::{ActorId,DocumentId,DocumentRole,HomeRegion,KeyId,collab::{ActionSource,Checkpoint,Codec,Digest,EntityId,Intent,LocalOrigin,PeerId,SyncState,COLLAB_SCHEMA_VERSION}};
 use maktab_sdk::{collab::{ClientAction,SyncClient,SaveStatus},journal::{indexed_db::IndexedDbOpfsJournal,opfs::InMemoryOpfs,JournalCipherKey,JournalScope,OfflineJournal,OutboxEntry}};
 use serde::{Deserialize,Serialize};
@@ -26,7 +34,7 @@ pub fn new(id:u32,saved:&str)->Result<Replica,JsValue>{
  let tab=Uuid::from_u128(id.into());
  // The synchronous journal is a staging area. The worker persists each transaction
  // through BrowserIndexedDbOpfsJournal before publishing its frames or saved status.
- let mut journal=Journal::new(InMemoryOpfs::new(None),JournalCipherKey::new(KeyId(tab),[id as u8;32]),Arc::new(OsRandom));
+ let mut journal=Journal::new(InMemoryOpfs::new(None),JournalCipherKey::new(KeyId(tab),maktab_crypto::random_array(&BrowserRandom).map_err(fail)?),Arc::new(BrowserRandom));
  if !saved.is_empty(){
  let state:Saved=serde_json::from_str(saved).map_err(fail)?;
  journal.acquire_writer_lease(scope,tab).map_err(fail)?;
