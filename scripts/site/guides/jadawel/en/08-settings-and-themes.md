@@ -37,7 +37,7 @@ The commands **Show or hide the sheets pane** and **Show or hide the format pane
 
 ## Run a command by name
 
-Press <kbd>Ctrl+K</kbd>. The command field lists the commands, with a shortcut where there is one, such as **Sort and filter** `Ctrl+Shift+L`. You can type the name in Arabic or English.
+Press <kbd>Ctrl+K</kbd>. The command field lists the commands, with a shortcut where there is one, such as **Sort and filter** <kbd>Ctrl+Shift+L</kbd>. You can type the name in Arabic or English.
 
 ## Update Jadawel
 

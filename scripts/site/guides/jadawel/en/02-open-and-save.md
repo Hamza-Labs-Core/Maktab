@@ -38,17 +38,16 @@ Jadawel refuses to save in its own program folder. Choose a folder such as Docum
 
 ### What the saved copy leaves out
 
-Jadawel builds a new workbook when you save. Parts that it does not read are missing from the new file, and the save dialog names them. **Keep the original file.** These are left out:
+Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as conditional formatting, comments, data validation, pivot tables, sparklines and page setup, stays in the copy.
 
-- **Rules and notes:** conditional formatting, comments and links in cells.
-- **Data tools:** data validation lists and rules, pivot tables, slicers, timelines, sparklines, what-if data tables, data connections and queries, links to other workbooks.
-- **Macros and objects:** macros, form controls and embedded objects.
-- **Cell formatting:** diagonal borders and some other border kinds, pattern and gradient fills, double underline, superscript, subscript, shrink to fit, named cell styles and the workbook theme.
-- **Sheet setup:** zoom, groups of rows and columns, tab colours, split windows, margins, paper size, headers, footers and page breaks.
-- **Protection:** the protection of the workbook structure, and which cells are unlocked or have hidden formulas.
-- **Properties:** some document properties and the calculation settings.
+Some things cannot stay. The save dialog names them, with their sheets:
 
-If the workbook uses any of these, do not replace the original with the copy.
+- **Macros and digital signatures.** An `.xlsx` file cannot have macros, and a signature is only valid for the original file.
+- **What points to cells that moved.** You inserted or deleted rows or columns, sorted, or cut cells and pasted them somewhere else. The copy then leaves out what Jadawel cannot adjust on that sheet: conditional formatting, data validation, comments, sparklines, page breaks, pivot tables, slicers, protected ranges, form controls and embedded objects. Undo the change and they are kept.
+- **What names a sheet that you renamed or deleted,** for example a rule or a pivot table that uses its cells.
+- **What Jadawel cannot read in an `.ods` file or a Strict Open XML workbook.** It builds a new workbook from these files.
+
+**Keep the original file** if the dialog names something you need.
 
 ## Export
 
@@ -67,4 +66,4 @@ When you close the window with changes that are not saved, Jadawel asks: *Discar
 
 ## A file does not open
 
-A message box shows **Error opening**, the path of the file and the reason, in English. Jadawel does not open a window. The file may be damaged, too large (more than 64 MB without its pictures), or not a spreadsheet. Open it in the program that made it and save a copy as `.xlsx`. See [Fixing problems](11-fixing-problems.md).
+A message box shows **Error opening**, the path of the file and the reason, in English. Jadawel does not open a window. The file may be damaged, too large (more than 64 MB without its pictures), or not a spreadsheet. Open it in the program that made it and save a copy as `.xlsx`. See [Fixing problems](11-fix-problems.md).

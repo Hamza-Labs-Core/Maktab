@@ -1,5 +1,7 @@
 # Keyboard shortcuts
 
+On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
+
 ## Write and move
 
 | Keys | Action |
