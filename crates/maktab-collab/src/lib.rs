@@ -8,6 +8,7 @@ pub mod identity;
 pub mod preservation;
 pub mod semantic;
 pub mod undo;
+pub mod verify;
 
 use crate::engine::{CollabEngine, EngineCapabilities, EngineConfig, Result};
 use maktab_protocol::collab::{

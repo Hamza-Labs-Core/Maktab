@@ -2,16 +2,16 @@
 
 use crate::engine::{
     validate_intent_read_only, validate_local_origin, validate_stamp_compat, CollabEngine,
-    EngineConfig, IntentQuery, PreparedKind, PreparedTransaction, Result,
+    EngineConfig, IntentQuery, PreparedKind, PreparedTransaction, Result, TextCharIdentity,
 };
 use crate::identity::mint_op_id;
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
 use crate::undo::{ScopedUndoTracker, MAX_UNDO_STEPS};
 use loro::event::Diff;
 use loro::{
-    CommitOptions, ContainerID, ExpandType, ExportMode, Frontiers, ImportStatus, LoroDoc, LoroTree,
-    LoroValue, StyleConfig, StyleConfigMap, TextDelta, TreeExternalDiff, TreeID, TreeParentId,
-    UndoManager, ValueOrContainer, VersionVector,
+    CommitOptions, ContainerID, ContainerTrait, ExpandType, ExportMode, Frontiers, ImportStatus,
+    LoroDoc, LoroTree, LoroValue, StyleConfig, StyleConfigMap, TextDelta, TreeExternalDiff, TreeID,
+    TreeParentId, UndoManager, ValueOrContainer, VersionVector,
 };
 use maktab_protocol::collab::{
     Applied, Batch, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest, Effect,
@@ -356,6 +356,23 @@ fn prune_resolved_pending(
     *total_bytes = new_bytes;
 }
 
+/// Canonical deterministic encoder for a Loro `VersionVector`: inserts entries in sorted
+/// ascending `peer` order into a fresh `VersionVector` so `Stamp::vector` byte equality never
+/// depends on `FxHashMap` growth/insertion history across live vs restored documents.
+fn encode_loro_vv_canonical(vv: &VersionVector) -> Vec<u8> {
+    let mut entries: Vec<(u64, i32)> = vv
+        .iter()
+        .filter(|(_, &ctr)| ctr > 0)
+        .map(|(&peer, &ctr)| (peer, ctr))
+        .collect();
+    entries.sort_unstable_by_key(|&(peer, _)| peer);
+    let mut canonical = VersionVector::new();
+    for (peer, ctr) in entries {
+        canonical.insert(peer, ctr);
+    }
+    canonical.encode()
+}
+
 fn peer_clock_from_vv(vv: &VersionVector, peer: PeerId) -> u64 {
     vv.get(&peer.0).copied().unwrap_or(0).max(0) as u64
 }
@@ -378,7 +395,7 @@ impl CollabEngine for LoroEngine {
             codec: Codec::LoroV1,
             schema: self.schema,
             epoch: self.epoch,
-            vector: self.doc.oplog_vv().encode(),
+            vector: encode_loro_vv_canonical(&self.doc.oplog_vv()),
             frontier: self.doc.oplog_frontiers().encode(),
         }
     }
@@ -399,7 +416,11 @@ impl CollabEngine for LoroEngine {
         let origin_tag = if origin.source.is_undoable() {
             format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
         } else {
-            format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
+            format!(
+                "{EXCLUDED_ORIGIN_PREFIX}{}:{}",
+                origin.source.as_str(),
+                origin.action_group
+            )
         };
 
         if let Err(err) = apply_intent(&self.tx_shadow.doc, &intent) {
@@ -464,6 +485,26 @@ impl CollabEngine for LoroEngine {
                 reason = err.code().as_str(),
             );
             return Err(err);
+        }
+        // E2: Refuse structural undo that would hide another actor's live text, marks,
+        // attributes, or list items inside any node created by this undo group.
+        for &created_id in self.undo_tracker.peek_undo_created_nodes() {
+            if self.node_has_foreign_live_content(created_id, self.peer)? {
+                let err = CollabError::BlockedUndo {
+                    reason: UndoBlockReason::ConcurrentDescendant,
+                };
+                tracing::info!(
+                    name: "engine.undo",
+                    codec = Codec::LoroV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_count_metric(),
+                    changed_parts = 0u64,
+                    outcome = "rejected",
+                    reason = err.code().as_str(),
+                );
+                return Err(err);
+            }
         }
 
         if let Some(ref staged) = self.undo_shadow.staged {
@@ -670,7 +711,11 @@ impl CollabEngine for LoroEngine {
                     let probe_tag = if origin.source.is_undoable() {
                         format!("{LOCAL_ORIGIN_PREFIX}{}", origin.action_group)
                     } else {
-                        format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str())
+                        format!(
+                            "{EXCLUDED_ORIGIN_PREFIX}{}:{}",
+                            origin.source.as_str(),
+                            origin.action_group
+                        )
                     };
                     if let Err(err) = apply_intent(&self.tx_shadow.doc, &intent) {
                         self.tx_shadow.dirty = true;
@@ -715,7 +760,11 @@ impl CollabEngine for LoroEngine {
                     (
                         false,
                         false,
-                        format!("{EXCLUDED_ORIGIN_PREFIX}{}", origin.source.as_str()),
+                        format!(
+                            "{EXCLUDED_ORIGIN_PREFIX}{}:{}",
+                            origin.source.as_str(),
+                            origin.action_group
+                        ),
                     )
                 };
 
@@ -983,11 +1032,12 @@ impl CollabEngine for LoroEngine {
             self.tx_shadow.dirty = true;
         }
         if !self.undo_shadow.dirty {
-            if catch_up(&self.undo_shadow.doc, &self.doc) {
-                self.undo_shadow.undo_mgr.group_end();
-            } else {
+            self.undo_shadow.undo_mgr.group_end();
+            if !catch_up(&self.undo_shadow.doc, &self.doc) {
                 self.undo_shadow.dirty = true;
             }
+            // E1: Always close any undo capture boundary AFTER imported updates settle.
+            self.undo_shadow.undo_mgr.group_end();
         }
 
         let captured = core::mem::take(&mut *events_buf.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1194,6 +1244,227 @@ impl CollabEngine for LoroEngine {
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch> {
         let prepared = self.prepare_redo(origin)?;
         self.commit_prepared(prepared)
+    }
+
+    fn inspect_text_identities(&self, target: EntityId) -> Result<Vec<TextCharIdentity>> {
+        self.check_not_poisoned()?;
+        let text = self.doc.get_text(format!("text:{}", target.0));
+        let mut out = Vec::new();
+        let mut unicode_pos = 0usize;
+        for delta in text.to_delta() {
+            if let TextDelta::Insert { insert, attributes } = delta {
+                let mut marks = BTreeMap::new();
+                if let Some(attrs) = attributes {
+                    for (mk, mv) in attrs {
+                        if let Some(val_str) = loro_value_to_string(&mv) {
+                            marks.insert(mk, val_str);
+                        }
+                    }
+                }
+                for ch in insert.chars() {
+                    let (client, clock) = text
+                        .get_cursor(unicode_pos, loro::cursor::Side::Middle)
+                        .and_then(|c| c.id)
+                        .map(|id| (id.peer, u64::from(id.counter as u32)))
+                        .unwrap_or((0, unicode_pos as u64));
+                    out.push(TextCharIdentity {
+                        client,
+                        clock,
+                        ch,
+                        marks: marks.clone(),
+                    });
+                    unicode_pos = unicode_pos.saturating_add(1);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn node_has_foreign_live_content(&self, target: EntityId, local_peer: PeerId) -> Result<bool> {
+        self.check_not_poisoned()?;
+        let identities = self.inspect_text_identities(target)?;
+        if identities.iter().any(|c| c.client != local_peer.0) {
+            return Ok(true);
+        }
+
+        // Check live list items authored by another peer.
+        let list = self.doc.get_movable_list(format!("list:{}", target.0));
+        for i in 0..list.len() {
+            if list
+                .get_cursor(i, loro::cursor::Side::Middle)
+                .and_then(|c| c.id)
+                .is_some_and(|id| id.peer != local_peer.0)
+            {
+                return Ok(true);
+            }
+        }
+
+        // Collect currently live mark keys on `target` and live attributes on `target`.
+        let mut live_mark_keys: BTreeSet<String> = BTreeSet::new();
+        for ch in &identities {
+            for k in ch.marks.keys() {
+                live_mark_keys.insert(k.clone());
+            }
+        }
+        let tree = self.doc.get_tree("nodes");
+        let meta_info = find_tree_id(&tree, target).and_then(|tid| {
+            let meta = tree.get_meta(tid).ok()?;
+            let mut live_attrs = BTreeSet::new();
+            for (k, v) in meta.get_deep_value().into_map().ok()?.iter() {
+                if let Some(attr_name) = k.strip_prefix("attr:") {
+                    if !matches!(v, LoroValue::Null) {
+                        live_attrs.insert(attr_name.to_owned());
+                    }
+                }
+            }
+            Some((meta.id(), live_attrs))
+        });
+        let has_live_attrs = meta_info
+            .as_ref()
+            .is_some_and(|(_, attrs)| !attrs.is_empty());
+
+        if live_mark_keys.is_empty() && !has_live_attrs {
+            return Ok(false);
+        }
+
+        let text_cid =
+            ContainerID::new_root(&format!("text:{}", target.0), loro::ContainerType::Text);
+        let meta_cid = meta_info.as_ref().map(|(cid, _)| cid.clone());
+        let live_attrs = meta_info
+            .as_ref()
+            .map(|(_, attrs)| attrs.clone())
+            .unwrap_or_default();
+
+        let json = self
+            .doc
+            .export_json_updates(&VersionVector::default(), &self.doc.oplog_vv())
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        // Track latest `(lamport, peer)` for each live attribute on `meta_cid` and whether any
+        // foreign peer authored a live mark on `text_cid`.
+        let mut attr_latest: BTreeMap<String, (u32, u64)> = BTreeMap::new();
+        for change in &json.changes {
+            let peer = change.id.peer;
+            let lamport = change.lamport;
+            for (op_idx, op) in change.ops.iter().enumerate() {
+                let op_lamport = lamport.saturating_add(op_idx as u32);
+                if op.container == text_cid && peer != local_peer.0 {
+                    if let loro::JsonOpContent::Text(loro::JsonTextOp::Mark {
+                        style_key,
+                        style_value,
+                        ..
+                    }) = &op.content
+                    {
+                        if live_mark_keys.contains(style_key.as_str())
+                            && !matches!(style_value, LoroValue::Null)
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                if meta_cid.as_ref().is_some_and(|cid| *cid == op.container) {
+                    if let loro::JsonOpContent::Map(loro::JsonMapOp::Insert { key, .. }) =
+                        &op.content
+                    {
+                        if let Some(attr_name) = key.strip_prefix("attr:") {
+                            if live_attrs.contains(attr_name) {
+                                let entry =
+                                    attr_latest.entry(attr_name.to_owned()).or_insert((0, 0));
+                                if (op_lamport, peer) >= *entry {
+                                    *entry = (op_lamport, peer);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(attr_latest
+            .values()
+            .any(|&(_, peer)| peer != 0 && peer != local_peer.0))
+    }
+
+    fn import_snapshot_preserving_history(&mut self, cp: &Checkpoint) -> Result<Applied> {
+        self.check_not_poisoned()?;
+        validate_stamp_compat(Codec::LoroV1, self.schema, self.epoch, &cp.at)?;
+        if cp.snapshot.is_empty() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::EmptyPayload,
+            });
+        }
+        // Snapshot-sized limit (256 MiB, matching Yrs) rather than the 1 MiB single-update frame cap.
+        const MAX_LORO_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
+        if cp.snapshot.len() > MAX_LORO_SNAPSHOT_BYTES {
+            return Err(CollabError::BudgetExceeded);
+        }
+        // Validate standalone snapshot integrity and stamp match before mutating live state.
+        let standalone = init_loro_doc(self.peer)?;
+        standalone
+            .import_with(&cp.snapshot, "maktab:excluded:snap_probe")
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        if !cp.at.vector.is_empty() {
+            let expected_vv =
+                VersionVector::decode(&cp.at.vector).map_err(|_| CollabError::CorruptInput {
+                    code: CorruptInputCode::InvalidUpdateBytes,
+                })?;
+            if standalone.oplog_vv() != expected_vv {
+                return Err(CollabError::CorruptInput {
+                    code: CorruptInputCode::DigestMismatch,
+                });
+            }
+        }
+        // Verify merging into a fork of `self.doc` succeeds cleanly before mutating `self.doc`.
+        let merge_probe = fork_loro_doc(&self.doc, self.peer)?;
+        merge_probe
+            .import_with(&cp.snapshot, "maktab:excluded:snap_merge_probe")
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+
+        self.doc
+            .import_with(&cp.snapshot, "maktab:excluded:remote_snapshot")
+            .map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+
+        let after_vv = self.doc.oplog_vv();
+        prune_resolved_pending(&mut self.pending_frames, &mut self.pending_bytes, &after_vv);
+        let tree = self.doc.get_tree("nodes");
+        for tid in tree.nodes() {
+            if let Ok(meta) = tree.get_meta(tid) {
+                if let Some(ValueOrContainer::Value(LoroValue::String(s))) = meta.get("entity_id") {
+                    if let Ok(uuid) = Uuid::parse_str(s.as_ref()) {
+                        self.tid_to_entity.insert(tid, EntityId(uuid));
+                    }
+                }
+            }
+        }
+
+        // Break capture without wiping local undo/redo stacks!
+        self.undo_tracker.break_capture();
+        self.last_prepared = None;
+        self.tx_shadow.staged = None;
+        self.undo_shadow.staged = None;
+        if !self.tx_shadow.dirty && !catch_up(&self.tx_shadow.doc, &self.doc) {
+            self.tx_shadow.dirty = true;
+        }
+        if !self.undo_shadow.dirty {
+            self.undo_shadow.undo_mgr.group_end();
+            if !catch_up(&self.undo_shadow.doc, &self.doc) {
+                self.undo_shadow.dirty = true;
+            }
+            // E1: Always close any undo capture boundary AFTER imported updates settle.
+            self.undo_shadow.undo_mgr.group_end();
+        }
+        Ok(Applied {
+            at: self.stamp(),
+            effects: EffectSet::default(),
+            pending: self.has_pending_updates(),
+            changed: Vec::new(),
+        })
     }
 
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64> {
@@ -1592,50 +1863,73 @@ fn project_loro_doc(doc: &LoroDoc) -> Result<SemanticDoc> {
         }
     }
 
-    // Project all registered rich-text containers.
+    // Project all registered rich-text containers PLUS any live node whose text container
+    // holds surviving content even if an earlier writer's undo removed its `texts_registry` key.
     let texts_reg = doc.get_map("texts_registry");
+    let mut text_candidates: BTreeSet<EntityId> = BTreeSet::new();
+    let mut registered_texts: BTreeSet<EntityId> = BTreeSet::new();
     for key in texts_reg.keys() {
         if let Ok(uuid) = Uuid::parse_str(key.as_str()) {
             let entity_id = EntityId(uuid);
-            let text = doc.get_text(format!("text:{uuid}"));
-            let mut runs = Vec::new();
-            for delta in text.to_delta() {
-                if let TextDelta::Insert { insert, attributes } = delta {
-                    let mut marks = BTreeMap::new();
-                    if let Some(attrs) = attributes {
-                        for (mk, mv) in attrs {
-                            if let Some(val_str) = loro_value_to_string(&mv) {
-                                marks.insert(mk, val_str);
-                            }
+            registered_texts.insert(entity_id);
+            text_candidates.insert(entity_id);
+        }
+    }
+    for &entity_id in sem.nodes.keys() {
+        text_candidates.insert(entity_id);
+    }
+    for entity_id in text_candidates {
+        let text = doc.get_text(format!("text:{}", entity_id.0));
+        let mut runs = Vec::new();
+        for delta in text.to_delta() {
+            if let TextDelta::Insert { insert, attributes } = delta {
+                let mut marks = BTreeMap::new();
+                if let Some(attrs) = attributes {
+                    for (mk, mv) in attrs {
+                        if let Some(val_str) = loro_value_to_string(&mv) {
+                            marks.insert(mk, val_str);
                         }
                     }
-                    runs.push(RichTextRun {
-                        text: insert,
-                        marks,
-                    });
                 }
+                runs.push(RichTextRun {
+                    text: insert,
+                    marks,
+                });
             }
-            let merged = coalesce_runs(&runs);
-            if !merged.is_empty() || sem.nodes.contains_key(&entity_id) {
-                sem.texts.insert(entity_id, merged);
-            }
+        }
+        let merged = coalesce_runs(&runs);
+        if !merged.is_empty()
+            || (registered_texts.contains(&entity_id) && sem.nodes.contains_key(&entity_id))
+        {
+            sem.texts.insert(entity_id, merged);
         }
     }
 
-    // Project all registered movable lists.
+    // Project all registered movable lists (and any live node with surviving list items).
     let lists_reg = doc.get_map("lists_registry");
+    let mut list_candidates: BTreeSet<EntityId> = BTreeSet::new();
+    let mut registered_lists: BTreeSet<EntityId> = BTreeSet::new();
     for key in lists_reg.keys() {
         if let Ok(uuid) = Uuid::parse_str(key.as_str()) {
             let list_id = EntityId(uuid);
-            let list = doc.get_movable_list(format!("list:{uuid}"));
-            let mut items = Vec::with_capacity(list.len());
-            for idx in 0..list.len() {
-                if let Some(ValueOrContainer::Value(LoroValue::String(s))) = list.get(idx) {
-                    if let Some(item) = decode_list_item(s.as_ref()) {
-                        items.push(item);
-                    }
+            registered_lists.insert(list_id);
+            list_candidates.insert(list_id);
+        }
+    }
+    for &entity_id in sem.nodes.keys() {
+        list_candidates.insert(entity_id);
+    }
+    for list_id in list_candidates {
+        let list = doc.get_movable_list(format!("list:{}", list_id.0));
+        let mut items = Vec::with_capacity(list.len());
+        for idx in 0..list.len() {
+            if let Some(ValueOrContainer::Value(LoroValue::String(s))) = list.get(idx) {
+                if let Some(item) = decode_list_item(s.as_ref()) {
+                    items.push(item);
                 }
             }
+        }
+        if !items.is_empty() || registered_lists.contains(&list_id) {
             sem.lists.insert(list_id, items);
         }
     }

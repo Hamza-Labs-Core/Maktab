@@ -105,6 +105,10 @@ pub const IDENTITY_RESTORE_MIGRATION_SQL: &str =
 pub const IDENTITY_RESTORE_FENCE_MIGRATION_SQL: &str =
     include_str!("../migrations/0610_identity_restore_fence.sql");
 
+/// Regional collaboration rooms, WAL changes, receipts, checkpoints, outbox, peer
+/// high-water marks, restore-fence gating, and genesis published-original gate (S05-02).
+pub const COLLAB_LOG_MIGRATION_SQL: &str = include_str!("../migrations/0803_collab_log.sql");
+
 /// One regional PostgreSQL schema migration in explicit application order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Migration {
@@ -192,5 +196,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0611_search_templates",
         sql: SEARCH_TEMPLATES_MIGRATION_SQL,
+    },
+    // S05-02 collaboration rooms, WAL, receipts, checkpoints, outbox, and genesis source gate.
+    Migration {
+        id: "0803_collab_log",
+        sql: COLLAB_LOG_MIGRATION_SQL,
     },
 ];

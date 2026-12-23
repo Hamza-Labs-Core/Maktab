@@ -34,6 +34,7 @@
 use crate::engine::{
     scalar_to_utf8_offset, validate_intent_read_only, validate_local_origin, validate_stamp_compat,
     CollabEngine, EngineConfig, IntentQuery, PreparedKind, PreparedTransaction, Result,
+    TextCharIdentity,
 };
 use crate::identity::{mint_op_id, MAX_WRITER_PEER_ID};
 use crate::semantic::{coalesce_runs, RichTextRun, SemanticDoc, SemanticListItem, SemanticNode};
@@ -355,6 +356,8 @@ enum ScannedAny {
 enum ScannedContent {
     /// Tag 1: a tombstone that carries only a length.
     Deleted,
+    /// Tag 6: rich-text formatting mark (`Format(key, value)`).
+    Format { key: String, is_null: bool },
     /// Tag 8: `ItemContent::Any` values (squashed map entries carry several).
     Values(Vec<ScannedAny>),
     /// Any other content tag.
@@ -755,7 +758,7 @@ impl ItemKeyIndex {
                                 ScannedContent::Values(values) => {
                                     !values.is_empty() && values.iter().all(|v| root.accepts(v))
                                 }
-                                ScannedContent::Other => false,
+                                ScannedContent::Other | ScannedContent::Format { .. } => false,
                             };
                             if !ok {
                                 return Err(corrupt_update());
@@ -2975,8 +2978,12 @@ impl YrsEngine {
     /// Apply `raw` to the lockstep `tx_shadow` and validate the observed map events (canonical
     /// keys, record fields, per-peer strictly increasing ranks) BEFORE `self.doc` is touched.
     fn probe_frame(&mut self, raw: &[u8]) -> Result<TxShadowProbe> {
+        self.probe_frame_with_limit(raw, MAX_UPDATE_FRAME_BYTES)
+    }
+
+    fn probe_frame_with_limit(&mut self, raw: &[u8], max_bytes: usize) -> Result<TxShadowProbe> {
         self.ensure_tx_shadow_synced()?;
-        let shadow_upd = decode_yrs_update_v1_bounded(raw)?;
+        let shadow_upd = decode_yrs_update_v1_bounded_with_limit(raw, max_bytes)?;
         *self
             .tx_shadow
             .probe
@@ -3201,6 +3208,134 @@ impl YrsEngine {
             changed,
         }
     }
+
+    fn import_raw_with_limit(&mut self, raw: &[u8], max_bytes: usize) -> Result<Applied> {
+        self.check_not_poisoned()?;
+        self.last_replay_step_ops = 0;
+        self.last_replay_step_work = 0;
+        if raw.is_empty() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::EmptyPayload,
+            });
+        }
+        if raw.len() > max_bytes {
+            return Err(CollabError::BudgetExceeded);
+        }
+
+        let (update, scan) = decode_yrs_update_v1_scanned_with_limit(raw, max_bytes)?;
+        let upper = update.state_vector();
+        let lower = update.state_vector_lower();
+        self.import_seq = self.import_seq.saturating_add(1);
+        self.expire_stale_pending();
+
+        let sv_before = self.doc.transact().state_vector();
+        let required: Vec<(u64, u32)> = scan.required_clocks().into_iter().collect();
+        let local = self.doc.client_id().get();
+        if names_future_clocks(local, &required, &scan.covered, &sv_before) {
+            return Err(corrupt_update());
+        }
+        let missing_dep =
+            !sv_covers(&sv_before, &lower) || !requirements_met(&required, &sv_before);
+        let already_buffered = self.pending_frames.iter().any(|p| p.raw == raw);
+
+        let resolved = self.item_index.resolve(&scan)?;
+        let max_rank = validate_record_writes(&resolved.writes)?;
+        let units_after = self
+            .record_units
+            .saturating_add(resolved.new_record_units(&sv_before));
+        let over_rank_budget = !missing_dep && !rank_within_record_budget(max_rank, units_after);
+        if (missing_dep || over_rank_budget)
+            && carries_new_blocks_of(local, &scan.covered, &sv_before)
+        {
+            return Err(CollabError::MissingBase);
+        }
+        let pending_frame = PendingYrsFrame {
+            raw: raw.to_vec(),
+            lower,
+            upper: upper.clone(),
+            max_rank,
+            writers: scan.covered.keys().copied().collect(),
+            required,
+            buffered_at: self.import_seq,
+        };
+
+        let mut frames = Vec::new();
+        let (col, delta) = if missing_dep || over_rank_budget {
+            if max_bytes > MAX_UPDATE_FRAME_BYTES {
+                return Err(CollabError::MissingBase);
+            }
+            if !already_buffered && !self.room_for_pending(&pending_frame)? {
+                return Err(CollabError::BudgetExceeded);
+            }
+            validate_raw_update_in_empty_probe(raw, &self.admitted)?;
+            if !already_buffered {
+                self.keep_pending(pending_frame);
+            }
+            (YrsImportCollector::default(), YrsCacheDelta::default())
+        } else {
+            if !scan.refs_acyclic() {
+                return Err(corrupt_update());
+            }
+            let captured = self.probe_frame_with_limit(raw, max_bytes)?;
+            if !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper) {
+                self.tx_shadow.dirty = true;
+                self.tx_shadow.staged = None;
+                return Err(corrupt_update());
+            }
+            self.flush_local_cache_delta();
+            self.arm_import_collector();
+            let Some(applied_ok) = apply_update_guarded(&self.doc, update) else {
+                *self
+                    .import_collector
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(self.poison_on_commit_divergence());
+            };
+            if !applied_ok {
+                *self
+                    .import_collector
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(self.poison_on_commit_divergence());
+            }
+            self.admitted.apply_probe(&captured);
+            self.item_index.commit(&resolved);
+            self.claims.observe(self.peer.0, &resolved.writes);
+            self.record_units = units_after;
+            frames.push(self.frame_shadow_inputs(&resolved.writes, &scan));
+
+            let sv_mid = self.doc.transact().state_vector();
+            if !sv_covers(&sv_mid, &upper) && !already_buffered {
+                self.keep_pending(pending_frame);
+            }
+            frames.extend(self.replay_pending());
+            let col = self.take_import_collector();
+            let delta = self.drain_cache_delta();
+            self.after_remote_integration(&col);
+            (col, delta)
+        };
+
+        let mut acc = core::mem::take(&mut self.ready);
+        self.absorb_remote(delta, col, frames, &mut acc, true);
+        let (changed, effects) = acc.finish();
+        let applied = self.applied_now(changed, effects);
+        let outcome = if applied.pending {
+            "pending"
+        } else {
+            "imported"
+        };
+        tracing::info!(
+            name: "engine.import",
+            codec = Codec::YrsV1.as_str(),
+            schema = u64::from(self.schema),
+            epoch = u64::from(self.epoch),
+            pending_count = (self.pending_frames.len() + self.parked.len()) as u64,
+            changed_parts = applied.changed.len() as u64,
+            outcome = outcome,
+            reason = "none",
+        );
+        Ok(applied)
+    }
 }
 
 /// A checkpoint's own content, verified but not yet live.
@@ -3254,6 +3389,17 @@ fn load_yrs_snapshot(cp: &Checkpoint, client_id: ClientID) -> Result<LoadedSnaps
     if !cp.at.vector.is_empty() {
         let expected_sv = decode_yrs_state_vector_v1_bounded(&cp.at.vector)?;
         if doc.transact().state_vector() != expected_sv {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::DigestMismatch,
+            });
+        }
+    }
+    if !cp.at.frontier.is_empty() && cp.at.frontier != cp.at.vector {
+        let expected_snap =
+            yrs::Snapshot::decode_v1(&cp.at.frontier).map_err(|_| CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            })?;
+        if doc.transact().snapshot() != expected_snap {
             return Err(CollabError::CorruptInput {
                 code: CorruptInputCode::DigestMismatch,
             });
@@ -3570,13 +3716,16 @@ fn sv_covers(have: &StateVector, target: &StateVector) -> bool {
 
 impl CollabEngine for YrsEngine {
     fn stamp(&self) -> Stamp {
-        let sv = self.doc.transact().state_vector().encode_v1();
+        let txn = self.doc.transact();
+        let snap = txn.snapshot();
+        let sv = encode_yrs_sv_canonical(&snap.state_map);
+        let frontier = encode_yrs_snapshot_canonical(&snap);
         Stamp {
             codec: Codec::YrsV1,
             schema: self.schema,
             epoch: self.epoch,
-            vector: sv.clone(),
-            frontier: sv,
+            vector: sv,
+            frontier,
         }
     }
 
@@ -3666,6 +3815,26 @@ impl CollabEngine for YrsEngine {
                 reason = err.code().as_str(),
             );
             return Err(err);
+        }
+        // E2: Refuse structural undo that would hide another actor's live text, marks,
+        // attributes, or list items inside any node created by this undo group.
+        for &created_id in self.undo_tracker.peek_undo_created_nodes() {
+            if self.node_has_foreign_live_content(created_id, self.peer)? {
+                let err = CollabError::BlockedUndo {
+                    reason: UndoBlockReason::ConcurrentDescendant,
+                };
+                tracing::info!(
+                    name: "engine.undo",
+                    codec = Codec::YrsV1.as_str(),
+                    schema = u64::from(self.schema),
+                    epoch = u64::from(self.epoch),
+                    pending_count = self.pending_frames.len() as u64,
+                    changed_parts = 0u64,
+                    outcome = "rejected",
+                    reason = err.code().as_str(),
+                );
+                return Err(err);
+            }
         }
 
         if let Some(ref staged) = self.undo_shadow.staged {
@@ -4103,146 +4272,7 @@ impl CollabEngine for YrsEngine {
     }
 
     fn import(&mut self, raw: &[u8]) -> Result<Applied> {
-        self.check_not_poisoned()?;
-        self.last_replay_step_ops = 0;
-        self.last_replay_step_work = 0;
-        if raw.is_empty() {
-            return Err(CollabError::CorruptInput {
-                code: CorruptInputCode::EmptyPayload,
-            });
-        }
-        if raw.len() > MAX_UPDATE_FRAME_BYTES {
-            return Err(CollabError::BudgetExceeded);
-        }
-
-        let (update, scan) = decode_yrs_update_v1_scanned(raw)?;
-        let upper = update.state_vector();
-        let lower = update.state_vector_lower();
-        self.import_seq = self.import_seq.saturating_add(1);
-        self.expire_stale_pending();
-
-        let sv_before = self.doc.transact().state_vector();
-        let required: Vec<(u64, u32)> = scan.required_clocks().into_iter().collect();
-        // Only this engine writes the local client's items, so a frame that references,
-        // deletes or skips ahead to local clocks beyond what we have written is forged;
-        // buffering it would let it delete our own later edits once they exist.
-        let local = self.doc.client_id().get();
-        if names_future_clocks(local, &required, &scan.covered, &sv_before) {
-            return Err(corrupt_update());
-        }
-        let missing_dep =
-            !sv_covers(&sv_before, &lower) || !requirements_met(&required, &sv_before);
-        let already_buffered = self.pending_frames.iter().any(|p| p.raw == raw);
-
-        // Schema allow-list, writer identity and record fields of every item resolvable now
-        // (all of them once dependencies are present), BEFORE any state is touched.
-        let resolved = self.item_index.resolve(&scan)?;
-        let max_rank = validate_record_writes(&resolved.writes)?;
-        let units_after = self
-            .record_units
-            .saturating_add(resolved.new_record_units(&sv_before));
-        let over_rank_budget = !missing_dep && !rank_within_record_budget(max_rank, units_after);
-        // A frame with new blocks of our own (a replayed journal entry) either integrates now or
-        // is refused. While it waited we would write other items at the same clocks, and its
-        // delete set would then remove those.
-        if (missing_dep || over_rank_budget)
-            && carries_new_blocks_of(local, &scan.covered, &sv_before)
-        {
-            return Err(CollabError::MissingBase);
-        }
-        let pending_frame = PendingYrsFrame {
-            raw: raw.to_vec(),
-            lower,
-            upper: upper.clone(),
-            max_rank,
-            writers: scan.covered.keys().copied().collect(),
-            required,
-            buffered_at: self.import_seq,
-        };
-
-        let mut frames = Vec::new();
-        let (col, delta) = if missing_dep || over_rank_budget {
-            // Buffer without calling `apply_update` so Yrs never creates `Block::Skip` holes or
-            // integrates record items we have not validated yet. Over-budget ranks wait here
-            // until the doc has caught up with their causal past.
-            if !already_buffered && !self.room_for_pending(&pending_frame)? {
-                return Err(CollabError::BudgetExceeded);
-            }
-            validate_raw_update_in_empty_probe(raw, &self.admitted)?;
-            if !already_buffered {
-                self.keep_pending(pending_frame);
-            }
-            (YrsImportCollector::default(), YrsCacheDelta::default())
-        } else {
-            if !scan.refs_acyclic() {
-                return Err(corrupt_update());
-            }
-            let captured = self.probe_frame(raw)?;
-            if !sv_covers(&self.tx_shadow.doc.transact().state_vector(), &upper) {
-                // `probe_frame` already refused any frame Yrs could not fully integrate, so
-                // this is a backstop: never park part of a frame inside the live doc.
-                self.tx_shadow.dirty = true;
-                self.tx_shadow.staged = None;
-                return Err(corrupt_update());
-            }
-            // Ensure no stale local delta sits unapplied before arming import observers.
-            self.flush_local_cache_delta();
-            self.arm_import_collector();
-            let Some(applied_ok) = apply_update_guarded(&self.doc, update) else {
-                // A panic inside integration leaves the live doc unknown: stop the engine.
-                *self
-                    .import_collector
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = None;
-                return Err(self.poison_on_commit_divergence());
-            };
-            if !applied_ok {
-                // The probe accepted the frame, so the live doc diverged from it: Yrs may have
-                // integrated part of the update. Stop the engine, as for a panic.
-                *self
-                    .import_collector
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = None;
-                return Err(self.poison_on_commit_divergence());
-            }
-            self.admitted.apply_probe(&captured);
-            self.item_index.commit(&resolved);
-            // Our own records come back through the journal when the document reopens.
-            self.claims.observe(self.peer.0, &resolved.writes);
-            self.record_units = units_after;
-            frames.push(self.frame_shadow_inputs(&resolved.writes, &scan));
-
-            let sv_mid = self.doc.transact().state_vector();
-            if !sv_covers(&sv_mid, &upper) && !already_buffered {
-                self.keep_pending(pending_frame);
-            }
-            frames.extend(self.replay_pending());
-            let col = self.take_import_collector();
-            let delta = self.drain_cache_delta();
-            self.after_remote_integration(&col);
-            (col, delta)
-        };
-
-        let mut acc = core::mem::take(&mut self.ready);
-        self.absorb_remote(delta, col, frames, &mut acc, true);
-        let (changed, effects) = acc.finish();
-        let applied = self.applied_now(changed, effects);
-        let outcome = if applied.pending {
-            "pending"
-        } else {
-            "imported"
-        };
-        tracing::info!(
-            name: "engine.import",
-            codec = Codec::YrsV1.as_str(),
-            schema = u64::from(self.schema),
-            epoch = u64::from(self.epoch),
-            pending_count = (self.pending_frames.len() + self.parked.len()) as u64,
-            changed_parts = applied.changed.len() as u64,
-            outcome = outcome,
-            reason = "none",
-        );
-        Ok(applied)
+        self.import_raw_with_limit(raw, MAX_UPDATE_FRAME_BYTES)
     }
 
     fn replay_step(&mut self) -> Result<Applied> {
@@ -4372,6 +4402,198 @@ impl CollabEngine for YrsEngine {
     fn redo(&mut self, origin: LocalOrigin) -> Result<Batch> {
         let prepared = self.prepare_redo(origin)?;
         self.commit_prepared(prepared)
+    }
+
+    fn inspect_text_identities(&self, target: EntityId) -> Result<Vec<TextCharIdentity>> {
+        self.check_not_poisoned()?;
+        let (text_ref, snap) = {
+            let txn = self.doc.transact();
+            let Some(tr) = txn.get_text(format!("text:{}", target.0)) else {
+                return Ok(Vec::new());
+            };
+            (tr, txn.snapshot())
+        };
+        // Single O(N) linear pass over Yrs text items: `diff_range` between empty snapshot `lo`
+        // and current snapshot `hi` attaches each item's exact starting `ID { client, clock }`
+        // in `chunk.ychange` without any O(N^2) `sticky_index` walk!
+        let mut txn = self.doc.transact_mut();
+        let empty_snap = yrs::Snapshot::default();
+        let diffs =
+            text_ref.diff_range(&mut txn, Some(&snap), Some(&empty_snap), YChange::identity);
+        let mut out = Vec::new();
+        for chunk in diffs {
+            if let Out::Any(Any::String(s)) = chunk.insert {
+                let mut marks = BTreeMap::new();
+                if let Some(attrs) = chunk.attributes {
+                    for (mk, mv) in attrs.iter() {
+                        if let Some(val_str) = yrs_any_to_string(mv) {
+                            marks.insert(mk.to_string(), val_str);
+                        }
+                    }
+                }
+                let (client, base_clock) = chunk
+                    .ychange
+                    .map(|yc| (yc.id.client.get(), u64::from(yc.id.clock)))
+                    .unwrap_or((0, 0));
+                let mut rel_byte = 0u64;
+                for ch in s.chars() {
+                    out.push(TextCharIdentity {
+                        client,
+                        clock: base_clock.saturating_add(rel_byte),
+                        ch,
+                        marks: marks.clone(),
+                    });
+                    rel_byte = rel_byte.saturating_add(ch.len_utf8() as u64);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn node_has_foreign_live_content(&self, target: EntityId, local_peer: PeerId) -> Result<bool> {
+        self.check_not_poisoned()?;
+        let identities = self.inspect_text_identities(target)?;
+        if identities.iter().any(|c| c.client != local_peer.0) {
+            return Ok(true);
+        }
+
+        // Check live list items authored by another peer.
+        {
+            let txn = self.doc.transact();
+            if let Some(lc_map) = txn.get_map("list_claims") {
+                let all_claims = read_list_claims(&lc_map, &txn);
+                let resolved = resolve_lists(&all_claims);
+                if let Some(items) = resolved.get(&target) {
+                    if items.iter().any(|c| c.peer != local_peer.0) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+
+        let mut live_mark_keys: BTreeSet<String> = BTreeSet::new();
+        for ch in &identities {
+            for k in ch.marks.keys() {
+                live_mark_keys.insert(k.clone());
+            }
+        }
+        let doc_proj = self.project()?;
+        let live_attrs: BTreeSet<String> = doc_proj
+            .nodes
+            .get(&target)
+            .map(|n| n.attrs.keys().cloned().collect())
+            .unwrap_or_default();
+
+        if live_mark_keys.is_empty() && live_attrs.is_empty() {
+            return Ok(false);
+        }
+
+        let state_bytes = self
+            .doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let (scan, _) = scan_yrs_bytes_v1(&state_bytes, true, MAX_YRS_SNAPSHOT_BYTES)?;
+
+        // Resolve each scanned item to its root name via explicit `root` or origin chain.
+        let by_start: BTreeMap<(u64, u32), usize> = scan
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| ((it.client, it.clock), i))
+            .collect();
+        let find_item = |(client, clock): (u64, u32)| -> Option<usize> {
+            let (&(c, start), &idx) = by_start.range(..=(client, clock)).next_back()?;
+            let len = scan.items[idx].len;
+            (c == client && u64::from(clock) < u64::from(start) + u64::from(len)).then_some(idx)
+        };
+        let mut resolved_roots: Vec<Option<Option<String>>> = vec![None; scan.items.len()];
+        for start in 0..scan.items.len() {
+            if resolved_roots[start].is_some() {
+                continue;
+            }
+            let mut stack = vec![start];
+            let mut visiting: BTreeSet<usize> = BTreeSet::new();
+            while let Some(&idx) = stack.last() {
+                if resolved_roots[idx].is_some() {
+                    stack.pop();
+                    continue;
+                }
+                let item = &scan.items[idx];
+                if let Some(ref root) = item.root {
+                    resolved_roots[idx] = Some(Some(root.clone()));
+                    stack.pop();
+                    continue;
+                }
+                let next_dep = item
+                    .origin
+                    .and_then(&find_item)
+                    .or_else(|| item.right_origin.and_then(&find_item));
+                match next_dep {
+                    Some(dep) if resolved_roots[dep].is_some() => {
+                        resolved_roots[idx] = resolved_roots[dep].clone();
+                        stack.pop();
+                    }
+                    Some(dep) if visiting.insert(dep) => {
+                        stack.push(dep);
+                    }
+                    _ => {
+                        resolved_roots[idx] = Some(None);
+                        stack.pop();
+                    }
+                }
+            }
+        }
+
+        let text_root = format!("text:{}", target.0);
+        let attr_prefix = format!("attr:{}:", target.0);
+        for (idx, item) in scan.items.iter().enumerate() {
+            if item.client == local_peer.0 {
+                continue;
+            }
+            let is_deleted = scan
+                .deletes
+                .get(&item.client)
+                .is_some_and(|ranges| ranges_contain(ranges, item.clock));
+            if is_deleted {
+                continue;
+            }
+            let root = resolved_roots[idx].as_ref().and_then(|r| r.as_deref());
+            match (&item.content, root) {
+                (
+                    ScannedContent::Format {
+                        key,
+                        is_null: false,
+                    },
+                    Some(r),
+                ) if r == text_root && live_mark_keys.contains(key) => {
+                    return Ok(true);
+                }
+                (ScannedContent::Values(_), Some("nodes_meta")) => {
+                    if let Some(ref full_key) = item.key {
+                        if let Some(attr_name) = full_key.strip_prefix(&attr_prefix) {
+                            if live_attrs.contains(attr_name) {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    fn import_snapshot_preserving_history(&mut self, cp: &Checkpoint) -> Result<Applied> {
+        self.check_not_poisoned()?;
+        validate_stamp_compat(Codec::YrsV1, self.schema, self.epoch, &cp.at)?;
+        if cp.snapshot.is_empty() {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::EmptyPayload,
+            });
+        }
+        // Validate standalone snapshot integrity and stamp match before mutating live state.
+        load_yrs_snapshot(cp, peer_to_client_id(self.peer)?)?;
+        self.import_raw_with_limit(&cp.snapshot, MAX_YRS_SNAPSHOT_BYTES)
     }
 
     fn peer_clock_in_stamp(&self, stamp: &Stamp, peer: PeerId) -> Result<u64> {
@@ -4603,6 +4825,201 @@ fn scan_yrs_update_v1(raw: &[u8], collect: bool) -> Result<FrameScan> {
     scan_yrs_bytes_v1(raw, collect, MAX_UPDATE_FRAME_BYTES).map(|(scan, _)| scan)
 }
 
+/// Summary of a Yrs v1 binary update or checkpoint scanned before integration (`S05-02`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct YrsAuthorshipSummary {
+    /// Clock ranges `[start, end)` per client carried by item or GC/collected blocks.
+    pub covered: BTreeMap<u64, Vec<(u32, u32)>>,
+    /// Delete-set ranges `[start, end)` per client.
+    pub deletes: BTreeMap<u64, Vec<(u32, u32)>>,
+    /// Required integrated clocks `(client, upto)` outside this frame.
+    pub required: BTreeMap<u64, u32>,
+    /// Number of scanned item blocks.
+    pub item_count: usize,
+    /// `true` iff internal item reference graph is acyclic.
+    pub acyclic: bool,
+}
+
+/// Canonical deterministic lib0 v1 encoder for a Yrs `StateVector` (sorted by `ClientID`
+/// ascending so `Stamp` byte equality never depends on `HashMap` iteration order).
+fn encode_yrs_sv_canonical(sv: &StateVector) -> Vec<u8> {
+    use yrs::encoding::write::Write as _;
+    use yrs::updates::encoder::{Encoder as _, EncoderV1};
+    let mut entries: Vec<(u64, u32)> = sv
+        .iter()
+        .filter(|(_, &clk)| clk > 0)
+        .map(|(c, &clk)| (c.get(), clk))
+        .collect();
+    entries.sort_unstable_by_key(|&(c, _)| c);
+    let mut enc = EncoderV1::new();
+    enc.write_var(entries.len() as u32);
+    for (client, clk) in entries {
+        enc.write_var(client);
+        enc.write_var(clk);
+    }
+    enc.to_vec()
+}
+
+/// Canonical deterministic lib0 v1 encoder for a Yrs `Snapshot` (`delete_set || state_map`,
+/// with clients sorted ascending so `Stamp::frontier` is byte-identical across processes).
+fn encode_yrs_snapshot_canonical(snap: &yrs::Snapshot) -> Vec<u8> {
+    use yrs::encoding::write::Write as _;
+    use yrs::updates::encoder::{Encoder as _, EncoderV1};
+    let mut ds_clients: Vec<(u64, Vec<(u32, u32)>)> = Vec::new();
+    for (c, ranges) in snap.delete_set.iter() {
+        let mut rlist: Vec<(u32, u32)> = ranges
+            .iter()
+            .filter(|r| r.end > r.start)
+            .map(|r| (r.start, r.end - r.start))
+            .collect();
+        if !rlist.is_empty() {
+            rlist.sort_unstable_by_key(|&(s, _)| s);
+            ds_clients.push((c.get(), rlist));
+        }
+    }
+    ds_clients.sort_unstable_by_key(|&(c, _)| c);
+
+    let mut enc = EncoderV1::new();
+    enc.write_var(ds_clients.len() as u32);
+    for (client, rlist) in ds_clients {
+        enc.reset_ds_cur_val();
+        enc.write_var(client);
+        enc.write_var(rlist.len() as u32);
+        for (start, len) in rlist {
+            enc.write_ds_clock(start);
+            enc.write_ds_len(len);
+        }
+    }
+    let sv_bytes = encode_yrs_sv_canonical(&snap.state_map);
+    enc.write_all(&sv_bytes);
+    enc.to_vec()
+}
+
+/// Compare two encoded Yrs snapshot frontiers semantically (independent of client map order).
+pub(crate) fn yrs_frontiers_equal(a: &[u8], b: &[u8]) -> bool {
+    if a == b {
+        return true;
+    }
+    match (yrs::Snapshot::decode_v1(a), yrs::Snapshot::decode_v1(b)) {
+        (Ok(sa), Ok(sb)) => sa == sb,
+        _ => false,
+    }
+}
+
+/// Inspect raw Yrs v1 update/checkpoint bytes without integrating them into a live document.
+pub(crate) fn inspect_yrs_raw(raw: &[u8], max_len: usize) -> Result<YrsAuthorshipSummary> {
+    let (mut scan, _) = scan_yrs_bytes_v1(raw, true, max_len)?;
+    scan.normalize();
+    let required = scan.required_clocks();
+    let acyclic = scan.refs_acyclic();
+    Ok(YrsAuthorshipSummary {
+        covered: scan.covered,
+        deletes: scan.deletes,
+        required,
+        item_count: scan.items.len(),
+        acyclic,
+    })
+}
+
+/// Reconstruct a historical Yrs v1 snapshot at `(base_vector, base_frontier)` from a full
+/// same-epoch `skip_gc: true` checkpoint snapshot.
+pub(crate) fn checkout_yrs_snapshot(
+    full_snapshot: &[u8],
+    base_vector: &[u8],
+    base_frontier: &[u8],
+) -> Result<Vec<u8>> {
+    let expected_sv = decode_yrs_state_vector_v1_bounded(base_vector)?;
+    let base_snap = if !base_frontier.is_empty() && base_frontier != base_vector {
+        let snap = yrs::Snapshot::decode_v1(base_frontier).map_err(|_| corrupt_update())?;
+        if snap.state_map != expected_sv {
+            return Err(corrupt_update());
+        }
+        snap
+    } else {
+        yrs::Snapshot::new(expected_sv.clone(), yrs::IdSet::default())
+    };
+
+    if base_snap.state_map.is_empty() && base_snap.delete_set.is_empty() {
+        let empty = init_yrs_doc_only(ClientID::new(1));
+        return Ok(empty
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default()));
+    }
+
+    let doc = init_yrs_doc_only(ClientID::new(1));
+    if !full_snapshot.is_empty() {
+        let update = Update::decode_v1(full_snapshot).map_err(|_| corrupt_update())?;
+        if apply_update_guarded(&doc, update) != Some(true) {
+            return Err(corrupt_update());
+        }
+    }
+    {
+        use yrs::updates::encoder::Encoder as _;
+        let txn = doc.transact();
+        let head_snap = txn.snapshot();
+        for (client, &clk) in base_snap.state_map.iter() {
+            if head_snap.state_map.get(client) < clk {
+                return Err(CollabError::MissingBase);
+            }
+        }
+        for (client, ranges) in base_snap.delete_set.iter() {
+            for r in ranges.iter() {
+                for clk in r.start..r.end {
+                    if !head_snap
+                        .delete_set
+                        .contains(&yrs::block::ID::new(*client, clk))
+                    {
+                        return Err(CollabError::MissingBase);
+                    }
+                }
+            }
+        }
+        let mut enc = yrs::updates::encoder::EncoderV1::new();
+        txn.encode_state_from_snapshot(&base_snap, &mut enc)
+            .map_err(|_| CollabError::MissingBase)?;
+        let out_bytes = enc.to_vec();
+
+        // Verify the reconstructed snapshot reloads cleanly to the exact requested Snapshot.
+        let verify_doc = init_yrs_doc_only(ClientID::new(1));
+        let v_upd = Update::decode_v1(&out_bytes).map_err(|_| corrupt_update())?;
+        if apply_update_guarded(&verify_doc, v_upd) != Some(true) {
+            return Err(CollabError::MissingBase);
+        }
+        if verify_doc.transact().snapshot() != base_snap {
+            return Err(CollabError::MissingBase);
+        }
+        Ok(out_bytes)
+    }
+}
+
+/// Decode a bounded Yrs v1 state vector into a plain `client -> clock` map.
+pub(crate) fn decode_yrs_sv_map(raw: &[u8]) -> Result<BTreeMap<u64, u32>> {
+    if raw.len() > MAX_UPDATE_FRAME_BYTES {
+        return Err(CollabError::BudgetExceeded);
+    }
+    let mut out = BTreeMap::new();
+    if !raw.is_empty() {
+        let mut cur = Lib0Cursor::new(raw);
+        let num_clients = cur.read_var_u32()? as usize;
+        if num_clients > cur.remaining() / 2 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+        for _ in 0..num_clients {
+            let client = cur.read_client_id()?;
+            let clock = cur.read_var_u32()?;
+            out.insert(client, clock);
+        }
+        if cur.remaining() != 0 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidUpdateBytes,
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// Where the delete set starts in an update Yrs itself encoded.
 fn yrs_delete_set_offset(raw: &[u8]) -> Result<usize> {
     scan_yrs_bytes_v1(raw, false, usize::MAX).map(|(_, offset)| offset)
@@ -4761,8 +5178,16 @@ fn scan_yrs_bytes_v1(raw: &[u8], collect: bool, max_len: usize) -> Result<(Frame
                             1
                         }
                         6 => {
-                            cur.skip_var_bytes()?;
-                            cur.skip_var_bytes()?;
+                            let key_bytes = cur.read_var_bytes()?;
+                            let val_bytes = cur.read_var_bytes()?;
+                            if collect {
+                                if let Ok(k) = core::str::from_utf8(key_bytes) {
+                                    content = ScannedContent::Format {
+                                        key: String::from(k),
+                                        is_null: val_bytes == b"null",
+                                    };
+                                }
+                            }
                             1
                         }
                         7 => {
@@ -4931,13 +5356,24 @@ fn validate_yrs_update_v1(raw: &[u8]) -> Result<()> {
 }
 
 fn decode_yrs_update_v1_scanned(raw: &[u8]) -> Result<(Update, FrameScan)> {
-    let scan = scan_yrs_update_v1(raw, true)?;
+    decode_yrs_update_v1_scanned_with_limit(raw, MAX_UPDATE_FRAME_BYTES)
+}
+
+fn decode_yrs_update_v1_scanned_with_limit(
+    raw: &[u8],
+    max_bytes: usize,
+) -> Result<(Update, FrameScan)> {
+    let (scan, _) = scan_yrs_bytes_v1(raw, true, max_bytes)?;
     let upd = Update::decode_v1(raw).map_err(|_| corrupt_update())?;
     Ok((upd, scan))
 }
 
 fn decode_yrs_update_v1_bounded(raw: &[u8]) -> Result<Update> {
-    scan_yrs_update_v1(raw, false)?;
+    decode_yrs_update_v1_bounded_with_limit(raw, MAX_UPDATE_FRAME_BYTES)
+}
+
+fn decode_yrs_update_v1_bounded_with_limit(raw: &[u8], max_bytes: usize) -> Result<Update> {
+    scan_yrs_bytes_v1(raw, false, max_bytes)?;
     Update::decode_v1(raw).map_err(|_| corrupt_update())
 }
 

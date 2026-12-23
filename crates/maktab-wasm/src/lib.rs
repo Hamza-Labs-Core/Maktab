@@ -11,6 +11,7 @@
 //! three still run the deterministic test adapter.
 
 pub mod adapter;
+pub mod collab_worker;
 pub mod dispatch;
 pub mod fonts;
 #[cfg(feature = "jadawel")]
