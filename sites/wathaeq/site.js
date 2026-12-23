@@ -3,7 +3,7 @@
 
   const DOWNLOADS = {
   "web": false,
-  "setupRepo": null,
+  "setupRepo": "Maktab-Kit",
   "apps": {
     "Nosos": {
       "tag": "v0.1.14",
