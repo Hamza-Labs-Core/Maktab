@@ -36,10 +36,15 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>PageUp</kbd>, <kbd>PageDown</kbd> | Scroll one screen up or down |
 | <kbd>Ctrl+PageUp</kbd>, <kbd>Ctrl+PageDown</kbd> | Switch to the sheet before or after |
 | <kbd>Ctrl+C</kbd> | Copy the selected cells |
+| <kbd>Ctrl+X</kbd> | Cut the selected cells |
+| <kbd>Ctrl+V</kbd> | Paste |
+| <kbd>Ctrl+Shift+V</kbd> | Paste values only |
+| <kbd>Ctrl+D</kbd> | Fill down |
+| <kbd>Ctrl+R</kbd> | Fill right, or left in a right-to-left sheet |
 | <kbd>Delete</kbd> or <kbd>Backspace</kbd> | Clear contents |
 | <kbd>F2</kbd> | Edit the cell |
 | Any character | Start typing in the cell |
-| <kbd>Esc</kbd> | Cancel what you typed |
+| <kbd>Esc</kbd> | Cancel what you typed, or cancel a cut |
 | <kbd>Ctrl</kbd> + mouse wheel | Zoom in or out |
 
 ## While you edit a cell
