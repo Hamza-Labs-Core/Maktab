@@ -3015,11 +3015,12 @@ fn rebuild_live_engine(
     }
     let mut replayed_any = false;
     for entry in outbox {
-        if entry.epoch == cfg.epoch && entry.state.is_active_speculative() && !entry.raw.is_empty()
+        if entry.epoch == cfg.epoch
+            && entry.state.is_active_speculative()
+            && !entry.raw.is_empty()
+            && live.import(&entry.raw).is_ok()
         {
-            if live.import(&entry.raw).is_ok() {
-                replayed_any = true;
-            }
+            replayed_any = true;
         }
     }
     // E1: Start undo capture cleanly on the fully rebuilt document AFTER all replayed pending
