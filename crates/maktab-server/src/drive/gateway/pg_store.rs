@@ -2935,7 +2935,12 @@ fn path_of(tx: &mut ScopedTx<'_>, item_id: ItemId) -> Result<Vec<PathNode>, Driv
 /// restricted: what it inherited before the move must not come back, and it must not go
 /// to the Trash with its old folder. Where even that move is not allowed (a Private Vault
 /// item), it is restricted where it is.
-fn redo_move(tx: &mut ScopedTx<'_>, item_id: ItemId, parent: ItemId) -> Result<bool, DriveError> {
+fn redo_move(
+    tx: &mut ScopedTx<'_>,
+    item_id: ItemId,
+    parent: ItemId,
+    now: UnixTime,
+) -> Result<bool, DriveError> {
     let scope = tx.scope();
     let backend = tx.backend();
     let Some(item) = backend.get_item(scope, item_id)? else {
@@ -2967,7 +2972,16 @@ fn redo_move(tx: &mut ScopedTx<'_>, item_id: ItemId, parent: ItemId) -> Result<b
             continue;
         }
         if item.parent_id != Some(dest_id) {
+            // The backup may have the old folder in the Trash. Leaving it makes the item live
+            // again, and only taking it out of the Trash counts its shared documents.
+            let hidden = item.trashed_at.is_none() && !backend.is_item_live(scope, item_id)?;
+            if hidden {
+                backend.mark_item_trashed(scope, item_id, now, Deadline::from_trashed_at(now))?;
+            }
             backend.move_subtree_fenced(scope, item_id, dest_id)?;
+            if hidden {
+                backend.clear_item_trashed(scope, item_id)?;
+            }
         }
         if dest_id == parent {
             return Ok(true);
@@ -3066,7 +3080,7 @@ fn redo_acl(
             }
             _ => Ok(false),
         },
-        AclRevocation::Moved { item_id, parent } => redo_move(tx, item_id, parent),
+        AclRevocation::Moved { item_id, parent } => redo_move(tx, item_id, parent, now),
         AclRevocation::Trashed { item_id } | AclRevocation::SharingStopped { item_id } => {
             redo_trash(tx, item_id, now)
         }

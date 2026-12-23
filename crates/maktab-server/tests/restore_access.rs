@@ -1385,6 +1385,7 @@ const WRITES: &[Write] = &[
                 Rows(&["file trashed", "folder trashed"]),
             ),
             ("drive/gateway/pg_store.rs::redo_trash", RECONCILE),
+            ("drive/gateway/pg_store.rs::redo_move", RECONCILE),
             (
                 "drive/templates.rs::abandon",
                 No("trashes the empty document its own request just made; it never had content"),
@@ -1393,7 +1394,10 @@ const WRITES: &[Write] = &[
     ),
     (
         "drive/pg.rs::clear_item_trashed",
-        &[("drive/trash.rs::restore", No("gives access back"))],
+        &[
+            ("drive/trash.rs::restore", No("gives access back")),
+            ("drive/gateway/pg_store.rs::redo_move", RECONCILE),
+        ],
     ),
     (
         "drive/pg.rs::purge_items_cascade",
@@ -2221,4 +2225,84 @@ fn restoring_before_stop_sharing_does_not_revive_the_editor_socket() {
         authorize_session_for_room(socket.session(), &recovered, true),
         Err(WireErrorCode::Revoked)
     );
+}
+
+/// What the counter must equal: live documents of each owner, counted from the tree.
+fn assert_sharing_counts(s: &Stage, when: &str) {
+    let wrong: Vec<(uuid::Uuid, i64, i64)> = s
+        .copies
+        .borrow_mut()
+        .query(
+            "WITH actual AS (
+                 SELECT owner_id, count(*) AS n FROM drive_items i
+                  WHERE head_id IS NOT NULL AND NOT EXISTS (
+                      SELECT 1 FROM item_ancestors a JOIN drive_items p
+                        ON (p.tenant_id,p.workspace_id,p.item_id)=(a.tenant_id,a.workspace_id,a.ancestor_id)
+                       WHERE (a.tenant_id,a.workspace_id,a.descendant_id)=(i.tenant_id,i.workspace_id,i.item_id)
+                         AND p.trashed_at IS NOT NULL)
+                  GROUP BY owner_id)
+             SELECT owner_id, coalesce(live,0), coalesce(n,0)
+               FROM sharing_counts FULL JOIN actual USING (owner_id)
+              WHERE coalesce(live,0) <> coalesce(n,0)",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{when}: (owner, counted, actual) {wrong:?}"
+    );
+}
+
+/// The backup has the folder in the Trash. Since then its owner took it out, and moved a
+/// document out of it. The replayed move makes that document live again, so it counts.
+#[test]
+fn a_replayed_move_out_of_a_trashed_folder_counts_the_document() {
+    let Some(s) = Stage::new("move_count") else {
+        return;
+    };
+    s.trash(s.shared);
+    s.known.set(s.known.get() + s.ledger().len());
+    assert_sharing_counts(&s, "at the backup");
+    s.backup("backup");
+    s.take_out_of_trash(s.shared, None);
+    s.move_to(s.report, s.private);
+    s.move_to(s.sub, s.private);
+    assert_sharing_counts(&s, "before the restore");
+    s.restore("backup");
+    s.fence();
+    s.reconcile();
+    assert_sharing_counts(&s, "after the reconcile");
+    s.trash(s.report);
+    assert_sharing_counts(&s, "after trashing the moved document");
+}
+
+/// A limit refuses new sharing. It must not keep a restored workspace closed: the transfer
+/// was accepted before the restore, and the settings may have gone back with the database.
+#[test]
+fn a_limit_does_not_block_the_reconcile_of_an_accepted_transfer() {
+    let Some(s) = Stage::new("transfer_limit") else {
+        return;
+    };
+    let w = &s.w;
+    let heir = s.heir.actor_id;
+    w.try_app(|tx| w.perms.offer_transfer(tx, &w.owner, w.op(), s.report, heir))
+        .expect("offer");
+    let mut admin = w.db.connect_superuser();
+    admin
+        .batch_execute("UPDATE sharing_settings SET enabled=true, documents=0")
+        .unwrap();
+    s.backup("backup");
+    admin
+        .batch_execute("UPDATE sharing_settings SET documents=10")
+        .unwrap();
+    w.try_app(|tx| w.perms.accept_transfer(tx, &s.heir, w.op(), s.report))
+        .expect("accept");
+    s.restore("backup");
+    assert_eq!(s.fence(), 1);
+    s.reconcile();
+    assert_eq!(s.fence(), 0, "the workspace opens again");
+    assert_sharing_counts(&s, "after the reconcile");
 }

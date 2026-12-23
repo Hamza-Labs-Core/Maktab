@@ -74,11 +74,18 @@ DECLARE
     bytes bigint;
     batch record;
 BEGIN
+    SELECT * INTO STRICT cfg FROM sharing_settings;
+    -- A restored workspace repeats changes that were accepted before. Count
+    -- them, but never let a limit keep the workspace closed.
+    cfg.enabled := cfg.enabled AND NOT EXISTS (
+        SELECT 1 FROM workspaces w
+         WHERE (w.tenant_id,w.workspace_id)=
+               (coalesce(NEW.tenant_id,OLD.tenant_id),coalesce(NEW.workspace_id,OLD.workspace_id))
+           AND w.reconcile_pending);
     -- Trash marks only a subtree root. Count live descendants once, ignoring
     -- branches that already have another trashed ancestor.
     IF TG_OP = 'UPDATE' AND NEW.kind='folder' AND
        (OLD.trashed_at IS NULL) <> (NEW.trashed_at IS NULL) THEN
-        SELECT * INTO STRICT cfg FROM sharing_settings;
         FOR batch IN
             SELECT d.owner_id, count(*) AS amount, max(b.size_bytes) AS largest
             FROM item_ancestors a JOIN drive_items d
@@ -132,7 +139,6 @@ BEGIN
     -- The conflicting row is locked until commit, including across workspaces.
     INSERT INTO sharing_counts(owner_id,live) VALUES (entering,1)
       ON CONFLICT (owner_id) DO UPDATE SET live=sharing_counts.live+1 RETURNING live INTO n;
-    SELECT * INTO STRICT cfg FROM sharing_settings;
     IF cfg.enabled THEN
         IF n > cfg.documents THEN
             RAISE EXCEPTION 'document limit' USING ERRCODE='MS001', DETAIL=cfg.documents::text;

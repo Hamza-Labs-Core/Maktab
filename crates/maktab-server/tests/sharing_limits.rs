@@ -653,9 +653,31 @@ fn upgrade_counts_existing_documents_across_workspaces_without_bypass() {
     );
     tx.commit().unwrap();
     assert_eq!(count(&mut fixture), 8);
+    // The database owner granted the schema privileges as pg_database_owner. While it also
+    // inherits {role}, which holds their grant options, PostgreSQL revokes as {role} instead
+    // and leaves them in place. A superuser always revokes as the schema's owner.
     fixture
         .batch_execute(&format!(
-            "REASSIGN OWNED BY {role} TO CURRENT_USER; DROP OWNED BY {role}; DROP ROLE {role}"
+            "REASSIGN OWNED BY {role} TO CURRENT_USER; DROP OWNED BY {role};
+             GRANT {role} TO CURRENT_USER WITH INHERIT FALSE;
+             REVOKE ALL ON SCHEMA public FROM {role};"
         ))
         .unwrap();
+    let left: Vec<String> = fixture
+        .query(
+            "SELECT a.grantee::regrole::text || ' ' || a.privilege_type
+               FROM pg_namespace n, aclexplode(n.nspacl) a
+              WHERE n.nspname='public' AND a.privilege_type='CREATE'
+                AND a.grantee <> n.nspowner",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the upgrade left CREATE on public: {left:?}"
+    );
+    fixture.batch_execute(&format!("DROP ROLE {role}")).unwrap();
 }
