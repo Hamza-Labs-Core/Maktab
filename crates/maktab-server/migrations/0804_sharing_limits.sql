@@ -12,7 +12,11 @@ INSERT INTO sharing_settings DEFAULT VALUES;
 
 -- A person can own items in several workspaces. No application role may
 -- inspect this cross-workspace aggregate. Never count grants or sign_report.
-LOCK TABLE drive_items IN SHARE ROW EXCLUSIVE MODE;
+-- FORCE RLS also applies to the migration owner. These SELECT policies
+-- exist only inside this transaction and never reach a concurrent session.
+LOCK TABLE drive_items, item_ancestors IN ACCESS EXCLUSIVE MODE;
+CREATE POLICY sharing_upgrade ON drive_items FOR SELECT TO CURRENT_USER USING (true);
+CREATE POLICY sharing_upgrade ON item_ancestors FOR SELECT TO CURRENT_USER USING (true);
 CREATE TABLE public.sharing_counts (
     owner_id uuid PRIMARY KEY,
     live bigint NOT NULL CHECK (live >= 0)
@@ -24,6 +28,29 @@ INSERT INTO sharing_counts SELECT owner_id,count(*) FROM drive_items i
       WHERE (a.tenant_id,a.workspace_id,a.descendant_id)=(i.tenant_id,i.workspace_id,i.item_id)
         AND p.trashed_at IS NOT NULL
  ) GROUP BY owner_id;
+-- Independently enumerate hidden descendants and compare every owner,
+-- including owners for whom only one side has a row.
+DO $$
+BEGIN
+    IF EXISTS (
+        WITH hidden AS (
+            SELECT a.tenant_id,a.workspace_id,a.descendant_id
+              FROM drive_items p JOIN item_ancestors a
+                ON (a.tenant_id,a.workspace_id,a.ancestor_id)=(p.tenant_id,p.workspace_id,p.item_id)
+             WHERE p.trashed_at IS NOT NULL
+        ), expected AS (
+            SELECT d.owner_id, count(*) AS amount FROM drive_items d
+              LEFT JOIN hidden h ON (h.tenant_id,h.workspace_id,h.descendant_id)=
+                                    (d.tenant_id,d.workspace_id,d.item_id)
+             WHERE d.head_id IS NOT NULL AND d.trashed_at IS NULL AND h.descendant_id IS NULL
+             GROUP BY d.owner_id
+        )
+        SELECT 1 FROM expected FULL JOIN sharing_counts USING (owner_id)
+         WHERE amount IS DISTINCT FROM live
+    ) THEN RAISE EXCEPTION 'sharing count backfill mismatch'; END IF;
+END $$;
+DROP POLICY sharing_upgrade ON item_ancestors;
+DROP POLICY sharing_upgrade ON drive_items;
 ALTER TABLE sharing_counts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sharing_counts FORCE ROW LEVEL SECURITY;
 ALTER TABLE sharing_settings ENABLE ROW LEVEL SECURITY;
@@ -123,10 +150,32 @@ END $$;
 CREATE TRIGGER sharing_transition AFTER INSERT OR UPDATE OF owner_id,head_id,trashed_at OR DELETE
  ON drive_items FOR EACH ROW EXECUTE FUNCTION sharing_transition();
 
+-- A publisher must seal the actual original and record its digest at the
+-- locked room position. No publisher exists yet. No runtime role gets a
+-- write grant or write policy, including the Drive and collaboration roles.
+CREATE TABLE public.sharing_publications (
+    tenant_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    version_id uuid NOT NULL,
+    room_epoch integer NOT NULL CHECK (room_epoch > 0),
+    last_lsn bigint NOT NULL CHECK (last_lsn >= 0),
+    original_sha256 bytea NOT NULL CHECK (octet_length(original_sha256)=32),
+    PRIMARY KEY (tenant_id,workspace_id,item_id,version_id),
+    FOREIGN KEY (tenant_id,workspace_id,item_id,version_id)
+        REFERENCES versions (tenant_id,workspace_id,item_id,version_id) ON DELETE CASCADE
+);
+ALTER TABLE sharing_publications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sharing_publications FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON sharing_publications FROM PUBLIC;
+GRANT SELECT ON sharing_publications TO maktab_collab_definer;
+CREATE POLICY sharing_publication_read ON sharing_publications
+    FOR SELECT TO maktab_collab_definer USING (drive_scope(tenant_id,workspace_id));
+
 -- Workspace and item are locked first by the caller. The same row lock as
 -- WAL append serializes the final seal check and the loss of the writer lease.
 CREATE FUNCTION public.sharing_room_point(p_item uuid, p_fence boolean)
-RETURNS TABLE(room_epoch integer, last_lsn bigint)
+RETURNS TABLE(room_epoch integer, last_lsn bigint, published_digest bytea)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE i drive_items%ROWTYPE;
 BEGIN
@@ -140,8 +189,12 @@ BEGIN
         -- Notifications are visible outside the workspace. Send no identifiers.
         PERFORM pg_notify('maktab_stop_sharing','');
     END IF;
-    RETURN QUERY SELECT epoch,head_lsn FROM collab_rooms
-        WHERE (tenant_id,workspace_id,doc_id)=(i.tenant_id,i.workspace_id,p_item) FOR UPDATE;
+    RETURN QUERY SELECT r.epoch,r.head_lsn,p.original_sha256
+      FROM collab_rooms r LEFT JOIN sharing_publications p
+        ON (p.tenant_id,p.workspace_id,p.item_id,p.version_id,p.room_epoch,p.last_lsn)=
+           (r.tenant_id,r.workspace_id,r.doc_id,i.head_id,r.epoch,r.head_lsn)
+     WHERE (r.tenant_id,r.workspace_id,r.doc_id)=(i.tenant_id,i.workspace_id,p_item)
+     FOR UPDATE OF r;
 END $$;
 REVOKE ALL ON FUNCTION sharing_transition(),sharing_room_point(uuid,boolean) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION sharing_room_point(uuid,boolean) TO maktab_drive_app;

@@ -167,6 +167,14 @@ pub struct TestDb {
 
 impl TestDb {
     pub fn create(suffix: &str) -> Option<Self> {
+        Self::create_with_schema(suffix, false)
+    }
+
+    pub fn before_sharing(suffix: &str) -> Option<Self> {
+        Self::create_with_schema(suffix, true)
+    }
+
+    fn create_with_schema(suffix: &str, prior: bool) -> Option<Self> {
         static SETUP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         let _guard = SETUP_LOCK
             .get_or_init(|| Mutex::new(()))
@@ -184,7 +192,16 @@ impl TestDb {
             .expect("create test db");
         let db_url = with_db_name(&base_url, &db_name);
         let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
-        apply_all_migrations(&mut migrator).expect("apply all migrations");
+        if prior {
+            for migration in maktab_server::MIGRATIONS
+                .iter()
+                .take_while(|m| m.id != "0804_sharing_limits")
+            {
+                migrator.batch_execute(migration.sql).unwrap();
+            }
+        } else {
+            apply_all_migrations(&mut migrator).expect("apply all migrations");
+        }
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} \

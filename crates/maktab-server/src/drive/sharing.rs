@@ -8,7 +8,7 @@ use super::{
 use crate::collab::{CheckpointBlobStore, RoomActor, RoomPolicyGuard, RoomScope, RoomWalStore};
 use maktab_protocol::{
     drive::{BlobPurpose, DriveScope, ItemId, VersionId},
-    shared_document::{Download, Seal, SharingError as Error, StopSharing},
+    shared_document::{Download, RoomPosition, Seal, SharingError as Error, StopSharing},
     ActorId, DocumentId,
 };
 use postgres::Client;
@@ -57,15 +57,6 @@ fn begin<'a>(
     Ok(tx)
 }
 
-/// A live checkpoint publisher binds the sealed bytes to this exact WAL position.
-/// Legacy heads without a matching marker cannot retire a room with edits.
-pub fn shared_frontier(epoch: i32, lsn: i64) -> Vec<u8> {
-    let mut point = b"shared-v1".to_vec();
-    point.extend(epoch.to_be_bytes());
-    point.extend(lsn.to_be_bytes());
-    point
-}
-
 fn download(
     tx: &mut PgDriveTx<'_>,
     blobs: &DriveBlobService,
@@ -81,7 +72,7 @@ fn download(
     let row = tx
         .raw()
         .query_opt(
-            "SELECT i.head_id, i.revision, v.frontier
+            "SELECT i.head_id, i.revision
            FROM drive_items i JOIN versions v
              ON (i.tenant_id,i.workspace_id,i.item_id,i.head_id) =
                 (v.tenant_id,v.workspace_id,v.item_id,v.version_id)
@@ -92,16 +83,10 @@ fn download(
         .map_err(unavailable)?
         .ok_or(Error::Denied)?;
     let version = VersionId(row.get(0));
-    if let Some(room) = tx
+    let publication = tx
         .raw()
         .query_opt("SELECT * FROM sharing_room_point($1,false)", &[&item.0])
-        .map_err(unavailable)?
-    {
-        let lsn: i64 = room.get(1);
-        if lsn != 0 && row.get::<_, Vec<u8>>(2) != shared_frontier(room.get(0), lsn) {
-            return Err(Error::Changed);
-        }
-    }
+        .map_err(unavailable)?;
     let bytes = blobs
         .read_version_blob(
             &mut tx.scoped(),
@@ -111,12 +96,27 @@ fn download(
             BlobPurpose::Original,
         )
         .map_err(|_: DriveError| Error::Unavailable)?;
+    let digest = maktab_crypto::sha256(bytes.expose());
+    let room = match publication {
+        None => None,
+        Some(row) => {
+            let published: Option<Vec<u8>> = row.get(2);
+            if published.as_deref() != Some(digest.as_slice()) {
+                return Err(Error::Unpublished);
+            }
+            Some(RoomPosition {
+                epoch: row.get(0),
+                lsn: row.get(1),
+            })
+        }
+    };
     Ok(Download {
         seal: Seal {
             item,
             version,
             revision: row.get(1),
-            digest: maktab_crypto::sha256(bytes.expose()),
+            room,
+            digest,
         },
         bytes: bytes.expose().to_vec(),
     })
@@ -135,22 +135,7 @@ impl StopSharing for Sharing<'_> {
             return Err(Error::Changed);
         }
         let id = &saved.item.0;
-        // Accepted invitations became ACL grants. The schema allows revocation
-        // only for outstanding invitations, so remove both forms of access.
-        for sql in [
-            "UPDATE invites SET revoked_at=now()
-              WHERE item_id=$1 AND accepted_by IS NULL AND revoked_at IS NULL",
-            "UPDATE link_sessions SET revoked_at=now()
-              WHERE revoked_at IS NULL AND link_id IN
-                    (SELECT link_id FROM share_links WHERE item_id=$1)",
-            "UPDATE share_links SET revoked_at=now(), generation=generation+1
-              WHERE item_id=$1 AND revoked_at IS NULL",
-            "DELETE FROM acl_entries WHERE item_id=$1",
-            "DELETE FROM ownership_transfers WHERE item_id=$1",
-            "UPDATE drive_items SET boundary='restricted' WHERE item_id=$1",
-        ] {
-            tx.raw().execute(sql, &[id]).map_err(unavailable)?;
-        }
+        revoke_sharing(tx.raw(), saved.item).map_err(unavailable)?;
         use super::tree::{DriveTree, Trash};
         let op_id = maktab_protocol::OperationId(Uuid::from_bytes(
             maktab_crypto::random_array(&maktab_crypto::OsRandom).map_err(unavailable)?,
@@ -175,6 +160,9 @@ impl StopSharing for Sharing<'_> {
         tx.raw()
             .query_opt("SELECT * FROM sharing_room_point($1,true)", &[id])
             .map_err(unavailable)?;
+        self.tree
+            .record_stop(&mut tx.scoped(), saved.item, row.get(0))
+            .map_err(unavailable)?;
         let scope = RoomScope {
             tenant_id: self.scope.tenant_id,
             workspace_id: self.scope.workspace_id,
@@ -188,4 +176,30 @@ impl StopSharing for Sharing<'_> {
             .revoke(scope, row.get::<_, i64>(0) as u64, row.get(1));
         result
     }
+}
+
+/// Also applied by recovery while the workspace is fenced. Never reissue a
+/// token or allow an inherited grant to reappear on a subsequent restore.
+pub(crate) fn revoke_sharing(
+    tx: &mut postgres::Transaction<'_>,
+    item: ItemId,
+) -> Result<bool, postgres::Error> {
+    let mut changed = false;
+    // Accepted invitations became ACL grants. The schema allows revocation
+    // only for outstanding invitations, so remove both forms of access.
+    for sql in [
+        "UPDATE invites SET revoked_at=now()
+              WHERE item_id=$1 AND accepted_by IS NULL AND revoked_at IS NULL",
+        "UPDATE link_sessions SET revoked_at=now()
+              WHERE revoked_at IS NULL AND link_id IN
+                    (SELECT link_id FROM share_links WHERE item_id=$1)",
+        "UPDATE share_links SET revoked_at=now(), generation=generation+1
+              WHERE item_id=$1 AND revoked_at IS NULL",
+        "DELETE FROM acl_entries WHERE item_id=$1",
+        "DELETE FROM ownership_transfers WHERE item_id=$1",
+        "UPDATE drive_items SET boundary='restricted' WHERE item_id=$1 AND boundary<>'restricted'",
+    ] {
+        changed |= tx.execute(sql, &[&item.0])? > 0;
+    }
+    Ok(changed)
 }

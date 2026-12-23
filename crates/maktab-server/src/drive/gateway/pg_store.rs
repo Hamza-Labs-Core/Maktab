@@ -670,6 +670,10 @@ impl PgDriveStore {
                         changed[index] |=
                             redo_acl(&mut tx.scoped(), revocation, now).map_err(unavailable)?;
                     }
+                    if let AclRevocation::SharingStopped { item_id } = revocation {
+                        changed[index] |= crate::drive::sharing::revoke_sharing(tx.raw(), item_id)
+                            .map_err(|_| BlobDenyReason::AuthorityUnavailable)?;
+                    }
                     changed[index] |= Self::redo_counter_tx(tx.raw(), &scope, revocation)?;
                 }
             }
@@ -3063,7 +3067,9 @@ fn redo_acl(
             _ => Ok(false),
         },
         AclRevocation::Moved { item_id, parent } => redo_move(tx, item_id, parent),
-        AclRevocation::Trashed { item_id } => redo_trash(tx, item_id, now),
+        AclRevocation::Trashed { item_id } | AclRevocation::SharingStopped { item_id } => {
+            redo_trash(tx, item_id, now)
+        }
         AclRevocation::Purged { item_id } => {
             // The database has the deleted item again. It goes back to the Trash, to be
             // purged again, and nothing on it opens it to anyone but its owner, also if

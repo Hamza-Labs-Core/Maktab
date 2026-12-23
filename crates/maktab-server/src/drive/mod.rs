@@ -99,6 +99,7 @@ pub struct DriveError {
 pub const RESTORE_PENDING_RETRY_SECS: u64 = 30;
 
 impl DriveError {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn file_limit(limit: u64) -> Self {
         Self {
             limit: Some(limit),

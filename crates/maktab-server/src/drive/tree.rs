@@ -80,6 +80,20 @@ pub struct DriveTreeService {
 }
 
 impl DriveTreeService {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn record_stop(
+        &self,
+        tx: &mut ScopedTx<'_>,
+        item_id: ItemId,
+        epoch: i64,
+    ) -> Result<(), DriveError> {
+        self.authorizer.record_revocation(
+            tx,
+            AclRevocation::SharingStopped { item_id },
+            maktab_protocol::drive::AclEpoch(epoch),
+        )
+    }
+
     pub fn new(
         authorizer: Arc<dyn DriveAuthorizer>,
         clock: Arc<dyn Clock>,

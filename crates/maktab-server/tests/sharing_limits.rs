@@ -249,7 +249,7 @@ fn stop_revokes_and_restore_keeps_old_access_off() {
         return;
     };
     let item = doc(&w, "stop");
-    seed_room(&w, item);
+    // This fixture represents a future trusted publisher. No runtime role can insert it.
     let mut fixture = w.db.connect_superuser();
     fixture.batch_execute("UPDATE sharing_settings SET enabled=true;
 INSERT INTO invites SELECT tenant_id,workspace_id,gen_random_uuid(),item_id,owner_id,decode(repeat('aa',32),'hex'),'x',decode(repeat('bb',32),'hex'),1,false,now()+interval '1 day',NULL,NULL FROM drive_items WHERE head_id IS NOT NULL;
@@ -277,7 +277,31 @@ INSERT INTO acl_entries SELECT tenant_id,workspace_id,item_id,'user',gen_random_
     service.actor = maktab_protocol::ActorId(w.fresh());
     assert!(matches!(service.latest(item), Err(Error::Denied)));
     service.actor = w.owner.actor_id;
+    let original = service.latest(item).unwrap();
+    seed_room(&w, item);
+    assert!(matches!(service.latest(item), Err(Error::Unpublished)));
+    fixture
+        .execute(
+            "INSERT INTO sharing_publications
+         SELECT tenant_id,workspace_id,item_id,head_id,1,0,$1 FROM drive_items WHERE item_id=$2",
+            &[&original.seal.digest.as_slice(), &item.0],
+        )
+        .unwrap();
+    fixture
+        .batch_execute(
+            "UPDATE sharing_publications SET original_sha256=decode(repeat('00',32),'hex')",
+        )
+        .unwrap();
+    assert!(matches!(service.latest(item), Err(Error::Unpublished)));
+    fixture
+        .execute(
+            "UPDATE sharing_publications SET original_sha256=$1",
+            &[&original.seal.digest.as_slice()],
+        )
+        .unwrap();
     let copy = service.latest(item).unwrap();
+    assert_eq!(copy.seal.room.unwrap().lsn, 0);
+    assert_eq!(service.stop(original.seal), Err(Error::Changed));
     assert_eq!(maktab_crypto::sha256(&copy.bytes), copy.seal.digest);
     let mut stale = copy.seal;
     stale.digest[0] ^= 1;
@@ -477,7 +501,7 @@ fn unsaved_live_edit_aborts_stop() {
         return;
     };
     let item = doc(&w, "live");
-    seed_room(&w, item);
+
     let mut fixture = w.db.connect_superuser();
     fixture
         .batch_execute("UPDATE sharing_settings SET enabled=true")
@@ -494,10 +518,144 @@ fn unsaved_live_edit_aborts_stop() {
         editors: &mut sessions,
     };
     let copy = service.latest(item).unwrap();
+    // Simulate a legacy upload that claimed position 1 while sealing position 0.
+    let forged = [
+        b"shared-v1".as_slice(),
+        &1i32.to_be_bytes(),
+        &1i64.to_be_bytes(),
+    ]
+    .concat();
+    fixture
+        .execute(
+            "UPDATE versions SET frontier=$1 WHERE item_id=$2",
+            &[&forged, &item.0],
+        )
+        .unwrap();
+    seed_room(&w, item);
+    assert_eq!(service.stop(copy.seal), Err(Error::Unpublished));
     fixture
         .batch_execute("UPDATE collab_rooms SET head_lsn=head_lsn+1")
         .unwrap();
-    assert_eq!(service.stop(copy.seal), Err(Error::Changed));
+    assert_eq!(service.stop(copy.seal), Err(Error::Unpublished));
+    assert!(matches!(service.latest(item), Err(Error::Unpublished)));
+    assert!(!fixture.query_one("SELECT has_table_privilege('maktab_drive_app','sharing_publications','INSERT') OR has_table_privilege('maktab_collab','sharing_publications','INSERT')",&[]).unwrap().get::<_,bool>(0));
     assert!(sessions.0.is_empty());
     assert_eq!(live(&w), 1);
+}
+
+#[test]
+fn upgrade_counts_existing_documents_across_workspaces_without_bypass() {
+    let Some(db) = search_db::TestDb::before_sharing("upgrade") else {
+        return;
+    };
+    let mut fixture = db.connect_superuser();
+    // Seed the prior schema with ten live heads and two uncommitted items.
+    fixture.batch_execute("
+    DO $$
+    DECLARE t uuid := gen_random_uuid(); w uuid; root uuid; actor uuid:=gen_random_uuid();
+        item uuid; v uuid; blob bytea;
+    BEGIN
+        INSERT INTO organizations(tenant_id) VALUES(t);
+        FOR n IN 1..2 LOOP
+            w:=gen_random_uuid(); root:=gen_random_uuid();
+            INSERT INTO workspaces(tenant_id,workspace_id,home_region,quota_bytes)
+                VALUES(t,w,'me-ksa',1000000);
+            INSERT INTO drive_items(tenant_id,workspace_id,item_id,parent_id,kind,name,owner_id,encryption_mode)
+                VALUES(t,w,root,NULL,'folder','root',actor,'standard');
+            INSERT INTO item_ancestors VALUES(t,w,root,root,0);
+            FOR j IN 1..6 LOOP
+                item:=gen_random_uuid(); v:=gen_random_uuid();
+                blob:=decode(repeat(md5(item::text),2),'hex');
+                INSERT INTO drive_items(tenant_id,workspace_id,item_id,parent_id,kind,name,owner_id,encryption_mode)
+                    VALUES(t,w,item,root,'nosos','doc'||j,actor,'vault');
+                INSERT INTO item_ancestors VALUES(t,w,item,item,0),(t,w,root,item,1);
+                INSERT INTO blobs(tenant_id,workspace_id,blob_id,object_id,purpose,object_version,
+                    storage_mac,size_bytes,state,item_id,encryption_mode,purpose_code,schema_ver,sealed_digest)
+                    VALUES(t,w,blob,gen_random_uuid(),'original',1,blob,10,'ready',item,'vault',1,1,blob);
+                INSERT INTO versions(tenant_id,workspace_id,item_id,version_id,seq,author_id,op_id,
+                    frontier,kind,original,snapshot,manifest,projection)
+                    VALUES(t,w,item,v,1,actor,gen_random_uuid(),'','import',blob,blob,blob,blob);
+                IF j<=5 THEN UPDATE drive_items SET head_id=v WHERE item_id=item; END IF;
+            END LOOP;
+        END LOOP;
+    END $$;").unwrap();
+    let role = format!("upgrade_{}", search_db::intake::fresh_uuid().simple());
+    fixture
+        .batch_execute(&format!(
+            "CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS CREATEROLE;
+        GRANT {role} TO CURRENT_USER WITH SET TRUE;
+        GRANT CREATE,USAGE ON SCHEMA public TO {role} WITH GRANT OPTION;
+        GRANT maktab_collab_definer TO {role} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+        GRANT SELECT ON workspaces TO {role};
+        GRANT EXECUTE ON FUNCTION drive_scope(uuid,uuid) TO {role};
+        ALTER TABLE drive_items OWNER TO {role};
+        ALTER TABLE item_ancestors OWNER TO {role};
+        ALTER TABLE blobs OWNER TO {role};
+        ALTER TABLE versions OWNER TO {role};
+        SET ROLE {role};"
+        ))
+        .unwrap();
+    assert!(fixture
+        .query_one(
+            "SELECT row_security_active('drive_items') AND NOT EXISTS(SELECT 1 FROM drive_items)",
+            &[]
+        )
+        .unwrap()
+        .get::<_, bool>(0));
+    let migration = maktab_server::MIGRATIONS
+        .iter()
+        .find(|m| m.id == "0804_sharing_limits")
+        .unwrap();
+    fixture.batch_execute(migration.sql).unwrap();
+    assert!(!fixture
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM drive_items) OR EXISTS(SELECT 1 FROM item_ancestors)",
+            &[]
+        )
+        .unwrap()
+        .get::<_, bool>(0));
+    fixture
+        .batch_execute("RESET ROLE; UPDATE sharing_settings SET enabled=true")
+        .unwrap();
+    let count = |c: &mut postgres::Client| {
+        c.query_one("SELECT live FROM sharing_counts", &[])
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    assert_eq!(count(&mut fixture), 10);
+    let row = fixture
+        .query_one("SELECT tenant_id,workspace_id FROM workspaces LIMIT 1", &[])
+        .unwrap();
+    let sc = maktab_protocol::drive::DriveScope {
+        tenant_id: maktab_protocol::TenantId(row.get(0)),
+        workspace_id: maktab_protocol::WorkspaceId(row.get(1)),
+        region: maktab_protocol::HomeRegion::MeKsa,
+    };
+    let (mut app, _) = db.connect_app();
+    let mut tx = search_db::intake::request_tx(&mut app, sc, None);
+    let err = tx
+        .execute(
+            "UPDATE drive_items i SET head_id=v.version_id FROM versions v
+        WHERE i.item_id=v.item_id AND i.head_id IS NULL",
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(err.code().unwrap().code(), "MS001");
+    tx.rollback().unwrap();
+    let mut tx = search_db::intake::request_tx(&mut app, sc, None);
+    assert_eq!(
+        tx.execute(
+            "UPDATE drive_items SET trashed_at=now() WHERE name IN ('doc1','doc2')",
+            &[]
+        )
+        .unwrap(),
+        2
+    );
+    tx.commit().unwrap();
+    assert_eq!(count(&mut fixture), 8);
+    fixture
+        .batch_execute(&format!(
+            "REASSIGN OWNED BY {role} TO CURRENT_USER; DROP OWNED BY {role}; DROP ROLE {role}"
+        ))
+        .unwrap();
 }

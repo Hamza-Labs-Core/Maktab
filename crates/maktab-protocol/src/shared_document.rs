@@ -8,6 +8,7 @@ pub enum SharingError {
     Documents(u64),
     FileBytes(u64),
     Changed,
+    Unpublished,
     Denied,
     Unavailable,
     Save,
@@ -30,6 +31,10 @@ impl SharingError {
                     format!("اختر ملفًا لا يتجاوز حجمه {n} بايت."),
                 )
             }
+            Self::Unpublished => (
+                "Sharing continues. The latest live edits are not yet available as a verified file.",
+                "تستمر المشاركة. لم تتوفر بعد نسخة موثّقة من الملف تتضمن أحدث التعديلات.",
+            ),
             Self::Changed => (
                 "The document changed. Save the latest copy and try again.",
                 "تغيّر المستند. احفظ أحدث نسخة وحاول مجددًا.",
@@ -55,9 +60,16 @@ impl SharingError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomPosition {
+    pub epoch: i32,
+    pub lsn: i64,
+}
+
 /// Returned only on the authenticated owner channel. Never log the digest.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Seal {
+    pub room: Option<RoomPosition>,
     pub item: ItemId,
     pub version: VersionId,
     pub revision: i64,

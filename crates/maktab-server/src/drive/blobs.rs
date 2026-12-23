@@ -42,6 +42,7 @@ impl ByteStream {
     }
 
     /// Check all chunks before staging, without copying the body.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn check_sharing_size(&self, limit: u64) -> Result<(), DriveError> {
         let mut remaining = limit;
         for chunk in &self.chunks {
@@ -762,7 +763,8 @@ impl DriveBlobService {
             restored_from: parts.restored_from,
             author_id: parts.actor_id,
             op_id: parts.op_id,
-            frontier: parts.frontier,
+            // An upload cannot attest to a collaboration log position.
+            frontier: Vec::new(),
             kind: parts.kind,
             original: parts.original.blob_id,
             snapshot: parts.snapshot.blob_id,

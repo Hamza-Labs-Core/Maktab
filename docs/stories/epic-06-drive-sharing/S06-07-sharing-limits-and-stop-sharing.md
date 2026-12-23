@@ -41,9 +41,13 @@ file is measured separately from the other parts of a version.
 The native SDK requires a new destination. It syncs the copy, publishes it
 without overwriting an existing file and checks the bytes read back from
 disk. If the server reply is lost, keep the local file and check the sharing
-status. A newer document revision or a room with edits beyond the sealed
-version leaves sharing active. The publisher must bind a live version to its
-room epoch and log position using `shared_frontier`.
+status. A newer document revision leaves sharing active.
+Live rooms stay shared until a trusted publisher binds the original file's
+digest to the current room epoch and log position. No runtime role can
+publish this evidence yet. Upload metadata cannot supply it.
+
+The restore ledger records Stop sharing separately from the move to Trash.
+Recovery reapplies the access changes before the workspace opens again.
 
 - `sharing_limits` covers simultaneous first versions, count exclusions,
   lowered settings, upload boundaries, rollback, stale saves, session fencing

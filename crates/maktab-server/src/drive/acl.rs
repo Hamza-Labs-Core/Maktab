@@ -683,6 +683,8 @@ pub enum AclRevocation {
     Moved { item_id: ItemId, parent: ItemId },
     /// `item_id` was moved to the Trash.
     Trashed { item_id: ItemId },
+    /// Remove all pre-stop grants even if the owner later restores the item.
+    SharingStopped { item_id: ItemId },
     /// `item_id` was deleted permanently, with everything in it. The entry's `items` lists
     /// every item of the deletion, top down: a restored database may have any of them in
     /// another folder. One entry per deletion, in one append.
@@ -730,6 +732,7 @@ impl AclRevocation {
             | Self::Restricted { item_id }
             | Self::Moved { item_id, .. }
             | Self::Trashed { item_id }
+            | Self::SharingStopped { item_id }
             | Self::Purged { item_id }
             | Self::OwnerTransferred { item_id, .. }
             | Self::LinkRevoked { item_id, .. }
@@ -778,6 +781,7 @@ impl AclRevocation {
             | Self::CeilingLowered { .. }
             | Self::Moved { .. }
             | Self::Trashed { .. }
+            | Self::SharingStopped { .. }
             | Self::Purged { .. } => subject(AclSubject::Workspace),
             Self::OwnerTransferred { from, .. } => subject(AclSubject::User(from)),
             Self::GroupRemoved { group } => subject(AclSubject::Group(group)),

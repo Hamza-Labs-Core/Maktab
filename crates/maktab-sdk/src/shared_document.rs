@@ -90,6 +90,7 @@ mod tests {
             }
             Ok(Download {
                 seal: Seal {
+                    room: None,
                     item,
                     version: VersionId(Uuid::nil()),
                     digest: sha256(CONTENT),
@@ -190,6 +191,7 @@ mod tests {
             Error::Denied,
             Error::Unavailable,
             Error::Changed,
+            Error::Unpublished,
             Error::Save,
             Error::Corrupt,
             Error::Documents(13),

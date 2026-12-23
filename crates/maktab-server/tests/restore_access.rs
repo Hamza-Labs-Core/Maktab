@@ -632,6 +632,7 @@ fn kind(revocation: AclRevocation) -> &'static str {
         AclRevocation::CeilingLowered { .. } => "CeilingLowered",
         AclRevocation::Moved { .. } => "Moved",
         AclRevocation::Trashed { .. } => "Trashed",
+        AclRevocation::SharingStopped { .. } => "SharingStopped",
         AclRevocation::Purged { .. } => "Purged",
         AclRevocation::LinkRevoked { .. } => "LinkRevoked",
         AclRevocation::LinkChanged { .. } => "LinkChanged",
@@ -646,7 +647,7 @@ fn kind(revocation: AclRevocation) -> &'static str {
 /// `a_restore_keeps_passcode_lockouts_and_the_link_ceiling` covers them.
 const COUNTER_KINDS: [&str; 2] = ["LinkLockout", "LinkCeiling"];
 
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 18] = [
     "Grant",
     "Restricted",
     "OwnerTransferred",
@@ -659,6 +660,7 @@ const KINDS: [&str; 17] = [
     "CeilingLowered",
     "Moved",
     "Trashed",
+    "SharingStopped",
     "Purged",
     "LinkRevoked",
     "LinkChanged",
@@ -915,6 +917,40 @@ const OPS: &[Op] = &[
             s.trash(s.shared);
         },
     ),
+    Op {
+        then: |s| s.take_out_of_trash(s.report, None),
+        ..op("sharing stopped", &["Trashed", "SharingStopped"], |s| {
+            use maktab_protocol::shared_document::StopSharing;
+            use maktab_server::{
+                collab::RoomScope,
+                drive::sharing::{Editors, Sharing},
+            };
+            struct Dispatch(bool);
+            impl Editors for Dispatch {
+                fn revoke(&mut self, _: RoomScope, _: u64, _: uuid::Uuid) {
+                    self.0 = true;
+                }
+            }
+            let w = &s.w;
+            w.db.connect_superuser()
+                .batch_execute("UPDATE sharing_settings SET enabled=true")
+                .unwrap();
+            let (mut client, login) = w.db.connect_app();
+            let mut editors = Dispatch(false);
+            let mut service = Sharing {
+                client: &mut client,
+                login: &login,
+                scope: w.sc,
+                actor: w.owner.actor_id,
+                tree: &w.tree,
+                blobs: &w.uploader().blobs,
+                editors: &mut editors,
+            };
+            let copy = service.latest(s.report).unwrap();
+            service.stop(copy.seal).unwrap();
+            assert!(editors.0);
+        })
+    },
     op("file trashed", &["Trashed"], |s| s.trash(s.report)),
     op("folder trashed", &["Trashed"], |s| s.trash(s.shared)),
     Op {
@@ -1128,6 +1164,13 @@ type Write = (&'static str, &'static [(&'static str, Why)]);
 /// row takes nothing away.
 const WRITES: &[Write] = &[
     // Sharing.
+    (
+        "drive/sharing.rs::revoke_sharing",
+        &[
+            ("drive/sharing.rs::stop", Rows(&["sharing stopped"])),
+            ("drive/gateway/pg_store.rs::reconcile_workspace", RECONCILE),
+        ],
+    ),
     (
         "drive/pg/share.rs::acl_upsert_entry",
         &[
@@ -2091,4 +2134,91 @@ fn a_deletion_whose_commit_failed_is_made_whole_by_the_reconcile() {
             .expect("items")
             .get(0);
     assert_eq!(restricted, 4, "every item of the deletion is restricted");
+}
+
+/// A socket authenticated before the backup cannot resume, even after the
+/// owner has recovered the stopped document from Trash.
+#[test]
+fn restoring_before_stop_sharing_does_not_revive_the_editor_socket() {
+    use maktab_protocol::{
+        collab::{Codec, Digest, PeerId, WireErrorCode, COLLAB_SCHEMA_VERSION},
+        DocumentId, DocumentRole,
+    };
+    use maktab_server::collab::{
+        admission::authorize_session_for_room, AuthSessionRef, AuthenticatedSession,
+        CollabSocketSession, RoomRow, RoomScope,
+    };
+    let Some(s) = Stage::new("stopped_socket") else {
+        return;
+    };
+    let sc = s.w.sc;
+    let scope = RoomScope {
+        tenant_id: sc.tenant_id,
+        workspace_id: sc.workspace_id,
+        region: sc.region,
+        doc_id: DocumentId(s.report.0),
+    };
+    let read_room = || {
+        let row = s
+            .copies
+            .borrow_mut()
+            .query_one(
+                "SELECT w.acl_epoch,w.restore_generation,d.trashed_at IS NOT NULL
+             FROM workspaces w JOIN drive_items d USING (tenant_id,workspace_id)
+             WHERE d.item_id=$1",
+                &[&s.report.0],
+            )
+            .unwrap();
+        RoomRow {
+            scope,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            head_lsn: 0,
+            floor_lsn: 0,
+            checkpoint_id: None,
+            prev_checkpoint_id: None,
+            manifest_digest: Digest([0; 32]),
+            acl_generation: row.get::<_, i64>(0) as u64,
+            restore_generation: row.get(1),
+            policy_rev: 1,
+            writer_fence: 1,
+            lease_owner: None,
+            lease_until_ms: None,
+            restore_fenced: false,
+            is_vault: false,
+            trashed: row.get(2),
+        }
+    };
+    let before = read_room();
+    let socket = CollabSocketSession::new(
+        AuthenticatedSession {
+            session_id: s.w.fresh(),
+            scope,
+            request_region: sc.region,
+            actor_id: s.editor.actor_id,
+            role: DocumentRole::Editor,
+            bound_peer: PeerId(2),
+            acl_generation: before.acl_generation,
+            restore_generation: before.restore_generation,
+            expires_at_ms: None,
+            auth_session: AuthSessionRef::WebSession(s.w.fresh()),
+            tile_only: false,
+            revoked: false,
+        },
+        0,
+    );
+    authorize_session_for_room(socket.session(), &before, true).unwrap();
+    s.backup("start");
+    check(
+        &s,
+        OPS.iter().find(|op| op.name == "sharing stopped").unwrap(),
+    );
+    let recovered = read_room();
+    assert!(!recovered.trashed);
+    assert_ne!(before.restore_generation, recovered.restore_generation);
+    assert_eq!(
+        authorize_session_for_room(socket.session(), &recovered, true),
+        Err(WireErrorCode::Revoked)
+    );
 }
