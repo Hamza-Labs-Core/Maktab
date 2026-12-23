@@ -12,7 +12,7 @@ Shara2e7 always opens in Arabic. To work in English, click **عربي** in the t
 
 ## The window
 
-- **Title bar.** The app button, which lists the Maktab apps, **File**, **Save**, the name of the file, the saved state, the command field **Search or run a command…**, **Appearance**, the language button, and **Minimize**, **Maximize**, **Close**.
+- **Title bar.** The app button, which lists the Maktab apps, **File**, **Save**, the name of the file, the saved state, the command field **Search or run a command…**, **Appearance**, **Language**, and **Minimize**, **Maximize**, **Close**.
 - **Toolbar.** **Present**, **New slide**, **New slide layout**, **More** and **Export**.
 - **Slides pane.** The slides as numbered thumbnails, with buttons to duplicate, move, hide and delete a slide.
 - **The slide.** You select and change objects here.

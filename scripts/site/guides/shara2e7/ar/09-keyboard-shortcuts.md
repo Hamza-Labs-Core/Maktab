@@ -48,4 +48,5 @@
 | <kbd>Ctrl+K</kbd> | فتح حقل الأوامر |
 | <kbd>↑</kbd>، <kbd>↓</kbd> ثم <kbd>Enter</kbd> | اختيار أمر وتشغيله |
 | <kbd>Esc</kbd> | إغلاق حقل الأوامر |
+| <kbd>Ctrl+Shift+9</kbd> | صفحة بيضاء أو داكنة، في المظهر الداكن |
 | <kbd>Shift+F6</kbd>، <kbd>Ctrl+Shift+U</kbd> | الانتقال إلى إشعار التحديث، إن وُجد |

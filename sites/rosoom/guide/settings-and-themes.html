@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Appearance, language and zoom — Rosoom guide</title>
+  <meta name="description" content="Rosoom has no settings page. Change the appearance, the language, the panes and the zoom from the title bar and the toolbar. Choose Appearance in the…" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Appearance, language and zoom — Rosoom guide" />
+  <meta property="og:description" content="Rosoom has no settings page. Change the appearance, the language, the panes and the zoom from the title bar and the toolbar. Choose Appearance in the…" />
+  <meta property="og:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../img/rosoom.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../site.css" />
+  <link rel="canonical" href="https://rosoom.hamzalabs.dev/guide/settings-and-themes" />
+  <link rel="alternate" hreflang="en" href="https://rosoom.hamzalabs.dev/guide/settings-and-themes" />
+  <link rel="alternate" hreflang="ar" href="https://rosoom.hamzalabs.dev/ar/guide/settings-and-themes" />
+  <link rel="alternate" hreflang="x-default" href="https://rosoom.hamzalabs.dev/guide/settings-and-themes" />
+  <link rel="stylesheet" href="../guide.css" />
+</head>
+<body class="app-rosoom guide" data-fixed-lang="en" data-asset-prefix="../">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/?lang=en">
+          <img src="../img/maktab.svg" alt="" width="20" height="20" />
+          Maktab
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../img/rosoom.svg" alt="" width="32" height="32" />
+          Rosoom
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
+              <img src="../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">Guide</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/?lang=en">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">In development</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/?lang=en">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../ar/guide/settings-and-themes" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
+              <img src="../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>Rosoom guide</span></a>
+            <a href="https://maktab.hamzalabs.dev/?lang=en"><span>Home</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/?lang=en">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">In development</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/?lang=en"><span>Downloads</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/?lang=en"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="No results" data-one="1 result" data-many="{} results" hidden>
+        <input type="search" aria-label="Search the guide" placeholder="Search the guide" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="Contents">
+        <a class="guide-nav-title" href="./">Rosoom guide</a>
+        <ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="draw-and-connect">Draw and connect</a></li><li><a href="change-properties">Change properties</a></li><li><a href="select-copy-and-align">Select, copy and align</a></li><li><a href="shapes-cloud-and-templates">Shape library, cloud icons, layers and pages</a></li><li><a href="arrange-and-theme">Arrange and diagram theme</a></li><li><a href="settings-and-themes" aria-current="page">Appearance, language and zoom</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fixing-problems">Fixing problems</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="draw-and-connect">Draw and connect</a></li><li><a href="change-properties">Change properties</a></li><li><a href="select-copy-and-align">Select, copy and align</a></li><li><a href="shapes-cloud-and-templates">Shape library, cloud icons, layers and pages</a></li><li><a href="arrange-and-theme">Arrange and diagram theme</a></li><li><a href="settings-and-themes" aria-current="page">Appearance, language and zoom</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fixing-problems">Fixing problems</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#appearance">Appearance</a></li><li class="toc-3"><a href="#the-dark-page">The dark page</a></li><li class="toc-2"><a href="#language">Language</a></li><li class="toc-2"><a href="#show-or-hide-parts-of-the-window">Show or hide parts of the window</a></li><li class="toc-2"><a href="#grid-and-guides">Grid and guides</a></li><li class="toc-2"><a href="#zoom">Zoom</a></li><li class="toc-2"><a href="#pan">Pan</a></li><li class="toc-2"><a href="#links-in-a-view-only-drawing">Links in a view-only drawing</a></li><li class="toc-2"><a href="#update-rosoom">Update Rosoom</a></li><li class="toc-2"><a href="#about-rosoom">About Rosoom</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">Rosoom guide</a></p>
+<h1 id="appearance-language-and-zoom">Appearance, language and zoom</h1>
+<p>Rosoom has no settings page. Change the appearance, the language, the panes and the zoom from the title bar and the toolbar.</p>
+<h2 id="appearance">Appearance <a class="guide-anchor" href="#appearance" aria-label="Link to this section: Appearance">#</a></h2>
+<p>Choose <strong>Appearance</strong> in the title bar. The window changes between light and dark. In a narrow window, the button is an icon only.</p>
+<h3 id="the-dark-page">The dark page <a class="guide-anchor" href="#the-dark-page" aria-label="Link to this section: The dark page">#</a></h3>
+<p>In dark, a diagram without a background colour of its own is shown on a dark page. White shapes are shown dark, and text and lines that would be hard to read are shown lighter. Shapes with other colours, logos and pictures look as they were made.</p>
+<p>To see the page in white, press <kbd>Ctrl+Shift+9</kbd> or choose <strong>White page</strong> on the toolbar. Press the keys again, or choose <strong>Dark page</strong>, to go back. In a view-only drawing, the button is next to <strong>Open</strong>.</p>
+<ul><li>Only the view changes. Saved files, exports and copies keep the real colours.</li><li>A page with its own background colour keeps it, so the button is not available there.</li><li>The button is shown only in dark.</li><li>Rosoom does not remember the white page the next time you open it.</li></ul>
+<h2 id="language">Language <a class="guide-anchor" href="#language" aria-label="Link to this section: Language">#</a></h2>
+<p>Choose the language button in the title bar. In English it reads <strong>English</strong>, and in Arabic it reads <strong><bdi lang="ar" dir="rtl">عربي</bdi></strong>.</p>
+<p>Rosoom does not remember the appearance or the language. The next time, it opens in Arabic and light again.</p>
+<h2 id="show-or-hide-parts-of-the-window">Show or hide parts of the window <a class="guide-anchor" href="#show-or-hide-parts-of-the-window" aria-label="Link to this section: Show or hide parts of the window">#</a></h2>
+<ul><li><strong>Shapes</strong>, on the toolbar, shows or hides the library pane.</li><li><strong>Inspector</strong>, on the toolbar, shows or hides the inspector.</li><li>In a view-only drawing, the library pane lists the pages, and the inspector is not shown.</li></ul>
+<h2 id="grid-and-guides">Grid and guides <a class="guide-anchor" href="#grid-and-guides" aria-label="Link to this section: Grid and guides">#</a></h2>
+<ul><li><strong>Grid</strong>, on the toolbar, shows or hides the grid lines on the page. Press <kbd>G</kbd> to switch.</li><li><strong>Smart guides</strong>, on the toolbar, switches the alignment guides on and off.</li></ul>
+<h2 id="zoom">Zoom <a class="guide-anchor" href="#zoom" aria-label="Link to this section: Zoom">#</a></h2>
+<ul><li>Choose <strong>Zoom in</strong> or <strong>Zoom out</strong> in the status bar.</li><li>Turn the mouse wheel. The view zooms towards the pointer.</li><li>Click the percentage to fit the page in the window.</li><li>Press <kbd>Ctrl+0</kbd> for the actual size.</li></ul>
+<p>Zoom runs from 1% to 800%. For a very small or a very large page, it goes further.</p>
+<h2 id="pan">Pan <a class="guide-anchor" href="#pan" aria-label="Link to this section: Pan">#</a></h2>
+<p>Drag with the middle mouse button or the right mouse button to move the view. In a view-only drawing, drag with the left button.</p>
+<h2 id="links-in-a-view-only-drawing">Links in a view-only drawing <a class="guide-anchor" href="#links-in-a-view-only-drawing" aria-label="Link to this section: Links in a view-only drawing">#</a></h2>
+<p>Click a link. Rosoom shows its whole address and asks: <em>Open this link in your browser?</em> Choose <strong>Open in browser</strong> or <strong>Cancel</strong>. Rosoom itself fetches nothing from the link.</p>
+<h2 id="update-rosoom">Update Rosoom <a class="guide-anchor" href="#update-rosoom" aria-label="Link to this section: Update Rosoom">#</a></h2>
+<ul><li>Rosoom looks for new versions by itself. When one is ready, a bar under the title bar offers <strong>Update now</strong>.</li><li>To look yourself, run <strong>Check for updates</strong> from the command field, or open <strong>About Rosoom</strong> and choose <strong>Check for updates</strong>.</li><li>Nothing is installed until you choose it.</li><li>The update covers every open Rosoom window. If a diagram has unsaved changes, Rosoom asks: <em>Save your changes before Rosoom updates?</em> Choose <strong>Save</strong>, or choose <strong>Cancel update</strong> to keep every window open.</li></ul>
+<h2 id="about-rosoom">About Rosoom <a class="guide-anchor" href="#about-rosoom" aria-label="Link to this section: About Rosoom">#</a></h2>
+<p>Run <strong>About Rosoom</strong> from the command field. The window shows the licences Rosoom uses. Choose <strong>Close</strong>.</p>
+        </article>
+        <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="arrange-and-theme"><span>Previous</span><strong>Arrange and diagram theme</strong></a><a class="guide-next" rel="next" href="keyboard-shortcuts"><span>Next</span><strong>Keyboard shortcuts</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#appearance">Appearance</a></li><li class="toc-3"><a href="#the-dark-page">The dark page</a></li><li class="toc-2"><a href="#language">Language</a></li><li class="toc-2"><a href="#show-or-hide-parts-of-the-window">Show or hide parts of the window</a></li><li class="toc-2"><a href="#grid-and-guides">Grid and guides</a></li><li class="toc-2"><a href="#zoom">Zoom</a></li><li class="toc-2"><a href="#pan">Pan</a></li><li class="toc-2"><a href="#links-in-a-view-only-drawing">Links in a view-only drawing</a></li><li class="toc-2"><a href="#update-rosoom">Update Rosoom</a></li><li class="toc-2"><a href="#about-rosoom">About Rosoom</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en">
+            <img src="../img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>Apps</h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/">Nosos — Documents</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/">Shara2e7 — Presentations</a></li>
+            <li><a href="../">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/">Wathaeq — PDF Viewer</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/?lang=en">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Web & Downloads</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/?lang=en">Maktab on the web — In development</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Help & Source</h3>
+          <ul>
+            <li><a href="./">Rosoom guide</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/?lang=en">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">rosoom.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../site.js"></script>
+  <script src="../guide.js"></script>
+</body>
+</html>

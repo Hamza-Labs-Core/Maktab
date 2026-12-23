@@ -253,6 +253,23 @@ SEARCH_JS = """async query => {
 }"""
 
 
+# Null when the page fits, otherwise the element that reaches furthest outside.
+OVERFLOW_JS = """() => {
+  const page = document.documentElement.scrollWidth;
+  if (page <= window.innerWidth) return null;
+  let worst = null, most = 0;
+  for (const el of document.querySelectorAll('body *')) {
+    const box = el.getBoundingClientRect();
+    const over = box.width ? Math.max(box.right - window.innerWidth, -box.left) : 0;
+    // Of a parent and a child that reach equally far, the child is the cause.
+    if (over > 0.5 && over >= most) { worst = el; most = over; }
+  }
+  const name = !worst ? 'no single element' : worst.tagName.toLowerCase() + (worst.id ? '#' + worst.id : '')
+    + [...worst.classList].map(c => '.' + c).join('') + ' "' + worst.textContent.trim().slice(0, 40) + '"';
+  return `page is ${page} wide, ${name} is ${Math.round(most)}px outside`;
+}"""
+
+
 def check_browser(slug: str, folder: Path, shots: Path) -> str:
     """Open every page of one guide. Each app runs in its own process."""
     from check import CONTRAST_JS, MOBILE_LAYOUT_JS, REPO, serve
@@ -292,7 +309,8 @@ def check_browser(slug: str, folder: Path, shots: Path) -> str:
                         assert not page.evaluate(MOBILE_LAYOUT_JS), where
                         for width in (size[0], *others):
                             page.set_viewport_size({"width": width, "height": size[1]})
-                            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (*where, width, "wider than the window")
+                            wide = page.evaluate(OVERFLOW_JS)
+                            assert not wide, (slug, lang, name, f"{width}px window", wide)
             page.set_viewport_size({"width": 1440, "height": 900})
             assert not errors, (slug, errors)
             check_behavior(page, slug, guide, base)

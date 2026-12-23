@@ -2299,6 +2299,13 @@ html.theme-init #stage-img {
   }
 }
 
+/* The theme button keeps its icon and its spoken name. */
+@media (max-width: 360px) {
+  #theme-toggle-text {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

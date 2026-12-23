@@ -18,7 +18,7 @@ The **Open** dialog offers these files: `.drawio`, `.dio`, `.xml`, `.svg`, `.png
 ## The window
 
 - **Title bar.** The app button lists the Maktab apps. **File** opens a menu with **New from template**, **Open** and **Save as**. After it come the command field, **Appearance**, the language button (**English** or **عربي**) and the window buttons.
-- **Toolbar.** **Select**, **Shape**, **Decision**, **Curved connector**, **Undo**, **Redo**, **Delete**, **Bring to front**, **Send to back**, **Grid**, **Shapes**, **Inspector**, **Smart guides** and **Export**. The alignment buttons appear when two or more shapes are selected. In a narrow window, some buttons move into **Editing tools**.
+- **Toolbar.** **Select**, **Shape**, **Decision**, **Curved connector**, **Undo**, **Redo**, **Delete**, **Bring to front**, **Send to back**, **Grid**, **Shapes**, **Inspector**, **Smart guides** and **Export**. In dark, **White page** is there too. The alignment buttons appear when two or more shapes are selected. In a narrow window, some buttons move into **Editing tools**.
 - **Library pane.** The shape presets, **All shapes**, **Cloud**, **Pages** and **Layers**.
 - **Canvas.** The page on a dotted background.
 - **Inspector.** The properties of the selected shape or connector, and **Arrange** and **Diagram theme**.

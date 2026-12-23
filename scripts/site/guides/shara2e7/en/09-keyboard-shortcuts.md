@@ -48,4 +48,5 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+K</kbd> | Open the command field |
 | <kbd>↑</kbd>, <kbd>↓</kbd> then <kbd>Enter</kbd> | Choose and run a command |
 | <kbd>Esc</kbd> | Close the command field |
+| <kbd>Ctrl+Shift+9</kbd> | White page or dark page, in the dark theme |
 | <kbd>Shift+F6</kbd>, <kbd>Ctrl+Shift+U</kbd> | Go to the update notice, when there is one |

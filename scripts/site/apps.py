@@ -2001,7 +2001,7 @@ def render_help_html(preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("كيف أبدّل لغة الواجهة أو المظهر؟", "How do I switch language or theme?", False)}</summary>
-            <div class="faq-body">{tr("في شريط العنوان داخل كل تطبيق زر لتبديل اللغة بين العربية والإنجليزية وزر للتبديل بين الداكن والفاتح، دون أن يتغير اتجاه فقرات مستندك أو أوراقك.", "Each app has a language toggle (Arabic/English) and a dark/light toggle in its title bar. Changing menus never alters your document's paragraph or sheet direction.", False)}</div>
+            <div class="faq-body">{tr("في «بريد» افتح «الإعدادات» لاختيار اللغة والمظهر. وفي التطبيقات الخمسة الأخرى تجد زر اللغة وزر المظهر في شريط العنوان. ولا يغيّر تبديل اللغة اتجاه فقرات مستندك أو أوراقك.", "In Bareed, open Settings to choose the language and the theme. In the other five apps, both buttons are in the title bar. Changing the language never alters your document's paragraph or sheet direction.", False)}</div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل يتوفر مثبّت واحد لكل الحزمة؟", "Is there a combined suite installer?", False)}</summary>

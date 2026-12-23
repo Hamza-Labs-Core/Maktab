@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, only <kbd>Ctrl+K</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd> and <kbd>Ctrl+0</kbd> work.
+On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, only <kbd>Ctrl+K</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+0</kbd> and <kbd>Ctrl+Shift+9</kbd> work.
 
 ## Anywhere in the window
 
@@ -13,6 +13,7 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Ctrl+0</kbd> | Actual size |
+| <kbd>Ctrl+Shift+9</kbd> | Switch between the dark page and the white page, in dark. See [The dark page](08-settings-and-themes.md#the-dark-page) |
 | <kbd>Ctrl+C</kbd> | Copy |
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+V</kbd> | Paste |

@@ -4,10 +4,18 @@ Rosoom has no settings page. Change the appearance, the language, the panes and 
 
 ## Appearance
 
-Choose **Appearance** in the title bar. The window changes between light and dark. In dark, the button is an icon only.
+Choose **Appearance** in the title bar. The window changes between light and dark. In a narrow window, the button is an icon only.
 
-- In dark, the canvas is a soft grey.
-- The colours of your shapes stay the same, and exported files do not change.
+### The dark page
+
+In dark, a diagram without a background colour of its own is shown on a dark page. White shapes are shown dark, and text and lines that would be hard to read are shown lighter. Shapes with other colours, logos and pictures look as they were made.
+
+To see the page in white, press <kbd>Ctrl+Shift+9</kbd> or choose **White page** on the toolbar. Press the keys again, or choose **Dark page**, to go back. In a view-only drawing, the button is next to **Open**.
+
+- Only the view changes. Saved files, exports and copies keep the real colours.
+- A page with its own background colour keeps it, so the button is not available there.
+- The button is shown only in dark.
+- Rosoom does not remember the white page the next time you open it.
 
 ## Language
 

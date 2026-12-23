@@ -1,6 +1,6 @@
 # اختصارات لوحة المفاتيح
 
-على Mac استخدم <kbd>Cmd</kbd> بدل <kbd>Ctrl</kbd>. وفي الرسم المفتوح للعرض فقط لا يعمل إلا <kbd>Ctrl+K</kbd> و<kbd>Ctrl+N</kbd> و<kbd>Ctrl+O</kbd> و<kbd>Ctrl+0</kbd>.
+على Mac استخدم <kbd>Cmd</kbd> بدل <kbd>Ctrl</kbd>. وفي الرسم المفتوح للعرض فقط لا يعمل إلا <kbd>Ctrl+K</kbd> و<kbd>Ctrl+N</kbd> و<kbd>Ctrl+O</kbd> و<kbd>Ctrl+0</kbd> و<kbd>Ctrl+Shift+9</kbd>.
 
 ## في أي مكان في النافذة
 
@@ -13,6 +13,7 @@
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd> أو <kbd>Ctrl+Shift+Z</kbd> | إعادة |
 | <kbd>Ctrl+0</kbd> | الحجم الفعلي |
+| <kbd>Ctrl+Shift+9</kbd> | التبديل بين الصفحة الداكنة والبيضاء في المظهر الداكن. راجع [الصفحة الداكنة](08-settings-and-themes.md#الصفحة-الداكنة) |
 | <kbd>Ctrl+C</kbd> | نسخ |
 | <kbd>Ctrl+X</kbd> | قص |
 | <kbd>Ctrl+V</kbd> | لصق |
