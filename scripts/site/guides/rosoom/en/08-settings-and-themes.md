@@ -1,0 +1,55 @@
+# Appearance, language and zoom
+
+Rosoom has no settings page. Change the appearance, the language, the panes and the zoom from the title bar and the toolbar.
+
+## Appearance
+
+Choose **Appearance** in the title bar. The window changes between light and dark. In dark, the button is an icon only.
+
+- In dark, the canvas is a soft grey.
+- The colours of your shapes stay the same, and exported files do not change.
+
+## Language
+
+Choose the language button in the title bar. In English it reads **English**, and in Arabic it reads **عربي**.
+
+Rosoom does not remember the appearance or the language. The next time, it opens in Arabic and light again.
+
+## Show or hide parts of the window
+
+- **Shapes**, on the toolbar, shows or hides the library pane.
+- **Inspector**, on the toolbar, shows or hides the inspector.
+- In a view-only drawing, the library pane lists the pages, and the inspector is not shown.
+
+## Grid and guides
+
+- **Grid**, on the toolbar, shows or hides the grid lines on the page. Press <kbd>G</kbd> to switch.
+- **Smart guides**, on the toolbar, switches the alignment guides on and off.
+
+## Zoom
+
+- Choose **Zoom in** or **Zoom out** in the status bar.
+- Turn the mouse wheel. The view zooms towards the pointer.
+- Click the percentage to fit the page in the window.
+- Press <kbd>Ctrl+0</kbd> for the actual size.
+
+Zoom runs from 1% to 800%. For a very small or a very large page, it goes further.
+
+## Pan
+
+Drag with the middle mouse button or the right mouse button to move the view. In a view-only drawing, drag with the left button.
+
+## Links in a view-only drawing
+
+Click a link. Rosoom shows its whole address and asks: *Open this link in your browser?* Choose **Open in browser** or **Cancel**. Rosoom itself fetches nothing from the link.
+
+## Update Rosoom
+
+- Rosoom looks for new versions by itself. When one is ready, a bar under the title bar offers **Update now**.
+- To look yourself, run **Check for updates** from the command field, or open **About Rosoom** and choose **Check for updates**.
+- Nothing is installed until you choose it.
+- The update covers every open Rosoom window. If a diagram has unsaved changes, Rosoom asks: *Save your changes before Rosoom updates?* Choose **Save**, or choose **Cancel update** to keep every window open.
+
+## About Rosoom
+
+Run **About Rosoom** from the command field. The window shows the licences Rosoom uses. Choose **Close**.

@@ -14,6 +14,20 @@ Run `python scripts/site/apps.py` after changing copy, CSS, JS, screenshots, or 
   - `/` (`sites/<app>/index.html`) — English app site at `https://<app>.hamzalabs.dev/`
   - `/ar/` (`sites/<app>/ar/index.html`) — Arabic app site at `https://<app>.hamzalabs.dev/ar/`
 
+  - `/guide/` and `/ar/guide/` — the app's user guide, one page per file, with its own search
+  - `/404.html` and `/ar/404.html` — shown for an address that does not exist
+- `sites/bareed/` — only the guide. `bareed.hamzalabs.dev` itself is published from Bareed's repository; this Worker has routes for `/guide` and `/ar/guide` there, which run before it.
+
+## User guides
+
+Each app writes its guide in its own repository, in `docs/guide/{en,ar}/NN-slug.md`. Change the words there, never here.
+
+- `scripts/site/guides/` has an exact copy of each guide, and `guides.json` records where it came from: `ref`, `commit` and the Git `tree` of the folder. A build reads only these copies, and stops when a copy differs from its recorded tree.
+- `python scripts/site/guides.py --refresh` copies the guide of the released version, the tag in `website/downloads.json`. An app whose release has no guide yet uses its `main` branch, recorded as a commit, and changes to the release by itself in the first refresh after a release has it. The scheduled downloads workflow runs this every 6 hours.
+- A new guide that is broken (a dead link, a page in one language only) is not taken. The refresh warns and keeps the previous copy.
+- `python scripts/site/guides.py --refresh Rosoom=refs/pull/70/head` records a guide from a pull request, for an app that has none on `main`. It is checked but never published.
+- Pictures: write `![description](../img/name-dark.webp)`, and put `name-dark.webp`, `name-dark@2x.webp`, `name-light.webp` and `name-light@2x.webp` in `docs/guide/img/` (or `docs/guide/{en,ar}/img/`, written `img/name-dark.webp`). WebP or PNG. The page shows the pair that matches the theme.
+
 ## Commands
 
 - Regenerate all sites: `python scripts/site/apps.py`
@@ -21,6 +35,8 @@ Run `python scripts/site/apps.py` after changing copy, CSS, JS, screenshots, or 
 - Refresh GitHub release data & regenerate: `python scripts/site/downloads.py --refresh`
 - Import new captures from GitHub Actions: `python scripts/site/pictures.py [--app Nosos] [--artifact Nosos=123] [--check]`
 - Run full checks (freshness, live HTTP HEAD, document luminance, Playwright matrix, contrast, axe-core): `python scripts/site/check.py`
+
+- Check the guides alone, all or some: `python scripts/site/check_guides.py [nosos ...]`
 
 ## Picture rules
 

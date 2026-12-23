@@ -7,6 +7,7 @@ from pathlib import Path
 from PIL import Image
 
 from downloads import DATA, SITE
+import guides
 from pictures import PICTURES
 
 HERE = Path(__file__).resolve().parent
@@ -124,6 +125,8 @@ APPS_META = [
 
 APPS_BY_SLUG = {a["slug"]: a for a in APPS_META}
 STANDALONE_SLUGS = ("nosos", "jadawel", "shara2e7", "rosoom", "wathaeq")
+# Folders of an app site where every file is generated.
+GENERATED = ("guide/", "ar/")
 
 
 _LATIN_TOKEN = r"(?:\*|\.)?[A-Za-z](?:[A-Za-z0-9+/_:*?-]|\.(?=[A-Za-z0-9+/_:*?-]))*"
@@ -183,12 +186,22 @@ class RouteCtx:
         fixed_lang: str | None = None,
         standalone_slug: str | None = None,
         preview: bool = False,
+        page: str | None = None,
+        self_href: str = "./",
+        guide_href: str = "guide/",
+        lang_href: str | None = None,
+        asset_url: str | None = None,
     ):
         self.active = active
         self.prefix = prefix
         self.fixed_lang = fixed_lang
         self.standalone_slug = standalone_slug
         self.preview = preview
+        self.page = page  # None on a home page, otherwise "guide" or "404"
+        self.self_href = self_href
+        self.guide_href = guide_href
+        self.lang_href = lang_href or ("ar/" if fixed_lang == "en" else "../")
+        self.asset_url = asset_url
         self.tr = make_tr(fixed_lang)
 
     @property
@@ -228,7 +241,7 @@ class RouteCtx:
             return f"{slug}.html"
         if self.standalone_slug:
             if slug == self.standalone_slug:
-                return "./"
+                return self.self_href
             if slug == "bareed":
                 return "https://maktab.hamzalabs.dev/bareed/" + ("?lang=en" if self.fixed_lang == "en" else "")
             return f"https://{slug}.hamzalabs.dev/{'ar/' if self.fixed_lang == 'ar' else ''}"
@@ -240,6 +253,12 @@ class RouteCtx:
         if self.standalone_slug:
             return ""
         return f' data-app-site="{slug}"'
+
+    def guide_attrs(self, slug: str) -> str:
+        """The address of an app's guide. site.js sets the language where a page has both."""
+        if self.standalone_slug == slug:
+            return f'href="{self.guide_href}"'
+        return f'href="https://{slug}.hamzalabs.dev/ar/guide/" data-guide-site="{slug}"'
 
 
 def render_header(ctx: RouteCtx) -> str:
@@ -255,7 +274,7 @@ def render_header(ctx: RouteCtx) -> str:
           {tr("مكتب", "Maktab", False)}
         </a>
         <span class="brand-sep" aria-hidden="true">/</span>
-        <a class="brand" href="./" aria-current="page">
+        <a class="brand" href="{ctx.self_href}"{'' if ctx.page else ' aria-current="page"'}>
           <img src="{p}img/{a['slug']}.svg" alt="" width="32" height="32" />
           {tr(a['ar'], a['en'], False)}
         </a>
@@ -271,7 +290,7 @@ def render_header(ctx: RouteCtx) -> str:
     dropdown_items = []
     mobile_apps = []
     for a in APPS_META:
-        cur = ' aria-current="page"' if ctx.active == a["slug"] else ""
+        cur = ' aria-current="page"' if ctx.active == a["slug"] and not ctx.page else ""
         href = ctx.app_href(a["slug"])
         attrs = ctx.app_link_attrs(a["slug"])
         dropdown_items.append(
@@ -294,11 +313,19 @@ def render_header(ctx: RouteCtx) -> str:
         )
 
     if ctx.fixed_lang == "en":
-        lang_control = '<a class="chip-btn" id="lang-toggle" href="ar/" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>'
+        lang_control = '<a class="chip-btn" id="lang-toggle" href="' + ctx.lang_href + '" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>'
     elif ctx.fixed_lang == "ar":
-        lang_control = '<a class="chip-btn" id="lang-toggle" href="../" hreflang="en" lang="en" aria-label="Switch language to English">English</a>'
+        lang_control = '<a class="chip-btn" id="lang-toggle" href="' + ctx.lang_href + '" hreflang="en" lang="en" aria-label="Switch language to English">English</a>'
     else:
         lang_control = '<button type="button" class="chip-btn" id="lang-toggle" aria-label="Switch language to English"><span id="lang-toggle-text">English</span></button>'
+
+    has_guide = is_app and guides.published(ctx.active)
+    current = APPS_BY_SLUG.get(ctx.active)
+    guide_cur = ' aria-current="page"' if ctx.page == "guide" else ""
+    guide_nav = f"""
+        <a class="nav-link" {ctx.guide_attrs(ctx.active)}{guide_cur}>{tr("الدليل", "Guide", False)}</a>""" if has_guide else ""
+    guide_mobile = f"""
+            <a {ctx.guide_attrs(ctx.active)}{guide_cur}><span>{tr("دليل " + current["ar"], current["en"] + " guide", False)}</span></a>""" if has_guide else ""
 
     nav_aria = 'aria-label="Primary navigation"' if ctx.fixed_lang == "en" else 'aria-label="التنقل الرئيسي" data-aria-ar="التنقل الرئيسي" data-aria-en="Primary navigation"'
     menu_aria = 'aria-label="Open menu"' if ctx.fixed_lang == "en" else 'aria-label="فتح القائمة" data-aria-ar="فتح القائمة" data-aria-en="Open menu"'
@@ -319,7 +346,7 @@ def render_header(ctx: RouteCtx) -> str:
           <div class="apps-dropdown" id="apps-dropdown" hidden>
             {''.join(dropdown_items)}
           </div>
-        </div>
+        </div>{guide_nav}
         <a class="nav-link" href="{ctx.web_href}"{' aria-current="page"' if ctx.active == 'web' else ''}>
           <span>{tr("مكتب على الويب", "Maktab on the web", False)}</span>
           <span class="nav-dev-tag">{tr("قيد التطوير", "In development", False)}</span>
@@ -354,7 +381,7 @@ def render_header(ctx: RouteCtx) -> str:
         </div>
         <div class="mobile-drawer-group">
           <div class="mobile-drawer-title">{tr("المزيد", "More", False)}</div>
-          <div class="mobile-links">
+          <div class="mobile-links">{guide_mobile}
             <a href="{ctx.home_href}"><span>{tr("الرئيسية", "Home", False)}</span></a>
             <a href="{ctx.web_href}">
               <span>{tr("مكتب على الويب", "Maktab on the web", False)}</span>
@@ -378,6 +405,11 @@ def render_footer(ctx: RouteCtx) -> str:
     )
     bareed_ext = "https://bareed.hamzalabs.dev/ar/" if ctx.fixed_lang == "ar" else "https://bareed.hamzalabs.dev/"
     bareed_attr = "" if ctx.fixed_lang else " data-bareed-site"
+    guide_li = ""
+    if ctx.active in APPS_BY_SLUG and guides.published(ctx.active):
+        a = APPS_BY_SLUG[ctx.active]
+        guide_li = f"""
+            <li><a {ctx.guide_attrs(ctx.active)}>{tr("دليل " + a["ar"], a["en"] + " guide", False)}</a></li>"""
     host_label = f"{ctx.standalone_slug}.hamzalabs.dev" if ctx.standalone_slug else "maktab.hamzalabs.dev"
     return f"""
   <footer class="site-footer">
@@ -409,7 +441,7 @@ def render_footer(ctx: RouteCtx) -> str:
 
         <div class="footer-col">
           <h3>{tr("المساعدة والمصدر", "Help & Source", False)}</h3>
-          <ul>
+          <ul>{guide_li}
             <li><a href="{ctx.help_href}">{tr("الأسئلة والاختصارات", "Questions & shortcuts", False)}</a></li>
             <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">{tr("الشفرة المصدرية على GitHub", "Source code on GitHub")}</a></li>
             <li><span>{tr("رخصة MPL-2.0 مفتوحة المصدر", "MPL-2.0 open-source license")}</span></li>
@@ -436,6 +468,8 @@ def wrap_html(
     main_html: str,
     og_image: str | None = None,
     preload_html: str = "",
+    late_head: str = "",
+    scripts: str = "",
 ) -> str:
     lang = ctx.fixed_lang or "ar"
     direction = "ltr" if lang == "en" else "rtl"
@@ -455,7 +489,8 @@ def wrap_html(
 
     host = f"https://{ctx.standalone_slug}.hamzalabs.dev" if ctx.standalone_slug else "https://maktab.hamzalabs.dev"
     og_file = og_image or (f"og-{ctx.standalone_slug}-{lang}.png" if ctx.standalone_slug else "og-maktab.png")
-    og_url = f"{host}/img/{og_file}"
+    og_url = f"{ctx.asset_url or host + '/'}img/{og_file}"
+    late_line = f"\n  {late_head}" if late_head else ""
     preload_line = f"\n  {preload_html}" if preload_html else ""
 
     return f"""<!DOCTYPE html>
@@ -475,7 +510,7 @@ def wrap_html(
   <meta name="twitter:image" content="{og_url}" />
   <link rel="icon" type="image/svg+xml" href="{p}img/{icon}.svg" />{preload_line}
   {head_script(ctx.fixed_lang)}
-  <link rel="stylesheet" href="{p}site.css" />
+  <link rel="stylesheet" href="{p}site.css" />{late_line}
 </head>
 <body {' '.join(body_attrs)}>
 {render_header(ctx)}
@@ -483,7 +518,7 @@ def wrap_html(
 {main_html}
   </main>
 {render_footer(ctx)}
-  <script src="{p}site.js"></script>
+  <script src="{p}site.js"></script>{scripts}
 </body>
 </html>
 """
@@ -1921,6 +1956,24 @@ def render_help_html(preview: bool = False) -> str:
             </article>"""
         )
 
+    guide_cards = "".join(
+        f"""<a class="guide-link" {ctx.guide_attrs(a['slug'])}>
+              <img src="{ctx.prefix}img/{a['slug']}.svg" alt="" width="32" height="32" />
+              <span><strong>{tr("دليل " + a['ar'], a['en'] + " guide", False)}</strong> <span>{tr(a['ar_role'], a['en_role'], False)}</span></span>
+            </a>"""
+        for a in APPS_META if guides.published(a["slug"])
+    )
+    guides_section = f"""
+    <section class="section section-base" id="guides">
+      <div class="container">
+        <div class="section-head">
+          <h2>{tr("أدلة التطبيقات", "App guides", False)}</h2>
+        </div>
+        <div class="guide-links">{guide_cards}</div>
+      </div>
+    </section>
+""" if guide_cards else ""
+
     main_html = f"""
     <section class="hero">
       <div class="container hero-single">
@@ -1930,6 +1983,7 @@ def render_help_html(preview: bool = False) -> str:
       </div>
     </section>
 
+{guides_section}
     <section class="section section-band" id="questions">
       <div class="container">
         <div class="section-head">
@@ -2008,8 +2062,20 @@ def render_site_js(dl: dict) -> str:
     return out.replace("/* SHOT_META_JSON */{}", json.dumps(build_shot_meta(), indent=2, ensure_ascii=False))
 
 
-def write_files(directory: Path, files: dict[str, Path | str], check: bool) -> None:
-    if check:
+def write_files(directory: Path, files: dict[str, Path | str | bytes], check: bool, only: tuple[str, ...] = ("",)) -> None:
+    """Write files. A file that is no longer generated is removed, or reported by check,
+    under the folders in only."""
+    if directory != SITE:
+        stale = [
+            p for p in directory.rglob("*")
+            if p.is_file() and not {".wrangler", "node_modules"} & set(p.relative_to(directory).parts)
+            and p.relative_to(directory).as_posix().startswith(only) and p.relative_to(directory).as_posix() not in files
+        ]
+        if check and stale:
+            raise SystemExit(f"Unexpected files in {directory}: {sorted(p.name for p in stale)}")
+        for p in stale:
+            p.unlink()
+    elif check:
         existing = {
             p.relative_to(directory).as_posix()
             for p in directory.rglob("*")
@@ -2021,7 +2087,7 @@ def write_files(directory: Path, files: dict[str, Path | str], check: bool) -> N
             raise SystemExit(f"Unexpected files in {directory}: {sorted(extra)}")
     for rel, source in files.items():
         dest = directory / rel
-        content = source.read_bytes() if isinstance(source, Path) else source.encode("utf-8")
+        content = source.read_bytes() if isinstance(source, Path) else source.encode("utf-8") if isinstance(source, str) else source
         if check:
             actual = dest.read_bytes() if dest.exists() else b""
             if dest.suffix not in (".webp", ".png", ".svg"):
@@ -2081,8 +2147,9 @@ def build(check: bool = False) -> None:
                 "workers_dev": False,
                 "preview_urls": False,
                 "routes": [{"pattern": slug + ".hamzalabs.dev", "custom_domain": True}],
-                "assets": {"directory": "."},
+                "assets": {"directory": ".", "not_found_handling": "404-page"},
             }, indent=2) + "\n",
+            **guides.site_files(slug),
         }
         for svg in IMG_SRC.glob("*.svg"):
             files[f"img/{svg.name}"] = svg
@@ -2099,7 +2166,37 @@ def build(check: bool = False) -> None:
                     f2 = IMG_SRC / f"{shot}-{lang}-{mode}@2x.webp"
                     if f2.is_file():
                         files[f"img/{f2.name}"] = f2
-        write_files(SITES_DIR / slug, files, check)
+        write_files(SITES_DIR / slug, files, check, only=GENERATED)
+
+    write_files(SITES_DIR / "bareed", bareed_guide_files(dl) if guides.published("bareed") else {}, check)
+
+
+def bareed_guide_files(dl: dict, preview: bool = False) -> dict[str, Path | str | bytes]:
+    """bareed.hamzalabs.dev comes from Bareed's repository. These routes run before it,
+    for the guide only, so everything the guide needs is under /guide/."""
+    assets = "guide/assets/"
+    files: dict[str, Path | str | bytes] = {
+        "_headers": SITE / "_headers",
+        ".assetsignore": SITE / ".assetsignore",
+        f"{assets}site.css": HERE / "site.css",
+        f"{assets}site.js": render_site_js(dl),
+        **{f"{assets}img/og-bareed-{lang}.png": IMG_SRC / f"og-bareed-{lang}.png" for lang in ("ar", "en")},
+        "wrangler.jsonc": json.dumps({
+            "name": "bareed-guide-website",
+            "compatibility_date": "2026-01-01",
+            "workers_dev": False,
+            "preview_urls": False,
+            "routes": [
+                {"pattern": "bareed.hamzalabs.dev" + path, "zone_name": "hamzalabs.dev"}
+                for path in ("/guide", "/guide/*", "/ar/guide", "/ar/guide/*")
+            ],
+            "assets": {"directory": ".", "not_found_handling": "404-page"},
+        }, indent=2) + "\n",
+        **guides.site_files("bareed", preview),
+    }
+    for svg in IMG_SRC.glob("*.svg"):
+        files[f"{assets}img/{svg.name}"] = svg
+    return files
 
 
 def build_preview(out_dir: Path) -> None:

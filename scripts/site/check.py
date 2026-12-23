@@ -18,6 +18,7 @@ Checks:
    - light mode NEVER displays cover-3d-*.webp; dark mode displays cover-3d-*.webp
    - every [data-arabic-claim="true"] image stays -ar- on both AR and EN and after language toggle
    - contrast >= 7:1 body and >= 4.5:1 all
+8. The user guides, in check_guides.py.
 """
 import ast
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +38,7 @@ from PIL import Image, ImageStat
 from playwright.sync_api import sync_playwright
 
 import apps
+import check_guides
 from downloads import APPS, DATA, SITE
 import pictures
 
@@ -47,6 +49,9 @@ SHOTS_DIR = REPO / "shots"
 
 CONTRAST_JS = """() => {
   function parseRgb(c) {
+    // color-mix() is reported as color(srgb r g b / a), each from 0 to 1.
+    const s = c.match(/color\\(srgb ([\\d.]+) ([\\d.]+) ([\\d.]+)(?: \\/ ([\\d.]+))?\\)/);
+    if (s) return [s[1] * 255, s[2] * 255, s[3] * 255, s[4] === undefined ? 1 : Number(s[4])];
     const m = c.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
     if (!m) return null;
     return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
@@ -354,7 +359,7 @@ def check_arabic_bidi() -> None:
             if m3:
                 self.hits.append(f"unwrapped-wildcard:{m3.group(0)!r} in {txt!r}")
 
-    ar_pages = [p for p in SITES_DIR.rglob("ar/index.html")] + list(SITE.rglob("*.html"))
+    ar_pages = [p for p in SITES_DIR.glob("*/ar/**/*.html")] + list(SITE.rglob("*.html"))
     for p in ar_pages:
         scanner = BidiScanner(is_bilingual=(SITE in p.parents))
         scanner.feed(p.read_text(encoding="utf-8"))
@@ -371,10 +376,12 @@ def check_lint() -> None:
     pages = list(SITE.rglob("*.html")) + list(SITES_DIR.rglob("*.html"))
     for p in pages:
         text = p.read_text(encoding="utf-8")
-        for pat in banned:
+        # The words of a guide are the app's own; its repository reviews them.
+        is_guide = p.is_relative_to(SITES_DIR) and "guide" in p.parts
+        for pat in [r"<iframe"] if is_guide else banned:
             m = re.search(pat, text, re.I)
             assert not m, f"{p}: matched banned pattern {pat!r}: {m.group(0)!r}"
-        if p.parent.name != "downloads":
+        if p.parent.name != "downloads" and not is_guide:
             assert not re.search(r"SHA-?256", text, re.I), f"{p}: SHA-256 belongs on downloads only"
         shots = re.findall(r'data-shot="([^"]+)"', text)
         assert len(shots) == len(set(shots)), f"{p}: duplicate data-shot on one page: {shots}"
@@ -393,13 +400,31 @@ def check_lint() -> None:
 
 
 def serve(directory: Path):
+    """Serve a folder the way Cloudflare does: /page is page.html, and a missing
+    address gets the nearest 404.html."""
     class Quiet(http.server.SimpleHTTPRequestHandler):
+        def translate_path(self, path):
+            found = super().translate_path(path)
+            return found + ".html" if not os.path.exists(found) and os.path.isfile(found + ".html") else found
+        def send_error(self, code, message=None, explain=None):
+            folder = Path(super().translate_path(self.path)).parent
+            page = next((f / "404.html" for f in (folder, *folder.parents)
+                         if f.is_relative_to(directory) and (f / "404.html").is_file()), None)
+            if code != 404 or not page:
+                return super().send_error(code, message, explain)
+            body = page.read_bytes()
+            self.send_response(404)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(directory), **kwargs)
         def log_message(self, format, *args):
             pass
 
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), Quiet)
+    httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Quiet)
+    httpd.daemon_threads = True
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd, f"http://127.0.0.1:{port}"
@@ -741,6 +766,7 @@ def main() -> None:
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(head, urls))
     browser_checks()
+    check_guides.main()
     print("ALL WEBSITE CHECKS PASSED!")
 
 

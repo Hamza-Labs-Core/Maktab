@@ -11,3 +11,4 @@ node_modules/
 .wrangler/
 dist/
 __pycache__/
+shots/

@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sheets, rows and columns — Jadawel guide</title>
+  <meta name="description" content="Open the sheets pane with Sheets on the side rail. The pane has two tabs: Sheets and Structure. Choose a sheet in the list. Or press Ctrl+PageUp for the…" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Sheets, rows and columns — Jadawel guide" />
+  <meta property="og:description" content="Open the sheets pane with Sheets on the side rail. The pane has two tabs: Sheets and Structure. Choose a sheet in the list. Or press Ctrl+PageUp for the…" />
+  <meta property="og:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../img/jadawel.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../site.css" />
+  <link rel="canonical" href="https://jadawel.hamzalabs.dev/guide/sheets-rows-and-columns" />
+  <link rel="alternate" hreflang="en" href="https://jadawel.hamzalabs.dev/guide/sheets-rows-and-columns" />
+  <link rel="alternate" hreflang="ar" href="https://jadawel.hamzalabs.dev/ar/guide/sheets-rows-and-columns" />
+  <link rel="alternate" hreflang="x-default" href="https://jadawel.hamzalabs.dev/guide/sheets-rows-and-columns" />
+  <link rel="stylesheet" href="../guide.css" />
+</head>
+<body class="app-jadawel guide" data-fixed-lang="en" data-asset-prefix="../">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/?lang=en">
+          <img src="../img/maktab.svg" alt="" width="20" height="20" />
+          Maktab
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../img/jadawel.svg" alt="" width="32" height="32" />
+          Jadawel
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
+              <img src="../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">Guide</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/?lang=en">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">In development</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/?lang=en">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../ar/guide/sheets-rows-and-columns" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
+              <img src="../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>Jadawel guide</span></a>
+            <a href="https://maktab.hamzalabs.dev/?lang=en"><span>Home</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/?lang=en">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">In development</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/?lang=en"><span>Downloads</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/?lang=en"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="No results" data-one="1 result" data-many="{} results" hidden>
+        <input type="search" aria-label="Search the guide" placeholder="Search the guide" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="Contents">
+        <a class="guide-nav-title" href="./">Jadawel guide</a>
+        <ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="enter-and-edit">Enter and edit data</a></li><li><a href="format-cells">Format cells</a></li><li><a href="sheets-rows-and-columns" aria-current="page">Sheets, rows and columns</a></li><li><a href="sort-filter-and-charts">Sort, filter and charts</a></li><li><a href="find-and-copy">Find and copy</a></li><li><a href="settings-and-themes">Appearance, language and zoom</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fixing-problems">Fixing problems</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="enter-and-edit">Enter and edit data</a></li><li><a href="format-cells">Format cells</a></li><li><a href="sheets-rows-and-columns" aria-current="page">Sheets, rows and columns</a></li><li><a href="sort-filter-and-charts">Sort, filter and charts</a></li><li><a href="find-and-copy">Find and copy</a></li><li><a href="settings-and-themes">Appearance, language and zoom</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fixing-problems">Fixing problems</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#sheets">Sheets</a></li><li class="toc-3"><a href="#switch-sheets">Switch sheets</a></li><li class="toc-3"><a href="#add-a-sheet">Add a sheet</a></li><li class="toc-3"><a href="#rename-a-sheet">Rename a sheet</a></li><li class="toc-3"><a href="#delete-a-sheet">Delete a sheet</a></li><li class="toc-3"><a href="#sheet-direction">Sheet direction</a></li><li class="toc-2"><a href="#rows-and-columns">Rows and columns</a></li><li class="toc-2"><a href="#merge-cells">Merge cells</a></li><li class="toc-2"><a href="#freeze-panes">Freeze panes</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">Jadawel guide</a></p>
+<h1 id="sheets-rows-and-columns">Sheets, rows and columns</h1>
+<h2 id="sheets">Sheets <a class="guide-anchor" href="#sheets" aria-label="Link to this section: Sheets">#</a></h2>
+<p>Open the sheets pane with <strong>Sheets</strong> on the side rail. The pane has two tabs: <strong>Sheets</strong> and <strong>Structure</strong>.</p>
+<h3 id="switch-sheets">Switch sheets <a class="guide-anchor" href="#switch-sheets" aria-label="Link to this section: Switch sheets">#</a></h3>
+<p>Choose a sheet in the list. Or press <kbd>Ctrl+PageUp</kbd> for the sheet before, and <kbd>Ctrl+PageDown</kbd> for the sheet after.</p>
+<h3 id="add-a-sheet">Add a sheet <a class="guide-anchor" href="#add-a-sheet" aria-label="Link to this section: Add a sheet">#</a></h3>
+<p>Choose <strong>+ Add sheet</strong> at the bottom of the pane. The new sheet gets the next free name, and it opens.</p>
+<h3 id="rename-a-sheet">Rename a sheet <a class="guide-anchor" href="#rename-a-sheet" aria-label="Link to this section: Rename a sheet">#</a></h3>
+<ol><li>Choose <strong>Rename sheet</strong> at the bottom of the sheets pane.</li><li>Type the new name.</li><li>Choose <strong>Apply</strong>.</li></ol>
+<p>A sheet name has 1 to 31 characters. It must differ from the other names, and it cannot start or end with an apostrophe or contain <code dir="ltr">\ / ? * [ ] :</code>.</p>
+<h3 id="delete-a-sheet">Delete a sheet <a class="guide-anchor" href="#delete-a-sheet" aria-label="Link to this section: Delete a sheet">#</a></h3>
+<ol><li>Choose <strong>Delete sheet</strong>.</li><li>The <strong>Delete sheet?</strong> dialog shows the name. Choose <strong>Delete sheet</strong> to confirm, or <strong>Cancel</strong>.</li></ol>
+<p>One sheet must stay visible. Jadawel does not delete the last visible sheet.</p>
+<h3 id="sheet-direction">Sheet direction <a class="guide-anchor" href="#sheet-direction" aria-label="Link to this section: Sheet direction">#</a></h3>
+<ul><li>Choose the sheet direction button on the toolbar. Its tooltip shows the current direction: <strong>Sheet direction: left to right</strong> or <strong>Sheet direction: right to left</strong>.</li><li>In the inspector, under <strong>Sheet</strong>, choose <strong>Sheet left to right</strong> or <strong>Sheet right to left</strong>.</li></ul>
+<p>The direction changes the sheet only. The language of the window does not change. See <a href="settings-and-themes">Appearance and language</a>.</p>
+<h2 id="rows-and-columns">Rows and columns <a class="guide-anchor" href="#rows-and-columns" aria-label="Link to this section: Rows and columns">#</a></h2>
+<p>Open the <strong>Structure</strong> tab in the sheets pane. <strong>Insert row</strong>, <strong>Insert column</strong> and <strong>Merge cells</strong> are on the toolbar too. All of these commands are in the command field.</p>
+<p>Each command works on one row or one column. When you select more, it uses the first.</p>
+<ul><li><strong>Insert row</strong> adds a row above the selected cell.</li><li><strong>Delete row</strong> removes the row of the selected cell, with everything in it.</li><li><strong>Insert column</strong> adds a column before the selected cell.</li><li><strong>Delete column</strong> removes the column of the selected cell, with everything in it.</li><li><strong>Clear contents</strong> empties the selected cells and keeps their formatting.</li></ul>
+<p>Formulas follow the cells they point at when rows or columns move. A formula that pointed at a deleted cell shows <code dir="ltr">#REF!</code>.</p>
+<h2 id="merge-cells">Merge cells <a class="guide-anchor" href="#merge-cells" aria-label="Link to this section: Merge cells">#</a></h2>
+<ol><li>Select two cells or more.</li><li>Choose <strong>Merge cells</strong> on the toolbar or in <strong>Structure</strong>.</li><li>To take the merge away, select the merged cell and choose <strong>Unmerge</strong>.</li></ol>
+<p>Only the content of the first cell is shown. What the other cells hold is hidden, not deleted, and it shows again when you unmerge.</p>
+<p>The button on the toolbar shows <strong>Merge cells</strong> or <strong>Unmerge</strong>, depending on the selected cell.</p>
+<h2 id="freeze-panes">Freeze panes <a class="guide-anchor" href="#freeze-panes" aria-label="Link to this section: Freeze panes">#</a></h2>
+<ol><li>Select the cell below the rows and after the columns that must stay in place.</li><li>In the inspector, under <strong>Sheet</strong>, choose <strong>Freeze panes</strong>.</li></ol>
+<p>The rows above and the columns before the cell stay visible while you scroll. At <code dir="ltr">A1</code>, Jadawel freezes the first row and the first column. Choose <strong>Unfreeze panes</strong> to remove the freeze.</p>
+<p>You can also run <strong>Freeze or unfreeze panes</strong> from the command field.</p>
+        </article>
+        <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="format-cells"><span>Previous</span><strong>Format cells</strong></a><a class="guide-next" rel="next" href="sort-filter-and-charts"><span>Next</span><strong>Sort, filter and charts</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#sheets">Sheets</a></li><li class="toc-3"><a href="#switch-sheets">Switch sheets</a></li><li class="toc-3"><a href="#add-a-sheet">Add a sheet</a></li><li class="toc-3"><a href="#rename-a-sheet">Rename a sheet</a></li><li class="toc-3"><a href="#delete-a-sheet">Delete a sheet</a></li><li class="toc-3"><a href="#sheet-direction">Sheet direction</a></li><li class="toc-2"><a href="#rows-and-columns">Rows and columns</a></li><li class="toc-2"><a href="#merge-cells">Merge cells</a></li><li class="toc-2"><a href="#freeze-panes">Freeze panes</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en">
+            <img src="../img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>Apps</h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/">Nosos — Documents</a></li>
+            <li><a href="../">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/">Shara2e7 — Presentations</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/">Wathaeq — PDF Viewer</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/?lang=en">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Web & Downloads</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/?lang=en">Maktab on the web — In development</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Help & Source</h3>
+          <ul>
+            <li><a href="./">Jadawel guide</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/?lang=en">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">jadawel.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../site.js"></script>
+  <script src="../guide.js"></script>
+</body>
+</html>

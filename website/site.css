@@ -2223,7 +2223,7 @@ html.theme-init #stage-img {
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1160px) {
   .main-nav {
     display: none;
   }
@@ -2307,4 +2307,44 @@ html.theme-init #stage-img {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* Links to the app guides, on the help page */
+.guide-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 12px;
+}
+
+.guide-link {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink-primary);
+}
+
+.guide-link:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-control);
+}
+
+.guide-link strong,
+.guide-link span span {
+  display: block;
+}
+
+.guide-link span span {
+  color: var(--ink-secondary);
+  font-size: 0.9rem;
+}
+
+.guide-link .ar,
+.guide-link .en {
+  display: inline;
+  color: inherit;
+  font-size: inherit;
 }

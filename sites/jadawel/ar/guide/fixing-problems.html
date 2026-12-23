@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>حل المشكلات — دليل جداول</title>
+  <meta name="description" content="يبحث جداول عن التحديثات تلقائيًا. إذا توفر تحديث، ظهر أسفل شريط العنوان شريط فيه التحديث الآن. للبحث عن تحديث بنفسك، شغّل التحقق من وجود تحديثات من حقل…" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="حل المشكلات — دليل جداول" />
+  <meta property="og:description" content="يبحث جداول عن التحديثات تلقائيًا. إذا توفر تحديث، ظهر أسفل شريط العنوان شريط فيه التحديث الآن. للبحث عن تحديث بنفسك، شغّل التحقق من وجود تحديثات من حقل…" />
+  <meta property="og:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
+  <link rel="icon" type="image/svg+xml" href="../../img/jadawel.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../site.css" />
+  <link rel="canonical" href="https://jadawel.hamzalabs.dev/ar/guide/fixing-problems" />
+  <link rel="alternate" hreflang="en" href="https://jadawel.hamzalabs.dev/guide/fixing-problems" />
+  <link rel="alternate" hreflang="ar" href="https://jadawel.hamzalabs.dev/ar/guide/fixing-problems" />
+  <link rel="alternate" hreflang="x-default" href="https://jadawel.hamzalabs.dev/guide/fixing-problems" />
+  <link rel="stylesheet" href="../../guide.css" />
+</head>
+<body class="app-jadawel guide" data-fixed-lang="ar" data-asset-prefix="../../">
+
+  <a class="skip-link" href="#main">تخطّي إلى المحتوى</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/">
+          <img src="../../img/maktab.svg" alt="" width="20" height="20" />
+          مكتب
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../../img/jadawel.svg" alt="" width="32" height="32" />
+          جداول
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="التنقل الرئيسي" data-aria-ar="التنقل الرئيسي" data-aria-en="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>التطبيقات</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">اقرأ العقود وابحث فيها بالعربية وضع علامة مائية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">الدليل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/">
+          <span>مكتب على الويب</span>
+          <span class="nav-dev-tag">قيد التطوير</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/">التنزيل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/">المساعدة</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../../guide/fixing-problems" hreflang="en" lang="en" aria-label="Switch language to English">English</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="التبديل إلى المظهر الفاتح">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">فاتح</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="فتح القائمة" data-aria-ar="فتح القائمة" data-aria-en="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>القائمة</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">التطبيقات الستة</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">المستندات</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">الجداول الحسابية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">العروض التقديمية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">المخططات</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">ملفات PDF</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">البريد والتقويم</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">المزيد</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>دليل جداول</span></a>
+            <a href="https://maktab.hamzalabs.dev/"><span>الرئيسية</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/">
+              <span>مكتب على الويب</span>
+              <span class="nav-dev-tag">قيد التطوير</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/"><span>التنزيل</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/"><span>المساعدة</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="لا توجد نتائج" data-one="نتيجة واحدة" data-many="عدد النتائج: {}" hidden>
+        <input type="search" aria-label="ابحث في الدليل" placeholder="ابحث في الدليل" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="المحتويات">
+        <a class="guide-nav-title" href="./">دليل جداول</a>
+        <ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="enter-and-edit">إدخال البيانات وتحريرها</a></li><li><a href="format-cells">تنسيق الخلايا</a></li><li><a href="sheets-rows-and-columns">الأوراق والصفوف والأعمدة</a></li><li><a href="sort-filter-and-charts">الفرز والتصفية والمخططات</a></li><li><a href="find-and-copy">البحث والنسخ</a></li><li><a href="settings-and-themes">المظهر واللغة والتكبير</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fixing-problems" aria-current="page">حل المشكلات</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>المحتويات</summary><ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="enter-and-edit">إدخال البيانات وتحريرها</a></li><li><a href="format-cells">تنسيق الخلايا</a></li><li><a href="sheets-rows-and-columns">الأوراق والصفوف والأعمدة</a></li><li><a href="sort-filter-and-charts">الفرز والتصفية والمخططات</a></li><li><a href="find-and-copy">البحث والنسخ</a></li><li><a href="settings-and-themes">المظهر واللغة والتكبير</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fixing-problems" aria-current="page">حل المشكلات</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>في هذه الصفحة</summary><ul><li class="toc-2"><a href="#تحديث-جداول">تحديث جداول</a></li><li class="toc-2"><a href="#إزالة-جداول">إزالة جداول</a></li><li class="toc-2"><a href="#تحذير-النظام-قبل-أول-تشغيل">تحذير النظام قبل أول تشغيل</a></li><li class="toc-2"><a href="#إذا-لم-يفتح-الملف">إذا لم يُفتح الملف</a></li><li class="toc-2"><a href="#إذا-فتح-الملف-للقراءة-فقط">إذا فُتح الملف للقراءة فقط</a></li><li class="toc-2"><a href="#مصنف-فيه-تواريخ-هجرية-لا-يفتح-في-excel">مصنف فيه تواريخ هجرية لا يُفتح في <bdi dir="ltr">Excel</bdi></a></li><li class="toc-2"><a href="#لا-يعمل-التراجع">لا يعمل التراجع</a></li><li class="toc-2"><a href="#شيء-ناقص-في-النسخة-المحفوظة">شيء ناقص في النسخة المحفوظة</a></li><li class="toc-2"><a href="#الورقة-غير-كاملة">الورقة غير كاملة</a></li><li class="toc-2"><a href="#إذا-لم-ينفع-شيء">إذا لم ينفع شيء</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">دليل جداول</a></p>
+<h1 id="حل-المشكلات">حل المشكلات</h1>
+<h2 id="تحديث-جداول">تحديث جداول <a class="guide-anchor" href="#تحديث-جداول" aria-label="رابط هذا القسم: تحديث جداول">#</a></h2>
+<p>يبحث جداول عن التحديثات تلقائيًا. إذا توفر تحديث، ظهر أسفل شريط العنوان شريط فيه <strong>التحديث الآن</strong>.</p>
+<ul><li>للبحث عن تحديث بنفسك، شغّل <strong>التحقق من وجود تحديثات</strong> من حقل الأوامر، أو اختر <strong>ملف</strong> ثم <strong>حول جداول</strong> ثم <strong>التحقق من وجود تحديثات</strong>.</li><li>إذا لم يوجد جديد، ظهر <strong>لديك أحدث إصدار.</strong></li><li>لا يُثبَّت شيء قبل أن تختار <strong>التحديث الآن</strong>.</li><li>لا يبدأ التحديث قبل حفظ تغييراتك. احفظ أولًا. راجع <a href="open-and-save">الفتح والحفظ</a>.</li><li>بعد التحديث يُفتح جداول من جديد.</li></ul>
+<p>إذا ظهر <strong>فشل التحديث.</strong> فاختر <strong>إعادة المحاولة</strong>.</p>
+<h2 id="إزالة-جداول">إزالة جداول <a class="guide-anchor" href="#إزالة-جداول" aria-label="رابط هذا القسم: إزالة جداول">#</a></h2>
+<p>على ويندوز، افتح <strong>الإعدادات</strong> ثم <strong>التطبيقات</strong> ثم <strong>التطبيقات المثبتة</strong>، ثم اختر <bdi dir="ltr">Jadawel</bdi> وأزل تثبيته. تبقى مصنفاتك كما هي.</p>
+<h2 id="تحذير-النظام-قبل-أول-تشغيل">تحذير النظام قبل أول تشغيل <a class="guide-anchor" href="#تحذير-النظام-قبل-أول-تشغيل" aria-label="رابط هذا القسم: تحذير النظام قبل أول تشغيل">#</a></h2>
+<p>قد يعرض <bdi dir="ltr">macOS</bdi> تحذيرًا عند أول تشغيل، لأن التطبيق غير موقَّع لهذا النظام.</p>
+<h2 id="إذا-لم-يفتح-الملف">إذا لم يُفتح الملف <a class="guide-anchor" href="#إذا-لم-يفتح-الملف" aria-label="رابط هذا القسم: إذا لم يُفتح الملف">#</a></h2>
+<p>تظهر رسالة بالإنجليزية فيها <strong><bdi dir="ltr">Error opening</bdi></strong> ومسار الملف والسبب، ولا تُفتح نافذة جداول.</p>
+<ul><li>تحقق من أن الملف بصيغة <code dir="ltr">.xlsx</code> أو <code dir="ltr">.ods</code> أو <code dir="ltr">.csv</code> أو <code dir="ltr">.tsv</code>.</li><li>لا يُفتح الملف التالف، ولا الملف الذي يتجاوز 64 <bdi dir="ltr">MB</bdi> دون صوره. افتحه في البرنامج الذي أنشأه واحفظ نسخة جديدة.</li></ul>
+<h2 id="إذا-فتح-الملف-للقراءة-فقط">إذا فُتح الملف للقراءة فقط <a class="guide-anchor" href="#إذا-فتح-الملف-للقراءة-فقط" aria-label="رابط هذا القسم: إذا فُتح الملف للقراءة فقط">#</a></h2>
+<p>السبب مكتوب في سطر أسفل الشبكة. راجع <a href="open-and-save">الفتح والحفظ</a>.</p>
+<h2 id="مصنف-فيه-تواريخ-هجرية-لا-يفتح-في-excel">مصنف فيه تواريخ هجرية لا يُفتح في <bdi dir="ltr">Excel</bdi> <a class="guide-anchor" href="#مصنف-فيه-تواريخ-هجرية-لا-يفتح-في-excel" aria-label="رابط هذا القسم: مصنف فيه تواريخ هجرية لا يُفتح في Excel">#</a></h2>
+<p>قد يرفض <bdi dir="ltr">Excel</bdi> مصنفًا حُفظ بإصدار قديم من جداول بعد استخدام زر <strong>تاريخ هجري</strong>. افتح المصنف في جداول، وغيّر أي خلية، ثم احفظ نسخة جديدة. تبقى فيها التواريخ كما هي.</p>
+<h2 id="لا-يعمل-التراجع">لا يعمل التراجع <a class="guide-anchor" href="#لا-يعمل-التراجع" aria-label="رابط هذا القسم: لا يعمل التراجع">#</a></h2>
+<p>يحفظ سجل التراجع 128 خطوة أو 16 <bdi dir="ltr">MiB</bdi>. إذا تجاوز الحد، ظهر «التراجع غير متاح» أسفل الشبكة.</p>
+<h2 id="شيء-ناقص-في-النسخة-المحفوظة">شيء ناقص في النسخة المحفوظة <a class="guide-anchor" href="#شيء-ناقص-في-النسخة-المحفوظة" aria-label="رابط هذا القسم: شيء ناقص في النسخة المحفوظة">#</a></h2>
+<p>لا يحتفظ جداول بكل ما في ملف <bdi dir="ltr">Excel</bdi>. ارجع إلى الملف الأصلي، واقرأ <a href="open-and-save#ما-لا-تتضمنه-النسخة">ما لا تتضمنه النسخة</a>.</p>
+<h2 id="الورقة-غير-كاملة">الورقة غير كاملة <a class="guide-anchor" href="#الورقة-غير-كاملة" aria-label="رابط هذا القسم: الورقة غير كاملة">#</a></h2>
+<p>إذا ظهر <strong>عرض جزئي · كبّر الورقة</strong>، فالشبكة أكبر من أن تُرسم بهذا التكبير. اختر <strong>تكبير العرض</strong> في شريط الحالة.</p>
+<h2 id="إذا-لم-ينفع-شيء">إذا لم ينفع شيء <a class="guide-anchor" href="#إذا-لم-ينفع-شيء" aria-label="رابط هذا القسم: إذا لم ينفع شيء">#</a></h2>
+<p>عند الإبلاغ عن مشكلة، اذكر الإصدار المكتوب في <strong>حول جداول</strong>. يكتب جداول سجلًا في مجلد <code dir="ltr">jadawel-logs</code> داخل المجلد المؤقت في نظامك. قد يحتوي السجل أسماء الملفات التي فتحتها ومجلداتها، فاقرأه قبل إرساله.</p>
+        </article>
+        <nav class="guide-steps" aria-label="السابق / التالي"><a class="guide-prev" rel="prev" href="not-supported-yet"><span>السابق</span><strong>ما غير مدعوم بعد</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="في هذه الصفحة"><p>في هذه الصفحة</p><ul><li class="toc-2"><a href="#تحديث-جداول">تحديث جداول</a></li><li class="toc-2"><a href="#إزالة-جداول">إزالة جداول</a></li><li class="toc-2"><a href="#تحذير-النظام-قبل-أول-تشغيل">تحذير النظام قبل أول تشغيل</a></li><li class="toc-2"><a href="#إذا-لم-يفتح-الملف">إذا لم يُفتح الملف</a></li><li class="toc-2"><a href="#إذا-فتح-الملف-للقراءة-فقط">إذا فُتح الملف للقراءة فقط</a></li><li class="toc-2"><a href="#مصنف-فيه-تواريخ-هجرية-لا-يفتح-في-excel">مصنف فيه تواريخ هجرية لا يُفتح في <bdi dir="ltr">Excel</bdi></a></li><li class="toc-2"><a href="#لا-يعمل-التراجع">لا يعمل التراجع</a></li><li class="toc-2"><a href="#شيء-ناقص-في-النسخة-المحفوظة">شيء ناقص في النسخة المحفوظة</a></li><li class="toc-2"><a href="#الورقة-غير-كاملة">الورقة غير كاملة</a></li><li class="toc-2"><a href="#إذا-لم-ينفع-شيء">إذا لم ينفع شيء</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/">
+            <img src="../../img/maktab.svg" alt="" width="32" height="32" />
+            مكتب
+          </a>
+          <p>ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على جهازك لملفاتك وبريدك.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>التطبيقات</h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/ar/">نصوص — المستندات</a></li>
+            <li><a href="../">جداول — الجداول الحسابية</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/ar/">شرائح — العروض التقديمية</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/ar/">رسوم — المخططات</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi dir="ltr">PDF</bdi></span></a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/">بريد — البريد والتقويم</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>الويب والتنزيل</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/">مكتب على الويب — قيد التطوير</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/">التنزيل لكل الأنظمة</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/ar/" rel="noopener noreferrer">موقع تطبيق «بريد»</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>المساعدة والمصدر</h3>
+          <ul>
+            <li><a href="./">دليل جداول</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/">الأسئلة والاختصارات</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span></a></li>
+            <li><span><span>رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>مختبرات حمزة — حزمة «مكتب». لا ملفات تتبّع ولا إعلانات.</span>
+        <span class="mono">jadawel.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../../site.js"></script>
+  <script src="../../guide.js"></script>
+</body>
+</html>
