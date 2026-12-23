@@ -1722,7 +1722,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يوجد مثبّت واحد لكل التطبيقات الستة؟", "Is there one installer for all six apps?", False)}</summary>
-            <div class="faq-body">{tr("نعم على Windows: يثبّت برنامج التثبيت الواحد التطبيقات التي تختارها ويحدّث الموجود منها. ولكل تطبيق أيضًا ملف تنزيل مستقل على Windows وmacOS وLinux.", "Yes, on Windows: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download for Windows, macOS, and Linux.", False)} <a href="{ctx.downloads_href}">{tr("صفحة التنزيل", "Download page", False)}</a></div>
+            <div class="faq-body">{tr("نعم، على Windows وmacOS وLinux: مثبّت واحد يضيف التطبيقات التي تختارها ويحدّث الموجود منها. ولكل تطبيق أيضًا ملف تنزيل مستقل.", "Yes, on Windows, macOS, and Linux: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download.", False)} <a href="{ctx.downloads_href}">{tr("صفحة التنزيل", "Download page", False)}</a></div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل يمكنني تجربة «مكتب على الويب» الآن؟", "Can I use Maktab on the web now?", False)}</summary>
@@ -1821,7 +1821,13 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
             <h2>{tr("مثبّت واحد للتطبيقات الستة", "One installer for all six apps")}</h2>
             <p class="suite-dl-note">{tr("اختر ما تريده من التطبيقات الستة. يثبّت غير الموجود منها ويحدّث المثبّت لديك.", "Pick any of the six apps. It installs the ones you don’t have and updates the ones you do.")}</p>
           </div>
-          <a class="btn btn-primary" id="setup-link" href="#">{tr("تنزيل Maktab Setup لنظام Windows", "Download Maktab Setup for Windows")}</a>
+          <div class="setup-links">
+            <a class="btn btn-primary" data-setup="windows" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام Windows", "Download for Windows")}</a>
+            <a class="btn btn-secondary" data-setup="macos" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام macOS", "Download for macOS")}</a>
+            <a class="btn btn-secondary" data-setup="linux" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام Linux", "Download for Linux")}</a>
+          </div>
+          <p class="suite-dl-note setup-how" data-setup-how="macos" hidden>{tr("لأجهزة Mac بمعالج Apple silicon. هذه النسخة غير موثّقة لدى Apple، فإذا منع النظام فتحها، فافتح إعدادات النظام ثم «الخصوصية والأمن» واختر «فتح على أي حال».", "For Macs with Apple silicon. This version is not notarized by Apple. If macOS blocks it, open System Settings, then Privacy & Security, and choose Open Anyway.")}</p>
+          <p class="suite-dl-note setup-how" data-setup-how="linux" hidden>{tr("لأنظمة Linux x64. فك ضغط الملف، ثم شغّل MaktabSetup-linux-x64 بحسابك المعتاد دون sudo.", "For Linux x64. Extract the file, then run MaktabSetup-linux-x64 from your own account, without sudo.")}</p>
         </div>
 
         <div class="os-bar">
@@ -1945,7 +1951,7 @@ def render_help_html(preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يتوفر مثبّت واحد لكل الحزمة؟", "Is there a combined suite installer?", False)}</summary>
-            <div class="faq-body">{tr("نعم على Windows: يثبّت برنامج التثبيت الواحد التطبيقات التي تختارها ويحدّث الموجود منها. ولكل تطبيق أيضًا ملف تنزيل مستقل على Windows وmacOS وLinux.", "Yes, on Windows: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download for Windows, macOS, and Linux.", False)} <a href="{ctx.downloads_href}">{tr("صفحة التنزيل", "Download page", False)}</a></div>
+            <div class="faq-body">{tr("نعم، على Windows وmacOS وLinux: مثبّت واحد يضيف التطبيقات التي تختارها ويحدّث الموجود منها. ولكل تطبيق أيضًا ملف تنزيل مستقل.", "Yes, on Windows, macOS, and Linux: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download.", False)} <a href="{ctx.downloads_href}">{tr("صفحة التنزيل", "Download page", False)}</a></div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل «مكتب على الويب» متاح الآن؟", "Is Maktab on the web open now?", False)}</summary>
