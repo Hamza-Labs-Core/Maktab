@@ -24,8 +24,12 @@ fn now_ms() -> u64 {
 /// The `ImageData` view is transient: `putImageData` copies it synchronously.
 fn bitmap(rgba: &[u8], w: u32, h: u32) -> Result<ImageBitmap, JsValue> {
     let canvas = OffscreenCanvas::new(w, h)?;
+    // The pixels come from the CPU, so keep the canvas there. WebKit can hand over an
+    // empty bitmap from an accelerated worker canvas when several are on their way.
+    let options = Object::new();
+    Reflect::set(&options, &"willReadFrequently".into(), &JsValue::TRUE)?;
     let context = canvas
-        .get_context("2d")?
+        .get_context_with_context_options("2d", &options)?
         .ok_or(JsValue::NULL)?
         .dyn_into::<OffscreenCanvasRenderingContext2d>()?;
     let image = ImageData::new_with_u8_clamped_array_and_sh(Clamped(rgba), w, h)?;
