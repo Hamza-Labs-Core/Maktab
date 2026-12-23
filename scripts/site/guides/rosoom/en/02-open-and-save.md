@@ -69,3 +69,5 @@ When you close the window with changes that are not saved, Rosoom asks: *Discard
 ## View-only drawings
 
 A drawing that opens view only cannot be saved or exported. To edit it, open it in draw.io, if draw.io can open it, and save it as `.drawio`.
+
+A draw.io file can also be marked as locked. The line at the top then says: *This file is locked for reading.* Choose **Edit** on the toolbar and confirm to edit it. The file stays locked after you save.

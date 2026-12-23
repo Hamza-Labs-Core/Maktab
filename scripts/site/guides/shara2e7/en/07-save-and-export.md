@@ -45,7 +45,7 @@ If you only change the background of slides, or hide and show slides, the file u
 
 When something would be lost, Shara2e7 lists it before it saves or exports. **Keep the original file** if the list names something you need.
 
-These are saved: the slides and which of them are hidden, the notes as plain text, text boxes, shapes, pictures and tables, and for text the size, the colour, bold, italic, underline, direction, alignment and simple bullets.
+These are saved: the slides and which of them are hidden, the notes as plain text, text boxes, shapes, pictures and tables, and for pictures the crop and the description, and for text the size, the colour, bold, italic, underline, direction, alignment and simple bullets.
 
 These are lost from a file you opened:
 
@@ -54,7 +54,7 @@ These are lost from a file you opened:
 - **Text formatting.** Fonts other than **Noto Naskh Arabic** and **Alexandria**, strikethrough, superscript, subscript, letter spacing, capitals, numbered lists, other bullets and levels, line and paragraph spacing, columns and the margins inside a box.
 - **Tables.** Table styles and cell margins.
 - **Transitions, animations and timings.** A plain fade between slides stays. Custom shows and the loop setting go.
-- **Comments, sections, and names and descriptions of shapes.**
+- **Comments, sections, and names and descriptions of shapes.** The description of a picture stays.
 - **Macros, add-ins and document properties.**
 
 ## What Shara2e7 refuses

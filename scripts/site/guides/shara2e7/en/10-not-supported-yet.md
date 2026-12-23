@@ -17,7 +17,6 @@ These things do not work in this version of Shara2e7.
 
 ## Objects
 
-- **Inserting a picture.**
 - **Copying and pasting an object, or selecting more than one.**
 - **Adding or deleting rows and columns of a table.**
 
