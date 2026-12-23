@@ -56,7 +56,7 @@
       }
     },
     "Shara2e7": {
-      "tag": "v0.1.13",
+      "tag": "v0.1.14",
       "color": "var(--app-shara2e7)",
       "btnColor": "var(--btn-shara2e7)",
       "icon": "img/shara2e7.svg",
@@ -64,24 +64,24 @@
       "enName": "Shara2e7",
       "arRole": "العروض التقديمية",
       "enRole": "Presentations",
-      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.13/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.14/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.13/Shara2e7Setup-0.1.13-windows-x64.exe",
-          "bytes": 39294912
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.14/Shara2e7Setup-0.1.14-windows-x64.exe",
+          "bytes": 39290304
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.13/Shara2e7-0.1.13-macos-arm64.tar.gz",
-          "bytes": 17163315
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.14/Shara2e7-0.1.14-macos-arm64.tar.gz",
+          "bytes": 17169623
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.13/Shara2e7-0.1.13-linux-x64.tar.gz",
-          "bytes": 20266764
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.14/Shara2e7-0.1.14-linux-x64.tar.gz",
+          "bytes": 20265318
         }
       }
     },
     "Rosoom": {
-      "tag": "v0.1.21",
+      "tag": "v0.1.22",
       "color": "var(--app-rosoom)",
       "btnColor": "var(--btn-rosoom)",
       "icon": "img/rosoom.svg",
@@ -89,19 +89,19 @@
       "enName": "Rosoom",
       "arRole": "المخططات",
       "enRole": "Diagrams",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.21/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.22/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.21/RosoomSetup-0.1.21-windows-x64.exe",
-          "bytes": 40940984
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.22/RosoomSetup-0.1.22-windows-x64.exe",
+          "bytes": 40836536
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.21/Rosoom-0.1.21-macos-arm64.tar.gz",
-          "bytes": 18808629
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.22/Rosoom-0.1.22-macos-arm64.tar.gz",
+          "bytes": 18698690
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.21/Rosoom-0.1.21-linux-x64.tar.gz",
-          "bytes": 22726080
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.22/Rosoom-0.1.22-linux-x64.tar.gz",
+          "bytes": 22643279
         }
       }
     },
