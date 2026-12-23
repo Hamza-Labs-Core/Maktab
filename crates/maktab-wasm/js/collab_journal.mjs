@@ -42,6 +42,31 @@ export class JournalError extends Error {
   }
 }
 
+// Snapshot before the first await. Reject lossy conversions before staging
+// blobs or comparing a retry with authenticated content.
+function journalPayload(value, ancestors = new Set()) {
+  const invalid = () => {
+    throw new JournalError("InvalidPayload", "Journal payload requires lossless JSON values or Uint8Array bytes");
+  };
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0)) return value;
+  if (typeof value !== "object" || ancestors.has(value)) invalid();
+  if (value instanceof Uint8Array) {
+    if (Reflect.ownKeys(value).length !== value.length) invalid();
+    return Array.from(value);
+  }
+  const array = Array.isArray(value);
+  const proto = Object.getPrototypeOf(value);
+  if (!array && proto !== Object.prototype && proto !== null) invalid();
+  const keys = Object.keys(value);
+  if (Reflect.ownKeys(value).length !== keys.length + Number(array)) invalid();
+  if (array && (keys.length !== value.length || keys.some((key, i) => key !== String(i)))) invalid();
+  ancestors.add(value);
+  const items = keys.map(key => journalPayload(value[key], ancestors));
+  ancestors.delete(value);
+  return array ? items : Object.fromEntries(keys.map((key, i) => [key, items[i]]));
+}
+
 // Compare the JSON that would actually be persisted, independent of object key order.
 function canonicalEntry(entry) {
   return JSON.stringify(entry, (_, value) =>
@@ -801,7 +826,7 @@ export class BrowserIndexedDbOpfsJournal {
   }
 
   async appendOutboxAtomic(scope, entry, peerCounter, maxEngineClock) {
-    entry = structuredClone(entry);
+    entry = journalPayload(entry);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       // B4: Check current epoch & peer before mutating. If an epoch reset already committed
@@ -939,7 +964,7 @@ export class BrowserIndexedDbOpfsJournal {
     peerCounter,
     maxEngineClock
   ) {
-    indexedEntries = structuredClone(indexedEntries);
+    indexedEntries = journalPayload(indexedEntries);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       const rtx = this.db.transaction(["docs", "recovery_reapplies"], "readonly");
@@ -1095,7 +1120,7 @@ export class BrowserIndexedDbOpfsJournal {
   // Restoring a gap may encounter an intact suffix. Reuse its authenticated
   // object only when the operation, epoch, position and contents all match.
   async appendCommittedRemoteAtomic(scope, row) {
-    row = structuredClone(row);
+    row = journalPayload(row);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       const peek = this.db.transaction(["docs", "remote_tail"], "readonly");
@@ -1140,6 +1165,7 @@ export class BrowserIndexedDbOpfsJournal {
   }
 
   async saveCommittedCheckpointAtomic(scope, atLsn, checkpoint, assignedPeer = null) {
+    checkpoint = journalPayload(checkpoint);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       const baseCp = { ...checkpoint, pending: null };
@@ -1235,8 +1261,8 @@ export class BrowserIndexedDbOpfsJournal {
 
   async commitEpochResetAtomic(scope, branch, newEpoch, newFloorLsn, newPeer, newCheckpoint) {
     const scopeKey = scopeKeyOf(scope);
-    branch = structuredClone(branch);
-    newCheckpoint = structuredClone(newCheckpoint);
+    branch = journalPayload(branch);
+    newCheckpoint = journalPayload(newCheckpoint);
     return this._withDocMutationLock(scopeKey, async () => {
       // Reject a delayed retry before staging any immutable objects. Check again
       // inside the transaction that publishes the new checkpoint and clears rows.

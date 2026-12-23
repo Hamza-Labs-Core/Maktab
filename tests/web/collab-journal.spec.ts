@@ -1637,7 +1637,7 @@ test(
 );
 
 for (const backend of ["opfs", "indexeddb-blobs"]) {
-  for (const scenario of ["incomplete branch", "append collision", "reapply collision", "late reset", "tail gaps"]) {
+  for (const scenario of ["incomplete branch", "append collision", "reapply collision", "late reset", "tail gaps", "binary payload"]) {
     test(`review loss: ${scenario} on ${backend}`, async t => {
       const origin = await serveHarness(t);
       const browser = await chromium.launch();
@@ -1679,6 +1679,39 @@ for (const backend of ["opfs", "indexeddb-blobs"]) {
       }
       const entry = { epoch: 1, peer: 7, peerCounter: 1, localSeq: 1, opId: "one", text: "kept" };
       const counters = { peerCounter: 1, maxEngineClock: 1 };
+      if (scenario === "binary payload") {
+        await ok("saveCheckpoint", { atLsn: 1, checkpoint: { epoch: 1, snapshot: "base" } });
+        const before = await ok("loadDoc");
+        // Construct values in the browser so the automation transport cannot coerce them.
+        const codes = await page.evaluate(async ({ scope, entry, counters }) => {
+          const call = async (op: string, args: object) => {
+            const reply = await (window as any).callWorker("review", op, { scope, ...args });
+            return reply.ok ? "ok" : reply.error.code;
+          };
+          const write = (raw: unknown) => Promise.all([
+            call("appendOutbox", { entry: { ...entry, raw }, ...counters }),
+            call("remote", { row: { lsn: 2, epoch: 1, opId: "two", raw } }),
+          ]);
+          const invalid = [Uint8Array.of(12).buffer, { nested: [Uint8Array.of(13).buffer] },
+            new Uint16Array(1), new Map(), new Set(), undefined, NaN, 1n];
+          const rejected = [];
+          for (const value of invalid) rejected.push(await write(value));
+          const unchanged = await (window as any).callWorker("review", "loadDoc", { scope });
+          return { rejected, unchanged: unchanged.result, first: await write(Uint8Array.of(12)),
+            same: await write([12]), changed: await write(Uint8Array.of(13)),
+            unsupported: await write(Uint8Array.of(13).buffer) };
+        }, { scope, entry, counters });
+        for (const pair of codes.rejected) assert.deepEqual(pair, ["InvalidPayload", "InvalidPayload"]);
+        assert.deepEqual(codes.unchanged, before);
+        assert.deepEqual(codes.first, ["ok", "ok"]);
+        assert.deepEqual(codes.same, ["ok", "ok"]);
+        assert.deepEqual(codes.changed, ["DuplicateConflict", "DuplicateConflict"]);
+        assert.deepEqual(codes.unsupported, ["InvalidPayload", "InvalidPayload"]);
+        const saved = await ok("loadDoc");
+        assert.deepEqual(saved.outbox[0].raw, [12]);
+        assert.deepEqual(saved.remoteTail[0].raw, [12]);
+        return;
+      }
       await ok("appendOutbox", { entry, ...counters });
       await ok("appendOutbox", { entry, ...counters });
       const reset = { branch: { branchId: "branch", oldEpoch: 1, newEpoch: 2, createdAtMs: 1,
