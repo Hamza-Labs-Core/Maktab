@@ -6,7 +6,7 @@
   "setupRepo": null,
   "apps": {
     "Nosos": {
-      "tag": "v0.1.13",
+      "tag": "v0.1.14",
       "color": "var(--app-nosos)",
       "btnColor": "var(--btn-nosos)",
       "icon": "img/nosos.svg",
@@ -14,19 +14,19 @@
       "enName": "Nosos",
       "arRole": "المستندات",
       "enRole": "Documents",
-      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.13/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.14/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.13/NososSetup-0.1.13-windows-x64.exe",
-          "bytes": 39717808
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.14/NososSetup-0.1.14-windows-x64.exe",
+          "bytes": 39723952
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.13/Nosos-0.1.13-macos-arm64.tar.gz",
-          "bytes": 18002428
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.14/Nosos-0.1.14-macos-arm64.tar.gz",
+          "bytes": 18005273
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.13/Nosos-0.1.13-linux-x64.tar.gz",
-          "bytes": 21744939
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.14/Nosos-0.1.14-linux-x64.tar.gz",
+          "bytes": 21747225
         }
       }
     },
@@ -81,7 +81,7 @@
       }
     },
     "Rosoom": {
-      "tag": "v0.1.13",
+      "tag": "v0.1.14",
       "color": "var(--app-rosoom)",
       "btnColor": "var(--btn-rosoom)",
       "icon": "img/rosoom.svg",
@@ -89,19 +89,19 @@
       "enName": "Rosoom",
       "arRole": "المخططات",
       "enRole": "Diagrams",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.13/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.14/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.13/RosoomSetup-0.1.13-windows-x64.exe",
-          "bytes": 39624632
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.14/RosoomSetup-0.1.14-windows-x64.exe",
+          "bytes": 39625656
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.13/Rosoom-0.1.13-macos-arm64.tar.gz",
-          "bytes": 17874734
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.14/Rosoom-0.1.14-macos-arm64.tar.gz",
+          "bytes": 17882532
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.13/Rosoom-0.1.13-linux-x64.tar.gz",
-          "bytes": 21681364
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.14/Rosoom-0.1.14-linux-x64.tar.gz",
+          "bytes": 21692751
         }
       }
     },
@@ -131,7 +131,7 @@
       }
     },
     "Bareed": {
-      "tag": "v0.6.60",
+      "tag": "v0.6.61",
       "color": "var(--app-bareed)",
       "btnColor": "var(--btn-bareed)",
       "icon": "img/bareed.svg",
@@ -139,19 +139,19 @@
       "enName": "Bareed",
       "arRole": "البريد والتقويم",
       "enRole": "Mail & Calendar",
-      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.60/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.60/BareedSetup-0.6.60-windows-x64.exe",
-          "bytes": 60024736
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-windows-x64.exe",
+          "bytes": 60145056
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.60/BareedSetup-0.6.60-macos-arm64.tar.gz",
-          "bytes": 48141456
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-macos-arm64.tar.gz",
+          "bytes": 48151909
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.60/BareedSetup-0.6.60-linux-x64.tar.gz",
-          "bytes": 57107546
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.61/BareedSetup-0.6.61-linux-x64.tar.gz",
+          "bytes": 57110812
         }
       }
     }
