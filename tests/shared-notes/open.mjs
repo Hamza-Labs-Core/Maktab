@@ -81,7 +81,9 @@ async function openNote(id, ticket) {
     );
   }
   const key = Uint8Array.from(JSON.parse(sessionStorage.getItem(keyId)));
-  let previous = "",
+  const { scalar, units, boundary, inputRange } = await import("./ranges.mjs");
+  let ids = [],
+    previous = "",
     seq = 0,
     remote = false,
     composing = false,
@@ -116,17 +118,34 @@ async function openNote(id, ticket) {
       return;
     if (view.text !== null) {
       area.disabled = false;
-      if (view.text !== area.value) {
-        const caret = area.selectionStart;
-        const atEnd = caret === area.value.length;
+      if (view.text !== area.value || ids.some((id, i) => id !== view.ids[i])) {
+        const {
+          selectionStart: start,
+          selectionEnd: end,
+          selectionDirection: direction,
+        } = area;
+        const positions = new Map(view.ids.map((id, i) => [id, i]));
+        const map = (offset, right) =>
+          units(
+            view.text,
+            boundary(
+              ids,
+              scalar(previous, offset),
+              positions,
+              view.ids.length,
+              right,
+            ),
+          );
+        const left = map(start, true);
+        const right = start === end ? left : Math.max(left, map(end, false));
         previous = view.text;
         remote = true;
         area.value = previous;
         area.dispatchEvent(new Event("input", { bubbles: true }));
         remote = false;
-        const pos = atEnd ? previous.length : Math.min(caret, previous.length);
-        area.setSelectionRange(pos, pos);
+        area.setSelectionRange(left, right, direction);
       }
+      ids = view.ids;
     }
     if (!view.connected || status.dataset.lsn !== String(view.lsn))
       drawCursor(null);
@@ -142,6 +161,12 @@ async function openNote(id, ticket) {
     );
   }
   worker.onmessage = ({ data }) => {
+    if (data.inserted) {
+      const map = new Map(data.inserted.map((id, i) => [id, data.assigned[i]]));
+      ids = ids.map((id) => map.get(id) ?? id);
+      send({ kind: "retire", ids: data.inserted });
+      return;
+    }
     if (data.cursor !== undefined) {
       if (data.revision === seq && status.dataset.state === "synced") {
         drawCursor(data.cursor);
@@ -159,32 +184,37 @@ async function openNote(id, ticket) {
     update(data);
   };
   worker.onerror = fail;
+  let before;
+  const selection = (type = "") => ({
+    start: area.selectionStart,
+    end: area.selectionEnd,
+    type,
+  });
   function input() {
-    if (remote || composing || failed || area.value === previous) return;
-    const base = previous,
-      old = Array.from(base),
-      next = Array.from(area.value);
-    let pos = 0,
-      end = 0;
-    while (pos < Math.min(old.length, next.length) && old[pos] === next[pos])
-      pos++;
-    while (
-      end < Math.min(old.length, next.length) - pos &&
-      old.at(-end - 1) === next.at(-end - 1)
-    )
-      end++;
+    if (remote || composing || failed) return;
+    const range = before;
+    before = null;
+    if (area.value === previous) return;
+    if (!range) {
+      fail();
+      return;
+    }
+    let change;
+    try {
+      change = inputRange(previous, area.value, range, area.selectionStart);
+    } catch {
+      fail();
+      return;
+    }
+    const { from, to, text } = change;
+    const inserted = Array.from(text, (_, i) => "~" + (seq + 1) + ":" + i);
+    send({ kind: "edit", ids, from, to, text, inserted, seq: ++seq });
+    ids = [...ids.slice(0, from), ...inserted, ...ids.slice(to)];
     previous = area.value;
     show("saving");
-    send({
-      kind: "edit",
-      base,
-      pos,
-      len: old.length - pos - end,
-      text: next.slice(pos, next.length - end).join(""),
-      seq: ++seq,
-    });
   }
   area.addEventListener("compositionstart", () => {
+    before = selection("insertCompositionText");
     composing = true;
   });
   area.addEventListener("compositionend", () => {
@@ -193,6 +223,7 @@ async function openNote(id, ticket) {
     if (latest) update(latest);
   });
   area.addEventListener("input", input);
+
   function undo(event) {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -215,6 +246,7 @@ async function openNote(id, ticket) {
   );
   area.addEventListener("beforeinput", (event) => {
     if (event.inputType === "historyUndo") undo(event);
+    else if (!composing) before = selection(event.inputType);
   });
   // The shell owns Save, locale and appearance. Never attach this replica to a replacement file.
   new MutationObserver((_, observer) => {
@@ -237,6 +269,9 @@ async function openNote(id, ticket) {
     addEventListener(type, () =>
       send({ kind: "online", value: navigator.onLine }),
     );
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) send({ kind: "online", value: true });
+  });
   addEventListener("pagehide", () => worker.terminate(), { once: true });
   send({ kind: "open", id, ticket, online: navigator.onLine, key });
 }

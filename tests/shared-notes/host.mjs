@@ -29,10 +29,9 @@ export async function host() {
     ...["shell.js", "shell_bg.wasm", "replica.js", "replica_bg.wasm"].map(
       (n) => ["/" + n, base + n],
     ),
-    ...["open.mjs", "worker.mjs", "cursor.mjs", "offline.js"].map((n) => [
-      "/" + n,
-      "tests/shared-notes/" + n,
-    ]),
+    ...["open.mjs", "worker.mjs", "cursor.mjs", "ranges.mjs", "offline.js"].map(
+      (n) => ["/" + n, "tests/shared-notes/" + n],
+    ),
   ]);
   const html = readFileSync("crates/maktab-web/index.html", "utf8")
     .replace("/assets/launcher.js", "/open.mjs")

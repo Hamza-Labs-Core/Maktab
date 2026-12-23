@@ -170,6 +170,16 @@ for (const engine of [chromium, firefox, webkit]) {
           server.blockAssets();
           await b.context().setOffline(false);
         }
+        // Firefox can miss the network transition after a cached reload.
+        // Force a stale hint and suppress the event for the new document.
+        await b.addInitScript(() => {
+          Object.defineProperty(navigator, "onLine", { get: () => false });
+          addEventListener(
+            "online",
+            (event) => event.stopImmediatePropagation(),
+            true,
+          );
+        });
         await b.reload({ waitUntil: "domcontentloaded" });
         await b
           .locator('#sharedStatus[data-state="offline"][data-pending="1"]')
@@ -282,6 +292,186 @@ for (const engine of [chromium, firefox, webkit]) {
           );
         }
         throw error;
+      }
+    },
+  );
+}
+
+for (const engine of [chromium, firefox, webkit]) {
+  test(
+    engine.name() + " anchors selections and queued input to live characters",
+    { timeout: 120000 },
+    async (t) => {
+      const server = await host();
+      t.after(() => server.close());
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const a = await browser.newPage(),
+        b = await browser.newPage();
+      const pages = [a, b];
+      const area = (p) => p.locator("#editorSurface");
+      // Delay delivery to the editor only. The real replica continues accepting
+      // the other writer's frames, reproducing input queued on an older view.
+      await a.addInitScript(() => {
+        const Native = window.Worker;
+        window.Worker = class extends Native {
+          constructor(...args) {
+            super(...args);
+            const queue = [];
+            this.addEventListener("message", (event) => {
+              if (!("text" in event.data)) return;
+              window.heldText = event.data.text;
+              if (!window.holdViews) return;
+              event.stopImmediatePropagation();
+              queue.push(event.data);
+            });
+            window.releaseViews = () => {
+              window.holdViews = false;
+              for (const data of queue.splice(0))
+                this.dispatchEvent(new MessageEvent("message", { data }));
+            };
+          }
+        };
+      });
+      for (const [i, p] of pages.entries()) {
+        p.setDefaultTimeout(12000);
+        await p.goto(server.links[i]);
+        await p.locator('#sharedStatus[data-state="synced"]').waitFor();
+        await area(p).focus();
+      }
+      const select = (p, start, end = start, direction = "forward") =>
+        area(p).evaluate(
+          (el, args) => el.setSelectionRange(...args),
+          [start, end, direction],
+        );
+      const selection = (p) =>
+        area(p).evaluate((el) => [
+          el.selectionStart,
+          el.selectionEnd,
+          el.selectionDirection,
+        ]);
+      const check = async (text) => {
+        for (const p of pages)
+          await p.waitForFunction(
+            (expected) =>
+              document.querySelector("#editorSurface").value === expected &&
+              document.querySelector("#sharedStatus").dataset.state ===
+                "synced",
+            text,
+          );
+      };
+      const replace = async (p, start, end, text) => {
+        await select(p, start, end);
+        if (text) await p.keyboard.insertText(text);
+        else await p.keyboard.press("Backspace");
+      };
+      const reset = async (text) => {
+        await replace(b, 0, (await area(b).inputValue()).length, text);
+        await check(text);
+      };
+      await reset("abcd");
+      await select(a, 2);
+      await replace(b, 0, 0, "X");
+      await check("Xabcd");
+      assert.deepEqual((await selection(a)).slice(0, 2), [3, 3]);
+      await a.keyboard.insertText("!");
+      await check("Xab!cd");
+      await reset("abمرحباcd");
+      await select(a, 2, 7, "backward");
+      await replace(b, 0, 0, "🌊");
+      await check("🌊abمرحباcd");
+      assert.deepEqual(await selection(a), [4, 9, "backward"]);
+      await a.keyboard.insertText("أهلا");
+      await check("🌊abأهلاcd");
+      await reset("aaa");
+      await select(a, 0, 1);
+      await a.evaluate(() => {
+        window.holdViews = true;
+      });
+      await replace(b, 1, 1, "X");
+      await a.waitForFunction(() => window.heldText === "aXaa");
+      await a.keyboard.press("Backspace");
+      await a.evaluate(() => window.releaseViews());
+      await check("Xaa");
+      await reset("aaa");
+      await select(a, 0, 2);
+      await a.evaluate(() => {
+        window.holdViews = true;
+      });
+      await replace(b, 1, 1, "X");
+      await a.waitForFunction(() => window.heldText === "aXaa");
+      await a.keyboard.press("Backspace");
+      await a.evaluate(() => window.releaseViews());
+      await check("Xa");
+
+      await reset("abcd");
+      await select(a, 2);
+      await area(a).evaluate((el) => {
+        el.dispatchEvent(
+          new CompositionEvent("compositionstart", { bubbles: true }),
+        );
+        el.setRangeText("ن", 2, 2, "end");
+        el.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            isComposing: true,
+            inputType: "insertCompositionText",
+            data: "ن",
+          }),
+        );
+      });
+      await replace(b, 0, 0, "🌊");
+      await b.locator('#sharedStatus[data-state="synced"]').waitFor();
+      await a.waitForFunction(() => window.heldText === "🌊abcd");
+      assert.equal(await area(a).inputValue(), "abنcd");
+      await area(a).evaluate((el) => {
+        el.setRangeText("نص", 2, 3, "end");
+        el.dispatchEvent(
+          new CompositionEvent("compositionend", { bubbles: true, data: "نص" }),
+        );
+      });
+      await check("🌊abنصcd");
+      assert.deepEqual((await selection(a)).slice(0, 2), [6, 6]);
+
+      // Independent scalar-array model with a right-affinity caret.
+      let seed = 0x50cafe;
+      const random = (n) => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed % n;
+      };
+      let model = Array.from("aa🌊سabc");
+      await reset(model.join(""));
+      for (let i = 0; i < 24; i++) {
+        const writer = random(2),
+          reader = 1 - writer;
+        const caret = random(model.length + 1),
+          start = random(model.length + 1);
+        const count = Math.min(random(3), model.length - start);
+        const inserted =
+          ["a", "م", "🌊", "xy", ""][random(5)] || (count ? "" : "b");
+        const units = (n) => model.slice(0, n).join("").length;
+        await select(pages[reader], units(caret));
+        await replace(
+          pages[writer],
+          units(start),
+          units(start + count),
+          inserted,
+        );
+        const length = Array.from(inserted).length;
+        const next =
+          caret < start ? caret : Math.max(start, caret - count) + length;
+        model.splice(start, count, ...inserted);
+        await check(model.join(""));
+        for (const [p, index] of [
+          [pages[reader], next],
+          [pages[writer], start + length],
+        ]) {
+          assert.deepEqual(
+            (await selection(p)).slice(0, 2),
+            [units(index), units(index)],
+            "step " + i,
+          );
+        }
       }
     },
   );

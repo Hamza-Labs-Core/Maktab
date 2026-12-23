@@ -8,6 +8,7 @@ const files = [
   "/shell.js",
   "/shell_bg.wasm",
   "/cursor.mjs",
+  "/ranges.mjs",
   "/worker.mjs",
   "/replica.js",
   "/replica_bg.wasm",

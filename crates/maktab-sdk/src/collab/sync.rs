@@ -605,6 +605,14 @@ impl<J: OfflineJournal> SyncClient<J> {
         self.live_engine.project()
     }
 
+    /// Stable visible character identities for anchoring editor selections.
+    pub fn live_text_identities(
+        &self,
+        target: EntityId,
+    ) -> Result<Vec<maktab_collab::engine::TextCharIdentity>, CollabError> {
+        self.live_engine.inspect_text_identities(target)
+    }
+
     pub fn project_committed(&self) -> Result<SemanticDoc, CollabError> {
         self.committed_engine.project()
     }

@@ -142,9 +142,10 @@ impl Replica {
         self.client.on_disconnect();
         self.sent = None;
     }
-    pub fn edit(&mut self, pos: u32, len: u32, text: String) -> Result<(), JsValue> {
+    pub fn edit(&mut self, pos: u32, deletions: &str, text: String) -> Result<(), JsValue> {
         let mut intents = vec![];
-        if len > 0 {
+        let ranges: Vec<(u32, u32)> = serde_json::from_str(deletions).map_err(fail)?;
+        for (pos, len) in ranges.into_iter().rev() {
             intents.push(Intent::TextDelete {
                 target: TEXT,
                 pos,
@@ -227,7 +228,14 @@ impl Replica {
     }
     pub fn view(&self) -> Result<String, JsValue> {
         let text = self.client.project_live().map_err(fail)?.plain_text(TEXT);
-        serde_json::to_string(&serde_json::json!({"text":text,"lsn":self.client.committed_lsn(),"synced":self.client.save_status()==SaveStatus::Synced,"pending":self.client.outbox().len(),"rejected":self.client.save_status()==SaveStatus::EditRejected})).map_err(fail)
+        let ids: Vec<_> = self
+            .client
+            .live_text_identities(TEXT)
+            .map_err(fail)?
+            .into_iter()
+            .map(|item| format!("{}:{}", item.client, item.clock))
+            .collect();
+        serde_json::to_string(&serde_json::json!({"ids":ids,"text":text,"lsn":self.client.committed_lsn(),"synced":self.client.save_status()==SaveStatus::Synced,"pending":self.client.outbox().len(),"rejected":self.client.save_status()==SaveStatus::EditRejected})).map_err(fail)
     }
     pub fn snapshot(&mut self) -> Result<String, JsValue> {
         let checkpoint = self.client.persist_local_checkpoint().map_err(fail)?;
