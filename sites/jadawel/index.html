@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Jadawel — Right-to-left spreadsheets</title>
+  <title>Jadawel — Spreadsheets with Hijri and Gregorian dates</title>
   <meta name="description" content="Set each sheet's direction independently, display dates in the Umm al-Qura calendar, use formulas and frozen panes, and save XLSX workbooks locally." />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Jadawel — Right-to-left spreadsheets" />
+  <meta property="og:title" content="Jadawel — Spreadsheets with Hijri and Gregorian dates" />
   <meta property="og:description" content="Set each sheet's direction independently, display dates in the Umm al-Qura calendar, use formulas and frozen panes, and save XLSX workbooks locally." />
   <meta property="og:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
   <meta property="og:image:width" content="1200" />
@@ -14,8 +14,8 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/jadawel.svg" />
-  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/jadawel-ar-light.webp" imagesrcset="img/jadawel-ar-light.webp 1280w, img/jadawel-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/jadawel-ar-dark.webp" imagesrcset="img/jadawel-ar-dark.webp 1280w, img/jadawel-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/jadawel-en-light.webp" imagesrcset="img/jadawel-en-light.webp 1280w, img/jadawel-en-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/jadawel-en-dark.webp" imagesrcset="img/jadawel-en-dark.webp 1280w, img/jadawel-en-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
@@ -72,7 +72,7 @@
               <img src="img/wathaeq.svg" alt="" width="30" height="30" />
               <span>
                 <strong>Wathaeq</strong>
-                <span class="drop-line">Read PDFs, search in Arabic, and watermark a copy</span>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
               </span>
             </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
               <img src="img/bareed.svg" alt="" width="30" height="30" />
@@ -168,7 +168,7 @@
   </header>
   <main id="main">
 
-    <section class="hero" data-arabic-claim="true">
+    <section class="hero">
       <div class="container hero-grid app-hero-grid">
         <div>
           <div class="app-hero-top">
@@ -177,18 +177,18 @@
               Spreadsheets in Maktab · v0.1.15
             </div>
           </div>
-          <h1>Jadawel — Track figures right to left.</h1>
+          <h1>Jadawel — Track sales across branches.</h1>
           <p class="hero-lead">Set each sheet's direction independently, display dates in the Umm al-Qura calendar, use formulas and frozen panes, and save XLSX workbooks locally.</p>
           <div class="hero-ctas">
             <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Jadawel" href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.15/JadawelSetup-0.1.15-windows-x64.exe"><span><span class="btn-label">Download Jadawel for Windows</span> <span class="btn-size">(39.5 MB)</span></span></a>
             <a class="btn btn-secondary" href="#download">All systems</a>
           </div>
-          <ul class="hero-facts"><li>Column A on the right</li><li>Built-in Umm al-Qura dates</li><li>MPL-2.0 open source</li><li>Windows · macOS · Linux</li></ul>
+          <ul class="hero-facts"><li>Per-sheet direction</li><li>Built-in Umm al-Qura dates</li><li>MPL-2.0 open source</li><li>Windows · macOS · Linux</li></ul>
         </div>
 
 
         <figure class="shot-frame">
-          <img data-shot="jadawel" data-shot-lang="ar" src="img/jadawel-ar-dark.webp" srcset="img/jadawel-ar-dark.webp 1280w, img/jadawel-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Arabic sales sheet with column A on the right and the total in E15 selected" />
+          <img data-shot="jadawel" src="img/jadawel-en-dark.webp" srcset="img/jadawel-en-dark.webp 1280w, img/jadawel-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Branch sales for January through March with the total in E15 selected" />
           <figcaption>
             <span>The formula in E15 adds up first-quarter sales across branches.</span>
             <span class="mono"><bdi dir="ltr">Jadawel v0.1.15</bdi></span>
@@ -225,16 +225,16 @@
         </div>
       </div>
     </section>
-    <section class="section section-band" data-arabic-claim="true">
+    <section class="section section-band">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">Umm al-Qura calendar</span>
           <h3>See each invoice deadline in both calendars</h3>
-          <p>In this Arabic invoice sheet, column C shows the Hijri due date. Column D shows the same day in the Gregorian calendar.</p>
+          <p>In this invoice sheet, column C shows the Hijri due date. Column D shows the same day in the Gregorian calendar.</p>
           <ul class="feat-list"><li>Select a date cell and choose Hijri date in the toolbar.</li><li>Edit the Gregorian date in the formula bar to update the Hijri date in the cell.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="jadawel-hijri" data-shot-lang="ar" src="img/jadawel-hijri-ar-dark.webp" srcset="img/jadawel-hijri-ar-dark.webp 1440w, img/jadawel-hijri-ar-dark@2x.webp 2880w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1440" height="900" loading="lazy" alt="Arabic invoice sheet with a Hijri date selected in C3 and its Gregorian date in the formula bar" />
+          <img data-shot="jadawel-hijri" src="img/jadawel-hijri-en-dark.webp" srcset="img/jadawel-hijri-en-dark.webp 1440w, img/jadawel-hijri-en-dark@2x.webp 2880w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1440" height="900" loading="lazy" alt="Invoice sheet with a Hijri date selected in C3 and its Gregorian date in the formula bar" />
           <figcaption>
             <span>One due date, two calendar formats</span>
             <span class="mono">Jadawel · XLSX</span>
@@ -413,7 +413,7 @@
                   <span class="ltr">Wathaeq · v0.1.9</span>
                 </div>
               </div>
-              <p>Read PDFs, search in Arabic, and watermark a copy</p>
+              <p>Read PDFs and watermark a copy</p>
             </a><a class="sibling-card" href="https://maktab.hamzalabs.dev/bareed/?lang=en" style="--sib-color: var(--app-bareed);">
               <div class="sibling-head">
                 <img src="img/bareed.svg" alt="" width="30" height="30" />

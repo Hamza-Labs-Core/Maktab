@@ -180,13 +180,13 @@
     "w1": 1440,
     "h1": 900,
     "w2": 2880,
-    "alwaysAr": true
+    "alwaysAr": false
   },
   "jadawel-hijri-detail": {
     "w1": 1314,
     "h1": 716,
     "w2": 2628,
-    "alwaysAr": true
+    "alwaysAr": false
   },
   "jadawel-detail": {
     "w1": 1024,
@@ -205,7 +205,7 @@
     "w1": 1280,
     "h1": 720,
     "w2": 2560,
-    "alwaysAr": true
+    "alwaysAr": false
   },
   "shara2e7-slide3": {
     "w1": 1280,
@@ -248,7 +248,7 @@
     "w1": 1280,
     "h1": 800,
     "w2": 2560,
-    "alwaysAr": true
+    "alwaysAr": false
   },
   "bareed": {
     "w1": 1280,
@@ -356,7 +356,7 @@
       arLink: "تعرّف على شرائح",
       enLink: "Explore Shara2e7",
       arCap: "عروض عربية من اليمين، بدء العرض بـ F5، وملاحظات المتحدث في نافذة مستقلة.",
-      enCap: "Right-to-left decks, F5 presentation mode, and speaker notes in a separate window.",
+      enCap: "Press F5 to present your slides while keeping speaker notes in a separate window.",
       arAlt: "نافذة تطبيق شرائح يعرض نتائج الربع الثالث مع ملاحظات المتحدث",
       enAlt: "Full window of Shara2e7 showing a quarterly results slide deck with speaker notes"
     },
@@ -386,7 +386,7 @@
       arLink: "تعرّف على وثائق",
       enLink: "Explore Wathaeq",
       arCap: "قراءة ملفات PDF والبحث بالعربية، مع صفحات داكنة اختيارية ومنظّم صفحات وعلامة مائية وحفظ نسخة مستقلة.",
-      enCap: "PDF viewer with Arabic search, optional dark pages, page organizer, text watermarks, and separate copy saving.",
+      enCap: "Search the agreement, organize pages, and add a watermark to a separate copy.",
       arAlt: "نافذة تطبيق وثائق يعرض عقد PDF عربيًا مع مخطط الأقسام وشريط البحث العربي وزر الصفحة البيضاء",
       enAlt: "Full window of Wathaeq displaying a PDF contract with document outline, search bar, and optional dark pages"
     },
@@ -682,7 +682,7 @@
     link.setAttribute("href", appSiteUrl(app.slug, state.lang));
     link.setAttribute("data-app-site", app.slug);
     link.textContent = state.lang === "ar" ? app.arLink : app.enLink;
-    applyShot(img, app.slug, ["jadawel", "shara2e7", "wathaeq"].includes(app.slug) ? "ar" : state.lang, state.theme);
+    applyShot(img, app.slug, state.lang, state.theme);
     img.alt = state.lang === "ar" ? app.arAlt : app.enAlt;
     setBidiText(cap, state.lang === "ar" ? app.arCap : app.enCap, state.lang === "ar");
 
