@@ -853,8 +853,7 @@ export class BrowserIndexedDbOpfsJournal {
   async appendOutboxAtomic(scope, entry, peerCounter, maxEngineClock) {
     scope = writeScope(scope);
     [entry, peerCounter, maxEngineClock] = journalPayload([entry, peerCounter, maxEngineClock]);
-    checkEntry(entry);
-    checkMetadata([peerCounter, maxEngineClock]);
+    checkMetadata([peerCounter, maxEngineClock], [entry.opId]);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       // B4: Check current epoch & peer before mutating. If an epoch reset already committed
@@ -868,7 +867,10 @@ export class BrowserIndexedDbOpfsJournal {
       this._verifyFencedInTx(peekDoc, scopeKey);
 
       const prior = await this._checkOutboxRetry(scope, entry);
+      // A byte-identical legacy retry can lack peerCounter. Require the
+      // full metadata for any new entry, including a recovery diversion.
       if (prior) return prior;
+      checkEntry(entry);
 
       // D7: Use the explicit `peerInitialized` flag — NEVER infer it from `epoch > 1`, so a
       // brand-new browser joining an already-reset epoch-2+ document binds its assigned peer

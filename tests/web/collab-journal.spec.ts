@@ -195,7 +195,6 @@ self.onmessage = async (event) => {
       const outEntry = {
         epoch: 1,
         localSeq: 1,
-        peerCounter: 1,
         opId: "legacy-v1-op-1",
         peer: 17,
         text: args.canary,
@@ -1044,6 +1043,15 @@ test(
     assert.equal(loaded.result.committedCheckpoint.snapshot, `legacy-v1-cp:${canary}`);
     assert.equal(loaded.result.outbox.length, 1);
     assert.equal(loaded.result.outbox[0].text, canary);
+
+    assertOk(await call("reader", "acquireLease", { scope, leaseId: "retry" }), "legacy lease");
+    const retry = { scope, entry: loaded.result.outbox[0], peerCounter: 1, maxEngineClock: 1 };
+    assertOk(await call("reader", "appendOutbox", retry), "legacy retry without peerCounter");
+    const fresh = await call("reader", "appendOutbox", {
+      ...retry, entry: { ...retry.entry, opId: "fresh" },
+    });
+    assert.equal(fresh.error.code, "InvalidPayload");
+    assert.deepEqual((await call("reader", "loadDoc", { scope })).result.outbox, loaded.result.outbox);
 
     const rawDocs = await page.evaluate(
       ({ d, s }) => (window as any).inspectRawIdbStore(d, s),

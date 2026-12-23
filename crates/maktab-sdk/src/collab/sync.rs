@@ -37,10 +37,10 @@ use maktab_protocol::collab::{
     decode_frame, encode_frame, validate_offer_server_broadcast_budget, AckPayload, ActionSource,
     Batch, Checkpoint, Codec, CollabError, CorruptInputCode, Cut, Digest, EntityId, FrameBody,
     HelloPayload, InboundEvent, InboundSequencer, Intent, LocalOrigin, NeedPayload, NeedReason,
-    OfferMetadata, OutboundSequencer, PeerId, PingPongPayload, ResetPayload, ResetReason,
-    SnapshotPayload, Stamp, StreamDirection, SyncState, SyncStatusLabel, UndoBlockReason,
-    WireErrorCode, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES, MAX_UPDATE_FRAME_BYTES,
-    RECONNECT_BASE_MS, RECONNECT_MAX_MS,
+    OfferMetadata, OutboundSequencer, PeerId, PingPongPayload, PresencePayload, ResetPayload,
+    ResetReason, SnapshotPayload, Stamp, StreamDirection, SyncState, SyncStatusLabel,
+    UndoBlockReason, WireErrorCode, HEARTBEAT_INTERVAL_MS, HEARTBEAT_MAX_MISSES,
+    MAX_UPDATE_FRAME_BYTES, RECONNECT_BASE_MS, RECONNECT_MAX_MS,
 };
 use maktab_protocol::{DocumentRole, OperationId};
 use sha2::{Digest as _, Sha256};
@@ -213,6 +213,7 @@ pub struct SyncClient<J: OfflineJournal> {
     heartbeat_ms: u64,
     last_activity_ms: u64,
     pending_ping_nonce: Option<u64>,
+    latest_presence: Option<PresencePayload>,
     missed_heartbeats: u8,
     next_ping_nonce: u64,
     dropped_remote_changes: u64,
@@ -532,6 +533,7 @@ impl<J: OfflineJournal> SyncClient<J> {
             heartbeat_ms: u64::from(HEARTBEAT_INTERVAL_MS),
             last_activity_ms: 0,
             pending_ping_nonce: None,
+            latest_presence: None,
             missed_heartbeats: 0,
             next_ping_nonce: 1,
             dropped_remote_changes,
@@ -601,6 +603,14 @@ impl<J: OfflineJournal> SyncClient<J> {
 
     pub fn project_live(&self) -> Result<SemanticDoc, CollabError> {
         self.live_engine.project()
+    }
+
+    /// Stable visible character identities for anchoring editor selections.
+    pub fn live_text_identities(
+        &self,
+        target: EntityId,
+    ) -> Result<Vec<maktab_collab::engine::TextCharIdentity>, CollabError> {
+        self.live_engine.inspect_text_identities(target)
     }
 
     pub fn project_committed(&self) -> Result<SemanticDoc, CollabError> {
@@ -1260,6 +1270,30 @@ impl<J: OfflineJournal> SyncClient<J> {
         encode_frame(self.scope.doc_id, self.epoch, seq, &FrameBody::Need(need))
     }
 
+    /// Share an ephemeral selection on the same ordered stream as edits.
+    pub fn encode_presence(
+        &mut self,
+        payload: PresencePayload,
+    ) -> Result<Option<Vec<u8>>, CollabError> {
+        if self.state != SyncState::Live {
+            return Ok(None);
+        }
+        let mut outbound = self.outbound;
+        let frame = encode_frame(
+            self.scope.doc_id,
+            self.epoch,
+            outbound.next_single()?,
+            &FrameBody::Presence(payload),
+        )?;
+        self.outbound = outbound;
+        Ok(Some(frame))
+    }
+
+    /// Consume the latest remote selection without persisting it in the journal.
+    pub fn take_presence(&mut self) -> Option<PresencePayload> {
+        self.latest_presence.take()
+    }
+
     /// Encode all pending local outbox entries in dependency order as `(OFFER, UPDATE)` pairs,
     /// carrying each entry's durable journaled `peer_counter` so counters stay continuous
     /// across disconnects and reconnects.
@@ -1360,6 +1394,7 @@ impl<J: OfflineJournal> SyncClient<J> {
 
     /// Handle socket disconnect cleanly: discards incomplete inbound pair and moves to `Offline`.
     pub fn on_disconnect(&mut self) {
+        self.latest_presence = None;
         self.inbound.reset_on_disconnect();
         self.pending_snapshot = None;
         self.buffered_during_snapshot.clear();
@@ -1763,7 +1798,10 @@ impl<J: OfflineJournal> SyncClient<J> {
                     Ok(Vec::new())
                 }
                 FrameBody::Need(need) => self.handle_server_need(need, now_ms),
-                FrameBody::Presence(_) => Ok(Vec::new()),
+                FrameBody::Presence(presence) => {
+                    self.latest_presence = Some(presence);
+                    Ok(Vec::new())
+                }
                 _ => Err(JournalError::CorruptStorage),
             },
         }

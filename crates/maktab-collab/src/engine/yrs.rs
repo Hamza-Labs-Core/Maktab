@@ -4435,15 +4435,17 @@ impl CollabEngine for YrsEngine {
                     .ychange
                     .map(|yc| (yc.id.client.get(), u64::from(yc.id.clock)))
                     .unwrap_or((0, 0));
-                let mut rel_byte = 0u64;
+                // Item IDs advance in UTF-16 units even when the public
+                // transaction API accepts byte offsets. Splits must preserve IDs.
+                let mut rel_clock = 0u64;
                 for ch in s.chars() {
                     out.push(TextCharIdentity {
                         client,
-                        clock: base_clock.saturating_add(rel_byte),
+                        clock: base_clock.saturating_add(rel_clock),
                         ch,
                         marks: marks.clone(),
                     });
-                    rel_byte = rel_byte.saturating_add(ch.len_utf8() as u64);
+                    rel_clock = rel_clock.saturating_add(ch.len_utf16() as u64);
                 }
             }
         }
