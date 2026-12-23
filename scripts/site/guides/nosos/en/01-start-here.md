@@ -4,7 +4,7 @@ Nosos opens Word (`.docx`) and OpenDocument (`.odt`) text files. You read them, 
 
 ## Start the app
 
-- Start Nosos from its shortcut. A blank document opens, named **Untitled**.
+- Start Nosos from its shortcut. A blank document opens, named **Untitled**. It runs left to right in the English interface and right to left in the Arabic one. A file you open keeps its own direction.
 - Double-click a `.docx` or `.odt` file that opens with Nosos. The file opens in the same kind of window.
 - Start Nosos with a file from a terminal: `nosos report.docx`.
 

@@ -7,8 +7,8 @@ Jadawel looks for updates by itself. When one is ready, a bar under the title ba
 - To look for an update yourself, run **Check for updates** from the command field, or choose **File** > **About Jadawel** > **Check for updates**.
 - The bar says **You have the latest version.** when there is nothing new.
 - Nothing is installed until you choose **Update now**.
-- Jadawel does not update while you have changes that are not saved. Save first. See [Open and save](02-open-and-save.md).
-- After the update, Jadawel opens again.
+- If you have changes that are not saved, Jadawel asks whether to save them first. See [Open and save](02-open-and-save.md).
+- After the update, your saved workbooks open again at the same place. If a file was moved or deleted in the meantime, Jadawel tells you which one it could not open.
 
 If the update fails, the bar says **Update failed.** Choose **Try again**.
 

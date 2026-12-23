@@ -17,7 +17,7 @@ These things do not work in this version of Shara2e7.
 
 ## Objects
 
-- **Copying and pasting an object, or selecting more than one.**
+- **A table in a group.**
 - **Adding or deleting rows and columns of a table.**
 
 ## Text

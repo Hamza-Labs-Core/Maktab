@@ -11,5 +11,5 @@ Jadawel does not have these features in this version.
 - **Show a very hidden sheet.** A sheet marked very hidden in the file stays hidden.
 - **Edit a workbook that is read only.** A workbook that is too large, or whose sheets are all hidden, opens for reading only.
 - **Move, resize, edit or delete a chart.** You can only insert one, and undo that.
-- **Change everything in an Excel file.** Jadawel does not show conditional formatting, comments, data validation, pivot tables, sparklines and more. It keeps them in the file you save, unless you move the cells they belong to. Jadawel names what would be lost before it saves. Read [What a saved file loses](02-open-and-save.md#what-a-saved-file-loses).
-- **Macros.** They do not run, and they are not in the file you save.
+- **Change everything in an Excel file.** Jadawel does not show conditional formatting, comments, data validation, pivot tables, sparklines and more. It keeps them in the file you save, and they follow their cells when you move them. If something has no right place any more, Jadawel names it before it saves. Read [What a saved file loses](02-open-and-save.md#what-a-saved-file-loses).
+- **Macros.** They do not run. They stay in the file only if you save it as `.xlsm` or `.xltm`.

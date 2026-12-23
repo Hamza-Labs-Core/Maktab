@@ -9,6 +9,10 @@
 
 Click **Duplicate slide** at the bottom of the slides pane. The copy is added after the slide.
 
+## Work on several slides
+
+In the slides pane, hold <kbd>Shift</kbd> and click to choose a range, or hold <kbd>Ctrl</kbd> and click to add one slide. You can then move, duplicate, hide, delete, copy or cut them together. Press <kbd>Ctrl+V</kbd> to paste copied slides after the current slide, also in another Shara2e7 window.
+
 ## Move a slide
 
 Click **Move slide up** or **Move slide down** at the bottom of the slides pane.

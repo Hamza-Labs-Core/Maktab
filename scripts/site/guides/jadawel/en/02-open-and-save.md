@@ -2,7 +2,7 @@
 
 ## Open a file
 
-Double-click the file, or drop it on the Jadawel shortcut. Jadawel reads `.xlsx`, `.ods`, `.csv` and `.tsv` files.
+Double-click the file, or drop it on the Jadawel shortcut. Jadawel reads `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.ods`, `.csv` and `.tsv` files.
 
 Opening a file does not change it. It changes only when you save.
 
@@ -21,9 +21,9 @@ When a workbook has hidden sheets, the sheets pane lists **Show hidden sheets…
 
 ## Save
 
-Press <kbd>Ctrl+S</kbd>, or click **Save** in the title bar. Jadawel writes to the open `.xlsx` file. It writes the new version beside the file, checks it, and only then puts it in place of the old one. The status bar then says **Saved on this device**.
+Press <kbd>Ctrl+S</kbd>, or click **Save** in the title bar. Jadawel writes to the open Excel file. It writes the new version beside the file, checks it, and only then puts it in place of the old one. The status bar then says **Saved on this device**.
 
-A new workbook, a `.csv` file and a `.tsv` file have no `.xlsx` file yet, so the **Save as a new XLSX file** dialog opens.
+A new workbook, a `.csv` file and a `.tsv` file have no Excel file yet, so the **Save as a new XLSX file** dialog opens.
 
 A question opens first in these cases:
 
@@ -35,14 +35,16 @@ A question opens first in these cases:
 
 If the file cannot be replaced, a message says why. It can be read-only, open in another program or have more than one name on the disk. Save a copy instead.
 
-### Files that Jadawel never writes over
+### Macros, templates and OpenDocument files
 
-Jadawel saves `.xlsx` files only. Files with macros (`.xlsm`), templates (`.xltx`, `.xltm`) and OpenDocument files (`.ods`) stay as they are. <kbd>Ctrl+S</kbd> says so and offers **Save a copy**.
+A file with macros (`.xlsm`) keeps them, and a template (`.xltx`, `.xltm`) stays a template. Jadawel cannot save OpenDocument files (`.ods`), so such a file stays as it is and Jadawel offers **Save a copy**.
+
+Cells that use a function from the macros keep their last result. Jadawel cannot calculate them, so it tells you that results may be out of date. Excel calculates them again. If such a function has the name of an Excel function, for example `TextJoin`, the cells still use the one from the macros, also in formulas you type.
 
 ## Save as
 
 1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, or choose **File** > **Save as**.
-2. The **Save as a new XLSX file** dialog shows a suggested path. Keep it or type another path that ends in `.xlsx`.
+2. The **Save as a new XLSX file** dialog shows a suggested path. Keep it or type another path that ends in `.xlsx`, `.xlsm` (with macros), `.xltx` (template) or `.xltm` (template with macros). The name of the dialog shows the type.
 3. Choose **Save**.
 
 **Save as** never replaces a file. After the save, the title bar shows the new file, and <kbd>Ctrl+S</kbd> saves there.
@@ -58,13 +60,14 @@ If the computer stops in the middle of a save, the file on the disk stays whole.
 
 ## What a saved file loses
 
-Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as conditional formatting, comments, data validation, pivot tables, sparklines and page setup, stays in the file.
+Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as conditional formatting, comments, data validation, pivot tables, sparklines and page setup, stays in the file. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
 
 Some things cannot stay. Jadawel names them before it saves, with their sheets:
 
-- **Macros and digital signatures.** An `.xlsx` file cannot have macros, and a signature is only valid for the original file.
-- **What points to cells that moved.** You inserted or deleted rows or columns, sorted, or cut cells and pasted them somewhere else. The saved file then leaves out what Jadawel cannot adjust on that sheet: conditional formatting, data validation, comments, sparklines, page breaks, pivot tables, slicers, protected ranges, form controls and embedded objects. Undo the change and they are kept.
-- **What names a sheet that you renamed or deleted,** for example a rule or a pivot table that uses its cells.
+- **Macros, if you save as `.xlsx` or `.xltx`.** Keep the extension `.xlsm` or `.xltm` and the macros stay as they are. Jadawel never runs or changes them. If you renamed or deleted a sheet, Jadawel reminds you that macros may still look for it. Jadawel does not check cell addresses inside macros.
+- **The digital signature.** It is valid only for the original file. A signature on the macros themselves stays with them.
+- **What has no right place any more.** You inserted a row in the middle of a pivot table, sorted some of the rows that a rule is for, or deleted cells that a rule uses. If you move cells at all, the saved file also leaves out saved views, form controls and embedded objects on that sheet. Undo the change and they are kept.
+- **What uses a sheet that you deleted,** for example a rule or a pivot table that uses its cells.
 - **What Jadawel cannot read in an `.ods` file or a Strict Open XML workbook.** It builds a new workbook from these files.
 
 **Keep the original file** if the list names something you need.

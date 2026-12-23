@@ -6,7 +6,7 @@
   "setupRepo": "Maktab-Kit",
   "apps": {
     "Nosos": {
-      "tag": "v0.1.24",
+      "tag": "v0.1.25",
       "color": "var(--app-nosos)",
       "btnColor": "var(--btn-nosos)",
       "icon": "img/nosos.svg",
@@ -14,24 +14,24 @@
       "enName": "Nosos",
       "arRole": "المستندات",
       "enRole": "Documents",
-      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.24/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.25/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.24/NososSetup-0.1.24-windows-x64.exe",
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.25/NososSetup-0.1.25-windows-x64.exe",
           "bytes": 39805360
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.24/Nosos-0.1.24-macos-arm64.tar.gz",
-          "bytes": 17589725
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.25/Nosos-0.1.25-macos-arm64.tar.gz",
+          "bytes": 17589374
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.24/Nosos-0.1.24-linux-x64.tar.gz",
-          "bytes": 21365117
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.25/Nosos-0.1.25-linux-x64.tar.gz",
+          "bytes": 21365324
         }
       }
     },
     "Jadawel": {
-      "tag": "v0.1.26",
+      "tag": "v0.1.28",
       "color": "var(--app-jadawel)",
       "btnColor": "var(--btn-jadawel)",
       "icon": "img/jadawel.svg",
@@ -39,24 +39,24 @@
       "enName": "Jadawel",
       "arRole": "الجداول الحسابية",
       "enRole": "Spreadsheets",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.26/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.28/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.26/JadawelSetup-0.1.26-windows-x64.exe",
-          "bytes": 41292728
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.28/JadawelSetup-0.1.28-windows-x64.exe",
+          "bytes": 41511352
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.26/Jadawel-0.1.26-macos-arm64.tar.gz",
-          "bytes": 18508581
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.28/Jadawel-0.1.28-macos-arm64.tar.gz",
+          "bytes": 18691923
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.26/Jadawel-0.1.26-linux-x64.tar.gz",
-          "bytes": 21941355
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.28/Jadawel-0.1.28-linux-x64.tar.gz",
+          "bytes": 22165807
         }
       }
     },
     "Shara2e7": {
-      "tag": "v0.1.19",
+      "tag": "v0.1.20",
       "color": "var(--app-shara2e7)",
       "btnColor": "var(--btn-shara2e7)",
       "icon": "img/shara2e7.svg",
@@ -64,19 +64,19 @@
       "enName": "Shara2e7",
       "arRole": "العروض التقديمية",
       "enRole": "Presentations",
-      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.19/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.20/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.19/Shara2e7Setup-0.1.19-windows-x64.exe",
-          "bytes": 40168384
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.20/Shara2e7Setup-0.1.20-windows-x64.exe",
+          "bytes": 40446400
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.19/Shara2e7-0.1.19-macos-arm64.tar.gz",
-          "bytes": 18363537
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.20/Shara2e7-0.1.20-macos-arm64.tar.gz",
+          "bytes": 18632781
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.19/Shara2e7-0.1.19-linux-x64.tar.gz",
-          "bytes": 21203419
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.20/Shara2e7-0.1.20-linux-x64.tar.gz",
+          "bytes": 21493693
         }
       }
     },

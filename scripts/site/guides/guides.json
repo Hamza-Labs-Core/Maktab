@@ -1,18 +1,18 @@
 {
   "nosos": {
-    "ref": "v0.1.24",
-    "commit": "6fb287b328e6d6875eb113e67e4bde50bf8d8b89",
-    "tree": "a63eedbfb41267da609c9f64f9d80fc25a9ef8f9"
+    "ref": "v0.1.25",
+    "commit": "8f77d15a2162ce18eecec1400a0b3327596726b7",
+    "tree": "64df77451d08b5ba4f357aad2ddfc8c64052652a"
   },
   "jadawel": {
-    "ref": "v0.1.26",
-    "commit": "aa468628f8433014e8d600ca4172e9069e683ddc",
-    "tree": "b363884c231c8d9911a9b67d623ca1ee79cf6288"
+    "ref": "v0.1.28",
+    "commit": "0db3b7dc2767337621c4ae7acb653da29d623cf6",
+    "tree": "06db075543faeb27e0bdf89f983a9b59c0440ff7"
   },
   "shara2e7": {
-    "ref": "v0.1.19",
-    "commit": "17eb9369476645ab5ab8d40cabbb33cd32da3994",
-    "tree": "7d7672312d8c663c3be7ff6c01fb5d0534c3f80b"
+    "ref": "v0.1.20",
+    "commit": "d391f48588ea20e0ef0618356508220104dc65ac",
+    "tree": "5c38b44b65016ead2e3ff9b3361ae8f36119fa4b"
   },
   "wathaeq": {
     "ref": "v0.1.15",
