@@ -192,7 +192,9 @@ it("runs the lockfile-matched web build, complete transfer gate and browser suit
   assert.match(workflow, /wasm-bindgen-cli --locked --version "=\$VERSION"/);
   const order = ["target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm",
     "stage-release.ts target/web-bindgen", "measure-transfer.ts workers/edge-gateway/public",
-    "playwright install --with-deps chromium firefox webkit", "tests/web/browser.spec.ts"];
+    "scripts/ci/install-browsers.sh chromium firefox webkit", "tests/web/browser.spec.ts"];
+  assert.match(readFileSync(new URL("../../scripts/ci/install-browsers.sh", import.meta.url), "utf8"),
+    /playwright install --with-deps "\$@"/);
   let cursor = -1;
   for (const step of order) {
     const next = workflow.indexOf(step);

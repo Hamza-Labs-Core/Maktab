@@ -163,12 +163,7 @@ jobs:
       # Even with a cache hit each runner still needs Ubuntu system dependencies.
       - name: Install Chromium, Firefox, WebKit and system dependencies
         timeout-minutes: 15
-        run: |
-          install_browsers() { timeout 7m npx playwright install --with-deps chromium firefox webkit; }
-          install_browsers || {
-            echo "::warning::Browser installation failed or timed out. Retrying once."
-            install_browsers
-          }
+        run: bash scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Exercise the staged gateway, launcher and engine workers in all three browser engines
         timeout-minutes: 20
         # Keep at most two spec files active. Each random-input browser gets
@@ -208,7 +203,9 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0 ws@8.23.4 pngjs@7.0.0
           echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
       - *browser-cache
-      - run: npx playwright install --with-deps chromium firefox webkit
+      - name: Install browsers and system dependencies
+        timeout-minutes: 15
+        run: bash scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Check shared typing, local undo, offline reload, remote cursors and export
         run: MAKTAB_LOCAL_SHARED=1 node --test tests/shared-notes/live.spec.mjs
 
@@ -228,12 +225,7 @@ jobs:
       - *browser-cache
       - name: Install Chromium and system dependencies for captures
         timeout-minutes: 15
-        run: |
-          install_chromium() { timeout 7m npx playwright install --with-deps chromium; }
-          install_chromium || {
-            echo "::warning::Chromium installation failed or timed out. Retrying once."
-            install_chromium
-          }
+        run: bash scripts/ci/install-browsers.sh chromium
       - name: Capture full-window web shell screenshots (AR/EN, dark/light)
         timeout-minutes: 10
         run: node --experimental-strip-types tests/web/captures.ts web-captures
