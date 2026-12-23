@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Wathaeq — Read PDFs, search in Arabic, and watermark a copy</title>
-  <meta name="description" content="Search Arabic text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched." />
+  <title>Wathaeq — Read PDFs and watermark a copy</title>
+  <meta name="description" content="Search text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched." />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Wathaeq — Read PDFs, search in Arabic, and watermark a copy" />
-  <meta property="og:description" content="Search Arabic text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched." />
+  <meta property="og:title" content="Wathaeq — Read PDFs and watermark a copy" />
+  <meta property="og:description" content="Search text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched." />
   <meta property="og:image" content="https://wathaeq.hamzalabs.dev/img/og-wathaeq-en.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://wathaeq.hamzalabs.dev/img/og-wathaeq-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/wathaeq.svg" />
-  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/wathaeq-ar-light.webp" imagesrcset="img/wathaeq-ar-light.webp 1280w, img/wathaeq-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/wathaeq-ar-dark.webp" imagesrcset="img/wathaeq-ar-dark.webp 1280w, img/wathaeq-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/wathaeq-en-light.webp" imagesrcset="img/wathaeq-en-light.webp 1280w, img/wathaeq-en-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/wathaeq-en-dark.webp" imagesrcset="img/wathaeq-en-dark.webp 1280w, img/wathaeq-en-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
@@ -72,7 +72,7 @@
               <img src="img/wathaeq.svg" alt="" width="30" height="30" />
               <span>
                 <strong>Wathaeq</strong>
-                <span class="drop-line">Read PDFs, search in Arabic, and watermark a copy</span>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
               </span>
             </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
               <img src="img/bareed.svg" alt="" width="30" height="30" />
@@ -168,7 +168,7 @@
   </header>
   <main id="main">
 
-    <section class="hero" data-arabic-claim="true">
+    <section class="hero">
       <div class="container hero-grid app-hero-grid">
         <div>
           <div class="app-hero-top">
@@ -177,20 +177,20 @@
               PDF Viewer in Maktab · v0.1.9
             </div>
           </div>
-          <h1>Wathaeq — Read PDFs, search in Arabic, and organize pages.</h1>
-          <p class="hero-lead">Search Arabic text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched.</p>
+          <h1>Wathaeq — Read PDFs and organize pages.</h1>
+          <p class="hero-lead">Search text inside PDFs, rotate sideways pages, add a text watermark to a review copy, and save a separate PDF while keeping your original untouched.</p>
           <div class="hero-ctas">
             <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Wathaeq" href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.9/WathaeqSetup-0.1.9-windows-x64.exe"><span><span class="btn-label">Download Wathaeq for Windows</span> <span class="btn-size">(37.2 MB)</span></span></a>
             <a class="btn btn-secondary" href="#download">All systems</a>
           </div>
-          <ul class="hero-facts"><li>Arabic search inside PDFs</li><li>Saves a separate copy</li><li>MPL-2.0 open source</li><li>Windows · macOS · Linux</li></ul>
+          <ul class="hero-facts"><li>Search inside PDFs</li><li>Saves a separate copy</li><li>MPL-2.0 open source</li><li>Windows · macOS · Linux</li></ul>
         </div>
 
 
         <figure class="shot-frame">
-          <img data-shot="wathaeq" data-shot-lang="ar" src="img/wathaeq-ar-dark.webp" srcset="img/wathaeq-ar-dark.webp 1280w, img/wathaeq-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Wathaeq displaying an Arabic lab equipment supply contract PDF with outline, Arabic search bar, and optional dark page view in dark mode" />
+          <img data-shot="wathaeq" src="img/wathaeq-en-dark.webp" srcset="img/wathaeq-en-dark.webp 1280w, img/wathaeq-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Wathaeq displaying a recording equipment agreement with a page outline and pricing table" />
           <figcaption>
-            <span>Reading an Arabic PDF in Wathaeq with Arabic search and optional dark pages in dark mode</span>
+            <span>Recording equipment agreement</span>
             <span class="mono"><bdi dir="ltr">Wathaeq v0.1.9</bdi></span>
           </figcaption>
         </figure>
@@ -225,18 +225,18 @@
         </div>
       </div>
     </section>
-    <section class="section section-band" data-arabic-claim="true">
+    <section class="section section-band">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">Search & optional dark pages</span>
-          <h3>Optional dark pages in dark mode and Arabic search</h3>
+          <h3>Search a PDF and change the page color</h3>
           <p>White pages stay the default. In the dark theme, turn on optional dark pages in Graphite, Slate, or Warm charcoal—or toggle with Ctrl+Shift+9 / ⌘⇧9—and search text with Ctrl+F.</p>
           <ul class="feat-list"><li>White pages stay the default; choose Graphite, Slate, or Warm charcoal in the dark theme.</li><li>Rotate sideways scans and reorder or remove extra pages in the saved copy.</li><li>Runs locally on your device without uploading contracts.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="wathaeq-detail" data-shot-lang="ar" src="img/wathaeq-detail-ar-dark.webp" srcset="img/wathaeq-detail-ar-dark.webp 1280w, img/wathaeq-detail-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" loading="lazy" alt="Close-up of an Arabic PDF contract in Wathaeq showing the Arabic search bar, zoom controls, White page button, and optional dark page view" />
+          <img data-shot="wathaeq-detail" src="img/wathaeq-detail-en-dark.webp" srcset="img/wathaeq-detail-en-dark.webp 1280w, img/wathaeq-detail-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" loading="lazy" alt="Wathaeq showing the equipment, pricing and payment terms in a PDF agreement" />
           <figcaption>
-            <span>Zoomed Arabic search bar and PDF contract in Wathaeq with optional dark pages</span>
+            <span>Equipment and payment terms</span>
             <span class="mono">Wathaeq · 153% zoom</span>
           </figcaption>
         </figure>

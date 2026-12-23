@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shara2e7 — Build Arabic slides and present with private notes</title>
-  <meta name="description" content="Align Arabic headings and lists right to left, keep speaker notes under each slide, and present to an audience window while your notes stay private." />
+  <title>Shara2e7 — Build slides and present with private notes</title>
+  <meta name="description" content="Add notes beneath each slide. When you present, the audience sees the slide while you see your notes and a preview of what comes next." />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Shara2e7 — Build Arabic slides and present with private notes" />
-  <meta property="og:description" content="Align Arabic headings and lists right to left, keep speaker notes under each slide, and present to an audience window while your notes stay private." />
+  <meta property="og:title" content="Shara2e7 — Build slides and present with private notes" />
+  <meta property="og:description" content="Add notes beneath each slide. When you present, the audience sees the slide while you see your notes and a preview of what comes next." />
   <meta property="og:image" content="https://shara2e7.hamzalabs.dev/img/og-shara2e7-en.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://shara2e7.hamzalabs.dev/img/og-shara2e7-en.png" />
   <link rel="icon" type="image/svg+xml" href="img/shara2e7.svg" />
-  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/shara2e7-ar-light.webp" imagesrcset="img/shara2e7-ar-light.webp 1280w, img/shara2e7-ar-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
-  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/shara2e7-ar-dark.webp" imagesrcset="img/shara2e7-ar-dark.webp 1280w, img/shara2e7-ar-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="(prefers-color-scheme: light)" href="img/shara2e7-en-light.webp" imagesrcset="img/shara2e7-en-light.webp 1280w, img/shara2e7-en-light@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
+  <link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="img/shara2e7-en-dark.webp" imagesrcset="img/shara2e7-en-dark.webp 1280w, img/shara2e7-en-dark@2x.webp 2560w" imagesizes="(max-width: 960px) calc(100vw - 32px), 700px" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
   <link rel="stylesheet" href="site.css" />
 </head>
@@ -72,7 +72,7 @@
               <img src="img/wathaeq.svg" alt="" width="30" height="30" />
               <span>
                 <strong>Wathaeq</strong>
-                <span class="drop-line">Read PDFs, search in Arabic, and watermark a copy</span>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
               </span>
             </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/?lang=en">
               <img src="img/bareed.svg" alt="" width="30" height="30" />
@@ -168,7 +168,7 @@
   </header>
   <main id="main">
 
-    <section class="hero" data-arabic-claim="true">
+    <section class="hero">
       <div class="container hero-grid app-hero-grid">
         <div>
           <div class="app-hero-top">
@@ -177,8 +177,8 @@
               Presentations in Maktab · v0.1.10
             </div>
           </div>
-          <h1>Shara2e7 — Build slides right to left and present with notes.</h1>
-          <p class="hero-lead">Align Arabic headings and lists right to left, keep speaker notes under each slide, and present to an audience window while your notes stay private.</p>
+          <h1>Shara2e7 — Present slides and keep your notes private.</h1>
+          <p class="hero-lead">Add notes beneath each slide. When you present, the audience sees the slide while you see your notes and a preview of what comes next.</p>
           <div class="hero-ctas">
             <a class="btn btn-primary btn-dl" id="app-primary-dl" data-app-key="Shara2e7" href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.10/Shara2e7Setup-0.1.10-windows-x64.exe"><span><span class="btn-label">Download Shara2e7 for Windows</span> <span class="btn-size">(39.1 MB)</span></span></a>
             <a class="btn btn-secondary" href="#download">All systems</a>
@@ -188,9 +188,9 @@
 
 
         <figure class="shot-frame">
-          <img data-shot="shara2e7" data-shot-lang="ar" src="img/shara2e7-ar-dark.webp" srcset="img/shara2e7-ar-dark.webp 1280w, img/shara2e7-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Arabic right-to-left quarterly results slide deck in Shara2e7 with six slides and speaker notes" />
+          <img data-shot="shara2e7" src="img/shara2e7-en-dark.webp" srcset="img/shara2e7-en-dark.webp 1280w, img/shara2e7-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="800" fetchpriority="high" alt="Spring results slide with quarterly ridership figures and presenter notes" />
           <figcaption>
-            <span>Arabic right-to-left deck in Shara2e7 with six slides and the speaker notes bar</span>
+            <span>Spring results with speaker notes</span>
             <span class="mono"><bdi dir="ltr">Shara2e7 v0.1.10</bdi></span>
           </figcaption>
         </figure>
@@ -198,18 +198,18 @@
     </section>
 
     
-    <section class="section section-band" id="features" data-arabic-claim="true">
+    <section class="section section-band" id="features">
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">Metrics & results</span>
-          <h3>Show key figures in clean right-to-left cards</h3>
-          <p>Place headings, metric cards, and Arabic bullets starting from the right, and reorder or duplicate slides from the slide rail.</p>
+          <h3>Compare three figures on one slide</h3>
+          <p>Use a separate card for each figure. Reorder or duplicate slides from the sidebar.</p>
           <ul class="feat-list"><li>Bullets and list numbers sit on the right of Arabic text.</li><li>Hide draft slides so presentation mode skips them automatically.</li><li>Save your deck as PPTX locally without an internet connection.</li></ul>
         </div>
         <figure class="shot-frame feat-media">
-          <img data-shot="shara2e7-slide2" data-shot-lang="ar" src="img/shara2e7-slide2-ar-dark.webp" srcset="img/shara2e7-slide2-ar-dark.webp 1280w, img/shara2e7-slide2-ar-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="720" loading="lazy" alt="Arabic right-to-left evening service slide in Shara2e7 with three metric cards" />
+          <img data-shot="shara2e7-slide2" src="img/shara2e7-slide2-en-dark.webp" srcset="img/shara2e7-slide2-en-dark.webp 1280w, img/shara2e7-slide2-en-dark@2x.webp 2560w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1280" height="720" loading="lazy" alt="Evening service slide with 6,400 riders, 32% of all riders, and 80 riders per sailing" />
           <figcaption>
-            <span>Arabic right-to-left evening service metrics slide in Shara2e7</span>
+            <span>Evening service in three figures</span>
             <span class="mono">Shara2e7 · Slide 2</span>
           </figcaption>
         </figure>
@@ -443,7 +443,7 @@
                   <span class="ltr">Wathaeq · v0.1.9</span>
                 </div>
               </div>
-              <p>Read PDFs, search in Arabic, and watermark a copy</p>
+              <p>Read PDFs and watermark a copy</p>
             </a><a class="sibling-card" href="https://maktab.hamzalabs.dev/bareed/?lang=en" style="--sib-color: var(--app-bareed);">
               <div class="sibling-head">
                 <img src="img/bareed.svg" alt="" width="30" height="30" />

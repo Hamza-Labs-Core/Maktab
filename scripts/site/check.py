@@ -122,6 +122,8 @@ IMG_CHECK_JS = """async ([theme, dpr, pending2x, fileWidths]) => {
     if (shot && cur.endsWith('.webp')) {
       const okTheme = cur.endsWith('-' + theme + '.webp') || cur.endsWith('-' + theme + '@2x.webp');
       if (!okTheme) bad.push('theme:' + cur);
+      const lang = img.closest('[data-arabic-claim="true"]') ? 'ar' : document.documentElement.lang;
+      if (!cur.includes('-' + lang + '-')) bad.push('language:' + cur);
     }
     const maxW = Number(img.getAttribute('data-max-display-w') || 0);
     if (maxW && rect.width > maxW + 1) {
@@ -406,6 +408,7 @@ def serve(directory: Path):
 def check_showcase_frames(page, width, dpr, file_widths):
     """Switch all tabs and check both the frame and the actual image slot."""
     page.evaluate("document.fonts.ready")
+    lang = page.locator("html").get_attribute("lang")
     for section, selector in (("#live-stage", "#stage-img"), ("#jobs", ".job-panel:not([hidden]) .job-frame img")):
         tabs = page.locator(f"{section} [role=tab]")
         assert tabs.count() == 5
@@ -423,6 +426,7 @@ def check_showcase_frames(page, width, dpr, file_widths):
               return [[rect.width, rect.height, rect.y - top, frame.height].map(Math.round),
                       img.currentSrc.split('/').pop()];
             }""")
+            assert f"-{lang}-" in name, (section, lang, name)
             sizes.append(box)
             assert file_widths[name] >= box[0] * dpr, (name, box, dpr)
             assert abs(box[1] - box[0] * 5 / 8) <= 1, (section, box)
@@ -529,7 +533,7 @@ def browser_checks() -> None:
 
                 # Interactive 2x srcset + always-Arabic toggle check on home at 1440@2x
                 if width == 1440 and dpr == 2:
-                    # Both languages keep the complete Arabic invoice grid after a theme change.
+                    # The invoice grid follows the page language through a theme change.
                     for lang in ("ar", "en"):
                         page.goto(f"{suite_base}/?lang={lang}&theme=dark", wait_until="load")
                         page.click('[data-job="sales"]')
@@ -539,7 +543,7 @@ def browser_checks() -> None:
                                 page.click("#theme-toggle")
                             invoice.evaluate("img => img.decode()")
                             src = invoice.evaluate("img => img.currentSrc")
-                            assert src.endswith(f"/jadawel-hijri-detail-ar-{mode}@2x.webp"), src
+                            assert src.endswith(f"/jadawel-hijri-detail-{lang}-{mode}@2x.webp"), src
                             assert file_widths[src.split("/")[-1]] == 2628, src
                         page.click('[data-job="approval"]')
                         diagram = page.locator('[data-job-panel="approval"] img[data-shot]')
