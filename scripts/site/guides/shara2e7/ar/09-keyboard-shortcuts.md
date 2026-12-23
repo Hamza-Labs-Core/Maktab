@@ -29,7 +29,11 @@
 | --- | --- |
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd>، <kbd>Ctrl+Shift+Z</kbd> | إعادة |
-| <kbd>Ctrl+V</kbd> | لصق صورة |
+| <kbd>Ctrl+C</kbd>، <kbd>Ctrl+X</kbd>، <kbd>Ctrl+V</kbd> | نسخ العناصر أو الشرائح المحددة، قصها، لصقها |
+| <kbd>Ctrl+Shift+V</kbd> | اللصق بألوان الشريحة الحالية وخطها |
+| <kbd>Ctrl+D</kbd> | تكرار العناصر أو الشرائح المحددة |
+| <kbd>Ctrl+A</kbd> | تحديد كل عناصر الشريحة |
+| <kbd>Ctrl+G</kbd>، <kbd>Ctrl+Shift+G</kbd> | تجميع، فك التجميع |
 | <kbd>Ctrl+S</kbd> | حفظ |
 | <kbd>Ctrl+Shift+S</kbd>، <kbd>F12</kbd> | حفظ باسم |
 | <kbd>Enter</kbd> | تأكيد مربع الحفظ |
