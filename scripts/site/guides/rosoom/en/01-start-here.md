@@ -13,7 +13,7 @@ Rosoom always opens in Arabic and in the light appearance. To change either, see
 The **Open** dialog offers these files: `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx` and `.odg`.
 
 - Most `.drawio` diagrams open for editing.
-- A drawing that Rosoom can show but not edit, such as an SVG file, a Visio drawing or a `.drawio` file with a locked shape, opens **view only**. A line at the top says: *View only: this diagram has parts Rosoom cannot edit.* You can zoom, change page and open another file, but you cannot change or save the drawing. See [A file opens view only](11-fixing-problems.md#a-file-opens-view-only).
+- A drawing that Rosoom can show but not edit, such as an SVG file, a Visio drawing or a `.drawio` file with a locked shape, opens **view only**. A line at the top says: *View only: this diagram has parts Rosoom cannot edit.* You can zoom, change page and open another file, but you cannot change or save the drawing. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).
 
 ## The window
 

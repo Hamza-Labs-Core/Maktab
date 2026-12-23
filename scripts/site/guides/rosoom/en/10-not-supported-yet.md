@@ -4,7 +4,7 @@ Rosoom does not have these features in this version.
 
 - **Save into the file you opened.** Each save makes a new file.
 - **Save as another file type.** Saving writes `.drawio` only. SVG and PNG are for export. See [Open and save](02-open-and-save.md).
-- **Edit or save a view-only drawing.** SVG files, Visio drawings and some `.drawio` files open to look at only. See [A file opens view only](11-fixing-problems.md#a-file-opens-view-only).
+- **Edit or save a view-only drawing.** SVG files, Visio drawings and some `.drawio` files open to look at only. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).
 - **Open `.fodg` files.** The **Open** dialog does not offer them.
 - **Print, or export to PDF.**
 - **Open a file larger than 80 MB, or make more than 64 pages.**

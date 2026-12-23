@@ -10,8 +10,16 @@ Shara2e7 looks for a new version by itself. You can also check at any time.
 
 - With unsaved changes in any window, Shara2e7 asks whether to save first. **Cancel** in any window keeps them all open.
 - While the check runs, click **Cancel** in the bar to stop it.
-- While the update installs, you cannot edit. After it, every presentation you had open comes back at the same place.
+- While the update installs, you cannot edit.
 - To close the bar, click **Dismiss update notice**.
+
+### Your presentations after an update
+
+Shara2e7 closes all its windows to update. Then it opens every saved presentation again, at the same slide, zoom and position. This works when you update from version 0.1.16 or later.
+
+- Changes you chose not to save are lost. The presentation comes back as you last saved it.
+- A new presentation that you never saved does not come back.
+- If you moved or deleted a file in the meantime, a line says **Could not open “name”, which was open before the update.** Open it from its new place.
 
 ## Remove Shara2e7
 

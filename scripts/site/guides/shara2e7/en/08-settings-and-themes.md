@@ -12,9 +12,9 @@ The language of the interface does not change the direction of a paragraph. Set 
 
 Click **Appearance** in the title bar to switch between the light and the dark theme. Shara2e7 does not remember this choice. It starts in the light theme.
 
-In the dark theme, a slide that has no background of its own appears on a dark page while you edit. Slides with a background keep their colours. To see the page in white, click **White page** in the toolbar or press <kbd>Ctrl+Shift+9</kbd>. **Dark page** brings it back. Shara2e7 remembers this choice.
+In the dark theme, a slide that has no background of its own appears on a dark page while you edit, and so does its thumbnail in the slides pane. The dark page is on from the start. Slides with a background keep their colours. To see the page and the thumbnails in white, click **White page** in the toolbar or press <kbd>Ctrl+Shift+9</kbd>. **Dark page** brings it back. Shara2e7 remembers this choice.
 
-The dark page is only for editing. The show, the thumbnails, saved files and exports always use the real colours.
+The dark page is only for editing. The show, saved files and exports always use the real colours, and so does the preview of the next slide in the presenter view.
 
 ## Slides pane
 
