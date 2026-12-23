@@ -21,20 +21,20 @@
       }
     },
     "Jadawel": {
-      "tag": "v0.1.19",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.19/SHA256SUMS.txt",
+      "tag": "v0.1.20",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.20/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.19/JadawelSetup-0.1.19-windows-x64.exe",
-          "bytes": 40248248
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.20/JadawelSetup-0.1.20-windows-x64.exe",
+          "bytes": 40457144
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.19/Jadawel-0.1.19-macos-arm64.tar.gz",
-          "bytes": 17661169
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.20/Jadawel-0.1.20-macos-arm64.tar.gz",
+          "bytes": 17836822
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.19/Jadawel-0.1.19-linux-x64.tar.gz",
-          "bytes": 20993688
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.20/Jadawel-0.1.20-linux-x64.tar.gz",
+          "bytes": 21186728
         }
       }
     },
