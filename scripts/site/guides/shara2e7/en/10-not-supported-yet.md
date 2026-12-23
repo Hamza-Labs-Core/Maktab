@@ -4,16 +4,16 @@ These things do not work in this version of Shara2e7.
 
 ## Files
 
-- **Everything of the original in the saved file.** A saved file loses layouts, themes, fonts, animations, comments and more. Shara2e7 lists them before it saves. Read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses) before you work on a file that matters.
+- **Macros in the saved file.** A saved file does not hold them. See [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
 - **Saving in formats other than `.pptx`.** You can open `.pptx` and `.odp` files. You can save only `.pptx`.
 - **Files over 32 MB.** They do not open.
 - **More than 512 slides.** Such a presentation opens for reading only.
 
 ## Slides
 
-- **The parts of a slide that opens as a picture.** An OpenDocument slide, or a PowerPoint slide with content the editor does not hold, is one picture. You cannot change its parts one by one, here or in the saved file.
-- **Charts, SmartArt, video and sound.** A slide that holds them opens as one picture. You cannot change them here.
-- **Animations and transitions between slides.** The show goes from one slide to the next without them, and a saved file does not hold them.
+- **The parts of a slide that opens as a picture.** Every OpenDocument slide is one picture. You cannot change its parts one by one, here or in the saved file.
+- **The inside of charts, SmartArt, video and sound.** You can move, resize, copy and delete them. You cannot change what is in them, and video and sound do not play.
+- **Animations and transitions between slides.** The show goes from one slide to the next without them. They stay in the saved file, except [a few](07-save-and-export.md#what-a-saved-file-loses).
 
 ## Objects
 
@@ -22,7 +22,7 @@ These things do not work in this version of Shara2e7.
 
 ## Text
 
-- **Find and Replace.** There is no search in the presentation.
+- **Finding text on a slide that opened as a picture.** The search finds only its notes.
 - **Formatting a part of the text.** Bold, the colour and the other text settings apply to all the text of an object.
 - **Formatting text in a table.**
 

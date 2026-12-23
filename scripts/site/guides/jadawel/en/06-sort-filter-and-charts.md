@@ -3,7 +3,7 @@
 ## Sort and filter
 
 1. Select the cells to sort or filter. Include the header row. One click in a column is enough: Jadawel uses the block of filled cells around it.
-2. Press <kbd>Ctrl+Shift+L</kbd>, choose **Filter** on the toolbar, or run **Sort and filter** from the command field.
+2. Press <kbd>Ctrl+Shift+L</kbd>, choose **Sort and filter** on the toolbar, or run **Sort and filter** from the command field.
 
 The **Sort and filter** dialog opens. Its title shows the column and the rows it covers, for example `Region · A2–A4`.
 
@@ -25,7 +25,7 @@ The dialog lists the values of the column. The ticked values stay visible.
 - A column with many values has more than one page. Choose **Previous page** or **Next page**.
 - Choose **Apply**.
 
-The toolbar button then reads **Filtered**. To end the filter, open the dialog and choose **Clear filter**.
+The toolbar button stays highlighted while a filter is on. To end the filter, open the dialog and choose **Clear filter**.
 
 With the keyboard: use the arrow keys to move through the values, <kbd>Space</kbd> to tick or untick, and <kbd>Enter</kbd> to apply.
 
@@ -36,7 +36,7 @@ If the sheet already has an Excel filter rule that Jadawel cannot edit, the dial
 ## Insert a chart
 
 1. Select a header row, a column of labels, and one or more columns of numbers. For example, a column of months and a column of sales, with a heading above each.
-2. Press <kbd>Alt+F1</kbd>, choose **Chart** on the toolbar, or run **Insert chart** from the command field.
+2. Press <kbd>Alt+F1</kbd>, choose **Insert chart** on the toolbar, or run **Insert chart** from the command field.
 3. Choose **Column**, **Line**, **Pie** or **Area**.
 4. Choose **Cancel** to close without a chart.
 

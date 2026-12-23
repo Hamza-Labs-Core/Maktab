@@ -42,7 +42,7 @@ You can still read and show the slides. To edit, make the file smaller, or use t
 
 ## Something is missing in the saved file
 
-A saved file does not hold everything the original had. Go back to the original file, and read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
+Macros, digital signatures and the content of slides that opened as pictures are not in a saved file. Go back to the original file, and read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
 
 ## A slide does not show
 

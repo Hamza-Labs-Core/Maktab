@@ -25,7 +25,7 @@ Choose **Align left**, **Align center** or **Align right** on the toolbar. In th
 | Hijri date | `46071` | `1447-09-01` |
 | Gregorian date | `46071` | `2026-02-18` |
 
-Quick buttons on the toolbar: **Hijri date** applies the Hijri date format. **SAR** applies the Saudi riyal format.
+Quick buttons on the toolbar: **Hijri date** applies the Hijri date format. **Saudi riyal** applies the Saudi riyal format.
 
 When a cell has a format that is not in the list, the number format box in the inspector shows **Custom**. The format stays as it is.
 
