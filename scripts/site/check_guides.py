@@ -270,21 +270,21 @@ OVERFLOW_JS = """() => {
 }"""
 
 
-def check_browser(slug: str, folder: Path, shots: Path) -> str:
-    """Open every page of one guide. Each app runs in its own process."""
+def check_browser(slug: str, folder: Path, shots: Path) -> list[tuple]:
+    """Open every page of one guide. Each app runs in its own process. Returns the pages that are too wide."""
     from check import CONTRAST_JS, MOBILE_LAYOUT_JS, REPO, serve
     axe = Path(os.environ.get("AXE_PATH") or REPO / "node_modules/axe-core/axe.min.js")
     guide = guides.load(slug)
     longest = max(guide.pages["en"], key=lambda p: len(p.sections())).slug
     server, base = serve(folder)
     # The first size of each group is checked in full, the others for overflow only.
-    groups = (((1440, 900), 1200, 1161, 1024, 768), ((390, 844), 320))
+    groups = (((1440, 900), 1276, 1200, 1024, 768), ((390, 844), 320))
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             ctx = browser.new_context(color_scheme="dark", reduced_motion="reduce")
             page = ctx.new_page()
-            errors, outside = [], []
+            errors, outside, too_wide = [], [], []
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
             page.on("request", lambda r: None if r.url.startswith("http://127.0.0.1:") else outside.append(r.url))
@@ -309,8 +309,8 @@ def check_browser(slug: str, folder: Path, shots: Path) -> str:
                         assert not page.evaluate(MOBILE_LAYOUT_JS), where
                         for width in (size[0], *others):
                             page.set_viewport_size({"width": width, "height": size[1]})
-                            wide = page.evaluate(OVERFLOW_JS)
-                            assert not wide, (slug, lang, name, f"{width}px window", wide)
+                            if wide := page.evaluate(OVERFLOW_JS):
+                                too_wide.append((slug, lang, name or "contents", f"{width}px window", wide))
             page.set_viewport_size({"width": 1440, "height": 900})
             assert not errors, (slug, errors)
             check_behavior(page, slug, guide, base)
@@ -318,7 +318,7 @@ def check_browser(slug: str, folder: Path, shots: Path) -> str:
             browser.close()
     finally:
         server.shutdown()
-    return slug
+    return too_wide
 
 
 def check_behavior(page, slug: str, guide: guides.Guide, base: str) -> None:
@@ -376,8 +376,14 @@ def main() -> None:
         shots = guides.HERE.parents[1] / "shots"
         shots.mkdir(exist_ok=True)
         with ProcessPoolExecutor(3) as pool:
-            for done in [pool.submit(check_browser, slug, folder, shots) for slug, folder in sites.items()]:
-                print("Guide works in the browser:", done.result(), flush=True)
+            jobs = {slug: pool.submit(check_browser, slug, folder, shots) for slug, folder in sites.items()}
+            too_wide = []
+            for slug, job in jobs.items():
+                found = job.result()
+                too_wide += found
+                print("Guide is too wide:" if found else "Guide works in the browser:", slug, flush=True)
+        # All of them at once, so one run is enough to fix them.
+        assert not too_wide, "pages wider than the window:\n" + "\n".join(" | ".join(row) for row in too_wide)
     print("GUIDE CHECKS PASSED")
 
 
