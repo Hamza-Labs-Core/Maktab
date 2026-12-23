@@ -348,6 +348,7 @@ impl<B: OpfsBackend> OfflineJournal for IndexedDbOpfsJournal<B> {
             max_engine_clock: rec.max_engine_clock,
             writer_lease: rec.writer_lease,
             lease_fence: rec.lease_fence,
+            checkpoint_lsn: rec.checkpoint_lsn,
             committed_checkpoint,
             remote_tail,
             outbox,

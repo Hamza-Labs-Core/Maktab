@@ -3586,3 +3586,135 @@ fn yrs_superseded_delete_replay_stays_isolated() {
         "server MUST reject replayed Yrs delete with DuplicateConflict"
     );
 }
+
+fn review_loss_room() -> (Harness, EntityId) {
+    let mut h = Harness::new(0x656590, Codec::YrsV1, 2);
+    let p = h.next_node_id();
+    let a = h.origin_for(0, ActionSource::UserEdit);
+    h.clients[0]
+        .client
+        .as_mut()
+        .unwrap()
+        .apply_local_edit(
+            a,
+            Intent::CreateNode {
+                id: p,
+                parent: None,
+                index: None,
+                node_kind: "paragraph".into(),
+                attrs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    h.reach_quiet_point_and_assert(0, true);
+
+    (h, p)
+}
+
+#[test]
+fn review_loss_missing_tail_reopens_at_proven_checkpoint_and_resyncs() {
+    let (mut h, p) = review_loss_room();
+    h.clients[1]
+        .client
+        .as_mut()
+        .unwrap()
+        .persist_local_checkpoint()
+        .unwrap();
+    let origin = h.origin_for(0, ActionSource::UserEdit);
+    h.clients[0]
+        .client
+        .as_mut()
+        .unwrap()
+        .apply_local_edit(
+            origin,
+            Intent::TextInsert {
+                target: p,
+                pos: 0,
+                text: "word".into(),
+            },
+        )
+        .unwrap();
+    h.reach_quiet_point_and_assert(1, true);
+    assert_eq!(h.clients[1].client.as_ref().unwrap().committed_lsn(), 2);
+    assert_eq!(
+        rusqlite::Connection::open(&h.clients[1].db_path)
+            .unwrap()
+            .execute("DELETE FROM journal_remote_tail WHERE lsn = 2", [])
+            .unwrap(),
+        1
+    );
+    h.restart_client(1);
+    assert_eq!(h.clients[1].client.as_ref().unwrap().committed_lsn(), 1);
+    h.reach_quiet_point_and_assert(2, true);
+    assert_eq!(
+        h.clients[1]
+            .client
+            .as_ref()
+            .unwrap()
+            .project_committed()
+            .unwrap()
+            .plain_text(p)
+            .as_deref(),
+        Some("word")
+    );
+}
+
+#[test]
+fn review_loss_recovery_quota_retry_retains_hidden_edit() {
+    let (mut h, p) = review_loss_room();
+    h.disconnect_client(1);
+    let del = h.origin_for(1, ActionSource::UserEdit);
+    h.clients[1]
+        .client
+        .as_mut()
+        .unwrap()
+        .apply_local_edit(del, Intent::DeleteNode { id: p })
+        .unwrap();
+    let origin = h.origin_for(0, ActionSource::UserEdit);
+    let edit = h.clients[0]
+        .client
+        .as_mut()
+        .unwrap()
+        .apply_local_edit(
+            origin,
+            Intent::TextInsert {
+                target: p,
+                pos: 0,
+                text: "word".into(),
+            },
+        )
+        .unwrap();
+    h.reach_quiet_point_and_assert(1, false);
+    h.connect_client(1);
+    h.pump_client(1, false);
+    let queued = h.clients[0]
+        .socket
+        .as_mut()
+        .unwrap()
+        .flush_room_queue(&mut h.room);
+    let c = h.clients[0].client.as_mut().unwrap();
+    c.journal_mut().set_quota_bytes(Some(0));
+    let mut failure = None;
+    for msg in queued {
+        if let WsMessage::Binary(b) = msg {
+            if let Err(e) = c.on_server_binary(&b, 5000, false) {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    assert_eq!(failure, Some(JournalError::QuotaExhausted));
+    assert_eq!(c.committed_lsn(), 2);
+    c.journal_mut().set_quota_bytes(None);
+    h.connect_client(0);
+    h.pump_client(0, false);
+    let c = h.clients[0].client.as_ref().unwrap();
+    assert_eq!(c.committed_lsn(), 3);
+    assert_eq!(c.save_status(), SaveStatus::RecoveryRequired);
+    assert!(c
+        .last_recovery_branch()
+        .unwrap()
+        .unsent_outbox
+        .iter()
+        .any(|e| e.op_id == edit.op_id && e.raw == edit.raw));
+}

@@ -251,7 +251,8 @@ impl<J: OfflineJournal> SyncClient<J> {
         let loaded = journal.load_doc(scope)?;
 
         let mut epoch = initial_epoch;
-        let mut committed_lsn = 0u64;
+        let mut stored_lsn = 0u64;
+        let mut checkpoint_lsn = 0u64;
         let mut outbox = Vec::new();
         let mut remote_tail = Vec::new();
         let mut committed_cp = None;
@@ -262,7 +263,10 @@ impl<J: OfflineJournal> SyncClient<J> {
                 revoked = true;
             }
             epoch = doc.epoch.max(1);
-            committed_lsn = doc.committed_lsn;
+            stored_lsn = doc.committed_lsn;
+            if doc.committed_checkpoint.is_some() {
+                checkpoint_lsn = doc.checkpoint_lsn.ok_or(JournalError::CorruptStorage)?;
+            }
             if doc.peer == lease.peer() {
                 lease.sync_min_counter(doc.peer_counter);
             }
@@ -291,18 +295,13 @@ impl<J: OfflineJournal> SyncClient<J> {
             dropped_remote_changes =
                 dropped_remote_changes.saturating_add(committed_engine.dropped_waiting_changes());
         }
-        let has_installed_snapshot = committed_cp.is_some() || committed_lsn > 0;
 
         // 2. Replay contiguous remote tail onto committed mirror using a disposable probe so
         //    failed OR pending CRDT imports never advance `committed_lsn` or mutate state.
         let mut seen_committed_ops: BTreeMap<OperationId, Digest> = BTreeMap::new();
-        let tail_base_lsn = remote_tail
-            .iter()
-            .filter(|r| r.epoch == epoch)
-            .map(|r| r.lsn)
-            .min()
-            .map_or(committed_lsn, |first| first.saturating_sub(1));
-        let mut applied_lsn = tail_base_lsn;
+        // Neither the metadata cursor nor the first surviving row proves that
+        // earlier rows were applied. HELLO may advertise only a verified prefix.
+        let mut applied_lsn = checkpoint_lsn;
         for row in &remote_tail {
             if row.epoch != epoch {
                 continue;
@@ -325,7 +324,11 @@ impl<J: OfflineJournal> SyncClient<J> {
                 }
             }
         }
-        committed_lsn = applied_lsn;
+        if stored_lsn > applied_lsn && dropped_remote_changes == 0 {
+            dropped_remote_changes = 1;
+        }
+        let committed_lsn = applied_lsn;
+        let has_installed_snapshot = committed_cp.is_some() || committed_lsn > 0;
 
         // 2b. Reconcile local outbox against durable committed state on startup (covers a crash
         //     between committing a remote echo/checkpoint and pruning the matching outbox row).
@@ -1473,6 +1476,7 @@ impl<J: OfflineJournal> SyncClient<J> {
                 let mut e3_pre_delete_cp: Option<Checkpoint> = None;
                 let mut e3_order1_hidden: Option<(OutboxEntry, Checkpoint)> = None;
                 let mut post_clock_for_local: u64 = 0;
+                let mut retire_recent = BTreeSet::new();
 
                 if need_e3_check {
                     let before_doc = self
@@ -1517,8 +1521,7 @@ impl<J: OfflineJournal> SyncClient<J> {
                         // Order 2: Remote delete arrived AFTER our local edit settled, and the
                         // remote deleter's `offer.base` did NOT include our edit's clock!
                         if pair.offer.peer != self.lease.peer() {
-                            let mut retained_recent = VecDeque::new();
-                            while let Some(tracked) = self.recent_local_edits.pop_front() {
+                            for tracked in &self.recent_local_edits {
                                 let hit = tracked.targets.iter().any(|t| removed_nodes.contains(t));
                                 if hit {
                                     let base_clk = self
@@ -1526,13 +1529,11 @@ impl<J: OfflineJournal> SyncClient<J> {
                                         .peer_clock_in_stamp(&pair.offer.base, tracked.entry.peer)
                                         .unwrap_or(0);
                                     if base_clk < tracked.post_clock {
-                                        e3_order2_hidden.push(tracked.entry);
+                                        e3_order2_hidden.push(tracked.entry.clone());
                                     }
-                                } else {
-                                    retained_recent.push_back(tracked);
+                                    retire_recent.insert(tracked.entry.op_id);
                                 }
                             }
-                            self.recent_local_edits = retained_recent;
                             if !e3_order2_hidden.is_empty() && e3_pre_delete_cp.is_none() {
                                 e3_pre_delete_cp = self.committed_engine.checkpoint(Cut::Full).ok();
                             }
@@ -1547,7 +1548,8 @@ impl<J: OfflineJournal> SyncClient<J> {
                             if targets.iter().any(|t| !after_doc.nodes.contains_key(t)) {
                                 let base_cp = self
                                     .shadowed_base_checkpoints
-                                    .remove(&entry.op_id)
+                                    .get(&entry.op_id)
+                                    .cloned()
                                     .or_else(|| self.committed_engine.checkpoint(Cut::Full).ok())
                                     .ok_or(JournalError::CorruptStorage)?;
                                 e3_order1_hidden = Some((entry.clone(), base_cp));
@@ -1575,6 +1577,12 @@ impl<J: OfflineJournal> SyncClient<J> {
                     )?;
                 }
 
+                // A failed recovery write must leave all evidence for redelivery.
+                // Once durable, avoid a second branch if the tail write fails.
+                if !retire_recent.is_empty() {
+                    self.recent_local_edits
+                        .retain(|t| !retire_recent.contains(&t.entry.op_id));
+                }
                 let row = CommittedRemoteRow {
                     lsn,
                     epoch: pair.epoch,

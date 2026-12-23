@@ -589,6 +589,7 @@ impl OfflineJournal for SqliteJournal {
             max_engine_clock: clock_i.max(0) as u64,
             writer_lease,
             lease_fence: fence_i.max(0) as u64,
+            checkpoint_lsn: cp_lsn_i.and_then(|lsn| u64::try_from(lsn).ok()),
             committed_checkpoint,
             remote_tail,
             outbox,

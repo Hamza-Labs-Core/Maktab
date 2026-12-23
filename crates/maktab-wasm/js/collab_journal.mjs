@@ -42,6 +42,15 @@ export class JournalError extends Error {
   }
 }
 
+// Compare the JSON that would actually be persisted, independent of object key order.
+function canonicalEntry(entry) {
+  return JSON.stringify(entry, (_, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value
+  );
+}
+
 function scopeKeyOf(scope) {
   return `${scope.accountId}|${scope.region}|${scope.docId}`;
 }
@@ -777,7 +786,22 @@ export class BrowserIndexedDbOpfsJournal {
     }
   }
 
+  // The caller holds the document writer and shared GC locks. Decrypt outside
+  // the write transaction because WebCrypto can outlive an IndexedDB transaction.
+  async _checkOutboxRetry(scope, entry) {
+    const tx = this.db.transaction(["outbox"], "readonly");
+    const row = await idbReq(tx.objectStore("outbox").get([scopeKeyOf(scope), entry.opId]));
+    if (!row) return null;
+    const sealed = await this._readBlob(row.objRef);
+    const plain = await openBlob(this.cryptoKey, scope, row.epoch, "outbox", row.localSeq, sealed);
+    if (canonicalEntry(JSON.parse(new TextDecoder().decode(plain))) !== canonicalEntry(entry)) {
+      throw new JournalError("DuplicateConflict", "operation ID already has different content");
+    }
+    return row.objRef;
+  }
+
   async appendOutboxAtomic(scope, entry, peerCounter, maxEngineClock) {
+    entry = structuredClone(entry);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       // B4: Check current epoch & peer before mutating. If an epoch reset already committed
@@ -789,6 +813,9 @@ export class BrowserIndexedDbOpfsJournal {
       const peekDoc = await idbReq(peekTx.objectStore("docs").get(scopeKey));
       await peekDone;
       this._verifyFencedInTx(peekDoc, scopeKey);
+
+      const prior = await this._checkOutboxRetry(scope, entry);
+      if (prior) return prior;
 
       // D7: Use the explicit `peerInitialized` flag — NEVER infer it from `epoch > 1`, so a
       // brand-new browser joining an already-reset epoch-2+ document binds its assigned peer
@@ -888,7 +915,7 @@ export class BrowserIndexedDbOpfsJournal {
       doc.peerCounter = Math.max(doc.peerCounter || 0, peerCounter);
       doc.maxEngineClock = Math.max(doc.maxEngineClock || 0, maxEngineClock);
       docs.put(doc);
-      outbox.put({
+      outbox.add({
         scopeKey,
         opId: entry.opId,
         epoch: entry.epoch,
@@ -912,6 +939,7 @@ export class BrowserIndexedDbOpfsJournal {
     peerCounter,
     maxEngineClock
   ) {
+    indexedEntries = structuredClone(indexedEntries);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       const rtx = this.db.transaction(["docs", "recovery_reapplies"], "readonly");
@@ -925,6 +953,14 @@ export class BrowserIndexedDbOpfsJournal {
       this._verifyFencedInTx(peekDoc, scopeKey);
 
       const existingMap = new Map(existingRows.map((r) => [r.intentIndex, r.opId]));
+      const byId = new Map();
+      for (const { entry } of indexedEntries) {
+        const prior = byId.get(entry.opId);
+        if (prior && canonicalEntry(prior.entry) !== canonicalEntry(entry)) {
+          throw new JournalError("DuplicateConflict", "conflicting operations in recovery selection");
+        }
+        if (!prior) byId.set(entry.opId, { entry, ref: await this._checkOutboxRetry(scope, entry) });
+      }
       const seenInCall = new Set();
       const prepared = [];
       for (const item of indexedEntries) {
@@ -937,6 +973,11 @@ export class BrowserIndexedDbOpfsJournal {
           });
         } else {
           const entry = item.entry;
+          const known = byId.get(entry.opId);
+          if (known.ref) {
+            prepared.push({ intentIndex: item.intentIndex, entry, reuse: true });
+            continue;
+          }
           const plain = new TextEncoder().encode(JSON.stringify(entry));
           const sealed = await sealBlob(
             this.cryptoKey,
@@ -947,6 +988,7 @@ export class BrowserIndexedDbOpfsJournal {
             plain
           );
           const objRef = await this._writeBlob(this._allocFileName("outbox"), sealed);
+          known.ref = objRef;
           prepared.push({ intentIndex: item.intentIndex, entry, objRef });
         }
       }
@@ -995,13 +1037,15 @@ export class BrowserIndexedDbOpfsJournal {
         doc.peer = entry.peer;
         doc.peerInitialized = true;
         maxCounter = Math.max(maxCounter, entry.peerCounter || 0);
-        outbox.put({
-          scopeKey,
-          opId: entry.opId,
-          epoch: entry.epoch,
-          localSeq: entry.localSeq,
-          objRef: item.objRef,
-        });
+        if (!item.reuse) {
+          outbox.add({
+            scopeKey,
+            opId: entry.opId,
+            epoch: entry.epoch,
+            localSeq: entry.localSeq,
+            objRef: item.objRef,
+          });
+        }
         reapplies.add({
           scopeKey,
           branchId,
@@ -1144,8 +1188,29 @@ export class BrowserIndexedDbOpfsJournal {
 
   async commitEpochResetAtomic(scope, branch, newEpoch, newFloorLsn, newPeer, newCheckpoint) {
     const scopeKey = scopeKeyOf(scope);
+    branch = structuredClone(branch);
+    newCheckpoint = structuredClone(newCheckpoint);
     return this._withDocMutationLock(scopeKey, async () => {
-      const capturedOpIds = new Set((branch.unsentOutbox || []).map((e) => e.opId));
+      // Reject a delayed retry before staging any immutable objects. Check again
+      // inside the transaction that publishes the new checkpoint and clears rows.
+      const validReset = doc =>
+        branch.oldEpoch === doc.epoch && branch.newEpoch === newEpoch &&
+        newCheckpoint.epoch === newEpoch && Number.isSafeInteger(newEpoch) &&
+        newEpoch > doc.epoch && Number.isSafeInteger(newFloorLsn) &&
+        newFloorLsn >= doc.committedLsn;
+      const peek = this.db.transaction(["docs"], "readonly");
+      const current = await idbReq(peek.objectStore("docs").get(scopeKey));
+      this._verifyFencedInTx(current, scopeKey);
+      if (!validReset(current)) {
+        throw new JournalError("StaleEpoch", "reset does not advance the current document");
+      }
+      const captured = new Map();
+      for (const entry of branch.unsentOutbox || []) {
+        if (captured.has(entry.opId)) {
+          throw new JournalError("OutboxCoverageMismatch", "duplicate operation in recovery branch");
+        }
+        captured.set(entry.opId, await this._checkOutboxRetry(scope, entry));
+      }
       const branchPlain = new TextEncoder().encode(JSON.stringify(branch));
       const branchSealed = await sealBlob(
         this.cryptoKey,
@@ -1187,6 +1252,11 @@ export class BrowserIndexedDbOpfsJournal {
       const doc = await idbReq(docs.get(scopeKey));
       this._verifyFencedInTx(doc, scopeKey);
 
+      if (!validReset(doc)) {
+        tx.abort();
+        throw new JournalError("StaleEpoch", "reset does not advance the current document");
+      }
+
       // C1: Reject colliding recovery branchId instead of silently overwriting an earlier branch.
       const existingBranch = await idbReq(branches.get([scopeKey, branch.branchId]));
       if (existingBranch) {
@@ -1198,7 +1268,7 @@ export class BrowserIndexedDbOpfsJournal {
       // before deleting anything! If a concurrent/uncaptured edit exists, abort cleanly.
       const outRows = await idbReq(outbox.index("byScope").getAll(scopeKey));
       for (const row of outRows) {
-        if (row.epoch <= branch.oldEpoch && !capturedOpIds.has(row.opId)) {
+        if (row.epoch <= branch.oldEpoch && captured.get(row.opId)?.path !== row.objRef.path) {
           tx.abort();
           throw new JournalError(
             "OutboxCoverageMismatch",

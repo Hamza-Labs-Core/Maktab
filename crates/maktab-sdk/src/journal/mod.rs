@@ -235,6 +235,8 @@ pub struct DurableDocState {
     pub max_engine_clock: u64,
     pub writer_lease: Option<Uuid>,
     pub lease_fence: u64,
+    /// Log position authenticated with the checkpoint, independent of the tail cursor.
+    pub checkpoint_lsn: Option<u64>,
     pub committed_checkpoint: Option<Checkpoint>,
     pub remote_tail: Vec<CommittedRemoteRow>,
     pub outbox: Vec<OutboxEntry>,

@@ -1624,3 +1624,53 @@ test(
     }
   }
 );
+
+for (const backend of ["opfs", "indexeddb-blobs"]) {
+  for (const scenario of ["incomplete branch", "append collision", "reapply collision", "late reset"]) {
+    test(`review loss: ${scenario} on ${backend}`, async t => {
+      const origin = await serveHarness(t);
+      const browser = await chromium.launch();
+      t.after(() => browser.close());
+      const page = await browser.newPage();
+      await page.goto(origin);
+      await page.evaluate(() => (window as any).spawnWorker("review"));
+      const scope = { accountId: "fixture", region: "me-ksa", docId: "note" };
+      const call = (op: string, args: Record<string, unknown> = {}) =>
+        page.evaluate(({ op, args }) => (window as any).callWorker("review", op, args),
+          { op, args: { scope, ...args } });
+      const ok = async (op: string, args: Record<string, unknown> = {}) => {
+        const reply = await call(op, args);
+        assert.equal(reply.ok, true, JSON.stringify(reply.error));
+        return reply.result;
+      };
+      await ok("open", { key: Array(32).fill(7), options: { forceBackend: backend } });
+      await ok("acquireLease", { leaseId: "writer" });
+      const entry = { epoch: 1, peer: 7, peerCounter: 1, localSeq: 1, opId: "one", text: "kept" };
+      const counters = { peerCounter: 1, maxEngineClock: 1 };
+      await ok("appendOutbox", { entry, ...counters });
+      await ok("appendOutbox", { entry, ...counters });
+      const reset = { branch: { branchId: "branch", oldEpoch: 1, newEpoch: 2, createdAtMs: 1,
+        unsentOutbox: [entry] }, newEpoch: 2, newFloorLsn: 10, newPeer: 8,
+        newCheckpoint: { epoch: 2, snapshot: "new", pending: null } };
+      if (scenario === "late reset") {
+        await ok("commitEpochReset", reset);
+        await ok("saveCheckpoint", { atLsn: 15, checkpoint: { epoch: 2, snapshot: "latest" } });
+        await ok("appendOutbox", { entry: { ...entry, epoch: 2, peer: 8, opId: "two" }, ...counters });
+      }
+      const before = await ok("loadDoc");
+      const changed = { ...entry, text: "different" };
+      const result = scenario === "append collision"
+        ? await call("appendOutbox", { entry: changed, ...counters })
+        : scenario === "reapply collision"
+          ? await call("reapplyRecoverySelection", { branchId: "prior", ...counters,
+              indexedEntries: [{ intentIndex: 0, entry: changed }] })
+          : await call("commitEpochReset", { ...reset, branch: { ...reset.branch,
+              branchId: "delayed", unsentOutbox: scenario === "late reset" ? [entry] : [{ opId: "one" }] } });
+      await ok("gcOrphans");
+      const after = await ok("loadDoc");
+      assert.equal(result.ok, false, "must refuse a stale or conflicting write");
+      assert.equal(result.error.code, scenario === "late reset" ? "StaleEpoch" : "DuplicateConflict");
+      assert.deepEqual(after, before, "the original payload and cursor must survive GC");
+    });
+  }
+}
