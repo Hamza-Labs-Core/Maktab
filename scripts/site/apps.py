@@ -1729,7 +1729,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يوجد مثبّت واحد لكل التطبيقات الستة؟", "Is there one installer for all six apps?", False)}</summary>
-            <div class="faq-body">{tr("لكل تطبيق ملف تثبيت مستقل.", "Each app has its own installer.", False)}</div>
+            <div class="faq-body">{tr("نعم على Windows: يثبّت برنامج التثبيت الواحد التطبيقات التي تختارها ويحدّث الموجود منها. ولكل تطبيق أيضًا ملف تنزيل مستقل على Windows وmacOS وLinux.", "Yes, on Windows: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download for Windows, macOS, and Linux.", False)} <a href="{ctx.downloads_href}">{tr("صفحة التنزيل", "Download page", False)}</a></div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل يمكنني تجربة «مكتب على الويب» الآن؟", "Can I use Maktab on the web now?", False)}</summary>
@@ -1825,10 +1825,10 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
       <div class="container">
         <div class="setup-banner" id="setup-banner" hidden>
           <div>
-            <h2>{tr("مثبّت «مكتب» المجمّع (Maktab Setup)", "Maktab Setup — Suite installer")}</h2>
-            <p class="suite-dl-note">{tr("ثبّت تطبيقات «مكتب» من مثبّت واحد على Windows x64.", "Install Maktab desktop apps from one Windows x64 installer.")}</p>
+            <h2>{tr("مثبّت واحد للتطبيقات الستة", "One installer for all six apps")}</h2>
+            <p class="suite-dl-note">{tr("اختر ما تريده من التطبيقات الستة. يثبّت غير الموجود منها ويحدّث المثبّت لديك.", "Pick any of the six apps. It installs the ones you don’t have and updates the ones you do.")}</p>
           </div>
-          <a class="btn btn-primary" id="setup-link" href="#">{tr("تنزيل Maktab Setup لنظام Windows x64", "Download Maktab Setup (Windows x64)")}</a>
+          <a class="btn btn-primary" id="setup-link" href="#">{tr("تنزيل Maktab Setup لنظام Windows", "Download Maktab Setup for Windows")}</a>
         </div>
 
         <div class="os-bar">
@@ -1952,7 +1952,7 @@ def render_help_html(preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يتوفر مثبّت واحد لكل الحزمة؟", "Is there a combined suite installer?", False)}</summary>
-            <div class="faq-body">{tr("لكل تطبيق ملف تثبيت مستقل.", "Each app has its own installer.", False)}</div>
+            <div class="faq-body">{tr("نعم على Windows: يثبّت برنامج التثبيت الواحد التطبيقات التي تختارها ويحدّث الموجود منها. ولكل تطبيق أيضًا ملف تنزيل مستقل على Windows وmacOS وLinux.", "Yes, on Windows: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download for Windows, macOS, and Linux.", False)} <a href="{ctx.downloads_href}">{tr("صفحة التنزيل", "Download page", False)}</a></div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل «مكتب على الويب» متاح الآن؟", "Is Maktab on the web open now?", False)}</summary>
