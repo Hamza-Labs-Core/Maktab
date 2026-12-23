@@ -793,29 +793,28 @@ APP_PAGES = [
             ("رخصة MPL-2.0", "MPL-2.0 open source"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
-        "hero_alt_ar": "تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار اتجاه الفقرة والمحاذاة",
-        "hero_alt_en": "Nosos editing the Loom Yard workshop sales report with the numbered outline and paragraph direction and alignment buttons",
-        "hero_cap_ar": "تقرير «دار الخزف» في «نصوص» مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة",
-        "hero_cap_en": "Loom Yard report in Nosos with numbered outline, direction, and alignment buttons",
+        "hero_alt_ar": "نافذة نصوص تعرض مبيعات مشغل الخزف بالعربية والإنجليزية مع جدول شهري",
+        "hero_alt_en": "Nosos editing a pottery sales report with Arabic and English sections and a monthly table",
+        "hero_cap_ar": "تقرير مبيعات باللغتين",
+        "hero_cap_en": "Bilingual sales report",
         "splits": [
             {
                 "k_ar": "صفحة منسّقة باللغتين",
                 "k_en": "Clean bilingual pages",
-                "h_ar": "جداول وعناوين واقتباسات بترتيب سليم من اليمين إلى اليسار",
-                "h_en": "Tables, headings, and callouts lined up in both directions",
-                "p_ar": "اكتب الفقرة العربية من اليمين وأضف إليها ملخّصًا أو عنوانًا بالإنجليزية من اليسار في الصفحة نفسها، مع جدول واضح واقتباس مميّز وتعداد نقطي.",
-                "p_en": "Start an Arabic paragraph on the right and an English note on the left on the same page, with clean tables, callouts, and bullet lists.",
+                "h_ar": "جدول واحد وملخّصان باللغتين",
+                "h_en": "One table, two summaries",
+                "p_ar": "اكتب ملخّص المبيعات بالعربية من اليمين وبالإنجليزية من اليسار، وضع جدول الأشهر بينهما.",
+                "p_en": "Write the English summary from the left and the Arabic summary from the right, with the monthly figures between them.",
                 "bullets": [
                     ("اتجاه مستقل لكل فقرة بين اليمين واليسار دون إفساد بقية الصفحة.", "Switch RTL and LTR paragraph by paragraph without shifting other blocks."),
                     ("مخطط مستند مرقّم ومصغّرات صفحات للتنقّل بين أقسام التقرير.", "Numbered document outline and page thumbnails to jump across report sections."),
                     ("ورقة داكنة مريحة للقراءة ليلًا مع زر للتبديل إلى صفحة بيضاء عند الحاجة.", "Dark page view in dark mode, plus a one-click white page toggle."),
                 ],
                 "shot": "nosos-report",
-                "arabic_claim": True,
-                "alt_ar": "صفحة تقرير دار الخزف النهائية بجدول المبيعات حسب الفرع",
-                "alt_en": "Finished Arabic right-to-left report page in Nosos (دار الخزف / Clay Studio) with English subtitle, table, and callout",
-                "cap_ar": "التقرير النهائي داخل «نصوص» مع الجدول والعناوين",
-                "cap_en": "Arabic right-to-left report page with English subtitle, table, and callout in Nosos",
+                "alt_ar": "مبيعات مشغل الخزف في الربع الثاني مع ملخّصين بالعربية والإنجليزية",
+                "alt_en": "Quarterly pottery sales in Arabic and English with a table showing 480 pieces sold",
+                "cap_ar": "مبيعات الربع الثاني",
+                "cap_en": "Second-quarter sales",
                 "cap_tag": "Nosos · DOCX",
             },
         ],
@@ -1510,11 +1509,11 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
         )
 
     jobs = [
-        ("report", "nosos", "nosos-report", True, "تقرير عربي وإنجليزي", "An Arabic & English report",
+        ("report", "nosos", "nosos-report", False, "تقرير عربي وإنجليزي", "An Arabic & English report",
          "تقرير مبيعات يجمع العربية والإنجليزية في الصفحة نفسها", "A quarterly report with Arabic and English on one page",
-         "اضبط اتجاه كل فقرة على حدة، وأضف الجداول والاقتباسات والعناوين الجانبية في «نصوص» ثم احفظه بصيغة DOCX.",
-         "Set direction per paragraph, add tables and callouts in Nosos, and save straight to DOCX.",
-         "صفحة تقرير دار الخزف بالعربية والإنجليزية في تطبيق نصوص", "Arabic right-to-left report with English subtitle rendered in Nosos", "Nosos · DOCX"),
+         "بلغت مبيعات المشغل 480 قطعة في الربع الثاني. قارن أرقام الأشهر في الجدول واقرأ الملخّص باللغتين.",
+         "The studio sold 480 pieces in the second quarter. Compare monthly sales in the table and read the summary in both languages.",
+         "ملخّص مبيعات الخزف بالعربية والإنجليزية وجدول المبيعات الشهرية", "Pottery sales report with Arabic and English summaries and monthly figures", "Nosos · DOCX"),
         ("sales", "jadawel", "jadawel-hijri-detail", True, "مواعيد الفواتير", "Invoice deadlines",
          "تاريخ الاستحقاق بالهجري والميلادي", "Hijri and Gregorian due dates side by side",
          "تجمع الورقة العربية 8 فواتير. قارن تاريخي الاستحقاق في كل صف وتابع حالة السداد في العمود الأخير.",
@@ -1608,10 +1607,10 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
               <a class="stage-app-link" id="stage-link" href="{ctx.app_href('nosos')}" data-app-site="nosos">{tr("تعرّف على نصوص", "Explore Nosos", False)}</a>
             </div>
             <div class="stage-screen">
-              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 720w, img/nosos-ar-dark@2x.webp 1440w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة" />
+              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 1088w, img/nosos-ar-dark@2x.webp 2176w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1088" height="680" loading="lazy" alt="تقرير مبيعات مشغل الخزف بالعربية والإنجليزية في نصوص" />
             </div>
             <figcaption class="stage-caption" id="stage-caption">
-              مستندات DOCX وODT بمخطط مرقّم وأزرار مستقلة لاتجاه الفقرة والمحاذاة والجداول.
+              تقرير واحد، نكتب فيه العربية من اليمين والإنجليزية من اليسار.
             </figcaption>
           </figure>
 
@@ -1641,7 +1640,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           <p>{tr("تصفّح تقريرًا وجدول فواتير وعرضًا تقديميًا ومخطط اعتماد وعقدًا من داخل التطبيقات.", "Explore a report, an invoice schedule, a slide deck, an approval diagram, and a contract in the apps.", False)}</p>
         </div>
         <div class="job-tabs" role="tablist" aria-label="أمثلة لأعمال يومية" data-aria-ar="أمثلة لأعمال يومية" data-aria-en="Real tasks across apps">{''.join(job_tabs_html)}</div>
-        {''.join(job_panels_html)}
+        <div class="job-panels">{''.join(job_panels_html)}</div>
       </div>
     </section>
 

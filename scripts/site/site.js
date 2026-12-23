@@ -46,10 +46,10 @@
       enTitle: "Nosos · Documents",
       arLink: "تعرّف على نصوص",
       enLink: "Explore Nosos",
-      arCap: "مستندات DOCX وODT بمخطط مرقّم وأزرار مستقلة لاتجاه الفقرة والمحاذاة والجداول.",
-      enCap: "DOCX and ODT documents with a numbered outline, independent paragraph direction and alignment buttons, and tables.",
-      arAlt: "نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة",
-      enAlt: "Full window of Nosos editing the Loom Yard report with the numbered outline and direction and alignment buttons"
+      arCap: "تقرير واحد، نكتب فيه العربية من اليمين والإنجليزية من اليسار.",
+      enCap: "One report in Arabic and English, each reading in its own direction.",
+      arAlt: "تقرير مبيعات مشغل الخزف بالعربية والإنجليزية في نصوص",
+      enAlt: "Nosos editing a pottery sales report in English and Arabic"
     },
     jadawel: {
       color: "var(--app-jadawel)",

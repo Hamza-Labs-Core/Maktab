@@ -31,8 +31,8 @@ WEBP_QUALITY = 95
 # - closeup: True when the shot is a close-up / compact view with a display width cap
 # - max_display_w: CSS max display width in px (caps close-ups so they never enlarge)
 PICTURES: dict[str, dict] = {
-    "nosos":           {"w": 720, "h": 450, "always_ar": False, "closeup": True, "max_display_w": 720},
-    "nosos-report":    {"w": 620, "h": 600, "always_ar": True, "closeup": True, "max_display_w": 620},
+    "nosos":           {"w": 1088, "h": 680, "always_ar": False, "closeup": False},
+    "nosos-report":    {"w": 1264, "h": 790, "always_ar": False, "closeup": False},
     "jadawel":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "jadawel-hijri":   {"w": 1440, "h": 900, "always_ar": True, "closeup": False},
     "jadawel-hijri-detail": {"w": 1314, "h": 716, "always_ar": True, "closeup": False},
@@ -159,14 +159,12 @@ def import_app_images(
                     shot = "bareed" if view == "inbox" else f"bareed-{view}"
                     queue_pair(pending, shot, lang, mode, None, image)
                 continue
-            # The 0.1.10 release has native 1440px and 1240px images. Limit
-            # their CSS widths to half those sizes and only downsample.
-            if app == "Nosos" and getter((f"retina-{lang}-{mode}.png",)) is None:
-                for view, shot, width in (("editor", "nosos", 720), ("report", "nosos-report", 620)):
-                    source = getter((f"{view}-{lang}-{mode}.png",))
-                    if source is None or source.width != width * 2:
-                        raise ValueError(f"Missing release image for {shot}-{lang}-{mode}")
-                    queue_pair(pending, shot, lang, mode, None, source, width, width * 2)
+            if app == "Nosos":
+                for view, shot in (("retina", "nosos"), ("report", "nosos-report")):
+                    source = getter((f"{view}-{lang}-{mode}@2x.png", f"{view}-{lang}-{mode}.png"))
+                    if source is None or source.width < 2160 or source.width * 5 != source.height * 8:
+                        raise ValueError(f"Expected a wide bilingual capture for {shot}-{lang}-{mode} at least 2160 pixels wide")
+                    queue_pair(pending, shot, lang, mode, None, source, source.width // 2, source.width)
                 continue
             if app == "Wathaeq":
                 im_2x = getter((f"viewer-{lang}-{mode}@2x.png", f"retina-{lang}-{mode}.png"))
@@ -189,14 +187,7 @@ def import_app_images(
                     continue
             queue_pair(pending, slug, lang, mode, im_1x, im_2x, max_w_1x=1280, max_w_2x=2560)
 
-            if app == "Nosos":
-                rep_2x = getter((f"report-{lang}-{mode}@2x.png",))
-                rep_1x = getter((f"report-{lang}-{mode}.png",))
-                if rep_2x is None and rep_1x is not None and rep_1x.width > 1240:
-                    rep_2x = rep_1x
-                if rep_1x is not None or rep_2x is not None:
-                    queue_pair(pending, "nosos-report", lang, mode, rep_1x, rep_2x, max_w_1x=1240, max_w_2x=2480)
-            elif app == "Jadawel":
+            if app == "Jadawel":
                 cmp_2x = getter((f"compact-{lang}-{mode}@2x.png",))
                 cmp_1x = getter((f"compact-{lang}-{mode}.png",))
                 if cmp_2x is None and cmp_1x is not None and cmp_1x.width > 1024:
