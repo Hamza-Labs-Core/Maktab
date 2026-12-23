@@ -1,0 +1,78 @@
+# Keyboard shortcuts
+
+On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
+
+## Anywhere in the window
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>Ctrl+K</kbd> | Open the command field |
+| <kbd>Ctrl+S</kbd> | Save a new copy |
+| <kbd>Ctrl+F</kbd> | Find in sheet |
+| <kbd>Ctrl+Shift+L</kbd> | Sort and filter |
+| <kbd>Alt+F1</kbd> | Insert chart |
+| <kbd>Ctrl+B</kbd> | Bold |
+| <kbd>Ctrl+I</kbd> | Italic |
+| <kbd>Ctrl+Z</kbd> | Undo |
+| <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> | Redo |
+| <kbd>F6</kbd> | Move the keyboard focus to the title bar |
+| <kbd>Shift+F6</kbd> or <kbd>Ctrl+Shift+U</kbd> | Move the keyboard focus to the update bar, when it is shown |
+
+## In the grid
+
+| Keys | What it does |
+| --- | --- |
+| Arrow keys | Move one cell |
+| <kbd>Shift</kbd> + arrow keys | Select more cells. <kbd>Shift</kbd> also works with <kbd>Home</kbd>, <kbd>End</kbd> and the <kbd>Ctrl</kbd> keys below |
+| <kbd>Enter</kbd> | Move down one row |
+| <kbd>Shift+Enter</kbd> | Move up one row |
+| <kbd>Tab</kbd> | Move to the next column |
+| <kbd>Shift+Tab</kbd> | Move to the previous column |
+| <kbd>Home</kbd> | Go to the first column of the row |
+| <kbd>End</kbd> | Go to the last column with data in the row |
+| <kbd>Ctrl+Home</kbd> | Go to `A1` |
+| <kbd>Ctrl+End</kbd> | Go to the last cell with data |
+| <kbd>Ctrl</kbd> + arrow keys | Jump to the edge of the filled cells |
+| <kbd>PageUp</kbd>, <kbd>PageDown</kbd> | Scroll one screen up or down |
+| <kbd>Ctrl+PageUp</kbd>, <kbd>Ctrl+PageDown</kbd> | Switch to the sheet before or after |
+| <kbd>Ctrl+C</kbd> | Copy the selected cells |
+| <kbd>Delete</kbd> or <kbd>Backspace</kbd> | Clear contents |
+| <kbd>F2</kbd> | Edit the cell |
+| Any character | Start typing in the cell |
+| <kbd>Esc</kbd> | Cancel what you typed |
+| <kbd>Ctrl</kbd> + mouse wheel | Zoom in or out |
+
+## While you edit a cell
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>Enter</kbd> | Keep the change and move down |
+| <kbd>Tab</kbd> | Keep the change and move to the next column |
+| <kbd>Esc</kbd> | Cancel the change |
+| <kbd>Ctrl+Z</kbd> | Cancel the change |
+
+## In the find box
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>F3</kbd> or <kbd>Enter</kbd> | Next match |
+| <kbd>Shift+F3</kbd> or <kbd>Shift+Enter</kbd> | Previous match |
+| <kbd>Esc</kbd> | Close the find box |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Move between the box and its buttons |
+
+## In the sort and filter dialog
+
+| Keys | What it does |
+| --- | --- |
+| Arrow keys | Move through the values |
+| <kbd>Space</kbd> | Tick or untick a value |
+| <kbd>Enter</kbd> | Apply |
+| <kbd>Esc</kbd> | Cancel |
+
+## In a dialog
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>Enter</kbd> | Confirm what you typed in the field |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Move between the field and the buttons |
+| <kbd>Esc</kbd> | Cancel |

@@ -1,0 +1,35 @@
+# Start here
+
+Jadawel (جداول) is a spreadsheet app. It opens `.xlsx`, `.ods`, `.csv` and `.tsv` files, and it saves a new `.xlsx` copy.
+
+## Open the app
+
+Start Jadawel from its shortcut. A blank workbook opens. Double-click a spreadsheet file to open that file instead.
+
+A blank workbook starts in Arabic. When you open a file, the window follows the direction of the first sheet that is shown: a right-to-left sheet gives an Arabic window, a left-to-right sheet gives an English window.
+
+## The window
+
+- **Title bar.** **File** opens a menu with **Save a new copy**, **Export workbook or active sheet** and **About Jadawel**. The next button shows the app name and lists the Maktab apps. After it come **Save**, the command field, the **Appearance** button, the language button (**English** or **عربي**) and the window buttons.
+- **Toolbar.** **Formula**, **Undo**, **Redo**, **Bold**, **Italic**, the three alignment buttons, **Insert row**, **Insert column**, **Merge cells**, the sheet direction button, **Number format**, **Hijri date** and **SAR**. In a wide window, **Chart** and **Filter** are on the toolbar too.
+- **Formula bar.** The name box shows the selected cell, such as `A1`. Next to it, the formula bar shows what the cell holds.
+- **Side rail.** **Sheets** shows or hides the sheets pane. **Inspector** shows or hides the format pane. **Focus grid** closes both panes, or opens both again. **Export** opens the export dialog.
+- **Sheets pane.** The list of sheets, and the **Sheets** and **Structure** tabs.
+- **Inspector.** **Number format**, **Font & style**, **Alignment**, **Fill** and **Ink** for the selected cells, and **Sheet** for the whole sheet.
+- **Status bar.** The sheet name, the **Count** of selected cells when more than one is selected, their **Sum** and **Average**, **Saved on this device** or **Not saved**, and the zoom buttons.
+
+The window opens in the light appearance. See [Appearance and language](08-settings-and-themes.md).
+
+## Run a command by name
+
+Press <kbd>Ctrl+K</kbd> or click the field in the title bar. Type part of a command, such as `freeze`. Use the arrow keys and press <kbd>Enter</kbd>, or click the command. Press <kbd>Esc</kbd> to close the list.
+
+## Move around
+
+Click a cell. Use the arrow keys. Hold <kbd>Shift</kbd> with an arrow key to select more cells, or drag with the mouse. See [Enter and edit data](03-enter-and-edit.md).
+
+## Next
+
+- [Open and save](02-open-and-save.md)
+- [Enter and edit data](03-enter-and-edit.md)
+- [Keyboard shortcuts](09-keyboard-shortcuts.md)

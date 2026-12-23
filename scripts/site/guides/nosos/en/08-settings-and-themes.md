@@ -1,0 +1,38 @@
+# Settings and themes
+
+## Language
+
+Click the language button in the title bar. It shows **English** when the interface is in English and **عربي** when it is in Arabic. One click changes the whole interface.
+
+Nosos does not remember this choice. Each time you start it, it uses the language of your system: Arabic, or English for any other language.
+
+The language of the interface does not change the direction of a paragraph. Set that with **Right to left** or **Left to right** in the ribbon.
+
+## Light and dark theme
+
+Click **Appearance** in the title bar to switch between the light and the dark theme. Nosos does not remember this choice either. It starts in the light theme.
+
+## Dark page
+
+The dark page is available in the dark theme only.
+
+- In the dark theme, the page is dark from the start, in the shade **Graphite**. If you chose a white page before, it stays white.
+- Click **White page** in the title bar, or press <kbd>Ctrl+Shift+9</kbd>, to go back to white. The button changes to **Dark page**. Click it again for the dark page.
+- To choose another shade, click **Page view** next to it. Choose **White**, **Graphite**, **Slate** or **Warm charcoal**.
+
+Nosos remembers the shade you chose.
+
+The dark page is for the screen only. Text colours are lightened so that you can read them. Pictures do not change. What you save, export or copy keeps the colours of the file.
+
+## Panes
+
+- **Outline** and **Thumbnails** in the status bar show or hide the side pane.
+- **Inspector** in the status bar shows or hides the format panel. It holds the font, the size, the line spacing, the direction and alignment of the paragraph, and the text colour.
+
+## Author name
+
+The command **Author name for tracked changes…** sets the name shown with the tracked changes you make. Run it from the command field, type the name, and press <kbd>Enter</kbd>. Leave it empty to show **Author**, as Word does.
+
+## About Nosos
+
+Click **About Nosos** in the **More** row to see the version. The box shows the licence and a notice about Slint. Click **Close**.

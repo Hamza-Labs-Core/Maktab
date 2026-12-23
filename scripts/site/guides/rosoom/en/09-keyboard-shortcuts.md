@@ -1,0 +1,88 @@
+# Keyboard shortcuts
+
+On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, only <kbd>Ctrl+K</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+0</kbd> and <kbd>Ctrl+Shift+9</kbd> work.
+
+## Anywhere in the window
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>Ctrl+K</kbd> | Open the command field |
+| <kbd>Ctrl+N</kbd> | New from template |
+| <kbd>Ctrl+O</kbd> | Open a file |
+| <kbd>Ctrl+S</kbd> | Save as |
+| <kbd>Ctrl+Z</kbd> | Undo |
+| <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> | Redo |
+| <kbd>Ctrl+0</kbd> | Actual size |
+| <kbd>Ctrl+Shift+9</kbd> | Switch between the dark page and the white page, in dark. See [The dark page](08-settings-and-themes.md#the-dark-page) |
+| <kbd>Ctrl+C</kbd> | Copy |
+| <kbd>Ctrl+X</kbd> | Cut |
+| <kbd>Ctrl+V</kbd> | Paste |
+| <kbd>Ctrl+D</kbd> | Duplicate |
+| <kbd>Ctrl+G</kbd> | Group |
+| <kbd>Ctrl+Shift+G</kbd> | Ungroup |
+| <kbd>Ctrl+A</kbd> | Select all |
+| <kbd>Shift+F10</kbd> | Open the menu for the selection |
+| <kbd>F6</kbd> or <kbd>Alt+U</kbd> | Go to the update bar, when it is shown |
+| <kbd>Esc</kbd> | Close a menu or a dialog, and return to **Select** |
+
+## On the canvas
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>V</kbd> | Select tool |
+| <kbd>C</kbd> | Connect tool |
+| <kbd>R</kbd> | Insert rectangle |
+| <kbd>O</kbd> | Insert ellipse |
+| <kbd>D</kbd> | Insert diamond |
+| <kbd>T</kbd> | Insert text box |
+| <kbd>Delete</kbd> | Delete the selection |
+| <kbd>Alt+F</kbd> | Bring to front |
+| <kbd>Alt+B</kbd> | Send to back |
+| <kbd>Alt+1</kbd> | Align left |
+| <kbd>Alt+2</kbd> | Center horizontally |
+| <kbd>Alt+3</kbd> | Align right |
+| <kbd>Alt+4</kbd> | Align top |
+| <kbd>Alt+5</kbd> | Center vertically |
+| <kbd>Alt+6</kbd> | Align bottom |
+| <kbd>G</kbd> | Show or hide the grid |
+| <kbd>F2</kbd> | Rename the selected layer |
+| Mouse wheel | Zoom towards the pointer |
+| Middle or right button drag | Pan the view |
+| <kbd>Alt</kbd> + drag | Move a copy |
+| <kbd>Shift</kbd> + click | Add a shape to the selection, or take it out |
+
+## In the File menu
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>↑</kbd>, <kbd>↓</kbd> | Move through the menu |
+| <kbd>Enter</kbd> | Choose |
+| <kbd>N</kbd>, <kbd>O</kbd>, <kbd>S</kbd> | New from template, Open, Save as |
+| <kbd>Esc</kbd> | Close the menu |
+
+## In the templates
+
+| Keys | What it does |
+| --- | --- |
+| Arrow keys, <kbd>Tab</kbd> | Move through the cards |
+| <kbd>Enter</kbd> | Open the card |
+| <kbd>Ctrl+Tab</kbd> | Change the group |
+| <kbd>Ctrl+Enter</kbd> | Discard unsaved changes and open the template, when Rosoom asks |
+| <kbd>Esc</kbd> | Close the templates |
+
+## In Arrange or Diagram theme
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Tab</kbd> | Choose a layout or a colour |
+| <kbd>Space</kbd>, <kbd>←</kbd>, <kbd>→</kbd> | Switch the background, in Diagram theme |
+| <kbd>Enter</kbd> | Apply |
+| <kbd>Esc</kbd> | Cancel |
+
+## In the shape search field
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>↑</kbd>, <kbd>↓</kbd> | Move through the results |
+| <kbd>Enter</kbd> | Add the result to the page |
+| <kbd>Esc</kbd> | Close the shape library |

@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rules on the server — Bareed guide</title>
+  <meta name="description" content="Server rules run on your mail server, even when Bareed is closed. Bareed can show and change them for Microsoft accounts (Outlook), Gmail filters, Proton…" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Rules on the server — Bareed guide" />
+  <meta property="og:description" content="Server rules run on your mail server, even when Bareed is closed. Bareed can show and change them for Microsoft accounts (Outlook), Gmail filters, Proton…" />
+  <meta property="og:image" content="https://bareed.hamzalabs.dev/guide/assets/img/og-bareed-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://bareed.hamzalabs.dev/guide/assets/img/og-bareed-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../guide/assets/img/bareed.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../guide/assets/site.css" />
+  <link rel="canonical" href="https://bareed.hamzalabs.dev/guide/rules-on-the-server" />
+  <link rel="alternate" hreflang="en" href="https://bareed.hamzalabs.dev/guide/rules-on-the-server" />
+  <link rel="alternate" hreflang="ar" href="https://bareed.hamzalabs.dev/ar/guide/rules-on-the-server" />
+  <link rel="alternate" hreflang="x-default" href="https://bareed.hamzalabs.dev/guide/rules-on-the-server" />
+  <link rel="stylesheet" href="../guide/assets/guide.css" />
+</head>
+<body class="app-bareed guide" data-fixed-lang="en" data-asset-prefix="../guide/assets/">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/?lang=en">
+          <img src="../guide/assets/img/maktab.svg" alt="" width="20" height="20" />
+          Maktab
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../guide/assets/img/bareed.svg" alt="" width="32" height="32" />
+          Bareed
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../guide/assets/img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="../guide/assets/img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../guide/assets/img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../guide/assets/img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../guide/assets/img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../guide/assets/img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">Guide</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/?lang=en">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">In development</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/?lang=en">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../ar/guide/rules-on-the-server" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../guide/assets/img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="../guide/assets/img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../guide/assets/img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../guide/assets/img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../guide/assets/img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../guide/assets/img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>Bareed guide</span></a>
+            <a href="https://maktab.hamzalabs.dev/?lang=en"><span>Home</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/?lang=en">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">In development</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/?lang=en"><span>Downloads</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/?lang=en"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="No results" data-one="1 result" data-many="{} results" hidden>
+        <input type="search" aria-label="Search the guide" placeholder="Search the guide" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="Contents">
+        <a class="guide-nav-title" href="./">Bareed guide</a>
+        <ol><li><a href="start-here">Start here</a></li><li><a href="accounts">Accounts</a></li><li><a href="reading-mail">Reading mail</a></li><li><a href="writing-and-sending">Writing and sending</a></li><li><a href="folders-and-search">Folders and search</a></li><li><a href="rules-on-this-computer">Rules on this computer</a></li><li><a href="rules-on-the-server" aria-current="page">Rules on the server</a></li><li><a href="calendar">Calendar</a></li><li><a href="privacy-and-blocked-content">Privacy and blocked content</a></li><li><a href="settings-and-themes">Settings and themes</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="accounts">Accounts</a></li><li><a href="reading-mail">Reading mail</a></li><li><a href="writing-and-sending">Writing and sending</a></li><li><a href="folders-and-search">Folders and search</a></li><li><a href="rules-on-this-computer">Rules on this computer</a></li><li><a href="rules-on-the-server" aria-current="page">Rules on the server</a></li><li><a href="calendar">Calendar</a></li><li><a href="privacy-and-blocked-content">Privacy and blocked content</a></li><li><a href="settings-and-themes">Settings and themes</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#open-server-rules">Open server rules</a></li><li class="toc-2"><a href="#read-a-rule">Read a rule</a></li><li class="toc-2"><a href="#change-rules">Change rules</a></li><li class="toc-2"><a href="#when-a-rule-changed-in-two-places">When a rule changed in two places</a></li><li class="toc-2"><a href="#copy-server-rules-to-bareed-rules">Copy server rules to Bareed rules</a></li><li class="toc-2"><a href="#linked-copies">Linked copies</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">Bareed guide</a></p>
+<h1 id="rules-on-the-server">Rules on the server</h1>
+<p>Server rules run on your mail server, even when Bareed is closed. Bareed can show and change them for Microsoft accounts (Outlook), Gmail filters, Proton Mail, and Fastmail and other servers that use ManageSieve.</p>
+<p>They are not available for Proton Mail Bridge, for Gmail added with an app password, or for servers without ManageSieve.</p>
+<p>For rules that Bareed runs on this computer, see <a href="rules-on-this-computer">Rules on this computer</a>.</p>
+<h2 id="open-server-rules">Open server rules <a class="guide-anchor" href="#open-server-rules" aria-label="Link to this section: Open server rules">#</a></h2>
+<ol><li>Choose <strong>Rules</strong> in the side rail.</li><li>In the list of sources, choose the account under server rules.</li></ol>
+<p>Bareed loads the rules by itself. Choose <strong>Refresh</strong> to get them again now.</p>
+<p>For Gmail, sign in with Google when Bareed asks, so that it can manage your Gmail filters. If a sign-in has expired, reconnect the account first. See <a href="accounts#reconnect-an-account">Accounts</a>.</p>
+<h2 id="read-a-rule">Read a rule <a class="guide-anchor" href="#read-a-rule" aria-label="Link to this section: Read a rule">#</a></h2>
+<p>A rule shows what it matches and what it does. The rule you pick shows in full below the list. A rule can also show a state, such as read-only or unconfirmed. Some Outlook rules can only be read here.</p>
+<h2 id="change-rules">Change rules <a class="guide-anchor" href="#change-rules" aria-label="Link to this section: Change rules">#</a></h2>
+<ul><li>Double-click a rule, or select it and press <kbd>Enter</kbd>, to edit it.</li><li>The box next to a rule turns it on or off. Gmail filters have no off state. You can only delete them.</li><li><strong>Move up</strong> and <strong>Move down</strong> change the order where the server allows it, as in Outlook. You can also hold <kbd>Alt</kbd> and press the up or down arrow.</li><li><strong>Delete</strong> removes a rule from the server. You cannot undo it. <strong>Duplicate</strong> makes a copy.</li><li>With ManageSieve, the server runs one script at a time. <strong>Activate</strong> on one script turns off the script that ran before.</li></ul>
+<p>When you edit a rule, Bareed keeps the parts it cannot edit as they are.</p>
+<h2 id="when-a-rule-changed-in-two-places">When a rule changed in two places <a class="guide-anchor" href="#when-a-rule-changed-in-two-places" aria-label="Link to this section: When a rule changed in two places">#</a></h2>
+<p>If the rule changed on the server while you edited it, Bareed asks what to keep:</p>
+<ul><li><strong>Reapply my changes</strong> puts your changes on top of the server version.</li><li><strong>Load server version</strong> shows the version on the server. Your draft shows below it, so you can copy from it.</li></ul>
+<p>While the server has not confirmed a new rule, you cannot edit that rule.</p>
+<h2 id="copy-server-rules-to-bareed-rules">Copy server rules to Bareed rules <a class="guide-anchor" href="#copy-server-rules-to-bareed-rules" aria-label="Link to this section: Copy server rules to Bareed rules">#</a></h2>
+<ol><li>Pick one or more server rules and choose <strong>Copy to Bareed rules</strong>. Or choose <strong>Copy all to Bareed rules</strong> for the whole account.</li><li>The copies become Bareed rules on the same account, in the same order.</li></ol>
+<p>The copies run only while Bareed is open. See <a href="rules-on-this-computer">Rules on this computer</a>.</p>
+<p>A rule that fits completely stays on or off as it was. A rule that fits only partly is copied turned off, and listed under <strong>With problems</strong> with what was left out.</p>
+<p>While you confirm, you can also choose to turn off the server rules that copied completely, so that mail is not handled twice. Bareed does not do this unless you choose it.</p>
+<h2 id="linked-copies">Linked copies <a class="guide-anchor" href="#linked-copies" aria-label="Link to this section: Linked copies">#</a></h2>
+<p>A copied rule remembers the server rule it came from.</p>
+<ul><li>If the server rule changes, Bareed marks the copy. <strong>Update copy</strong> replaces the copy with the new rule and keeps the name you gave it. The earlier copy stays under <strong>Versions</strong>. <strong>Keep my copy as it is</strong> takes the mark away.</li><li><strong>Open copy</strong> goes from a server rule to its Bareed copy. <strong>Open server rule</strong> goes the other way.</li><li><strong>Unlink</strong> makes the copy stand on its own. If the server rule is gone, choose <strong>Keep as unlinked</strong> or <strong>Delete copy</strong>.</li><li>If you copied the same rule twice, choose <strong>Keep this copy</strong> or <strong>Delete other copy</strong>.</li></ul>
+<p>Search, sorting and pages work the same as for Bareed rules.</p>
+        </article>
+        <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="rules-on-this-computer"><span>Previous</span><strong>Rules on this computer</strong></a><a class="guide-next" rel="next" href="calendar"><span>Next</span><strong>Calendar</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#open-server-rules">Open server rules</a></li><li class="toc-2"><a href="#read-a-rule">Read a rule</a></li><li class="toc-2"><a href="#change-rules">Change rules</a></li><li class="toc-2"><a href="#when-a-rule-changed-in-two-places">When a rule changed in two places</a></li><li class="toc-2"><a href="#copy-server-rules-to-bareed-rules">Copy server rules to Bareed rules</a></li><li class="toc-2"><a href="#linked-copies">Linked copies</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en">
+            <img src="../guide/assets/img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>Apps</h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/">Nosos — Documents</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/">Shara2e7 — Presentations</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/">Wathaeq — PDF Viewer</a></li>
+            <li><a href="../">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Web & Downloads</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/?lang=en">Maktab on the web — In development</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Help & Source</h3>
+          <ul>
+            <li><a href="./">Bareed guide</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/?lang=en">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">bareed.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../guide/assets/site.js"></script>
+  <script src="../guide/assets/guide.js"></script>
+</body>
+</html>

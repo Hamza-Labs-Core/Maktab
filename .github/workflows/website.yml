@@ -30,7 +30,9 @@ jobs:
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           sites=()
-          for dir in website sites/{nosos,jadawel,shara2e7,rosoom,wathaeq}; do
+          for dir in website sites/{nosos,jadawel,shara2e7,rosoom,wathaeq,bareed}; do
+            # sites/bareed holds only the guide, and exists once Bareed has one.
+            [[ -f "$dir/wrangler.jsonc" ]] || continue
             if [[ "$MANUAL" != true && -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]] && git diff --quiet "$BEFORE" HEAD -- "$dir"; then
               continue
             fi
@@ -71,7 +73,7 @@ jobs:
           dir="${{ matrix.site }}"
           host=${dir##*/}
           if [[ "$dir" == website ]]; then host=maktab; fi
-          for path in "" ar/; do
+          for path in "" ar/ guide/ ar/guide/; do
             [[ -f "$dir/${path}index.html" ]] || continue
             # A new version takes a moment to reach every Cloudflare location.
             for attempt in {1..12}; do

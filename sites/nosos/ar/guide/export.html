@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>التصدير — دليل نصوص</title>
+  <meta name="description" content="يكتب التصدير المستند في ملف جديد. ولا يتغير الملف الذي فتحته. انقر تصدير في شريط الأدوات، أو شغّل تصدير… من حقل الأوامر أو من قائمة ملف. يعرض مربع تصدير…" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="التصدير — دليل نصوص" />
+  <meta property="og:description" content="يكتب التصدير المستند في ملف جديد. ولا يتغير الملف الذي فتحته. انقر تصدير في شريط الأدوات، أو شغّل تصدير… من حقل الأوامر أو من قائمة ملف. يعرض مربع تصدير…" />
+  <meta property="og:image" content="https://nosos.hamzalabs.dev/img/og-nosos-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://nosos.hamzalabs.dev/img/og-nosos-ar.png" />
+  <link rel="icon" type="image/svg+xml" href="../../img/nosos.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../site.css" />
+  <link rel="canonical" href="https://nosos.hamzalabs.dev/ar/guide/export" />
+  <link rel="alternate" hreflang="en" href="https://nosos.hamzalabs.dev/guide/export" />
+  <link rel="alternate" hreflang="ar" href="https://nosos.hamzalabs.dev/ar/guide/export" />
+  <link rel="alternate" hreflang="x-default" href="https://nosos.hamzalabs.dev/guide/export" />
+  <link rel="stylesheet" href="../../guide.css" />
+</head>
+<body class="app-nosos guide" data-fixed-lang="ar" data-asset-prefix="../../">
+
+  <a class="skip-link" href="#main">تخطّي إلى المحتوى</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/">
+          <img src="../../img/maktab.svg" alt="" width="20" height="20" />
+          مكتب
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../../img/nosos.svg" alt="" width="32" height="32" />
+          نصوص
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="التنقل الرئيسي" data-aria-ar="التنقل الرئيسي" data-aria-en="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>التطبيقات</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="../">
+              <img src="../../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/ar/">
+              <img src="../../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">اقرأ العقود وابحث فيها بالعربية وضع علامة مائية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">الدليل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/">
+          <span>مكتب على الويب</span>
+          <span class="nav-dev-tag">قيد التطوير</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/">التنزيل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/">المساعدة</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../../guide/export" hreflang="en" lang="en" aria-label="Switch language to English">English</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="التبديل إلى المظهر الفاتح">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">فاتح</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="فتح القائمة" data-aria-ar="فتح القائمة" data-aria-en="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>القائمة</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">التطبيقات الستة</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="../">
+              <img src="../../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">المستندات</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/ar/">
+              <img src="../../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">الجداول الحسابية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">العروض التقديمية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">المخططات</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">ملفات PDF</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">البريد والتقويم</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">المزيد</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>دليل نصوص</span></a>
+            <a href="https://maktab.hamzalabs.dev/"><span>الرئيسية</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/">
+              <span>مكتب على الويب</span>
+              <span class="nav-dev-tag">قيد التطوير</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/"><span>التنزيل</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/"><span>المساعدة</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="لا توجد نتائج" data-one="نتيجة واحدة" data-many="عدد النتائج: {}" hidden>
+        <input type="search" aria-label="ابحث في الدليل" placeholder="ابحث في الدليل" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="المحتويات">
+        <a class="guide-nav-title" href="./">دليل نصوص</a>
+        <ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-a-document">فتح مستند</a></li><li><a href="write-and-format">الكتابة والتنسيق</a></li><li><a href="save-and-save-as">الحفظ وحفظ باسم</a></li><li><a href="find-in-the-document">البحث في المستند</a></li><li><a href="move-through-the-document">التنقل في المستند</a></li><li><a href="export" aria-current="page">التصدير</a></li><li><a href="settings-and-themes">الإعدادات والمظاهر</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>المحتويات</summary><ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-a-document">فتح مستند</a></li><li><a href="write-and-format">الكتابة والتنسيق</a></li><li><a href="save-and-save-as">الحفظ وحفظ باسم</a></li><li><a href="find-in-the-document">البحث في المستند</a></li><li><a href="move-through-the-document">التنقل في المستند</a></li><li><a href="export" aria-current="page">التصدير</a></li><li><a href="settings-and-themes">الإعدادات والمظاهر</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>في هذه الصفحة</summary><ul><li class="toc-2"><a href="#تصدير-نسخة">تصدير نسخة</a></li><li class="toc-2"><a href="#الصيغ">الصيغ</a></li><li class="toc-2"><a href="#انتبه">انتبه</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">دليل نصوص</a></p>
+<h1 id="التصدير">التصدير</h1>
+<p>يكتب التصدير المستند في ملف جديد. ولا يتغير الملف الذي فتحته.</p>
+<h2 id="تصدير-نسخة">تصدير نسخة <a class="guide-anchor" href="#تصدير-نسخة" aria-label="رابط هذا القسم: تصدير نسخة">#</a></h2>
+<ol><li>انقر <strong>تصدير</strong> في شريط الأدوات، أو شغّل <strong>تصدير…</strong> من حقل الأوامر أو من قائمة <strong>ملف</strong>.</li><li>يعرض مربع <strong>تصدير</strong> مسارًا. غيّره إن أردت.</li><li>اختر الصيغة: <code dir="ltr">.docx</code> أو <code dir="ltr">.md</code> أو <code dir="ltr">.html</code> أو <code dir="ltr">.txt</code>. يتغير امتداد المسار مع اختيارك.</li><li>اضغط <kbd>Enter</kbd> أو انقر <strong>تصدير</strong>.</li></ol>
+<h2 id="الصيغ">الصيغ <a class="guide-anchor" href="#الصيغ" aria-label="رابط هذا القسم: الصيغ">#</a></h2>
+<div class="guide-table"><table><thead><tr><th scope="col">الاختيار</th><th scope="col">نوع الملف</th><th scope="col">ما تحصل عليه</th></tr></thead><tbody>
+<tr><td><code dir="ltr">.docx</code></td><td>ملف <bdi dir="ltr">Word</bdi></td><td>المستند، كما في <strong>حفظ باسم</strong></td></tr>
+<tr><td><code dir="ltr">.md</code></td><td><bdi dir="ltr">Markdown</bdi></td><td>النص مع علامات <bdi dir="ltr">Markdown</bdi></td></tr>
+<tr><td><code dir="ltr">.html</code></td><td>صفحة ويب</td><td>النص في صفحة ويب</td></tr>
+<tr><td><code dir="ltr">.txt</code></td><td>نص عادي</td><td>النص فقط</td></tr>
+</tbody></table></div>
+<p>لا يستبدل نصوص ملفًا موجودًا أبدًا. اختر اسمًا جديدًا.</p>
+<h2 id="انتبه">انتبه <a class="guide-anchor" href="#انتبه" aria-label="رابط هذا القسم: انتبه">#</a></h2>
+<ul><li>التصدير بصيغة <code dir="ltr">.docx</code> مثل <strong>حفظ باسم</strong>: يصبح الملف الجديد هو المفتوح أمامك، وفيه يحفظ <kbd>Ctrl+S</kbd> بعد ذلك. وإذا كانت في المستند وحدات ماكرو، يجب أن ينتهي الاسم بـ <code dir="ltr">.docm</code>.</li><li>تصدير النص (<code dir="ltr">.md</code> أو <code dir="ltr">.html</code> أو <code dir="ltr">.txt</code>) لا يحفظ عملك. وتبقى تغييراتك غير محفوظة. استخدم <kbd>Ctrl+S</kbd> للحفظ. راجع <a href="save-and-save-as">الحفظ وحفظ باسم</a>.</li><li>لا يمكنك التصدير إلى مجلد برنامج نصوص. اختر مجلد المستندات أو مجلدًا آخر.</li><li>ألوان الصفحة للشاشة فقط. الصفحة الداكنة لا تغيّر ما تصدّره. راجع <a href="settings-and-themes#الصفحة-الداكنة">الإعدادات والمظاهر</a>.</li></ul>
+        </article>
+        <nav class="guide-steps" aria-label="السابق / التالي"><a class="guide-prev" rel="prev" href="move-through-the-document"><span>السابق</span><strong>التنقل في المستند</strong></a><a class="guide-next" rel="next" href="settings-and-themes"><span>التالي</span><strong>الإعدادات والمظاهر</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="في هذه الصفحة"><p>في هذه الصفحة</p><ul><li class="toc-2"><a href="#تصدير-نسخة">تصدير نسخة</a></li><li class="toc-2"><a href="#الصيغ">الصيغ</a></li><li class="toc-2"><a href="#انتبه">انتبه</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/">
+            <img src="../../img/maktab.svg" alt="" width="32" height="32" />
+            مكتب
+          </a>
+          <p>ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على جهازك لملفاتك وبريدك.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>التطبيقات</h3>
+          <ul>
+            <li><a href="../">نصوص — المستندات</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/ar/">جداول — الجداول الحسابية</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/ar/">شرائح — العروض التقديمية</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/ar/">رسوم — المخططات</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi dir="ltr">PDF</bdi></span></a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/">بريد — البريد والتقويم</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>الويب والتنزيل</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/">مكتب على الويب — قيد التطوير</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/">التنزيل لكل الأنظمة</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/ar/" rel="noopener noreferrer">موقع تطبيق «بريد»</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>المساعدة والمصدر</h3>
+          <ul>
+            <li><a href="./">دليل نصوص</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/">الأسئلة والاختصارات</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span></a></li>
+            <li><span><span>رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>مختبرات حمزة — حزمة «مكتب». لا ملفات تتبّع ولا إعلانات.</span>
+        <span class="mono">nosos.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../../site.js"></script>
+  <script src="../../guide.js"></script>
+</body>
+</html>

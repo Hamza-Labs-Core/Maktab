@@ -560,6 +560,19 @@
         }
         return;
       }
+      if (a.hasAttribute("data-guide-site")) {
+        const safeSlug = APP_SLUGS.find((s) => s === a.getAttribute("data-guide-site"));
+        if (safeSlug) {
+          a.setAttribute("href", "https://" + safeSlug + ".hamzalabs.dev/" + (state.lang === "ar" ? "ar/" : "") + "guide/"
+            + (state.themeExplicit ? "?theme=" + state.theme : ""));
+        }
+        return;
+      }
+      if (a.origin === window.location.origin && a.pathname.includes("/guide/")) {
+        // Links inside a guide keep a chosen theme. Links to a heading stay on the page.
+        if (!initialHrefs.get(a).startsWith("#")) a.search = state.themeExplicit ? "?theme=" + state.theme : "";
+        return;
+      }
       const nextHref = safeCarryHref(initialHrefs.get(a));
       if (nextHref) {
         a.setAttribute("href", nextHref);
