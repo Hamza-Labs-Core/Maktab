@@ -5,11 +5,39 @@ if (link && location.hostname === "127.0.0.1")
   await openNote(+link[1], link[2]);
 
 async function openNote(id, ticket) {
-  document.querySelector("#btnKeepTop").click();
+  const filename = "Notes from the coast.txt";
+  const files = new DataTransfer();
+  files.items.add(new File([""], filename, { type: "text/plain" }));
+  const inputFile = document.querySelector("#fileInput");
+  inputFile.files = files.files;
+  await new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("#docFilename")?.textContent === filename) {
+        observer.disconnect();
+        resolve();
+      }
+    });
+    observer.observe(document.body, {
+      subtree: true,
+      characterData: true,
+      childList: true,
+    });
+    inputFile.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   await new Promise((resolve) => requestAnimationFrame(resolve));
   const area = document.querySelector("#editorSurface");
   if (!area || area.hidden || area.readOnly)
     throw Error("Plain note is unavailable");
+  // This plain-text view has no separate engine preview or local-file status.
+  const sharedStyle = document.createElement("style");
+  sharedStyle.textContent = `
+    #editorSurface { resize:none; min-height:0; unicode-bidi:plaintext; text-align:start; border-radius:0; }
+    #enginePanel, .editor-footer-bar, .document-status > :not(#sharedStatus), #modeChip, #tbSaved { display:none !important; }
+    .document-status { min-height:32px; }
+    #editorView > div:has(> #editorSurface) { display:flex; flex-direction:column; flex:1; min-height:0; }
+  `;
+  document.head.append(sharedStyle);
+  area.dir = "auto";
   const status = document.createElement("span");
   status.className = "editor-meta";
   status.id = "sharedStatus";
@@ -60,6 +88,24 @@ async function openNote(id, ticket) {
     latest = null,
     failed = false;
   const send = (message) => worker.postMessage(message);
+  const { remoteCursor } = await import("./cursor.mjs");
+  const drawCursor = remoteCursor(area, 5 - id);
+  let frame, expire;
+  function shareCursor() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (status.dataset.state === "synced" && !composing && !failed)
+        send({ kind: "cursor", offset: area.selectionEnd, seq });
+    });
+  }
+  for (const event of [
+    "selectionchange",
+    "select",
+    "keyup",
+    "pointerup",
+    "focus",
+  ])
+    area.addEventListener(event, shareCursor);
   function fail() {
     failed = true;
     area.readOnly = true;
@@ -82,7 +128,10 @@ async function openNote(id, ticket) {
         area.setSelectionRange(pos, pos);
       }
     }
+    if (!view.connected || status.dataset.lsn !== String(view.lsn))
+      drawCursor(null);
     status.dataset.lsn = String(view.lsn);
+    if (view.connected && view.synced) shareCursor();
     status.dataset.pending = String(view.pending);
     show(
       !view.connected
@@ -93,6 +142,14 @@ async function openNote(id, ticket) {
     );
   }
   worker.onmessage = ({ data }) => {
+    if (data.cursor !== undefined) {
+      if (data.revision === seq && status.dataset.state === "synced") {
+        drawCursor(data.cursor);
+        clearTimeout(expire);
+        expire = setTimeout(() => drawCursor(null), 15000);
+      }
+      return;
+    }
     if (data.error) {
       console.error("Local journal failure", data.reason);
       fail();
@@ -163,9 +220,11 @@ async function openNote(id, ticket) {
   new MutationObserver((_, observer) => {
     if (
       !area.isConnected ||
-      document.querySelector("#docFilename")?.textContent !== "Untitled.txt"
+      document.querySelector("#docFilename")?.textContent !== filename
     ) {
+      drawCursor(null);
       worker.terminate();
+      sharedStyle.remove();
       status.remove();
       observer.disconnect();
     }

@@ -6,6 +6,10 @@ import { PNG } from "pngjs";
 import { host } from "./host.mjs";
 
 async function pictures(pages, name) {
+  for (const page of pages) {
+    await page.mouse.move(520, 520);
+    await page.evaluate(() => document.fonts.ready);
+  }
   const images = await Promise.all(
     pages.map(async (page) =>
       PNG.sync.read(
@@ -19,9 +23,10 @@ async function pictures(pages, name) {
   );
   const { width, height } = images[0];
   assert.equal(width, 2240);
-  const both = new PNG({ width: width * 2, height });
+  const gap = 48;
+  const both = new PNG({ width: width * 2 + gap, height });
   images.forEach((image, i) =>
-    PNG.bitblt(image, both, 0, 0, width, height, i * width, 0),
+    PNG.bitblt(image, both, 0, 0, width, height, i * (width + gap), 0),
   );
   writeFileSync("target/shared-notes/" + name + ".png", PNG.sync.write(both));
 }
@@ -83,12 +88,12 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const page of pages) {
         page.setDefaultTimeout(12000);
         page.on("pageerror", (error) =>
-          console.error(engine.name(), error.message),
+          console.error(
+            engine.name(),
+            error.message.replace(/[a-f0-9]{48}/g, "[ticket]"),
+          ),
         );
-        page.on("console", (msg) => {
-          if (msg.type() === "error")
-            console.error(engine.name(), msg.text().slice(0, 180));
-        });
+
         page.on("dialog", (dialog) => dialog.accept());
       }
       try {
@@ -141,8 +146,8 @@ for (const engine of [chromium, firefox, webkit]) {
           await matching([title, english, arabic, kept]),
           concurrent + kept,
         );
-        const offline = "كتبنا هذه الفقرة دون اتصال.\n\n";
-        const online = "We followed the path along the sea.\n\n";
+        const offline = "كتبنا هذه الفقرة دون اتصال عند Cape Point.\n\n";
+        const online = "We followed the path to البحر.\n\n";
         await b.context().setOffline(true);
         server.partition(3);
         await status(b, "offline");
@@ -159,12 +164,19 @@ for (const engine of [chromium, firefox, webkit]) {
         await append(a, online);
         await status(a, "synced");
         assert(!(await value(a)).includes(offline));
+        // Playwright WebKit blocks navigation itself in offline mode. Cut
+        // the network at the host instead, including all static resources.
+        if (engine === webkit) {
+          server.blockAssets();
+          await b.context().setOffline(false);
+        }
         await b.reload({ waitUntil: "domcontentloaded" });
         await b
           .locator('#sharedStatus[data-state="offline"][data-pending="1"]')
           .waitFor();
         assert.equal(await value(b), concurrent + kept + offline);
         if (engine === chromium) await pictures(pages, "offline");
+        server.reconnect(3);
         await b.context().setOffline(false);
         const result = await matching([
           title,
@@ -180,9 +192,73 @@ for (const engine of [chromium, firefox, webkit]) {
             concurrent + kept + online + offline,
           ].includes(result),
         );
+        async function verifyCursors() {
+          const positions = [
+            result.indexOf(online) + online.length - 2,
+            result.indexOf(offline) + offline.length - 2,
+          ];
+          for (const [i, page] of pages.entries()) {
+            await area(page).focus();
+            await area(page).evaluate(
+              (el, offset) => el.setSelectionRange(offset, offset),
+              positions[i],
+            );
+            await area(page).dispatchEvent("select");
+          }
+          for (const [i, page] of pages.entries()) {
+            await page
+              .locator('#remoteCursor[data-offset="' + positions[1 - i] + '"]')
+              .waitFor();
+            const line = (i === 0 ? offline : online).trimEnd();
+            const delta = await area(page).evaluate(
+              (el, { line, rtl }) => {
+                const style = getComputedStyle(el);
+                const box = el.getBoundingClientRect();
+                const cursor = document
+                  .querySelector("#remoteCursor")
+                  .getBoundingClientRect();
+                const canvas = document
+                  .createElement("canvas")
+                  .getContext("2d");
+                canvas.font = [
+                  style.fontWeight,
+                  style.fontSize,
+                  style.fontFamily,
+                ].join(" ");
+                canvas.direction = rtl ? "rtl" : "ltr";
+                const width = canvas.measureText(line).width;
+                const edge = rtl
+                  ? box.right -
+                    el.clientLeft -
+                    parseFloat(style.paddingRight) -
+                    width
+                  : box.left +
+                    el.clientLeft +
+                    parseFloat(style.paddingLeft) +
+                    width;
+                return {
+                  distance: Math.abs(cursor.left - edge),
+                  edge,
+                  left: cursor.left,
+                  width,
+                  rtl,
+                };
+              },
+              { line, rtl: i === 0 },
+            );
+            assert(
+              delta.distance < 5,
+              "Mixed paragraph cursor missed its final punctuation by " +
+                JSON.stringify(delta) +
+                "px",
+            );
+          }
+        }
+        await verifyCursors();
         if (engine === chromium) {
           await pictures(pages, "dark");
           for (const page of pages) await page.locator("#themeToggle").click();
+          await verifyCursors();
           await pictures(pages, "light");
         }
         // Use the existing save_plan and verify the exported document.
@@ -190,6 +266,7 @@ for (const engine of [chromium, firefox, webkit]) {
           a.waitForEvent("download"),
           a.locator("#btnSaveTop").click(),
         ]);
+        assert.equal(file.suggestedFilename(), "Notes from the coast.txt");
         assert.equal(readFileSync(await file.path(), "utf8"), result);
       } catch (error) {
         for (const page of pages) {

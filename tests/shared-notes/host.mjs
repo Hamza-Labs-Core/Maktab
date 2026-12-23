@@ -16,6 +16,8 @@ export async function host() {
   });
   await once(room, "spawn");
   const sockets = new Map();
+  const blocked = new Set();
+  let blockHttp = false;
   const tickets = new Map(
     [2, 3].map((id) => [randomBytes(24).toString("hex"), id]),
   );
@@ -27,7 +29,7 @@ export async function host() {
     ...["shell.js", "shell_bg.wasm", "replica.js", "replica_bg.wasm"].map(
       (n) => ["/" + n, base + n],
     ),
-    ...["open.mjs", "worker.mjs", "offline.js"].map((n) => [
+    ...["open.mjs", "worker.mjs", "cursor.mjs", "offline.js"].map((n) => [
       "/" + n,
       "tests/shared-notes/" + n,
     ]),
@@ -46,6 +48,7 @@ export async function host() {
     woff2: "font/woff2",
   };
   const server = createServer((req, res) => {
+    if (blockHttp) return req.socket.destroy();
     if (req.headers.host !== address || req.method !== "GET")
       return res.writeHead(403).end();
     if (req.url === "/")
@@ -69,6 +72,7 @@ export async function host() {
     const id = tickets.get(req.url.slice(1));
     if (
       !id ||
+      blocked.has(id) ||
       req.headers.origin !== origin ||
       req.headers.host !== address ||
       req.headers["sec-websocket-protocol"] !== "maktab.collab.v1"
@@ -109,7 +113,15 @@ export async function host() {
       ([ticket, id]) => origin + "/#" + id + "/" + ticket,
     ),
     partition(id) {
+      blocked.add(id);
       sockets.get(id)?.terminate();
+    },
+    blockAssets() {
+      blockHttp = true;
+    },
+    reconnect(id) {
+      blocked.delete(id);
+      blockHttp = false;
     },
     async close() {
       for (const socket of sockets.values()) socket.terminate();

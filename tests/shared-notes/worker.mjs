@@ -61,12 +61,13 @@ function connect() {
     });
   ws.onmessage = (e) =>
     enqueue(async () => {
-      if (socket === ws)
-        await publish(
-          JSON.parse(
-            replica.receive(new Uint8Array(e.data), performance.now()),
-          ),
-        );
+      if (socket !== ws) return;
+      const replies = JSON.parse(
+        replica.receive(new Uint8Array(e.data), performance.now()),
+      );
+      const cursor = replica.take_cursor();
+      if (cursor !== undefined) postMessage({ cursor, revision });
+      else await publish(replies);
     });
   ws.onclose = () =>
     enqueue(async () => {
@@ -115,6 +116,11 @@ onmessage = ({ data: m }) =>
       replica = new Replica(id, state?.committedCheckpoint?.saved ?? "");
       await publish([], false);
       connect();
+    } else if (m.kind === "cursor") {
+      if (socket?.readyState === 1 && revision === m.seq) {
+        const frame = replica.cursor(m.offset);
+        if (frame) socket.send(frame);
+      }
     } else if (m.kind === "online") {
       online = m.value;
       if (online) connect();

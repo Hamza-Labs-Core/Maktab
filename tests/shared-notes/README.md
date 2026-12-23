@@ -36,7 +36,7 @@ writes paired 2× screenshots under `target/shared-notes`.
 
 The first writer initializes the note. Both writers edit newline-separated
 paragraphs in a single text node. Overlapping replacements stop editing with an
-unsaved warning. Undo history is local to the current worker. Presence, richer
+unsaved warning. Undo history is local to the current worker. Remote cursors use ephemeral presence frames. Richer
 documents, durable account keys, snapshot transfer and public access are out of
 scope for this local test. Track [room, connection and rate limits](https://github.com/Hamza-Labs-Core/Maktab/issues/69)
 and [recovery tracking across restarts](https://github.com/Hamza-Labs-Core/Maktab/issues/70)

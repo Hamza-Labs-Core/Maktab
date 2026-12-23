@@ -178,6 +178,40 @@ jobs:
         run: |
           node --test --test-timeout=240000 --test-concurrency=2 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/collab-journal.spec.ts
 
+  shared-nosos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      SQLX_OFFLINE: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build the local room and browser examples
+        run: |
+          cargo build -p maktab-sdk --example shared_room
+          cargo build -p maktab-web --target wasm32-unknown-unknown --profile wasm-release
+          RUSTFLAGS='-D warnings --cfg getrandom_backend="wasm_js"' cargo build -p maktab-sdk --example shared_replica --target wasm32-unknown-unknown --profile wasm-release
+          VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
+          cargo install wasm-bindgen-cli --locked --version "=$VERSION"
+          wasm-bindgen --target web --out-dir target/shared-notes --out-name shell target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
+          wasm-bindgen --target web --out-dir target/shared-notes --out-name replica target/wasm32-unknown-unknown/wasm-release/examples/shared_replica.wasm
+      - name: Install browser test dependencies
+        id: playwright
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0 ws@8.23.4 pngjs@7.0.0
+          echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - *browser-cache
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - name: Check shared typing, local undo, offline reload, remote cursors and export
+        run: MAKTAB_LOCAL_SHARED=1 node --test tests/shared-notes/live.spec.mjs
+
   web-captures:
     needs: wasm-shell-budget
     runs-on: ubuntu-24.04
