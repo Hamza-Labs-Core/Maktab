@@ -194,10 +194,10 @@
 <p>Your changes are in the document, not in a file, until you save. The line above the grid says <strong>Unsaved changes</strong> until you do.</p>
 <h2 id="save-the-document">Save the document <a class="guide-anchor" href="#save-the-document" aria-label="Link to this section: Save the document">#</a></h2>
 <p>Press <kbd>Ctrl+S</kbd>, click <strong>Save</strong> in the title bar, or click <strong>Save</strong> at the end of the actions bar.</p>
-<p>The status bar then says <strong>Saved (incremental)</strong> or <strong>Saved (compact)</strong>. You do not choose a name or a folder. The line above the grid says <strong>All changes saved</strong>.</p>
+<p>The status bar then says <strong>Saved (incremental)</strong> or <strong>Saved (compact)</strong>, with the name of the file. You do not choose a name or a folder. The line above the grid says <strong>All changes saved</strong>.</p>
 <h2 id="where-the-file-goes">Where the file goes <a class="guide-anchor" href="#where-the-file-goes" aria-label="Link to this section: Where the file goes">#</a></h2>
 <p>Wathaeq never changes the file you opened. It writes a new file beside it, with <code dir="ltr">-edited</code> added to the name. For <code dir="ltr">report.pdf</code> it writes <code dir="ltr">report-edited.pdf</code>.</p>
-<p><strong>If a file with that name is already there, Wathaeq replaces it without asking.</strong> This also happens when you open <code dir="ltr">report.pdf</code> again on another day: the new save replaces the earlier <code dir="ltr">report-edited.pdf</code>. To keep an earlier copy, rename it or move it before you save.</p>
+<p>If a file with that name is already there, Wathaeq keeps it and picks a free name: <code dir="ltr">report-edited-2.pdf</code>, then <code dir="ltr">report-edited-3.pdf</code>, and so on. While the window stays open, each new save updates the file that this window made.</p>
 <p>If the PDF is in the Wathaeq program folder, the new file goes to your Documents folder instead. The status bar shows the path.</p>
 <h2 id="two-ways-to-save">Two ways to save <a class="guide-anchor" href="#two-ways-to-save" aria-label="Link to this section: Two ways to save">#</a></h2>
 <p>Click <strong>Save mode: Incremental (switch to Compact)</strong> to change the way the file is written.</p>
@@ -208,9 +208,10 @@
 <ol><li>In <strong>Organize mode</strong>, click <strong>Confirm saving an unencrypted Compact copy</strong>, near the end of the actions bar.</li><li>Click <strong>Save</strong>.</li></ol>
 <p><strong>Anyone can open the new file without a password.</strong> The file you opened stays encrypted.</p>
 <h2 id="what-wathaeq-does-not-write-over">What Wathaeq does not write over <a class="guide-anchor" href="#what-wathaeq-does-not-write-over" aria-label="Link to this section: What Wathaeq does not write over">#</a></h2>
-<ul><li>The file you opened.</li><li>A file that you inserted or merged into the document. A new name gets <code dir="ltr">-2</code>, <code dir="ltr">-3</code>, and so on.</li></ul>
+<ul><li>The file you opened.</li><li>A file that you inserted or merged into the document.</li><li>An edited copy from an earlier day, or one that another program changed since you saved it.</li></ul>
 <h2 id="close-the-file">Close the file <a class="guide-anchor" href="#close-the-file" aria-label="Link to this section: Close the file">#</a></h2>
-<p><strong>Wathaeq closes without a question, and changes that you did not save are lost.</strong> Save before you click <strong>Close</strong>.</p>
+<p>With unsaved changes, a bar asks <strong>Save your changes before closing?</strong></p>
+<ul><li><strong>Save</strong> saves the document, then closes the window. If the save does not work, the window stays open and shows the reason.</li><li><strong>Don&#x27;t save</strong> closes the window without your changes.</li><li><strong>Cancel</strong>, or <kbd>Esc</kbd>, keeps the window open.</li></ul>
         </article>
         <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="watermark-and-bates-numbering"><span>Previous</span><strong>Watermark and Bates numbering</strong></a><a class="guide-next" rel="next" href="export-pages-as-images"><span>Next</span><strong>Export pages as images</strong></a></nav>
       </div>

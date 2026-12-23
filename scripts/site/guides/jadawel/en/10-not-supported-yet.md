@@ -11,5 +11,5 @@ Jadawel does not have these features in this version.
 - **Show a very hidden sheet.** A sheet marked very hidden in the file stays hidden.
 - **Edit a workbook that is read only.** A workbook that is too large, or whose sheets are all hidden, opens for reading only.
 - **Move, resize, edit or delete a chart.** You can only insert one, and undo that.
-- **Keep everything of an Excel file.** The copy you save leaves out conditional formatting, comments, links, data validation, pivot tables, sparklines, page setup and more. The save dialog names what is left out. Read [What the saved copy leaves out](02-open-and-save.md#what-the-saved-copy-leaves-out) before you work on a file that matters, and keep the original.
+- **Change everything in an Excel file.** Jadawel does not show conditional formatting, comments, data validation, pivot tables, sparklines and more. It keeps them in the copy you save, unless you move the cells they belong to. The save dialog names what is left out. Read [What the saved copy leaves out](02-open-and-save.md#what-the-saved-copy-leaves-out).
 - **Macros.** They do not run, and they are not in the copy you save.
