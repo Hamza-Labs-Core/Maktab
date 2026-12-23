@@ -31,7 +31,7 @@
       }
     },
     "Jadawel": {
-      "tag": "v0.1.17",
+      "tag": "v0.1.19",
       "color": "var(--app-jadawel)",
       "btnColor": "var(--btn-jadawel)",
       "icon": "img/jadawel.svg",
@@ -39,19 +39,19 @@
       "enName": "Jadawel",
       "arRole": "الجداول الحسابية",
       "enRole": "Spreadsheets",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.19/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/JadawelSetup-0.1.17-windows-x64.exe",
-          "bytes": 39980984
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.19/JadawelSetup-0.1.19-windows-x64.exe",
+          "bytes": 40248248
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/Jadawel-0.1.17-macos-arm64.tar.gz",
-          "bytes": 17371797
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.19/Jadawel-0.1.19-macos-arm64.tar.gz",
+          "bytes": 17661169
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.17/Jadawel-0.1.17-linux-x64.tar.gz",
-          "bytes": 20717848
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.19/Jadawel-0.1.19-linux-x64.tar.gz",
+          "bytes": 20993688
         }
       }
     },
