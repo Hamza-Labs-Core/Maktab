@@ -81,7 +81,7 @@
       }
     },
     "Rosoom": {
-      "tag": "v0.1.22",
+      "tag": "v0.1.23",
       "color": "var(--app-rosoom)",
       "btnColor": "var(--btn-rosoom)",
       "icon": "img/rosoom.svg",
@@ -89,19 +89,19 @@
       "enName": "Rosoom",
       "arRole": "المخططات",
       "enRole": "Diagrams",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.22/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.23/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.22/RosoomSetup-0.1.22-windows-x64.exe",
-          "bytes": 40836536
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.23/RosoomSetup-0.1.23-windows-x64.exe",
+          "bytes": 40974776
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.22/Rosoom-0.1.22-macos-arm64.tar.gz",
-          "bytes": 18698690
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.23/Rosoom-0.1.23-macos-arm64.tar.gz",
+          "bytes": 19064209
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.22/Rosoom-0.1.22-linux-x64.tar.gz",
-          "bytes": 22643279
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.23/Rosoom-0.1.23-linux-x64.tar.gz",
+          "bytes": 22771793
         }
       }
     },
