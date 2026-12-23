@@ -48,8 +48,10 @@ self.onmessage = async (event) => {
           typeof journal.localSaveStatus === "function" ? journal.localSaveStatus() : null,
       };
     } else if (op === "acquireLease") {
-      const fence = await journal.acquireWriterLease(args.scope, args.leaseId);
+      const fence = await journal.acquireWriterLease(args.scope, args.leaseId, args.initialPeer);
       result = { fence };
+    } else if (op === "releaseLease") {
+      await journal.releaseWriterLease(args.scope, args.leaseId);
     } else if (op === "remote") {
       await journal.appendCommittedRemoteAtomic(args.scope, args.row);
     } else if (op === "dropRows") {
@@ -74,7 +76,8 @@ self.onmessage = async (event) => {
       const ref = await journal.saveCommittedCheckpointAtomic(
         args.scope,
         args.atLsn,
-        args.checkpoint
+        args.checkpoint,
+        args.assignedPeer
       );
       result = { ref };
     } else if (op === "pruneOutbox") {
@@ -1738,4 +1741,99 @@ for (const backend of ["opfs", "indexeddb-blobs"]) {
       assert.deepEqual(after, before, "the original payload and cursor must survive GC");
     });
   }
+}
+
+// Transfer binary values through postMessage inside the browser, then terminate
+// the entire writer before inspecting any value in a fresh worker.
+for (const backend of ["opfs", "indexeddb-blobs"]) {
+  test(`journal write matrix survives restart on ${backend}`, async t => {
+    const origin = await serveHarness(t);
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.goto(origin);
+    const cases = await page.evaluate(async backend => {
+      const api = window as any;
+      const open = async (name: string) => {
+        api.spawnWorker(name);
+        const reply = await api.callWorker(name, "open", {
+          key: Array(32).fill(7), options: { forceBackend: backend },
+        });
+        if (!reply.ok) throw Error(reply.error.message);
+      };
+      await open("writer");
+      const results = [];
+      for (const kind of ["plain", "bytes", "buffer"]) {
+        const bytes = Uint8Array.of(1, 2, 255);
+        const raw = kind === "plain" ? "text" : kind === "bytes" ? bytes : bytes.buffer;
+        const number = kind === "plain" ? 7 : raw;
+        const id = kind === "plain" ? "writer" : raw;
+        const entry = { epoch: 1, peer: 7, localSeq: 1, peerCounter: 1, opId: "one" };
+        const counters = { peerCounter: 1, maxEngineClock: 1 };
+        const reset = {
+          branch: { branchId: "saved", oldEpoch: 1, newEpoch: 2, createdAtMs: 1, unsentOutbox: [] },
+          newEpoch: 2, newFloorLsn: 1, newPeer: 8, newCheckpoint: { epoch: 2 },
+        };
+        const writes: [string, string, object][] = [
+          ["peer", "acquireLease", { leaseId: "writer", initialPeer: number }],
+          ["lease", "acquireLease", { leaseId: id }],
+          ["release", "releaseLease", { leaseId: id }],
+          ["prune", "pruneOutbox", { opId: kind === "plain" ? "one" : raw }],
+          ["counter", "appendOutbox", { ...counters, entry, peerCounter: number }],
+          ["outbox", "appendOutbox", { ...counters, entry: { ...entry, raw } }],
+          ["remote", "remote", { row: { epoch: 1, lsn: 1, raw } }],
+          ["reapply", "reapplyRecoverySelection", { ...counters, branchId: "prior",
+            indexedEntries: [{ intentIndex: 0, entry: { ...entry, raw } }] }],
+          ["snapshot", "saveCheckpoint", { atLsn: 1, checkpoint: { epoch: 1, snapshot: raw } }],
+          ["pending", "saveCheckpoint", { atLsn: 1, checkpoint: { epoch: 1, pending: raw } }],
+          ["assignedPeer", "saveCheckpoint", { atLsn: 1, assignedPeer: number, checkpoint: { epoch: 1 } }],
+          ["branch", "commitEpochReset", { ...reset, branch: { ...reset.branch, raw } }],
+          ["reset", "commitEpochReset", { ...reset, newCheckpoint: { epoch: 2, pending: raw } }],
+          ["floor", "commitEpochReset", { ...reset, newFloorLsn: number }],
+        ];
+        for (const [field, op, args] of writes) {
+          const scope = { accountId: "local", region: "me-ksa", docId: kind + "-" + field };
+          const call = (op: string, args: object = {}) =>
+            api.callWorker("writer", op, { scope, ...args });
+          if (op !== "acquireLease" && !(await call("acquireLease", { leaseId: "writer" })).ok)
+            throw Error("fixture lease");
+          if (field === "prune" && !(await call("appendOutbox", { entry, ...counters })).ok)
+            throw Error("fixture append");
+          const before = await call("loadDoc");
+          const reply = await call(op, args);
+          results.push({ field, kind, scope, before: before.result, error: reply.error?.code });
+        }
+      }
+      api.killWorker("writer");
+      await open("reader");
+      return Promise.all(results.map(async result => {
+        const loaded = await api.callWorker("reader", "loadDoc", { scope: result.scope });
+        if (!loaded.ok) throw Error(loaded.error.message);
+        return { ...result, doc: loaded.result };
+      }));
+    }, backend);
+    for (const { field, kind, before, error, doc } of cases) {
+      const label = field + " " + kind;
+      const metadata = ["peer", "lease", "release", "prune", "counter", "assignedPeer", "floor"];
+      if (kind === "buffer" || (kind === "bytes" && metadata.includes(field))) {
+        assert.equal(error, "InvalidPayload", label);
+        assert.deepEqual(doc, before, label);
+        continue;
+      }
+      assert.equal(error, undefined, label);
+      const values: Record<string, unknown> = {
+        peer: doc.peer, lease: doc.writerLease, release: doc.writerLease, prune: doc.outbox.length,
+        counter: doc.peerCounter, outbox: doc.outbox[0]?.raw, remote: doc.remoteTail[0]?.raw,
+        reapply: doc.outbox[0]?.raw, snapshot: doc.committedCheckpoint?.snapshot,
+        pending: doc.committedCheckpoint?.pending, assignedPeer: doc.peer,
+        branch: doc.recoveryBranches[0]?.raw, reset: doc.committedCheckpoint?.pending,
+        floor: doc.committedLsn,
+      };
+      const expected: Record<string, unknown> = {
+        peer: 7, lease: "writer", release: null, prune: 0, counter: 7, assignedPeer: 7, floor: 7,
+      };
+      assert.deepEqual(values[field], metadata.includes(field) ? expected[field] :
+        kind === "bytes" ? [1, 2, 255] : "text", label);
+    }
+  });
 }

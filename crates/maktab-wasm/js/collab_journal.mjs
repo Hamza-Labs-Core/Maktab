@@ -67,6 +67,25 @@ function journalPayload(value, ancestors = new Set()) {
   return array ? items : Object.fromEntries(keys.map((key, i) => [key, items[i]]));
 }
 
+// Metadata participates in keys, comparisons and arithmetic. Do not coerce
+// byte arrays (or numeric strings) into counters or identifiers.
+function checkMetadata(numbers, ids = []) {
+  if (numbers.some(n => !Number.isSafeInteger(n) || n < 0) ||
+      ids.some(id => typeof id !== "string" || !id.length)) {
+    throw new JournalError("InvalidPayload", "Invalid journal counter or identifier");
+  }
+}
+
+function writeScope(scope) {
+  const copy = journalPayload(scope);
+  checkMetadata([], [copy.accountId, copy.region, copy.docId]);
+  return copy;
+}
+
+function checkEntry(entry) {
+  checkMetadata([entry.epoch, entry.peer, entry.localSeq, entry.peerCounter], [entry.opId]);
+}
+
 // Compare the JSON that would actually be persisted, independent of object key order.
 function canonicalEntry(entry) {
   return JSON.stringify(entry, (_, value) =>
@@ -708,6 +727,9 @@ export class BrowserIndexedDbOpfsJournal {
    * and fences out any stale transactions with `leaseFence + 1`.
    */
   async acquireWriterLease(scope, leaseId, initialPeer = null) {
+    scope = writeScope(scope);
+    [leaseId, initialPeer] = journalPayload([leaseId, initialPeer]);
+    checkMetadata(initialPeer === null ? [] : [initialPeer], [leaseId]);
     const scopeKey = scopeKeyOf(scope);
     const existingMine = this.activeLeases.get(scopeKey);
     if (existingMine) {
@@ -788,6 +810,9 @@ export class BrowserIndexedDbOpfsJournal {
   }
 
   async releaseWriterLease(scope, leaseId) {
+    scope = writeScope(scope);
+    [leaseId] = journalPayload([leaseId]);
+    checkMetadata([], [leaseId]);
     const scopeKey = scopeKeyOf(scope);
     const mine = this.activeLeases.get(scopeKey);
     if (!mine || mine.leaseId !== leaseId) {
@@ -826,7 +851,10 @@ export class BrowserIndexedDbOpfsJournal {
   }
 
   async appendOutboxAtomic(scope, entry, peerCounter, maxEngineClock) {
-    entry = journalPayload(entry);
+    scope = writeScope(scope);
+    [entry, peerCounter, maxEngineClock] = journalPayload([entry, peerCounter, maxEngineClock]);
+    checkEntry(entry);
+    checkMetadata([peerCounter, maxEngineClock]);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       // B4: Check current epoch & peer before mutating. If an epoch reset already committed
@@ -964,7 +992,13 @@ export class BrowserIndexedDbOpfsJournal {
     peerCounter,
     maxEngineClock
   ) {
-    indexedEntries = journalPayload(indexedEntries);
+    scope = writeScope(scope);
+    [branchId, indexedEntries, peerCounter, maxEngineClock] = journalPayload([branchId, indexedEntries, peerCounter, maxEngineClock]);
+    checkMetadata([peerCounter, maxEngineClock], [branchId]);
+    for (const { intentIndex, entry } of indexedEntries) {
+      checkMetadata([intentIndex]);
+      checkEntry(entry);
+    }
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       const rtx = this.db.transaction(["docs", "recovery_reapplies"], "readonly");
@@ -1097,6 +1131,9 @@ export class BrowserIndexedDbOpfsJournal {
   }
 
   async pruneOutboxEntry(scope, opId) {
+    scope = writeScope(scope);
+    [opId] = journalPayload([opId]);
+    checkMetadata([], [opId]);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       const tx = this.db.transaction(["docs", "outbox"], "readwrite");
@@ -1120,7 +1157,9 @@ export class BrowserIndexedDbOpfsJournal {
   // Restoring a gap may encounter an intact suffix. Reuse its authenticated
   // object only when the operation, epoch, position and contents all match.
   async appendCommittedRemoteAtomic(scope, row) {
-    row = journalPayload(row);
+    scope = writeScope(scope);
+    [row] = journalPayload([row]);
+    checkMetadata([row.epoch, row.lsn]);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
       const peek = this.db.transaction(["docs", "remote_tail"], "readonly");
@@ -1164,35 +1203,27 @@ export class BrowserIndexedDbOpfsJournal {
     });
   }
 
+  // Both checkpoint paths publish the same pair atomically. Use a distinct
+  // authenticated kind for JSON sidecars so legacy UTF-8 strings remain readable.
+  async _stageCheckpoint(scope, lsn, checkpoint) {
+    const stage = async (kind, value) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const sealed = await sealBlob(this.cryptoKey, scope, checkpoint.epoch, kind, lsn, bytes);
+      return this._writeBlob(this._allocFileName(kind), sealed);
+    };
+    const cpRef = await stage("checkpoint", { ...checkpoint, pending: null });
+    const pendRef = checkpoint.pending == null ? null :
+      { ...await stage("pending-json", checkpoint.pending), encoding: "json" };
+    return { cpRef, pendRef };
+  }
+
   async saveCommittedCheckpointAtomic(scope, atLsn, checkpoint, assignedPeer = null) {
-    checkpoint = journalPayload(checkpoint);
+    scope = writeScope(scope);
+    [atLsn, checkpoint, assignedPeer] = journalPayload([atLsn, checkpoint, assignedPeer]);
+    checkMetadata([atLsn, checkpoint.epoch, ...(assignedPeer === null ? [] : [assignedPeer])]);
     const scopeKey = scopeKeyOf(scope);
     return this._withDocMutationLock(scopeKey, async () => {
-      const baseCp = { ...checkpoint, pending: null };
-      const cpPlain = new TextEncoder().encode(JSON.stringify(baseCp));
-      const cpSealed = await sealBlob(
-        this.cryptoKey,
-        scope,
-        checkpoint.epoch,
-        "checkpoint",
-        atLsn,
-        cpPlain
-      );
-      const cpRef = await this._writeBlob(this._allocFileName("checkpoint"), cpSealed);
-
-      let pendRef = null;
-      if (checkpoint.pending) {
-        const pendBytes = new TextEncoder().encode(checkpoint.pending);
-        const pSealed = await sealBlob(
-          this.cryptoKey,
-          scope,
-          checkpoint.epoch,
-          "pending",
-          atLsn,
-          pendBytes
-        );
-        pendRef = await this._writeBlob(this._allocFileName("pending"), pSealed);
-      }
+      const { cpRef, pendRef } = await this._stageCheckpoint(scope, atLsn, checkpoint);
 
       if (this.failNextIdbCommit) {
         this.failNextIdbCommit = false;
@@ -1260,9 +1291,11 @@ export class BrowserIndexedDbOpfsJournal {
   }
 
   async commitEpochResetAtomic(scope, branch, newEpoch, newFloorLsn, newPeer, newCheckpoint) {
+    scope = writeScope(scope);
+    [branch, newEpoch, newFloorLsn, newPeer, newCheckpoint] = journalPayload([branch, newEpoch, newFloorLsn, newPeer, newCheckpoint]);
+    checkMetadata([branch.createdAtMs, branch.oldEpoch, branch.newEpoch, newEpoch,
+      newFloorLsn, newPeer, newCheckpoint.epoch], [branch.branchId]);
     const scopeKey = scopeKeyOf(scope);
-    branch = journalPayload(branch);
-    newCheckpoint = journalPayload(newCheckpoint);
     return this._withDocMutationLock(scopeKey, async () => {
       // Reject a delayed retry before staging any immutable objects. Check again
       // inside the transaction that publishes the new checkpoint and clears rows.
@@ -1295,17 +1328,7 @@ export class BrowserIndexedDbOpfsJournal {
       );
       const branchRef = await this._writeBlob(this._allocFileName("recovery"), branchSealed);
 
-      const baseCp = { ...newCheckpoint, pending: null };
-      const cpPlain = new TextEncoder().encode(JSON.stringify(baseCp));
-      const cpSealed = await sealBlob(
-        this.cryptoKey,
-        scope,
-        newEpoch,
-        "checkpoint",
-        newFloorLsn,
-        cpPlain
-      );
-      const cpRef = await this._writeBlob(this._allocFileName("checkpoint"), cpSealed);
+      const { cpRef, pendRef } = await this._stageCheckpoint(scope, newFloorLsn, newCheckpoint);
 
       if (this.failNextIdbCommit) {
         this.failNextIdbCommit = false;
@@ -1383,7 +1406,7 @@ export class BrowserIndexedDbOpfsJournal {
       doc.checkpointEpoch = newEpoch;
       doc.checkpointLsn = newFloorLsn;
       doc.checkpointRef = cpRef;
-      doc.pendingRef = null;
+      doc.pendingRef = pendRef;
       docs.put(doc);
 
       await txDone;
@@ -1439,7 +1462,7 @@ export class BrowserIndexedDbOpfsJournal {
           this.cryptoKey,
           scope,
           doc.checkpointEpoch,
-          "pending",
+          doc.pendingRef.encoding === "json" ? "pending-json" : "pending",
           doc.checkpointLsn,
           pSealed
         );
@@ -1447,7 +1470,8 @@ export class BrowserIndexedDbOpfsJournal {
           doc.pendingRef = { ...doc.pendingRef, backend: pDiscovered };
           docMutated = true;
         }
-        committedCheckpoint.pending = new TextDecoder().decode(pPlain);
+        const pending = new TextDecoder().decode(pPlain);
+        committedCheckpoint.pending = doc.pendingRef.encoding === "json" ? JSON.parse(pending) : pending;
       }
     }
 
