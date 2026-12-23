@@ -159,18 +159,16 @@
 };
   const SHOT_META = {
   "nosos": {
-    "w1": 720,
-    "h1": 450,
-    "w2": 1440,
-    "alwaysAr": false,
-    "maxDisplayW": 720
+    "w1": 1088,
+    "h1": 680,
+    "w2": 2176,
+    "alwaysAr": false
   },
   "nosos-report": {
-    "w1": 620,
-    "h1": 600,
-    "w2": 1240,
-    "alwaysAr": true,
-    "maxDisplayW": 620
+    "w1": 1264,
+    "h1": 790,
+    "w2": 2528,
+    "alwaysAr": false
   },
   "jadawel": {
     "w1": 1280,
@@ -327,10 +325,10 @@
       enTitle: "Nosos · Documents",
       arLink: "تعرّف على نصوص",
       enLink: "Explore Nosos",
-      arCap: "مستندات DOCX وODT بمخطط مرقّم وأزرار مستقلة لاتجاه الفقرة والمحاذاة والجداول.",
-      enCap: "DOCX and ODT documents with a numbered outline, independent paragraph direction and alignment buttons, and tables.",
-      arAlt: "نافذة تطبيق نصوص يعرض تقرير مبيعات دار الخزف مع مخطط المستند المرقّم وأزرار الاتجاه والمحاذاة",
-      enAlt: "Full window of Nosos editing the Loom Yard report with the numbered outline and direction and alignment buttons"
+      arCap: "تقرير واحد، نكتب فيه العربية من اليمين والإنجليزية من اليسار.",
+      enCap: "One report in Arabic and English, each reading in its own direction.",
+      arAlt: "تقرير مبيعات مشغل الخزف بالعربية والإنجليزية في نصوص",
+      enAlt: "Nosos editing a pottery sales report in English and Arabic"
     },
     jadawel: {
       color: "var(--app-jadawel)",

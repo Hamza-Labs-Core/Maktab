@@ -918,10 +918,6 @@ html.theme-init #stage-img {
   max-width: min(100% - 32px, 800px);
 }
 
-.live-stage-wrap:has(#stage-img[src*="/nosos-"]) {
-  max-width: 720px;
-}
-
 .stage-screen {
   position: relative;
   aspect-ratio: 16 / 10;
@@ -942,6 +938,29 @@ html.theme-init #stage-img {
   background: var(--bg-card);
   color: var(--ink-secondary);
   font-size: 0.9rem;
+}
+
+@media (max-width: 1080px) {
+  .stage-caption {
+    min-height: calc(2lh + 23px);
+  }
+}
+
+@media (max-width: 760px) {
+  .stage-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .stage-caption {
+    min-height: calc(3lh + 23px);
+  }
+
+  .job-frame figcaption {
+    flex-direction: column;
+    gap: 2px;
+  }
 }
 
 .stage-dock {
@@ -1217,14 +1236,24 @@ html.theme-init #stage-img {
   border-color: var(--suite-accent);
 }
 
+/* Let the tallest example set the shared header and picture rows. */
+.job-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 20px;
+}
+
 .job-panel {
-  display: flex;
-  flex-direction: column;
+  grid-area: 1 / 1 / 3 / 2;
+  display: grid;
+  grid-template-rows: subgrid;
+  min-width: 0;
   gap: 20px;
 }
 
 .job-panel[hidden] {
-  display: none;
+  display: grid;
+  visibility: hidden;
 }
 
 .job-header {
@@ -1263,7 +1292,7 @@ html.theme-init #stage-img {
 .job-frame img {
   width: 100%;
   height: auto;
-  max-height: 780px;
+  aspect-ratio: 8 / 5;
   object-fit: contain;
   background: var(--bg-elevated);
 }
@@ -2155,7 +2184,6 @@ html.theme-init #stage-img {
 /* Responsive */
 @media (max-width: 1080px) {
   .hero-grid,
-  .job-panel,
   .feature-split,
   .web-callout,
   .spec-grid {

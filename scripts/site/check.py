@@ -403,6 +403,35 @@ def serve(directory: Path):
     return httpd, f"http://127.0.0.1:{port}"
 
 
+def check_showcase_frames(page, width, dpr, file_widths):
+    """Switch all tabs and check both the frame and the actual image slot."""
+    page.evaluate("document.fonts.ready")
+    for section, selector in (("#live-stage", "#stage-img"), ("#jobs", ".job-panel:not([hidden]) .job-frame img")):
+        tabs = page.locator(f"{section} [role=tab]")
+        assert tabs.count() == 5
+        sizes = []
+        for tab in tabs.all():
+            tab.evaluate("el => el.click()")
+            assert tab.get_attribute("aria-selected") == "true"
+            img = page.locator(selector)
+            box, name = img.evaluate("""async img => {
+              img.loading = 'eager';
+              await img.decode();
+              const rect = img.getBoundingClientRect();
+              const frame = img.closest('figure').getBoundingClientRect();
+              const top = img.closest('section').getBoundingClientRect().top;
+              return [[rect.width, rect.height, rect.y - top, frame.height].map(Math.round),
+                      img.currentSrc.split('/').pop()];
+            }""")
+            sizes.append(box)
+            assert file_widths[name] >= box[0] * dpr, (name, box, dpr)
+            assert abs(box[1] - box[0] * 5 / 8) <= 1, (section, box)
+            if width >= 1440:
+                assert box[:2] == [1078, 674], (section, box)
+        assert all(box == sizes[0] for box in sizes), (section, width, sizes)
+        tabs.first.evaluate("el => el.click()")
+
+
 def save_shot(page, name: str, lang: str, theme: str, width: int) -> None:
     path = SHOTS_DIR / f"{name}-{lang}-{theme}-{width}.png"
     page.evaluate("document.fonts.ready")
@@ -461,6 +490,8 @@ def browser_checks() -> None:
                             if dpr == 1 and width in (1440, 390):
                                 c = page.evaluate(CONTRAST_JS)
                                 assert not c["failures"], (route, lang, theme, width, c["failures"][:5])
+                            if route == "" and (dpr == 2 or width == 1920):
+                                check_showcase_frames(page, width, dpr, file_widths)
                             if dpr == 1 and width in (390, 1440) and route == "":
                                 save_shot(page, label, lang, theme, width)
                                 if has_axe and width == 1440:
