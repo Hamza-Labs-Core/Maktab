@@ -99,6 +99,7 @@ def check_reader() -> None:
         fails(lambda: guides.Guide("nosos", sample(bad)))
     fails(lambda: guides.Guide("nosos", sample("# T\n\na\n", "# T\n\n- a\n")))
     fails(lambda: guides.Guide("nosos", {"en/01-one.md": b"# T\n"}))
+    assert guides.Page("11-fixing-problems.md", "# T\n").slug == guides.Page("11-fix-problems.md", "# T\n").slug == "fix-problems"
 
     def png(w: int, h: int) -> bytes:
         data = BytesIO()

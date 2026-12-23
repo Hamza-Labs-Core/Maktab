@@ -224,10 +224,15 @@ def slugify(heading: str) -> str:
 
 # --- One guide ----------------------------------------------------------------
 
+# A page keeps one address, also when an older release has it under another file name.
+SAME_PAGE = {"fixing-problems": "fix-problems"}
+
+
 class Page:
     def __init__(self, name: str, source: str):
         self.file = name
-        self.slug = re.fullmatch(r"\d\d-([a-z0-9-]+)\.md", name)[1]
+        slug = re.fullmatch(r"\d\d-([a-z0-9-]+)\.md", name)[1]
+        self.slug = SAME_PAGE.get(slug, slug)
         self.nodes = parse(source.splitlines())
         heads = [n for n in self.nodes if n[0] == "h"]
         if not self.nodes or self.nodes[0][:2] != ("h", 1) or sum(h[1] == 1 for h in heads) != 1:

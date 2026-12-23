@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Folders and search — Bareed guide</title>
+  <meta name="description" content="Click a folder in the folder pane to open it. The number next to it is its unread mail. The Inbox, Starred, Drafts, Sent, Scheduled, Outbox, Snoozed…" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Folders and search — Bareed guide" />
+  <meta property="og:description" content="Click a folder in the folder pane to open it. The number next to it is its unread mail. The Inbox, Starred, Drafts, Sent, Scheduled, Outbox, Snoozed…" />
+  <meta property="og:image" content="https://bareed.hamzalabs.dev/guide/assets/img/og-bareed-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://bareed.hamzalabs.dev/guide/assets/img/og-bareed-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../guide/assets/img/bareed.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../guide/assets/site.css" />
+  <link rel="canonical" href="https://bareed.hamzalabs.dev/guide/folders-and-search" />
+  <link rel="alternate" hreflang="en" href="https://bareed.hamzalabs.dev/guide/folders-and-search" />
+  <link rel="alternate" hreflang="ar" href="https://bareed.hamzalabs.dev/ar/guide/folders-and-search" />
+  <link rel="alternate" hreflang="x-default" href="https://bareed.hamzalabs.dev/guide/folders-and-search" />
+  <link rel="stylesheet" href="../guide/assets/guide.css" />
+</head>
+<body class="app-bareed guide" data-fixed-lang="en" data-asset-prefix="../guide/assets/">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/?lang=en">
+          <img src="../guide/assets/img/maktab.svg" alt="" width="20" height="20" />
+          Maktab
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../guide/assets/img/bareed.svg" alt="" width="32" height="32" />
+          Bareed
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../guide/assets/img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="../guide/assets/img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../guide/assets/img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../guide/assets/img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../guide/assets/img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../guide/assets/img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">Guide</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/?lang=en">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">In development</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/?lang=en">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../ar/guide/folders-and-search" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../guide/assets/img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="../guide/assets/img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../guide/assets/img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../guide/assets/img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../guide/assets/img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../guide/assets/img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>Bareed guide</span></a>
+            <a href="https://maktab.hamzalabs.dev/?lang=en"><span>Home</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/?lang=en">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">In development</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/?lang=en"><span>Downloads</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/?lang=en"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="No results" data-one="1 result" data-many="{} results" hidden>
+        <input type="search" aria-label="Search the guide" placeholder="Search the guide" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="Contents">
+        <a class="guide-nav-title" href="./">Bareed guide</a>
+        <ol><li><a href="start-here">Start here</a></li><li><a href="accounts">Accounts</a></li><li><a href="reading-mail">Reading mail</a></li><li><a href="writing-and-sending">Writing and sending</a></li><li><a href="folders-and-search" aria-current="page">Folders and search</a></li><li><a href="rules-on-this-computer">Rules on this computer</a></li><li><a href="rules-on-the-server">Rules on the server</a></li><li><a href="calendar">Calendar</a></li><li><a href="privacy-and-blocked-content">Privacy and blocked content</a></li><li><a href="settings-and-themes">Settings and themes</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="accounts">Accounts</a></li><li><a href="reading-mail">Reading mail</a></li><li><a href="writing-and-sending">Writing and sending</a></li><li><a href="folders-and-search" aria-current="page">Folders and search</a></li><li><a href="rules-on-this-computer">Rules on this computer</a></li><li><a href="rules-on-the-server">Rules on the server</a></li><li><a href="calendar">Calendar</a></li><li><a href="privacy-and-blocked-content">Privacy and blocked content</a></li><li><a href="settings-and-themes">Settings and themes</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#folders">Folders</a></li><li class="toc-3"><a href="#favorites">Favorites</a></li><li class="toc-3"><a href="#the-folder-menu">The folder menu</a></li><li class="toc-3"><a href="#what-happens-to-the-mail-in-a-folder-you-delete">What happens to the mail in a folder you delete</a></li><li class="toc-2"><a href="#work-on-several-messages">Work on several messages</a></li><li class="toc-2"><a href="#search">Search</a></li><li class="toc-3"><a href="#terms-you-can-type">Terms you can type</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">Bareed guide</a></p>
+<h1 id="folders-and-search">Folders and search</h1>
+<h2 id="folders">Folders <a class="guide-anchor" href="#folders" aria-label="Link to this section: Folders">#</a></h2>
+<p>Click a folder in the folder pane to open it. The number next to it is its unread mail.</p>
+<p>The Inbox, Starred, Drafts, Sent, Scheduled, Outbox, Snoozed, Archive, Junk and the deleted folder come first. Your own folders follow.</p>
+<h3 id="favorites">Favorites <a class="guide-anchor" href="#favorites" aria-label="Link to this section: Favorites">#</a></h3>
+<p>Point at a folder and click the star to add it to <strong>Favorites</strong>. Click it again to remove it. The list holds folders from all your accounts.</p>
+<h3 id="the-folder-menu">The folder menu <a class="guide-anchor" href="#the-folder-menu" aria-label="Link to this section: The folder menu">#</a></h3>
+<p>Right-click a folder, or select it and press <kbd>Shift+F10</kbd>. A command that the folder or the server does not allow is dimmed.</p>
+<ul><li><strong>Create new subfolder</strong>, <strong>Rename</strong> (<kbd>F2</kbd>) and <strong>Delete folder</strong> (<kbd>Delete</kbd>).</li><li><strong>Empty folder</strong> and <strong>Mark all as read</strong>.</li><li><strong>Clean up folder</strong> finds messages that a later reply quotes in full, and lets you pick which go to the deleted folder.</li><li><strong>Move</strong> and <strong>Copy folder</strong>.</li><li><strong>Add to Favorites</strong> or <strong>Remove from Favorites</strong>.</li><li><strong>Sort subfolders A to Z</strong>.</li><li><strong>Recover deleted items</strong>, on the deleted folder, brings back items deleted from it. This needs a Microsoft account.</li><li><strong>Properties</strong>.</li></ul>
+<p>Right-click the account name for <strong>Create new folder</strong>, <strong>Sort folders A to Z</strong>, <strong>Mark all as read</strong> and <strong>Account settings</strong>.</p>
+<p>Drag a folder to move it into another. Drag a message onto a folder to move it there, or hold <kbd>Ctrl</kbd> to copy it. Your Bareed rules follow a folder that you rename or move.</p>
+<h3 id="what-happens-to-the-mail-in-a-folder-you-delete">What happens to the mail in a folder you delete <a class="guide-anchor" href="#what-happens-to-the-mail-in-a-folder-you-delete" aria-label="Link to this section: What happens to the mail in a folder you delete">#</a></h3>
+<p>Bareed asks before it deletes a folder, and tells you what will happen:</p>
+<ul><li>With Microsoft accounts, and most other mail servers, the folder and its mail go to the deleted folder.</li><li>With Gmail and Proton, the folder goes and its mail stays in All Mail.</li><li>A folder that is already inside the deleted folder is deleted for good with all its mail. The same happens on a mail server that has no deleted folder.</li></ul>
+<p><strong>Empty folder</strong> moves the mail to the deleted folder. In the deleted folder and in Junk, it deletes the mail for good.</p>
+<h2 id="work-on-several-messages">Work on several messages <a class="guide-anchor" href="#work-on-several-messages" aria-label="Link to this section: Work on several messages">#</a></h2>
+<p>Hold <kbd>Ctrl</kbd> or <kbd>Shift</kbd> and click to pick several messages. Then delete, archive, move, flag, pin, categorize or mark them together.</p>
+<h2 id="search">Search <a class="guide-anchor" href="#search" aria-label="Link to this section: Search">#</a></h2>
+<ol><li>Press <kbd>Ctrl+E</kbd> or <kbd>F3</kbd>, or click the search box in the title bar.</li><li>Type words. Every word must appear in the subject, the sender, the address or the body.</li><li>Press <kbd>Esc</kbd> to leave the search.</li></ol>
+<p>Bareed searches the mail that is on this computer. Mail it has not downloaded yet does not appear.</p>
+<p>Choose <strong>Search filters</strong> above the list for more:</p>
+<ul><li><strong>Search in</strong>: <strong>This folder</strong> or <strong>All folders</strong>.</li><li><strong>Received</strong>: <strong>Any time</strong>, <strong>Today</strong>, <strong>Last 7 days</strong>, <strong>Last 30 days</strong>, <strong>This year</strong> or <strong>Custom dates</strong>.</li><li><strong>Unread</strong>, <strong>Flagged</strong> and <strong>Attachments</strong> show only that mail.</li><li><strong>From:</strong>, <strong>To:</strong> and <strong>Subject:</strong> start a term in the search box.</li></ul>
+<h3 id="terms-you-can-type">Terms you can type <a class="guide-anchor" href="#terms-you-can-type" aria-label="Link to this section: Terms you can type">#</a></h3>
+<div class="guide-table"><table><thead><tr><th scope="col">Term</th><th scope="col">Finds mail where ...</th></tr></thead><tbody>
+<tr><td><code dir="ltr">from:</code></td><td>the sender matches</td></tr>
+<tr><td><code dir="ltr">to:</code></td><td>a To recipient matches</td></tr>
+<tr><td><code dir="ltr">cc:</code></td><td>a Cc recipient matches</td></tr>
+<tr><td><code dir="ltr">subject:</code></td><td>the subject matches</td></tr>
+<tr><td><code dir="ltr">body:</code></td><td>the body matches</td></tr>
+<tr><td><code dir="ltr">category:</code></td><td>a color category with that name is set</td></tr>
+<tr><td><code dir="ltr">has:attachment</code></td><td>there are attachments</td></tr>
+<tr><td><code dir="ltr">is:unread</code> or <code dir="ltr">is:read</code></td><td>the message is unread, or read</td></tr>
+<tr><td><code dir="ltr">is:flagged</code></td><td>the message has a flag</td></tr>
+<tr><td><code dir="ltr">before:</code> and <code dir="ltr">after:</code></td><td>it arrived before, or on and after, a date such as <code dir="ltr">2026-12-01</code></td></tr>
+</tbody></table></div>
+<p>Put words in double quotes to find them together, such as <code dir="ltr">subject:&quot;quarterly report&quot;</code>.</p>
+<p>Search ignores Arabic diacritics, and treats the spellings of alef, yeh and ta marbuta as the same. You can type Arabic-Indic digits.</p>
+<p>A search of the Inbox looks in <strong>Focused</strong> and in <strong>Other</strong>. The two tabs hide while you search.</p>
+<p>If the list says <em>Results may be incomplete while indexing</em>, wait a little and search again.</p>
+        </article>
+        <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="writing-and-sending"><span>Previous</span><strong>Writing and sending</strong></a><a class="guide-next" rel="next" href="rules-on-this-computer"><span>Next</span><strong>Rules on this computer</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#folders">Folders</a></li><li class="toc-3"><a href="#favorites">Favorites</a></li><li class="toc-3"><a href="#the-folder-menu">The folder menu</a></li><li class="toc-3"><a href="#what-happens-to-the-mail-in-a-folder-you-delete">What happens to the mail in a folder you delete</a></li><li class="toc-2"><a href="#work-on-several-messages">Work on several messages</a></li><li class="toc-2"><a href="#search">Search</a></li><li class="toc-3"><a href="#terms-you-can-type">Terms you can type</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/?lang=en">
+            <img src="../guide/assets/img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>Apps</h3>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/">Nosos — Documents</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/">Shara2e7 — Presentations</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/">Wathaeq — PDF Viewer</a></li>
+            <li><a href="../">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Web & Downloads</h3>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/?lang=en">Maktab on the web — In development</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/?lang=en">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Help & Source</h3>
+          <ul>
+            <li><a href="./">Bareed guide</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/?lang=en">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">bareed.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../guide/assets/site.js"></script>
+  <script src="../guide/assets/guide.js"></script>
+</body>
+</html>

@@ -58,4 +58,4 @@ The message is: *Could not complete the action. Check the values or choose a new
 
 ## Nothing helps
 
-When you report a problem, add the version of Rosoom and the file type. On Windows, the version is shown next to Rosoom in **Installed apps**.
+When you report a problem, add the version of Rosoom and the file type. To copy the version, open **About Rosoom** from the command field and choose **Copy version**.

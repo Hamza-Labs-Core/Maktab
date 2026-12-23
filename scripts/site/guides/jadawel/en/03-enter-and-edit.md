@@ -44,12 +44,11 @@ Select the cells and press <kbd>Delete</kbd> or <kbd>Backspace</kbd>. You can al
 
 Jadawel keeps up to 128 steps or 16 MiB of history, whichever comes first. When the history is full, a line at the bottom of the grid says: *Undo unavailable · History is limited to 128 steps or 16 MiB, whichever comes first.*
 
-## Copy, cut, paste and fill
+## Copy cells
 
-- <kbd>Ctrl+C</kbd> copies the selected cells, <kbd>Ctrl+X</kbd> cuts them and <kbd>Ctrl+V</kbd> pastes them.
-- <kbd>Ctrl+D</kbd> fills the selection down from its first row.
+Select the cells and press <kbd>Ctrl+C</kbd>. The cells go to the clipboard as text, with tabs between columns and a new line between rows. Paste them into another program.
 
-See [Find, copy and paste](07-find-and-copy.md).
+A very large selection is cut short. Jadawel then says how many rows and columns were copied.
 
 ## A cell cannot be changed
 
