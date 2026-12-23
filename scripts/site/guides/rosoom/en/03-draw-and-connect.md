@@ -22,6 +22,8 @@ Select the shape. In the inspector, type under **Shape label**. The label change
 
 In a file made in draw.io, changing the words of a formatted label can remove its formatting. See [What can be lost](02-open-and-save.md#what-can-be-lost).
 
+A draw.io file can fill in parts of a label. Where the label has `%project%`, for example, the page shows the value from the shape, the page or the file. The inspector shows the name itself, and saving keeps it. The date, the time and the file name are not filled in yet.
+
 ## Connect two shapes
 
 1. Choose **Curved connector** on the toolbar, or press <kbd>C</kbd>. A bar at the top of the canvas says *Choose a source port*.

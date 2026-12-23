@@ -24,7 +24,7 @@ In such a presentation, you can read, show the slides and follow links. You cann
 
 ## Slides that open as pictures
 
-Every OpenDocument slide opens as one picture. So does a PowerPoint slide with content the editor does not hold, such as a chart, a video, a link, a group of shapes, a gradient or a cropped picture. A line says **Some slides opened as images, so individual elements can't be edited.** Click **Dismiss** to close the line.
+Every OpenDocument slide opens as one picture. So does a PowerPoint slide with content the editor does not hold, such as a chart, a video, a link, a group of shapes or a gradient. A line says **Some slides opened as images, so individual elements can't be edited.** Click **Dismiss** to close the line.
 
 You can still write the speaker notes of such a slide, and place new objects on top of its picture.
 

@@ -2,7 +2,7 @@
 
 ## Language
 
-Click the language button in the title bar. It shows **English** when the interface is in English and **عربي** when it is in Arabic. One click changes the whole interface.
+Click **Language** in the title bar to switch between English and Arabic. In Arabic, the button is called **اللغة**. One click changes the whole interface.
 
 Nosos does not remember this choice. Each time you start it, it uses the language of your system: Arabic, or English for any other language.
 

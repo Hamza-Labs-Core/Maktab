@@ -11,8 +11,11 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next slide, previous slide |
 | <kbd>Home</kbd>, <kbd>End</kbd> | First slide, last slide, with nothing selected |
 | <kbd>Ctrl</kbd> + click | Follow a link on a slide you have not changed |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Select the next object, the previous object |
+| <kbd>→</kbd>, <kbd>←</kbd>, <kbd>↑</kbd>, <kbd>↓</kbd> | Move the selected object by 8 pixels |
+| <kbd>Ctrl</kbd> + arrow | Move the selected object by 1 pixel |
 | <kbd>Delete</kbd> | Delete the selected object |
-| <kbd>Esc</kbd> | Finish typing on the slide, or close a dialog |
+| <kbd>Esc</kbd> | Finish typing on the slide or cropping, or close a dialog |
 
 ## Text
 
@@ -26,6 +29,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | --- | --- |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
+| <kbd>Ctrl+V</kbd> | Paste a picture |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
 | <kbd>Enter</kbd> | Confirm the save box |
