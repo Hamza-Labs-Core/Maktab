@@ -26,7 +26,8 @@
 | --- | --- |
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd>، <kbd>Ctrl+Shift+Z</kbd> | إعادة |
-| <kbd>Ctrl+S</kbd> | حفظ باسم |
+| <kbd>Ctrl+S</kbd> | حفظ |
+| <kbd>Ctrl+Shift+S</kbd>، <kbd>F12</kbd> | حفظ باسم |
 | <kbd>Enter</kbd> | تأكيد مربع الحفظ |
 
 ## العرض

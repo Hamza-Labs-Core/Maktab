@@ -9,7 +9,8 @@
 | <kbd>Ctrl+K</kbd> | فتح حقل الأوامر |
 | <kbd>Ctrl+N</kbd> | جديد من قالب |
 | <kbd>Ctrl+O</kbd> | فتح ملف |
-| <kbd>Ctrl+S</kbd> | حفظ باسم |
+| <kbd>Ctrl+S</kbd> | حفظ |
+| <kbd>Ctrl+Shift+S</kbd> أو <kbd>F12</kbd> | حفظ باسم |
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd> أو <kbd>Ctrl+Shift+Z</kbd> | إعادة |
 | <kbd>Ctrl+0</kbd> | الحجم الفعلي |
@@ -57,7 +58,7 @@
 | --- | --- |
 | <kbd>↑</kbd>، <kbd>↓</kbd> | التنقل في القائمة |
 | <kbd>Enter</kbd> | الاختيار |
-| <kbd>N</kbd>، <kbd>O</kbd>، <kbd>S</kbd> | جديد من قالب، فتح، حفظ باسم |
+| <kbd>N</kbd>، <kbd>O</kbd>، <kbd>S</kbd>، <kbd>Shift+S</kbd> | جديد من قالب، فتح، حفظ، حفظ باسم |
 | <kbd>Esc</kbd> | إغلاق القائمة |
 
 ## في القوالب

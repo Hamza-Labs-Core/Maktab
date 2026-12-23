@@ -2,7 +2,6 @@
 
 Rosoom does not have these features in this version.
 
-- **Save into the file you opened.** Each save makes a new file.
 - **Save as another file type.** Saving writes `.drawio` only. SVG and PNG are for export. See [Open and save](02-open-and-save.md).
 - **Edit or save a view-only drawing.** SVG files, Visio drawings and some `.drawio` files open to look at only. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).
 - **Open `.fodg` files.** The **Open** dialog does not offer them.
@@ -15,4 +14,4 @@ Rosoom does not have these features in this version.
 - **Flip shapes, or space them out evenly.**
 - **Edit the data stored with a shape.**
 - **A list of recent files.**
-- **Keep everything from a draw.io file.** File-wide variables and settings are lost, and so may be the formatting of a label you change. See [What can be lost](02-open-and-save.md#what-can-be-lost).
+- **Keep the formatting of every label you change.** See [What can be lost](02-open-and-save.md#what-can-be-lost).

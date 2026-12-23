@@ -24,11 +24,11 @@ In such a presentation, you can read, show the slides and follow links. You cann
 
 ## Slides that open as pictures
 
-Every OpenDocument slide opens as one picture. So does a PowerPoint slide with content the editor does not hold, such as a chart, a video, a link, a group of shapes, a gradient or a cropped picture. A line says **Some slides opened as images, so individual elements can't be edited. Save to a new file.** Click **Dismiss** to close the line.
+Every OpenDocument slide opens as one picture. So does a PowerPoint slide with content the editor does not hold, such as a chart, a video, a link, a group of shapes, a gradient or a cropped picture. A line says **Some slides opened as images, so individual elements can't be edited.** Click **Dismiss** to close the line.
 
 You can still write the speaker notes of such a slide, and place new objects on top of its picture.
 
-**When you save, such a slide stays a picture in the new file.** Its text and objects cannot be edited in any program, and its links do not work. Keep the original file.
+**When the slides are written again, such a slide becomes a picture in the file.** Shara2e7 asks first. Its text and objects cannot be edited in any program, and its links do not work. Keep the original file.
 
 ## Follow a link
 

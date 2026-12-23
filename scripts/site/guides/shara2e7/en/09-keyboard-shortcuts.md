@@ -26,7 +26,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | --- | --- |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
-| <kbd>Ctrl+S</kbd> | Save as |
+| <kbd>Ctrl+S</kbd> | Save |
+| <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
 | <kbd>Enter</kbd> | Confirm the save box |
 
 ## Present

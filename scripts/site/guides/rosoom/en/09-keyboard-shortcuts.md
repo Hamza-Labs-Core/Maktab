@@ -9,7 +9,8 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+K</kbd> | Open the command field |
 | <kbd>Ctrl+N</kbd> | New from template |
 | <kbd>Ctrl+O</kbd> | Open a file |
-| <kbd>Ctrl+S</kbd> | Save as |
+| <kbd>Ctrl+S</kbd> | Save |
+| <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd> | Save as |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Ctrl+0</kbd> | Actual size |
@@ -57,7 +58,7 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | --- | --- |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move through the menu |
 | <kbd>Enter</kbd> | Choose |
-| <kbd>N</kbd>, <kbd>O</kbd>, <kbd>S</kbd> | New from template, Open, Save as |
+| <kbd>N</kbd>, <kbd>O</kbd>, <kbd>S</kbd>, <kbd>Shift+S</kbd> | New from template, Open, Save, Save as |
 | <kbd>Esc</kbd> | Close the menu |
 
 ## In the templates

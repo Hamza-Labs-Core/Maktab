@@ -1,6 +1,6 @@
 # Start here
 
-Shara2e7 is the presentation app of the Maktab suite. It opens PowerPoint (`.pptx`) and OpenDocument (`.odp`) presentations, and saves new `.pptx` files. Before you edit an important file, read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
+Shara2e7 is the presentation app of the Maktab suite. It opens PowerPoint (`.pptx`) and OpenDocument (`.odp`) presentations, and saves `.pptx` files. Before you edit an important file, read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
 
 ## Start the app
 
