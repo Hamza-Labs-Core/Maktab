@@ -17,6 +17,7 @@ pub mod native;
 pub mod objects;
 mod region;
 pub mod search;
+pub mod shared_document;
 pub mod sharing;
 pub mod sign;
 pub mod upload;

@@ -632,6 +632,7 @@ fn kind(revocation: AclRevocation) -> &'static str {
         AclRevocation::CeilingLowered { .. } => "CeilingLowered",
         AclRevocation::Moved { .. } => "Moved",
         AclRevocation::Trashed { .. } => "Trashed",
+        AclRevocation::SharingStopped { .. } => "SharingStopped",
         AclRevocation::Purged { .. } => "Purged",
         AclRevocation::LinkRevoked { .. } => "LinkRevoked",
         AclRevocation::LinkChanged { .. } => "LinkChanged",
@@ -646,7 +647,7 @@ fn kind(revocation: AclRevocation) -> &'static str {
 /// `a_restore_keeps_passcode_lockouts_and_the_link_ceiling` covers them.
 const COUNTER_KINDS: [&str; 2] = ["LinkLockout", "LinkCeiling"];
 
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 18] = [
     "Grant",
     "Restricted",
     "OwnerTransferred",
@@ -659,6 +660,7 @@ const KINDS: [&str; 17] = [
     "CeilingLowered",
     "Moved",
     "Trashed",
+    "SharingStopped",
     "Purged",
     "LinkRevoked",
     "LinkChanged",
@@ -915,6 +917,40 @@ const OPS: &[Op] = &[
             s.trash(s.shared);
         },
     ),
+    Op {
+        then: |s| s.take_out_of_trash(s.report, None),
+        ..op("sharing stopped", &["Trashed", "SharingStopped"], |s| {
+            use maktab_protocol::shared_document::StopSharing;
+            use maktab_server::{
+                collab::RoomScope,
+                drive::sharing::{Editors, Sharing},
+            };
+            struct Dispatch(bool);
+            impl Editors for Dispatch {
+                fn revoke(&mut self, _: RoomScope, _: u64, _: uuid::Uuid) {
+                    self.0 = true;
+                }
+            }
+            let w = &s.w;
+            w.db.connect_superuser()
+                .batch_execute("UPDATE sharing_settings SET enabled=true")
+                .unwrap();
+            let (mut client, login) = w.db.connect_app();
+            let mut editors = Dispatch(false);
+            let mut service = Sharing {
+                client: &mut client,
+                login: &login,
+                scope: w.sc,
+                actor: w.owner.actor_id,
+                tree: &w.tree,
+                blobs: &w.uploader().blobs,
+                editors: &mut editors,
+            };
+            let copy = service.latest(s.report).unwrap();
+            service.stop(copy.seal).unwrap();
+            assert!(editors.0);
+        })
+    },
     op("file trashed", &["Trashed"], |s| s.trash(s.report)),
     op("folder trashed", &["Trashed"], |s| s.trash(s.shared)),
     Op {
@@ -1129,6 +1165,13 @@ type Write = (&'static str, &'static [(&'static str, Why)]);
 const WRITES: &[Write] = &[
     // Sharing.
     (
+        "drive/sharing.rs::revoke_sharing",
+        &[
+            ("drive/sharing.rs::stop", Rows(&["sharing stopped"])),
+            ("drive/gateway/pg_store.rs::reconcile_workspace", RECONCILE),
+        ],
+    ),
+    (
         "drive/pg/share.rs::acl_upsert_entry",
         &[
             (
@@ -1342,6 +1385,7 @@ const WRITES: &[Write] = &[
                 Rows(&["file trashed", "folder trashed"]),
             ),
             ("drive/gateway/pg_store.rs::redo_trash", RECONCILE),
+            ("drive/gateway/pg_store.rs::redo_move", RECONCILE),
             (
                 "drive/templates.rs::abandon",
                 No("trashes the empty document its own request just made; it never had content"),
@@ -1350,7 +1394,10 @@ const WRITES: &[Write] = &[
     ),
     (
         "drive/pg.rs::clear_item_trashed",
-        &[("drive/trash.rs::restore", No("gives access back"))],
+        &[
+            ("drive/trash.rs::restore", No("gives access back")),
+            ("drive/gateway/pg_store.rs::redo_move", RECONCILE),
+        ],
     ),
     (
         "drive/pg.rs::purge_items_cascade",
@@ -2091,4 +2138,171 @@ fn a_deletion_whose_commit_failed_is_made_whole_by_the_reconcile() {
             .expect("items")
             .get(0);
     assert_eq!(restricted, 4, "every item of the deletion is restricted");
+}
+
+/// A socket authenticated before the backup cannot resume, even after the
+/// owner has recovered the stopped document from Trash.
+#[test]
+fn restoring_before_stop_sharing_does_not_revive_the_editor_socket() {
+    use maktab_protocol::{
+        collab::{Codec, Digest, PeerId, WireErrorCode, COLLAB_SCHEMA_VERSION},
+        DocumentId, DocumentRole,
+    };
+    use maktab_server::collab::{
+        admission::authorize_session_for_room, AuthSessionRef, AuthenticatedSession,
+        CollabSocketSession, RoomRow, RoomScope,
+    };
+    let Some(s) = Stage::new("stopped_socket") else {
+        return;
+    };
+    let sc = s.w.sc;
+    let scope = RoomScope {
+        tenant_id: sc.tenant_id,
+        workspace_id: sc.workspace_id,
+        region: sc.region,
+        doc_id: DocumentId(s.report.0),
+    };
+    let read_room = || {
+        let row = s
+            .copies
+            .borrow_mut()
+            .query_one(
+                "SELECT w.acl_epoch,w.restore_generation,d.trashed_at IS NOT NULL
+             FROM workspaces w JOIN drive_items d USING (tenant_id,workspace_id)
+             WHERE d.item_id=$1",
+                &[&s.report.0],
+            )
+            .unwrap();
+        RoomRow {
+            scope,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            head_lsn: 0,
+            floor_lsn: 0,
+            checkpoint_id: None,
+            prev_checkpoint_id: None,
+            manifest_digest: Digest([0; 32]),
+            acl_generation: row.get::<_, i64>(0) as u64,
+            restore_generation: row.get(1),
+            policy_rev: 1,
+            writer_fence: 1,
+            lease_owner: None,
+            lease_until_ms: None,
+            restore_fenced: false,
+            is_vault: false,
+            trashed: row.get(2),
+        }
+    };
+    let before = read_room();
+    let socket = CollabSocketSession::new(
+        AuthenticatedSession {
+            session_id: s.w.fresh(),
+            scope,
+            request_region: sc.region,
+            actor_id: s.editor.actor_id,
+            role: DocumentRole::Editor,
+            bound_peer: PeerId(2),
+            acl_generation: before.acl_generation,
+            restore_generation: before.restore_generation,
+            expires_at_ms: None,
+            auth_session: AuthSessionRef::WebSession(s.w.fresh()),
+            tile_only: false,
+            revoked: false,
+        },
+        0,
+    );
+    authorize_session_for_room(socket.session(), &before, true).unwrap();
+    s.backup("start");
+    check(
+        &s,
+        OPS.iter().find(|op| op.name == "sharing stopped").unwrap(),
+    );
+    let recovered = read_room();
+    assert!(!recovered.trashed);
+    assert_ne!(before.restore_generation, recovered.restore_generation);
+    assert_eq!(
+        authorize_session_for_room(socket.session(), &recovered, true),
+        Err(WireErrorCode::Revoked)
+    );
+}
+
+/// What the counter must equal: live documents of each owner, counted from the tree.
+fn assert_sharing_counts(s: &Stage, when: &str) {
+    let wrong: Vec<(uuid::Uuid, i64, i64)> = s
+        .copies
+        .borrow_mut()
+        .query(
+            "WITH actual AS (
+                 SELECT owner_id, count(*) AS n FROM drive_items i
+                  WHERE head_id IS NOT NULL AND NOT EXISTS (
+                      SELECT 1 FROM item_ancestors a JOIN drive_items p
+                        ON (p.tenant_id,p.workspace_id,p.item_id)=(a.tenant_id,a.workspace_id,a.ancestor_id)
+                       WHERE (a.tenant_id,a.workspace_id,a.descendant_id)=(i.tenant_id,i.workspace_id,i.item_id)
+                         AND p.trashed_at IS NOT NULL)
+                  GROUP BY owner_id)
+             SELECT owner_id, coalesce(live,0), coalesce(n,0)
+               FROM sharing_counts FULL JOIN actual USING (owner_id)
+              WHERE coalesce(live,0) <> coalesce(n,0)",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{when}: (owner, counted, actual) {wrong:?}"
+    );
+}
+
+/// The backup has the folder in the Trash. Since then its owner took it out, and moved a
+/// document out of it. The replayed move makes that document live again, so it counts.
+#[test]
+fn a_replayed_move_out_of_a_trashed_folder_counts_the_document() {
+    let Some(s) = Stage::new("move_count") else {
+        return;
+    };
+    s.trash(s.shared);
+    s.known.set(s.known.get() + s.ledger().len());
+    assert_sharing_counts(&s, "at the backup");
+    s.backup("backup");
+    s.take_out_of_trash(s.shared, None);
+    s.move_to(s.report, s.private);
+    s.move_to(s.sub, s.private);
+    assert_sharing_counts(&s, "before the restore");
+    s.restore("backup");
+    s.fence();
+    s.reconcile();
+    assert_sharing_counts(&s, "after the reconcile");
+    s.trash(s.report);
+    assert_sharing_counts(&s, "after trashing the moved document");
+}
+
+/// A limit refuses new sharing. It must not keep a restored workspace closed: the transfer
+/// was accepted before the restore, and the settings may have gone back with the database.
+#[test]
+fn a_limit_does_not_block_the_reconcile_of_an_accepted_transfer() {
+    let Some(s) = Stage::new("transfer_limit") else {
+        return;
+    };
+    let w = &s.w;
+    let heir = s.heir.actor_id;
+    w.try_app(|tx| w.perms.offer_transfer(tx, &w.owner, w.op(), s.report, heir))
+        .expect("offer");
+    let mut admin = w.db.connect_superuser();
+    admin
+        .batch_execute("UPDATE sharing_settings SET enabled=true, documents=0")
+        .unwrap();
+    s.backup("backup");
+    admin
+        .batch_execute("UPDATE sharing_settings SET documents=10")
+        .unwrap();
+    w.try_app(|tx| w.perms.accept_transfer(tx, &s.heir, w.op(), s.report))
+        .expect("accept");
+    s.restore("backup");
+    assert_eq!(s.fence(), 1);
+    s.reconcile();
+    assert_eq!(s.fence(), 0, "the workspace opens again");
+    assert_sharing_counts(&s, "after the reconcile");
 }

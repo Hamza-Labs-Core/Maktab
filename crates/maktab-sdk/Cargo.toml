@@ -19,6 +19,7 @@ uuid.workspace = true
 zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tempfile = "3"
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -26,7 +27,6 @@ maktab-server = { path = "../maktab-server" }
 maktab-telemetry.workspace = true
 # Raw hostile updates for `tests/collab_model.rs`; same pin as `maktab-collab`.
 loro = "=1.21.1"
-tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 socket2 = { version = "0.6", features = ["all"] }

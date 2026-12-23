@@ -167,6 +167,14 @@ pub struct TestDb {
 
 impl TestDb {
     pub fn create(suffix: &str) -> Option<Self> {
+        Self::create_with_schema(suffix, false)
+    }
+
+    pub fn before_sharing(suffix: &str) -> Option<Self> {
+        Self::create_with_schema(suffix, true)
+    }
+
+    fn create_with_schema(suffix: &str, prior: bool) -> Option<Self> {
         static SETUP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         let _guard = SETUP_LOCK
             .get_or_init(|| Mutex::new(()))
@@ -184,7 +192,16 @@ impl TestDb {
             .expect("create test db");
         let db_url = with_db_name(&base_url, &db_name);
         let mut migrator = Client::connect(&db_url, NoTls).expect("connect test db");
-        apply_all_migrations(&mut migrator).expect("apply all migrations");
+        if prior {
+            for migration in maktab_server::MIGRATIONS
+                .iter()
+                .take_while(|m| m.id != "0804_sharing_limits")
+            {
+                migrator.batch_execute(migration.sql).unwrap();
+            }
+        } else {
+            apply_all_migrations(&mut migrator).expect("apply all migrations");
+        }
         migrator
             .batch_execute(&format!(
                 "GRANT CONNECT ON DATABASE {db_name} \
@@ -326,6 +343,16 @@ impl SearchWorld {
         policy: ShareOrgPolicy,
         quota_bytes: u64,
     ) -> Option<Self> {
+        Self::with_upload_policy(suffix, region, policy, quota_bytes, 8 * 1024 * 1024)
+    }
+
+    pub fn with_upload_policy(
+        suffix: &str,
+        region: HomeRegion,
+        policy: ShareOrgPolicy,
+        quota_bytes: u64,
+        max_upload_bytes: u64,
+    ) -> Option<Self> {
         let db = TestDb::create(suffix)?;
         let sc = scope(0x6300_0001, 0x0000_0301, region);
         let clock = Arc::new(ManualClock::new(now_unix()));
@@ -357,13 +384,13 @@ impl SearchWorld {
             clock.clone(),
             Arc::new(OsRandom),
             blob_keys.clone(),
-            8 * 1024 * 1024,
+            max_upload_bytes,
         ));
         let quota = Arc::new(DriveQuotaService::new(
             authority.clone(),
             clock.clone(),
             blob_keys.clone(),
-            8 * 1024 * 1024,
+            max_upload_bytes,
         ));
         let tree = DriveTreeService::new(
             authority.clone(),
