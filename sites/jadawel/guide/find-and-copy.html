@@ -227,6 +227,18 @@
 <h2 id="when-nothing-is-pasted">When nothing is pasted <a class="guide-anchor" href="#when-nothing-is-pasted" aria-label="Link to this section: When nothing is pasted">#</a></h2>
 <ul><li>“Nothing to paste.” The clipboard is empty, or holds something that is not cells or text, such as a picture.</li><li>“Could not paste. The clipboard is not available right now.” Another program is using the clipboard or does not answer. Try again.</li><li>“The sheet changed after these cells were copied, so their formulas or formatting rules no longer fit. Copy them again, or paste only their values.”</li><li>“We can&#x27;t do that to a merged cell.” The paste would split a merged cell. Choose another place, or run <strong>Unmerge</strong> on that cell first.</li></ul>
 <h2 id="jump-to-a-cell">Jump to a cell <a class="guide-anchor" href="#jump-to-a-cell" aria-label="Link to this section: Jump to a cell">#</a></h2>
+<ol><li>Click the name box at the start of the formula bar, or press <kbd>F5</kbd> or <kbd>Ctrl+G</kbd>.</li><li>Type where to go.</li><li>Press <kbd>Enter</kbd>. <kbd>Esc</kbd> leaves you where you were.</li></ol>
+<div class="guide-table" tabindex="0" role="region" aria-label="Jump to a cell"><table><thead><tr><th scope="col">Type</th><th scope="col">To go to</th></tr></thead><tbody>
+<tr><td><code dir="ltr">AZ4000</code></td><td>A cell</td></tr>
+<tr><td><code dir="ltr">B2:D20</code>, <code dir="ltr">B:D</code> or <code dir="ltr">2:20</code></td><td>A range, whole columns or whole rows, and select them</td></tr>
+<tr><td><code dir="ltr">Prices!B2</code></td><td>A cell of another sheet</td></tr>
+<tr><td><code dir="ltr">Rates</code></td><td>A name in the workbook that stands for cells</td></tr>
+<tr><td><code dir="ltr">Table1</code></td><td>The data of a table, without its headings and totals</td></tr>
+<tr><td><code dir="ltr">Prices</code></td><td>A sheet</td></tr>
+</tbody></table></div>
+<p>The names, tables and sheets are listed under the box and narrow down as you type. Click one, or choose it with the arrow keys and press <kbd>Enter</kbd>. Capitals make no difference, and Arabic digits work too.</p>
+<ul><li>When the selected cells have a name, the box shows it instead of the address.</li><li>Hidden rows and columns at the edge of a range are not selected. If all of it is hidden, you stay where you are.</li><li>Only one range can be selected at a time.</li><li>You cannot create a name here. In Excel, typing a new name in this box gives it to the selected cells; Jadawel only goes to names that are in the workbook.</li></ul>
+<p>Or use the keys:</p>
 <ul><li>Press <kbd>Ctrl+Home</kbd> for <code dir="ltr">A1</code>.</li><li>Press <kbd>Ctrl+End</kbd> for the last cell with data.</li><li>Hold <kbd>Ctrl</kbd> and press an arrow key to jump to the edge of the filled cells.</li></ul>
 <p>More keys are in <a href="keyboard-shortcuts">Keyboard shortcuts</a>.</p>
         </article>

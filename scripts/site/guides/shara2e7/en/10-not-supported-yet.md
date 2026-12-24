@@ -28,7 +28,8 @@ These things do not work in this version of Shara2e7.
 - **An exact letter spacing.** You can choose from five. Another one in the file stays as it is.
 - **Checking the spelling of other languages, and grammar.** Only words in Arabic and English are checked.
 - **Lines under misspelled words in the speaker notes, and in a line with the slide number or date.** <kbd>F7</kbd> finds these words.
-- **Tab stops and columns in a text box.** Those in the file stay, and you cannot change them.
+- **Tab stops in a text box.** Those in the file stay, and you cannot change them.
+- **Letters that stand upright one below the other.** Such text stays in the file as it is, and the slide may show it as horizontal text.
 
 - **A picture as the sign of a list, and a color or size only for the sign.** Those in the file stay as they are. The slide does not show such a picture.
 

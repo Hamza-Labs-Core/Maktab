@@ -14,6 +14,7 @@ The **Open** dialog offers these files: `.drawio`, `.dio`, `.xml`, `.svg`, `.png
 
 - Most `.drawio` diagrams open for editing.
 - A drawing that Rosoom can show but not edit, such as an SVG file, a Visio drawing or a `.drawio` file with a shape tied to a connector, opens **view only**. A line at the top says: “View only: this diagram has parts Rosoom cannot edit.” You can zoom, change page and open another file, but you cannot change or save the drawing. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).
+- A Visio drawing (`.vsdx`) shows its real shapes, connectors, groups, pictures and text. Rosoom never changes the file. If a page has something that Rosoom cannot show, the status bar names it.
 
 ## The window
 

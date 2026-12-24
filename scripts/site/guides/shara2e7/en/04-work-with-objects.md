@@ -171,6 +171,16 @@ Select the text, or write in it and select some paragraphs. Then click **Paragra
 
 A dash means that the selected paragraphs do not all have the same value. Type one to give it to all of them. The values are saved in the presentation, so other apps use them too.
 
+## Text in its box
+
+Select a text box or a shape, or several of them. The buttons under **Text in its box** in the inspector put the text at the top, in the middle or at the bottom. **Text box settings** beside them opens the rest:
+
+- **Margins** are the space between each side of the box and the text, in centimeters.
+- **When the text does not fit** has three choices. **Overflow** lets the text go on outside the box. **Shrink text** makes it smaller until it fits, and larger again when there is room. **Resize box** makes the box as high as its text.
+- **Wrap lines in the box** starts a new line at the side of the box. When it is off, a line ends only where you press <kbd>Enter</kbd>.
+- **Columns** divide the text into as many as 16 columns, with a gap between them. In Arabic text the first column is on the right.
+- **Text rotation** turns the text by 90 or 270 degrees while the box stays as it is.
+
 ## Lists
 
 Select the text, or write in it and select some lines. Then click **List styles** beside **Bulleted list**.
