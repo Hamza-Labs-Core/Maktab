@@ -483,6 +483,12 @@ pub fn AppShell() -> impl IntoView {
             engine_host.get_value().pdf_render_tiles(tiles, cw, ch);
         }
     };
+    let is_element_focused = |id: &str| -> bool {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|el| el.id() == id)
+    };
     let handle_page_nav = move |outcome: PageNavOutcome| match outcome {
         PageNavOutcome::Selected(idx) => {
             pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
@@ -524,13 +530,22 @@ pub fn AppShell() -> impl IntoView {
                         // the moved page's new index (or fails).
                         engine_host.get_value().pdf_page_meta_by_slot(slot);
                     }
+                    SummaryFollowup::NeedPageMeta(idx) => {
+                        pdf_edit_pending.set(false);
+                        engine_host.get_value().pdf_page_meta(idx as u32);
+                        // The page shown until the answer arrives.
+                        render_pdf_tiles();
+                    }
                     SummaryFollowup::None => {
                         pdf_edit_pending.set(false);
-                        if let Some(idx) =
-                            pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
-                        {
-                            pdf_page_input
-                                .set(format_localized_count(locale.get_untracked(), idx + 1));
+                        // Never replace a page number the user is typing.
+                        if !is_element_focused("pdfPageInput") {
+                            if let Some(idx) =
+                                pdf_viewer.with_untracked(WathaeqViewerState::active_page_index)
+                            {
+                                pdf_page_input
+                                    .set(format_localized_count(locale.get_untracked(), idx + 1));
+                            }
                         }
                         // Render tiles for every Wathaeq session, including blank launcher docs
                         // (which keep `is_pdf_document == false` for `#editorSurface` while
@@ -648,12 +663,6 @@ pub fn AppShell() -> impl IntoView {
                 scrub_pdf_unlock_value();
             }
         });
-    let is_element_focused = |id: &str| -> bool {
-        web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.active_element())
-            .is_some_and(|el| el.id() == id)
-    };
     let focus_sheet_grid = move || focus_by_id("jadawelGrid");
     // The cell editor or the formula bar, if one of them has the focus.
     let focused_sheet_field = move || -> Option<web_sys::HtmlInputElement> {

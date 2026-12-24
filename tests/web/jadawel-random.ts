@@ -108,7 +108,13 @@ async function play(page: Page, step: Step) {
         const data = new DataTransfer();
         data.setData("text/plain", text);
         const target = document.activeElement ?? document.body;
-        target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+        const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+        // Firefox has no `clipboardData` option and would send an empty paste.
+        if (paste.clipboardData?.getData("text/plain") !== text) {
+          Object.defineProperty(paste, "clipboardData", { value: data });
+        }
+        if (paste.clipboardData?.getData("text/plain") !== text) throw new Error("the paste carries no text");
+        target.dispatchEvent(paste);
       }, step.text);
     case "cell":
       if (await page.locator("#sheetGridMode").getAttribute("aria-pressed") === "false") {
@@ -172,6 +178,107 @@ const randomInputXlsx = buildRandomInputXlsx();
 
 export function registerRandomInput(engine: BrowserType) {
   const name = engine.name();
+  // Seed 31337, burst 0 opens with these steps: E2 clicked right after the table view opens,
+  // then text pasted. Opening the table view resizes the picture, so the worker sends another
+  // view and the cells are replaced. On a slow runner that can fall between the button going
+  // down and up; the click is then lost and the text goes into A1. Resizing the window while
+  // the button is down gives the same replacement every time.
+  test(
+    name + " Jadawel: a cell pressed while the grid is replaced is still the one that gets the text (seed 31337)",
+    async (t) => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const { page, errors } = await openSlowable(browser, origin);
+      const text = (cell: string) => page.locator("#grid-cell-" + cell).textContent();
+      const first = await text("r0-c0");
+      await page.locator("#sheetGridMode").click();
+      await settled(page);
+      // The focus is elsewhere, so the press has to bring it to the grid.
+      await page.locator("#sheetNameBox").focus();
+      const pressed = await page.locator("#grid-cell-r1-c4").elementHandle();
+      assert.ok(pressed);
+      const box = await pressed.boundingBox();
+      assert.ok(box);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.setViewportSize({ width: 1000, height: 700 });
+      // The case under test: the element that took the press is gone before the release.
+      await page.waitForFunction((el) => !el.isConnected, pressed);
+      await page.mouse.up();
+      await settled(page);
+      const focus = () => page.evaluate(() => document.activeElement?.id);
+      assert.equal(await focus(), "jadawelGrid");
+      assert.equal(await page.locator("#jadawelWorkspace").getAttribute("data-sheet-active"), "E2");
+      await play(page, { kind: "paste", text: "4a1" });
+      await play(page, { kind: "key", key: "Enter" });
+      await settled(page);
+      const label = async () => `focus on ${await focus()}: ${JSON.stringify(await sheetState(page))}`;
+      assert.equal(await text("r1-c4"), "4a1", await label());
+      assert.equal(await text("r0-c0"), first);
+      // Real keys go to the next cell down.
+      await page.keyboard.type("b7");
+      await page.keyboard.press("Enter");
+      await settled(page);
+      assert.equal(await text("r2-c4"), "b7", await label());
+      assert.deepEqual(errors, []);
+    },
+  );
+
+  test(
+    name + " Jadawel: a tap, a drag, Shift+click and a double click on the table's cells",
+    async (t) => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const context = await browser.newContext({
+        locale: "en-US",
+        viewport: { width: 1440, height: 1100 },
+        reducedMotion: "reduce",
+        hasTouch: true,
+      });
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (err) => errors.push(err.message));
+      await page.goto(origin);
+      await page.locator("#btnOpenMain").waitFor();
+      await openSheet(page, "random-input.xlsx", XLSX_MIME, randomInputXlsx);
+      await page.locator("#sheetGridMode").click();
+      await settled(page);
+      const cell = (row: number, col: number) => page.locator(`#grid-cell-r${row}-c${col}`);
+      const active = () => page.locator("#jadawelWorkspace").getAttribute("data-sheet-active");
+      const selected = (row: number, col: number) => cell(row, col).getAttribute("aria-selected");
+
+      await cell(5, 4).tap();
+      await settled(page);
+      assert.equal(await active(), "E6");
+
+      // The table has no selection by dragging: the pressed cell alone is selected.
+      const from = await cell(5, 1).boundingBox();
+      const to = await cell(7, 3).boundingBox();
+      assert.ok(from && to);
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 4 });
+      await page.mouse.up();
+      await settled(page);
+      assert.equal(await active(), "B6");
+      assert.equal(await selected(7, 3), "false");
+
+      await cell(7, 3).click({ modifiers: ["Shift"] });
+      await settled(page);
+      assert.equal(await active(), "B6");
+      for (const [row, col] of [[5, 1], [6, 2], [7, 3]]) assert.equal(await selected(row, col), "true");
+      assert.equal(await selected(7, 4), "false");
+
+      await cell(6, 4).dblclick();
+      await settled(page);
+      assert.equal(await active(), "E7");
+      assert.ok(await editorOpen(page));
+      assert.deepEqual(errors, []);
+    },
+  );
+
   test(
     name + " Jadawel: random keys, clicks and pastes with a slow worker end as the same input given slowly",
     async (t) => {
@@ -188,6 +295,7 @@ export function registerRandomInput(engine: BrowserType) {
         const fast = await openSlowable(browser, origin);
         // Sheets whose view may have scrolled, and the sheet shown.
         const scrolled = new Set<number>();
+        const played: Step[][] = [];
         let sheetShown = 1;
         for (let burst = 0; burst < 3; burst++) {
           // Steps are chosen while the slow run plays them, so each fits the state it meets.
@@ -233,6 +341,7 @@ export function registerRandomInput(engine: BrowserType) {
               clicksSafe = false;
             }
           }
+          played.push(steps);
           // The same steps, as fast as the keyboard goes, with every worker message held back.
           await fast.page.evaluate(() => { (window as unknown as { __delay: number }).__delay = 70; });
           for (const step of steps) await play(fast.page, step);
@@ -255,7 +364,7 @@ export function registerRandomInput(engine: BrowserType) {
             await play(run.page, { kind: "tab", sheet });
             await settled(run.page);
           }
-          assert.deepEqual(await sheetState(fast.page), await sheetState(slow.page), `seed ${seed}, sheet ${sheet}`);
+          assert.deepEqual(await sheetState(fast.page), await sheetState(slow.page), `seed ${seed}, sheet ${sheet}: ${JSON.stringify(played)}`);
         }
         assert.deepEqual(slow.errors, []);
         assert.deepEqual(fast.errors, []);

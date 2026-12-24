@@ -182,8 +182,16 @@ impl PdfRig {
                     HostAction::PdfDocument(summary) => {
                         let followup = self.viewer.on_summary(summary.clone());
                         self.summaries.push(summary);
-                        if let SummaryFollowup::NeedPageMetaBySlot(slot) = followup {
-                            batches.push_back((self.sup.pdf_page_meta_by_slot(slot).into(), None));
+                        match followup {
+                            SummaryFollowup::NeedPageMetaBySlot(slot) => {
+                                let ask = self.sup.pdf_page_meta_by_slot(slot);
+                                batches.push_back((ask.into(), None));
+                            }
+                            SummaryFollowup::NeedPageMeta(index) => {
+                                let ask = self.sup.pdf_page_meta(index as u32);
+                                batches.push_back((ask.into(), None));
+                            }
+                            SummaryFollowup::None => {}
                         }
                     }
                     HostAction::PdfInspectFailed(code) => self.inspect_failed.push(code),
@@ -900,6 +908,66 @@ fn wathaeq_never_sends_full_paint_retries_conflict_tiles_and_navigates_600_pages
     assert_eq!(rig.viewer.active_page_index(), Some(589));
     assert_eq!(rig.viewer.active_slot, Some(expected_next_slot));
     assert_eq!(rig.viewer.active_page().unwrap().source_page, 590);
+}
+
+#[test]
+fn page_jump_past_the_summary_survives_a_worker_restart_and_a_shorter_document() {
+    let specs: Vec<PageSpec<'static>> = (0..600)
+        .map(|i| PageSpec {
+            extra_dict: "",
+            extra_resources: "",
+            content: ascii_text_ops(50.0, 700.0, 14.0, &format!("Jump Page {:03}", i + 1)),
+            inherit_media_box: true,
+        })
+        .collect();
+    let pdf = build_flate_pdf(&specs, "/MediaBox [0 0 612 792]", &[], "", "");
+    let mut rig = PdfRig::new();
+    rig.open_pdf(&pdf);
+
+    // The worker stops while the page is on its way: the answer never comes.
+    assert_eq!(
+        rig.viewer.jump_to_input("590"),
+        PageNavOutcome::NeedPageMeta(589)
+    );
+    rig.hold = true;
+    let ask = rig.sup.pdf_page_meta(589);
+    rig.run(ask);
+    assert_eq!(rig.held.len(), 1);
+    rig.held.clear();
+    rig.hold = false;
+    assert_eq!(rig.viewer.active_page_index(), Some(0));
+    let actions = rig.sup.fault(rig.sup.generation(), Fault::WorkerError);
+    rig.run(actions);
+    assert_eq!(rig.spawned, [1, 2]);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.viewer.pending_page_index, None);
+    assert_eq!(rig.viewer.active_page_index(), Some(589));
+    assert_eq!(rig.viewer.active_page().unwrap().source_page, 589);
+
+    // A summary that comes before the answer keeps the jump, on a page that exists.
+    let summary = rig.summaries.last().unwrap().clone();
+    let mut viewer = WathaeqViewerState::default();
+    assert_eq!(viewer.on_summary(summary.clone()), SummaryFollowup::None);
+    assert_eq!(
+        viewer.jump_to_input("590"),
+        PageNavOutcome::NeedPageMeta(589)
+    );
+    assert_eq!(
+        viewer.on_summary(summary.clone()),
+        SummaryFollowup::NeedPageMeta(589)
+    );
+    let mut shorter = summary.clone();
+    shorter.page_count = 550;
+    assert_eq!(
+        viewer.on_summary(shorter),
+        SummaryFollowup::NeedPageMeta(549)
+    );
+    let mut short = summary;
+    short.pages.truncate(100);
+    short.page_count = 100;
+    assert_eq!(viewer.on_summary(short), SummaryFollowup::None);
+    assert_eq!(viewer.pending_page_index, None);
+    assert_eq!(viewer.active_page_index(), Some(99));
 }
 
 #[test]

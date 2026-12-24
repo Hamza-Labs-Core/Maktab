@@ -33,6 +33,8 @@ pub enum PageNavOutcome {
 pub enum SummaryFollowup {
     None,
     NeedPageMetaBySlot(PageSlotId),
+    /// A page jump was waiting for an answer that may be lost: ask for the page again.
+    NeedPageMeta(usize),
 }
 
 /// Outcome of activating a PDF link annotation.
@@ -117,6 +119,10 @@ impl WathaeqViewerState {
     /// slot lies beyond the initial 512-page summary window, returns
     /// [`SummaryFollowup::NeedPageMetaBySlot`] so the shell resolves its new live index
     /// by slot identity rather than guessing the old index.
+    ///
+    /// A page jump still waiting for its metadata outlives the summary. A worker restart
+    /// drops the request, and the summary of the recovered document is then the first
+    /// answer: the jump is asked for again, on the last page if the document got shorter.
     pub fn on_summary(&mut self, summary: PdfDocumentSummary) -> SummaryFollowup {
         let rev_changed = self
             .summary
@@ -130,6 +136,9 @@ impl WathaeqViewerState {
             self.password_cancelled = false;
             self.password_error = false;
         }
+        let jump = self
+            .pending_page_index
+            .filter(|_| self.active_slot.is_some());
         let mut followup = SummaryFollowup::None;
         if let Some(current) = self.active_slot {
             if let Some(pos) = summary.pages.iter().position(|p| p.slot == current) {
@@ -155,6 +164,16 @@ impl WathaeqViewerState {
         self.pending_delete_slot = None;
         self.save_refused = false;
         self.summary = Some(summary);
+        if let Some(index) = jump {
+            let last = (self.total_pages() as usize).saturating_sub(1);
+            match self.select_page_index(index.min(last)) {
+                PageNavOutcome::NeedPageMeta(index) => {
+                    followup = SummaryFollowup::NeedPageMeta(index);
+                }
+                PageNavOutcome::Selected(_) => followup = SummaryFollowup::None,
+                PageNavOutcome::Unchanged => {}
+            }
+        }
         followup
     }
 

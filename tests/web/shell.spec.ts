@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   COLD_DOCUMENT_BUDGET_BYTES,
@@ -192,7 +192,23 @@ it("runs the lockfile-matched web build, complete transfer gate and browser suit
   assert.match(workflow, /wasm-bindgen-cli --locked --version "=\$VERSION"/);
   const order = ["target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm",
     "stage-release.ts target/web-bindgen", "measure-transfer.ts workers/edge-gateway/public",
-    "scripts/ci/install-browsers.sh chromium firefox webkit", "tests/web/browser.spec.ts"];
+    "scripts/ci/install-browsers.sh ${{ matrix.browser }}", "tests/web/browser.spec.ts"];
+  // The required check needs the build and every browser, also when one was skipped.
+  const gate = workflow.slice(workflow.indexOf("  wasm-shell-budget:"), workflow.indexOf("  web-shell-build:"));
+  assert.match(gate, /needs: \[web-shell-build, web-browser-tests\]\s+if: \$\{\{ always\(\) \}\}/);
+  assert.ok(gate.includes('[ "$BUILD" = success ] && [ "$TESTS" = success ]'));
+  // Each browser test runs in exactly one job: Chromium takes all the others leave.
+  for (const line of ["browser: chromium\n            filter: --test-skip-pattern=/firefox|webkit/i\n",
+    "browser: firefox\n            filter: --test-name-pattern=/firefox/i\n",
+    "browser: webkit\n            filter: --test-name-pattern=/webkit/i\n"]) {
+    assert.ok(workflow.includes(line), "missing browser job " + line);
+  }
+  const suite = workflow.split("\n").find(line => line.includes("tests/web/browser.spec.ts"))!;
+  for (const file of readdirSync(new URL(".", import.meta.url)).filter(name => name.endsWith(".spec.ts"))) {
+    if (file === "shell.spec.ts") continue;
+    const listed = file.startsWith("jadawel-random-") ? "jadawel-random-*.spec.ts" : file;
+    assert.ok(suite.includes("tests/web/" + listed), file + " does not run in CI");
+  }
   assert.match(readFileSync(new URL("../../scripts/ci/install-browsers.sh", import.meta.url), "utf8"),
     /playwright install --with-deps "\$@"/);
   let cursor = -1;
