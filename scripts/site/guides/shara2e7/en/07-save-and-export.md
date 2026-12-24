@@ -40,6 +40,38 @@ If the computer stops in the middle of a save, the file on the disk stays whole.
 
 Export writes a copy of the presentation as it is now. The presentation keeps its unsaved changes, and its name does not change.
 
+## Print or save as PDF
+
+1. Press <kbd>Ctrl+P</kbd>, click **Print** in the toolbar, or click **File** and then **Print…** or **Save as PDF…**.
+2. Look at the pages. They are the pages that will come out.
+3. Under **Print**, choose what goes on the paper: slides, notes pages or handouts.
+4. Choose the printer, copies, pages, paper, scale, sides and color. To print only the slide you see, choose **Current slide** under **Slides**.
+5. Click **Print**, or click **Save as PDF** and choose a name.
+
+Under **Pages**, write the numbers of slides, such as `2-4, 6`. This is so for notes pages and handouts too, and the numbers printed on them are those of the slides.
+
+Hidden slides are left out, on paper and in a PDF. To include them, turn on **Print 3 hidden slides**, which names how many there are.
+
+At **Actual size**, or with a large percentage, a slide can be larger than the paper. The window then says that its edges are cut off.
+
+What goes on the paper:
+
+- **Slides**: one slide on each page.
+- **Notes pages**: the slide with your notes below it. Long notes continue on the next page.
+- **Handouts**: 2, 3, 4, 6 or 9 slides on each page. With 3 slides there are lines to write on.
+
+**Save as PDF…** makes pages as large as the slides. **Print…** starts with A4 paper. The PDF keeps the text, so you can search and copy it, in Arabic too. Web links work in it. Links from one slide to another do not.
+
+Limits of printing:
+
+- A picture that is not in the file is printed as a striped box. The print window tells you when part of a slide could not be drawn. An embedded object without a preview picture is left out, as on the screen.
+- Slide numbers and dates are printed as they are stored in the file.
+- On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
+- On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
+- The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a heading, a list or a table.
+
+You can print a presentation that is open for reading only.
+
 ## What a saved file loses
 
 A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation. When you delete an object, its own steps leave the animation, and so do the steps that start with a click on it. Slides you move or copy keep their transition, animations and timings. Speaker notes are shown without formatting, but bold words, lists, links and line breaks stay in the file when you edit the notes. A whole line that you move takes them along. Text keeps the names of its fonts for Latin, Arabic and East Asian letters, also when this computer does not have them.

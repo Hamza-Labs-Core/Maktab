@@ -968,7 +968,7 @@ APP_PAGES = [
             ("الفتح", "Open", "مصنّفات XLSX على جهازك دون اتصال.", "Local XLSX workbooks offline."),
             ("الحفظ", "Save", "يحفظ نسخة XLSX على جهازك.", "Saves XLSX copies on your device."),
             ("التصدير", "Export", "يصدّر قيم الورقة الحالية بصيغتي CSV وTSV.", "Exports the active sheet's values as CSV or TSV."),
-            ("الدوال", "Functions", "ترتيب النتائج والانحراف المعياري والاتجاهات، وغيرها. وكلها في الدليل.", "Ranks, spread, trends, and more. The guide lists them all."),
+            ("الدوال", "Functions", "ترتيب النتائج والانحراف المعياري والاتجاهات، وتقسيم النصوص وتنظيفها، وغيرها. وكلها في الدليل.", "Ranks, spread, and trends, splitting and cleaning text, and more. The guide lists them all."),
             ("التقويم", "Calendar", "تواريخ ميلادية وتقويم أم القرى الهجري.", "Gregorian and Umm al-Qura Hijri date formats."),
         ],
         "limits": [
@@ -1087,6 +1087,7 @@ APP_PAGES = [
         "supported": [
             ("الفتح", "Open", "عروض PPTX وملفات ODP على جهازك.", "Local PPTX decks and ODP files."),
             ("الحفظ", "Save", "يحفظ نسخة بصيغة PPTX.", "Saves decks as PPTX."),
+            ("الطباعة", "Printing", "اضغط Ctrl+P لتطبع الشرائح أو صفحات الملاحظات أو النشرات، أو لتحفظها بصيغة PDF.", "Press Ctrl+P to print slides, notes pages, or handouts, or to save them as a PDF."),
             ("العرض", "Presenting", "وضع العرض بـ F5 وShift+F5، تخطّي الشرائح المخفية، وملاحظات المتحدث.", "F5 / Shift+F5 show mode, skip hidden slides, and speaker notes."),
         ],
         "limits": [
@@ -1369,6 +1370,7 @@ APP_PAGES = [
         "faqs": [
             ("هل يحذف الاقتصاص النص خارج الإطار؟", "Does cropping delete hidden text?", "لا، الاقتصاص يخفي الباقي عن العرض فقط ولا يحذفه من ملف PDF، فلا تعتمد عليه لإخفاء بيانات سرّية. لحذفها من نسخة جديدة استخدم «حجب نهائي».", "No. Cropping only hides content from view. To remove sensitive information from a copy, use Black out for good."),
             ("هل يكتب «وثائق» فوق ملف PDF الأصلي؟", "Does Wathaeq overwrite my original PDF?", "لا، يحفظ نسخة PDF مستقلة حتى يبقى ملفك الأصلي كما هو.", "No. It saves a separate PDF copy so your original stays intact."),
+            ("هل أفقد تغييراتي إذا أغلقت النافذة قبل الحفظ؟", "What if I close the window without saving?", "يسألك «وثائق» أولًا: حفظ أو متابعة التحرير أو تجاهل التغييرات. وإذا اخترت الحفظ، فلا تُغلق النافذة إلا بعد نجاحه. وإن تعذّر الحفظ أو ألغيته، عدت إلى مستندك وفيه كل تغييراتك.", "Wathaeq asks first: Save, Keep editing, or Discard changes. If you choose Save, the window closes only after the file is saved. If saving fails or you cancel it, you are back in your document with all your changes."),
             ("لماذا لا يجد البحث كلمات في ملف ممسوح ضوئيًا؟", "Why doesn't search match text in a scanned PDF?", "يعمل البحث على النص القابل للتحديد داخل الملف فقط، ولا يجري تعرّفًا ضوئيًا على الصور.", "Search matches selectable text layers; scanned images have no text layer."),
         ],
     },

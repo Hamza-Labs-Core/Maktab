@@ -58,6 +58,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+O</kbd> | Open presentations |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
+| <kbd>Ctrl+P</kbd> | Print or save as PDF |
 | <kbd>Enter</kbd> | Confirm the save box |
 
 ## Present
