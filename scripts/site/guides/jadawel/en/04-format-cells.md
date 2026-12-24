@@ -1,6 +1,6 @@
 # Format cells
 
-Select one cell or a range first. The formatting applies to everything selected.
+Select one cell or a range first, or [several areas](03-enter-and-edit.md#select-several-areas). The formatting applies to everything selected.
 
 ## Bold, italic, underline and strikethrough
 

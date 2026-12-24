@@ -56,6 +56,7 @@
 | <kbd>Ctrl+O</kbd> | فتح مستند |
 | <kbd>Ctrl+S</kbd> | حفظ |
 | <kbd>Ctrl+Shift+S</kbd>، <kbd>F12</kbd> | حفظ باسم |
+| <kbd>Ctrl+P</kbd> | طباعة أو حفظ بصيغة PDF |
 | <kbd>Enter</kbd> | تأكيد المسار في المربع الذي يطلبه |
 | <kbd>Alt+F4</kbd> | إغلاق |
 

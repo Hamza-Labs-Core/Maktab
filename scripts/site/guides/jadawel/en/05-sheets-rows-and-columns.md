@@ -40,7 +40,7 @@ Open the **Structure** tab in the sheets pane. **Insert row**, **Insert column**
 
 ### Select whole rows and columns
 
-Choose the header of a column or row, such as **B** or **4**. Drag over the headers, or hold <kbd>Shift</kbd> and choose another one, to select several. Choose the corner where the headers meet to select the whole sheet.
+Choose the header of a column or row, such as **B** or **4**. Drag over the headers, or hold <kbd>Shift</kbd> and choose another one, to select several. Hold <kbd>Ctrl</kbd> for headers that are not next to each other. Choose the corner where the headers meet to select the whole sheet.
 
 With the keyboard, <kbd>Ctrl+Space</kbd> selects the column and <kbd>Shift+Space</kbd> the row.
 

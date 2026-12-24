@@ -5,9 +5,27 @@ An object is a text box, a shape, a table or a picture on the slide.
 ## Insert an object
 
 - In the **More** row, click **Text box** or **Table**.
-- Click **Shape**, then choose **Rectangle**, **Rounded rectangle**, **Ellipse**, **Diamond** or **Arrow**.
+- Click **Shape**, then click the shape you want. See [Choose a shape](04-work-with-objects.md#choose-a-shape).
 
 The new object is placed in the middle of the slide and is selected. A text box holds the words **New text**. A table has 3 rows and 3 columns, with **Column 1**, **Column 2** and **Column 3** in the first row.
+
+## Choose a shape
+
+**Shape** opens a list of all the ready shapes: basic shapes, arrows, stars, callouts, flowchart shapes and more. The shapes you used last are at the top until you close Shara2e7.
+
+- To find a shape, type a part of its name, in English or in Arabic. <kbd>Enter</kbd> inserts the first one found.
+- With the keyboard, press <kbd>↓</kbd> to go from the search to the shapes. The arrow keys go from shape to shape, and <kbd>Enter</kbd> inserts one. <kbd>Esc</kbd> closes the list.
+
+To give a shape another form, select it and click **Change shape** in the inspector. Its text, colors, place and size stay. This also works for a text box and for several shapes together.
+
+### Yellow handles
+
+Some shapes have yellow handles that change their form, such as how round a corner is or how long the head of an arrow is.
+
+- Drag a yellow handle. A line shows the new form before you let go. <kbd>Esc</kbd> leaves the shape as it was.
+- With the keyboard, press <kbd>Ctrl+K</kbd> and run **Go to the yellow handles of the shape**. The arrow keys move the handle by 8 pixels, or by 1 with <kbd>Ctrl</kbd>. <kbd>Tab</kbd> goes to the next handle, and <kbd>Esc</kbd> goes back to the slide.
+
+An arrow keeps its direction when you work in Arabic. To turn it around, [flip it](04-work-with-objects.md#flip-objects).
 
 ## Insert a picture
 

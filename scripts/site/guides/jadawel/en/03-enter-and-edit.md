@@ -10,6 +10,19 @@ Pressing <kbd>Enter</kbd> moves down one row. Pressing <kbd>Tab</kbd> moves to t
 
 To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+Z</kbd> does the same: it drops everything you typed since you opened the cell.
 
+## Select several areas
+
+Cells that are not next to each other can be selected together, to format them, clear them or add them up:
+
+- Hold <kbd>Ctrl</kbd> and click or drag over more cells. This works on the headers of columns and rows too.
+- With the keyboard, select the first cells and press <kbd>Shift+F8</kbd>. Go to the next cells with the arrow keys, and hold <kbd>Shift</kbd> to select more than one. Press <kbd>Shift+F8</kbd> again to keep a single cell and go on. <kbd>Esc</kbd> finishes, and the cells stay selected.
+- Type the areas in the name box, with a comma between them: `A1:A5,C3`. See [Jump to a cell](07-find-and-copy.md#jump-to-a-cell).
+
+The status bar shows how many areas are selected, and the sum of all their cells. A cell that is in two areas counts once. Formatting, conditional formatting, **Clear contents**, **Merge cells** and the size of rows and columns work on all areas, and one <kbd>Ctrl+Z</kbd> takes it back.
+
+- Cut, paste, fill, sort, filter, tables, charts, **Copy formatting**, adding or deleting rows and columns, and showing hidden ones need one area. Jadawel says so.
+- Clicking a selected cell again with <kbd>Ctrl</kbd> does not take it out of the selection. Click without <kbd>Ctrl</kbd> to start again.
+
 ## Edit a cell
 
 - Double-click the cell, or select it and press <kbd>F2</kbd>. Change the text, then press <kbd>Enter</kbd>.
