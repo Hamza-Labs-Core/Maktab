@@ -47,6 +47,7 @@ PICTURES: dict[str, dict] = {
     "rosoom-tables":   {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "wathaeq":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "wathaeq-detail":  {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
+    "wathaeq-text":    {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "wathaeq-blackout": {"w": 1120, "h": 350, "always_ar": False, "closeup": False},
     "bareed":          {"w": 1280, "h": 803,  "always_ar": False, "closeup": False},
     "bareed-calendar": {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
@@ -218,6 +219,9 @@ def import_app_images(
                 det_2x = getter((f"detail-{lang}-{mode}.png", f"detail-{lang}-{mode}@2x.png"))
                 if det_2x is not None:
                     queue_pair(pending, "wathaeq-detail", lang, mode, None, det_2x, max_w_1x=1280, max_w_2x=2560)
+                typed = getter((f"retina-{lang}-text-{mode}.png",))
+                if typed is not None:
+                    queue_pair(pending, "wathaeq-text", lang, mode, None, typed, max_w_1x=1280, max_w_2x=2560)
                 marks = getter((f"retina-{lang}-blacked-out-{mode}.png",))
                 if marks is not None:
                     # The top of the page down to the line above the table, where only whole words are covered.

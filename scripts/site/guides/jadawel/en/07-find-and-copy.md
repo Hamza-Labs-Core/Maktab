@@ -36,7 +36,7 @@ The second row of the box has five options:
 - The result of a formula cannot be replaced. The box says how many cells stayed as they were.
 - A number, percentage or date changes only if it then shows exactly what you asked for. Otherwise it stays as it was.
 - Rows hidden by a filter and hidden sheets are not changed.
-- A cell keeps its format, and a text with several fonts keeps them.
+- A cell keeps its format, unless the new number needs another one. Replace `10` with `30` in a cell with 10:00, and it shows 30:00. A text with several fonts keeps them.
 
 ## Copy and paste
 

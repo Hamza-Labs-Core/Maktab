@@ -18,13 +18,29 @@ While you drag, colored guides show which edges and centers line up with other s
 
 ## Write a label
 
-Select the shape. In the inspector, type under **Shape label**. The label changes as you type.
+Double-click the shape, or select it and press <kbd>F2</kbd>, and type. All words are selected at first, so what you type replaces them. Click in the text to put the caret there.
+
+- <kbd>Enter</kbd> starts a new row.
+- <kbd>Esc</kbd>, <kbd>Ctrl+Enter</kbd> or a click beside the label ends writing. The words stay.
+
+You can also select the shape and type under **Shape label** in the inspector. The label changes as you type.
+
+### Format some of the words
+
+While you write on the shape, select words with the pointer, with <kbd>Shift</kbd> and the arrow keys, or with a double-click. Then use the **Text** section of the inspector. Font, size, color, **Bold**, **Italic** and **Underline** change only the selected words. Without a selection they change the whole label.
+
+- **Bullets** and **Numbering** work on the rows with the caret or the selected words. Choose the button again to take the marks away. They are off in a label with a table, a picture or a line.
+- **Link**, or <kbd>Ctrl+K</kbd>, asks for a web address for the selected words. With the caret in a link you can change or remove it.
+
+The labels of connectors and the cells of a table are formatted as a whole.
+
+### Labels from draw.io
 
 A label from draw.io can have bold words, colors, sizes and links. The words that you leave alone keep how they look, and new words look like the ones they replace. <kbd>Ctrl+Z</kbd> takes back all that you typed in one step. A table inside a label can still be lost. See [What can be lost](02-open-and-save.md#what-can-be-lost).
 
-A list from draw.io stays a list. In the inspector:
+A list stays a list:
 
-- <kbd>Shift+Enter</kbd> starts a new row with its own bullet or number. In an empty row it ends the list.
+- <kbd>Enter</kbd>, or <kbd>Shift+Enter</kbd> in the inspector, starts a new row with its own bullet or number. In an empty row it ends the list.
 - <kbd>Backspace</kbd> right after a bullet or a number takes the row out of the list.
 - <kbd>Delete</kbd> at the end of a row joins the next row to it.
 
