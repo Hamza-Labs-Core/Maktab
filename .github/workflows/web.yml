@@ -26,7 +26,22 @@ jobs:
       - name: Run edge-gateway and web shell contract tests
         run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts tests/web/shell.spec.ts
 
+  # The required check. It passes only when the release was built within its limits and
+  # every browser passed its tests, so a skipped or cancelled job fails it too.
   wasm-shell-budget:
+    runs-on: ubuntu-24.04
+    needs: [web-shell-build, web-browser-tests]
+    if: ${{ always() }}
+    steps:
+      - name: Require the build and the tests of every browser
+        env:
+          BUILD: ${{ needs.web-shell-build.result }}
+          TESTS: ${{ needs.web-browser-tests.result }}
+        run: |
+          echo "build: $BUILD, browser tests: $TESTS"
+          [ "$BUILD" = success ] && [ "$TESTS" = success ]
+
+  web-shell-build:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -142,12 +157,39 @@ jobs:
         run: |
           node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/web-bindgen workers/edge-gateway/public target/worker-bindgen target/nosos-fonts/nosos-text/fonts
           node --experimental-strip-types tests/web/measure-transfer.ts workers/edge-gateway/public
-      - name: Upload staged web shell for screenshot capture job
+      - name: Upload staged web shell for the browser jobs
         uses: actions/upload-artifact@v4
         with:
           name: staged-web-shell
           path: workers/edge-gateway/public
           retention-days: 1
+
+  # One machine for each browser. Each gets the staged release that was built once.
+  web-browser-tests:
+    needs: web-shell-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Test names say which browser they use. The Chromium job takes every test that
+        # does not name Firefox or WebKit, so a test without a browser name runs there.
+        include:
+          - browser: chromium
+            filter: --test-skip-pattern=/firefox|webkit/i
+          - browser: firefox
+            filter: --test-name-pattern=/firefox/i
+          - browser: webkit
+            filter: --test-name-pattern=/webkit/i
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v5
+        with:
+          name: staged-web-shell
+          path: workers/edge-gateway/public
       - &playwright-package
         name: Install pinned Playwright package
         id: playwright
@@ -159,24 +201,25 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
           version=$(node -p "require('playwright/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - &browser-cache
-        name: Cache Playwright browsers
+      - name: Cache the Playwright browser
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}
       # Even with a cache hit each runner still needs Ubuntu system dependencies.
-      - name: Install Chromium, Firefox, WebKit and system dependencies
+      - name: Install the browser and its system dependencies
         timeout-minutes: 15
-        run: bash scripts/ci/install-browsers.sh chromium firefox webkit
-      - name: Exercise the staged gateway, launcher and engine workers in all three browser engines
+        run: bash scripts/ci/install-browsers.sh ${{ matrix.browser }}
+      - name: Exercise the staged gateway, launcher and engine workers in one browser engine
         timeout-minutes: 20
         # Keep at most two spec files active. Each random-input browser gets
         # a fresh file timeout, independent of the grid suite and other engines.
         # Each test name identifies the browser and scenario. Playwright keeps
         # its own shorter timeouts and reports the exact operation and locator.
+        env:
+          FILTER: ${{ matrix.filter }}
         run: |
-          node --test --test-timeout=420000 --test-concurrency=2 --experimental-strip-types tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/collab-journal.spec.ts
+          node --test --test-timeout=420000 --test-concurrency=2 --experimental-strip-types "$FILTER" tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/collab-journal.spec.ts
 
   shared-nosos:
     runs-on: ubuntu-24.04
@@ -208,7 +251,11 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0 ws@8.23.4 pngjs@7.0.0
           echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
-      - *browser-cache
+      - name: Cache Playwright browsers
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install browsers and system dependencies
         timeout-minutes: 15
         run: bash scripts/ci/install-browsers.sh chromium firefox webkit
@@ -216,7 +263,7 @@ jobs:
         run: MAKTAB_LOCAL_SHARED=1 node --test tests/shared-notes/live.spec.mjs
 
   web-captures:
-    needs: wasm-shell-budget
+    needs: web-shell-build
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -228,7 +275,11 @@ jobs:
           name: staged-web-shell
           path: workers/edge-gateway/public
       - *playwright-package
-      - *browser-cache
+      - name: Cache the Playwright browser
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium
       - name: Install Chromium and system dependencies for captures
         timeout-minutes: 15
         run: bash scripts/ci/install-browsers.sh chromium

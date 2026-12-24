@@ -172,6 +172,42 @@ const randomInputXlsx = buildRandomInputXlsx();
 
 export function registerRandomInput(engine: BrowserType) {
   const name = engine.name();
+  // Seed 31337, burst 0 opens with these steps: E2 clicked right after the table view opens,
+  // then text pasted. Opening the table view resizes the picture, so the worker sends another
+  // view and the cells are replaced. On a slow runner that can fall between the button going
+  // down and up; the click is then lost and the text goes into A1. Resizing the window while
+  // the button is down gives the same replacement every time.
+  test(
+    name + " Jadawel: a cell pressed while the grid is replaced is still the one that gets the text (seed 31337)",
+    async (t) => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const { page, errors } = await openSlowable(browser, origin);
+      const text = (cell: string) => page.locator("#grid-cell-" + cell).textContent();
+      const first = await text("r0-c0");
+      await page.locator("#sheetGridMode").click();
+      await settled(page);
+      const pressed = await page.locator("#grid-cell-r1-c4").elementHandle();
+      assert.ok(pressed);
+      const box = await pressed.boundingBox();
+      assert.ok(box);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.setViewportSize({ width: 1000, height: 700 });
+      // The case under test: the element that took the press is gone before the release.
+      await page.waitForFunction((el) => !el.isConnected, pressed);
+      await page.mouse.up();
+      await settled(page);
+      await play(page, { kind: "paste", text: "4a1" });
+      await play(page, { kind: "key", key: "Enter" });
+      await settled(page);
+      assert.equal(await text("r1-c4"), "4a1");
+      assert.equal(await text("r0-c0"), first);
+      assert.deepEqual(errors, []);
+    },
+  );
+
   test(
     name + " Jadawel: random keys, clicks and pastes with a slow worker end as the same input given slowly",
     async (t) => {
@@ -188,6 +224,7 @@ export function registerRandomInput(engine: BrowserType) {
         const fast = await openSlowable(browser, origin);
         // Sheets whose view may have scrolled, and the sheet shown.
         const scrolled = new Set<number>();
+        const played: Step[][] = [];
         let sheetShown = 1;
         for (let burst = 0; burst < 3; burst++) {
           // Steps are chosen while the slow run plays them, so each fits the state it meets.
@@ -233,6 +270,7 @@ export function registerRandomInput(engine: BrowserType) {
               clicksSafe = false;
             }
           }
+          played.push(steps);
           // The same steps, as fast as the keyboard goes, with every worker message held back.
           await fast.page.evaluate(() => { (window as unknown as { __delay: number }).__delay = 70; });
           for (const step of steps) await play(fast.page, step);
@@ -255,7 +293,7 @@ export function registerRandomInput(engine: BrowserType) {
             await play(run.page, { kind: "tab", sheet });
             await settled(run.page);
           }
-          assert.deepEqual(await sheetState(fast.page), await sheetState(slow.page), `seed ${seed}, sheet ${sheet}`);
+          assert.deepEqual(await sheetState(fast.page), await sheetState(slow.page), `seed ${seed}, sheet ${sheet}: ${JSON.stringify(played)}`);
         }
         assert.deepEqual(slow.errors, []);
         assert.deepEqual(fast.errors, []);

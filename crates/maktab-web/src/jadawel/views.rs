@@ -17,6 +17,8 @@ use leptos::html::Section;
 use leptos::prelude::*;
 use maktab_protocol::web::sheet::{CellValueState, SheetId};
 use maktab_protocol::web::LocalFormat;
+use std::cell::Cell;
+use std::rc::Rc;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -207,6 +209,22 @@ fn sheet_step<T>(
         });
     });
     result.expect("sheet signals stay alive while a sheet is open")
+}
+
+/// The selection asked for by a press or click on a cell of the accessible grid.
+fn cell_select(ev: &MouseEvent) -> Option<SheetInput> {
+    let cell = ev
+        .target()?
+        .dyn_into::<Element>()
+        .ok()?
+        .closest(".sheet-a11y-cell")
+        .ok()??;
+    Some(SheetInput::Select {
+        sheet: None,
+        row: cell.get_attribute("data-row")?.parse().ok()?,
+        col: cell.get_attribute("data-col")?.parse().ok()?,
+        extend: ev.shift_key(),
+    })
 }
 
 /// Jadawel spreadsheet workspace: toolbar, formula bar, banners, CSV confirm dialog,
@@ -675,29 +693,41 @@ pub fn JadawelWorkspaceView(
                 });
                 run_fx(effects);
             });
+            // A cell is selected when the button goes down, as in Excel. A view from the
+            // worker can replace the cell elements while the button is held, and then the
+            // browser sends no click to any cell: waiting for the click would leave the
+            // old cell active and put the next typed text there.
+            let pressed = Rc::new(Cell::new(false));
+            let press = pressed.clone();
+            bag.on(&grid_el, "mousedown", move |ev| {
+                press.set(false);
+                let Ok(mev) = ev.dyn_into::<MouseEvent>() else {
+                    return;
+                };
+                // An open input method ends its text when the press moves the focus. That
+                // has to come first, so the click does the selecting then.
+                if mev.button() != 0
+                    || sheet_formula.with_untracked(FormulaBarState::is_unfinishable)
+                {
+                    return;
+                }
+                if let Some(input) = cell_select(&mev) {
+                    press.set(true);
+                    emit_input(input);
+                }
+            });
             bag.on(&grid_el, "click", move |ev| {
                 let Ok(mev) = ev.dyn_into::<MouseEvent>() else {
                     return;
                 };
-                let cell = mev
-                    .target()
-                    .and_then(|t| t.dyn_into::<Element>().ok())
-                    .and_then(|el| el.closest(".sheet-a11y-cell").ok().flatten());
-                let Some(cell) = cell else {
+                // The press selected already. Assistive technology clicks without a press,
+                // and such a click has no click count.
+                if pressed.take() && mev.detail() > 0 {
                     return;
-                };
-                let (Some(r), Some(c)) = (
-                    cell.get_attribute("data-row").and_then(|v| v.parse().ok()),
-                    cell.get_attribute("data-col").and_then(|v| v.parse().ok()),
-                ) else {
-                    return;
-                };
-                emit_input(SheetInput::Select {
-                    sheet: None,
-                    row: r,
-                    col: c,
-                    extend: mev.shift_key(),
-                });
+                }
+                if let Some(input) = cell_select(&mev) {
+                    emit_input(input);
+                }
             });
             bag.on(&grid_el, "dblclick", move |ev| {
                 let cell = ev

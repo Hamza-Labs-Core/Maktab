@@ -154,6 +154,32 @@ function assertPresenterTelemetryRedacted(log: string[]) {
   }
 }
 
+/**
+ * Open the list of objects with the mouse. A click that leaves it closed fails with what
+ * the page saw of that click: where each event landed and where the summary was then.
+ */
+async function clickObjectsOpen(page: Page) {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __objectClicks: string[] }).__objectClicks = seen;
+    for (const type of ["mousedown", "mouseup", "click", "toggle"]) {
+      document.addEventListener(type, (ev) => {
+        const at = ev.target instanceof Element ? ev.target.id || ev.target.tagName : "document";
+        const y = ev instanceof MouseEvent ? ev.clientY : null;
+        const top = document.querySelector("#slideObjectsTitle")?.getBoundingClientRect().top;
+        seen.push(`${type} on ${at}, y ${y}, summary top ${top}, prevented ${ev.defaultPrevented}`);
+      }, true);
+    }
+  });
+  await page.locator("#slideObjectsTitle").click();
+  try {
+    await page.locator("#slideObjects[open]").waitFor();
+  } catch (error) {
+    const seen = await page.evaluate(() => (window as unknown as { __objectClicks: string[] }).__objectClicks);
+    throw new Error("the list of objects stayed closed after a click: " + JSON.stringify(seen), { cause: error });
+  }
+}
+
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
@@ -171,7 +197,9 @@ for (const engine of [chromium, firefox, webkit]) {
     await app.page.locator("#shara2e7BeginEdit").click();
     const open = '#shara2e7Editor[data-deck-slides="3"][data-deck-editing="true"]';
     await app.page.locator(open).waitFor();
-    await app.page.locator("#slideObjectsTitle").click();
+    // Only setup here: the keyboard opens the list wherever the summary is on screen.
+    await app.page.locator("#slideObjectsTitle").press("Enter");
+    await app.page.locator("#slideObjects[open]").waitFor();
     await app.page.locator("#shara2e7ShapeList button").first().click();
     await app.page.locator("#shara2e7ShapeText:enabled").waitFor();
     return { ...app, open };
@@ -378,7 +406,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok((await page.locator("#shara2e7NotesInput").inputValue()).includes(SECRET_NOTE_SENTINEL));
 
     // P2.6: Shara2e7 editor pointer move, resize handle, rotate handle, and Arrow / Shift+Arrow nudge.
-    await page.locator("#slideObjectsTitle").click();
+    await clickObjectsOpen(page);
     await page.locator("#shara2e7ShapeList button").first().click();
     await page.locator("#shara2e7SelectionOverlay").waitFor();
     await page.locator("#pdfViewport").scrollIntoViewIfNeeded();
@@ -629,7 +657,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const slide = (i: number) => page.locator("#shara2e7SlideList .slide-sorter-item").nth(i).locator(".slide-select-btn");
     const shape = (i: number) => page.locator("#shara2e7ShapeList button").nth(i);
     const box = "#shara2e7SelectionOverlay";
-    await page.locator("#slideObjectsTitle").click();
+    await clickObjectsOpen(page);
     await shape(0).waitFor();
     assert.ok(await page.locator("#shara2e7ShapeText").isDisabled());
     await shape(0).click();
