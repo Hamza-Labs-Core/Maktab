@@ -20,7 +20,9 @@ The **File** menu lists the last ten files you opened or saved under a new name.
 - **Take a file off the list.** Go to it with the arrow keys and press <kbd>Delete</kbd>. The file itself stays where it is.
 - **Clear the list.** Choose **Clear list**. Pinned files stay.
 
-If a file was moved or deleted, Jadawel says so and offers to remove it from the list. The list holds only the paths of the files, and it stays on your computer.
+If a file was moved or deleted, Jadawel says so and offers to remove it from the list. The list holds only the paths of the files, and it stays on your computer. Files in the folder for temporary files, such as an attachment opened from a mail, are not listed.
+
+**Not found** beside a file means that it is no longer at its place, or that its drive is not connected. If a drive is slow to answer, a line at the bottom of the window names the file that is opening, and you can go on working.
 
 ## Read only
 
@@ -99,9 +101,37 @@ Export writes a file and leaves the saved state of the workbook as it was.
 - **Excel** files (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) hold the whole workbook, with the same limits as a save. See [What a saved file loses](02-open-and-save.md#what-a-saved-file-loses).
 - **CSV** and **TSV** write the active sheet only, as text, the way the cells show it. A CSV file separates values with commas. A TSV file separates them with tabs. Formulas, formatting and charts are not in these files. Text that starts with `=`, `+`, `-` or `@` gets a `'` in front of it, so that another program does not run it as a formula.
 
+## Print or save as PDF
+
+1. Press <kbd>Ctrl+P</kbd>, click **Print** on the side rail, or press <kbd>Ctrl+K</kbd> and run **Print or save as PDF…**.
+2. Look at the pages. They are the pages that will come out.
+3. Choose what to print: this sheet, the print area, the selection or every sheet. Each [selected area](03-enter-and-edit.md#select-several-areas) starts a new page.
+4. Choose the paper and the scale. **Fit to width** puts all columns on one page. **Repeat headings** prints the heading rows on every page. **Gridlines** prints the lines between the cells.
+5. Click **Print**, or click **Save as PDF** and choose a name.
+
+If something will not look right on paper, a line above the pages says so: results that may be out of date, numbers that do not fit their column, headers and footers in the file, a print area made by a formula, or cells to print that are all hidden. A result that may be out of date has a small orange corner on paper too.
+
+The PDF keeps the text, so you can search and copy it, in Arabic too. A right-to-left sheet starts on the right.
+
+Limits of printing:
+
+- Hidden sheets, rows and columns are not printed.
+- Headers and footers of the workbook are not printed yet. A picture prints as an empty frame. Shapes and text boxes are not printed.
+- On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
+- On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
+- The PDF has no accessibility tags. A screen reader can read its words, but does not learn the row and the column of a cell.
+
+To always print the same cells, select them and run **Set print area** from the command field. **Clear print area** removes it. Jadawel follows the page setup, the print area and the page breaks of an `.xlsx` file, and keeps them in the copy you save.
+
 ## Close with unsaved changes
 
-When you close the window with changes that are not saved, Jadawel asks: “Discard unsaved changes?” and says what would be lost. Choose **Discard changes** to close, or **Cancel** to go back.
+When you close the window with changes that are not saved, Jadawel asks whether to save them first.
+
+- **Save** saves the workbook, and then closes the window. A workbook without a file gets a name first, and you see what the file would lose, as with **Ctrl+S**. If you cancel the save, or it fails, the window stays open with your changes.
+- **Keep editing**, <kbd>Esc</kbd> or a click beside the question goes back to the workbook.
+- **Discard changes** closes the window without saving.
+
+On a Mac, **Quit Jadawel** (<kbd>Cmd</kbd>+<kbd>Q</kbd>) asks the same question.
 
 ## A file does not open
 

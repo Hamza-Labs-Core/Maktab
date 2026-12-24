@@ -71,6 +71,36 @@ If you know draw.io, press <kbd>Ctrl+E</kbd> or choose **Edit style** to change 
 
 Pictures, icons and groups have no style to edit as text.
 
+## Data
+
+A shape, a connector, the page and the file can each hold data: names with values, such as `owner` and `Sara`. Press <kbd>Ctrl+M</kbd> or choose **Edit data**.
+
+- Choose **Shape**, **Page** or **File** at the top. For a connector the first one is **Connector**, or **Label** when you clicked one of its other labels. It works only with one shape or connector selected.
+- **Add entry** adds a row. <kbd>Enter</kbd> goes from the name to its value and on to the next row. <kbd>Shift+Enter</kbd> begins a new line in a value.
+- **Delete** removes the row.
+- Press <kbd>Ctrl+Enter</kbd> or **Apply** to use the changes, or <kbd>Esc</kbd> to leave everything as it was.
+
+A name has letters, digits, `_`, `-` and dots, in English or Arabic, without spaces, and begins with a letter. In the data of the file, a name can also have spaces and other signs, but labels cannot show those names. If a name or a value cannot be used, Rosoom tells you which one and changes nothing.
+
+### Show data in a label
+
+Write a name between `%` signs in the label, such as `%owner%`, and turn on **Show values in the label** in the data of the shape. The label then shows the value. While you write the label, you see the name.
+
+Rosoom looks for the name in the shape first, then in what the shape is in, on the page and in the file. These names always work:
+
+| Name | What it shows |
+| --- | --- |
+| `%page%` | The name of the page |
+| `%pagenumber%`, `%pagecount%` | The number of the page, and how many there are |
+| `%filename%` | The name of the file, once it is saved |
+| `%date%`, `%time%`, `%timestamp%` | The date, the time, or both, when the page is drawn |
+
+Rosoom writes the date as year, month and day. draw.io writes it as the language of the computer does.
+
+draw.io shows the same data, and what you do not change stays in the file as it was. Some programs add data whose names have a colon, such as `x:kept`. Rosoom does not show it, and a copy of the shape does not have it.
+
+A locked shape shows its data, but you have to unlock it to change it.
+
 ## Several shapes selected
 
 With two or more shapes selected, the inspector shows **N shapes selected**, **Selection position** and **Shared dimensions**. You can set the line color and everything under **Text** for all of them at once, but not the fill.

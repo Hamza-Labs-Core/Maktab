@@ -31,7 +31,7 @@
       }
     },
     "Jadawel": {
-      "tag": "v0.1.72",
+      "tag": "v0.1.74",
       "color": "var(--app-jadawel)",
       "btnColor": "var(--btn-jadawel)",
       "icon": "img/jadawel.svg",
@@ -39,19 +39,19 @@
       "enName": "Jadawel",
       "arRole": "الجداول الحسابية",
       "enRole": "Spreadsheets",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.72/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.74/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.72/JadawelSetup-0.1.72-windows-x64.exe",
-          "bytes": 45648824
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.74/JadawelSetup-0.1.74-windows-x64.exe",
+          "bytes": 50055096
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.72/Jadawel-0.1.72-macos-arm64.tar.gz",
-          "bytes": 22293204
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.74/Jadawel-0.1.74-macos-arm64.tar.gz",
+          "bytes": 26203385
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.72/Jadawel-0.1.72-linux-x64.tar.gz",
-          "bytes": 26151188
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.74/Jadawel-0.1.74-linux-x64.tar.gz",
+          "bytes": 30795580
         }
       }
     },
@@ -81,7 +81,7 @@
       }
     },
     "Rosoom": {
-      "tag": "v0.1.69",
+      "tag": "v0.1.71",
       "color": "var(--app-rosoom)",
       "btnColor": "var(--btn-rosoom)",
       "icon": "img/rosoom.svg",
@@ -89,24 +89,24 @@
       "enName": "Rosoom",
       "arRole": "المخططات",
       "enRole": "Diagrams",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.69/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.71/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.69/RosoomSetup-0.1.69-windows-x64.exe",
-          "bytes": 48464312
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.71/RosoomSetup-0.1.71-windows-x64.exe",
+          "bytes": 48417208
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.69/Rosoom-0.1.69-macos-arm64.tar.gz",
-          "bytes": 26507265
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.71/Rosoom-0.1.71-macos-arm64.tar.gz",
+          "bytes": 26671979
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.69/Rosoom-0.1.69-linux-x64.tar.gz",
-          "bytes": 30966303
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.71/Rosoom-0.1.71-linux-x64.tar.gz",
+          "bytes": 31103114
         }
       }
     },
     "Wathaeq": {
-      "tag": "v0.1.52",
+      "tag": "v0.1.54",
       "color": "var(--app-wathaeq)",
       "btnColor": "var(--btn-wathaeq)",
       "icon": "img/wathaeq.svg",
@@ -114,19 +114,19 @@
       "enName": "Wathaeq",
       "arRole": "ملفات PDF",
       "enRole": "PDF Viewer",
-      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.52/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.54/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.52/WathaeqSetup-0.1.52-windows-x64.exe",
-          "bytes": 44892600
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.54/WathaeqSetup-0.1.54-windows-x64.exe",
+          "bytes": 44938168
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.52/Wathaeq-0.1.52-macos-arm64.tar.gz",
-          "bytes": 21973108
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.54/Wathaeq-0.1.54-macos-arm64.tar.gz",
+          "bytes": 22043419
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.52/Wathaeq-0.1.52-linux-x64.tar.gz",
-          "bytes": 26897398
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.54/Wathaeq-0.1.54-linux-x64.tar.gz",
+          "bytes": 26996401
         }
       }
     },
