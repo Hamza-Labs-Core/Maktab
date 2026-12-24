@@ -6,7 +6,6 @@ Rosoom does not have these features in this version.
 - **Edit or save a view-only drawing.** SVG files, Visio drawings and some `.drawio` files open to look at only. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).
 - **Show everything in a Visio drawing.** Hatch patterns, square gradients, some arrowheads and text with several formats look simpler than in Visio. Shadows and other effects are not shown, and text does not take its font from the theme. Pictures in EMF or WMF format, objects of other programs and ink are not shown.
 - **Open FODG files** (`.fodg`). The **Open** dialog does not offer them.
-- **Print, or export to PDF.**
 - **Open a file larger than 80 MB, or make more than 64 pages.**
 - **Rename or reorder pages.** You can add and delete them.
 - **Delete or reorder layers.** You can add, rename, hide and lock them.
@@ -16,3 +15,4 @@ Rosoom does not have these features in this version.
 - **A list of recent files.**
 - **Change the words of a very long label with formatting.** Rosoom reads the first 4,096 bytes of its text. The label stays as it is in the file.
 - **Format only some words in the label of a connector or in a table cell.** The whole text changes.
+- **Accessibility tags in a PDF.** A PDF made from the print window has none.

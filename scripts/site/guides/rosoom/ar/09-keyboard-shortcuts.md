@@ -1,6 +1,6 @@
 # اختصارات لوحة المفاتيح
 
-على Mac استخدم <kbd>Cmd</kbd> بدل <kbd>Ctrl</kbd>. وفي الرسم المفتوح للعرض فقط لا يعمل إلا <kbd>F1</kbd> و<kbd>Ctrl+,</kbd> و<kbd>Ctrl+K</kbd> و<kbd>Ctrl+N</kbd> و<kbd>Ctrl+O</kbd> و<kbd>Ctrl+0</kbd> و<kbd>Ctrl+Shift+9</kbd>.
+على Mac استخدم <kbd>Cmd</kbd> بدل <kbd>Ctrl</kbd>. وفي الرسم المفتوح للعرض فقط لا يعمل إلا <kbd>F1</kbd> و<kbd>Ctrl+,</kbd> و<kbd>Ctrl+K</kbd> و<kbd>Ctrl+N</kbd> و<kbd>Ctrl+O</kbd> و<kbd>Ctrl+P</kbd> و<kbd>Ctrl+0</kbd> و<kbd>Ctrl+Shift+9</kbd>.
 
 ## في أي مكان في النافذة
 
@@ -13,6 +13,7 @@
 | <kbd>Ctrl+O</kbd> | فتح ملف |
 | <kbd>Ctrl+S</kbd> | حفظ |
 | <kbd>Ctrl+Shift+S</kbd> أو <kbd>F12</kbd> | حفظ باسم |
+| <kbd>Ctrl+P</kbd> | طباعة أو حفظ بصيغة PDF |
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd> أو <kbd>Ctrl+Shift+Z</kbd> | إعادة |
 | <kbd>Ctrl+0</kbd> | الحجم الفعلي |

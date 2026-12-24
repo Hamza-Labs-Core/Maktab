@@ -41,7 +41,7 @@ A sheet with some kinds of styled charts or diagrams cannot be duplicated, and n
 - Drag the sheet up or down in the list. A line shows where it goes. In a long list, hold it at the top or bottom edge to scroll. Press Esc to cancel.
 - Or open the sheet and choose **Move sheet up** or **Move sheet down**.
 
-A formula such as `=SUM(Jan:Mar!B2)` is about the sheets from `Jan` to `Mar` in the order of the list. When you move `Jan` below `Mar`, the formula begins with the next sheet. Jadawel cannot work out such a formula yet. It keeps the result that Excel saved, and marks it as [possibly out of date](03-enter-and-edit.md#results-that-may-be-out-of-date) after you move a sheet into or out of the group. Excel works it out when you open the file there.
+A formula such as `=SUM(Jan:Mar!B2)` [adds up the sheets](03-enter-and-edit.md#add-up-several-sheets) from `Jan` to `Mar` in the order of the list. When you move one of them out, its number is no longer in the sum. When you move `Jan` below `Mar`, the sum begins with the next sheet.
 
 ### Hide and show a sheet
 
