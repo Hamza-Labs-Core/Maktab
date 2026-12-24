@@ -56,6 +56,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+O</kbd> | Open a document |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
+| <kbd>Ctrl+P</kbd> | Print or save as PDF |
 | <kbd>Enter</kbd> | Confirm the path in a box that asks for one |
 | <kbd>Alt+F4</kbd> | Close |
 

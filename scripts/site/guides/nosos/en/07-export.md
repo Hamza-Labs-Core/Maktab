@@ -24,6 +24,25 @@ On a Linux desktop that has no such window, Nosos asks for the path instead, wit
 
 A name without an ending becomes a Word file.
 
+## Print or save as PDF
+
+1. Press <kbd>Ctrl+P</kbd>, click **Print** in the ribbon, or run **Print or save as PDF…** from the command field.
+2. Look at the pages. They are the pages that will come out.
+3. Choose the printer, copies, pages, paper, orientation, margins, scale, sides and color. For some pages only, type them like `1-3, 7`.
+4. Click **Print**, or click **Save as PDF** and choose a name.
+
+The first choice for the paper, the orientation and the margins is **As in the document**. The PDF keeps the text, so you can search and copy it, in Arabic too. Links and headings work in it as well.
+
+Limits of printing:
+
+- On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
+- On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
+- The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a heading, a list or a table.
+
+Comments are printed at the end of the document, as on screen.
+
+A dark page prints in the real colors of the document.
+
 ## What to know
 
 - Exporting to `.docx` works like **Save as**: the new file becomes the one you are editing, and <kbd>Ctrl+S</kbd> saves over it from then on. A document that holds macros is written as `.docm`.

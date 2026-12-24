@@ -58,6 +58,8 @@
 | <kbd>Ctrl+R</kbd> | تعبئة إلى اليسار، أو إلى اليمين في الورقة التي تبدأ من اليسار |
 | <kbd>Delete</kbd> أو <kbd>Backspace</kbd> | مسح المحتوى |
 | <kbd>Ctrl+A</kbd> | تحديد الورقة كلها |
+| <kbd>Ctrl</kbd> مع النقر أو السحب | تحديد خلايا أخرى مع إبقاء المحددة |
+| <kbd>Shift+F8</kbd> | مثل ذلك بمفاتيح الأسهم، وينهيه <kbd>Esc</kbd> |
 | <kbd>Ctrl+Space</kbd> | تحديد العمود |
 | <kbd>Shift+Space</kbd> | تحديد الصف |
 | <kbd>Ctrl+9</kbd> | إخفاء الصفوف |

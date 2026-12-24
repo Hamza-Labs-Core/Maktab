@@ -51,6 +51,7 @@ Values, formulas, formats, merged cells and the rules of conditional formatting 
 - To copy only the formats, see [Copy formatting to other cells](04-format-cells.md#copy-formatting-to-other-cells).
 - To repeat the copy, select an area that is a whole number of times larger, such as four rows for a copy of two.
 - The cells get the rules of the copied cells and lose their own. A copy from another window or program brings no rules, and the cells keep theirs. See [Change or remove rules](06-sort-filter-and-charts.md#change-or-remove-rules).
+- [Several areas](03-enter-and-edit.md#select-several-areas) can be copied together if they are in the same rows or the same columns. They are pasted next to each other, without the cells between them.
 - Rows hidden by a filter are not copied, and pasting does not change them.
 - You can also paste in another program. It gets the text, and a table with formats if it can use one.
 
@@ -102,6 +103,7 @@ If you select a whole column, it is filled down to the last row that has somethi
 | --- | --- |
 | `AZ4000` | A cell |
 | `B2:D20`, `B:D` or `2:20` | A range, whole columns or whole rows, and select them |
+| `A1:A5,C3` | [Several areas](03-enter-and-edit.md#select-several-areas), and select them together |
 | `Prices!B2` | A cell of another sheet |
 | `Rates` | A name in the workbook that stands for cells |
 | `Table1` | The data of a table, without its headings and totals |
@@ -111,7 +113,7 @@ The names, tables and sheets are listed under the box and narrow down as you typ
 
 - When the selected cells have a name, the box shows it instead of the address.
 - Hidden rows and columns at the edge of a range are not selected. If all of it is hidden, you stay where you are.
-- Only one range can be selected at a time.
+- Several areas have to be on the same sheet.
 - You cannot create a name here. In Excel, typing a new name in this box gives it to the selected cells; Jadawel only goes to names that are in the workbook.
 
 Or use the keys:
