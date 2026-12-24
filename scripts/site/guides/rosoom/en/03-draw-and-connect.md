@@ -81,7 +81,7 @@ Click one of the arrows around the selected shape. A copy of the shape without i
 - **From a frame, a lane or a table.** Rosoom does not copy these, because the shapes in them would be missing. Choose a shape from the row instead.
 - **From a row of a table.** The arrows are at its two sides. If a row of another table is beside it, the two get a connector. If not, choose a shape.
 
-The new shape takes no stored data and no links from the first one, just as with copy and paste.
+The new shape takes no [data](04-change-properties.md#data) and no links from the first one. A shape that you copy and paste keeps its data.
 
 With the keyboard, press <kbd>Ctrl</kbd> and an arrow key. Add <kbd>Shift</kbd> to choose the shape from the row with <kbd>←</kbd>, <kbd>→</kbd> and <kbd>Enter</kbd>. The shape and its connector are one step to undo.
 

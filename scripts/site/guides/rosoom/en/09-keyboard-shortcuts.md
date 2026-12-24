@@ -32,6 +32,7 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+Shift+C</kbd>, <kbd>Ctrl+Shift+V</kbd> | Copy the style, paste the style |
 | <kbd>Ctrl+Shift+D</kbd>, <kbd>Ctrl+Shift+R</kbd> | Set the default style, clear it |
 | <kbd>Ctrl+E</kbd> | Edit the style as text. <kbd>Ctrl+Enter</kbd> applies it |
+| <kbd>Ctrl+M</kbd> | Edit the data of the selection, the page and the file. <kbd>Ctrl+Enter</kbd> applies it |
 | <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Fold or unfold the selected container |
 | <kbd>Shift+F10</kbd> | Open the menu for the selection |
 | <kbd>F6</kbd> or <kbd>Alt+U</kbd> | Go to the update bar, when it is shown |

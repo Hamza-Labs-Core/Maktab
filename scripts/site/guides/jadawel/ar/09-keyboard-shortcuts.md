@@ -13,6 +13,7 @@
 | <kbd>Ctrl+O</kbd> | فتح ملفات |
 | <kbd>Ctrl+S</kbd> | حفظ |
 | <kbd>Ctrl+Shift+S</kbd>، <kbd>F12</kbd> | حفظ باسم |
+| <kbd>Ctrl+P</kbd> | طباعة أو حفظ بصيغة PDF |
 | <kbd>F5</kbd> أو <kbd>Ctrl+G</kbd> | الانتقال إلى خلية أو اسم أو جدول أو ورقة |
 | <kbd>Ctrl+F</kbd> | بحث في الورقة |
 | <kbd>Ctrl+H</kbd> | بحث واستبدال |

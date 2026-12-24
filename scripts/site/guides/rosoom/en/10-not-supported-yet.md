@@ -11,7 +11,8 @@ Rosoom does not have these features in this version.
 - **Delete or reorder layers.** You can add, rename, hide and lock them.
 - **Format only a part of a label.** Changes under [Text](04-change-properties.md#text) are for the whole label.
 - **Find and replace text in the diagram.**
-- **Edit the data stored with a shape.**
+- **Find shapes by their data, or copy data to other shapes.** You can edit the data of one shape at a time. See [Data](04-change-properties.md#data).
+- **Show the date in a form of your own**, such as `%date{dd.mm.yyyy}%`. It stays in the label as it is written.
 - **A list of recent files.**
 - **Change the words of a very long label with formatting.** Rosoom reads the first 4,096 bytes of its text. The label stays as it is in the file.
 - **Format only some words in the label of a connector or in a table cell.** The whole text changes.
