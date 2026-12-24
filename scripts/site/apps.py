@@ -877,7 +877,7 @@ APP_PAGES = [
         "more_h_en": "Typing, fonts, and tables",
         "cards": [
             {"h_ar": "الإعدادات والدليل داخل «نصوص»", "h_en": "Settings and help inside Nosos", "p_ar": "يبدأ «نصوص» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات دون أن يتغيّر اتجاه فقراتك. واضغط F1 لتقرأ الدليل دون اتصال.", "p_en": "Nosos starts in the language and theme of your computer, and you change both in Settings. Your paragraphs keep their direction. Press F1 to read the guide offline."},
-            {"h_ar": "المؤشر يتبع اتجاه السهم", "h_en": "Arrow keys go where they point", "p_ar": "في النص العربي والإنجليزي والمختلط يتحرك المؤشر إلى جهة السهم الذي تضغطه، ومع Ctrl يتحرك كلمة كلمة. ومفتاح واحد يكفي لعبور المستند كله.", "p_en": "In Arabic, English, and mixed text the caret moves to the side of the arrow you press, and word by word with Ctrl. One key gets through the whole document."},
+            {"h_ar": "المؤشر يتبع اتجاه السهم", "h_en": "Arrow keys go where they point", "p_ar": "في النص العربي والإنجليزي والمختلط يتحرك المؤشر إلى جهة السهم الذي تضغطه، ومع Ctrl يتحرك كلمة كلمة. ويحذف Ctrl مع Backspace أو Delete كلمة كاملة.", "p_en": "In Arabic, English, and mixed text the caret moves to the side of the arrow you press, and word by word with Ctrl. Ctrl with Backspace or Delete deletes a word."},
             {"h_ar": "كل خطوط جهازك في قائمة واحدة", "h_en": "Every font on your computer", "p_ar": "ترى اسم كل خط مكتوبًا به، وتبحث عنه بالاسم. وتستطيع تغيير خط النص العربي وحده أو اللاتيني وحده، وحجمه.", "p_en": "The font box shows each name in its own font and lets you search. You can set the font and size of only the Arabic or only the Latin text."},
             {"h_ar": "اكتب في أي خلية من الجدول", "h_en": "Type in any table cell", "p_ar": "ابدأ فقرة جديدة أو قائمة نقطية أو مرقمة داخل الخلية، والصق فيها نصًا من عدة أسطر. ويبقى ما في الخلية من روابط وصور وتعليقات.", "p_en": "Start a new paragraph, a bulleted list, or a numbered list in the cell, and paste text of several lines. Links, pictures, and comments in the cell stay."},
             {"h_ar": "ارفع النص عن السطر أو اخفضه", "h_en": "Raise or lower text", "p_ar": "حرّك النص فوق السطر أو تحته بالنقاط مع بقاء حجمه كما هو، ويظهر في Word في الموضع نفسه. يعمل ذلك في نص الصفحة وفي خلايا الجداول.", "p_en": "Move text above or below the line by points without making it smaller. Word shows it in the same place. This works in the text of the page and in table cells."},
@@ -933,7 +933,7 @@ APP_PAGES = [
         "more_h_en": "Columns, numbers, and formulas",
         "cards": [
             {"h_ar": "العمود A على اليمين لكل ورقة عربية", "h_en": "Column A on the right for Arabic sheets", "p_ar": "ضع أسماء الفروع على اليمين واقرأ المبيعات والهوامش إلى يسارها، مع إبقاء أوراق أخرى من اليسار إلى اليمين في المصنّف نفسه. وإذا كتبت في خلية ثم ضغطت سهمًا، انتقلت إلى الخلية المجاورة في اتجاهه.", "p_en": "Keep Arabic branch names on the right and figures to their left, while keeping LTR sheets in the same workbook. Type in a cell and press an arrow to go on to the next cell on that side."},
-            {"h_ar": "لا يفقد الرقم شيئًا من أرقامه", "h_en": "Numbers are never cut off", "p_ar": "إذا لم يتسع العمود للرقم قرّبه «جداول» أو أظهر مكانه ####. حدّد الخلية لتقرأ قيمتها كاملة وكيف توسّع العمود.", "p_en": "When a number does not fit its column, Jadawel rounds it or shows ####. Select the cell to read its value and how to make the column wide enough."},
+            {"h_ar": "اعرف ما ينقص الصيغة", "h_en": "Find out what a formula lacks", "p_ar": "إذا نقصت علامة تنصيص أو قوس أو خلية أو قيمة، بقيت الخلية مفتوحة وانتقل المؤشر إلى موضع النقص، وأخبرك سطر أسفل الشبكة بما ينقص. أما الأقواس الناقصة في آخر الصيغة فتُضاف تلقائيًا.", "p_en": "If a quote, a bracket, a cell, or a value is missing, the cell stays open and the caret goes to that place. A line below the grid says what is missing. Brackets that are only missing at the end are added for you."},
             {"h_ar": "اختر خلايا الصيغة من أي ورقة", "h_en": "Pick the cells of a formula on any sheet", "p_ar": "اكتب <bdi dir=\"ltr\">=SUM(</bdi> ثم اسحب فوق الخلايا أو اذهب إليها بالأسهم. وانقر على ورقة أخرى لتختار منها، فيكتب «جداول» اسمها في الصيغة. وتعمل VLOOKUP وXLOOKUP وHLOOKUP وINDIRECT بين الأوراق أيضًا.", "p_en": "Type =SUM( and drag over the cells, or go there with the arrow keys. Click another sheet to pick cells there, and Jadawel writes its name in the formula. VLOOKUP, XLOOKUP, HLOOKUP, and INDIRECT work across sheets too."},
             {"h_ar": "اكتب الأرقام والتواريخ كما اعتدت", "h_en": "Type numbers and dates your way", "p_ar": "تدخل 5% والأرقام العربية في المجموع. وإذا كانت منطقة جهازك تكتب الواحد والنصف هكذا 1,5 فاكتبه كذلك. ويصير 31/12/2026 تاريخًا بترتيب منطقتك. وتبقى 30:00 ثلاثين ساعة.", "p_en": "5% and Arabic digits count in sums. If your computer's region writes 1,5 for one and a half, type it that way. 31/12/2026 becomes a date in the order of your region, and 30:00 stays 30 hours."},
             {"h_ar": "لوّن الخلايا بقواعد من صنعك", "h_en": "Color cells with your own rules", "p_ar": "أضف قواعد التنسيق الشرطي أو غيّرها: ميّز القيم والتواريخ والمكرر، أو استخدم تدرّجات لونية وأشرطة بيانات وأيقونات. وتعرض المعاينة النتيجة قبل تطبيقها. وإذا نسخت الخلايا أو عبّأتها انتقلت قواعدها معها.", "p_en": "Add and change conditional formatting: mark values, dates, or duplicates, or use color scales, data bars, and icons. A preview shows the result before you apply it. Copy or fill cells, and their rules come along."},
@@ -969,6 +969,7 @@ APP_PAGES = [
         ],
         "limits": [
             ("ملفات CSV وTSV", "CSV & TSV export", "التصدير بصيغة CSV أو TSV يحفظ قيم الورقة الحالية فقط، من دون الصيغ أو التنسيق أو بقية الأوراق.", "CSV and TSV save only the active sheet's values, without formulas, formatting, or other sheets."),
+            ("الأعمدة الضيقة", "Narrow columns", "إذا لم يتسع العمود للرقم قرّبه «جداول» أو أظهر مكانه ####. حدّد الخلية لتقرأ قيمتها كاملة وكيف توسّع العمود.", "When a number does not fit its column, Jadawel rounds it or shows ####. Select the cell to read its value and how to make the column wide enough."),
             ("الكسور في الشروط", "Decimals in conditions", "اكتب الكسور بنقطة في شروط COUNTIF وSUMIF وAVERAGEIF، مثل <bdi dir=\"ltr\">\">1.5\"</bdi>، حتى إذا كانت منطقتك تكتبها بفاصلة. وتبقى النقطة في ملفات CSV أيضًا.", "In the conditions of COUNTIF, SUMIF, and AVERAGEIF, write decimals with a point, such as \">1.5\", even if your region uses a comma. CSV files have a point too."),
         ],
         "shortcuts": [
@@ -1066,13 +1067,15 @@ APP_PAGES = [
                 "cap_tag": "Shara2e7 · Slide 4",
             },
         ],
-        "more_h_ar": "قوائم وجداول ونصوص",
-        "more_h_en": "Lists, tables, and text",
+        "more_h_ar": "قوائم وجداول ومحاذاة",
+        "more_h_en": "Lists, tables, and alignment",
         "cards": [
             {"h_ar": "رقّم القوائم وقسّمها إلى مستويات", "h_en": "Number lists and give them levels", "p_ar": "رقّم الأسطر بالأرقام أو بالحروف العربية أو اللاتينية، أو اختر علامة أخرى. وفي أول السطر يزيد Tab مستواه وينقصه Shift+Tab.", "p_en": "Number the lines with digits, Arabic letters, or Latin letters, or pick another sign. At the start of a line, Tab moves it one level in and Shift+Tab one level out."},
             {"h_ar": "الصق جدولًا من Excel وعدّله", "h_en": "Paste a table from Excel and change it", "p_ar": "انسخ الخلايا من Excel أو LibreOffice Calc أو جداول بيانات Google، فيصير نصها جدولًا على الشريحة. اسحب خطوطه لتغيير عرض الأعمدة وارتفاع الصفوف، ويضيف Tab في آخر خلية صفًا جديدًا.", "p_en": "Copy cells in Excel, LibreOffice Calc, or Google Sheets, and their text becomes a table on the slide. Drag its lines to change the columns and rows. In the last cell, Tab adds a row."},
             {"h_ar": "الإعدادات والدليل داخل «شرائح»", "h_en": "Settings and help inside Shara2e7", "p_ar": "يبدأ «شرائح» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Shara2e7 starts in the language and theme of your computer, and you change both in Settings. Press F1 to read and search the guide offline."},
-            {"h_ar": "نسّق كلمة واحدة", "h_en": "Format a single word", "p_ar": "حدّد جزءًا من النص واجعله غامقًا أو ملونًا أو أكبر أو بخط آخر، أو قرّب أحرفه وباعد بينها. وتبقى الأحرف العربية متصلة.", "p_en": "Select part of a text and make it bold, colored, larger, or set in another font, or change its letter spacing. Arabic letters stay joined."},
+            {"h_ar": "نسّق الكلمات والفقرات", "h_en": "Format words and paragraphs", "p_ar": "غيّر خط جزء من النص أو لونه أو حجمه أو تباعد أحرفه، وتبقى الأحرف العربية متصلة. واضبط تباعد الأسطر والمسافة قبل الفقرة وبعدها، في مربع النص وفي خلايا الجدول.", "p_en": "Change the font, color, size, or letter spacing of a part of a text. Arabic letters stay joined. Set the space between lines and before and after paragraphs, in text boxes and in the cells of a table."},
+            {"h_ar": "حاذِ العناصر بخطوط إرشاد", "h_en": "Line up objects with your own guides", "p_ar": "اضغط Alt+F9 واسحب خطوط الإرشاد إلى حيث تريد، وتُحفظ في الملف. ويُظهر Alt+Shift+F9 مسطرة فوق الشريحة وأخرى بجانبها، فتسحب منها خطوطًا جديدة.", "p_en": "Press Alt+F9 and drag the guides where you need them. They are saved in the file. Alt+Shift+F9 shows a ruler above and beside the slide, and you drag new guides from it."},
+            {"h_ar": "اقلب العناصر ووحّد أحجامها", "h_en": "Flip objects and match their sizes", "p_ar": "اقلب الأشكال والصور والمجموعات أفقيًا أو عموديًا، واجعل عرض العناصر أو ارتفاعها أو حجمها مثل العنصر الذي حددته أولًا. وتظهر علامات تدل على تساوي المسافات والأحجام.", "p_en": "Flip shapes, pictures, and groups horizontally or vertically. Give objects the width, height, or size of the one you selected first. Equal gaps and sizes are marked as you go."},
         ],
         "fmt_h_ar": "ما يفتحه «شرائح» وما يحفظه",
         "fmt_h_en": "What Shara2e7 opens and saves",
@@ -1154,9 +1157,9 @@ APP_PAGES = [
                 "shot": "rosoom-tables",
                 "arabic_claim": False,
                 "alt_ar": "جداول العميل والطلب وبند الطلب في رسوم، ويصل خط بين صف وصف",
-                "alt_en": "Customer, Order, and Order line tables in Rosoom with lines from row to row",
+                "alt_en": "Customer, Order, Product, and Order line tables in Rosoom with lines from row to row",
                 "cap_ar": "جداول الطلبات والعملاء",
-                "cap_en": "Customer and order tables",
+                "cap_en": "The tables behind the orders of a shop",
                 "cap_tag": "Rosoom · .drawio",
             },
         ],
@@ -1168,7 +1171,7 @@ APP_PAGES = [
             {"h_ar": "وزّع الخطوات على مسارات", "h_en": "Sort steps into lanes", "p_ar": "أضف مسارات أفقية أو رأسية، لكل شخص أو قسم مسار. أفلت الخطوة على مسارها فتتحرك معه، وأضف المسارات أو انقلها أو غيّر حجمها.", "p_en": "Add horizontal or vertical lanes, one for each person or department. Drop a step on its lane and it moves with it. Add, move, and resize lanes as you go."},
             {"h_ar": "اكتب التسمية على الشكل نفسه", "h_en": "Write a label right on its shape", "p_ar": "انقر على الشكل نقرًا مزدوجًا أو اضغط F2 واكتب. وحدد بعض الكلمات لتجعلها عريضة أو ملوّنة أو رابطًا، ورتّب الأسطر بتعداد نقطي أو أرقام. ويبقى تنسيق الكلمات التي لا تغيّرها.", "p_en": "Double-click the shape or press F2, and type. Select some of the words to make them bold, colored, or a link, and give the rows bullets or numbers. Words you do not change keep their formatting."},
             {"h_ar": "مخططات التسلسل والأصناف", "h_en": "Sequence and class diagrams", "p_ar": "كما في draw.io: تبقى الرسائل أفقية عندما تحرّك خط الحياة، ويحتفظ الصنف بالخطوط بين اسمه وحقوله ودواله عندما تعدّل صفوفه.", "p_en": "As in draw.io, messages stay level when you move a lifeline, and a class keeps the lines between its name, fields, and methods when you edit its rows."},
-            {"h_ar": "إعداداتك ودليلك داخل «رسوم»", "h_en": "Settings and help inside Rosoom", "p_ar": "يبدأ «رسوم» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. ويفتح F1 دليل الاستخدام حتى دون إنترنت.", "p_en": "Rosoom starts in the language and theme of your computer, and you change both in Settings. F1 opens the user guide, even offline."},
+            {"h_ar": "انسخ نمط شكل إلى غيره", "h_en": "Give other shapes the same style", "p_ar": "حدّد شكلًا أو موصلًا واضغط Ctrl+Shift+C، ثم حدّد غيره واضغط Ctrl+Shift+V، مرة أو أكثر. لا يتغير النص ولا مسار الموصلات. ويحدد Ctrl+Shift+D نمطًا افتراضيًا للأشكال الجديدة ما دام الرسم مفتوحًا.", "p_en": "Press Ctrl+Shift+C on a shape or connector and Ctrl+Shift+V on others, as often as you like. Their text and the way connectors run stay as they are. Ctrl+Shift+D sets a default style for new shapes while the drawing is open."},
         ],
         "fmt_h_ar": "ما يفتحه «رسوم» وما يحفظه",
         "fmt_h_en": "What Rosoom opens and saves",
@@ -1180,6 +1183,7 @@ APP_PAGES = [
         ],
         "limits": [
             ("التصدير لصفحة واحدة", "Single-page export", "التصدير بصيغة SVG أو PNG يحفظ صفحة واحدة في كل مرة. للاحتفاظ بكل الصفحات احفظ بصيغة .drawio.", "Export saves one page at a time as SVG or PNG. Save as .drawio to keep all pages."),
+            ("الإعدادات والدليل", "Settings and help", "يبدأ «رسوم» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. ويفتح F1 دليل الاستخدام حتى دون إنترنت.", "Rosoom starts in the language and theme of your computer, and you change both in Settings. F1 opens the user guide, even offline."),
             ("الأشكال الخاصة", "Specialized shape libraries", "يدعم التطبيق الأشكال القياسية في draw.io؛ قد تُبسّط بعض مكتبات الأشكال الخاصة عند الفتح.", "Rosoom supports standard draw.io shapes. Some third-party shapes may appear simplified."),
         ],
         "shortcuts": [

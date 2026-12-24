@@ -18,6 +18,7 @@
 | <kbd>Enter</kbd> | فقرة جديدة |
 | <kbd>Ctrl+Enter</kbd> | فاصل صفحة |
 | <kbd>Backspace</kbd>، <kbd>Delete</kbd> | حذف حرف واحد |
+| <kbd>Ctrl+Backspace</kbd>، <kbd>Ctrl+Delete</kbd> | حذف كلمة، قبل المؤشر أو بعده. وعلى Mac: <kbd>Option</kbd> مع المفتاحين نفسيهما. أما الصورة وعلامة الحاشية والحقل فتُحدَّد أولًا، ثم تحذفها الضغطة التالية |
 | <kbd>Ctrl+A</kbd> | تحديد الكل |
 | <kbd>Ctrl+X</kbd> | قص |
 | <kbd>Ctrl+C</kbd> | نسخ |

@@ -44,7 +44,7 @@ With no object selected, these keys work on the slide. Text you copied in anothe
 - Drag an object to move it.
 - Drag a side or a corner to resize it. A corner of a picture keeps its proportions. To turn that off, click **Lock proportions** in the inspector.
 - Press the arrow keys to move the object by 8 pixels, or <kbd>Ctrl</kbd> with an arrow to move it by 1.
-- While you drag, lines show where the object meets the others or the slide. Hold <kbd>Alt</kbd> to move freely.
+- While you move or resize an object, lines show where it meets the others, the slide or your guides. Short lines with two ends show equal gaps and equal sizes. Hold <kbd>Alt</kbd> to drag freely. An object that is turned resizes without these lines.
 - Or type numbers under **Position & size**: **X**, **Y**, **W**, **H**. Press <kbd>Enter</kbd> or leave the field to apply.
 
 ## Rotate
@@ -58,6 +58,23 @@ Select two or more objects and press <kbd>Ctrl+G</kbd>, or click **Group** in th
 ## Align objects
 
 Select the objects. In the inspector, click a button to line up their sides or centers, or to make the gaps between them equal. The objects line up with each other, or with the slide when **Align to the slide** is on.
+
+## Make objects the same size
+
+Select the object with the right size first, then hold <kbd>Shift</kbd> and click the others. In the inspector, click **Same width**, **Same height** or **Same size**. If you select them all at once, with <kbd>Ctrl+A</kbd> or a box, the size comes from the object at the very back, or from the one that was already selected. The upper left corner of each object stays where it is. A picture with locked proportions keeps them.
+
+## Flip objects
+
+Select an object and click **Flip horizontally** or **Flip vertically** beside **Rotation** in the inspector. A group flips as one object. As in PowerPoint, a vertical flip turns the text upside down, and a horizontal flip leaves it readable. Tables, charts and diagrams cannot be flipped.
+
+## Guides and the ruler
+
+Guides are lines across all the slides that pull the objects you drag. They do not show in the slide show, and they are saved in the file, where PowerPoint finds them too.
+
+- Click **Guides** in the status bar, or press <kbd>Alt+F9</kbd>, to show or hide them. The first time, you get one line through the middle each way.
+- Click **Ruler** in the status bar, or press <kbd>Alt+Shift+F9</kbd>. To add a guide, drag from the ruler above the slide or the one beside it.
+- Drag a guide to move it. A small box shows how far it is from the left or the top of the slide. Drag it off the slide to delete it.
+- With the keyboard, press <kbd>Ctrl+K</kbd> and run **Add a vertical guide** or **Add a horizontal guide**. The arrow keys move the guide by 8 pixels, or by 1 with <kbd>Ctrl</kbd>. <kbd>Tab</kbd> goes to the next guide, <kbd>Delete</kbd> deletes this one, and <kbd>Esc</kbd> goes back to the slide.
 
 ## Stack objects
 
@@ -78,7 +95,7 @@ Select the picture. These are under **Picture** in the inspector.
 
 ## Write text
 
-- Double-click a text box or a shape to type on the slide. You see the text with its real look while you write. A text that is turned by an angle, such as 30 degrees, or is in a mirrored shape opens in a plain field instead. So does any text while an input method is putting letters together, as for Japanese. Press <kbd>Esc</kbd> to finish.
+- Double-click a text box or a shape to type on the slide. You see the text with its real look while you write. A text that is turned by an angle, such as 30 degrees, or is in a shape flipped vertically opens in a plain field instead. So does any text while an input method is putting letters together, as for Japanese. Press <kbd>Esc</kbd> to finish.
 - Or select the object and type in the box under **Text** in the inspector.
 - For a table, click a cell first. The inspector shows its row and column, such as **Cell 1 × 2**, and you type there. Press <kbd>Tab</kbd> to go on to the next cell and <kbd>Shift+Tab</kbd> to go back. In the last cell, <kbd>Tab</kbd> adds a row. Press <kbd>Esc</kbd> to finish.
 
@@ -121,7 +138,7 @@ To format only a part, such as one word, write in the text and select the part:
 - Drag over the letters, or hold <kbd>Shift</kbd> and press the arrow keys. Double-click a word to select it, and click three times for the whole paragraph.
 - Everything below works on the selected letters. They stay selected, so you can make them bold and then give them a color.
 - With nothing selected, a format is for what you type next.
-- The direction, the alignment and the bullets are for whole paragraphs: the one with the cursor, or all the selected ones.
+- The direction, the alignment, the bullets and the spacing are for whole paragraphs: the one with the cursor, or all the selected ones.
 
 A small line under a button, such as **Bold**, means that only some of the letters have that format. A plus after the size means that some letters are larger.
 
@@ -142,6 +159,17 @@ A row becomes higher when its text needs more room. When a table is selected tog
 - Click **Text right to left** or **Text left to right** for the direction.
 - Click **Align right**, **Align center**, **Align left** or **Justify**. Justified text fills the whole width of its lines.
 - Click **Bulleted list** to turn bullets on or off. For numbers and other signs, see [Lists](04-work-with-objects.md#lists).
+
+## Paragraph spacing and indents
+
+Select the text, or write in it and select some paragraphs. Then click **Paragraph** beside **List styles**. <kbd>Enter</kbd> applies what you type, and so does <kbd>Tab</kbd>, which goes on to the next box.
+
+- **Line spacing** is the space between the lines. Click **1**, **1.15**, **1.5** or **2**, or type another number under **Lines**. For lines of one exact height, type points, such as `18 pt`.
+- **Space before** and **Space after** put space above and below each paragraph, in points. You can also type percent of a line, such as `50%`.
+- **Before text** is how far the paragraph is from the side of the box, in centimeters. Arabic text counts from the right. In a list, a number smaller than the room for the sign makes that room smaller too.
+- **First line** moves only the first line. With a minus, such as `-1`, it hangs out and the other lines stand further in.
+
+A dash means that the selected paragraphs do not all have the same value. Type one to give it to all of them. The values are saved in the presentation, so other apps use them too.
 
 ## Lists
 
