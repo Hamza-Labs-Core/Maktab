@@ -78,9 +78,20 @@ Select the picture. These are under **Picture** in the inspector.
 
 - Double-click a text box or a shape to type on the slide. You see the text with its real look while you write. A text that is turned by an angle, such as 30 degrees, or is in a mirrored shape opens in a plain field instead. So does any text while an input method is putting letters together, as for Japanese. Press <kbd>Esc</kbd> to finish.
 - Or select the object and type in the box under **Text** in the inspector.
-- For a table, click a cell first. The inspector shows its row and column, such as **Cell 1 × 2**, and you type there. You cannot add or delete rows and columns.
+- For a table, click a cell first. The inspector shows its row and column, such as **Cell 1 × 2**, and you type there.
 
 Press <kbd>Enter</kbd> in the text for a new paragraph.
+
+## Change the rows and columns of a table
+
+Click a cell first. To work on several rows or columns at once, choose cells in all of them: hold <kbd>Shift</kbd> and click another cell. These are in the inspector.
+
+- **Insert row above**, **Insert row below**, **Insert column left** and **Insert column right** add empty cells that look like the ones beside them. You get as many rows or columns as you have chosen. The table becomes wider until it reaches the edge of the slide. After that, its columns become narrower.
+- **Delete row** and **Delete column** delete the chosen rows or columns with their text. If that is all of them, the table goes too.
+- **Row height** and **Column width** take a number. Press <kbd>Enter</kbd> or leave the field to apply. A row stays high enough for its text, and a column is at least 16 wide.
+- **Equal row heights** and **Equal column widths** make the chosen rows or columns the same size. With one cell chosen, or cells of only one row or column, they change the whole table.
+
+A merged cell stays merged when you add or delete rows and columns inside it. <kbd>Ctrl+Z</kbd> takes back each change in one step.
 
 ## Format text
 

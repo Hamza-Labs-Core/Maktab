@@ -39,6 +39,7 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Select the next or the previous shape or line |
 | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Choose a part of the selected line |
 | Arrow keys | Move the selection. With <kbd>Shift</kbd>, by a larger step |
+| <kbd>Ctrl</kbd> + arrow key | Add the next shape on that side with a connector. With <kbd>Shift</kbd>, choose the shape |
 | <kbd>Enter</kbd>, <kbd>Esc</kbd> | While cropping a picture, apply or cancel. Arrow keys move the part, with <kbd>Shift</kbd> they change its size |
 | Any letter, or <kbd>Enter</kbd> | Write the label of the selected connector |
 | <kbd>R</kbd> | Insert rectangle |
@@ -88,6 +89,17 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+D</kbd> | Copy the row to the place below it |
 | <kbd>Ctrl+V</kbd> | Paste a copied row below the selected one. In a cell, paste the copied text |
 | <kbd>Delete</kbd> | Delete the selected row. In a cell, clear the cell |
+
+## In a pool
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>Enter</kbd> | Go into the selected pool. On a lane, select the first shape in it |
+| <kbd>Esc</kbd> | Go back from the lane to the pool |
+| Arrow keys | Move the selected lane to the next place |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Go to the next or the previous lane |
+| <kbd>Ctrl+Enter</kbd> | Add a lane |
+| <kbd>Delete</kbd> | Delete the selected lane and the shapes in it |
 
 ## In the File menu
 

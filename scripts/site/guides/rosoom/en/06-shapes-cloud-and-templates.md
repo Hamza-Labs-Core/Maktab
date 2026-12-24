@@ -28,6 +28,23 @@ To connect two tables from row to row, choose the **Connect** tool and drag from
 
 With the keyboard, press <kbd>Enter</kbd> to go into a selected table and into its row. The arrow keys move between cells. The other keys are under [Keyboard shortcuts](09-keyboard-shortcuts.md#in-a-table).
 
+## Pools and lanes
+
+A pool shows who does what: each lane belongs to a person or a department and holds their steps. Pools from draw.io work the same way, and draw.io can edit the pools you save.
+
+To add one, choose **All shapes**, search for **lanes**, and click **Horizontal lanes** or **Vertical lanes**. It starts with three lanes.
+
+- Drag a shape onto a lane. The lane that takes it is marked, and from then on the shape moves with it. Drag the shape off the pool to take it out.
+- Click the pool to select it, and click again for the lane under the pointer. <kbd>Esc</kbd> goes back to the pool. Change the names under **Label** in the inspector.
+- A lane can hold a pool with its own lanes. Each click then goes one step further in.
+- With the pool or a lane selected, choose **Add lane**. With a lane selected, choose **Remove lane** or one of the **Move lane** buttons. Removing a lane also removes the shapes in it.
+- Drag a selected lane to another place in its pool. Its shapes go along.
+- To copy a lane with its shapes, press <kbd>Ctrl+D</kbd>, or copy it and paste it with a lane of the same kind selected. You can also hold <kbd>Alt</kbd> and drag it.
+- When you remove a lane, the lines connected to its shapes are removed too. Undo brings everything back.
+- Drag a handle of a lane or of the pool to resize it. The other lanes make room. A lane does not get smaller than the shapes in it.
+
+The keys are under [Keyboard shortcuts](09-keyboard-shortcuts.md#in-a-pool).
+
 ## Cloud icons
 
 1. Choose **Cloud** in the library pane.

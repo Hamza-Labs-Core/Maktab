@@ -40,7 +40,7 @@ Each app writes its guide in its own repository, in `docs/guide/{en,ar}/NN-slug.
 
 ## Picture rules
 
-All canonical captures live in `scripts/site/img/` with stable names (`<app>-<ar|en>-<dark|light>.webp` plus named view captures such as `nosos-report-*`, `rosoom-detail-*`, `shara2e7-slide{2,3,4}-*`). Dark captures must show dark documents inside (center document-area mean luma < 100; `dark_luma_max` in `PICTURES` allows more for one picture, with the reason beside it); light captures must show light documents (> 190).
+All canonical captures live in `scripts/site/img/` with stable names (`<app>-<ar|en>-<dark|light>.webp` plus named view captures such as `nosos-report-*`, `rosoom-detail-*`, `shara2e7-slide{2,3,4}-*`). Dark captures must show dark documents inside (center document-area mean luma < 100); light captures must show light documents (> 190).
 
 ## Updating pictures
 
