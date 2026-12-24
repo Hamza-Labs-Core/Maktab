@@ -6,10 +6,10 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 
 | Keys | Action |
 | --- | --- |
-| <kbd>→</kbd>, <kbd>←</kbd> | Move one character |
+| <kbd>→</kbd>, <kbd>←</kbd> | Move one character, to that side |
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |
-| <kbd>Home</kbd>, <kbd>End</kbd> | Start or end of the paragraph |
+| <kbd>Home</kbd>, <kbd>End</kbd> | Start or end of the line |
 | <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Start or end of the document |
 | <kbd>Shift</kbd> + an arrow key | Select as you move |
 | <kbd>Shift</kbd> + click | Select from the caret to there |

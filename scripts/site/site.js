@@ -76,8 +76,8 @@
       enTitle: "Shara2e7 · Presentations",
       arLink: "تعرّف على شرائح",
       enLink: "Explore Shara2e7",
-      arCap: "عروض عربية من اليمين، بدء العرض بـ F5، وملاحظات المتحدث في نافذة مستقلة.",
-      enCap: "Press F5 to present your slides while keeping speaker notes in a separate window.",
+      arCap: "قائمة الشرائح على الجانب، وملاحظات المتحدث أسفل الشريحة التي تحررها.",
+      enCap: "Slides in a list on the side, and speaker notes under the one you edit.",
       arAlt: "نافذة تطبيق شرائح يعرض نتائج الربع الثالث مع ملاحظات المتحدث",
       enAlt: "Full window of Shara2e7 showing a quarterly results slide deck with speaker notes"
     },
@@ -91,8 +91,8 @@
       enTitle: "Rosoom · Diagrams",
       arLink: "تعرّف على رسوم",
       enLink: "Explore Rosoom",
-      arCap: "مخططات .drawio بأسهم منحنية وتسميات عربية وإنجليزية وطبقات وتصدير SVG وPNG.",
-      enCap: ".drawio workflows with curved connectors, decision labels, layers, and SVG/PNG export.",
+      arCap: "مخطط اعتماد عقد بأسهم منحنية وتسميات للقرار وطبقات.",
+      enCap: "A contract approval with curved connectors, decision labels, and layers.",
       arAlt: "نافذة تطبيق رسوم يعرض مخطط اعتماد العقود",
       enAlt: "Full window of Rosoom showing a contract approval diagram"
     },
@@ -106,8 +106,8 @@
       enTitle: "Wathaeq · PDF",
       arLink: "تعرّف على وثائق",
       enLink: "Explore Wathaeq",
-      arCap: "قراءة ملفات PDF والبحث بالعربية، مع صفحات داكنة اختيارية ومنظّم صفحات وعلامة مائية وحفظ نسخة مستقلة.",
-      enCap: "Search the agreement, organize pages, and add a watermark to a separate copy.",
+      arCap: "عقد توريد وبجانب الصفحة فهرسه.",
+      enCap: "An agreement with its outline beside the page.",
       arAlt: "نافذة تطبيق وثائق يعرض عقد PDF عربيًا مع مخطط الأقسام وشريط البحث العربي وزر الصفحة البيضاء",
       enAlt: "Full window of Wathaeq displaying a PDF contract with document outline, search bar, and optional dark pages"
     },

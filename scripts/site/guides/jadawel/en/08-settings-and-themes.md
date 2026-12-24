@@ -1,6 +1,6 @@
 # Settings, panes and zoom
 
-Language, theme and dark page are in Settings. They are one choice for all Maktab apps: change them in one app, and the others follow within a moment, also those that are open.
+Language, theme and dark page are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open.
 
 ## Open Settings
 

@@ -25,9 +25,9 @@ Drag from one page to the next. At the edge of the window, the pages move along 
 
 ## Move the caret with the keyboard
 
-- <kbd>→</kbd> and <kbd>←</kbd> move one character. With <kbd>Ctrl</kbd> they move one word.
+- <kbd>→</kbd> and <kbd>←</kbd> move one character to the side they point to, in Arabic and in English. With <kbd>Ctrl</kbd> they move one word. On a Mac, hold <kbd>Option</kbd> for that.
 - <kbd>↑</kbd> and <kbd>↓</kbd> move one line.
-- <kbd>Home</kbd> and <kbd>End</kbd> go to the start and the end of the paragraph. With <kbd>Ctrl</kbd> they go to the start and the end of the document.
+- <kbd>Home</kbd> and <kbd>End</kbd> go to the start and the end of the line. In an Arabic line the start is on the right. With <kbd>Ctrl</kbd> they go to the start and the end of the document.
 - <kbd>Page Down</kbd> and <kbd>Page Up</kbd> go to the next page or the one before.
 
 ## Zoom

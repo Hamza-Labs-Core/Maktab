@@ -20,7 +20,15 @@ While you drag, colored guides show which edges and centers line up with other s
 
 Select the shape. In the inspector, type under **Shape label**. The label changes as you type.
 
-A label from draw.io can have bold words, colors, sizes and links. The words that you leave alone keep how they look, and new words look like the ones they replace. <kbd>Ctrl+Z</kbd> takes back all that you typed in one step. A list or a table inside a label can still be lost. See [What can be lost](02-open-and-save.md#what-can-be-lost).
+A label from draw.io can have bold words, colors, sizes and links. The words that you leave alone keep how they look, and new words look like the ones they replace. <kbd>Ctrl+Z</kbd> takes back all that you typed in one step. A table inside a label can still be lost. See [What can be lost](02-open-and-save.md#what-can-be-lost).
+
+A list from draw.io stays a list. In the inspector:
+
+- <kbd>Shift+Enter</kbd> starts a new row with its own bullet or number. In an empty row it ends the list.
+- <kbd>Backspace</kbd> right after a bullet or a number takes the row out of the list.
+- <kbd>Delete</kbd> at the end of a row joins the next row to it.
+
+The numbers always follow the order of the rows. A line, a picture or a table in the same label stays.
 
 A draw.io file can fill in parts of a label. Where the label has `%project%`, for example, the page shows the value from the shape, the page or the file. The inspector shows the name itself, and saving keeps it. The date, the time and the file name are not filled in yet.
 

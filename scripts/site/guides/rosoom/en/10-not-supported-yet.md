@@ -14,4 +14,4 @@ Rosoom does not have these features in this version.
 - **Edit the data stored with a shape.**
 - **A list of recent files.**
 - **Change the words of a very long label with formatting.** Rosoom reads the first 4,096 bytes of its text. The label stays as it is in the file.
-- **Join or number the rows of a list inside a label.** The list can become plain rows. See [What can be lost](02-open-and-save.md#what-can-be-lost).
+- **Turn plain rows of a label into a list.** You can edit a list that the label already has.

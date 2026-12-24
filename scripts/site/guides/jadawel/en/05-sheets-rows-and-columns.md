@@ -63,6 +63,18 @@ Formulas follow the cells they point at when rows or columns move. A formula tha
 - To type a size, choose **Column width** or **Row height** in **Structure**. The width is counted in characters and the height in points, as in Excel.
 - Select several columns or rows first to change all of them at once.
 
+### Numbers in a narrow column
+
+A part of a number looks like another number, so Jadawel never shows only a part of one:
+
+- A number without a format is rounded to the width of its column. The cell keeps the whole number.
+- A number that is a little too wide is drawn slightly smaller.
+- Any other number, date or time that does not fit shows `####`. Select the cell to read its value below the grid, or rest the mouse on it.
+
+To see the number again, double-click the edge of the column header, or use **Best fit columns** in **Structure**. In a merged cell, make one of its columns wider.
+
+A long text runs on over empty cells beside it. A number does not.
+
 ### Hide and show
 
 1. Select cells in the columns or rows.

@@ -22,7 +22,7 @@ To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+
 - `31/12/2026` becomes a date, with the day and the month in the order of your computer's region. `2026-12-31` and `31 Dec 2026` are the same everywhere. An impossible date, such as `30/2/2026`, stays text.
 - `8:30`, `20:30` or `8:30 pm` becomes a time.
 - A cell without a number format gets one that suits what you typed: `1,000` keeps its comma and `5%` its sign. Numbers with a comma show at most two decimals, so `1,234.567` shows `1,234.57`. The cell keeps the whole number.
-- A column grows if a number with a format, a date or a time does not fit in it. A width that you set yourself stays.
+- A column grows if a number, a date or a time that you type does not fit in it. Decimals of a number without a format do not count, because they are rounded to the width. A width that you set yourself stays. See [Numbers in a narrow column](05-sheets-rows-and-columns.md#numbers-in-a-narrow-column).
 - In a cell that shows percentages, `10` means 10%. A number below 1 is a part of the whole there, so `0.1` is also 10%.
 - A date typed in a cell with a time gets a date format, and a time typed in a cell with a date gets a time format. Otherwise the cell keeps the format it has.
 - `TRUE` or `FALSE` becomes a true or false value.
@@ -133,7 +133,7 @@ Select the cell to read why at the bottom of the grid. The formula stays in the 
 A file from Excel can have a result that Jadawel cannot work out again after you change a number, for example because it does not know a function or because the formula reads another workbook. The result from the file stays, and an orange corner marks the cell. Cells that use this result are marked too. A result that does not depend on anything you changed is still right and gets no mark.
 
 - Point at the cell or select it to read why, and which function is missing. A screen reader says it as well.
-- Choose **Results that may be out of date** at the bottom of the grid, or run it from the command field, to see all of these cells beside the sheet. Click one to go there, or use the arrow keys and <kbd>Enter</kbd>.
+- Choose **Show them** under the grid, or run **Results that may be out of date** from the command field, to see all of these cells beside the sheet, each with its reason. Click one to go there, or use the arrow keys and <kbd>Enter</kbd>.
 - A long list has pages of 200 cells. The buttons below it, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> turn them.
 - The marks are saved with the file, and you see them again when you open it here.
 - Excel works them all out when you open the saved file there. Once you save it in Excel, the marks are gone.
