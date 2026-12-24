@@ -6,10 +6,10 @@
 
 | المفاتيح | الإجراء |
 | --- | --- |
-| <kbd>→</kbd>، <kbd>←</kbd> | حرف واحد |
+| <kbd>→</kbd>، <kbd>←</kbd> | حرف واحد في اتجاه السهم |
 | <kbd>Ctrl+→</kbd>، <kbd>Ctrl+←</kbd> | كلمة واحدة |
 | <kbd>↑</kbd>، <kbd>↓</kbd> | سطر واحد |
-| <kbd>Home</kbd>، <kbd>End</kbd> | بداية الفقرة أو نهايتها |
+| <kbd>Home</kbd>، <kbd>End</kbd> | أول السطر أو آخره |
 | <kbd>Ctrl+Home</kbd>، <kbd>Ctrl+End</kbd> | بداية المستند أو نهايته |
 | <kbd>Shift</kbd> مع سهم اتجاه | التحديد أثناء التنقل |
 | <kbd>Shift</kbd> مع النقر | التحديد من المؤشر إلى موضع النقر |

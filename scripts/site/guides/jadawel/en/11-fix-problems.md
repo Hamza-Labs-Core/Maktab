@@ -22,7 +22,7 @@ The list of recent files and the logs stay on your computer. To delete them too,
 - macOS: `~/Library/Application Support/Jadawel`
 - Linux: `~/.local/share/Jadawel`
 
-Language, theme and dark page are not in that folder. They stay, because they belong to all Maktab apps.
+Language, theme and dark page are not in that folder. They stay, because they belong to all Maktab apps that use the shared Settings.
 
 ## The app warns before it opens
 

@@ -49,7 +49,7 @@ If the computer stops during a save, Rosoom tells you the next time you open the
 
 Rosoom writes your changes into the draw.io file you opened, and keeps everything else, also the parts it does not show.
 
-When you change the words of a label, their formatting stays: bold, italic, colors, sizes and links. Only **a list, a table or a line between two parts of a label** can be lost, when you join or replace its rows. The words then stay as rows of text. <kbd>Ctrl+S</kbd> asks first: “The text you edited will lose part of its formatting.”
+When you change the words of a label, their formatting stays: bold, italic, colors, sizes, links and lists. Only **a table, a picture or a line between two parts of a label** can be lost, when you join or replace its rows. The inspector says so under the label before you edit it. The words then stay as rows of text. <kbd>Ctrl+S</kbd> asks first: “The text you edited will lose part of its formatting.”
 
 ## Export a copy
 
