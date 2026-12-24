@@ -102,7 +102,7 @@ APPS_META = [
         "formats": ["PDF"],
         "ar_card_desc": "ابحث في النص العربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة PDF مستقلة تحفظ الأصل.",
         "en_card_desc": "Search Arabic text, rotate sideways pages, and watermark a separate PDF copy while keeping the original.",
-        "shots": ["wathaeq", "wathaeq-detail", "wathaeq-text", "wathaeq-blackout"],
+        "shots": ["wathaeq", "wathaeq-detail", "wathaeq-text", "wathaeq-compare", "wathaeq-blackout"],
     },
     {
         "key": "Bareed",
@@ -937,7 +937,7 @@ APP_PAGES = [
             {"h_ar": "اختر خلايا الصيغة من أي ورقة", "h_en": "Pick the cells of a formula on any sheet", "p_ar": "اكتب <bdi dir=\"ltr\">=SUM(</bdi> ثم اسحب فوق الخلايا أو اذهب إليها بالأسهم. وانقر على ورقة أخرى لتختار منها، فيكتب «جداول» اسمها في الصيغة. وتعمل VLOOKUP وXLOOKUP وHLOOKUP وINDIRECT بين الأوراق أيضًا.", "p_en": "Type =SUM( and drag over the cells, or go there with the arrow keys. Click another sheet to pick cells there, and Jadawel writes its name in the formula. VLOOKUP, XLOOKUP, HLOOKUP, and INDIRECT work across sheets too."},
             {"h_ar": "اكتب الأرقام والتواريخ كما اعتدت", "h_en": "Type numbers and dates your way", "p_ar": "تدخل 5% والأرقام العربية في المجموع. وإذا كانت منطقة جهازك تكتب الواحد والنصف هكذا 1,5 فاكتبه كذلك. ويصير 31/12/2026 تاريخًا بترتيب منطقتك. وتبقى 30:00 ثلاثين ساعة.", "p_en": "5% and Arabic digits count in sums. If your computer's region writes 1,5 for one and a half, type it that way. 31/12/2026 becomes a date in the order of your region, and 30:00 stays 30 hours."},
             {"h_ar": "لوّن الخلايا بقواعد من صنعك", "h_en": "Color cells with your own rules", "p_ar": "أضف قواعد التنسيق الشرطي أو غيّرها: ميّز القيم والتواريخ والمكرر، أو استخدم تدرّجات لونية وأشرطة بيانات وأيقونات. وتعرض المعاينة النتيجة قبل تطبيقها. وإذا نسخت الخلايا أو عبّأتها انتقلت قواعدها معها.", "p_en": "Add and change conditional formatting: mark values, dates, or duplicates, or use color scales, data bars, and icons. A preview shows the result before you apply it. Copy or fill cells, and their rules come along."},
-            {"h_ar": "الإعدادات والمساعدة داخل التطبيق", "h_en": "Settings and help in the app", "p_ar": "اختر اللغة والمظهر ولون الصفحة الداكنة مرة واحدة لتطبيقات مكتب التي تستخدم الإعدادات المشتركة. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Choose the language, theme, and dark page once for the Maktab apps that share Settings. Press F1 to read and search the guide offline."},
+            {"h_ar": "انسخ تنسيق الخلايا", "h_en": "Copy the look of cells", "p_ar": "اختر «نسخ التنسيق» من شريط الأدوات أو اضغط Ctrl+Shift+C، ثم انقر على خلايا أخرى أو اسحب فوقها. تبقى قيمها وصيغها كما هي. اختره مرتين لتنسيق أكثر من مكان، واضغط Esc عندما تنتهي.", "p_en": "Choose Copy formatting on the toolbar or press Ctrl+Shift+C, then click or drag over other cells. Their values and formulas stay. Choose it twice to format several places, and press Esc when you are done."},
         ],
         "splits": [
             {
@@ -969,6 +969,7 @@ APP_PAGES = [
         ],
         "limits": [
             ("ملفات CSV وTSV", "CSV & TSV export", "التصدير بصيغة CSV أو TSV يحفظ قيم الورقة الحالية فقط، من دون الصيغ أو التنسيق أو بقية الأوراق.", "CSV and TSV save only the active sheet's values, without formulas, formatting, or other sheets."),
+            ("الإعدادات والدليل", "Settings and help", "اختر اللغة والمظهر ولون الصفحة الداكنة مرة واحدة لتطبيقات مكتب التي تستخدم الإعدادات المشتركة. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "Choose the language, theme, and dark page once for the Maktab apps that share Settings. Press F1 to read and search the guide offline."),
             ("الأعمدة الضيقة", "Narrow columns", "إذا لم يتسع العمود للرقم قرّبه «جداول» أو أظهر مكانه ####. حدّد الخلية لتقرأ قيمتها كاملة وكيف توسّع العمود.", "When a number does not fit its column, Jadawel rounds it or shows ####. Select the cell to read its value and how to make the column wide enough."),
             ("الكسور في الشروط", "Decimals in conditions", "اكتب الكسور بنقطة في شروط COUNTIF وSUMIF وAVERAGEIF، مثل <bdi dir=\"ltr\">\">1.5\"</bdi>، حتى إذا كانت منطقتك تكتبها بفاصلة. وتبقى النقطة في ملفات CSV أيضًا.", "In the conditions of COUNTIF, SUMIF, and AVERAGEIF, write decimals with a point, such as \">1.5\", even if your region uses a comma. CSV files have a point too."),
         ],
@@ -1072,7 +1073,7 @@ APP_PAGES = [
         "cards": [
             {"h_ar": "رقّم القوائم وقسّمها إلى مستويات", "h_en": "Number lists and give them levels", "p_ar": "رقّم الأسطر بالأرقام أو بالحروف العربية أو اللاتينية، أو اختر علامة أخرى. وفي أول السطر يزيد Tab مستواه وينقصه Shift+Tab.", "p_en": "Number the lines with digits, Arabic letters, or Latin letters, or pick another sign. At the start of a line, Tab moves it one level in and Shift+Tab one level out."},
             {"h_ar": "الصق جدولًا من Excel وعدّله", "h_en": "Paste a table from Excel and change it", "p_ar": "انسخ الخلايا من Excel أو LibreOffice Calc أو جداول بيانات Google، فيصير نصها جدولًا على الشريحة. اسحب خطوطه لتغيير عرض الأعمدة وارتفاع الصفوف، ويضيف Tab في آخر خلية صفًا جديدًا.", "p_en": "Copy cells in Excel, LibreOffice Calc, or Google Sheets, and their text becomes a table on the slide. Drag its lines to change the columns and rows. In the last cell, Tab adds a row."},
-            {"h_ar": "الإعدادات والدليل داخل «شرائح»", "h_en": "Settings and help inside Shara2e7", "p_ar": "يبدأ «شرائح» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Shara2e7 starts in the language and theme of your computer, and you change both in Settings. Press F1 to read and search the guide offline."},
+            {"h_ar": "دقّق الإملاء بالعربية والإنجليزية", "h_en": "Check your spelling in Arabic and English", "p_ar": "يظهر خط أحمر متموّج تحت الكلمات التي قد يكون فيها خطأ. انقر على الكلمة بزر الفأرة الأيمن لترى الاقتراحات، أو اضغط F7 لمراجعة الشرائح والجداول وملاحظات المتحدث. يعمل ذلك بلا إنترنت، ولا تظهر الخطوط في العرض.", "p_en": "Words that may be misspelled get a wavy red line. Right-click a word to see suggestions, or press F7 to go through the slides, the tables, and the speaker notes. It works offline, and the lines never appear in the show."},
             {"h_ar": "نسّق الكلمات والفقرات", "h_en": "Format words and paragraphs", "p_ar": "غيّر خط جزء من النص أو لونه أو حجمه أو تباعد أحرفه، وتبقى الأحرف العربية متصلة. واضبط تباعد الأسطر والمسافة قبل الفقرة وبعدها، في مربع النص وفي خلايا الجدول.", "p_en": "Change the font, color, size, or letter spacing of a part of a text. Arabic letters stay joined. Set the space between lines and before and after paragraphs, in text boxes and in the cells of a table."},
             {"h_ar": "حاذِ العناصر بخطوط إرشاد", "h_en": "Line up objects with your own guides", "p_ar": "اضغط Alt+F9 واسحب خطوط الإرشاد إلى حيث تريد، وتُحفظ في الملف. ويُظهر Alt+Shift+F9 مسطرة فوق الشريحة وأخرى بجانبها، فتسحب منها خطوطًا جديدة.", "p_en": "Press Alt+F9 and drag the guides where you need them. They are saved in the file. Alt+Shift+F9 shows a ruler above and beside the slide, and you drag new guides from it."},
             {"h_ar": "اقلب العناصر ووحّد أحجامها", "h_en": "Flip objects and match their sizes", "p_ar": "اقلب الأشكال والصور والمجموعات أفقيًا أو عموديًا، واجعل عرض العناصر أو ارتفاعها أو حجمها مثل العنصر الذي حددته أولًا. وتظهر علامات تدل على تساوي المسافات والأحجام.", "p_en": "Flip shapes, pictures, and groups horizontally or vertically. Give objects the width, height, or size of the one you selected first. Equal gaps and sizes are marked as you go."},
@@ -1085,6 +1086,7 @@ APP_PAGES = [
             ("العرض", "Presenting", "وضع العرض بـ F5 وShift+F5، تخطّي الشرائح المخفية، وملاحظات المتحدث.", "F5 / Shift+F5 show mode, skip hidden slides, and speaker notes."),
         ],
         "limits": [
+            ("الإعدادات والدليل", "Settings and help", "يبدأ «شرائح» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "Shara2e7 starts in the language and theme of your computer, and you change both in Settings. Press F1 to read and search the guide offline."),
             ("شرائح ODP والشرائح غير المدعومة", "ODP & unsupported slides", "عند التحرير تظهر شرائح ODP وشرائح PPTX غير المدعومة على هيئة صور، فلا تُحرّر نصوصها مباشرة.", "ODP and unsupported PPTX slides import as pictures in edit mode rather than editable shapes."),
         ],
         "shortcuts": [
@@ -1156,9 +1158,9 @@ APP_PAGES = [
                 ],
                 "shot": "rosoom-tables",
                 "arabic_claim": False,
-                "alt_ar": "جداول العميل والطلب وبند الطلب في رسوم، ويصل خط بين صف وصف",
+                "alt_ar": "جداول العميل والطلب والمنتج وبند الطلب في رسوم، وتصل الخطوط بين صفوفها",
                 "alt_en": "Customer, Order, Product, and Order line tables in Rosoom with lines from row to row",
-                "cap_ar": "جداول الطلبات والعملاء",
+                "cap_ar": "جداول طلبات متجر",
                 "cap_en": "The tables behind the orders of a shop",
                 "cap_tag": "Rosoom · .drawio",
             },
@@ -1271,6 +1273,26 @@ APP_PAGES = [
                 "cap_tag": "Wathaeq · 117% zoom",
             },
             {
+                "k_ar": "نسختان من ملف واحد",
+                "k_en": "Two versions of a file",
+                "h_ar": "قارن نسختين من عقد",
+                "h_en": "Compare two versions of a contract",
+                "p_ar": "افتح النسخة الجديدة وقارنها بالقديمة. تظهر الكلمات المضافة بالأخضر، والمحذوفة بالأحمر، والمتغيّرة بالبرتقالي، وبجانبها قائمة بالتغييرات وصفحاتها.",
+                "p_en": "Open the new version and compare it with the old one. Added words are green, removed words red, and changed words orange. A list names each change and its page.",
+                "bullets": [
+                    ("ينقلك السهمان إلى أعلى وأسفل من تغيير إلى آخر، ويتحرك الملفان معًا.", "The up and down arrow keys take you from change to change, and both files move along."),
+                    ("في الصفحات التي لم تتغير كلماتها تُقارن الصور والرسوم أيضًا.", "On pages where no word changed, pictures and drawings are compared too."),
+                    ("لا تُقارن الصفحات الممسوحة ضوئيًا بعد، إلا إذا كان المسح نفسه تمامًا في الملفين. ويخبرك «وثائق» إذا لم يُقارن شيء ما.", "Scanned pages are not compared yet, unless both files have exactly the same scan. Wathaeq tells you when something was not compared."),
+                ],
+                "shot": "wathaeq-compare",
+                "arabic_claim": False,
+                "alt_ar": "نسختان من عقد صيانة في «وثائق»، القديمة والجديدة، والتغييرات محددة فيهما وبجانبهما قائمة بها",
+                "alt_en": "The old and the new version of a maintenance agreement side by side in Wathaeq, with the changes marked and listed",
+                "cap_ar": "عقد صيانة قبل التعديل وبعده",
+                "cap_en": "A maintenance agreement before and after its changes",
+                "cap_tag": "Wathaeq · PDF",
+            },
+            {
                 "k_ar": "قبل المشاركة",
                 "k_en": "Before you share",
                 "h_ar": "احجب ما لا تريد مشاركته نهائيًا",
@@ -1279,7 +1301,7 @@ APP_PAGES = [
                 "p_en": "Mark words, pictures, or areas. Wathaeq saves a copy in which they are removed, not just covered. The file you opened stays as it is.",
                 "bullets": [
                     ("اضغط Ctrl+K وشغّل «حجب نهائي»، ثم اسحب فوق ما تريد حذفه.", "Press Ctrl+K, run Black out for good, and drag over what has to go."),
-                    ("ابحث عن اسم وحدّد كل نتائج البحث بنقرة واحدة.", "Search for a name and mark every search result with one click."),
+                    ("ابحث عن اسم وحدّد كل نتائج البحث بنقرة واحدة. ثم راجع الصفحات كلها قبل إنشاء الملف.", "Search for a name and mark every search result with one click. Then look through every page before you make the file."),
                     ("راجع الملف الجديد قبل مشاركته، وأرسله بدل الملف الأول.", "Look through the new file before you share it, and send that one, not the first."),
                     ("على الصفحة الداكنة تظهر المربعات السوداء بلون أفتح لتراها، وهي سوداء في الملف.", "On a dark page the black boxes look lighter so that you can see them. In the file they are black."),
                 ],
@@ -1304,6 +1326,7 @@ APP_PAGES = [
         "limits": [
             ("الاقتصاص لا يحذف", "Cropping is not redaction", "الاقتصاص يخفي الهوامش ولا يحذف النص من داخل الملف، فلا تستخدمه لإخفاء معلومات حساسة. لحذفها استخدم «حجب نهائي».", "Cropping hides margins and leaves the text in the file. To remove sensitive text, use Black out for good."),
             ("النص الموجود في الملف", "Text already in the file", "تكتب نصًا جديدًا فوق الصفحة، أما النص الموجود فيها أصلًا فلا يمكنك تعديله.", "You can type new text on a page, but you cannot change the text that was already there."),
+            ("ما لا تشمله المقارنة", "Left out of a comparison", "عند مقارنة ملفين لا تُقارن التعليقات ونصوص الملاحظات وعناوين الروابط، ولا ما في حقول النماذج ولا يظهر على الصفحة.", "Comparing two files leaves out comments, the text of notes, the addresses of links, and what is in form fields but not shown."),
             ("الصفحات المصوّرة", "Scanned pages", "لا يجري التطبيق تعرّفًا ضوئيًا (OCR) على الصفحات المصوّرة بالكامل.", "Image-only scans without selectable text are not searchable."),
         ],
         "shortcuts": [

@@ -18,6 +18,10 @@ In a presentation that is open for reading only, you can read and copy the notes
 
 While you type in the notes box, the letter keys go to the text. They do not turn the slides. Click the slide to use the keys again.
 
+## Check the spelling of the notes
+
+Press <kbd>F7</kbd> in the notes box. The check goes on from the cursor, through the notes and the slides. A misspelled word in the notes has no line under it. See [Check the spelling](04-work-with-objects.md#check-the-spelling).
+
 ## See the notes while you present
 
 The presenter view shows the notes of the current slide. See [Present](06-present.md).

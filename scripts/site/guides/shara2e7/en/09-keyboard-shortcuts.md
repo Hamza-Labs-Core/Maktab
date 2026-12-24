@@ -52,6 +52,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+F</kbd> | Find |
 | <kbd>Ctrl+H</kbd> | Find and replace |
 | <kbd>F3</kbd>, <kbd>Shift+F3</kbd> | Next place, previous place of the search |
+| <kbd>F7</kbd> | Check the spelling, and go to the next word |
+| <kbd>Shift+F10</kbd>, menu key | Words to choose from for the misspelled word with the cursor |
 | <kbd>Ctrl+N</kbd> | New presentation, in its own window |
 | <kbd>Ctrl+O</kbd> | Open presentations |
 | <kbd>Ctrl+S</kbd> | Save |

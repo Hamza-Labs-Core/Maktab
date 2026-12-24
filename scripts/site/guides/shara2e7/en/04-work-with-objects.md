@@ -192,6 +192,21 @@ Lists that you copy to Word, PowerPoint or a web page, or bring from there, stay
 
 When you choose another sign or number, it keeps the color and size that the old one had. A picture as a sign stays in the file until you choose another sign, but the slide does not show it.
 
+## Check the spelling
+
+A wavy red line stands under each word that may be misspelled, in Arabic and in English, also when both are in one line. The word you are typing gets its line when you go on.
+
+- **Right-click a word with a line** to see up to five words that may have been meant. Click one to put it in. While you write on the slide, <kbd>Shift+F10</kbd> or the menu key does the same for the word with the cursor.
+- Press <kbd>F7</kbd> to go through the whole presentation, from where you are, with the tables and the speaker notes. The arrow keys choose, <kbd>Enter</kbd> puts the word in and goes on to the next one, <kbd>F7</kbd> passes over a word, and <kbd>Esc</kbd> stops.
+- **Ignore in this presentation** takes the line away until you close the presentation.
+- **Add to my dictionary** is for names and other words that are right. Right-click the word and click **Remove from my dictionary** to take it out again.
+
+Click **Spelling and language**, beside **Export**, to turn the lines on or off, or to say in which language the selected text is: American or British English, or Arabic. Text without a language is checked in the language of the text around it. If that has none either, both ways to write English are right, and the suggestions are American. For code or a list of names, choose **Do not check**. The language is saved in the presentation, where PowerPoint reads it too.
+
+The lines are only in this window. They are not in the show, in the presenter view, on the small slides at the side, or in a file you save or export. All of this works without the internet, and your text stays on your computer.
+
+The words you added in Nosos are right here too. To take such a word out, use Nosos. The words you add here are in the folder `Maktab/Dictionary` of your settings, which is for all the Maktab apps, but Nosos does not read it yet.
+
 ## Colors
 
 In the inspector, click a color:

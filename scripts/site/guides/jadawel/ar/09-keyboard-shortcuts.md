@@ -49,6 +49,7 @@
 | <kbd>PageUp</kbd>، <kbd>PageDown</kbd> | تمرير شاشة واحدة إلى الأعلى أو الأسفل |
 | <kbd>Ctrl+PageUp</kbd>، <kbd>Ctrl+PageDown</kbd> | الانتقال إلى الورقة السابقة أو التالية |
 | <kbd>Ctrl+C</kbd> | نسخ الخلايا المحددة |
+| <kbd>Ctrl+Shift+C</kbd> | نسخ التنسيق |
 | <kbd>Ctrl+X</kbd> | قص الخلايا المحددة |
 | <kbd>Ctrl+V</kbd> | لصق |
 | <kbd>Ctrl+Shift+V</kbd> | لصق القيم فقط |
