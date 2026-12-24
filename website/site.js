@@ -31,7 +31,7 @@
       }
     },
     "Jadawel": {
-      "tag": "v0.1.57",
+      "tag": "v0.1.58",
       "color": "var(--app-jadawel)",
       "btnColor": "var(--btn-jadawel)",
       "icon": "img/jadawel.svg",
@@ -39,19 +39,19 @@
       "enName": "Jadawel",
       "arRole": "الجداول الحسابية",
       "enRole": "Spreadsheets",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.57/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.58/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.57/JadawelSetup-0.1.57-windows-x64.exe",
-          "bytes": 44816312
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.58/JadawelSetup-0.1.58-windows-x64.exe",
+          "bytes": 44865464
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.57/Jadawel-0.1.57-macos-arm64.tar.gz",
-          "bytes": 21522610
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.58/Jadawel-0.1.58-macos-arm64.tar.gz",
+          "bytes": 21568063
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.57/Jadawel-0.1.57-linux-x64.tar.gz",
-          "bytes": 25295853
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.58/Jadawel-0.1.58-linux-x64.tar.gz",
+          "bytes": 25346121
         }
       }
     },
@@ -106,7 +106,7 @@
       }
     },
     "Wathaeq": {
-      "tag": "v0.1.40",
+      "tag": "v0.1.41",
       "color": "var(--app-wathaeq)",
       "btnColor": "var(--btn-wathaeq)",
       "icon": "img/wathaeq.svg",
@@ -114,19 +114,19 @@
       "enName": "Wathaeq",
       "arRole": "ملفات PDF",
       "enRole": "PDF Viewer",
-      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.40/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.41/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.40/WathaeqSetup-0.1.40-windows-x64.exe",
-          "bytes": 43248568
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.41/WathaeqSetup-0.1.41-windows-x64.exe",
+          "bytes": 43285944
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.40/Wathaeq-0.1.40-macos-arm64.tar.gz",
-          "bytes": 20481244
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.41/Wathaeq-0.1.41-macos-arm64.tar.gz",
+          "bytes": 20528722
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.40/Wathaeq-0.1.40-linux-x64.tar.gz",
-          "bytes": 25319305
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.41/Wathaeq-0.1.41-linux-x64.tar.gz",
+          "bytes": 25369604
         }
       }
     },

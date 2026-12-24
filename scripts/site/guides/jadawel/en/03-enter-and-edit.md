@@ -163,7 +163,7 @@ Jadawel keeps up to 128 steps or 16 MiB of history, whichever comes first. When 
 ## Copy, cut, paste and fill
 
 - <kbd>Ctrl+C</kbd> copies the selected cells, <kbd>Ctrl+X</kbd> cuts them and <kbd>Ctrl+V</kbd> pastes them.
-- <kbd>Ctrl+D</kbd> fills the selection down from its first row.
+- <kbd>Ctrl+D</kbd> fills the selection down from its first row, with formats and the rules of conditional formatting.
 
 See [Find, replace, copy and paste](07-find-and-copy.md).
 
