@@ -18,10 +18,10 @@ The second row of the box has five options:
 
 | Option | What it does |
 | --- | --- |
-| **Match case** | *Red* and *red* are different |
+| **Match case** | “Red” and “red” are different |
 | **Whole cell** | The cell has this text and nothing else |
 | **Look in formulas** | Look in what was typed, such as `=SUM(A1:A5)`, not in the result |
-| **Match Arabic marks and hamza** | Off: *احمد* finds *أحمد* and *أَحْمَد*. On: only the same letters and marks |
+| **Match Arabic marks and hamza** | Off: “احمد” finds “أحمد” and “أَحْمَد”. On: only the same letters and marks |
 | **All sheets** | Go on in the other sheets, and replace in all of them |
 
 ## Replace
@@ -53,7 +53,7 @@ Values, formulas, formats and merged cells are pasted together. References such 
 
 The same commands are in the command field, on the toolbar of a wide window and in the **Structure** tab of the sheet panel.
 
-A selection of more than 250,000 cells or 16 MiB is cut short. Jadawel says: *The selection is too large. Only … cells were copied.* The numbers are rows × columns.
+A selection of more than 250,000 cells or 16 MiB is cut short. Jadawel says: “The selection is too large. Only … cells were copied.” The numbers are rows × columns.
 
 ## Paste from another program
 
@@ -84,10 +84,10 @@ If you select a whole column, it is filled down to the last row that has somethi
 
 ## When nothing is pasted
 
-- *Nothing to paste.* The clipboard is empty, or holds something that is not cells or text, such as a picture.
-- *Could not paste. The clipboard is not available right now.* Another program is using the clipboard or does not answer. Try again.
-- *The sheet changed after these cells were copied, so their formulas no longer fit. Copy them again, or paste only their values.*
-- *We can't do that to a merged cell.* The paste would split a merged cell. Choose another place, or run **Unmerge** on that cell first.
+- “Nothing to paste.” The clipboard is empty, or holds something that is not cells or text, such as a picture.
+- “Could not paste. The clipboard is not available right now.” Another program is using the clipboard or does not answer. Try again.
+- “The sheet changed after these cells were copied, so their formulas no longer fit. Copy them again, or paste only their values.”
+- “We can't do that to a merged cell.” The paste would split a merged cell. Choose another place, or run **Unmerge** on that cell first.
 
 ## Jump to a cell
 

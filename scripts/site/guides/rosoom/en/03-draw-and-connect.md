@@ -14,7 +14,7 @@ For more shapes, see [Shape library, cloud icons and templates](06-shapes-cloud-
 - Drag one of the handles around it to resize it. Hold <kbd>Shift</kbd> before you press to keep its proportions. Pictures keep theirs by themselves, and <kbd>Shift</kbd> frees them.
 - Type exact values in the inspector. See [Change properties](04-change-properties.md).
 
-While you drag, coloured guides show which edges and centres line up with other shapes.
+While you drag, colored guides show which edges and centers line up with other shapes.
 
 ## Write a label
 
@@ -64,6 +64,8 @@ Click a line to select it. Small handles show where it can be bent.
 
 Bends stay where you put them when a shape moves. A right-angled line without bends of yours finds its own way around other shapes.
 
+In a sequence diagram from draw.io, messages stay level when you move a bar or a lifeline. A message slants only when its two bars no longer share any height. Drag a message up or down to move it. If draw.io's sequence line style is used, a message that is fixed to a point of a bar moves with that bar only.
+
 With the keyboard, press <kbd>Page Down</kbd> or <kbd>Page Up</kbd> to choose a part of the selected line, then move it with the arrow keys.
 
 ## Change a connector
@@ -75,13 +77,13 @@ Click the line. The inspector shows its properties.
 - **Line jumps** makes the line jump over the lines below it.
 - **Reset route** removes the bends you made.
 - Under **Arrowheads**, click **Start** or **End** and choose one of 35 heads. The numbers beside them set their size.
-- Under **Line**, pick a colour and a kind of dash, and type a **Width** and an **Opacity %**.
+- Under **Line**, pick a color and a kind of dash, and type a **Width** and an **Opacity %**.
 
 The next connector you draw looks like the last one you changed.
 
 ### Several connectors at once
 
-Hold <kbd>Shift</kbd> and click each line, or drag a box around them. Press <kbd>Ctrl+Shift+E</kbd> to select all connectors on the page. Then change the colour, width, dash, opacity, arrowheads or the way they run for all of them in one step. A value that is not the same for all is left empty.
+Hold <kbd>Shift</kbd> and click each line, or drag a box around them. Press <kbd>Ctrl+Shift+E</kbd> to select all connectors on the page. Then change the color, width, dash, opacity, arrowheads or the way they run for all of them in one step. A value that is not the same for all is left empty.
 
 ## Labels on a connector
 

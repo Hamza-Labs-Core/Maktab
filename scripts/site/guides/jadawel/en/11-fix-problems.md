@@ -14,9 +14,15 @@ If the update fails, the bar says **Update failed.** Choose **Try again**.
 
 ## Remove Jadawel
 
-On Windows, open **Settings** > **Apps** > **Installed apps**, choose Jadawel and uninstall it. Your workbooks are not touched.
+On Windows, open **Settings** > **Apps** > **Installed apps**, choose Jadawel and uninstall it. On macOS and Linux, you can remove it with Maktab Setup. Your workbooks are not touched.
 
-The list of recent files stays on your computer. To delete it too, delete the folder `%LOCALAPPDATA%\Jadawel` after you uninstall. On macOS and Linux, if you remove Jadawel with Maktab Setup, **Delete my data** deletes the list.
+The list of recent files and the logs stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole Jadawel data folder and everything in it, and you cannot undo that. The folder is:
+
+- Windows: `%LOCALAPPDATA%\Jadawel`
+- macOS: `~/Library/Application Support/Jadawel`
+- Linux: `~/.local/share/Jadawel`
+
+Language, theme and dark page are not in that folder. They stay, because they belong to all Maktab apps.
 
 ## The app warns before it opens
 
@@ -43,7 +49,7 @@ The formula needs more than one cell, and something is in the way: text, a merge
 
 ## Undo does not work
 
-Jadawel keeps up to 128 steps or 16 MiB of history. When the limit is passed, the line *Undo unavailable* appears at the bottom of the grid.
+Jadawel keeps up to 128 steps or 16 MiB of history. When the limit is passed, the line “Undo unavailable” appears at the bottom of the grid.
 
 ## Something is missing in the saved file
 
@@ -55,4 +61,4 @@ The line **Incomplete grid · zoom in** means that the grid is too large to draw
 
 ## Nothing helps
 
-When you report a problem, add the version from **About Jadawel**. Jadawel writes a log in the `jadawel-logs` folder inside the temporary folder of your system. The log can hold the names of your files and sheets, but not the folders they are in. Read it before you send it.
+When you report a problem, add the version from **About Jadawel**. Jadawel writes a log for each day in the `logs` folder inside its data folder, and each time it starts it removes all but the last 14. The place of the data folder is under **Remove Jadawel** on this page. The log can hold the names of your files and sheets, but not the folders they are in. Read it before you send it.

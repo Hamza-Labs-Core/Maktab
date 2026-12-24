@@ -19,7 +19,7 @@ These things do not work in this version of Nosos.
 ## Tables and objects
 
 - **Tables of another size.** **Insert table** adds a table with 2 rows and 2 columns.
-- **Formatting inside a table cell.** Font, alignment, lists and styles apply to body paragraphs.
+- **Lists inside a table cell.** Text in a cell can have any other formatting. A style, an alignment or a direction reaches one paragraph of the cell at a time.
 - **A cell that holds a picture, a note or a comment.** Its text cannot be changed here.
 
 ## Page

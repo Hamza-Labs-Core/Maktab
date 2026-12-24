@@ -29,4 +29,4 @@ A name without an ending becomes a Word file.
 - Exporting to `.docx` works like **Save as**: the new file becomes the one you are editing, and <kbd>Ctrl+S</kbd> saves over it from then on. A document that holds macros is written as `.docm`.
 - A text export (`.md`, `.html`, `.txt`) does not save your work. The document still has unsaved changes. Use <kbd>Ctrl+S</kbd> to save. See [Save and Save As](04-save-and-save-as.md#save-and-save-as).
 - You cannot export into the Nosos program folder. Choose your Documents folder or another one.
-- The colours of the page are for the screen only. A dark page does not change what you export. See [Settings and themes](08-settings-and-themes.md#dark-page).
+- The colors of the page are for the screen only. A dark page does not change what you export. See [Settings and themes](08-settings-and-themes.md#dark-page).

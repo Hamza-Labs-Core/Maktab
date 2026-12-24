@@ -6,7 +6,7 @@ Rosoom looks for updates by itself. When one is ready, a bar under the title bar
 
 - To look for an update yourself, run **Check for updates** from the command field, or open **About Rosoom** and choose **Check for updates**.
 - Nothing is installed until you choose it.
-- The update covers every open Rosoom window. If a diagram has unsaved changes, Rosoom asks: *Save your changes before Rosoom updates?* Choose **Save**, or choose **Cancel update** to keep every window open.
+- The update covers every open Rosoom window. If a diagram has unsaved changes, Rosoom asks: “Save your changes before Rosoom updates?” Choose **Save**, or choose **Cancel update** to keep every window open.
 - After the update, each saved diagram opens again on the same page, with the same zoom. If a file was moved or deleted in the meantime, Rosoom names it and opens the others.
 
 If the update fails, the bar says **Update failed.** Choose **Try again**.
@@ -15,13 +15,15 @@ If the update fails, the bar says **Update failed.** Choose **Try again**.
 
 On Windows, open **Settings** > **Apps** > **Installed apps**, choose Rosoom and uninstall it. Your drawings stay where you saved them.
 
+The cloud icon sets you added also stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole folder `%LOCALAPPDATA%\Rosoom` and everything in it, and you cannot undo that. The language, the theme and the dark page stay, because all Maktab apps share them.
+
 ## The app warns before it opens
 
 On macOS, the system may warn before the first launch. The archive is not signed for macOS.
 
 ## A file does not open
 
-Rosoom says: *Could not open “name”. The current diagram is unchanged.*
+Rosoom says: “Could not open ‘name’. The current diagram is unchanged.”
 
 - Check that the file is a `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx` or `.odg` file.
 - A file larger than 80 MB is not opened.
@@ -29,7 +31,7 @@ Rosoom says: *Could not open “name”. The current diagram is unchanged.*
 
 ## A file opens view only
 
-The line at the top says: *View only: this diagram has parts Rosoom cannot edit.* You can look, zoom and change page.
+The line at the top says: “View only: this diagram has parts Rosoom cannot edit.” You can look, zoom and change page.
 
 This also happens with a `.drawio` file, when it has:
 
@@ -49,7 +51,7 @@ The status bar says **Partial preview: this drawing is very complex.** Rosoom sh
 
 ## A save or export is refused
 
-The message is: *Could not complete the action. Check the values or choose a new filename.*
+The message is: “Could not complete the action. Check the values or choose a new filename.”
 
 - If a file with that name is already there, choose another name. **Save as** and **Export** never replace a file.
 - Rosoom does not save inside its own program folder. Choose a folder such as Documents.

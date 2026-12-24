@@ -580,7 +580,7 @@ def browser_checks() -> None:
                             invoice.evaluate("img => img.decode()")
                             src = invoice.evaluate("img => img.currentSrc")
                             assert src.endswith(f"/jadawel-hijri-detail-{lang}-{mode}@2x.webp"), src
-                            assert file_widths[src.split("/")[-1]] == 2628, src
+                            assert file_widths[src.split("/")[-1]] == 2632, src
                         page.click('[data-job="approval"]')
                         diagram = page.locator('[data-job-panel="approval"] img[data-shot]')
                         assert diagram.is_visible()

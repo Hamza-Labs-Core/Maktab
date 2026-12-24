@@ -2,13 +2,13 @@
 
 ## Start a new workbook
 
-Press <kbd>Ctrl+N</kbd>, or choose **File** > **New workbook**. A blank workbook opens in a window of its own, in the language and appearance of the window you started from. In Arabic, its sheet runs from right to left. The workbook you were in stays open as it was.
+Press <kbd>Ctrl+N</kbd>, or choose **File** > **New workbook**. A blank workbook opens in a window of its own. In Arabic, its sheet runs from right to left. The workbook you were in stays open as it was.
 
 ## Open a file
 
 Press <kbd>Ctrl+O</kbd>, or choose **File** > **Open**, and pick one file or several. You can also double-click a file, or drop it on the Jadawel shortcut. Jadawel reads `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.ods`, `.csv` and `.tsv` files.
 
-Each file you open from Jadawel gets a window of its own, in the language and appearance of the window you started from. A blank workbook you did not use closes.
+Each file you open from Jadawel gets a window of its own. A blank workbook you did not use closes.
 
 Opening a file does not change it. It changes only when you save.
 
@@ -33,7 +33,7 @@ In a read-only workbook you can look, search and copy cells. You cannot change, 
 
 ## Show a hidden sheet
 
-When a workbook has hidden sheets, the sheets pane lists **Show hidden sheets…**. Choose it, then choose a sheet name to show it. A sheet that is marked very hidden in the file stays hidden. Jadawel tells you: *Very hidden sheets can’t be shown here.*
+When a workbook has hidden sheets, the sheets pane lists **Show hidden sheets…**. Choose it, then choose a sheet name to show it. A sheet that is marked very hidden in the file stays hidden. Jadawel tells you: “Very hidden sheets can’t be shown here.”
 
 ## Save
 
@@ -80,11 +80,11 @@ Jadawel starts from the file you opened and changes only what you changed. What 
 
 Some things cannot stay. Jadawel names them before it saves, with their sheets:
 
-- **Macros, if you save as `.xlsx` or `.xltx`.** Keep the extension `.xlsm` or `.xltm` and the macros stay as they are. Jadawel never runs or changes them. If you renamed or deleted a sheet, Jadawel reminds you that macros may still look for it. Jadawel does not check cell addresses inside macros.
+- **Macros,** if you save as `.xlsx` or `.xltx`. Keep the extension `.xlsm` or `.xltm` and the macros stay as they are. Jadawel never runs or changes them. If you renamed or deleted a sheet, Jadawel reminds you that macros may still look for it. Jadawel does not check cell addresses inside macros.
 - **The digital signature.** It is valid only for the original file. A signature on the macros themselves stays with them.
 - **What has no right place any more.** You inserted a row in the middle of a pivot table, sorted some of the rows that a rule is for, or deleted cells that a rule uses. If you move cells at all, the saved file also leaves out saved views, form controls and embedded objects on that sheet. Undo the change and they are kept.
 - **What uses a sheet that you deleted,** for example a rule or a pivot table that uses its cells.
-- **What Jadawel cannot read in an `.ods` file or a Strict Open XML workbook.** It builds a new workbook from these files.
+- **What Jadawel cannot read** in an `.ods` file or a Strict Open XML workbook. It builds a new workbook from these files.
 
 **Keep the original file** if the list names something you need.
 
@@ -96,12 +96,12 @@ Export writes a file and leaves the saved state of the workbook as it was.
 2. The save window of your system opens. Choose the folder, the name and the type.
 3. Choose **Save**. You cannot export over the file that is open in the window.
 
-- **Excel** files (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) hold the whole workbook, with the same limits as a save. See [What a saved file loses](#what-a-saved-file-loses).
+- **Excel** files (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) hold the whole workbook, with the same limits as a save. See [What a saved file loses](02-open-and-save.md#what-a-saved-file-loses).
 - **CSV** and **TSV** write the active sheet only, as text, the way the cells show it. A CSV file separates values with commas. A TSV file separates them with tabs. Formulas, formatting and charts are not in these files. Text that starts with `=`, `+`, `-` or `@` gets a `'` in front of it, so that another program does not run it as a formula.
 
 ## Close with unsaved changes
 
-When you close the window with changes that are not saved, Jadawel asks: *Discard unsaved changes?* Choose **Discard changes** to close, or **Cancel** to go back.
+When you close the window with changes that are not saved, Jadawel asks: “Discard unsaved changes?” Choose **Discard changes** to close, or **Cancel** to go back.
 
 ## A file does not open
 

@@ -13,19 +13,19 @@ Both commands are at the bottom of the inspector, and in the command field.
 
 The window title says **Arrange selection** or **Arrange page**.
 
-When nothing can be arranged, the preview says: *Nothing to arrange. Select at least two editable shapes or try another layout.* If the text would be too small at page fit, the preview says: *Text may be hard to read at page fit. Try another layout.*
+When nothing can be arranged, the preview says: “Nothing to arrange. Select at least two editable shapes or try another layout.” If the text would be too small at page fit, the preview says: “Text may be hard to read at page fit. Try another layout.”
 
 One undo takes the whole change back.
 
 ## Diagram theme
 
-**Diagram theme** changes the colours of the open page.
+**Diagram theme** changes the colors of the open page.
 
 1. Choose **Diagram theme**.
 2. Choose **Cyan**, **Indigo** or **Emerald**.
 3. Choose **Light** or **Dark** for the background. Press <kbd>Space</kbd>, <kbd>←</kbd> or <kbd>→</kbd> to switch.
 4. Choose **Apply**, or **Cancel**.
 
-Logos and pictures keep their own colours.
+Logos and pictures keep their own colors.
 
 One undo takes the whole change back.

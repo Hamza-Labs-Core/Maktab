@@ -35,14 +35,14 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Ctrl+C</kbd>, <kbd>Ctrl+X</kbd>, <kbd>Ctrl+V</kbd> | Copy, cut, paste the selected objects or slides |
-| <kbd>Ctrl+Shift+V</kbd> | Paste with the colours and font of the current slide |
+| <kbd>Ctrl+Shift+V</kbd> | Paste with the colors and font of the current slide |
 | <kbd>Ctrl+D</kbd> | Duplicate the selected objects or slides |
 | <kbd>Ctrl+A</kbd> | Select all the objects on the slide |
 | <kbd>Ctrl+G</kbd>, <kbd>Ctrl+Shift+G</kbd> | Group, ungroup |
 | <kbd>Ctrl+B</kbd>, <kbd>Ctrl+I</kbd>, <kbd>Ctrl+U</kbd> | Bold, italic, underline |
 | <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd>, <kbd>Ctrl+R</kbd>, <kbd>Ctrl+J</kbd> | Align left, center, right, justify |
 | <kbd>Ctrl+Shift+=</kbd>, <kbd>Ctrl+=</kbd> | Superscript, subscript |
-| <kbd>Shift+F3</kbd> | Change the case of the selected text, while the search is closed |
+| <kbd>Shift+F3</kbd> | Change the case of the selected letters, or of the word with the cursor, while the search is closed |
 | <kbd>Ctrl+F</kbd> | Find |
 | <kbd>Ctrl+H</kbd> | Find and replace |
 | <kbd>F3</kbd>, <kbd>Shift+F3</kbd> | Next place, previous place of the search |

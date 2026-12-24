@@ -828,10 +828,10 @@ APP_PAGES = [
             ("رخصة MPL-2.0", "MPL-2.0 open source"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
-        "hero_alt_ar": "نافذة نصوص تعرض مبيعات مشغل الخزف بالعربية والإنجليزية مع جدول شهري",
-        "hero_alt_en": "Nosos editing a pottery sales report with Arabic and English sections and a monthly table",
-        "hero_cap_ar": "تقرير مبيعات باللغتين",
-        "hero_cap_en": "Bilingual sales report",
+        "hero_alt_ar": "نافذة نصوص وفيها تقرير مبيعات دار الخزف بجانب مخطط المستند وجدول المبيعات حسب الفرع",
+        "hero_alt_en": "Nosos showing a workshop sales report beside its outline, with a list and a table of bookings",
+        "hero_cap_ar": "تقرير مبيعات الربع الثالث",
+        "hero_cap_en": "Workshop sales report",
         "splits": [
             {
                 "k_ar": "صفحة منسّقة باللغتين",
@@ -858,8 +858,10 @@ APP_PAGES = [
         "cards": [
             {"h_ar": "القوائم باللغة التي تفضّلها", "h_en": "Menus in the language you prefer", "p_ar": "بدّل قوائم التطبيق بين العربية والإنجليزية في أي وقت، ويبقى مستندك واتجاه فقراته كما كتبته.", "p_en": "Switch the app's menus between Arabic and English anytime. Your document stays as you wrote it."},
             {"h_ar": "تصدير النص بصيغة Markdown أو HTML", "h_en": "Export text as Markdown or HTML", "p_ar": "استخرج كلمات التقرير وحدها بصيغة Markdown أو HTML أو كنص عادي دون تخطيط الصفحات.", "p_en": "Take just the words from a report as Markdown, HTML, or plain text without page layout."},
-            {"h_ar": "أوامر سريعة عبر Ctrl+K", "h_en": "Find any command with Ctrl+K", "p_ar": "اضغط Ctrl+K وابحث عن الأمر الذي تريده، واستخدم F12 للحفظ باسم مع اختصارات التنسيق المعتادة.", "p_en": "Press Ctrl+K to run commands by name, and use F12 for Save As alongside standard text shortcuts."},
+            {"h_ar": "ابحث عن أي أمر بالمفتاحين Alt+Q", "h_en": "Find any command with Alt+Q", "p_ar": "اضغط Alt+Q وابحث عن الأمر الذي تريده، واستخدم F12 للحفظ باسم مع اختصارات التنسيق المعتادة.", "p_en": "Press Alt+Q to run commands by name, and use F12 for Save As alongside standard text shortcuts."},
             {"h_ar": "تحرير المستندات دون اتصال", "h_en": "Edit documents offline", "p_ar": "لا حاجة لتسجيل الدخول أو رفع ملفاتك إلى الإنترنت؛ افتح المستند وعدّله واحفظه مباشرة على جهازك.", "p_en": "No account or upload needed. Open, edit, and save files straight on your own device."},
+            {"h_ar": "ارفع النص عن السطر أو اخفضه", "h_en": "Raise or lower text", "p_ar": "حرّك النص فوق السطر أو تحته بالنقاط مع بقاء حجمه كما هو، ويظهر في Word في الموضع نفسه. يعمل ذلك في نص الصفحة وفي خلايا الجداول.", "p_en": "Move text above or below the line by points without making it smaller. Word shows it in the same place. This works in the text of the page and in table cells."},
+            {"h_ar": "أدرج الرموز من قائمة", "h_en": "Insert symbols from a list", "p_ar": "ابحث عن الرمز باسمه العربي أو الإنجليزي وأدرجه في النص، وتبقى آخر الرموز التي أدرجتها في متناولك.", "p_en": "Find a symbol by its Arabic or English name and insert it. The ones you used last stay at hand."},
         ],
         "fmt_h_ar": "ما يفتحه «نصوص» وما يحفظه",
         "fmt_h_en": "What Nosos opens and saves",
@@ -879,7 +881,7 @@ APP_PAGES = [
             ("Ctrl+I", "خط مائل", "Italic"),
             ("Ctrl+U", "تسطير", "Underline"),
             ("Ctrl+Z", "تراجع", "Undo"),
-            ("Ctrl+K", "بحث أو أمر سريع", "Find a command"),
+            ("Alt+Q", "بحث أو أمر سريع", "Find a command"),
         ],
         "faqs": [
             ("هل يفتح «نصوص» ملفات DOCX وODT دون اتصال؟", "Does Nosos open DOCX and ODT offline?", "نعم، تفتح ملفاتك المحلية وتعدّلها وتحفظها دون حساب ودون اتصال.", "Yes. Local files open, edit, and save offline without an account."),
@@ -914,6 +916,8 @@ APP_PAGES = [
             {"h_ar": "التاريخ الهجري جزء من التطبيق", "h_en": "Umm al-Qura dates built in", "p_ar": "نسّق تواريخ الخلايا بتقويم أم القرى مباشرة دون إضافات خارجية أو اتصال بالإنترنت.", "p_en": "Format dates in the Umm al-Qura calendar directly with no add-ins or internet needed."},
             {"h_ar": "البحث عن أي أمر بـ Ctrl+K", "h_en": "Find any command with Ctrl+K", "p_ar": "اضغط Ctrl+K واكتب اسم الأمر الذي تريده بدل البحث في القوائم.", "p_en": "Press Ctrl+K and type the command name instead of hunting through menus."},
             {"h_ar": "تصدير إلى CSV وTSV", "h_en": "Export CSV and TSV", "p_ar": "احفظ مصنّف XLSX كاملًا، أو صدّر قيم الورقة النشطة إلى CSV أو TSV عند نقل البيانات.", "p_en": "Save complete XLSX workbooks, or export the active sheet's values to CSV or TSV."},
+            {"h_ar": "اعرض التنسيق الشرطي", "h_en": "See conditional formatting", "p_ar": "تظهر الألوان وأشرطة البيانات والأيقونات التي تحددها قواعد الملف، وتتبع القيم عندما تغيّرها. لا يمكنك بعد إضافة قاعدة أو تغييرها، وتبقى قواعد الملف فيه عند الحفظ.", "p_en": "The colors, data bars, and icons set by a file's rules appear and follow the values you change. You cannot add or change a rule yet. Saving keeps the ones in the file."},
+            {"h_ar": "الإعدادات والمساعدة داخل التطبيق", "h_en": "Settings and help in the app", "p_ar": "اختر اللغة والمظهر ولون الصفحة الداكنة مرة واحدة لتطبيقات مكتب التي تستخدم الإعدادات المشتركة. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Choose the language, theme, and dark page once for the Maktab apps that share Settings. Press F1 to read and search the guide offline."},
         ],
         "splits": [
             {
@@ -1046,6 +1050,7 @@ APP_PAGES = [
             {"h_ar": "ملاحظاتك لك وحدك", "h_en": "Your notes stay with you", "p_ar": "اكتب نقاط حديثك أسفل الشريحة؛ يرى الجمهور الشريحة فقط بينما تتابع ملاحظاتك والشريحة القادمة.", "p_en": "Write speaker cues below each slide; the audience sees only the slide while you follow your notes."},
             {"h_ar": "تدرّب من أي شريحة", "h_en": "Rehearse from any slide", "p_ar": "اضغط Shift+F5 لتبدأ العرض من الشريحة التي تعدّلها الآن لا من البداية.", "p_en": "Press Shift+F5 to start right where you are instead of from slide one."},
             {"h_ar": "يعمل دون اتصال في قاعة العرض", "h_en": "Present offline anywhere", "p_ar": "افتح ملف PPTX من جهازك وقدّمه بثقة دون الحاجة إلى إنترنت أو حساب.", "p_en": "Open local PPTX files and present without depending on an internet connection."},
+            {"h_ar": "نسّق كلمة واحدة", "h_en": "Format a single word", "p_ar": "حدّد جزءًا من النص واجعله غامقًا أو ملونًا أو أكبر أو بخط آخر، في مربعات النص والأشكال وخلايا الجداول.", "p_en": "Select part of a text and make it bold, colored, larger, or set in another font. It works in text boxes, shapes, and table cells."},
         ],
         "fmt_h_ar": "ما يفتحه «شرائح» وما يحفظه",
         "fmt_h_en": "What Shara2e7 opens and saves",
@@ -1120,6 +1125,8 @@ APP_PAGES = [
             {"h_ar": "لغتان في مخطط واحد", "h_en": "Two languages in one diagram", "p_ar": "اكتب خطوات العمل بالعربية وأبقِ أسماء الأنظمة والمصطلحات التقنية بالإنجليزية دون انكسار.", "p_en": "Write workflow steps in Arabic and keep technical terms in English without broken alignment."},
             {"h_ar": "تصدير متجهي SVG ونقطي PNG", "h_en": "Export crisp SVG or PNG", "p_ar": "صدّر الصفحة الحالية بصيغة SVG للمستندات والويب أو بصيغة PNG للعروض التقديمية.", "p_en": "Export the current page as sharp vector SVG for docs and web, or PNG for slides."},
             {"h_ar": "ملفات .drawio على جهازك", "h_en": "Local .drawio files", "p_ar": "افتح مخططات draw.io ذات الأشكال المدعومة واحفظ كل الصفحات في ملف .drawio واحد دون حساب.", "p_en": "Open supported draw.io diagrams and save every page together in one .drawio file offline."},
+            {"h_ar": "مخططات التسلسل والأصناف", "h_en": "Sequence and class diagrams", "p_ar": "كما في draw.io: تبقى الرسائل أفقية عندما تحرّك خط الحياة، ويحتفظ الصنف بالخطوط بين اسمه وحقوله ودواله عندما تعدّل صفوفه.", "p_en": "As in draw.io, messages stay level when you move a lifeline, and a class keeps the lines between its name, fields, and methods when you edit its rows."},
+            {"h_ar": "إعداداتك ودليلك داخل «رسوم»", "h_en": "Settings and help inside Rosoom", "p_ar": "يبدأ «رسوم» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. ويفتح F1 دليل الاستخدام حتى دون إنترنت.", "p_en": "Rosoom starts in the language and theme of your computer, and you change both in Settings. F1 opens the user guide, even offline."},
         ],
         "fmt_h_ar": "ما يفتحه «رسوم» وما يحفظه",
         "fmt_h_en": "What Rosoom opens and saves",
@@ -1174,17 +1181,19 @@ APP_PAGES = [
             {"h_ar": "ميّز نسخة المسوّدة بعلامة مائية", "h_en": "Mark a copy as a draft", "p_ar": "ضع علامة مائية نصية بالعربية أو الإنجليزية على صفحات النسخة الجديدة واختر درجة شفافيتها.", "p_en": "Put an Arabic or English text watermark on a review copy and choose its opacity."},
             {"h_ar": "أخفِ الهوامش الواسعة", "h_en": "Hide wide margins visually", "p_ar": "اقتصّ الصفحة إلى الجزء الذي تريد عرضه فقط. يُخفى الباقي ولا يُحذف من الملف.", "p_en": "Crop the page to the area you want to see. Content outside is hidden, not deleted."},
             {"h_ar": "احفظ نسخة مستقلة تحمي الأصل", "h_en": "Keep your original file untouched", "p_ar": "عند التدوير أو التنظيم أو إضافة علامة مائية يكتب التطبيق ملف PDF مستقلًا فلا يمسّ الملف الأصلي.", "p_en": "Rotating, reordering, or watermarking writes a separate PDF so the original stays safe."},
+            {"h_ar": "حدّد نصًا يمتد على عدة صفحات", "h_en": "Select text across pages", "p_ar": "تابع السحب إلى الصفحة التالية لتنسخ النص أو تظلّله. واضغط Ctrl+A مرتين لتحديد نص المستند كله.", "p_en": "Drag on into the next page to copy or highlight the text. Press Ctrl+A twice to select the text of the whole document."},
+            {"h_ar": "احفظ النسخة بكلمة مرور", "h_en": "Save the copy with a password", "p_ar": "تُشفّر النسخة الجديدة بطريقة AES-256، ويبقى الملف الذي فتحته كما هو. ولا يحتفظ «وثائق» بكلمة المرور، فاحفظها في مكان آمن.", "p_en": "The new copy is encrypted with AES-256, and the file you opened stays as it was. Wathaeq does not keep the password, so store it somewhere safe."},
         ],
         "splits": [
             {
                 "k_ar": "البحث والقراءة الليلية",
-                "k_en": "Search & optional dark pages",
-                "h_ar": "صفحات داكنة اختيارية في المظهر الداكن وبحث عربي دقيق",
+                "k_en": "Search & dark pages",
+                "h_ar": "ابحث في الملف واختر لون الصفحة",
                 "h_en": "Search a PDF and change the page color",
-                "p_ar": "تبقى الصفحات البيضاء هي الافتراضية، وفي المظهر الداكن يمكنك تفعيل الصفحات الداكنة بثلاث درجات (رمادي، أزرق رمادي، بني دافئ) أو التبديل بـ Ctrl+Shift+9 أو <bdi dir=\"ltr\">⌘⇧9</bdi>، والبحث داخل النص بـ Ctrl+F.",
-                "p_en": "White pages stay the default. In the dark theme, turn on optional dark pages in Graphite, Slate, or Warm charcoal—or toggle with Ctrl+Shift+9 / ⌘⇧9—and search text with Ctrl+F.",
+                "p_ar": "في المظهر الداكن تُفتح الصفحات داكنة. وتعيدها إلى الأبيض بالمفاتيح Ctrl+Shift+9 أو <bdi dir=\"ltr\">⌘⇧9</bdi>. وللبحث في النص اضغط Ctrl+F.",
+                "p_en": "In the dark theme, pages open on a dark page. Press Ctrl+Shift+9 or ⌘⇧9 to see them in white, and Ctrl+F to search the text.",
                 "bullets": [
-                    ("الصفحات البيضاء افتراضية، وفي المظهر الداكن ثلاث درجات داكنة: رمادي وأزرق رمادي وبني دافئ.", "White pages stay the default; choose Graphite, Slate, or Warm charcoal in the dark theme."),
+                    ("للصفحة الداكنة ثلاث درجات: رمادي وأزرق رمادي وبنّي دافئ. ولا يتغير ملفك.", "Choose the shade of the dark page: Graphite, Slate, or Warm charcoal. Your file does not change."),
                     ("تدوير الصفحات الممسوحة بالعرض ومنظّم صفحات لترتيب الصفحات وحذف الزائدة في النسخة الجديدة.", "Rotate sideways scans and reorder or remove extra pages in the saved copy."),
                     ("يعمل على جهازك دون رفع عقودك أو ملفاتك إلى الإنترنت.", "Runs locally on your device without uploading contracts."),
                 ],
@@ -1636,10 +1645,10 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
               <a class="stage-app-link" id="stage-link" href="{ctx.app_href('nosos')}" data-app-site="nosos">{tr("تعرّف على نصوص", "Explore Nosos", False)}</a>
             </div>
             <div class="stage-screen">
-              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 1088w, img/nosos-ar-dark@2x.webp 2176w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1088" height="680" loading="lazy" alt="تقرير مبيعات مشغل الخزف بالعربية والإنجليزية في نصوص" />
+              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 1280w, img/nosos-ar-dark@2x.webp 2560w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="تقرير مبيعات دار الخزف في نصوص مع مخطط المستند" />
             </div>
             <figcaption class="stage-caption" id="stage-caption">
-              تقرير واحد، نكتب فيه العربية من اليمين والإنجليزية من اليسار.
+              تقرير مبيعات فيه قائمة واقتباس وجدول، وبجانبه مخطط المستند.
             </figcaption>
           </figure>
 
@@ -2001,7 +2010,7 @@ def render_help_html(preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("كيف أبدّل لغة الواجهة أو المظهر؟", "How do I switch language or theme?", False)}</summary>
-            <div class="faq-body">{tr("في «بريد» افتح «الإعدادات» لاختيار اللغة والمظهر. وفي التطبيقات الخمسة الأخرى تجد زر اللغة وزر المظهر في شريط العنوان. ولا يغيّر تبديل اللغة اتجاه فقرات مستندك أو أوراقك.", "In Bareed, open Settings to choose the language and the theme. In the other five apps, both buttons are in the title bar. Changing the language never alters your document's paragraph or sheet direction.", False)}</div>
+            <div class="faq-body">{tr("في «جداول» و«رسوم» و«وثائق» و«بريد» افتح «الإعدادات» لاختيار اللغة والمظهر. وفي «نصوص» و«شرائح» تجد زر اللغة وزر المظهر في شريط العنوان. ولا يغيّر تبديل اللغة اتجاه فقرات مستندك أو أوراقك.", "In Jadawel, Rosoom, Wathaeq, and Bareed, open Settings to choose the language and the theme. In Nosos and Shara2e7, both buttons are in the title bar. Changing the language never alters your document's paragraph or sheet direction.", False)}</div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل يتوفر مثبّت واحد لكل الحزمة؟", "Is there a combined suite installer?", False)}</summary>

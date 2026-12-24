@@ -71,6 +71,8 @@ The swatches are **No color**, **Black**, **Blue**, **Green**, **Orange**, **Lig
 
 For another color, choose **More fill colors** or **More text colors**. In the dialog, pick a color, or type its code, such as `#1D4ED8`.
 
+In the dark theme, text and fills are shown in other shades. The colors stored in the file do not change.
+
 ## With the keyboard
 
 Run **Go to the format pane** from the command field. Press <kbd>Tab</kbd> to move through the pane, and <kbd>Esc</kbd> to go back to the cells. Every format is a command in the command field too.
@@ -78,8 +80,6 @@ Run **Go to the format pane** from the command field. Press <kbd>Tab</kbd> to mo
 ## Rows that a filter hides
 
 When a filter is on, a format changes only the rows that you see.
-
-In the dark appearance, text and fills are shown in other shades. The colors stored in the file do not change.
 
 ## Undo a format
 

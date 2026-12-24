@@ -1,27 +1,40 @@
-# Appearance, language and zoom
+# Settings and view
 
-Rosoom has no settings page. Change the appearance, the language, the panes and the zoom from the title bar and the toolbar.
+Language, theme and dark pages are in Settings. They are one choice for all Maktab apps: change them in one app, and the others follow within a moment, also those that are open.
 
-## Appearance
+## Open Settings
 
-Choose **Appearance** in the title bar. The window changes between light and dark. In a narrow window, the button is an icon only.
+- Choose **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>.
+- Or press <kbd>Ctrl+K</kbd> and type **Settings**.
+- On a Mac, you can also choose **Settings** from the Rosoom menu.
 
-### The dark page
-
-In dark, a diagram without a background colour of its own is shown on a dark page. White shapes are shown dark, and text and lines that would be hard to read are shown lighter. Shapes with other colours, logos and pictures look as they were made.
-
-To see the page in white, press <kbd>Ctrl+Shift+9</kbd> or choose **White page** on the toolbar. Press the keys again, or choose **Dark page**, to go back. In a view-only drawing, the button is next to **Open**.
-
-- Only the view changes. Saved files, exports and copies keep the real colours.
-- A page with its own background colour keeps it, so the button is not available there.
-- The button is shown only in dark.
-- Rosoom does not remember the white page the next time you open it.
+A choice applies at once. You do not have to save it.
 
 ## Language
 
-Choose the language button in the title bar. In English it reads **English**, and in Arabic it reads **عربي**.
+Choose Arabic, English or **Same as system**, the language of your computer. Until you choose, Rosoom follows the system.
 
-Rosoom does not remember the appearance or the language. The next time, it opens in Arabic and light again.
+## Light and dark theme
+
+Choose light, dark or **Same as system**. Until you choose, Rosoom follows the system.
+
+The command field also has **Switch dark and light appearance**, and a command that switches the language.
+
+## The dark page
+
+In dark, a diagram without a background color of its own is shown on a dark page. White shapes are shown dark, and text and lines that would be hard to read are shown lighter. Shapes with other colors, logos and pictures keep their colors. A shape in a dark or strong color that is hard to tell from the page gets a lighter edge. A thin one, such as a divider, is shown in a lighter tone of its color.
+
+To see the page in white, press <kbd>Ctrl+Shift+9</kbd> or choose **White page** on the toolbar. Press the keys again, or choose **Dark page**, to go back. In a view-only drawing, the button is next to **Open**.
+
+- **Dark pages** in Settings is the same choice, for all Maktab apps.
+- **Dark page color** in Settings has three colors: Graphite, a dark gray that is lighter than the window around it, Slate and Warm charcoal. The page changes at once, in every open window and in all Maktab apps.
+- Only the view changes. Saved files, exports and copies keep the real colors.
+- A page with its own background color keeps it, so the button is not available there.
+- The button is shown only in dark.
+
+## Help
+
+Choose **Help** in the title bar or press <kbd>F1</kbd> to read this guide in the app. It works without the internet. **Open online** asks first, then opens the guide on the website.
 
 ## Show or hide parts of the window
 
@@ -49,15 +62,15 @@ Drag with the middle mouse button or the right mouse button to move the view. In
 
 ## Links in a view-only drawing
 
-Click a link. Rosoom shows its whole address and asks: *Open this link in your browser?* Choose **Open in browser** or **Cancel**. Rosoom itself fetches nothing from the link.
+Click a link. Rosoom shows its whole address and asks: “Open this link in your browser?” Choose **Open in browser** or **Cancel**. Rosoom itself fetches nothing from the link.
 
 ## Update Rosoom
 
 - Rosoom looks for new versions by itself. When one is ready, a bar under the title bar offers **Update now**.
 - To look yourself, run **Check for updates** from the command field, or open **About Rosoom** and choose **Check for updates**.
 - Nothing is installed until you choose it.
-- The update covers every open Rosoom window. If a diagram has unsaved changes, Rosoom asks: *Save your changes before Rosoom updates?* Choose **Save**, or choose **Cancel update** to keep every window open.
+- The update covers every open Rosoom window. If a diagram has unsaved changes, Rosoom asks: “Save your changes before Rosoom updates?” Choose **Save**, or choose **Cancel update** to keep every window open.
 
 ## About Rosoom
 
-Run **About Rosoom** from the command field. The window shows the version and the licences Rosoom uses. To copy the version, choose **Copy version** next to it. Choose **Close**.
+Run **About Rosoom** from the command field. The window shows the version and the licenses Rosoom uses. To copy the version, choose **Copy version** next to it. Choose **Close**.

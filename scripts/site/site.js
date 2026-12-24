@@ -46,10 +46,10 @@
       enTitle: "Nosos · Documents",
       arLink: "تعرّف على نصوص",
       enLink: "Explore Nosos",
-      arCap: "تقرير واحد، نكتب فيه العربية من اليمين والإنجليزية من اليسار.",
-      enCap: "One report in Arabic and English, each reading in its own direction.",
-      arAlt: "تقرير مبيعات مشغل الخزف بالعربية والإنجليزية في نصوص",
-      enAlt: "Nosos editing a pottery sales report in English and Arabic"
+      arCap: "تقرير مبيعات فيه قائمة واقتباس وجدول، وبجانبه مخطط المستند.",
+      enCap: "A sales report with a list, a quote, and a table, beside the document outline.",
+      arAlt: "تقرير مبيعات دار الخزف في نصوص مع مخطط المستند",
+      enAlt: "Nosos showing a workshop sales report beside its outline"
     },
     jadawel: {
       color: "var(--app-jadawel)",
