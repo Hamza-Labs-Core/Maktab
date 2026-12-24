@@ -18,6 +18,9 @@ permissions:
   contents: read
 
 env:
+  # Rust for every job except fuzzing. Raise it on purpose, together with the
+  # fixes the new version needs, in all workflows of this repository.
+  STABLE_RUST: "1.100.1"
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -27,6 +30,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown, wasm32-wasip1
 
@@ -102,6 +106,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
 
       - name: Rust format, clippy, and unit tests
@@ -157,6 +162,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           targets: aarch64-linux-android
 
       - name: Cross-compile aarch64-linux-android cdylib and verify 16 KiB LOAD alignment
@@ -196,6 +202,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
 
       - name: Format, clippy, and CranL WS + encrypted backup/restore tests
