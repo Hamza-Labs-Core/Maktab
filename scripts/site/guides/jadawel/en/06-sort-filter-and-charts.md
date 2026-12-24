@@ -14,7 +14,7 @@ The **Sort and filter** dialog opens. Its title shows the column and the rows it
 
 The first row stays in place. Sorting moves whole rows, with every column of each row, also the columns you did not select.
 
-Jadawel does not sort rows that hold merged cells, array formulas, results of a [formula that fills more than one cell](03-enter-and-edit.md#formulas-that-fill-more-than-one-cell) or hidden rows. It also does not sort a sheet with comments, hyperlinks or conditional formatting.
+Jadawel does not sort rows that hold merged cells, array formulas, results of a [formula that fills more than one cell](03-enter-and-edit.md#formulas-that-fill-more-than-one-cell) or hidden rows. It also does not sort a sheet with comments or hyperlinks, or rows of which only some have a formatting rule. Give the rule all the rows first.
 
 ### Show only some values
 
@@ -72,9 +72,50 @@ A table cannot hold merged cells or lie over another table.
 
 ## Colors, bars and icons from rules
 
-An Excel file can have rules that format cells by their values. Excel calls this “conditional formatting”. Jadawel shows it: colors for high and low values, bars, icons, duplicates, dates and formulas. When you change a value, the colors change with it.
+A rule formats cells by their values. This is called conditional formatting. When you change a value, its format changes with it.
 
-- You cannot add or change a rule in Jadawel yet. A save keeps the rules of the file.
+### Add a rule
+
+1. Select the cells.
+2. Choose **Conditional formatting** on the toolbar, or run it from the command field. The rules open in the side pane.
+3. Choose **New rule** and what it does.
+4. Fill in the form. The preview shows the format.
+5. Choose **Apply**.
+
+| Rule | What it does |
+| --- | --- |
+| **Compare values** | Formats values above, below or between those you type, or equal to them |
+| **Text in the cell** | Formats cells that contain a text, begin or end with it, or do not contain it |
+| **Dates** | Formats dates such as today, last week or next month |
+| **Blanks and errors** | Formats cells that are blank or have an error, or all the others |
+| **Duplicate values** | Formats values that are there more than once, or only once |
+| **Top and bottom** | Formats the highest or lowest values, for example the top 10 or the bottom 20 percent |
+| **Above or below average** | Compares each value with the average of all the cells |
+| **Color scale** | Gives every value a color between two or three colors |
+| **Data bars** | Draws a bar in every cell. A longer bar is a higher value |
+| **Icons** | Gives every value an arrow, a light, a flag or another icon |
+| **Formula** | Formats cells for which the formula gives `TRUE` |
+
+A value can also be a formula, such as `=$B$1`. Write the formula of a rule as if it were in the first cell. For the cells A2:D20, `=$D2<TODAY()` formats every row with a date in column D before today.
+
+In the form, write a number like `1234.5` or `1,234.5`, and a date like `2026-12-31`, with the year first. Arabic digits work too. Jadawel does not guess what `31/12/2026` or `1,5` means, and asks you to write it another way. For a text that looks like a number, start with an apostrophe: `'31/12/2026`.
+
+A rule covers all the cells you selected, also those that a filter hides.
+
+### Change or remove rules
+
+Choose **Conditional formatting** without a new rule to see the rules of the sheet. Click a rule, and use the buttons above the list to edit it, move it up or down, or delete it. When two rules disagree, the upper one wins.
+
+- To use a rule for more cells, edit it and type the cells, for example `A2:A50, C2:C50`.
+- **Clear rules from selected cells** takes only these cells out of the rules.
+- **Clear all rules in the sheet** removes all of them. Undo brings them back.
+- **Skip later rules** in the form keeps the rules under this one away from the cells that it formats.
+
+With the keyboard: <kbd>Tab</kbd> moves through the pane. In the list, use the arrow keys to choose a rule, <kbd>Enter</kbd> to edit it and <kbd>Delete</kbd> to delete it. <kbd>Esc</kbd> goes back to the cells.
+
+### Good to know
+
+- You cannot change the rules of a pivot table here. Rules of a kind that Jadawel does not know can only be moved or deleted. Both stay in the file.
 - If Jadawel does not know a rule for sure, or it takes too long to work out, the rule shows nothing. The same is true of the rules after it in that cell. A missing color therefore does not mean that no rule applies.
 - On a dark page, Jadawel makes the colors of rules darker or lighter where the text would be hard to read. The file keeps its own colors. Text that a file hides, for example an error in white on a white cell, stays hidden.
 - A screen reader says that a rule formats the active cell, and which icon it has, for example “Icon 3 of 3”. Icon 1 is for the lowest values.

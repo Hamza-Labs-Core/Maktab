@@ -19,8 +19,7 @@ These things do not work in this version of Nosos.
 ## Tables and objects
 
 - **Tables of another size.** **Insert table** adds a table with 2 rows and 2 columns.
-- **Lists inside a table cell.** Text in a cell can have any other formatting. A style, an alignment or a direction reaches one paragraph of the cell at a time.
-- **A new paragraph inside a table cell.** You can type in every paragraph a cell has. Enter goes on below the table.
+- **Several paragraphs or cells of a table at once.** A selection stays in one paragraph of a cell, so a list, a style, an alignment or a direction reaches one of them at a time.
 
 ## Page
 

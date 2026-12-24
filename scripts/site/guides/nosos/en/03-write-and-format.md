@@ -35,18 +35,22 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Paragraph style**: **Body text** or **Heading 1** to **Heading 6**. The headings appear in the outline. The style box is in the **More** row.
 - **Align start**, **Center**, **Align end** and **Justify** set the alignment.
 - **Right to left** and **Left to right** set the direction of the paragraph. The icons of the alignment buttons follow that direction.
-- **Bulleted list** and **Numbered list** turn a list on or off.
+- **Bulleted list** and **Numbered list** turn a list on or off. <kbd>Enter</kbd> in an item without text ends the list, and <kbd>Backspace</kbd> after the mark takes the item out of it.
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
 - <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd> and <kbd>Ctrl+R</kbd> align the text to the left, the center and the right of the page, whichever way it runs. <kbd>Ctrl+J</kbd> justifies it.
 
-## Set exact spacing and keep lines together
+## Set indents and exact spacing, and keep lines together
 
 1. Click in a paragraph, or select several.
 2. Click **Paragraph settings** in the format panel, beside **Paragraph**. Or press <kbd>Alt+Q</kbd> and run **Paragraph settings…**.
 3. Under **Line spacing**, choose **Multiple** and type a number of lines, such as 1.5. **At least** and **Exactly** take a height in points: **At least** gives way to larger text, **Exactly** never does and may cut it off.
-4. Under **Space**, type the points **Before** and **After** the paragraph. **Auto** means that the file leaves the space to the program that shows it.
-5. Under **At the end of a page**, choose what stays together.
-6. Click **Apply**.
+4. Under **Indents**, type how many centimeters the text stands in from the margins. The start is on the left, and on the right in Arabic. A minus puts the text into the margin.
+5. Choose **First line** to start the first line further in, or **Hanging** to start all the other lines further in, and type by how much. In a list the number stays in place and the text moves.
+6. Under **Space**, type the points **Before** and **After** the paragraph. **Auto** means that the file leaves the space to the program that shows it.
+7. Under **At the end of a page**, choose what stays together.
+8. Click **Apply**.
+
+Where the selected paragraphs differ, a field is empty. What you leave alone stays as it is in each of them.
 
 The choices for the end of a page:
 
@@ -83,7 +87,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 
 ## Insert a table or a page break
 
-- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. Lists don't work in a cell yet, and a heading in a cell is not in the outline.
+- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. So do lists, and <kbd>Enter</kbd> starts a new paragraph in the cell. A heading in a cell is not in the outline. To go on below the table, press the down arrow in its last row, or click there.
 - Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
 
 ## Add a link
@@ -128,12 +132,11 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 
 A line under the ribbon tells you when an edit is not made:
 
-- A list can't be made inside a table cell yet.
 - A new picture goes in the text of the document, not in a table cell.
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
 - Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
 - Page numbers go in a header or a footer, not in one of its tables.
-- Text of several lines can't be pasted into a table cell yet. Paste it line by line.
+- Paragraphs of a cell can't be selected together yet. Change them one at a time.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save, or [save a copy](04-save-and-save-as.md#if-the-file-cant-take-your-changes).
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.
 

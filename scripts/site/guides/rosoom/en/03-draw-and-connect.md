@@ -32,7 +32,7 @@ A draw.io file can fill in parts of a label. Where the label has `%project%`, fo
 
 The line stays attached when you move or resize a shape. The shape that the line will attach to is marked while you drag.
 
-- **From the selected shape.** Four arrows show around it when the pointer is close. Drag one to another shape, or click it to add a new shape on that side.
+- **From the selected shape.** Four arrows show around it when the pointer is close. Drag one to another shape, or click it to add the next shape. See [Add the next shape](03-draw-and-connect.md#add-the-next-shape).
 - **On an empty place.** Let go there and a row of shapes shows. Choose one to add it, or press <kbd>Esc</kbd> to leave the end free.
 - **A level line.** Hold <kbd>Shift</kbd> while you drag to keep it level, upright or diagonal.
 - **With two shapes selected.** Press <kbd>C</kbd> to connect them.
@@ -45,6 +45,21 @@ Choose **Connector** on the toolbar, or press <kbd>C</kbd>, to draw with two cli
 2. Press <kbd>C</kbd>.
 3. Choose the other shape with the arrow keys or <kbd>Tab</kbd>.
 4. Press <kbd>Enter</kbd>.
+
+## Add the next shape
+
+Click one of the arrows around the selected shape. A copy of the shape without its words appears on that side, with a connector. It is selected, so you can go on from there. While you point at the arrow, a frame shows where the new shape will go.
+
+- **Another shape.** After the click, a row of shapes shows below the new one. Choose one to use it instead.
+- **A shape that is there already.** If it has no connector to the first shape yet, it gets one, and nothing is added.
+- **Several from one shape.** Go back to the first shape and click the same arrow again. The new shape goes beside the others.
+- **In a frame or a lane.** The new shape stays in it while there is room.
+- **From a frame, a lane or a table.** Rosoom does not copy these, because the shapes in them would be missing. Choose a shape from the row instead.
+- **From a row of a table.** The arrows are at its two sides. If a row of another table is beside it, the two get a connector. If not, choose a shape.
+
+The new shape takes no stored data and no links from the first one, just as with copy and paste.
+
+With the keyboard, press <kbd>Ctrl</kbd> and an arrow key. Add <kbd>Shift</kbd> to choose the shape from the row with <kbd>←</kbd>, <kbd>→</kbd> and <kbd>Enter</kbd>. The shape and its connector are one step to undo.
 
 ## Attach, detach and reverse
 
