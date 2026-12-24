@@ -11,7 +11,6 @@ Rosoom does not have these features in this version.
 - **Delete or reorder layers.** You can add, rename, hide and lock them.
 - **Format only a part of a label.** Changes under [Text](04-change-properties.md#text) are for the whole label.
 - **Find and replace text in the diagram.**
-- **Flip shapes, or space them out evenly.**
 - **Edit the data stored with a shape.**
 - **A list of recent files.**
 - **Keep the formatting of every label you change.** See [What can be lost](02-open-and-save.md#what-can-be-lost).

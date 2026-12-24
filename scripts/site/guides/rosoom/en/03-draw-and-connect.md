@@ -11,7 +11,7 @@ For more shapes, see [Shape library, cloud icons and templates](06-shapes-cloud-
 ## Move and resize
 
 - Drag a shape to move it.
-- Drag one of the handles around it to resize it.
+- Drag one of the handles around it to resize it. Hold <kbd>Shift</kbd> before you press to keep its proportions. Pictures keep theirs by themselves, and <kbd>Shift</kbd> frees them.
 - Type exact values in the inspector. See [Change properties](04-change-properties.md).
 
 While you drag, coloured guides show which edges and centres line up with other shapes.

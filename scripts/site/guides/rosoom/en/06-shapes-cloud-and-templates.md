@@ -21,6 +21,29 @@ To get a provider's official icon set, choose **Get the official … set**. A wi
 - **Read the full terms** opens the provider's page in your browser.
 - Later, the same window offers **Load saved** and **Remove set**.
 
+## Pictures
+
+Choose **Insert picture** in the library pane and pick one or more files, drag them from a folder onto the canvas, or paste a copied picture. Rosoom takes PNG, JPEG, GIF, WebP, BMP and SVG.
+
+- The picture is stored in the diagram, so the file can be moved or deleted afterwards.
+- A large photo is made smaller, to at most 2048 pixels on its longer side. The place and the camera written in a photo are left out.
+- Notes, names and scripts in the other kinds of picture are left out too.
+- An SVG with masks, filters or pictures inside becomes a sharp picture of fixed size. If parts of an SVG cannot be read, Rosoom says so: save it as PNG and insert that.
+- On Windows, a dropped picture lands where you let go. On a Mac and on Linux, it lands in the middle of the view.
+- Of a moving GIF, the first picture shows.
+
+### Crop
+
+1. Select the picture and choose **Crop** in the inspector. All of the picture shows, with the hidden part dark.
+2. Drag the handles to choose what stays, or drag inside to move that part.
+3. Press <kbd>Enter</kbd>, choose **Apply crop**, or click beside the picture. <kbd>Esc</kbd> leaves it as it was.
+
+With the keyboard, the arrow keys move the part that stays, and <kbd>Shift</kbd> with an arrow key changes its size.
+
+Nothing is cut away for good: **Reset crop** brings all of the picture back. That also means that the hidden part is still in the file, for anyone you send it to.
+
+Logos cannot be cropped.
+
 ## Layers
 
 Under **Layers** in the library pane:

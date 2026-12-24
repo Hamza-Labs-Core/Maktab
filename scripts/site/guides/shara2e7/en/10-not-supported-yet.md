@@ -24,8 +24,7 @@ These things do not work in this version of Shara2e7.
 
 - **Finding text on a slide that opened as a picture.** The search finds only its notes.
 - **Formatting a part of the text.** Bold, the colour and the other text settings apply to all the text of an object or a cell.
-- **Superscript, subscript, letter spacing and change case.** Text that has them keeps them.
-- **Picking a colour from the screen.**
+- **Letter spacing.** Text that has it keeps it.
 
 ## Other
 

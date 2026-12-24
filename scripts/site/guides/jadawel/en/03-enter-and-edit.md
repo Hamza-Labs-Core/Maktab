@@ -95,9 +95,21 @@ To leave out holidays too, put their dates in cells and add them at the end: `=N
 
 Good to know:
 
-- In text, write the year first, as in `"2026-12-23"`. The order of day and month in `"1/2/2026"` depends on the country, so Jadawel does not guess and shows `#VALUE!`. A result that Excel saved in the file stays.
+- In text, write the year first, as in `"2026-12-23"`. The order of day and month in `"1/2/2026"` depends on the country, so Jadawel does not guess and shows `#UNKNOWN!`. A result that Excel saved in the file stays.
 - As in Excel, day 60 is February 29, 1900, a day that never existed.
 - `DATEDIF` with `"md"` can give a wrong or negative number, as it does in Excel. Use the other units.
+
+## When Jadawel cannot work out a formula
+
+Jadawel never shows a number that it is not sure of. The cell says so instead:
+
+- `#UNKNOWN!`: Jadawel cannot say for sure what Excel would show, for example because a text can be a date in one country and not in another.
+- `#LIMIT!`: The formula is too large, for example because it reads more than 200,000 filled cells.
+- `#NAME?`: Jadawel does not know a function or a name in the formula. Check the spelling.
+
+Select the cell to read why at the bottom of the grid. The formula stays in the file you save, and Excel works it out when you open the file there. If Excel opens the file in Protected View, the cell shows `#VALUE!` until you click **Enable Editing**. In Jadawel the cell shows the same error again when you reopen the file.
+
+A result that Excel saved in the file stays in its cell. It goes when you change something and Jadawel works out a new one.
 
 ## Select cells
 

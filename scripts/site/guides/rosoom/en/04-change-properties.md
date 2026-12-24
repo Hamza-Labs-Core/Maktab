@@ -29,11 +29,12 @@ Under **Geometry**, type a number and press <kbd>Enter</kbd>:
 
 - **X** and **Y** place the shape on the page.
 - **W** and **H** set its width and height.
-- **Rotation °** turns it.
+- **Rotation °** turns it. The buttons below it flip the shape, turn it by 90° and move it forward or backward. See [Flip and turn](05-select-copy-and-align.md#flip-and-turn).
+- **Lock proportions**, beside **Geometry**, keeps the width and the height in step whenever the size changes. It is on for new pictures and works for several shapes at once.
 
 When several shapes are selected, **X** and **Y** move them together, and **W** and **H** only show the size.
 
-A group cannot be turned. The field says: *Ungroup shapes to rotate them.* An official logo always stays upright.
+A group turns by 90° with the buttons, not by any angle. The field says: *Ungroup shapes to rotate them.* An official logo always stays upright.
 
 ## Colours
 

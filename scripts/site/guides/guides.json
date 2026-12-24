@@ -1,28 +1,28 @@
 {
   "nosos": {
-    "ref": "v0.1.34",
-    "commit": "7be5aaefbfb21472e74b6a9ea85a80a763e00163",
-    "tree": "7ec43e785cd5b8044c2801774573818a66f5a9c9"
+    "ref": "v0.1.35",
+    "commit": "19ac1cb8e82bd993ba76af08d4fa9b3eefe704e7",
+    "tree": "d1ac80ebd0909ac52ab7e00a33ff34f61ab45e32"
   },
   "jadawel": {
-    "ref": "v0.1.41",
-    "commit": "ae41fc7e098abf4e1b9470d85c893cbe48a4699e",
-    "tree": "420ec8514a8c7114754e875cfec582d28e885c24"
+    "ref": "v0.1.44",
+    "commit": "4167975e4eec15958d20bb83241c2aa2c12365de",
+    "tree": "b3651da25aec89cf4e5da5bf2f53a891ce1ad2f4"
   },
   "shara2e7": {
-    "ref": "v0.1.28",
-    "commit": "fa762162f62184addb68d7d933bcf69615d0f33d",
-    "tree": "2625cbcf4c9bc433dcb9bc40ee43f589611a0646"
+    "ref": "v0.1.30",
+    "commit": "45730ef96009daed2e6fe570db51ca76570392ac",
+    "tree": "7a09c209874fe2386bb0bb9037f36cbc8603ebfe"
   },
   "wathaeq": {
-    "ref": "v0.1.27",
-    "commit": "17d62a4416f91461878aeaf03995daab89d60b53",
-    "tree": "ecac8e723e524a9d65aeac06eb71ae025e4a3604"
+    "ref": "v0.1.32",
+    "commit": "6c8bd04fd33c6728a4088c0068b33662b3bc69de",
+    "tree": "890bd28079168a3a76297abf05d9b93eac79c37a"
   },
   "rosoom": {
-    "ref": "v0.1.33",
-    "commit": "f901a9619fd7b1e2499c91c25580111660f97069",
-    "tree": "11d266b074664cc9501d536f80c6892e3f737e29"
+    "ref": "v0.1.35",
+    "commit": "a37304c15adca82f84505c3526323e4b0b20563f",
+    "tree": "356575b7b25021942ddbc9d9326eb8a3d1f0132d"
   },
   "bareed": {
     "ref": "v0.6.65",

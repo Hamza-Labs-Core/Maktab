@@ -95,6 +95,8 @@ In a table, choose what to format. The chosen cells have a frame.
 A row becomes higher when its text needs more room. When a table is selected together with other objects, all of its text is formatted.
 
 - **Bold**, **Italic**, **Underline** and **Strikethrough** are in the **More** row. They apply to all the text of the object, or of the chosen cells.
+- **Superscript** puts the text above the line and makes it smaller, and **Subscript** puts it below the line. Click the same button again to go back. They also apply to all the text, so a small 2 beside a word needs a text box of its own.
+- **Change case** makes Latin letters small or capital: **Sentence case**, **lowercase**, **UPPERCASE**, **Capitalize Each Word** and **tOGGLE cASE**. Arabic letters do not change.
 - To set an exact size, click the number in the **More** row, type a size from 4 to 400, such as `10.5`, and press <kbd>Enter</kbd>. **Larger text** and **Smaller text** change the size by 2 pt.
 - Latin and Arabic letters each have their own font. Click the name under **Latin font** or **Arabic font** in the inspector. All the fonts of this computer are in the list. Type a part of the name to find one, then click it, or choose it with the arrow keys and press <kbd>Enter</kbd>. To use a name that is not in the list, type all of it and press <kbd>Enter</kbd>. A font for Chinese, Japanese or Korean text stays as it is.
 - Click **Text right to left** or **Text left to right** for the direction.
@@ -115,7 +117,8 @@ For any other colour, click the palette button beside the heading. The box that 
 - the ten colours of the theme of this slide, in the first row,
 - sixty other colours,
 - a field and a strip to mix a colour, with the mouse or the arrow keys,
-- a box for a code such as `#1D4ED8`.
+- a box for a code such as `#1D4ED8`,
+- **Pick a color from the screen**, the button beside the code. On Windows, point at any colour on the screen and press <kbd>Enter</kbd>, or press the button, drag to the colour and let go. <kbd>Esc</kbd> or a right click goes back to the colour from before. On macOS and Linux, click the colour with the tool that the system shows, or press <kbd>Esc</kbd> to go back. Linux needs a desktop portal for this, as GNOME and KDE have.
 
 Click **Apply** to use the colour. A transparent fill, outline or text stays as transparent as it was. A theme colour is used as it is now: it does not change when the theme changes later.
 

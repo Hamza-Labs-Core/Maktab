@@ -48,6 +48,19 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 - Each text is checked in the language the file gives it: American or British English, or Arabic. Text in another language is left alone. So are web addresses, words in capitals and words with digits.
 - To hide the lines, press <kbd>Alt+Q</kbd> and run **Turn the lines under misspelled words on or off**.
 
+## Insert a symbol
+
+1. Click **Insert symbol** in the **More** row.
+2. Type a name, such as **arrow** or **check mark**, or choose a group: arrows, currency, mathematics, Greek letters, Arabic marks and more.
+3. Double-click the symbol. With the keyboard, press the arrow keys to choose it and <kbd>Enter</kbd> to insert it.
+
+- **Recent** keeps the symbols you inserted last.
+- Search in Arabic or in English. Both find every symbol in the list.
+- Any other character has a code. Type the code in the search box, such as **2713** or **U+2713**.
+- You can also type the code in the text and press <kbd>Alt+X</kbd> right after it: **2713** turns into ✓. Press <kbd>Alt+X</kbd> after a character to see its code.
+- A **non-breaking hyphen** and a **non-breaking space** keep the words beside them on one line. An **optional hyphen** shows only where a line ends at it.
+- Symbols a file has from Wingdings, Webdings and Symbol are shown, even on a computer without those fonts. They stay as they are in the file when you save.
+
 ## Insert a table or a page break
 
 - Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Cell text is plain text.
