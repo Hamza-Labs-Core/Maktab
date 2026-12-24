@@ -912,10 +912,10 @@ APP_PAGES = [
         "more_h_ar": "الأعمدة والأرقام والصيغ",
         "more_h_en": "Columns, numbers, and formulas",
         "cards": [
-            {"h_ar": "العمود A على اليمين لكل ورقة عربية", "h_en": "Column A on the right for Arabic sheets", "p_ar": "ضع أسماء الفروع على اليمين واقرأ المبيعات والهوامش إلى يسارها، مع إبقاء أوراق أخرى من اليسار إلى اليمين في المصنّف نفسه.", "p_en": "Keep Arabic branch names on the right and figures to their left, while keeping LTR sheets in the same workbook."},
+            {"h_ar": "العمود A على اليمين لكل ورقة عربية", "h_en": "Column A on the right for Arabic sheets", "p_ar": "ضع أسماء الفروع على اليمين واقرأ المبيعات والهوامش إلى يسارها، مع إبقاء أوراق أخرى من اليسار إلى اليمين في المصنّف نفسه. وأثناء الكتابة يتحرك المؤشر في اتجاه السهم الذي تضغطه.", "p_en": "Keep Arabic branch names on the right and figures to their left, while keeping LTR sheets in the same workbook. While you type, the arrow keys go where they point."},
             {"h_ar": "لا يفقد الرقم شيئًا من أرقامه", "h_en": "Numbers are never cut off", "p_ar": "إذا لم يتسع العمود للرقم قرّبه «جداول» أو أظهر مكانه ####. حدّد الخلية لتقرأ قيمتها كاملة وكيف توسّع العمود.", "p_en": "When a number does not fit its column, Jadawel rounds it or shows ####. Select the cell to read its value and how to make the column wide enough."},
             {"h_ar": "ابحث عن القيم بين الأوراق", "h_en": "Look values up across sheets", "p_ar": "استخدم VLOOKUP وXLOOKUP وHLOOKUP وINDIRECT. ويقبل INDIRECT أسماء الأوراق المكتوبة بالعربية.", "p_en": "Use VLOOKUP, XLOOKUP, HLOOKUP, and INDIRECT. Sheet names in Arabic work inside INDIRECT."},
-            {"h_ar": "اكتب الأرقام والتواريخ كما اعتدت", "h_en": "Type numbers and dates your way", "p_ar": "تفهم الخلية 1,000 و5% والأرقام العربية فتدخل كلها في المجموع، ويصير 31/12/2026 تاريخًا بترتيب منطقة جهازك. وأثناء الكتابة يتحرك المؤشر في اتجاه السهم الذي تضغطه، بالعربية والإنجليزية.", "p_en": "1,000, 5%, and Arabic digits all count in sums, and 31/12/2026 becomes a date in the order of your computer's region. While you type, the arrow keys go where they point, in Arabic and in English."},
+            {"h_ar": "اكتب الأرقام والتواريخ كما اعتدت", "h_en": "Type numbers and dates your way", "p_ar": "تدخل 5% والأرقام العربية في المجموع. وإذا كانت منطقة جهازك تكتب الواحد والنصف هكذا 1,5 فاكتبه كذلك. ويصير 31/12/2026 تاريخًا بترتيب منطقتك.", "p_en": "5% and Arabic digits count in sums. If your computer's region writes 1,5 for one and a half, type it that way. 31/12/2026 becomes a date in the order of your region."},
             {"h_ar": "لوّن الخلايا بقواعد من صنعك", "h_en": "Color cells with your own rules", "p_ar": "أضف قواعد التنسيق الشرطي أو غيّرها: ميّز القيم والتواريخ والمكرر، أو استخدم تدرّجات لونية وأشرطة بيانات وأيقونات. وتعرض المعاينة النتيجة قبل تطبيقها. وإذا نسخت الخلايا أو عبّأتها انتقلت قواعدها معها.", "p_en": "Add and change conditional formatting: mark values, dates, or duplicates, or use color scales, data bars, and icons. A preview shows the result before you apply it. Copy or fill cells, and their rules come along."},
             {"h_ar": "الإعدادات والمساعدة داخل التطبيق", "h_en": "Settings and help in the app", "p_ar": "اختر اللغة والمظهر ولون الصفحة الداكنة مرة واحدة لتطبيقات مكتب التي تستخدم الإعدادات المشتركة. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Choose the language, theme, and dark page once for the Maktab apps that share Settings. Press F1 to read and search the guide offline."},
         ],
@@ -949,6 +949,7 @@ APP_PAGES = [
         ],
         "limits": [
             ("ملفات CSV وTSV", "CSV & TSV export", "التصدير بصيغة CSV أو TSV يحفظ قيم الورقة الحالية فقط، من دون الصيغ أو التنسيق أو بقية الأوراق.", "CSV and TSV save only the active sheet's values, without formulas, formatting, or other sheets."),
+            ("الكسور في الشروط", "Decimals in conditions", "اكتب الكسور بنقطة في شروط COUNTIF وSUMIF وAVERAGEIF، مثل <bdi dir=\"ltr\">\">1.5\"</bdi>، حتى إذا كانت منطقتك تكتبها بفاصلة. وتبقى النقطة في ملفات CSV أيضًا.", "In the conditions of COUNTIF, SUMIF, and AVERAGEIF, write decimals with a point, such as \">1.5\", even if your region uses a comma. CSV files have a point too."),
         ],
         "shortcuts": [
             ("Ctrl+K", "بحث عن أمر", "Find a command"),
@@ -1194,11 +1195,11 @@ APP_PAGES = [
         "hero_alt_en": "Wathaeq displaying a recording equipment agreement with a page outline and pricing table",
         "hero_cap_ar": "عقد توريد وبجانبه فهرسه",
         "hero_cap_en": "Recording equipment agreement and its outline",
-        "more_h_ar": "الفهرس والصفحات والعلامات المائية",
-        "more_h_en": "Outlines, pages, and watermarks",
+        "more_h_ar": "الملفات والفهرس والصفحات",
+        "more_h_en": "Files, outlines, and pages",
         "cards": [
             {"h_ar": "عدّل فهرس الملف", "h_en": "Change the outline of a PDF", "p_ar": "أضف عنوانًا للموضع الذي تقرؤه، وأعد تسمية العناوين أو انقلها أو احذفها، أو ضع عنوانًا تحت آخر.", "p_en": "Add a title for the place you are reading, then rename titles, move them, put one under another, or delete them."},
-            {"h_ar": "ميّز نسخة المسوّدة بعلامة مائية", "h_en": "Mark a copy as a draft", "p_ar": "ضع علامة مائية نصية بالعربية أو الإنجليزية على صفحات النسخة الجديدة واختر درجة شفافيتها.", "p_en": "Put an Arabic or English text watermark on a review copy and choose its opacity."},
+            {"h_ar": "عُد إلى آخر ملفاتك", "h_en": "Find the files you opened last", "p_ar": "تجدها عندما لا يكون أي ملف مفتوحًا، وتثبّت منها ما تحتاج إليه كثيرًا. ويجدها Ctrl+K أيضًا باسمها أو باسم مجلدها. وتبقى القائمة على جهازك.", "p_en": "They are listed when no file is open, and you can pin the ones you need often. Ctrl+K finds them too, by name or folder. The list stays on your computer."},
             {"h_ar": "انتقل إلى الصفحة برقمها", "h_en": "Go to a page by its number", "p_ar": "اضغط Ctrl+G واكتب رقم الصفحة أو تسميتها، مثل iv. ويعيدك Alt مع السهم الأيسر إلى الموضع الذي كنت فيه.", "p_en": "Press Ctrl+G and type the page number, or a page label such as iv. Alt and the left arrow take you back to where you were."},
             {"h_ar": "استعد ما لم تحفظه", "h_en": "Get unsaved changes back", "p_ar": "إذا توقف «وثائق» أو الجهاز قبل أن تحفظ، عرض عليك استعادة تغييراتك عند فتحه من جديد. تبقى هذه النسخة على جهازك وتُحذف حالما تحفظ.", "p_en": "If Wathaeq or the computer stops before you save, it offers to bring your changes back the next time you open it. That copy stays on your computer and is deleted as soon as you save."},
             {"h_ar": "اقرأ الصفحات بقارئ الشاشة", "h_en": "Read pages with a screen reader", "p_ar": "يقرأ قارئ الشاشة الصفحة سطرًا سطرًا، وتصل إلى روابطها بمفتاح Tab. فُحص ذلك على Windows مع NVDA.", "p_en": "A screen reader reads the page line by line, and Tab takes you to its links. This was checked on Windows with NVDA."},

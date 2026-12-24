@@ -18,7 +18,7 @@ To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+
 
 ## What the text becomes
 
-- A number such as `42`, `3.5`, `1,000` or `5%` becomes a number. Arabic digits work too. If your region writes decimals with a comma, or Jadawel cannot read the region, `1,500` stays text.
+- A number such as `42`, `3.5`, `1,000` or `5%` becomes a number. Arabic digits work too. If Jadawel cannot read the region of your computer, `1,500` stays text. See [Decimals with a comma](03-enter-and-edit.md#decimals-with-a-comma) for regions that write `1,5`.
 - `31/12/2026` becomes a date, with the day and the month in the order of your computer's region. `2026-12-31` and `31 Dec 2026` are the same everywhere. An impossible date, such as `30/2/2026`, stays text.
 - `8:30`, `20:30` or `8:30 pm` becomes a time.
 - A cell without a number format gets one that suits what you typed: `1,000` keeps its comma and `5%` its sign. Numbers with a comma show at most two decimals, so `1,234.567` shows `1,234.57`. The cell keeps the whole number.
@@ -33,6 +33,19 @@ To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+
 - In a cell with the **Text** number format, everything you type stays text, formulas too. A formula that is already there can still be edited.
 - A number with a leading zero, such as `00123`, stays text.
 - Anything else stays text.
+
+## Decimals with a comma
+
+In many regions `1,5` is one and a half, for example in Morocco, Algeria, Tunisia, Germany and France. Jadawel follows the region that is set on your computer.
+
+- Type `1,5` or `1.234,56`. If your region puts a space between the thousands, type `1 234,56`.
+- `1.5` stays text there, because it is not a number in that region.
+- Cells, the formula bar, the status bar, charts and conditional formatting show numbers the same way. Best fit columns counts these signs too.
+- In a formula, `;` replaces `,` between the arguments: `=ROUND(1,25;1)` or `=TIME(18;30;0)`. The columns of a list in braces have `\` between them: `={1,5\2;3\4}`.
+- In a condition in quotes, write a point: `=COUNTIF(A1:A9;">1.5")`. Or use a cell: `">"&B1`. With `">1,5"` the formula shows `#UNKNOWN!`.
+- Number format codes stay the same everywhere: `#,##0.00` shows `1.234,50`.
+- The file does not change. Somebody in another region sees `1.5` and `=ROUND(1.25,1)`.
+- A text that a formula makes, such as `=A1&" kg"` or `=TEXT(A1,"0.0")`, still has a point. So do CSV and TSV files that you open or export.
 
 ## Formulas that fill more than one cell
 
