@@ -12,7 +12,7 @@
   const SHOT_NAMES = [
     "nosos", "nosos-report", "nosos-styles", "jadawel", "jadawel-detail", "jadawel-hijri", "jadawel-hijri-detail",
     "shara2e7", "shara2e7-slide2", "shara2e7-slide3", "shara2e7-slide4",
-    "rosoom", "rosoom-compact", "rosoom-detail", "rosoom-tables", "wathaeq", "wathaeq-detail", "wathaeq-text", "wathaeq-blackout", "bareed", "bareed-detail", "bareed-calendar", "bareed-rules", "bareed-compose",
+    "rosoom", "rosoom-compact", "rosoom-detail", "rosoom-tables", "wathaeq", "wathaeq-detail", "wathaeq-text", "wathaeq-compare", "wathaeq-blackout", "bareed", "bareed-detail", "bareed-calendar", "bareed-rules", "bareed-compose",
     "web-launcher", "web-nosos", "web-jadawel", "web-shara2e7",
     "web-presenter", "web-rosoom", "web-wathaeq"
   ];

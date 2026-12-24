@@ -49,6 +49,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>PageUp</kbd>, <kbd>PageDown</kbd> | Scroll one screen up or down |
 | <kbd>Ctrl+PageUp</kbd>, <kbd>Ctrl+PageDown</kbd> | Switch to the sheet before or after |
 | <kbd>Ctrl+C</kbd> | Copy the selected cells |
+| <kbd>Ctrl+Shift+C</kbd> | Copy formatting |
 | <kbd>Ctrl+X</kbd> | Cut the selected cells |
 | <kbd>Ctrl+V</kbd> | Paste |
 | <kbd>Ctrl+Shift+V</kbd> | Paste values only |

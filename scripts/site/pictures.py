@@ -49,6 +49,7 @@ PICTURES: dict[str, dict] = {
     "wathaeq":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "wathaeq-detail":  {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "wathaeq-text":    {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
+    "wathaeq-compare": {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "wathaeq-blackout": {"w": 1120, "h": 350, "always_ar": False, "closeup": False},
     "bareed":          {"w": 1280, "h": 803,  "always_ar": False, "closeup": False},
     "bareed-calendar": {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
@@ -230,6 +231,9 @@ def import_app_images(
                 typed = getter((f"retina-{lang}-text-{mode}.png",))
                 if typed is not None:
                     queue_pair(pending, "wathaeq-text", lang, mode, None, typed, max_w_1x=1280, max_w_2x=2560)
+                versions = getter((f"retina-{lang}-compare-contract-{mode}.png",))
+                if versions is not None:
+                    queue_pair(pending, "wathaeq-compare", lang, mode, None, versions, max_w_1x=1280, max_w_2x=2560)
                 marks = getter((f"retina-{lang}-blacked-out-{mode}.png",))
                 if marks is not None:
                     # The top of the page down to the line above the table, where only whole words are covered.

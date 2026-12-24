@@ -73,6 +73,23 @@ For another color, choose **More fill colors** or **More text colors**. In the d
 
 In the dark theme, text and fills are shown in other shades. The colors stored in the file do not change.
 
+## Copy formatting to other cells
+
+1. Select the cells with the format you want.
+2. Choose **Copy formatting** on the toolbar, or press <kbd>Ctrl+Shift+C</kbd>. The cells get a frame, and the status bar says what to do next.
+3. Click or drag over the cells that should look the same. With the keyboard, select them and press <kbd>Enter</kbd>.
+
+To format several places, choose **Copy formatting** twice. It stays on until you press <kbd>Esc</kbd> or choose it once more. Any other change to the workbook ends it too.
+
+- The values and formulas of the cells do not change. One <kbd>Ctrl+Z</kbd> takes the format back.
+- One cell stands for as many cells as you copied from. A larger selection is filled by repeating the formats.
+- The cells also get the rules of conditional formatting, and lose their own.
+- Merged cells are merged there too, unless that would hide something. Jadawel tells you when it leaves them.
+- To copy the width of columns or the height of rows, select whole columns or rows by their headers before you start.
+- It works from one sheet to another, but not in another window.
+
+In a narrow window, **Copy formatting** is in the **Structure** tab of the sheets pane. It is in the command field too.
+
 ## With the keyboard
 
 Run **Go to the format pane** from the command field. Press <kbd>Tab</kbd> to move through the pane, and <kbd>Esc</kbd> to go back to the cells. Every format is a command in the command field too.
