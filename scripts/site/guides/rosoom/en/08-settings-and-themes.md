@@ -22,7 +22,7 @@ The command field also has **Switch dark and light appearance**, and a command t
 
 ## The dark page
 
-In dark, a diagram without a background color of its own is shown on a dark page. White shapes are shown dark, and text and lines that would be hard to read are shown lighter. Shapes with other colors, logos and pictures keep their colors. A shape in a dark or strong color that is hard to tell from the page gets a lighter edge. A thin one, such as a divider, is shown in a lighter tone of its color.
+In dark, a diagram without a background color of its own is shown on a dark page. White shapes are shown dark, and text and lines that would be hard to read are shown lighter. Shapes with other colors, logos and pictures keep their colors. A shape in a dark or strong color that is hard to tell from the page gets a lighter edge. A thin one, such as a divider, is shown in a lighter tone of its color. View-only drawings, such as Visio files, follow the same rules.
 
 To see the page in white, press <kbd>Ctrl+Shift+9</kbd> or choose **White page** on the toolbar. Press the keys again, or choose **Dark page**, to go back. In a view-only drawing, the button is next to **Open**.
 

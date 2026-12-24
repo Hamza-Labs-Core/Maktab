@@ -46,6 +46,7 @@ PICTURES: dict[str, dict] = {
     "rosoom-compact":  {"w": 1024, "h": 700, "always_ar": True, "closeup": True, "max_display_w": 840},
     "rosoom-detail":   {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "rosoom-tables":   {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
+    "rosoom-visio":    {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "wathaeq":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "wathaeq-detail":  {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "wathaeq-text":    {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
@@ -219,6 +220,9 @@ def import_app_images(
                     raise ValueError(f"Expected a 2x capture of the Rosoom tables for {lang}-{mode}")
                 else:
                     queue_pair(pending, "rosoom-tables", lang, mode, None, tables)
+                visio = getter((f"editor-visio-network-{lang}-{mode}@2x.png",))
+                if visio is not None:
+                    queue_pair(pending, "rosoom-visio", lang, mode, None, visio, max_w_1x=1280, max_w_2x=2560)
                 if include_rosoom_detail:
                     detail = getter((f"editor-{lang}-detail-{mode}@2x.png",))
                     if detail is None or detail.size != (2880, 1800):
