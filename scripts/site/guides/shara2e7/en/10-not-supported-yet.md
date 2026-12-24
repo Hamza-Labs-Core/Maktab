@@ -18,7 +18,8 @@ These things do not work in this version of Shara2e7.
 ## Objects
 
 - **A table in a group.**
-- **Dragging the lines of a table, merging cells and splitting them.** Type the height of a row and the width of a column instead.
+- **Merging the cells of a table and splitting them.**
+- **The look of cells you paste from a spreadsheet.** Their text comes without colors, fonts and formulas.
 
 ## Text
 

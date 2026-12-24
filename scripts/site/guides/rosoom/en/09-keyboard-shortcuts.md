@@ -104,6 +104,18 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+Enter</kbd> | Add a lane |
 | <kbd>Delete</kbd> | Delete the selected lane and the shapes in it |
 
+## While you write
+
+These keys work in cells, labels and every other text field.
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>←</kbd>, <kbd>→</kbd> | Move one character, to that side |
+| <kbd>Ctrl+←</kbd>, <kbd>Ctrl+→</kbd> | Move one word (<kbd>Option</kbd> on a Mac) |
+| <kbd>Home</kbd>, <kbd>End</kbd> | Go to the start or the end of the line. In Arabic text the start is on the right |
+| <kbd>Shift</kbd> with these keys | Select as you move |
+| <kbd>Ctrl+Backspace</kbd>, <kbd>Ctrl+Delete</kbd> | Delete back to the start of the word, or on to the next one (<kbd>Option</kbd> on a Mac) |
+
 ## In the File menu
 
 | Keys | What it does |

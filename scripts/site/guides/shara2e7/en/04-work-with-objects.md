@@ -33,6 +33,7 @@ To select several objects:
 
 - Press <kbd>Ctrl+C</kbd> to copy the selected objects, <kbd>Ctrl+X</kbd> to cut them, and <kbd>Ctrl+V</kbd> to paste them. This also works between two Shara2e7 windows.
 - Press <kbd>Ctrl+Shift+V</kbd> to paste with the colors and font of the current slide.
+- Cells copied from a spreadsheet, such as Excel, become a table. See **Paste cells from a spreadsheet** below.
 - A title or list of a PowerPoint file becomes an ordinary text box when you duplicate it with Ctrl+D, paste a copy of it on any slide, or put it in a group. It keeps its line spacing, margins and position in the box.
 - Press <kbd>Ctrl+D</kbd> to duplicate the selected objects.
 
@@ -79,13 +80,21 @@ Select the picture. These are under **Picture** in the inspector.
 
 - Double-click a text box or a shape to type on the slide. You see the text with its real look while you write. A text that is turned by an angle, such as 30 degrees, or is in a mirrored shape opens in a plain field instead. So does any text while an input method is putting letters together, as for Japanese. Press <kbd>Esc</kbd> to finish.
 - Or select the object and type in the box under **Text** in the inspector.
-- For a table, click a cell first. The inspector shows its row and column, such as **Cell 1 × 2**, and you type there.
+- For a table, click a cell first. The inspector shows its row and column, such as **Cell 1 × 2**, and you type there. Press <kbd>Tab</kbd> to go on to the next cell and <kbd>Shift+Tab</kbd> to go back. In the last cell, <kbd>Tab</kbd> adds a row. Press <kbd>Esc</kbd> to finish.
 
 Press <kbd>Enter</kbd> in the text for a new paragraph.
 
 ## Change the rows and columns of a table
 
-Click a cell first. To work on several rows or columns at once, choose cells in all of them: hold <kbd>Shift</kbd> and click another cell. These are in the inspector.
+Drag a line of the selected table to change its size:
+
+- A line between two columns makes one wider and the other narrower. The table stays as wide as it is.
+- The line at the end of the last column makes the table wider or narrower.
+- A line below a row makes that row higher or lower.
+
+A table that is turned has no lines to drag. Type the numbers instead.
+
+For the rest, click a cell first. To work on several rows or columns at once, choose cells in all of them: hold <kbd>Shift</kbd> and click another cell. These are in the inspector.
 
 - **Insert row above**, **Insert row below**, **Insert column left** and **Insert column right** add empty cells that look like the ones beside them. You get as many rows or columns as you have chosen. The table becomes wider until it reaches the edge of the slide. After that, its columns become narrower.
 - **Delete row** and **Delete column** delete the chosen rows or columns with their text. If that is all of them, the table goes too.
@@ -93,6 +102,15 @@ Click a cell first. To work on several rows or columns at once, choose cells in 
 - **Equal row heights** and **Equal column widths** make the chosen rows or columns the same size. With one cell chosen, or cells of only one row or column, they change the whole table.
 
 A merged cell stays merged when you add or delete rows and columns inside it. <kbd>Ctrl+Z</kbd> takes back each change in one step.
+
+## Paste cells from a spreadsheet
+
+Copy the cells in Excel, LibreOffice Calc or Google Sheets, then press <kbd>Ctrl+V</kbd> on the slide.
+
+- With no table selected, you get a new table. If its first letter is Arabic, it starts at the right. If it has only numbers, it follows the language of the window.
+- In a selected table, the text goes in from the chosen cell on and replaces what is there. The table gets the rows and columns that are missing.
+
+Only the text comes along. The cells of your table keep their look, and colors, formulas and column widths stay in the spreadsheet. A table has at most 256 rows and at most 64 columns, but a slide cannot hold a table that is that large both ways. What else is on the slide counts too. If it is too much, Shara2e7 says so and changes nothing. Text cannot go into places that a merged cell covers.
 
 ## Format text
 
@@ -138,7 +156,7 @@ Select the text, or write in it and select some lines. Then click **List styles*
 While you write in a list:
 
 - <kbd>Enter</kbd> starts the next line of the list. On an empty line it goes one level out, and at the first level it ends the list.
-- At the start of a line, <kbd>Tab</kbd> moves it one level in and <kbd>Shift+Tab</kbd> one level out. In a cell of a table, <kbd>Tab</kbd> does not change the level: use **List styles**, or <kbd>Alt+Shift</kbd> with an arrow key.
+- At the start of a line, <kbd>Tab</kbd> moves it one level in and <kbd>Shift+Tab</kbd> one level out. In a cell of a table, <kbd>Tab</kbd> goes to the next cell: use **List styles**, or <kbd>Alt+Shift</kbd> with an arrow key.
 - <kbd>Backspace</kbd> at the start of a line joins it with the line before. To take only its sign or number away, click **No list**.
 - To leave the text with the keyboard, press <kbd>Esc</kbd>.
 
