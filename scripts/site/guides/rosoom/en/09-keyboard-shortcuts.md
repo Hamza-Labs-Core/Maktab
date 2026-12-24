@@ -37,6 +37,7 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Select the next or the previous shape or line |
 | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Choose a part of the selected line |
 | Arrow keys | Move the selection. With <kbd>Shift</kbd>, by a larger step |
+| <kbd>Enter</kbd>, <kbd>Esc</kbd> | While cropping a picture, apply or cancel. Arrow keys move the part, with <kbd>Shift</kbd> they change its size |
 | Any letter, or <kbd>Enter</kbd> | Write the label of the selected connector |
 | <kbd>R</kbd> | Insert rectangle |
 | <kbd>O</kbd> | Insert ellipse |
@@ -45,17 +46,31 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Delete</kbd> | Delete the selection |
 | <kbd>Alt+F</kbd> | Bring to front |
 | <kbd>Alt+B</kbd> | Send to back |
+| <kbd>Alt+Shift+F</kbd> | Bring forward |
+| <kbd>Alt+Shift+B</kbd> | Send backward |
 | <kbd>Alt+1</kbd> | Align left |
 | <kbd>Alt+2</kbd> | Center horizontally |
 | <kbd>Alt+3</kbd> | Align right |
 | <kbd>Alt+4</kbd> | Align top |
 | <kbd>Alt+5</kbd> | Center vertically |
 | <kbd>Alt+6</kbd> | Align bottom |
+| <kbd>Alt+7</kbd> | Distribute horizontally |
+| <kbd>Alt+8</kbd> | Distribute vertically |
+| <kbd>Alt+Shift+H</kbd> | Distribute centers horizontally |
+| <kbd>Alt+Shift+V</kbd> | Distribute centers vertically |
+| <kbd>Alt+9</kbd> | Same width |
+| <kbd>Alt+0</kbd> | Same height |
+| <kbd>Alt+Shift+S</kbd> | Same size |
+| <kbd>Ctrl+H</kbd> | Flip horizontally |
+| <kbd>Ctrl+J</kbd> | Flip vertically |
+| <kbd>Ctrl+L</kbd> | Turn left |
+| <kbd>Ctrl+R</kbd> | Turn right |
 | <kbd>G</kbd> | Show or hide the grid |
 | <kbd>F2</kbd> | Write the label of the selected connector, or rename the selected layer |
 | Mouse wheel | Zoom towards the pointer |
 | Middle or right button drag | Pan the view |
 | <kbd>Alt</kbd> + drag | Move a copy |
+| <kbd>Shift</kbd> + drag a handle | Resize with the proportions kept, or freed when they are locked |
 | <kbd>Shift</kbd> + click | Add a shape to the selection, or take it out |
 
 ## In the File menu

@@ -41,9 +41,11 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+G</kbd>, <kbd>Ctrl+Shift+G</kbd> | Group, ungroup |
 | <kbd>Ctrl+B</kbd>, <kbd>Ctrl+I</kbd>, <kbd>Ctrl+U</kbd> | Bold, italic, underline |
 | <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd>, <kbd>Ctrl+R</kbd>, <kbd>Ctrl+J</kbd> | Align left, center, right, justify |
+| <kbd>Ctrl+Shift+=</kbd>, <kbd>Ctrl+=</kbd> | Superscript, subscript |
+| <kbd>Shift+F3</kbd> | Change the case of the selected text, while the search is closed |
 | <kbd>Ctrl+F</kbd> | Find |
 | <kbd>Ctrl+H</kbd> | Find and replace |
-| <kbd>F3</kbd>, <kbd>Shift+F3</kbd> | Next place, previous place |
+| <kbd>F3</kbd>, <kbd>Shift+F3</kbd> | Next place, previous place of the search |
 | <kbd>Ctrl+N</kbd> | New presentation, in its own window |
 | <kbd>Ctrl+O</kbd> | Open presentations |
 | <kbd>Ctrl+S</kbd> | Save |

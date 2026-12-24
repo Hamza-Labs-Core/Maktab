@@ -20,7 +20,7 @@ Right-click the canvas to open the menu, or press <kbd>Shift+F10</kbd>.
 - **Copy** (<kbd>Ctrl+C</kbd>), **Cut** (<kbd>Ctrl+X</kbd>) and **Paste** (<kbd>Ctrl+V</kbd>).
 - **Paste** puts the copy where the pointer last was on the canvas.
 - You can paste shapes and their connectors into another page, another window or another drawing.
-- You can also paste a picture or text from another program. Text becomes a text box.
+- You can also paste a picture or text from another program, or picture files that you copied in a folder. Text becomes a text box.
 
 ## Other commands in the menu
 
@@ -39,12 +39,48 @@ Select two or more shapes. The alignment buttons appear on the toolbar. In a nar
 
 The keys are <kbd>Alt+1</kbd> to <kbd>Alt+6</kbd>, in this order. In the command field, the two centre commands are **Center horizontally** and **Center vertically**.
 
+Left and right are those of the page, in English and in Arabic. A turned shape is lined up as you see it.
+
+## Space shapes out evenly
+
+Select three or more shapes. The first and the last stay, and those between them move. The buttons are under **Geometry** in the inspector:
+
+- **Distribute horizontally** (<kbd>Alt+7</kbd>) and **Distribute vertically** (<kbd>Alt+8</kbd>) make the gaps equal.
+- **Distribute centers horizontally** (<kbd>Alt+Shift+H</kbd>) and **Distribute centers vertically** (<kbd>Alt+Shift+V</kbd>) make the steps from centre to centre equal.
+
+## Give shapes the same size
+
+Select two or more shapes. They take the size of the one you selected first:
+
+- **Same width** (<kbd>Alt+9</kbd>), **Same height** (<kbd>Alt+0</kbd>) and **Same size** (<kbd>Alt+Shift+S</kbd>).
+
+A shape with locked proportions keeps them.
+
+## Let the guides help
+
+With **Smart guides** on, a shape you move stops where:
+
+- an edge or its centre is level with another shape,
+- the gaps in a row or a column are equal. A line with two ends marks each equal gap.
+
+While you resize, a side also stops at the width or height of another shape. Turned shapes are resized without guides.
+
+## Flip and turn
+
+The buttons are under **Geometry** in the inspector:
+
+- **Flip horizontally** (<kbd>Ctrl+H</kbd>) and **Flip vertically** (<kbd>Ctrl+J</kbd>).
+- **Turn left** (<kbd>Ctrl+L</kbd>) and **Turn right** (<kbd>Ctrl+R</kbd>), by 90° each time.
+
+A group flips and turns with everything in it. Labels stay readable. A text box and an official logo cannot be flipped, and an official logo cannot be turned.
+
 ## Stack shapes
 
-- **Bring to front** (<kbd>Alt+F</kbd>) puts the selected shape on top.
-- **Send to back** (<kbd>Alt+B</kbd>) puts it behind the others.
+- **Bring to front** (<kbd>Alt+F</kbd>) puts the selected shapes on top.
+- **Send to back** (<kbd>Alt+B</kbd>) puts them behind the others.
+- **Bring forward** (<kbd>Alt+Shift+F</kbd>) and **Send backward** (<kbd>Alt+Shift+B</kbd>) move them past the next shape they touch.
 
-Bring to front and send to back work on one shape at a time. If several are selected, only one of them moves.
+Several selected shapes keep their own order.
 
 ## Undo and redo
 

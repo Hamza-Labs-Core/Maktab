@@ -32,7 +32,7 @@ Rosoom does not remember the appearance or the language. The next time, it opens
 ## Grid and guides
 
 - **Grid**, on the toolbar, shows or hides the grid lines on the page. Press <kbd>G</kbd> to switch.
-- **Smart guides**, on the toolbar, switches the alignment guides on and off.
+- **Smart guides**, on the toolbar, switches the guides for lines, equal gaps and equal sizes on and off.
 
 ## Zoom
 
