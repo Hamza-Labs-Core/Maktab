@@ -1,12 +1,12 @@
 # Save and export
 
-Shara2e7 saves PowerPoint files only, as `.pptx`. When a save would lose part of the file you opened, Shara2e7 names it first. See [What a saved file loses](#what-a-saved-file-loses).
+Shara2e7 saves PowerPoint files only, as `.pptx`. When a save would lose part of the file you opened, Shara2e7 names it first. See [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
 
 ## Save
 
 Press <kbd>Ctrl+S</kbd>, or click **Save** in the title bar. Shara2e7 writes to the open file. It writes the new version beside the file, checks it, and only then puts it in place of the old one.
 
-A new presentation has no file yet, and an OpenDocument file cannot be saved in its own format. For these, Shara2e7 asks where to save, as in [Save as](#save-as).
+A new presentation has no file yet, and an OpenDocument file cannot be saved in its own format. For these, Shara2e7 asks where to save, as in [Save as](07-save-and-export.md#save-as).
 
 A question opens first in these cases:
 

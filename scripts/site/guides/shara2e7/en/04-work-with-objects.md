@@ -106,6 +106,7 @@ A row becomes higher when its text needs more room. When a table is selected tog
 - **Bold**, **Italic**, **Underline** and **Strikethrough** are in the **More** row.
 - **Superscript** puts the text above the line and makes it smaller, and **Subscript** puts it below the line. Click the same button again to go back. For a small 2 beside a word, select only the 2.
 - **Change case** makes Latin letters small or capital: **Sentence case**, **lowercase**, **UPPERCASE**, **Capitalize Each Word** and **tOGGLE cASE**. Arabic letters do not change. With only the cursor in a word, that word changes.
+- **Letter spacing** moves the letters closer together or further apart: **Very tight**, **Tight**, **Normal**, **Loose** and **Very loose**. Arabic letters are joined, so the slide shows them as they are.
 - To set an exact size, click the number in the **More** row, type a size from 4 to 400, such as `10.5`, and press <kbd>Enter</kbd>. **Larger text** and **Smaller text** change the size by 2 pt.
 - Latin and Arabic letters each have their own font. Click the name under **Latin font** or **Arabic font** in the inspector. All the fonts of this computer are in the list. Type a part of the name to find one, then click it, or choose it with the arrow keys and press <kbd>Enter</kbd>. To use a name that is not in the list, type all of it and press <kbd>Enter</kbd>. A font for Chinese, Japanese or Korean text stays as it is.
 - Click **Text right to left** or **Text left to right** for the direction.

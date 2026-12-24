@@ -68,4 +68,4 @@ The copy that Nosos keeps for a crash is made in the same way. If you restore on
 ## What you cannot do
 
 - You cannot save inside the Nosos program folder. Updates replace that folder. Choose your Documents folder or another one.
-- See [Export](07-export.md#export) to write the text in another format.
+- See [Export](07-export.md) to write the text in another format.

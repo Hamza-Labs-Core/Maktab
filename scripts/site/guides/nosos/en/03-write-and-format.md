@@ -37,6 +37,25 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Right to left** and **Left to right** set the direction of the paragraph. The icons of the alignment buttons follow that direction.
 - **Bulleted list** and **Numbered list** turn a list on or off.
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
+- <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd> and <kbd>Ctrl+R</kbd> align the text to the left, the center and the right of the page, whichever way it runs. <kbd>Ctrl+J</kbd> justifies it.
+
+## Set exact spacing and keep lines together
+
+1. Click in a paragraph, or select several.
+2. Click **Paragraph settings** in the format panel, beside **Paragraph**. Or press <kbd>Alt+Q</kbd> and run **Paragraph settings…**.
+3. Under **Line spacing**, choose **Multiple** and type a number of lines, such as 1.5. **At least** and **Exactly** take a height in points: **At least** gives way to larger text, **Exactly** never does and may cut it off.
+4. Under **Space**, type the points **Before** and **After** the paragraph. **Auto** means that the file leaves the space to the program that shows it.
+5. Under **At the end of a page**, choose what stays together.
+6. Click **Apply**.
+
+The choices for the end of a page:
+
+- **Keep with the next paragraph** stops a heading from standing alone at the end of a page.
+- **Keep its lines together** moves the whole paragraph to the next page when it does not fit.
+- **Leave no single line alone on a page** keeps the first two and the last two lines together.
+- **Start on a new page** starts a page with the paragraph.
+
+Where the selected paragraphs differ, a field is empty or a box shows a dash. What you don't touch stays as it is in each of them. In a table cell, a header or a footer the page choices are off.
 
 ## Check spelling
 
@@ -114,8 +133,8 @@ A line under the ribbon tells you when an edit is not made:
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
 - Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
 - Page numbers go in a header or a footer, not in one of its tables.
-- A cell that holds a picture, a note or a comment cannot have its text changed here.
+- Text of several lines can't be pasted into a table cell yet. Paste it line by line.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save, or [save a copy](04-save-and-save-as.md#if-the-file-cant-take-your-changes).
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.
 
-See [What is not supported yet](10-not-supported-yet.md#what-is-not-supported-yet).
+See [What is not supported yet](10-not-supported-yet.md).

@@ -85,7 +85,7 @@ APPS_META = [
         "formats": [".drawio", "SVG", "PNG"],
         "ar_card_desc": "ارسم الأشكال والأسهم المنحنية من لوحة المفاتيح، وسمِّ مسارات القرار بالعربية، وصدّر SVG أو PNG.",
         "en_card_desc": "Draw shapes and curved connectors from the keyboard, label branches in Arabic, and export SVG or PNG.",
-        "shots": ["rosoom", "rosoom-compact", "rosoom-detail"],
+        "shots": ["rosoom", "rosoom-compact", "rosoom-detail", "rosoom-tables"],
     },
     {
         "key": "Wathaeq",
@@ -856,10 +856,10 @@ APP_PAGES = [
         "more_h_ar": "القوائم والجداول والتصدير",
         "more_h_en": "Lists, tables, and export",
         "cards": [
-            {"h_ar": "القوائم باللغة التي تفضّلها", "h_en": "Menus in the language you prefer", "p_ar": "بدّل قوائم التطبيق بين العربية والإنجليزية في أي وقت، ويبقى مستندك واتجاه فقراته كما كتبته.", "p_en": "Switch the app's menus between Arabic and English anytime. Your document stays as you wrote it."},
+            {"h_ar": "الإعدادات والدليل داخل «نصوص»", "h_en": "Settings and help inside Nosos", "p_ar": "يبدأ «نصوص» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات دون أن يتغيّر اتجاه فقراتك. واضغط F1 لتقرأ الدليل دون اتصال.", "p_en": "Nosos starts in the language and theme of your computer, and you change both in Settings. Your paragraphs keep their direction. Press F1 to read the guide offline."},
             {"h_ar": "تصدير النص بصيغة Markdown أو HTML", "h_en": "Export text as Markdown or HTML", "p_ar": "استخرج كلمات التقرير وحدها بصيغة Markdown أو HTML أو كنص عادي دون تخطيط الصفحات.", "p_en": "Take just the words from a report as Markdown, HTML, or plain text without page layout."},
             {"h_ar": "ابحث عن أي أمر بالمفتاحين Alt+Q", "h_en": "Find any command with Alt+Q", "p_ar": "اضغط Alt+Q وابحث عن الأمر الذي تريده، واستخدم F12 للحفظ باسم مع اختصارات التنسيق المعتادة.", "p_en": "Press Alt+Q to run commands by name, and use F12 for Save As alongside standard text shortcuts."},
-            {"h_ar": "تحرير المستندات دون اتصال", "h_en": "Edit documents offline", "p_ar": "لا حاجة لتسجيل الدخول أو رفع ملفاتك إلى الإنترنت؛ افتح المستند وعدّله واحفظه مباشرة على جهازك.", "p_en": "No account or upload needed. Open, edit, and save files straight on your own device."},
+            {"h_ar": "اكتب في أي خلية من الجدول", "h_en": "Type in any table cell", "p_ar": "عدّل الخلية حتى إن كانت فيها عدة فقرات أو قائمة أو رابط أو صورة أو تعليق، ويبقى كل ما عدا ذلك في الخلية كما هو.", "p_en": "Edit a cell even when it holds several paragraphs, a list, a link, a picture, or a comment. Everything else in the cell stays."},
             {"h_ar": "ارفع النص عن السطر أو اخفضه", "h_en": "Raise or lower text", "p_ar": "حرّك النص فوق السطر أو تحته بالنقاط مع بقاء حجمه كما هو، ويظهر في Word في الموضع نفسه. يعمل ذلك في نص الصفحة وفي خلايا الجداول.", "p_en": "Move text above or below the line by points without making it smaller. Word shows it in the same place. This works in the text of the page and in table cells."},
             {"h_ar": "أدرج الرموز من قائمة", "h_en": "Insert symbols from a list", "p_ar": "ابحث عن الرمز باسمه العربي أو الإنجليزي وأدرجه في النص، وتبقى آخر الرموز التي أدرجتها في متناولك.", "p_en": "Find a symbol by its Arabic or English name and insert it. The ones you used last stay at hand."},
         ],
@@ -909,12 +909,12 @@ APP_PAGES = [
         "hero_alt_en": "Branch sales for January through March with the total in E15 selected",
         "hero_cap_ar": "تجمع الصيغة في E15 مبيعات الفروع خلال الربع الأول.",
         "hero_cap_en": "The formula in E15 adds up first-quarter sales across branches.",
-        "more_h_ar": "الأعمدة والتاريخ الهجري والبحث",
-        "more_h_en": "Columns, Hijri dates, and search",
+        "more_h_ar": "الأعمدة والتاريخ الهجري والصيغ",
+        "more_h_en": "Columns, Hijri dates, and formulas",
         "cards": [
             {"h_ar": "العمود A على اليمين لكل ورقة عربية", "h_en": "Column A on the right for Arabic sheets", "p_ar": "ضع أسماء الفروع على اليمين واقرأ المبيعات والهوامش إلى يسارها، مع إبقاء أوراق أخرى من اليسار إلى اليمين في المصنّف نفسه.", "p_en": "Keep Arabic branch names on the right and figures to their left, while keeping LTR sheets in the same workbook."},
             {"h_ar": "التاريخ الهجري جزء من التطبيق", "h_en": "Umm al-Qura dates built in", "p_ar": "نسّق تواريخ الخلايا بتقويم أم القرى مباشرة دون إضافات خارجية أو اتصال بالإنترنت.", "p_en": "Format dates in the Umm al-Qura calendar directly with no add-ins or internet needed."},
-            {"h_ar": "البحث عن أي أمر بـ Ctrl+K", "h_en": "Find any command with Ctrl+K", "p_ar": "اضغط Ctrl+K واكتب اسم الأمر الذي تريده بدل البحث في القوائم.", "p_en": "Press Ctrl+K and type the command name instead of hunting through menus."},
+            {"h_ar": "ابحث عن القيم بين الأوراق", "h_en": "Look values up across sheets", "p_ar": "استخدم VLOOKUP وXLOOKUP وHLOOKUP وINDIRECT. ويقبل INDIRECT أسماء الأوراق المكتوبة بالعربية.", "p_en": "Use VLOOKUP, XLOOKUP, HLOOKUP, and INDIRECT. Sheet names in Arabic work inside INDIRECT."},
             {"h_ar": "تصدير إلى CSV وTSV", "h_en": "Export CSV and TSV", "p_ar": "احفظ مصنّف XLSX كاملًا، أو صدّر قيم الورقة النشطة إلى CSV أو TSV عند نقل البيانات.", "p_en": "Save complete XLSX workbooks, or export the active sheet's values to CSV or TSV."},
             {"h_ar": "اعرض التنسيق الشرطي", "h_en": "See conditional formatting", "p_ar": "تظهر الألوان وأشرطة البيانات والأيقونات التي تحددها قواعد الملف، وتتبع القيم عندما تغيّرها. لا يمكنك بعد إضافة قاعدة أو تغييرها، وتبقى قواعد الملف فيه عند الحفظ.", "p_en": "The colors, data bars, and icons set by a file's rules appear and follow the values you change. You cannot add or change a rule yet. Saving keeps the ones in the file."},
             {"h_ar": "الإعدادات والمساعدة داخل التطبيق", "h_en": "Settings and help in the app", "p_ar": "اختر اللغة والمظهر ولون الصفحة الداكنة مرة واحدة لتطبيقات مكتب التي تستخدم الإعدادات المشتركة. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Choose the language, theme, and dark page once for the Maktab apps that share Settings. Press F1 to read and search the guide offline."},
@@ -1049,8 +1049,8 @@ APP_PAGES = [
         "cards": [
             {"h_ar": "ملاحظاتك لك وحدك", "h_en": "Your notes stay with you", "p_ar": "اكتب نقاط حديثك أسفل الشريحة؛ يرى الجمهور الشريحة فقط بينما تتابع ملاحظاتك والشريحة القادمة.", "p_en": "Write speaker cues below each slide; the audience sees only the slide while you follow your notes."},
             {"h_ar": "تدرّب من أي شريحة", "h_en": "Rehearse from any slide", "p_ar": "اضغط Shift+F5 لتبدأ العرض من الشريحة التي تعدّلها الآن لا من البداية.", "p_en": "Press Shift+F5 to start right where you are instead of from slide one."},
-            {"h_ar": "يعمل دون اتصال في قاعة العرض", "h_en": "Present offline anywhere", "p_ar": "افتح ملف PPTX من جهازك وقدّمه بثقة دون الحاجة إلى إنترنت أو حساب.", "p_en": "Open local PPTX files and present without depending on an internet connection."},
-            {"h_ar": "نسّق كلمة واحدة", "h_en": "Format a single word", "p_ar": "حدّد جزءًا من النص واجعله غامقًا أو ملونًا أو أكبر أو بخط آخر، في مربعات النص والأشكال وخلايا الجداول.", "p_en": "Select part of a text and make it bold, colored, larger, or set in another font. It works in text boxes, shapes, and table cells."},
+            {"h_ar": "الإعدادات والدليل داخل «شرائح»", "h_en": "Settings and help inside Shara2e7", "p_ar": "يبدأ «شرائح» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Shara2e7 starts in the language and theme of your computer, and you change both in Settings. Press F1 to read and search the guide offline."},
+            {"h_ar": "نسّق كلمة واحدة", "h_en": "Format a single word", "p_ar": "حدّد جزءًا من النص واجعله غامقًا أو ملونًا أو أكبر أو بخط آخر، أو قرّب أحرفه وباعد بينها. وتبقى الأحرف العربية متصلة.", "p_en": "Select part of a text and make it bold, colored, larger, or set in another font, or change its letter spacing. Arabic letters stay joined."},
         ],
         "fmt_h_ar": "ما يفتحه «شرائح» وما يحفظه",
         "fmt_h_en": "What Shara2e7 opens and saves",
@@ -1117,6 +1117,26 @@ APP_PAGES = [
                 "cap_en": "Legal review and budget check in Rosoom",
                 "cap_tag": "Rosoom · .drawio",
             },
+            {
+                "k_ar": "جداول قواعد البيانات",
+                "k_en": "Database tables",
+                "h_ar": "ارسم جداول قاعدة البيانات واربط صفوفها",
+                "h_en": "Draw database tables and connect their rows",
+                "p_ar": "أضف جدولًا من «كل الأشكال»، واكتب لكل حقل مفتاحه واسمه ونوعه، ثم صِل الصف بصف في جدول آخر.",
+                "p_en": "Add a table from All shapes, give each field its key, name, and type, then connect a row to a row of another table.",
+                "bullets": [
+                    ("أضف الصفوف أو احذفها أو انقلها، ويكبر الجدول ويصغر معها.", "Add, remove, and move rows, and the table grows and shrinks with them."),
+                    ("انقر نقرًا مزدوجًا على خلية لتكتب فيها، واضغط Tab للانتقال إلى الخلية التالية.", "Double-click a cell to write in it, and press Tab for the next one."),
+                    ("تعمل جداول draw.io بالطريقة نفسها.", "Tables from draw.io work the same way."),
+                ],
+                "shot": "rosoom-tables",
+                "arabic_claim": False,
+                "alt_ar": "جداول العميل والطلب وبند الطلب في رسوم، ويصل خط بين صف وصف",
+                "alt_en": "Customer, Order, and Order line tables in Rosoom with lines from row to row",
+                "cap_ar": "جداول الطلبات والعملاء",
+                "cap_en": "Customer and order tables",
+                "cap_tag": "Rosoom · .drawio",
+            },
         ],
         "more_h_ar": "الأشكال والوصلات والتصدير",
         "more_h_en": "Shapes, connectors, and export",
@@ -1124,7 +1144,7 @@ APP_PAGES = [
             {"h_ar": "ارسم من لوحة المفاتيح", "h_en": "Draw from the keyboard", "p_ar": "اضغط R للمستطيل، وD لمُعيّن القرار، وC للتوصيل بينهما دون التنقل المستمر بالفأرة.", "p_en": "Press R for a rectangle, D for a diamond, and C to connect them without leaving the keyboard."},
             {"h_ar": "لغتان في مخطط واحد", "h_en": "Two languages in one diagram", "p_ar": "اكتب خطوات العمل بالعربية وأبقِ أسماء الأنظمة والمصطلحات التقنية بالإنجليزية دون انكسار.", "p_en": "Write workflow steps in Arabic and keep technical terms in English without broken alignment."},
             {"h_ar": "تصدير متجهي SVG ونقطي PNG", "h_en": "Export crisp SVG or PNG", "p_ar": "صدّر الصفحة الحالية بصيغة SVG للمستندات والويب أو بصيغة PNG للعروض التقديمية.", "p_en": "Export the current page as sharp vector SVG for docs and web, or PNG for slides."},
-            {"h_ar": "ملفات .drawio على جهازك", "h_en": "Local .drawio files", "p_ar": "افتح مخططات draw.io ذات الأشكال المدعومة واحفظ كل الصفحات في ملف .drawio واحد دون حساب.", "p_en": "Open supported draw.io diagrams and save every page together in one .drawio file offline."},
+            {"h_ar": "التنسيق يبقى عند تعديل التسمية", "h_en": "Edit a label and keep its formatting", "p_ar": "غيّر أي كلمات في التسمية، فتحتفظ بقية الكلمات بالخط العريض أو اللون أو الحجم أو الرابط، ويُلغى كل ما كتبته بخطوة تراجع واحدة.", "p_en": "Change any words of a label: the rest keep their bold, color, size, and links. One undo takes back all you typed."},
             {"h_ar": "مخططات التسلسل والأصناف", "h_en": "Sequence and class diagrams", "p_ar": "كما في draw.io: تبقى الرسائل أفقية عندما تحرّك خط الحياة، ويحتفظ الصنف بالخطوط بين اسمه وحقوله ودواله عندما تعدّل صفوفه.", "p_en": "As in draw.io, messages stay level when you move a lifeline, and a class keeps the lines between its name, fields, and methods when you edit its rows."},
             {"h_ar": "إعداداتك ودليلك داخل «رسوم»", "h_en": "Settings and help inside Rosoom", "p_ar": "يبدأ «رسوم» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. ويفتح F1 دليل الاستخدام حتى دون إنترنت.", "p_en": "Rosoom starts in the language and theme of your computer, and you change both in Settings. F1 opens the user guide, even offline."},
         ],
@@ -1180,7 +1200,7 @@ APP_PAGES = [
             {"h_ar": "ابحث بالعربية والإنجليزية", "h_en": "Search in Arabic and English", "p_ar": "اضغط Ctrl+F للعثور على أي كلمة داخل ملف PDF يحتوي على نص قابل للتحديد والتنقّل بين النتائج.", "p_en": "Press Ctrl+F to find words in any PDF with selectable text and step between matches."},
             {"h_ar": "ميّز نسخة المسوّدة بعلامة مائية", "h_en": "Mark a copy as a draft", "p_ar": "ضع علامة مائية نصية بالعربية أو الإنجليزية على صفحات النسخة الجديدة واختر درجة شفافيتها.", "p_en": "Put an Arabic or English text watermark on a review copy and choose its opacity."},
             {"h_ar": "أخفِ الهوامش الواسعة", "h_en": "Hide wide margins visually", "p_ar": "اقتصّ الصفحة إلى الجزء الذي تريد عرضه فقط. يُخفى الباقي ولا يُحذف من الملف.", "p_en": "Crop the page to the area you want to see. Content outside is hidden, not deleted."},
-            {"h_ar": "احفظ نسخة مستقلة تحمي الأصل", "h_en": "Keep your original file untouched", "p_ar": "عند التدوير أو التنظيم أو إضافة علامة مائية يكتب التطبيق ملف PDF مستقلًا فلا يمسّ الملف الأصلي.", "p_en": "Rotating, reordering, or watermarking writes a separate PDF so the original stays safe."},
+            {"h_ar": "استعد ما لم تحفظه", "h_en": "Get unsaved changes back", "p_ar": "إذا توقف «وثائق» أو الجهاز قبل أن تحفظ، عرض عليك استعادة تغييراتك عند فتحه من جديد. تبقى هذه النسخة على جهازك وتُحذف حالما تحفظ.", "p_en": "If Wathaeq or the computer stops before you save, it offers to bring your changes back the next time you open it. That copy stays on your computer and is deleted as soon as you save."},
             {"h_ar": "حدّد نصًا يمتد على عدة صفحات", "h_en": "Select text across pages", "p_ar": "تابع السحب إلى الصفحة التالية لتنسخ النص أو تظلّله. واضغط Ctrl+A مرتين لتحديد نص المستند كله.", "p_en": "Drag on into the next page to copy or highlight the text. Press Ctrl+A twice to select the text of the whole document."},
             {"h_ar": "احفظ النسخة بكلمة مرور", "h_en": "Save the copy with a password", "p_ar": "تُشفّر النسخة الجديدة بطريقة AES-256، ويبقى الملف الذي فتحته كما هو. ولا يحتفظ «وثائق» بكلمة المرور، فاحفظها في مكان آمن.", "p_en": "The new copy is encrypted with AES-256, and the file you opened stays as it was. Wathaeq does not keep the password, so store it somewhere safe."},
         ],
@@ -2010,7 +2030,7 @@ def render_help_html(preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("كيف أبدّل لغة الواجهة أو المظهر؟", "How do I switch language or theme?", False)}</summary>
-            <div class="faq-body">{tr("في «جداول» و«رسوم» و«وثائق» و«بريد» افتح «الإعدادات» لاختيار اللغة والمظهر. وفي «نصوص» و«شرائح» تجد زر اللغة وزر المظهر في شريط العنوان. ولا يغيّر تبديل اللغة اتجاه فقرات مستندك أو أوراقك.", "In Jadawel, Rosoom, Wathaeq, and Bareed, open Settings to choose the language and the theme. In Nosos and Shara2e7, both buttons are in the title bar. Changing the language never alters your document's paragraph or sheet direction.", False)}</div>
+            <div class="faq-body">{tr("افتح «الإعدادات» في «نصوص» و«جداول» و«شرائح» و«رسوم» و«وثائق»، فما تختاره في أحدها يسري عليها كلها. ولتطبيق «بريد» إعداداته الخاصة. ولا يغيّر تبديل اللغة اتجاه فقرات مستندك أو أوراقك.", "Open Settings in Nosos, Jadawel, Shara2e7, Rosoom, or Wathaeq: one choice applies to all five. Bareed has its own Settings. Changing the language never alters your document's paragraph or sheet direction.", False)}</div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل يتوفر مثبّت واحد لكل الحزمة؟", "Is there a combined suite installer?", False)}</summary>

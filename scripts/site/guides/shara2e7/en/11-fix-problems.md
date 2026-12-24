@@ -24,7 +24,7 @@ Shara2e7 closes all its windows to update. Then it opens every saved presentatio
 ## Remove Shara2e7
 
 - On Windows, open **Settings**, then **Apps**, then **Installed apps**. Choose Shara2e7 and uninstall it. Your presentations are not touched.
-- To delete the app's data too, tick **Delete my data** in the window that opens, then click **Uninstall Shara2e7**. This deletes the whole data folder and everything in it: your settings and the list of recent files. It is off unless you tick it. The window shows the folder. You cannot undo this.
+- To delete the app's data too, tick **Delete my data** in the window that opens, then click **Uninstall Shara2e7**. This deletes the whole data folder and everything in it, such as the list of recent files. The language, the theme and the dark page stay, because the other Maktab apps use them too. It is off unless you tick it. The window shows the folder. You cannot undo this.
 - The other version that an interrupted save leaves is in the same folder as your presentation, not in the data folder. It is not deleted.
 - Keep your presentations outside the program folder.
 
@@ -62,7 +62,7 @@ A line says **Fonts not on this computer** and names them. Shara2e7 shows a simi
 
 ## A slide does not show
 
-A line says **Unable to preview this slide**. Shara2e7 could not draw that slide. Your file is not changed. See [What is not supported yet](10-not-supported-yet.md#what-is-not-supported-yet).
+A line says **Unable to preview this slide**. Shara2e7 could not draw that slide. Your file is not changed. See [What is not supported yet](10-not-supported-yet.md).
 
 ## Shara2e7 does not save
 
@@ -72,7 +72,7 @@ A line says **Unable to preview this slide**. Shara2e7 could not draw that slide
 - **Cannot save inside the application installation folder because updates replace it.** Choose your Documents folder or another one.
 - **The presentation is still loading.** Wait a moment, then press <kbd>Ctrl+S</kbd> again.
 
-See [Save and export](07-save-and-export.md#save-and-export).
+See [Save and export](07-save-and-export.md).
 
 ## The show does not start
 

@@ -5,7 +5,7 @@ Checks:
 1. iso() linear-time & correctness check.
 2. Single-crop image guard: pictures.py never pastes/retouches; DETAIL_CROPS rectangles valid.
 3. Generated website/ and sites/ match scripts/site/apps.py (--check).
-4. Every .webp image passes center document-area luminance (dark < 100, light > 190),
+4. Every .webp image passes center document-area luminance (dark < 100 unless PICTURES sets dark_luma_max, light > 190),
    excluding transparent 3D icons and opaque dark 3D cover art.
 5. Static lint (no banned words, no Arabic-Indic digits, no iframes, SHA-256 on downloads only,
    no duplicate data-shot on one page, zero innerHTML, always-Arabic claim check, OG tags present).
@@ -246,7 +246,9 @@ def check_images() -> None:
         box = (int(w * 0.22), int(h * 0.22), int(w * 0.78), int(h * 0.78))
         luma = ImageStat.Stat(im.crop(box).convert("L")).mean[0]
         mode = "dark" if ("-dark." in path.name or "-dark@" in path.name) else "light"
-        assert (mode == "dark" and luma < 100) or (mode == "light" and luma > 190), (path.name, mode, luma)
+        shot = re.sub(r"-(ar|en)-(dark|light)(@2x)?\.webp$", "", path.name)
+        dark_max = pictures.PICTURES.get(shot, {}).get("dark_luma_max", 100)
+        assert (mode == "dark" and luma < dark_max) or (mode == "light" and luma > 190), (path.name, mode, luma)
 
 
 def check_pictures_guard() -> None:

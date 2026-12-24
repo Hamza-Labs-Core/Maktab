@@ -1305,6 +1305,10 @@ html.theme-init #stage-img {
   align-items: center;
 }
 
+.feature-split.flip {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.92fr);
+}
+
 .feature-split.flip .feat-copy {
   order: 2;
 }
@@ -2196,6 +2200,7 @@ html.theme-init #stage-img {
 @media (max-width: 1080px) {
   .hero-grid,
   .feature-split,
+  .feature-split.flip,
   .web-callout,
   .spec-grid {
     grid-template-columns: 1fr;

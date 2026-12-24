@@ -5,7 +5,7 @@ These things do not work in this version of Shara2e7.
 ## Files
 
 - **Macros in the saved file.** A saved file does not hold them. See [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
-- **Saving in formats other than `.pptx`.** You can open `.pptx` and `.odp` files. You can save only `.pptx`.
+- **Saving in other formats.** You can open `.pptx` and `.odp` files. You can save only `.pptx`.
 - **Files over 32 MB.** They do not open.
 - **More than 512 slides.** Such a presentation opens for reading only.
 
@@ -24,7 +24,7 @@ These things do not work in this version of Shara2e7.
 
 - **Finding text on a slide that opened as a picture.** The search finds only its notes.
 - **Formatting speaker notes.** They are plain text.
-- **Letter spacing.** Text that has it keeps it.
+- **An exact letter spacing.** You can choose from five. Another one in the file stays as it is.
 
 ## Other
 

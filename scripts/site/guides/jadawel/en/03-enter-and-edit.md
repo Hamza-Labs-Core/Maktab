@@ -51,6 +51,19 @@ How the result behaves:
 
 Excel 2021 and later, and Excel for Microsoft 365, open these formulas the same way.
 
+## Look values up
+
+- `=XLOOKUP("Fig",A2:A20,C2:C20)`: finds Fig in column A and gives the value beside it in column C. It works across a row too.
+- `=VLOOKUP("Fig",A2:C20,3,FALSE)`: the same, with the number of the column. `=HLOOKUP("March",A1:M5,3,FALSE)` looks in the first row and goes down to the third.
+- `=LOOKUP(75,A2:A9,B2:B9)`: the last step that is not above 75, for example in a table of grades. Column A has to go from small to large.
+- `=LOOKUP(2,1/(A2:A99<>""),A2:A99)`: the last cell of a list that is not blank.
+- `=INDIRECT("'"&A1&"'!B2")`: cell B2 of the sheet whose name is in A1. Sheet names in Arabic work too.
+- `=SUM(OFFSET(B1,1,0,COUNT(B:B)))`: a total that grows with the list in column B.
+
+`INDIRECT` cannot read another workbook. Jadawel then keeps the result of the file, or shows `#UNKNOWN!` if there is none.
+
+Some functions say something about a cell. `=ISFORMULA(A1)` tells you whether A1 has a formula, `=FORMULATEXT(A1)` shows that formula, and `=SHEETS()` counts the sheets. `INFO`, and `CELL` with a word such as `"filename"`, depend on the computer that Excel runs on. Jadawel keeps the result of the file for them, or shows `#UNKNOWN!` if there is none.
+
 ## Totals with conditions
 
 These functions only use the rows where every condition is true. You can give up to 127 conditions.

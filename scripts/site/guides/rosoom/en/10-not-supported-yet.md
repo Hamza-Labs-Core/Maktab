@@ -13,4 +13,5 @@ Rosoom does not have these features in this version.
 - **Find and replace text in the diagram.**
 - **Edit the data stored with a shape.**
 - **A list of recent files.**
-- **Keep the formatting of every label you change.** See [What can be lost](02-open-and-save.md#what-can-be-lost).
+- **Change the words of a very long label with formatting.** Rosoom reads the first 4,096 bytes of its text. The label stays as it is in the file.
+- **Join or number the rows of a list inside a label.** The list can become plain rows. See [What can be lost](02-open-and-save.md#what-can-be-lost).
