@@ -25,6 +25,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | --- | --- |
 | <kbd>Enter</kbd> | New paragraph in the text, or the next line of a list |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | At the start of a line of a list: one level in, out |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | While you type in a cell of a table: next cell, previous cell. In the last cell: a new row |
 | <kbd>Alt+Shift+→</kbd>, <kbd>Alt+Shift+←</kbd> | Change the level of the selected lines of a list, not on a Mac |
 | <kbd>→</kbd>, <kbd>←</kbd> | Move the caret to that side, in Arabic text too, and on through the lines. The other arrow goes back the same way. In a table cell and in the text field of the inspector, one press can pass several letters where Arabic and Latin letters touch without a space |
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move the caret to the other side of a word or a number. On a Mac: <kbd>⌥</kbd> and the arrow |
@@ -36,7 +37,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | --- | --- |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
-| <kbd>Ctrl+C</kbd>, <kbd>Ctrl+X</kbd>, <kbd>Ctrl+V</kbd> | Copy, cut, paste the selected objects or slides |
+| <kbd>Ctrl+C</kbd>, <kbd>Ctrl+X</kbd>, <kbd>Ctrl+V</kbd> | Copy, cut, paste the selected objects or slides. Also paste cells from a spreadsheet |
 | <kbd>Ctrl+Shift+V</kbd> | Paste with the colors and font of the current slide |
 | <kbd>Ctrl+D</kbd> | Duplicate the selected objects or slides |
 | <kbd>Ctrl+A</kbd> | Select all the objects on the slide |

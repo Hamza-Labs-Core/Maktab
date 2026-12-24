@@ -33,6 +33,7 @@ WEBP_QUALITY = 95
 PICTURES: dict[str, dict] = {
     "nosos":           {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
     "nosos-report":    {"w": 1264, "h": 790, "always_ar": False, "closeup": False},
+    "nosos-styles":    {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
     "jadawel":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "jadawel-hijri":   {"w": 1440, "h": 900, "always_ar": False, "closeup": False},
     "jadawel-hijri-detail": {"w": 1316, "h": 716, "always_ar": False, "closeup": False},
@@ -171,6 +172,9 @@ def import_app_images(
                     if source is None or source.width < 2160 or source.width * 5 != source.height * 8:
                         raise ValueError(f"Expected a wide bilingual capture for {shot}-{lang}-{mode} at least 2160 pixels wide")
                     queue_pair(pending, shot, lang, mode, None, source, source.width // 2, source.width)
+                styles = getter((f"feature-styles-{lang}-{mode}.png",))
+                if styles is not None:
+                    queue_pair(pending, "nosos-styles", lang, mode, None, styles, max_w_1x=1280, max_w_2x=2560)
                 continue
             if app == "Wathaeq":
                 im_2x = getter((f"viewer-{lang}-{mode}@2x.png", f"retina-{lang}-{mode}.png"))

@@ -72,6 +72,17 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | --- | --- |
 | <kbd>Enter</kbd> | Keep the change and move down |
 | <kbd>Tab</kbd> | Keep the change and move to the next column |
+| Arrow keys after you type in a cell | Keep the text and go to the next cell on that side |
+| Arrow keys in a formula, where a cell can stand | Pick a cell |
+| <kbd>Shift</kbd> with an arrow, after you pick a cell | Pick more cells |
+| <kbd>Ctrl</kbd> with an arrow, while you pick cells | Go to the edge of the filled cells |
+| <kbd>Ctrl+Page Up</kbd>, <kbd>Ctrl+Page Down</kbd> in a formula | Pick cells on the sheet before or after |
+| <kbd>F2</kbd> | Switch the arrow keys between the cells and the text |
+
+When the arrow keys move through the text, which the status bar shows as **Edit**:
+
+| Keys | What it does |
+| --- | --- |
 | <kbd>←</kbd>, <kbd>→</kbd> | Move one character, to that side |
 | <kbd>Ctrl+←</kbd>, <kbd>Ctrl+→</kbd> | Move one word (<kbd>Option</kbd> on a Mac) |
 | <kbd>Home</kbd>, <kbd>End</kbd> | Go to the start or the end of the text. In Arabic text the start is on the right |

@@ -6,7 +6,7 @@
 2. Start typing. The text appears in the cell.
 3. Press <kbd>Enter</kbd>.
 
-Pressing <kbd>Enter</kbd> moves down one row. Pressing <kbd>Tab</kbd> moves to the next column. Hold <kbd>Shift</kbd> to go the other way.
+Pressing <kbd>Enter</kbd> moves down one row. Pressing <kbd>Tab</kbd> moves to the next column. Hold <kbd>Shift</kbd> to go the other way. An arrow key keeps what you typed too, and goes to the next cell on that side. With <kbd>Shift</kbd> it keeps the text and extends the selection. If a formula is not finished, the arrow key stays in the text.
 
 To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+Z</kbd> does the same: it drops everything you typed since you opened the cell.
 
@@ -16,10 +16,28 @@ To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+
 - Click in the formula bar. Change the text, then press <kbd>Enter</kbd>.
 - Click another cell. What you typed is kept.
 
+Here the arrow keys move through the text, and do not leave the cell. Press <kbd>F2</kbd> while you type to switch between the two. The status bar says **Enter** when the arrows go to the next cell, and **Edit** when they move through the text.
+
+## Pick the cells of a formula
+
+You do not have to type `B2` yourself. Type `=`, and then point at the cell:
+
+1. Type `=SUM(`.
+2. Click the first cell and drag to the last one. Or press an arrow key to go there, and hold <kbd>Shift</kbd> for more cells.
+3. Type `)` and press <kbd>Enter</kbd>.
+
+- This works wherever a cell can stand: after `=`, after a sign such as `+`, after `(` and between arguments. A dashed frame marks the cells, and the status bar says **Point**.
+- Another click or arrow takes a different cell. Typing a sign such as `+` keeps it, and you can pick the next one.
+- <kbd>Ctrl</kbd> with an arrow goes to the edge of the filled cells.
+- Click the header of a column or a row for all of it, as in `=SUM(B:B)`.
+- After <kbd>F2</kbd>, a double-click or a click in the formula bar, the mouse picks cells and the arrows move through the text. Press <kbd>F2</kbd> again to pick with the arrows.
+- For a cell of another sheet, click that sheet in the list, or press <kbd>Ctrl+Page Up</kbd> or <kbd>Ctrl+Page Down</kbd>. The formula stays open in the formula bar. Pick the cell there, and it gets the name of the sheet: `=Prices!B2`.
+- <kbd>Enter</kbd> keeps the formula and <kbd>Esc</kbd> drops it. Both bring you back to its cell. The status bar says which cell that is while you are on another sheet.
+
 ## What the text becomes
 
 - A number such as `42`, `3.5`, `1,000` or `5%` becomes a number. Arabic digits work too. If Jadawel cannot read the region of your computer, `1,500` stays text. See [Decimals with a comma](03-enter-and-edit.md#decimals-with-a-comma) for regions that write `1,5`.
-- `31/12/2026` becomes a date, with the day and the month in the order of your computer's region. `2026-12-31` and `31 Dec 2026` are the same everywhere. An impossible date, such as `30/2/2026`, stays text.
+- `31/12/2026` becomes a date, with the day and the month in the order of your computer's region. `2026-12-31` and `31 Dec 2026` are the same everywhere. An impossible date, such as `30/2/2026`, stays text. If your computer uses the Hijri calendar, `31/12/26` stays text too, so write the year with four digits. With another calendar that is not Gregorian, such as the Buddhist one, write the year first or the name of the month, and use the Gregorian year.
 - `8:30`, `20:30` or `8:30 pm` becomes a time. `30:00` is a number of hours: the cell shows them all, also if it showed a time of the day before. For a sum of hours, give the cell the number format `[h]:mm`. Otherwise it starts again at 0:00 after 24 hours.
 - A cell without a number format gets one that suits what you typed: `1,000` keeps its comma and `5%` its sign. Numbers with a comma show at most two decimals, so `1,234.567` shows `1,234.57`. The cell keeps the whole number.
 - A column grows if a number, a date or a time that you type does not fit in it. Decimals of a number without a format do not count, because they are rounded to the width. A width that you set yourself stays. See [Numbers in a narrow column](05-sheets-rows-and-columns.md#numbers-in-a-narrow-column).

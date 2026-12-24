@@ -35,6 +35,7 @@ The second row of the box has five options:
 - To change formulas, turn on **Look in formulas**. A formula that would no longer be valid stays as it was.
 - The result of a formula cannot be replaced. The box says how many cells stayed as they were.
 - A number, percentage or date changes only if it then shows exactly what you asked for. Otherwise it stays as it was.
+- A text can become a number or a date, as if you typed it: remove `SAR` from `SAR 1,500`. Phone numbers and codes, such as `0501234567` or `007`, stay text.
 - Rows hidden by a filter and hidden sheets are not changed.
 - A cell keeps its format, unless the new number needs another one. Replace `10` with `30` in a cell with 10:00, and it shows 30:00. A text with several fonts keeps them.
 

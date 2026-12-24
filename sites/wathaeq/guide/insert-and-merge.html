@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Insert and merge — Wathaeq guide</title>
-  <meta name="description" content="In Organize mode, open the inspector with Inspector. Use the section Insert &amp; Merge Documents to add pages from other files. Under PDF or image file…" />
+  <meta name="description" content="In Organize mode, open the inspector with Inspector. Use the section Insert &amp; Merge Documents to add pages from other files. To take only some pages of a…" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Insert and merge — Wathaeq guide" />
-  <meta property="og:description" content="In Organize mode, open the inspector with Inspector. Use the section Insert &amp; Merge Documents to add pages from other files. Under PDF or image file…" />
+  <meta property="og:description" content="In Organize mode, open the inspector with Inspector. Use the section Insert &amp; Merge Documents to add pages from other files. To take only some pages of a…" />
   <meta property="og:image" content="https://wathaeq.hamzalabs.dev/img/og-wathaeq-en.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -187,23 +187,27 @@
       </div>
       <div class="guide-main">
         <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="open-a-pdf">Open a PDF</a></li><li><a href="read-a-pdf">Read a PDF</a></li><li><a href="find-in-the-document">Find in the document</a></li><li><a href="select-and-organize-pages">Select and organize pages</a></li><li><a href="insert-and-merge" aria-current="page">Insert and merge</a></li><li><a href="crop-pages">Crop pages</a></li><li><a href="page-labels">Page labels</a></li><li><a href="watermark-and-bates-numbering">Watermark and Bates numbering</a></li><li><a href="save">Save</a></li><li><a href="export-pages-as-images">Export pages as images</a></li><li><a href="settings-and-themes">Settings and themes</a></li><li><a href="highlights-and-notes">Highlights and notes</a></li><li><a href="fill-in-a-form">Fill in a form</a></li><li><a href="sign-with-a-picture">Sign with a picture</a></li><li><a href="several-files">Several files</a></li><li><a href="page-numbers-and-headers">Page numbers and headers</a></li><li><a href="extract-and-split">Extract and split</a></li><li><a href="file-password">File password</a></li><li><a href="black-out">Black out for good</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">What is not supported yet</a></li><li><a href="fix-problems">Fix problems</a></li></ol></details>
-        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#insert-pages-from-another-file">Insert pages from another file</a></li><li class="toc-2"><a href="#merge-files-in-order">Merge files in order</a></li><li class="toc-2"><a href="#after-you-insert-or-merge">After you insert or merge</a></li></ul></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#insert-pages-from-another-file">Insert pages from another file</a></li><li class="toc-2"><a href="#drop-files-between-the-pages">Drop files between the pages</a></li><li class="toc-2"><a href="#merge-files-in-order">Merge files in order</a></li><li class="toc-2"><a href="#after-you-insert-or-merge">After you insert or merge</a></li></ul></details>
         <article class="guide-article">
           <p class="guide-crumb"><a href="./">Wathaeq guide</a></p>
 <h1 id="insert-and-merge">Insert and merge</h1>
 <p>In <strong>Organize mode</strong>, open the inspector with <strong>Inspector</strong>. Use the section <strong>Insert &amp; Merge Documents</strong> to add pages from other files.</p>
 <h2 id="insert-pages-from-another-file">Insert pages from another file <a class="guide-anchor" href="#insert-pages-from-another-file" aria-label="Link to this section: Insert pages from another file">#</a></h2>
-<ol><li>Under <strong>PDF or image file path…</strong>, type the path of a PDF, or of a picture in PNG, JPEG, WebP or TIFF format.</li><li>To take only some pages of a PDF, type them under <strong>Optional page range (e.g. 1-3)</strong>, like <code dir="ltr">1-3</code> or <code dir="ltr">2, 5</code>. Leave it empty for all pages.</li><li>Click <strong>Insert Here</strong>.</li></ol>
-<p>The pages go in front of the first selected page. With nothing selected, they go at the start. A picture becomes a page of its own, on A4 size.</p>
-<p>A page range works for PDF files only. You cannot insert or merge a PDF that needs a password to open.</p>
+<ol><li>To take only some pages of a PDF, type them under <strong>Optional page range (e.g. 1-3)</strong>, like <code dir="ltr">1-3</code> or <code dir="ltr">2, 5</code>. Leave it empty for all pages.</li><li>Click <strong>Choose Files to Insert</strong> and choose one or more files: PDFs, or pictures in PNG, JPEG, WebP or TIFF format.</li></ol>
+<p>The pages go in front of the first selected page. With nothing selected, they go at the start. A picture becomes a page of its own, on A4 size. Several files go in one after the other, in the order that the dialog of your system gives them. For an order of your own, use the merge queue below.</p>
+<p>You can type the path of a file instead of choosing it. Then click <strong>Insert Here</strong>.</p>
+<p>A page range works for one PDF file at a time. If one of several files cannot be read, none of them is inserted. You cannot insert or merge a PDF that needs a password to open.</p>
+<h2 id="drop-files-between-the-pages">Drop files between the pages <a class="guide-anchor" href="#drop-files-between-the-pages" aria-label="Link to this section: Drop files between the pages">#</a></h2>
+<ol><li>Drag one or more files from a folder onto the page cards. A line shows where the pages will go. Near the upper or lower edge, the cards scroll.</li><li>Let go.</li></ol>
+<p>Dragging files does not work on Linux with Wayland. Use <strong>Choose Files to Insert</strong> there.</p>
 <h2 id="merge-files-in-order">Merge files in order <a class="guide-anchor" href="#merge-files-in-order" aria-label="Link to this section: Merge files in order">#</a></h2>
-<ol><li>Type the path of a file, and a page range if you want.</li><li>Click <strong>Add to the merge queue</strong>. The file appears in a numbered list.</li><li>Repeat for every file. A file with a page range shows the number of pages it adds.</li><li>Put the list in order with <strong>Move up</strong>, <strong>Move down</strong>, or by dragging a row. Click <strong>Remove from the merge queue</strong> to take a file off.</li><li>Click <strong>Merge Queued In Order</strong>. The pages of all the files are added at the end of your document.</li></ol>
+<ol><li>Click <strong>Add to the merge queue</strong> and choose one or more files. They appear in a numbered list.</li><li>For some pages of a PDF only, type the page range first, and choose that one file.</li><li>Repeat for more files. A file with a page range shows the number of pages it adds.</li><li>Put the list in order with <strong>Move up</strong>, <strong>Move down</strong>, or by dragging a row. Click <strong>Remove from the merge queue</strong> to take a file off.</li><li>Click <strong>Merge Queued In Order</strong>. The pages of all the files are added at the end of your document.</li></ol>
 <h2 id="after-you-insert-or-merge">After you insert or merge <a class="guide-anchor" href="#after-you-insert-or-merge" aria-label="Link to this section: After you insert or merge">#</a></h2>
 <ul><li>The new pages are in the document, but not in a file yet. Save with <kbd>Ctrl+S</kbd>. See <a href="save">Save</a>.</li><li>Wathaeq never writes over a file that you inserted or merged. See <a href="save#where-the-file-goes">Save</a>.</li><li>You can undo an insert or a merge with <strong>Undo</strong>.</li></ul>
         </article>
         <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="select-and-organize-pages"><span>Previous</span><strong>Select and organize pages</strong></a><a class="guide-next" rel="next" href="crop-pages"><span>Next</span><strong>Crop pages</strong></a></nav>
       </div>
-      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#insert-pages-from-another-file">Insert pages from another file</a></li><li class="toc-2"><a href="#merge-files-in-order">Merge files in order</a></li><li class="toc-2"><a href="#after-you-insert-or-merge">After you insert or merge</a></li></ul></nav>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#insert-pages-from-another-file">Insert pages from another file</a></li><li class="toc-2"><a href="#drop-files-between-the-pages">Drop files between the pages</a></li><li class="toc-2"><a href="#merge-files-in-order">Merge files in order</a></li><li class="toc-2"><a href="#after-you-insert-or-merge">After you insert or merge</a></li></ul></nav>
     </div>
   </main>
 

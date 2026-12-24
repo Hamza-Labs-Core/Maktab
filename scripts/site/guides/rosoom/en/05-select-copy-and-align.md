@@ -101,7 +101,7 @@ To change them back:
 
 - Click a locked shape and choose **Unlock**. With the keyboard, press <kbd>Tab</kbd> until you reach it: what is locked comes last. Then press <kbd>Ctrl+Shift+L</kbd>.
 - With nothing selected, choose **Unlock all** or **Show hidden shapes**.
-- Click the <kbd>+</kbd> sign beside the name of a folded container, or select the container and choose **Unfold**. It gets its size back. The sign is on the screen only, not in prints or exported pictures. A locked container has it too, but opens only after you unlock it.
+- Click the <kbd>+</kbd> sign beside the name of a folded container, or select the container and choose **Unfold**. It gets its size back. The sign is on the screen only, not in prints or exported pictures, and it goes away when you zoom far out. A locked container has it too, but opens only after you unlock it.
 
 A container without **Fold** is marked in the file as one that does not fold. Pools that you drew with Rosoom before version 0.1.53 are, too.
 

@@ -7,7 +7,7 @@
 | المفاتيح | الإجراء |
 | --- | --- |
 | <kbd>→</kbd>، <kbd>←</kbd> | حرف واحد في اتجاه السهم |
-| <kbd>Ctrl+→</kbd>، <kbd>Ctrl+←</kbd> | كلمة واحدة |
+| <kbd>Ctrl+→</kbd>، <kbd>Ctrl+←</kbd> | كلمة واحدة. ويقف المؤشر في ويندوز ولينكس عند أول الكلمة |
 | <kbd>↑</kbd>، <kbd>↓</kbd> | سطر واحد |
 | <kbd>Home</kbd>، <kbd>End</kbd> | أول السطر أو آخره |
 | <kbd>Ctrl+Home</kbd>، <kbd>Ctrl+End</kbd> | بداية المستند أو نهايته |
@@ -34,6 +34,9 @@
 | <kbd>Ctrl+I</kbd> | مائل |
 | <kbd>Ctrl+U</kbd> | تسطير |
 | <kbd>Ctrl+D</kbd>، <kbd>Ctrl+Shift+F</kbd> | اختيار الخط |
+| <kbd>Ctrl+Alt+Shift+S</kbd> | اختيار نمط |
+| <kbd>Ctrl+Alt+1</kbd> إلى <kbd>Ctrl+Alt+6</kbd> | عنوان 1 إلى عنوان 6 |
+| <kbd>Ctrl+Alt+0</kbd> | نص عادي |
 | <kbd>Ctrl+]</kbd>، <kbd>Ctrl+[</kbd> | تكبير النص نقطة واحدة أو تصغيره |
 | <kbd>Ctrl+Shift+=</kbd> | مرتفع |
 | <kbd>Ctrl+=</kbd> | منخفض |
