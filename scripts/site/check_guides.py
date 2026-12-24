@@ -271,10 +271,40 @@ OVERFLOW_JS = r"""() => {
 }"""
 
 
+# Every box around a table: the keyboard reaches it, it has a name and shows the focus, and it scrolls only when
+# the table cannot be narrower.
+TABLES_JS = r"""() => [...document.querySelectorAll('.guide-article table')].flatMap(table => {
+  const box = table.parentElement, bad = [];
+  if (!box.matches('.guide-table[tabindex="0"][role="region"]')) return ['no box: ' + table.textContent.trim().slice(0, 40)];
+  const name = box.getAttribute('aria-label') || '';
+  const before = [...document.querySelectorAll('.guide-article :is(h1, h2, h3, h4, h5, h6)')]
+    .filter(h => h.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+  const title = before.cloneNode(true);
+  title.querySelectorAll('.guide-anchor').forEach(a => a.remove());
+  if (name.replace(/ \(\d+\)$/, '') !== title.textContent.trim()) bad.push('name: ' + name);
+  box.focus({preventScroll: true});
+  const style = getComputedStyle(box);
+  if (document.activeElement !== box || style.outlineStyle === 'none' || parseFloat(style.outlineWidth) < 2) bad.push('focus: ' + name);
+  box.blur();
+  if (box.scrollWidth > box.clientWidth) {
+    const width = table.offsetWidth;
+    table.style.width = '1px';
+    if (table.offsetWidth < width - 1) bad.push('scrolls too early: ' + name);
+    table.style.width = '';
+  }
+  // The name of a key stays in one piece.
+  for (const el of table.querySelectorAll(':is(th, td), :is(th, td) :not(kbd, kbd *)'))
+    if (getComputedStyle(el).whiteSpace.includes('nowrap')) { bad.push('words do not wrap: ' + name); break; }
+  return bad;
+})"""
+
+
 def check_browser(slug: str, folder: Path, shots: Path) -> list[tuple]:
     """Open every page of one guide. Each app runs in its own process. Returns the pages that are too wide."""
     from check import CONTRAST_JS, MOBILE_LAYOUT_JS, REPO, serve
     axe = Path(os.environ.get("AXE_PATH") or REPO / "node_modules/axe-core/axe.min.js")
+    if not axe.is_file():
+        print("No axe-core, so its accessibility rules are not checked:", slug, flush=True)
     guide = guides.load(slug)
     longest = max(guide.pages["en"], key=lambda p: len(p.sections())).slug
     server, base = serve(folder)
@@ -308,6 +338,7 @@ def check_browser(slug: str, folder: Path, shots: Path) -> list[tuple]:
                                 if slug == "nosos":
                                     page.screenshot(path=shots / f"guide-{name or 'contents'}-{lang}-{theme}-{size[0]}.png", animations="disabled")
                         assert not page.evaluate(MOBILE_LAYOUT_JS), where
+                        assert not (bad := page.evaluate(TABLES_JS)), (*where, bad)
                         for width in (size[0], *others):
                             page.set_viewport_size({"width": width, "height": size[1]})
                             if wide := page.evaluate(OVERFLOW_JS):

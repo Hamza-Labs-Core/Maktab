@@ -219,12 +219,12 @@
 <p>التاريخ في الجدول عدد أيام. إذا رأيت 46379 مكان التاريخ، فاختر تاريخًا من <strong>تنسيق الرقم</strong>.</p>
 <ul><li><code dir="ltr">=DATEDIF(A1,TODAY(),&quot;y&quot;)</code>: العمر بالسنوات الكاملة. و<code dir="ltr">&quot;m&quot;</code> للأشهر و<code dir="ltr">&quot;d&quot;</code> للأيام.</li><li><code dir="ltr">=EDATE(A1,3)</code>: اليوم نفسه بعد ثلاثة أشهر. و<code dir="ltr">=EOMONTH(A1,0)</code> آخر يوم في الشهر.</li><li><code dir="ltr">=WEEKDAY(A1)</code>: رقم اليوم في الأسبوع، من 1 للأحد إلى 7 للسبت.</li><li><code dir="ltr">=WEEKNUM(A1)</code>: رقم الأسبوع في السنة، والأسبوع يبدأ يوم الأحد. أما <code dir="ltr">=ISOWEEKNUM(A1)</code> فيبدأ أسبوعها يوم الإثنين.</li><li><code dir="ltr">=TIME(18,30,0)</code> تكوّن وقتًا، وتستخرج <code dir="ltr">=HOUR(A1)</code> و<code dir="ltr">=MINUTE(A1)</code> و<code dir="ltr">=SECOND(A1)</code> الساعة والدقيقة والثانية.</li><li><code dir="ltr">=DATEVALUE(&quot;2026-12-23&quot;)</code> و<code dir="ltr">=TIMEVALUE(&quot;18:30&quot;)</code> تحوّلان النص إلى تاريخ أو وقت.</li><li><code dir="ltr">=YEARFRAC(A1,B1)</code> و<code dir="ltr">=DAYS360(A1,B1)</code> تحسبان المدة لحساب الفوائد.</li></ul>
 <p>تعدّ <code dir="ltr">=NETWORKDAYS(A1,B1)</code> أيام العمل بين تاريخين، وتعطي <code dir="ltr">=WORKDAY(A1,10)</code> التاريخ بعد عشرة أيام عمل. والعطلة فيهما السبت والأحد. إذا كانت عطلتك غير ذلك، فاستخدم الدالتين المنتهيتين بـ<code dir="ltr">.INTL</code> مع رقم العطلة:</p>
-<div class="guide-table"><table><thead><tr><th scope="col">العطلة</th><th scope="col">الرقم</th><th scope="col">مثال</th></tr></thead><tbody>
-<tr><td>الجمعة والسبت</td><td>7</td><td><code dir="ltr">=NETWORKDAYS.INTL(A1,B1,7)</code></td></tr>
-<tr><td>الخميس والجمعة</td><td>6</td><td><code dir="ltr">=WORKDAY.INTL(A1,10,6)</code></td></tr>
-<tr><td>السبت والأحد</td><td>1</td><td><code dir="ltr">=NETWORKDAYS.INTL(A1,B1,1)</code></td></tr>
-<tr><td>الجمعة فقط</td><td>16</td><td><code dir="ltr">=NETWORKDAYS.INTL(A1,B1,16)</code></td></tr>
-<tr><td>الأحد فقط</td><td>11</td><td><code dir="ltr">=WORKDAY.INTL(A1,10,11)</code></td></tr>
+<div class="guide-table" tabindex="0" role="region" aria-label="التواريخ والأوقات وأيام العمل"><table><thead><tr><th scope="col">العطلة</th><th scope="col">الرقم</th><th scope="col">مثال</th></tr></thead><tbody>
+<tr><td>الجمعة والسبت</td><td>7</td><td><code dir="ltr">=NETWORKDAYS.INTL(<wbr />A1,<wbr />B1,<wbr />7)</code></td></tr>
+<tr><td>الخميس والجمعة</td><td>6</td><td><code dir="ltr">=WORKDAY.INTL(<wbr />A1,<wbr />10,<wbr />6)</code></td></tr>
+<tr><td>السبت والأحد</td><td>1</td><td><code dir="ltr">=NETWORKDAYS.INTL(<wbr />A1,<wbr />B1,<wbr />1)</code></td></tr>
+<tr><td>الجمعة فقط</td><td>16</td><td><code dir="ltr">=NETWORKDAYS.INTL(<wbr />A1,<wbr />B1,<wbr />16)</code></td></tr>
+<tr><td>الأحد فقط</td><td>11</td><td><code dir="ltr">=WORKDAY.INTL(<wbr />A1,<wbr />10,<wbr />11)</code></td></tr>
 </tbody></table></div>
 <p>ولاستثناء الإجازات أيضًا، اكتب تواريخها في خلايا وأضفها في آخر الصيغة: <code dir="ltr">=NETWORKDAYS.INTL(A1,B1,7,E1:E9)</code>.</p>
 <p>انتبه إلى ما يلي:</p>

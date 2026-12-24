@@ -394,12 +394,18 @@ class Renderer:
             raise GuideError(f"{self.guide.slug}: {self.lang}/{self.page.file}: markup is not closed in: {raw.strip()[:80]}")
         return self.text(raw)
 
+    def cell(self, source: str) -> str:
+        """A formula in a table may go on in the next line after a bracket or a comma. Its text stays the same."""
+        return re.sub(r"(<code[^>]*>)([^<]*\([^<]*)(?=</code>)",
+                      lambda m: m[1] + re.sub(r"([(,;])(?=.)", r"\1<wbr />", m[2]), self.inline(source))
+
     def blocks(self, nodes: list[tuple], heads) -> str:
         out = []
         for node in nodes:
             kind = node[0]
             if kind == "h":
                 level, anchor, text = next(heads)
+                self.heading, self.tables = text, 0
                 label = escape(TEXT[self.lang]["anchor"].format(text))
                 mark = f' <a class="guide-anchor" href="#{escape(anchor)}" aria-label="{label}">#</a>' if level > 1 else ""
                 out.append(f'<h{level} id="{escape(anchor)}">{self.inline(node[2])}{mark}</h{level}>')
@@ -424,9 +430,12 @@ class Renderer:
                     items.append(f"<li>{lead}{self.blocks(item, heads)}</li>")
                 out.append(f"<{tag}{start}>{''.join(items)}</{tag}>")
             elif kind == "table":
-                head = "".join(f'<th scope="col">{self.inline(c)}</th>' for c in node[1])
-                rows = "".join("<tr>" + "".join(f"<td>{self.inline(c)}</td>" for c in row) + "</tr>\n" for row in node[2])
-                out.append(f'<div class="guide-table"><table><thead><tr>{head}</tr></thead><tbody>\n{rows}</tbody></table></div>')
+                head = "".join(f'<th scope="col">{self.cell(c)}</th>' for c in node[1])
+                rows = "".join("<tr>" + "".join(f"<td>{self.cell(c)}</td>" for c in row) + "</tr>\n" for row in node[2])
+                # The box can scroll sideways, so the keyboard must reach it, and it needs a name.
+                self.tables += 1
+                label = escape(self.heading + (f" ({self.tables})" if self.tables > 1 else ""))
+                out.append(f'<div class="guide-table" tabindex="0" role="region" aria-label="{label}"><table><thead><tr>{head}</tr></thead><tbody>\n{rows}</tbody></table></div>')
         return "\n".join(out)
 
     def body(self) -> str:
