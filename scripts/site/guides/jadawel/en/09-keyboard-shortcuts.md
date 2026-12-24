@@ -13,6 +13,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+O</kbd> | Open files |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
+| <kbd>F5</kbd> or <kbd>Ctrl+G</kbd> | Go to a cell, a name, a table or a sheet |
 | <kbd>Ctrl+F</kbd> | Find in sheet |
 | <kbd>Ctrl+H</kbd> | Find and replace |
 | <kbd>Ctrl+Shift+L</kbd> | Sort and filter |

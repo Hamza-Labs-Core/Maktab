@@ -4,6 +4,7 @@ Rosoom does not have these features in this version.
 
 - **Save as another file type.** Saving writes `.drawio` only. SVG and PNG are for export. See [Open and save](02-open-and-save.md).
 - **Edit or save a view-only drawing.** SVG files, Visio drawings and some `.drawio` files open to look at only. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).
+- **Show everything in a Visio drawing.** Theme colors are not shown yet: shapes that take their color from a theme are white, with dark text. Patterns, gradients and text with several formats look simpler than in Visio. Pictures in EMF or WMF format, objects of other programs and ink are not shown.
 - **Open FODG files** (`.fodg`). The **Open** dialog does not offer them.
 - **Print, or export to PDF.**
 - **Open a file larger than 80 MB, or make more than 64 pages.**
