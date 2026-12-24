@@ -10,7 +10,7 @@
 
 - Type to replace a selection, or to add text at the caret.
 - <kbd>Enter</kbd> starts a new paragraph.
-- <kbd>Backspace</kbd> and <kbd>Delete</kbd> remove one character. At the start of a list item, <kbd>Backspace</kbd> removes the list from the paragraph and keeps its text.
+- <kbd>Backspace</kbd> and <kbd>Delete</kbd> remove one character. The last character of a field, such as a cross-reference, is selected first, because the field goes with it. The next press deletes both. If you type over the selected character, your text replaces the field. At the start of a list item, <kbd>Backspace</kbd> removes the list from the paragraph and keeps its text.
 - <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between the cells of a table. Outside a table they go to the next or the previous paragraph. They do not type a tab.
 - <kbd>Enter</kbd> inside a table adds a paragraph after the table.
 - <kbd>Ctrl+X</kbd>, <kbd>Ctrl+C</kbd> and <kbd>Ctrl+V</kbd> cut, copy and paste text. Copy puts plain text on the clipboard.

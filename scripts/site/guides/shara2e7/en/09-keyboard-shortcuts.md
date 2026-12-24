@@ -16,7 +16,10 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl</kbd> + arrow | Move the selected object by 1 pixel |
 | <kbd>Alt</kbd> + arrow | Go to the next cell of the selected table |
 | <kbd>Shift</kbd> + click | Add an object to the selection, or choose cells of a table up to this one |
-| <kbd>Delete</kbd> | Delete the selected object |
+| <kbd>Delete</kbd> | Delete the selected object or guide |
+| <kbd>Alt+F9</kbd> | Show or hide the guides |
+| <kbd>Shift+F9</kbd> | Show or hide the grid |
+| <kbd>Alt+Shift+F9</kbd> | Show or hide the ruler |
 | <kbd>Esc</kbd> | Finish typing on the slide or cropping, or close a dialog |
 
 ## Text

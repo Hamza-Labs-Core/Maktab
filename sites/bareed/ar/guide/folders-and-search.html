@@ -211,11 +211,14 @@
 <ol><li>اضغط <kbd>Ctrl+E</kbd> أو <kbd>F3</kbd>، أو انقر على مربع البحث في شريط العنوان.</li><li>اكتب كلمات البحث. يجب أن ترد كل كلمة في الموضوع أو اسم المرسِل أو العنوان أو نص الرسالة.</li><li>اضغط <kbd>Esc</kbd> للخروج من البحث.</li></ol>
 <p>يبحث بريد في الرسائل الموجودة على هذا الجهاز. والرسائل التي لم ينزّلها بعد لا تظهر في النتائج.</p>
 <p>لتضييق البحث، اختر <strong>عوامل تصفية البحث</strong> فوق القائمة:</p>
-<ul><li><strong>البحث في</strong>: <strong>هذا المجلد</strong> أو <strong>كل المجلدات</strong>.</li><li><strong>تاريخ الاستلام</strong>: <strong>في أي وقت</strong> أو <strong>اليوم</strong> أو <strong>آخر 7 أيام</strong> أو <strong>آخر 30 يوماً</strong> أو <strong>هذا العام</strong> أو <strong>تواريخ مخصصة</strong>.</li><li><strong>غير مقروءة</strong> و<strong>بعلامة</strong> و<strong>المرفقات</strong> تعرض هذه الرسائل فقط.</li><li><strong>من:</strong> و<strong>إلى:</strong> و<strong>الموضوع:</strong> تبدأ عبارة في مربع البحث.</li></ul>
+<ul><li><strong>البحث في</strong>: <strong>هذا المجلد</strong> أو <strong>كل المجلدات</strong>.</li><li><strong>تاريخ الاستلام</strong>: <strong>في أي وقت</strong> أو <strong>اليوم</strong> أو <strong>آخر 7 أيام</strong> أو <strong>آخر 30 يوماً</strong> أو <strong>هذا العام</strong> أو <strong>تواريخ مخصصة</strong>.</li><li><strong>غير مقروءة</strong> و<strong>بعلامة</strong> و<strong>المرفقات</strong> تعرض هذه الرسائل فقط.</li><li><strong>مهمة</strong> تعرض الرسائل المرسلة بأهمية عالية. و<strong>مرسلة إليّ</strong> تعرض الرسائل التي يرد عنوانك، أو أي عنوان آخر للحساب نفسه، في خانة «إلى» فيها.</li><li>وهناك حقول للمرسِل والمستلم والموضوع والمجلد والفئة وأول يوم وآخر يوم.</li></ul>
+<p>يظهر كل عامل تصفية مفعّل في بطاقة صغيرة فوق القائمة. انقر على البطاقة لإزالته، أو اختر <strong>مسح عوامل التصفية</strong>.</p>
+<p>أثناء الكتابة يقترح بريد أشخاصًا وعمليات بحثك الأخيرة في هذا الحساب. تبقى قائمة البحث على هذا الجهاز. انقر على علامة × بجانب بحث لنسيانه، أو اختر <strong>مسح عمليات البحث الأخيرة</strong>.</p>
+<p>انقر بزر الفأرة الأيمن على رسالة واختر <strong>البحث عن رسائل هذا المرسِل</strong> أو <strong>البحث عن الرسائل ذات الصلة</strong> للبحث في كل المجلدات.</p>
 <h3 id="عبارات-يمكنك-كتابتها">عبارات يمكنك كتابتها <a class="guide-anchor" href="#عبارات-يمكنك-كتابتها" aria-label="رابط هذا القسم: عبارات يمكنك كتابتها">#</a></h3>
 <div class="guide-table" tabindex="0" role="region" aria-label="عبارات يمكنك كتابتها"><table><thead><tr><th scope="col">العبارة</th><th scope="col">تجد الرسائل التي ...</th></tr></thead><tbody>
 <tr><td><code dir="ltr">from:</code></td><td>يطابقها المرسِل</td></tr>
-<tr><td><code dir="ltr">to:</code></td><td>يطابقها أحد المستلمين في «إلى»</td></tr>
+<tr><td><code dir="ltr">to:</code></td><td>يطابقها أحد المستلمين في «إلى». و<code dir="ltr">to:me</code> تعني أي عنوان لهذا الحساب</td></tr>
 <tr><td><code dir="ltr">cc:</code></td><td>يطابقها أحد المستلمين في «نسخة»</td></tr>
 <tr><td><code dir="ltr">subject:</code></td><td>يطابقها الموضوع</td></tr>
 <tr><td><code dir="ltr">body:</code></td><td>يطابقها نص الرسالة</td></tr>
@@ -223,8 +226,11 @@
 <tr><td><code dir="ltr">has:attachment</code></td><td>فيها مرفقات</td></tr>
 <tr><td><code dir="ltr">is:unread</code> أو <code dir="ltr">is:read</code></td><td>غير مقروءة، أو مقروءة</td></tr>
 <tr><td><code dir="ltr">is:flagged</code></td><td>عليها علامة</td></tr>
+<tr><td><code dir="ltr">is:important</code></td><td>أُرسلت بأهمية عالية</td></tr>
+<tr><td><code dir="ltr">folder:</code></td><td>موجودة في مجلد بهذا الاسم</td></tr>
 <tr><td><code dir="ltr">before:</code> و<code dir="ltr">after:</code></td><td>وصلت قبل تاريخ ما، أو فيه وبعده، مثل <code dir="ltr">2026-12-01</code></td></tr>
 </tbody></table></div>
+<p>العنوان الكامل، مثل <code dir="ltr">from:ann@example.com</code>، يجد ذلك العنوان وحده. أما جزء منه فيجد كل عنوان يحتوي عليه.</p>
 <p>ضع الكلمات بين علامتي اقتباس مزدوجتين للبحث عنها متتالية، مثل <code dir="ltr">subject:&quot;التقرير السنوي&quot;</code>.</p>
 <p>لا يفرّق البحث بين الكلمة المشكولة وغير المشكولة، ولا بين صور الألف، ولا بين الياء والألف المقصورة، ولا بين التاء المربوطة والهاء. ويمكنك كتابة الأرقام بالشكل ٠١٢٣ أيضًا.</p>
 <p>البحث في البريد الوارد يشمل <strong>المركَّز</strong> و<strong>أخرى</strong>. ويختفي التبويبان أثناء البحث.</p>

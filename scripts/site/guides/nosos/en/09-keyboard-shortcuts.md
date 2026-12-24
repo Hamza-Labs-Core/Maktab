@@ -18,6 +18,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Enter</kbd> | New paragraph |
 | <kbd>Ctrl+Enter</kbd> | Page break |
 | <kbd>Backspace</kbd>, <kbd>Delete</kbd> | Delete one character |
+| <kbd>Ctrl+Backspace</kbd>, <kbd>Ctrl+Delete</kbd> | Delete a word, before the caret or after it. On a Mac: <kbd>Option</kbd> with the same keys. A picture, a note mark or a field is selected first, and the next press deletes it |
 | <kbd>Ctrl+A</kbd> | Select all |
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+C</kbd> | Copy |

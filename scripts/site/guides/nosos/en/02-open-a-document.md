@@ -19,12 +19,21 @@ Press <kbd>Ctrl+N</kbd>, or click **File** and then **New document**. The blank 
 
 - Click a file to open it. You can also type part of its name in the command field.
 - Click the pin beside a file to keep it at the top of the list. Click it again to let it go.
-- If a file is no longer there, Nosos says so and asks whether to take it off the list.
+- **Not found** beside a file means that it is no longer at its place, or that its drive is not connected. If you choose it, Nosos asks whether to take it off the list.
 - **Clear list** forgets every file except the pinned ones. The files themselves are not touched.
 
 With the keyboard, choose a file with <kbd>↑</kbd> and <kbd>↓</kbd> and press <kbd>Enter</kbd>. The arrow towards the pin and then <kbd>Enter</kbd> pins the file. <kbd>Delete</kbd> takes it off the list.
 
+A file in the system's folder for temporary files, such as one you open straight from a ZIP file, is not listed, because it is soon gone. Neither is an attachment you open from Outlook on Windows.
+
 The list holds the paths of the files and nothing from inside them. It stays on this computer, in the data folder of Nosos.
+
+## When a file takes a while
+
+A network drive or a sleeping disk can take a minute to answer. Until then a line at the bottom of the window names the file that is opening, and you can go on working.
+
+- Click the cross in that line, **Stop waiting**, if you no longer want the file. A new document stops the wait too.
+- If a box such as **Paragraph** is open when the drive answers, the file opens after you close the box. What you typed in it stays.
 
 ## Where the file opens
 

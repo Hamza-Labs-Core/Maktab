@@ -51,6 +51,26 @@ The swatches are **Black**, **Gray**, **Blue**, **Purple**, **Green**, **Orange*
 
 A rounded rectangle has **Corner radius**. Type a number and press <kbd>Enter</kbd>.
 
+## Styles
+
+The style is the whole look: colors, line, letters, shadow and arrowheads. The buttons are under **Style**, at the end of the inspector.
+
+- **Copy style** (<kbd>Ctrl+Shift+C</kbd>) takes the style of the selected shape or connector. What is on the clipboard stays there.
+- **Paste style** (<kbd>Ctrl+Shift+V</kbd>) gives it to everything that is selected. You can paste it as often as you like, also after you open another drawing in the same window.
+- **Clear formatting** makes the selection look like new shapes and connectors, also inside the labels.
+- **Set as default style** (<kbd>Ctrl+Shift+D</kbd>) gives the style to the shapes or connectors you add next. Shapes, text boxes and connectors each have their own. It holds until you open another drawing or close the window.
+- **Clear default style** (<kbd>Ctrl+Shift+R</kbd>) goes back to the look of Rosoom.
+
+Text, the formatting of single words in it, its direction, the kind of shape and the way a connector runs stay as they are. Between a shape and a connector go the letters, the color, the width and the dash of the line. Text boxes, pictures and icons take only the letters from a shape. Locked shapes do not change. If the style of a shape would become too long, that shape stays as it was and Rosoom tells you.
+
+**Copy style** and **Paste style** are also in the menu of the right mouse button.
+
+### Edit a style as text
+
+If you know draw.io, press <kbd>Ctrl+E</kbd> or choose **Edit style** to change the style of one shape or connector as text, such as `rounded=1;fillColor=#FFCCCC;`. Press <kbd>Ctrl+Enter</kbd> or **Apply** to use it. If a part is wrong, Rosoom names it and changes nothing. A part Rosoom does not know stays in the file for draw.io.
+
+Pictures, icons and groups have no style to edit as text.
+
 ## Several shapes selected
 
 With two or more shapes selected, the inspector shows **N shapes selected**, **Selection position** and **Shared dimensions**. You can set the line color and everything under **Text** for all of them at once, but not the fill.

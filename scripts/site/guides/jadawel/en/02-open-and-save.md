@@ -101,7 +101,7 @@ Export writes a file and leaves the saved state of the workbook as it was.
 
 ## Close with unsaved changes
 
-When you close the window with changes that are not saved, Jadawel asks: “Discard unsaved changes?” Choose **Discard changes** to close, or **Cancel** to go back.
+When you close the window with changes that are not saved, Jadawel asks: “Discard unsaved changes?” and says what would be lost. Choose **Discard changes** to close, or **Cancel** to go back.
 
 ## A file does not open
 

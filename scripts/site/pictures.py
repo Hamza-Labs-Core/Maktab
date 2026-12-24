@@ -210,10 +210,14 @@ def import_app_images(
                 if compact is None or compact.size != (2048, 1400):
                     raise ValueError(f"Missing 2x compact Rosoom window for {lang}-{mode}")
                 queue_pair(pending, "rosoom-compact", lang, mode, None, compact, 1024, 2048)
-                tables = getter((f"editor-{lang}-tables-{mode}@2x.png",))
-                if tables is None or tables.size != (2880, 1800):
-                    raise ValueError(f"Missing 2x Rosoom tables for {lang}-{mode}")
-                queue_pair(pending, "rosoom-tables", lang, mode, None, tables)
+                # The tables of a shop fill the page. The older sample is mostly empty canvas.
+                tables = getter((f"editor-{lang}-shop-{mode}@2x.png",))
+                if tables is None:
+                    print("  no capture of the shop tables: keeping the present rosoom-tables")
+                elif tables.size != (2880, 1800):
+                    raise ValueError(f"Expected a 2x capture of the Rosoom tables for {lang}-{mode}")
+                else:
+                    queue_pair(pending, "rosoom-tables", lang, mode, None, tables)
                 if include_rosoom_detail:
                     detail = getter((f"editor-{lang}-detail-{mode}@2x.png",))
                     if detail is None or detail.size != (2880, 1800):

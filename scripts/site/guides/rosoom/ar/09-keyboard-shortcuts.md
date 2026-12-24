@@ -28,6 +28,9 @@
 | <kbd>Ctrl+A</kbd> | تحديد الكل |
 | <kbd>Ctrl+Shift+E</kbd> | تحديد كل الموصلات |
 | <kbd>Ctrl+Shift+L</kbd> | قفل التحديد أو إلغاء قفله |
+| <kbd>Ctrl+Shift+C</kbd>، <kbd>Ctrl+Shift+V</kbd> | نسخ النمط، لصق النمط |
+| <kbd>Ctrl+Shift+D</kbd>، <kbd>Ctrl+Shift+R</kbd> | جعل النمط افتراضيًا، إلغاء النمط الافتراضي |
+| <kbd>Ctrl+E</kbd> | تحرير النمط كنص، و<kbd>Ctrl+Enter</kbd> لتطبيقه |
 | <kbd>Ctrl+Home</kbd>، <kbd>Ctrl+End</kbd> | طي الحاوية المحددة أو توسيعها |
 | <kbd>Shift+F10</kbd> | فتح قائمة التحديد |
 | <kbd>F6</kbd> أو <kbd>Alt+U</kbd> | الانتقال إلى شريط التحديث إذا كان ظاهرًا |

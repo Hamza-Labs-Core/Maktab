@@ -118,7 +118,7 @@ Click the line. The inspector shows its properties.
 - Under **Arrowheads**, click **Start** or **End** and choose one of 35 heads. The numbers beside them set their size.
 - Under **Line**, pick a color and a kind of dash, and type a **Width** and an **Opacity %**.
 
-The next connector you draw looks like the last one you changed.
+The next connector you draw looks like the last one you changed, unless you [set a default style](04-change-properties.md#styles).
 
 ### Several connectors at once
 
