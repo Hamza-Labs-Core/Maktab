@@ -1,18 +1,35 @@
 # Settings and themes
 
-Shara2e7 has no settings window. Its choices are in the title bar and the status bar.
+Language, theme and dark page are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open.
+
+## Open Settings
+
+- Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>.
+- Or click **File** and then **Settings**.
+- Or press <kbd>Ctrl+K</kbd>, type **Settings** and press <kbd>Enter</kbd>.
+
+A choice applies at once. You do not have to save it.
 
 ## Language
 
-Shara2e7 opens in Arabic every time. It does not remember your choice. Click **اللغة** (Language) in the title bar to switch to English, and **Language** to switch back. One click changes the whole interface.
+Choose Arabic, English or **Same as system**, the language of your computer. Until you choose, Shara2e7 follows the system.
 
 The language of the interface does not change the direction of a paragraph. Set that with **Text right to left** or **Text left to right** in the **More** row.
 
 ## Light and dark theme
 
-Click **Appearance** in the title bar to switch between the light and the dark theme. Shara2e7 does not remember this choice. It starts in the light theme.
+Choose light, dark or **Same as system**. Until you choose, Shara2e7 follows the system.
 
-In the dark theme, a slide that has no background of its own appears on a dark page while you edit, and so does its thumbnail in the slides pane. The dark page is on from the start. Slides with a background keep their colors. To see the page and the thumbnails in white, click **White page** in the toolbar or press <kbd>Ctrl+Shift+9</kbd>. **Dark page** brings it back. Shara2e7 remembers this choice.
+The command field also has **Switch dark and light appearance** and **التبديل إلى العربية** (switch to Arabic).
+
+## Dark page
+
+In the dark theme, a slide that has no background of its own appears on a dark page while you edit, and so does its thumbnail in the slides pane. Slides with a background keep their colors.
+
+1. For a white page, click **White page** in the toolbar, or press <kbd>Ctrl+Shift+9</kbd>. The button changes to **Dark page**.
+2. To choose the color, open Settings. Choose **Graphite**, **Slate** or **Warm charcoal**.
+
+Both choices are for all Maktab apps that use the shared Settings.
 
 The dark page is only for editing. The show, saved files and exports always use the real colors, and so does the preview of the next slide in the presenter view.
 

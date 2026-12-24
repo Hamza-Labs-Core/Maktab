@@ -63,4 +63,4 @@ An empty window opens and a line names the file. Check that the file is a `.pptx
 Click **Close** in the title bar.
 
 - With no changes, the window closes at once. Nothing is saved and nothing is asked.
-- With unsaved changes, a box asks **Discard unsaved changes?** Click **Discard changes** to close without saving, or **Cancel** to stay. To save first, click **Cancel**, then press <kbd>Ctrl+S</kbd>. See [Save and export](07-save-and-export.md#save-and-export).
+- With unsaved changes, a box asks **Discard unsaved changes?** Click **Discard changes** to close without saving, or **Cancel** to stay. To save first, click **Cancel**, then press <kbd>Ctrl+S</kbd>. See [Save and export](07-save-and-export.md).

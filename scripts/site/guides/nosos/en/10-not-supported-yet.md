@@ -20,7 +20,7 @@ These things do not work in this version of Nosos.
 
 - **Tables of another size.** **Insert table** adds a table with 2 rows and 2 columns.
 - **Lists inside a table cell.** Text in a cell can have any other formatting. A style, an alignment or a direction reaches one paragraph of the cell at a time.
-- **A cell that holds a picture, a note or a comment.** Its text cannot be changed here.
+- **A new paragraph inside a table cell.** You can type in every paragraph a cell has. Enter goes on below the table.
 
 ## Page
 
@@ -29,4 +29,4 @@ These things do not work in this version of Nosos.
 
 ## Other
 
-- **Printing.** Nosos has no Print command. See [Export](07-export.md#export) for the files you can make.
+- **Printing.** Nosos has no Print command. See [Export](07-export.md) for the files you can make.

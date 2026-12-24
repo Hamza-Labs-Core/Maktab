@@ -9,7 +9,7 @@ Select a shape or a connector. The inspector shows its properties. If nothing is
 - Choose **Label left to right** or **Label right to left** under **Direction** to set the reading direction of the text.
 - Some shapes have a second line. Type it under **Subtitle**.
 
-Labels update as you type.
+Labels update as you type. If a label is taller than its field, turn the mouse wheel over the field to see the rest.
 
 The boxes of a class diagram from draw.io have lines between the name, the fields and the methods. To change a row, change its text in the label. To add a row, press <kbd>Shift+Enter</kbd> at the end of the row above it. To remove one, delete its text and its line break. The lines stay, and move with the rows.
 

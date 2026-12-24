@@ -1,16 +1,28 @@
 # Settings and themes
 
+Language, theme and dark page are in Settings. They are one choice for all Maktab apps: change them in one app, and the others follow within a moment, also those that are open.
+
+## Open Settings
+
+- Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>.
+- Or press <kbd>Alt+Q</kbd>, type **Settings**, and press <kbd>Enter</kbd>.
+- On a Mac, you can also choose **Settings** from the Nosos menu.
+
+A choice applies at once. You do not have to save it.
+
 ## Language
 
-Click **Language** in the title bar to switch between English and Arabic. In Arabic, the button is called **اللغة**. One click changes the whole interface.
-
-Nosos does not remember this choice. Each time you start it, it uses the language of your system: Arabic, or English for any other language.
+Choose Arabic, English or **Same as system**, the language of your computer. Until you choose, Nosos follows the system.
 
 A new document that is still blank turns with the interface. Once you have typed in it, or in a file you opened, the language of the interface does not change the direction of a paragraph. Set that with **Right to left** or **Left to right** in the ribbon.
 
+To open one window in another language, add `--lang=ar` or `--lang=en` when you start Nosos from a terminal. It applies to that window only, and is not kept.
+
 ## Light and dark theme
 
-Click **Appearance** in the title bar to switch between the light and the dark theme. Nosos does not remember this choice either. It starts in the light theme.
+Choose light, dark or **Same as system**. Until you choose, Nosos follows the system.
+
+The command field also has **Light theme** or **Dark theme**, and a command that switches the language.
 
 ## Dark page
 
@@ -20,7 +32,7 @@ The dark page is available in the dark theme only.
 - Click **White page** in the title bar, or press <kbd>Ctrl+Shift+9</kbd>, to go back to white. The button changes to **Dark page**. Click it again for the dark page.
 - To choose another shade, click **Page view** next to it. Choose **White**, **Graphite**, **Slate** or **Warm charcoal**.
 
-Nosos remembers the shade you chose.
+The same choice is in Settings, for all Maktab apps.
 
 The dark page is for the screen only. Text colors are lightened so that you can read them. Pictures do not change. What you save, export or copy keeps the colors of the file.
 
@@ -35,4 +47,4 @@ The command **Author name for tracked changes…** sets the name shown with the 
 
 ## About Nosos
 
-Click **About Nosos** in the **More** row to see the version. The box shows the license and a notice about Slint. **Word list licenses** shows where the dictionaries come from. Click **Close**.
+Click **About Nosos** in the **More** row to see the version. The box shows the license and a notice about Slint. **Third-party licenses** shows where the dictionaries and some of the icons come from. Click **Close**.

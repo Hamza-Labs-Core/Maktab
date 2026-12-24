@@ -75,6 +75,20 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Shift</kbd> + drag a handle | Resize with the proportions kept, or freed when they are locked |
 | <kbd>Shift</kbd> + click | Add a shape to the selection, or take it out |
 
+## In a table
+
+| Keys | What it does |
+| --- | --- |
+| <kbd>Enter</kbd> | Go into the selected table or row. In a cell, write in it |
+| <kbd>Esc</kbd> | Go back from the cell to the row, and from the row to the table |
+| Any letter | Write in the selected cell |
+| Arrow keys | Go to the next cell. With a row selected, <kbd>↑</kbd> and <kbd>↓</kbd> move the row |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Go to the next or the previous row or cell |
+| <kbd>Ctrl+Enter</kbd> | Add a row below |
+| <kbd>Ctrl+D</kbd> | Copy the row to the place below it |
+| <kbd>Ctrl+V</kbd> | Paste a copied row below the selected one. In a cell, paste the copied text |
+| <kbd>Delete</kbd> | Delete the selected row. In a cell, clear the cell |
+
 ## In the File menu
 
 | Keys | What it does |

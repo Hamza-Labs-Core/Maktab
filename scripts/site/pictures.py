@@ -44,6 +44,8 @@ PICTURES: dict[str, dict] = {
     "rosoom":          {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "rosoom-compact":  {"w": 1024, "h": 700, "always_ar": True, "closeup": True, "max_display_w": 840},
     "rosoom-detail":   {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
+    # The page is dark, but the tables keep the pale blue fill of the file, which lifts the mean luma to 101.
+    "rosoom-tables":   {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False, "dark_luma_max": 105},
     "wathaeq":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "wathaeq-detail":  {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "bareed":          {"w": 1280, "h": 803,  "always_ar": False, "closeup": False},
@@ -84,7 +86,7 @@ def load_local_image(directory: Path, candidates: tuple[str, ...]) -> Image.Imag
     return None
 
 
-def encode_verified(image: Image.Image, label: str, mode: str, max_w: int | None = 1280) -> bytes:
+def encode_verified(image: Image.Image, label: str, mode: str, max_w: int | None = 1280, dark_luma_max: int = 100) -> bytes:
     """Scale down only (never enlarge), validate theme luminance, and encode crisp WebP."""
     if max_w is not None and image.width > max_w:
         new_h = round(image.height * max_w / image.width)
@@ -96,7 +98,7 @@ def encode_verified(image: Image.Image, label: str, mode: str, max_w: int | None
         int(image.height * 0.78),
     )
     doc_luma = ImageStat.Stat(image.crop(box).convert("L")).mean[0]
-    if (mode == "dark" and doc_luma >= 100) or (mode == "light" and doc_luma <= 190):
+    if (mode == "dark" and doc_luma >= dark_luma_max) or (mode == "light" and doc_luma <= 190):
         raise ValueError(f"{label} failed luminance check: {doc_luma:.1f} for {mode}")
     buf = BytesIO()
     image.save(buf, "WEBP", quality=WEBP_QUALITY, method=6)
@@ -132,12 +134,13 @@ def queue_pair(
     src_for_1x = im_2x if im_2x is not None else im_1x
     if src_for_1x is None:
         raise ValueError(f"Missing image source for {shot}-{lang}-{mode}")
+    dark_luma_max = PICTURES.get(shot, {}).get("dark_luma_max", 100)
     pending[IMG_DIR / f"{shot}-{lang}-{mode}.webp"] = encode_verified(
-        src_for_1x, f"{shot}-{lang}-{mode}", mode, max_w=max_w_1x
+        src_for_1x, f"{shot}-{lang}-{mode}", mode, max_w=max_w_1x, dark_luma_max=dark_luma_max
     )
     if im_2x is not None and im_2x.width > max_w_1x:
         pending[IMG_DIR / f"{shot}-{lang}-{mode}@2x.webp"] = encode_verified(
-            im_2x, f"{shot}-{lang}-{mode}@2x", mode, max_w=max_w_2x
+            im_2x, f"{shot}-{lang}-{mode}@2x", mode, max_w=max_w_2x, dark_luma_max=dark_luma_max
         )
 
 
@@ -203,6 +206,10 @@ def import_app_images(
                 if compact is None or compact.size != (2048, 1400):
                     raise ValueError(f"Missing 2x compact Rosoom window for {lang}-{mode}")
                 queue_pair(pending, "rosoom-compact", lang, mode, None, compact, 1024, 2048)
+                tables = getter((f"editor-{lang}-tables-{mode}@2x.png",))
+                if tables is None or tables.size != (2880, 1800):
+                    raise ValueError(f"Missing 2x Rosoom tables for {lang}-{mode}")
+                queue_pair(pending, "rosoom-tables", lang, mode, None, tables)
                 if include_rosoom_detail:
                     detail = getter((f"editor-{lang}-detail-{mode}@2x.png",))
                     if detail is None or detail.size != (2880, 1800):

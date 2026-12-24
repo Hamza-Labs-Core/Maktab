@@ -55,4 +55,4 @@ You can read, find and copy in these documents. To change them, use the program 
 
 ## Close a document
 
-Click **Close** in the title bar. If you have unsaved changes, Nosos asks **Save your changes?** See [Save and Save As](04-save-and-save-as.md#save-and-save-as).
+Click **Close** in the title bar. If you have unsaved changes, Nosos asks **Save your changes?** See [Save and Save As](04-save-and-save-as.md).
