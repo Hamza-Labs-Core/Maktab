@@ -12,7 +12,7 @@ Nosos opens Word (`.docx`) and OpenDocument (`.odt`) text files. You read them, 
 ## The window
 
 - **Title bar.** The **Nosos** button, which lists the Maktab apps, **File** with the commands for files and the files you opened last, **New document** in a wide window, **Save**, the name of the document, a dot for the saved state, the command field **Search or run a command…**, **Help**, **Settings**, then **Minimize**, **Maximize** and **Close**.
-- **Ribbon.** The font, the size, **Bold**, **Italic**, **Underline**, four alignment buttons, two direction buttons, **More** and **Export**.
+- **Ribbon.** The font, the size, the text color, **Bold**, **Italic**, **Underline**, four alignment buttons, two direction buttons, **More** and **Export**.
 - **Side pane.** **Outline** lists the headings. **Pages** shows page thumbnails.
 - **The pages.** They follow one another. Scroll to read on.
 - **Status bar.** The page and the number of words, the pane buttons, the font and size, the saved state and the zoom.
@@ -27,7 +27,7 @@ Hold the pointer over an icon button to see its name.
 
 ## Change the language and the appearance
 
-Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>. The language and the theme are one choice for all Maktab apps.
+Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>. The language and the theme are one choice for all Maktab apps that use the shared Settings.
 
 See [Settings and themes](08-settings-and-themes.md).
 

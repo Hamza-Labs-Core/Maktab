@@ -15,7 +15,7 @@ If the update fails, the bar says **Update failed.** Choose **Try again**.
 
 On Windows, open **Settings** > **Apps** > **Installed apps**, choose Rosoom and uninstall it. Your drawings stay where you saved them.
 
-The cloud icon sets you added also stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole folder `%LOCALAPPDATA%\Rosoom` and everything in it, and you cannot undo that. The language, the theme and the dark page stay, because all Maktab apps share them.
+The cloud icon sets you added also stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole folder `%LOCALAPPDATA%\Rosoom` and everything in it, and you cannot undo that. The language, the theme and the dark page stay, because they belong to all Maktab apps that use the shared Settings.
 
 ## The app warns before it opens
 

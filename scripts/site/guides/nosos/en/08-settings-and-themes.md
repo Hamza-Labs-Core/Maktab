@@ -1,6 +1,6 @@
 # Settings and themes
 
-Language, theme and dark page are in Settings. They are one choice for all Maktab apps: change them in one app, and the others follow within a moment, also those that are open.
+Language, theme and dark page are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open.
 
 ## Open Settings
 
@@ -32,7 +32,7 @@ The dark page is available in the dark theme only.
 - Click **White page** in the title bar, or press <kbd>Ctrl+Shift+9</kbd>, to go back to white. The button changes to **Dark page**. Click it again for the dark page.
 - To choose another shade, click **Page view** next to it. Choose **White**, **Graphite**, **Slate** or **Warm charcoal**.
 
-The same choice is in Settings, for all Maktab apps.
+The same choice is in Settings, for all Maktab apps that use the shared Settings.
 
 The dark page is for the screen only. Text colors are lightened so that you can read them. Pictures do not change. What you save, export or copy keeps the colors of the file.
 

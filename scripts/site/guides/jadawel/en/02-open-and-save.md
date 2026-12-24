@@ -76,7 +76,7 @@ If the computer stops in the middle of a save, the file on the disk stays whole.
 
 ## What a saved file loses
 
-Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as comments, data validation, pivot tables, sparklines and page setup, stays in the file. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
+Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as comments, data validation, pivot tables, sparklines and page setup, stays in the file. [Conditional formatting](06-sort-filter-and-charts.md#colors-bars-and-icons-from-rules) is shown and stays in the file too. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
 
 Some things cannot stay. Jadawel names them before it saves, with their sheets:
 

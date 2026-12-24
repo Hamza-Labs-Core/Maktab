@@ -33,6 +33,8 @@
 | <kbd>Ctrl+B</kbd> | غامق |
 | <kbd>Ctrl+I</kbd> | مائل |
 | <kbd>Ctrl+U</kbd> | تسطير |
+| <kbd>Ctrl+D</kbd>، <kbd>Ctrl+Shift+F</kbd> | اختيار الخط |
+| <kbd>Ctrl+]</kbd>، <kbd>Ctrl+[</kbd> | تكبير النص نقطة واحدة أو تصغيره |
 | <kbd>Ctrl+Shift+=</kbd> | مرتفع |
 | <kbd>Ctrl+=</kbd> | منخفض |
 | <kbd>Ctrl+Shift+A</kbd> | أحرف لاتينية كبيرة |

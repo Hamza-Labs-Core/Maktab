@@ -77,7 +77,7 @@ Click a line to select it. Small handles show where it can be bent.
 - **Remove a bend.** Double-click it, or click it and press <kbd>Delete</kbd>. A bend that you drag back in line goes away too.
 - **Move part of a right-angled line.** Drag that part sideways.
 
-Bends stay where you put them when a shape moves. A right-angled line without bends of yours finds its own way around other shapes.
+Bends stay where you put them when a shape moves. A right-angled line without bends of yours finds its own way around other shapes. It also keeps a small distance from the borders of lanes, pools and tables that run beside it, as far as there is room.
 
 In a sequence diagram from draw.io, messages stay level when you move a bar or a lifeline. A message slants only when its two bars no longer share any height. Drag a message up or down to move it. If draw.io's sequence line style is used, a message that is fixed to a point of a bar moves with that bar only.
 

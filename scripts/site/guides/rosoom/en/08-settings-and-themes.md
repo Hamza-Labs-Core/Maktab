@@ -1,6 +1,6 @@
 # Settings and view
 
-Language, theme and dark pages are in Settings. They are one choice for all Maktab apps: change them in one app, and the others follow within a moment, also those that are open.
+Language, theme and dark pages are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open.
 
 ## Open Settings
 
@@ -26,8 +26,8 @@ In dark, a diagram without a background color of its own is shown on a dark page
 
 To see the page in white, press <kbd>Ctrl+Shift+9</kbd> or choose **White page** on the toolbar. Press the keys again, or choose **Dark page**, to go back. In a view-only drawing, the button is next to **Open**.
 
-- **Dark pages** in Settings is the same choice, for all Maktab apps.
-- **Dark page color** in Settings has three colors: Graphite, a dark gray that is lighter than the window around it, Slate and Warm charcoal. The page changes at once, in every open window and in all Maktab apps.
+- **Dark pages** in Settings is the same choice, for all Maktab apps that use the shared Settings.
+- **Dark page color** in Settings has three colors: Graphite, a dark gray that is lighter than the window around it, Slate and Warm charcoal. The page changes at once, in every open window and in all Maktab apps that use the shared Settings.
 - Only the view changes. Saved files, exports and copies keep the real colors.
 - A page with its own background color keeps it, so the button is not available there.
 - The button is shown only in dark.
