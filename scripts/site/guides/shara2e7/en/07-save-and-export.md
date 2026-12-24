@@ -71,4 +71,10 @@ When something is lost, Shara2e7 says so before it saves or exports, with the sl
 
 ## Close with unsaved changes
 
-A box asks **Discard unsaved changes?** It has **Discard changes** and **Cancel** only. To save, click **Cancel** first, then press <kbd>Ctrl+S</kbd>.
+Shara2e7 asks whether to save your changes before the window closes.
+
+- **Save** saves the presentation, and then the window closes. A new presentation gets a name first, and you see what the file would lose, as with <kbd>Ctrl+S</kbd>. If you cancel the save, or it fails, the window stays open with your changes.
+- **Keep editing**, <kbd>Esc</kbd> or a click beside the question goes back to the presentation.
+- **Discard changes** closes the window without saving.
+
+On a Mac, **Quit Shara2e7** (<kbd>Cmd+Q</kbd>) asks the same question.

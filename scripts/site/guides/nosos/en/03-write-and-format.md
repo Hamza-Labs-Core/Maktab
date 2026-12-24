@@ -122,10 +122,34 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 - A **non-breaking hyphen** and a **non-breaking space** keep the words beside them on one line. An **optional hyphen** shows only where a line ends at it.
 - Symbols a file has from Wingdings, Webdings and Symbol are shown, even on a computer without those fonts. They stay as they are in the file when you save.
 
-## Insert a table or a page break
+## Insert a table
 
-- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. So do lists, and <kbd>Enter</kbd> starts a new paragraph in the cell. A heading in a cell is not in the outline. To go on below the table, press the down arrow in its last row, or click there.
-- Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
+1. Click **Insert table** in the **More** row.
+2. Point at the size you want and click, or type the number of rows and columns and click **Insert**. With the keyboard, use the arrow keys and <kbd>Enter</kbd>.
+
+- The table is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. So do lists, and <kbd>Enter</kbd> starts a new paragraph in the cell. A heading in a cell is not in the outline.
+- <kbd>Tab</kbd> goes to the next cell. In the last cell it adds a row.
+- To go on below the table, press the down arrow in its last row, or click there.
+
+
+
+## Change a table
+
+While the caret is in a table, its tools are at the bottom of the window. They add a row above or below, or a column to the left or right. They also select, move and delete a row, a column or the table. **Left** and **right** are what you see on the screen, in right-to-left tables too.
+
+- **Select with the mouse.** Click beside the table to select a row, or on its top edge to select a column. Where text stands right above the table, click just inside the edge. Drag from one cell to another to select cells.
+- **Select with the keyboard.** Press <kbd>Alt+Shift+Home</kbd> for the row and <kbd>Alt+Shift+Page Up</kbd> for the column. Press <kbd>Ctrl+A</kbd> twice for the table. While cells are selected, <kbd>Shift</kbd> with an arrow key selects more. <kbd>Esc</kbd> goes back to the text.
+- **Move.** Drag the selected rows or columns. A line shows where they will go. With the keyboard, press <kbd>Alt+Shift</kbd> with an arrow key. On a Mac, press <kbd>Command+Option</kbd> with the same keys.
+- **Add several.** Select as many rows or columns as you want to add, then add.
+- **Format.** A font, a color, an alignment, a list or a style reaches all the selected cells that have text.
+- **Delete.** <kbd>Delete</kbd> takes the text out of the selected cells. <kbd>Backspace</kbd> takes the selected rows or columns away with it. So does <kbd>Ctrl+X</kbd>, which copies their text first. Cells with a picture, a chart, a note, a comment or another object are not cut.
+- **Merged cells** stay together. A row or column that is part of one moves with all of it.
+
+Each of these is one step to undo. The commands are also in the command field: press <kbd>Alt+Q</kbd> and type **table**.
+
+## Start a new page
+
+Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
 
 ## Add a link
 

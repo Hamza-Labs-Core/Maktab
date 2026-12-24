@@ -48,6 +48,19 @@
 | <kbd>Ctrl+J</kbd> | ضبط النص على الجانبين |
 | <kbd>Alt+X</kbd> | تحويل الرمز الرقمي قبل المؤشر إلى محرفه، أو المحرف إلى رمزه الرقمي |
 
+## الجداول
+
+على Mac استخدم <kbd>Cmd+Option</kbd> بدل <kbd>Alt+Shift</kbd>.
+
+| المفاتيح | الإجراء |
+| --- | --- |
+| <kbd>Alt+Shift+↑</kbd>، <kbd>Alt+Shift+↓</kbd> | نقل الصف لأعلى أو لأسفل |
+| <kbd>Alt+Shift+←</kbd>، <kbd>Alt+Shift+→</kbd> | نقل العمود في اتجاه السهم |
+| <kbd>Alt+Shift+Home</kbd> | تحديد الصف |
+| <kbd>Alt+Shift+Page Up</kbd> | تحديد العمود |
+| <kbd>Ctrl+A</kbd> مرتين | تحديد الجدول |
+| <kbd>Tab</kbd> في آخر خلية | إضافة صف |
+
 ## الملفات
 
 | المفاتيح | الإجراء |

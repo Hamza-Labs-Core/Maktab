@@ -20,7 +20,9 @@ The **File** menu lists the ten files you opened or saved last, with their folde
 - **Take a file off the list:** go to it and press <kbd>Delete</kbd>. The file itself is not deleted.
 - **Empty the list:** click **Clear list**. Pinned files stay.
 
-If a file was moved or deleted, Shara2e7 says so and offers to take it off the list.
+If a file was moved or deleted, Shara2e7 says so and offers to take it off the list. **Not found** beside a file means that it is no longer at its place, or that its drive is not connected. If a drive is slow to answer, a line at the bottom of the window names the file that is opening, and you can go on working.
+
+Files in the folder for temporary files, such as an attachment opened from a mail, are not listed.
 
 The list stays on your computer. It holds names and folders only. **Delete my data**, when you remove the app, deletes it too.
 
@@ -63,4 +65,4 @@ An empty window opens and a line names the file. Check that the file is a `.pptx
 Click **Close** in the title bar.
 
 - With no changes, the window closes at once. Nothing is saved and nothing is asked.
-- With unsaved changes, a box asks **Discard unsaved changes?** Click **Discard changes** to close without saving, or **Cancel** to stay. To save first, click **Cancel**, then press <kbd>Ctrl+S</kbd>. See [Save and export](07-save-and-export.md).
+- With unsaved changes, Shara2e7 asks whether to save them first. Click **Save** to save and close, **Keep editing** to stay, or **Discard changes** to close without saving. See [Save and export](07-save-and-export.md).

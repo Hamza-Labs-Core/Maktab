@@ -205,7 +205,7 @@ Select the text, or write in it and select some lines. Then click **List styles*
 
 - **Signs** are for lists without an order: •, ○, ▪, ✓, ➢ and –.
 - **Numbers and letters** count the lines: 1 2 3, Arabic letters, Latin letters or Roman numbers. The numbers follow when you add, move or delete a line.
-- **Start at** is the first number. Type it and press <kbd>Enter</kbd>.
+- **Start at** is the first number. Type it and press <kbd>Enter</kbd>, or click outside the menu.
 - **Increase list level** and **Decrease list level** move the lines in or out. A list has up to 9 levels, and each level counts by itself.
 - **No list** makes them plain lines again.
 

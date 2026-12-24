@@ -20,6 +20,38 @@ Choose **+ Add sheet** at the bottom of the pane. The new sheet gets the next fr
 
 A sheet name has 1 to 31 characters. It must differ from the other names, and it cannot start or end with an apostrophe or contain `\ / ? * [ ] :`.
 
+### Duplicate a sheet
+
+Choose **Duplicate sheet** at the bottom of the pane. The copy comes right after the sheet, and it opens. It has the cells, formulas, formatting, charts and pictures of the sheet, with its own tables, names and print area. Conditional formatting and data validation rules come along too. So January becomes February: duplicate it, rename the copy and type the new numbers.
+
+The copy does not get:
+
+- notes and comments
+- pivot tables, slicers and timelines. The numbers of a pivot table stay as plain numbers.
+- buttons and other form controls, and files or objects from other programs
+- data connections. The numbers stay.
+- pictures in headers and footers
+
+If something is missing, Jadawel tells you right after it makes the copy. The original sheet does not change.
+
+A sheet with some kinds of styled charts or diagrams cannot be duplicated, and neither can one with a table that Jadawel cannot read. Jadawel says so and changes nothing.
+
+### Move a sheet
+
+- Drag the sheet up or down in the list. A line shows where it goes. In a long list, hold it at the top or bottom edge to scroll. Press Esc to cancel.
+- Or open the sheet and choose **Move sheet up** or **Move sheet down**.
+
+A formula such as `=SUM(Jan:Mar!B2)` is about the sheets from `Jan` to `Mar` in the order of the list. When you move `Jan` below `Mar`, the formula begins with the next sheet. Jadawel cannot work out such a formula yet. It keeps the result that Excel saved, and marks it as [possibly out of date](03-enter-and-edit.md#results-that-may-be-out-of-date) after you move a sheet into or out of the group. Excel works it out when you open the file there.
+
+### Hide and show a sheet
+
+- **Hide sheet** hides the open sheet. Formulas still use its cells. One sheet must stay visible.
+- To bring one back, choose **Show hidden sheets…** below the list, and then the sheet.
+
+### Color a sheet
+
+Choose **Sheet color**, pick a color and choose **Apply**. The list shows it beside the name, and Excel shows it on the tab of the sheet. **No color** takes it away.
+
 ### Delete a sheet
 
 1. Choose **Delete sheet**.

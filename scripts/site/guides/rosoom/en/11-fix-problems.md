@@ -53,6 +53,7 @@ The status bar says **Partial preview: this drawing is very complex.** Rosoom sh
 The status bar starts with **Not shown:** and lists what this page leaves out, such as pictures in EMF format or objects of other programs. One or two parts are named, more are counted. The rest of the page is shown. A page with more than 32 MB of data is left out and named too.
 
 - To see everything, open the file in Visio.
+- If **theme colors** are missing, the file names a theme that is not in it, and the shapes are white. Save the file again in Visio.
 - If a picture is missing, replace it in Visio with a PNG or JPEG picture and save the file again.
 
 ## A save or export is refused

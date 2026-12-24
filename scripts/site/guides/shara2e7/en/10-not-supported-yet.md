@@ -36,4 +36,3 @@ These things do not work in this version of Shara2e7.
 ## Other
 
 - **Printing.** Shara2e7 has no Print command.
-- **A save button in the close box.** When you close with unsaved changes, the box offers **Discard changes** and **Cancel** only. Save before you close.
