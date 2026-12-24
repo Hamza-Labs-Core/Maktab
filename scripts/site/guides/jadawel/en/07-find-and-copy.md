@@ -122,4 +122,25 @@ Or use the keys:
 - Press <kbd>Ctrl+End</kbd> for the last cell with data.
 - Hold <kbd>Ctrl</kbd> and press an arrow key to jump to the edge of the filled cells.
 
+## Select cells of one kind
+
+Open the command field with <kbd>Ctrl+K</kbd> and type “special”. Then choose what to select:
+
+| Command | What it selects |
+| --- | --- |
+| **Go to special: blank cells** | Cells with nothing in them, up to the last filled row and column |
+| **Go to special: constants** | Numbers, text and dates that were typed |
+| **Go to special: formulas** | Formulas, and the cells that they fill |
+| **Go to special: errors** | Cells that show an error, such as `#N/A` |
+| **Go to special: visible cells only** | All cells, without hidden rows and columns. Or press <kbd>Alt+;</kbd> (<kbd>Option+;</kbd> on a Mac) |
+| **Go to special: last cell** | The last cell with data |
+
+- Select a range first to look only there. If one cell is selected, the whole sheet counts.
+- Hidden rows and columns are always left out.
+- To copy a range without its hidden rows and columns, select it, press <kbd>Alt+;</kbd> and then <kbd>Ctrl+C</kbd>.
+- What you type goes into the active cell only, not into all of them.
+- If the cells are in more than 5,000 separate places, Jadawel asks you to select a smaller range.
+
+What you can do with them is in [Select several areas](03-enter-and-edit.md#select-several-areas).
+
 More keys are in [Keyboard shortcuts](09-keyboard-shortcuts.md).

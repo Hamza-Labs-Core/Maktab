@@ -8,7 +8,7 @@ Nosos looks for a new version by itself. You can also check at any time.
 2. When a new version is ready, a bar under the title bar says **Version x.y.z is available.** Click **Update now**.
 3. Nothing is installed until you choose it. Each update is checked against the publisher's signature before it runs.
 
-- All Nosos windows close for the update. If one has unsaved changes, it asks **Save your changes before Nosos updates?** Choose **Save**, **Discard changes** or **Cancel update**. **Cancel update** in any window keeps them all open.
+- All Nosos windows close for the update. If one has unsaved changes, it asks whether to save them. Choose **Save**, **Discard changes** or **Cancel update**. **Cancel update** in any window keeps them all open.
 - While the bar waits for the other windows, click **Cancel update** in it to stop.
 - While the update installs, you cannot edit. After it, every document you had open comes back at the same place, with the same zoom.
 - If a file was moved or deleted in the meantime, Nosos opens a blank document and names the file.

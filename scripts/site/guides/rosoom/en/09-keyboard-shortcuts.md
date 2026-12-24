@@ -135,7 +135,6 @@ These keys work in cells, labels and every other text field.
 | Arrow keys, <kbd>Tab</kbd> | Move through the cards |
 | <kbd>Enter</kbd> | Open the card |
 | <kbd>Ctrl+Tab</kbd> | Change the group |
-| <kbd>Ctrl+Enter</kbd> | Discard unsaved changes and open the template, when Rosoom asks |
 | <kbd>Esc</kbd> | Close the templates |
 
 ## In Arrange or Diagram theme
