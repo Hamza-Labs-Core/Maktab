@@ -200,8 +200,8 @@ async function shows(page: Page, selector: string, text: string) {
   );
 }
 
-/** Whether the canvas holds opaque white paper and dark ink. */
-function inked(page: Page) {
+/** Count the canvas's opaque white paper and dark ink pixels, now. */
+function pixels(page: Page) {
   return page.evaluate(() => {
     const canvas = document.querySelector("#engineCanvas") as HTMLCanvasElement;
     const data = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -214,6 +214,21 @@ function inked(page: Page) {
     }
     return { width: canvas.width, height: canvas.height, paper, ink };
   });
+}
+
+/**
+ * The canvas's pixels once a page is on it. A resize clears a canvas until its
+ * next frame, so one early look can find it blank; a canvas that stays blank
+ * is returned as it is after five seconds, for the caller to refuse.
+ */
+async function inked(page: Page) {
+  const deadline = Date.now() + 5000;
+  let seen = await pixels(page);
+  while ((seen.paper <= 1000 || seen.ink <= 20) && Date.now() < deadline) {
+    await page.waitForTimeout(50);
+    seen = await pixels(page);
+  }
+  return seen;
 }
 
 type Step =
