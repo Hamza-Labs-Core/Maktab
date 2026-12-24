@@ -44,10 +44,11 @@ The second row of the box has five options:
 2. Select the cell where the copy starts. It can be on another sheet or in another Jadawel window.
 3. Press <kbd>Ctrl+V</kbd>.
 
-Values, formulas, formats and merged cells are pasted together. References such as `A1` in a formula move with the cells. References with `$` stay. One undo takes the whole paste back.
+Values, formulas, formats, merged cells and the rules of conditional formatting are pasted together. References such as `A1` in a formula move with the cells. References with `$` stay. One undo takes the whole paste back.
 
 - To paste values without formulas or formats, press <kbd>Ctrl+Shift+V</kbd>.
 - To repeat the copy, select an area that is a whole number of times larger, such as four rows for a copy of two.
+- The cells get the rules of the copied cells and lose their own. A copy from another window or program brings no rules, and the cells keep theirs. See [Change or remove rules](06-sort-filter-and-charts.md#change-or-remove-rules).
 - Rows hidden by a filter are not copied, and pasting does not change them.
 - You can also paste in another program. It gets the text, and a table with formats if it can use one.
 
@@ -86,7 +87,7 @@ If you select a whole column, it is filled down to the last row that has somethi
 
 - “Nothing to paste.” The clipboard is empty, or holds something that is not cells or text, such as a picture.
 - “Could not paste. The clipboard is not available right now.” Another program is using the clipboard or does not answer. Try again.
-- “The sheet changed after these cells were copied, so their formulas no longer fit. Copy them again, or paste only their values.”
+- “The sheet changed after these cells were copied, so their formulas or formatting rules no longer fit. Copy them again, or paste only their values.”
 - “We can't do that to a merged cell.” The paste would split a merged cell. Choose another place, or run **Unmerge** on that cell first.
 
 ## Jump to a cell

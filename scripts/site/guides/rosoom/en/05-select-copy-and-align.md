@@ -88,3 +88,21 @@ Several selected shapes keep their own order.
 - Press <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> to redo.
 
 Rosoom keeps the last 128 steps at most, and fewer in a very large diagram.
+
+## Lock, hide and fold
+
+The buttons are at the top of the inspector, in the menu of the selection and in the command field.
+
+- **Lock** keeps shapes and connectors as they are. What is in a locked container is locked with it. A locked connector stays even when you delete the shapes at its ends.
+- **Hide** takes them off the page and out of exported pictures. They stay in the file. When you hide a lane, the other lanes of the pool close up.
+- **Fold** shrinks a container to its title and hides what is in it. Connectors to a shape inside go to the folded container. To bend one of them, unfold the container first.
+
+To change them back:
+
+- Click a locked shape and choose **Unlock**. With the keyboard, press <kbd>Tab</kbd> until you reach it: what is locked comes last. Then press <kbd>Ctrl+Shift+L</kbd>.
+- With nothing selected, choose **Unlock all** or **Show hidden shapes**.
+- Click the <kbd>+</kbd> sign beside the name of a folded container, or select the container and choose **Unfold**. It gets its size back. The sign is on the screen only, not in prints or exported pictures. A locked container has it too, but opens only after you unlock it.
+
+A container without **Fold** is marked in the file as one that does not fold. Pools that you drew with Rosoom before version 0.1.53 are, too.
+
+draw.io shows the same shapes locked, hidden or folded, and Rosoom opens them that way from a draw.io file.

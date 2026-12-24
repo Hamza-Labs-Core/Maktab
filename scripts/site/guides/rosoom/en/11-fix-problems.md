@@ -35,11 +35,10 @@ The line at the top says: “View only: this diagram has parts Rosoom cannot edi
 
 This also happens with a `.drawio` file, when it has:
 
-- a locked, hidden or folded shape,
 - a shape tied to a connector,
 - more than about 5,000 shapes and connectors on one page.
 
-To edit such a file, unlock, show or unfold the shapes in draw.io, and save the file again. For another file type, open it in draw.io, if draw.io can open it, and save it as `.drawio`.
+To edit such a file, detach the shape from the connector or split the page in draw.io, and save the file again. For another file type, open it in draw.io, if draw.io can open it, and save it as `.drawio`.
 
 ## A page does not show
 

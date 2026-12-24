@@ -33,6 +33,7 @@ To select several objects:
 
 - Press <kbd>Ctrl+C</kbd> to copy the selected objects, <kbd>Ctrl+X</kbd> to cut them, and <kbd>Ctrl+V</kbd> to paste them. This also works between two Shara2e7 windows.
 - Press <kbd>Ctrl+Shift+V</kbd> to paste with the colors and font of the current slide.
+- A title or list of a PowerPoint file becomes an ordinary text box when you duplicate it with Ctrl+D, paste a copy of it on any slide, or put it in a group. It keeps its line spacing, margins and position in the box.
 - Press <kbd>Ctrl+D</kbd> to duplicate the selected objects.
 
 With no object selected, these keys work on the slide. Text you copied in another app becomes a text box.
