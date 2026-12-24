@@ -9,6 +9,9 @@ permissions:
   contents: read
 
 env:
+  # Rust for every job except fuzzing. Raise it on purpose, together with the
+  # fixes the new version needs, in all workflows of this repository.
+  STABLE_RUST: "1.100.1"
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
@@ -34,6 +37,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
       - name: Add wasm32 target
         run: rustup target add wasm32-unknown-unknown

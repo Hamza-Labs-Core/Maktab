@@ -9,6 +9,9 @@ permissions:
   contents: read
 
 env:
+  # Rust for every job except fuzzing. Raise it on purpose, together with the
+  # fixes the new version needs, in all workflows of this repository.
+  STABLE_RUST: "1.100.1"
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
@@ -32,6 +35,8 @@ jobs:
         with:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.STABLE_RUST }}
       - name: Add wasm32 target
         run: rustup target add wasm32-unknown-unknown
       - name: Verify zero eager engines or banned crypto in maktab-web dependency graph
@@ -187,6 +192,7 @@ jobs:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           targets: wasm32-unknown-unknown
       - name: Build the local room and browser examples
         run: |
@@ -244,6 +250,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - name: Fetch the pinned public document fonts
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -268,6 +275,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - run: cargo clippy -p maktab-wasm --features wathaeq --all-targets -- -D warnings
       - name: Test the worker crate with the Wathaeq engine
@@ -281,6 +289,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - run: cargo clippy -p maktab-wasm --features jadawel --all-targets -- -D warnings
       - name: Test the worker crate with the Jadawel engine
@@ -293,6 +302,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - run: cargo clippy -p maktab-wasm --features rosoom --all-targets -- -D warnings
       - name: Test the worker crate with the Rosoom engine
@@ -305,6 +315,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - run: cargo clippy -p maktab-wasm --features shara2e7 --all-targets -- -D warnings
       - name: Test the worker crate with the Shara2e7 engine
