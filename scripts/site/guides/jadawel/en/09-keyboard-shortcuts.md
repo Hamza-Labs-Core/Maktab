@@ -60,6 +60,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+A</kbd> | Select the whole sheet |
 | <kbd>Ctrl</kbd> + click or drag | Select more cells, and keep the ones that are selected |
 | <kbd>Shift+F8</kbd> | The same with the arrow keys. <kbd>Esc</kbd> finishes |
+| <kbd>Alt+;</kbd> (<kbd>Option+;</kbd> on a Mac) | Select only the visible cells |
 | <kbd>Ctrl+Space</kbd> | Select the column |
 | <kbd>Shift+Space</kbd> | Select the row |
 | <kbd>Ctrl+9</kbd> | Hide rows |

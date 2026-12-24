@@ -60,6 +60,7 @@
 | <kbd>Ctrl+A</kbd> | تحديد الورقة كلها |
 | <kbd>Ctrl</kbd> مع النقر أو السحب | تحديد خلايا أخرى مع إبقاء المحددة |
 | <kbd>Shift+F8</kbd> | مثل ذلك بمفاتيح الأسهم، وينهيه <kbd>Esc</kbd> |
+| <kbd>Alt+;</kbd> (<kbd>Option+;</kbd> في ماك) | تحديد الخلايا الظاهرة فقط |
 | <kbd>Ctrl+Space</kbd> | تحديد العمود |
 | <kbd>Shift+Space</kbd> | تحديد الصف |
 | <kbd>Ctrl+9</kbd> | إخفاء الصفوف |

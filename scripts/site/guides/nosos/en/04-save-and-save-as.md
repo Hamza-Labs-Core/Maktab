@@ -36,11 +36,11 @@ After **Save as**, the new file is the one you are editing. <kbd>Ctrl+S</kbd> sa
 
 ## Close with unsaved changes
 
-When you click **Close** with unsaved changes, Nosos asks **Save your changes?**
+When you click **Close** with unsaved changes, Nosos asks whether to save them, and names the file.
 
-- **Save** saves, then closes the window. A new document first asks for a name.
+- **Save** saves, then closes the window. A new document first asks for a name. If you cancel the save, or it fails, the window stays open with your changes.
+- **Keep editing**, or <kbd>Esc</kbd>, keeps the window open.
 - **Discard changes** closes the window without saving.
-- **Cancel** keeps the window open.
 
 ## Your work if Nosos closes unexpectedly
 
