@@ -26,6 +26,8 @@
 | <kbd>Ctrl+Shift+G</kbd> | فك التجميع |
 | <kbd>Ctrl+A</kbd> | تحديد الكل |
 | <kbd>Ctrl+Shift+E</kbd> | تحديد كل الموصلات |
+| <kbd>Ctrl+Shift+L</kbd> | قفل التحديد أو إلغاء قفله |
+| <kbd>Ctrl+Home</kbd>، <kbd>Ctrl+End</kbd> | طي الحاوية المحددة أو توسيعها |
 | <kbd>Shift+F10</kbd> | فتح قائمة التحديد |
 | <kbd>F6</kbd> أو <kbd>Alt+U</kbd> | الانتقال إلى شريط التحديث إذا كان ظاهرًا |
 | <kbd>Esc</kbd> | إغلاق قائمة أو مربع، والعودة إلى **تحديد** |
