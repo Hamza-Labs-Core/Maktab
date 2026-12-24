@@ -21,6 +21,8 @@
 Select text first. The change applies to the selection. With nothing selected, it applies to what you type next.
 
 - **Bold**, **Italic** and **Underline** are in the ribbon. **Strikethrough** is in the **More** row.
+- **Superscript** and **Subscript** set small letters above and below the line, as in m² and H₂O. They are in the **More** row. Press <kbd>Ctrl+Shift+=</kbd> or <kbd>Ctrl+=</kbd>, and press it again to go back to the line.
+- **All capitals** and **Small capitals** show Latin letters as capitals. The text itself stays as you typed it, so you can turn them off again. They are in the format panel: click **Inspector** in the status bar.
 - The font box lists **Noto Naskh Arabic**, **Alexandria**, **Carlito**, **Caladea**, **Liberation Sans**, **Liberation Serif** and **Liberation Mono**.
 - The size box lists sizes from 8 to 72 pt.
 - To set the colour of the text, open the format panel. Click **Inspector** in the status bar, then choose a colour under **Ink**: **Black**, **Gray**, **Blue**, **Purple** or **Green**.
@@ -35,18 +37,71 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Bulleted list** and **Numbered list** turn a list on or off.
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
 
+## Check spelling
+
+Nosos checks Arabic and English as you type, on this computer and without the internet. A wavy red line marks a word that may be wrong.
+
+- Right-click the word, or put the caret in it and press <kbd>Shift+F10</kbd>. Choose the word you meant.
+- **Ignore in this document** leaves the word alone until you close the document.
+- **Add to my dictionary** keeps the word for all documents. To take it out, right-click it and choose **Remove from my dictionary**.
+- Press <kbd>F7</kbd>, or click **Check spelling** in the **More** row, to go from one marked word to the next. While a header or footer is open, only that one is checked.
+- Each text is checked in the language the file gives it: American or British English, or Arabic. Text in another language is left alone. So are web addresses, words in capitals and words with digits.
+- To hide the lines, press <kbd>Alt+Q</kbd> and run **Turn the lines under misspelled words on or off**.
+
 ## Insert a table or a page break
 
 - Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Cell text is plain text.
 - Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
+
+## Add a link
+
+1. Select the text that becomes the link. With nothing selected, you type the text in the next step.
+2. Press <kbd>Ctrl+K</kbd>, or click **Link** in the **More** row.
+3. Type a web or mail address, or choose a heading or a bookmark of the document from the list.
+4. Click **Add**.
+
+To change a link, click in it and press <kbd>Ctrl+K</kbd> again. **Remove link** in the same box takes the link off and keeps the text.
+
+To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document goes to its place at once. For an address, Nosos shows all of it first and opens it when you agree.
+
+## Insert a picture
+
+- Click **Insert picture** in the **More** row and choose a PNG, JPEG, GIF or BMP file. You can also drop the file on the page, or copy a picture and press <kbd>Ctrl+V</kbd>.
+- Click a picture to select it. A bar opens over the page.
+- Drag a corner to size it, or type the width in centimeters in the bar. The picture keeps its shape.
+- **In line with text**, **Left, text beside it** and **Right, text beside it** set its place.
+- **Describe the picture** opens a box for the words a screen reader reads.
+- **Replace the picture** puts another file in its place and keeps its width, place and description. **Delete the picture** removes it.
+- To move a picture, cut it and paste it where you want it.
+
+## Headers, footers and page numbers
+
+- Double-click the top of a page to write its header, or the bottom to write its footer. You can also click **Header and footer** in the **More** row. The text of the page turns pale and a bar opens over the page.
+- Click **Insert page number** in the **More** row to number the pages in the middle of the footer. In the bar, **Page number** and **Number of pages** go in at the caret.
+- **Arabic digits** changes the page numbers from 123 to ١٢٣ and back.
+- **Different first page** and **Different even pages** give those pages their own header and footer.
+- **Same as previous section** is on when a section shows the header of the section before it. Turn it off to write another one.
+- Press <kbd>Esc</kbd>, or double-click the text of the page, to go back. The whole visit is then one step to undo.
+
+## Set up the page
+
+1. Click **Page setup** in the **More** row.
+2. Choose **A4**, **A3**, **A5**, **Letter** or **Legal**, or type a width and a height. Choose **Portrait** or **Landscape**.
+3. Type the margins in centimeters, and how far the header and the footer are from the edge of the paper.
+4. Under **Apply to**, choose **Whole document**, **This section** or **From here on**. **From here on** starts a new section on a new page at the paragraph you are in.
+5. Click **Apply**.
 
 ## What Nosos refuses to change
 
 A line under the ribbon tells you when an edit is not made:
 
 - Formatting is available in body paragraphs, not inside a table cell.
+- A new picture goes in the text of the document, not in a table cell.
+- A picture that is part of a group or a drawing stays as it is. You can only delete it.
+- Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
+- Page numbers go in a header or a footer, not in one of its tables.
 - A cell that holds a picture, a note or a comment cannot have its text changed here.
-- Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save.
+- Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save, or [save a copy](04-save-and-save-as.md#if-the-file-cant-take-your-changes).
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.
 
 See [What is not supported yet](10-not-supported-yet.md#what-is-not-supported-yet).

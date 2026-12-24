@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
+On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on an Arabic keyboard layout too: press the same keys. On the Windows layout **Arabic (102)**, use <kbd>F12</kbd> for Save as: <kbd>Ctrl+Shift+S</kbd> does nothing there.
 
 ## Write and move
 
@@ -10,7 +10,9 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |
 | <kbd>Home</kbd>, <kbd>End</kbd> | Start or end of the paragraph |
+| <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Start or end of the document |
 | <kbd>Shift</kbd> + an arrow key | Select as you move |
+| <kbd>Shift</kbd> + click | Select from the caret to there |
 | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next page, previous page |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Next or previous table cell, or paragraph outside a table |
 | <kbd>Enter</kbd> | New paragraph |
@@ -22,7 +24,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+V</kbd> | Paste |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
-| <kbd>Esc</kbd> | Close a box, or cancel text your input method has not finished |
+| <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |
 
 ## Format
 
@@ -31,15 +33,21 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Ctrl+U</kbd> | Underline |
+| <kbd>Ctrl+Shift+=</kbd> | Superscript |
+| <kbd>Ctrl+=</kbd> | Subscript |
+| <kbd>Ctrl+Shift+A</kbd> | All capitals |
+| <kbd>Ctrl+Shift+K</kbd> | Small capitals |
+| <kbd>Ctrl+K</kbd> | Add or change a link |
 
 ## Files
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl+N</kbd> | New document |
 | <kbd>Ctrl+O</kbd> | Open a document |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
-| <kbd>Enter</kbd> | Confirm the path in **Save as**, **Export** or **Open a document** |
+| <kbd>Enter</kbd> | Confirm the path in a box that asks for one |
 | <kbd>Alt+F4</kbd> | Close |
 
 ## Find
@@ -47,6 +55,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | Keys | Action |
 | --- | --- |
 | <kbd>Ctrl+F</kbd> | Find in the document |
+| <kbd>Ctrl+H</kbd> | Replace |
 | <kbd>Enter</kbd> in the search box, <kbd>F3</kbd> | Next match |
 | <kbd>Shift+Enter</kbd>, <kbd>Shift+F3</kbd> | Previous match |
 | <kbd>Esc</kbd> | Close the search |
@@ -56,7 +65,9 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | Keys | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd> + click | Open a link |
-| <kbd>Ctrl+K</kbd> | Open the command field |
+| <kbd>F7</kbd> | Go to the next word to check for spelling |
+| <kbd>Shift+F10</kbd> | Show spelling suggestions for the word at the caret |
+| <kbd>Alt+Q</kbd> | Open the command field |
 | <kbd>↑</kbd>, <kbd>↓</kbd> then <kbd>Enter</kbd> | Choose and run a command |
 | <kbd>Esc</kbd> | Close the command field |
 | <kbd>Ctrl+Shift+9</kbd> | Dark page or White page (dark theme only) |

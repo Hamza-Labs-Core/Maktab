@@ -38,7 +38,15 @@ The direction changes the sheet only. The language of the window does not change
 
 Open the **Structure** tab in the sheets pane. **Insert row**, **Insert column** and **Merge cells** are on the toolbar too. All of these commands are in the command field.
 
-Each command works on one row or one column. When you select more, it uses the first.
+### Select whole rows and columns
+
+Choose the header of a column or row, such as **B** or **4**. Drag over the headers, or hold <kbd>Shift</kbd> and choose another one, to select several. Choose the corner where the headers meet to select the whole sheet.
+
+With the keyboard, <kbd>Ctrl+Space</kbd> selects the column and <kbd>Shift+Space</kbd> the row.
+
+### Insert and delete
+
+When whole rows or columns are selected, these commands add or remove as many as are selected. Otherwise they work on one row or column.
 
 - **Insert row** adds a row above the selected cell.
 - **Delete row** removes the row of the selected cell, with everything in it.
@@ -47,6 +55,27 @@ Each command works on one row or one column. When you select more, it uses the f
 - **Clear contents** empties the selected cells and keeps their formatting.
 
 Formulas follow the cells they point at when rows or columns move. A formula that pointed at a deleted cell shows `#REF!`.
+
+### Width and height
+
+- Drag the edge of a header to change the size. The size is shown while you drag. Press <kbd>Esc</kbd> to stop without a change.
+- Double-click the edge to fit the size to the content.
+- To type a size, choose **Column width** or **Row height** in **Structure**. The width is counted in characters and the height in points, as in Excel.
+- Select several columns or rows first to change all of them at once.
+
+### Hide and show
+
+1. Select cells in the columns or rows.
+2. Choose **Hide columns** or **Hide rows** in **Structure**, or press <kbd>Ctrl+0</kbd> or <kbd>Ctrl+9</kbd>.
+3. To bring them back, select the cells on both sides of them and choose **Unhide columns** or **Unhide rows**. Both are in the menu of the headers and in the command field too.
+
+At least one row and one column stay visible.
+
+### The menu of a header
+
+Right-click a header for all of these commands. With the keyboard, select a whole column or row and press the menu key or <kbd>Shift+F10</kbd>.
+
+When a filter is on, these commands leave the rows that it hides as they are.
 
 ## Merge cells
 

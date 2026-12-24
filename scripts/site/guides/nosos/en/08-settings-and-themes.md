@@ -6,7 +6,7 @@ Click **Language** in the title bar to switch between English and Arabic. In Ara
 
 Nosos does not remember this choice. Each time you start it, it uses the language of your system: Arabic, or English for any other language.
 
-The language of the interface does not change the direction of a paragraph. Set that with **Right to left** or **Left to right** in the ribbon.
+A new document that is still blank turns with the interface. Once you have typed in it, or in a file you opened, the language of the interface does not change the direction of a paragraph. Set that with **Right to left** or **Left to right** in the ribbon.
 
 ## Light and dark theme
 
@@ -35,4 +35,4 @@ The command **Author name for tracked changes…** sets the name shown with the 
 
 ## About Nosos
 
-Click **About Nosos** in the **More** row to see the version. The box shows the licence and a notice about Slint. Click **Close**.
+Click **About Nosos** in the **More** row to see the version. The box shows the license and a notice about Slint. **Word list licenses** shows where the dictionaries come from. Click **Close**.

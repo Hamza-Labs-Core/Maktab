@@ -5,22 +5,23 @@ Nosos opens Word (`.docx`) and OpenDocument (`.odt`) text files. You read them, 
 ## Start the app
 
 - Start Nosos from its shortcut. A blank document opens, named **Untitled**. It runs left to right in the English interface and right to left in the Arabic one. A file you open keeps its own direction.
+- Press <kbd>Ctrl+N</kbd> for another blank document. It opens in a window of its own.
 - Double-click a `.docx` or `.odt` file that opens with Nosos. The file opens in the same kind of window.
 - Start Nosos with a file from a terminal: `nosos report.docx`.
 
 ## The window
 
-- **Title bar.** The **Nosos** button, which lists the Maktab apps, **File**, **Save**, the name of the document, a dot for the saved state, the command field **Search or run a command…**, **Appearance**, **Language**, then **Minimize**, **Maximize** and **Close**.
+- **Title bar.** The **Nosos** button, which lists the Maktab apps, **File** with the commands for files and the files you opened last, **New document** in a wide window, **Save**, the name of the document, a dot for the saved state, the command field **Search or run a command…**, **Appearance**, **Language**, then **Minimize**, **Maximize** and **Close**.
 - **Ribbon.** The font, the size, **Bold**, **Italic**, **Underline**, four alignment buttons, two direction buttons, **More** and **Export**.
 - **Side pane.** **Outline** lists the headings. **Pages** shows page thumbnails.
-- **The page.** Nosos shows one page at a time. Scroll to see the rest of it.
+- **The pages.** They follow one another. Scroll to read on.
 - **Status bar.** The page and the number of words, the pane buttons, the font and size, the saved state and the zoom.
 
 Hold the pointer over an icon button to see its name.
 
 ## Run any command by name
 
-1. Click the command field, or press <kbd>Ctrl+K</kbd>.
+1. Click the command field, or press <kbd>Alt+Q</kbd>.
 2. Type part of a command, in Arabic or English, or its shortcut.
 3. Choose with <kbd>↑</kbd> and <kbd>↓</kbd>, then press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to close the list.
 

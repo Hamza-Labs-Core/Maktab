@@ -24,11 +24,17 @@ Shara2e7 closes all its windows to update. Then it opens every saved presentatio
 ## Remove Shara2e7
 
 - On Windows, open **Settings**, then **Apps**, then **Installed apps**. Choose Shara2e7 and uninstall it. Your presentations are not touched.
+- To delete the app's data too, tick **Delete my data** in the window that opens, then click **Uninstall Shara2e7**. This deletes the whole data folder and everything in it: your settings and the list of recent files. It is off unless you tick it. The window shows the folder. You cannot undo this.
+- The other version that an interrupted save leaves is in the same folder as your presentation, not in the data folder. It is not deleted.
 - Keep your presentations outside the program folder.
 
 ## A file does not open
 
-A message box says why. Check that the file is a `.pptx` or `.odp` presentation, that it is not damaged, and that it is under 32 MB.
+An empty window opens, and a line says **Could not open “name”.** Check these things:
+
+- The file is still there, and it is a `.pptx` or `.odp` presentation.
+- It has no password. Remove the password in the program that set it, then open the file again.
+- It is not damaged, and it is under 32 MB.
 
 ## A presentation opens for reading only
 
@@ -44,13 +50,24 @@ You can still read and show the slides. To edit, make the file smaller, or use t
 
 Macros, digital signatures and the content of slides that opened as pictures are not in a saved file. Go back to the original file, and read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
 
+## The fonts look different
+
+A line says **Fonts not on this computer** and names them. Shara2e7 shows a similar font instead, so lines can break in other places. The file keeps the names: on a computer that has the fonts, the presentation looks as it should.
+
+- To see the right fonts, install them, then open Shara2e7 again. On Windows, Shara2e7 also finds the fonts that Office has downloaded for you, such as Aptos.
+- To hide the line, click **Dismiss**.
+- Calibri, Cambria, Arial, Times New Roman and Courier New are never in the line. When one is not installed, Shara2e7 uses its own font. Its Latin letters have the same width.
+- Shara2e7 can load about 30 installed fonts, bold and italic ones included, and no very large file. A font after that is shown with a similar one, and the line does not name it, because the font is on your computer.
+- For a moment after you open the first presentation, the slide can show with similar fonts. It changes by itself when your fonts are read.
+
 ## A slide does not show
 
 A line says **Unable to preview this slide**. Shara2e7 could not draw that slide. Your file is not changed. See [What is not supported yet](10-not-supported-yet.md#what-is-not-supported-yet).
 
 ## Shara2e7 does not save
 
-- **Save failed. Choose an unused .pptx path and check write access.** The name is taken, it does not end in `.pptx`, or you cannot write in that folder. Type another path.
+- **Save failed. Choose an unused .pptx path and check write access.** The name is taken, a copy got the name of the open file, the name does not end in `.pptx`, or you cannot write in that folder. Type another path.
+- **Could not save there.** The file is open in another program, a copy got the name of the open file, or you cannot write in that folder. Close the other program, or choose another name or folder.
 - **Could not save. Check that the file is still there and writable. Close it in other programs or save a copy.** The open file could not be replaced. Your changes are still in the window.
 - **Cannot save inside the application installation folder because updates replace it.** Choose your Documents folder or another one.
 - **The presentation is still loading.** Wait a moment, then press <kbd>Ctrl+S</kbd> again.

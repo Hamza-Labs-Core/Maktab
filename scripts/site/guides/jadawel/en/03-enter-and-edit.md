@@ -21,9 +21,83 @@ To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+
 - A number such as `42` or `3.5` becomes a number.
 - `TRUE` or `FALSE` becomes a true or false value.
 - Text that starts with `=` becomes a formula, for example `=A1*3`.
+- A formula can use whole columns and rows: `=SUM(A:A)` adds up column A, and `=SUM(4:4)` row 4. Only the cells that are filled are read.
+- Whole columns also work with a condition: `=SUM((A:A="Fig")*B:B)` adds up column B where column A says Fig. Outside a function they mean one cell: `=A:A*2` doubles the cell of column A in the same row.
 - Text that starts with `'` stays text, for example `'00123`. The apostrophe is not shown in the cell.
+- In a cell with the **Text** number format, everything you type stays text, formulas too. A formula that is already there can still be edited.
 - A number with a leading zero, such as `00123`, stays text.
 - Anything else stays text.
+
+## Formulas that fill more than one cell
+
+Some formulas give a list or a small table. Type the formula in one cell and Jadawel fills the cells beside and below it.
+
+- `=FILTER(A2:C20,B2:B20>10)`: the rows where column B is more than 10.
+- `=SORT(A2:C20,2,-1)`: the rows, sorted by the second column, largest first.
+- `=SORTBY(A2:A20,B2:B20)`: the names in column A, in the order of column B.
+- `=UNIQUE(A2:A20)`: every value once.
+- `=SEQUENCE(12)`: the numbers 1 to 12.
+- `=XLOOKUP("Fig",A2:A20,B2:C20)`: both cells of the row that has Fig in column A.
+- `=LET(x,SUM(B2:B20),x+x*15%)`: a total with 15% on top. `x` is a name you choose.
+
+How the result behaves:
+
+- When the source changes, the result grows or shrinks with it.
+- `C1#` means the whole result of the formula in C1, for example `=SUM(C1#)`.
+- Select any cell of the result to see a frame around all of it. The status bar names the cell with the formula.
+- To change or delete the result, change or delete the formula in its first cell.
+- If something is in the way, the formula shows `#SPILL!` and nothing is overwritten. Clear the cells or move the formula, and the result appears. Merged cells and tables are in the way too.
+- `FILTER` shows `#CALC!` when no row fits. Add a text for that case: `=FILTER(A2:A20,B2:B20>10,"none")`.
+
+Excel 2021 and later, and Excel for Microsoft 365, open these formulas the same way.
+
+## Totals with conditions
+
+These functions only use the rows where every condition is true. You can give up to 127 conditions.
+
+- `=SUMIFS(C:C,A:A,"Fig",B:B,"Riyadh")`: adds up column C where A says Fig and B says Riyadh.
+- `=COUNTIFS(A:A,"Fig",C:C,">10")`: how many such rows there are.
+- `=AVERAGEIFS(C:C,A:A,"Fig")`: their average.
+- `=MAXIFS(C:C,A:A,"Fig")` and `=MINIFS(C:C,A:A,"Fig")`: the largest and the smallest number.
+
+A condition can be:
+
+- a text. Capital and small letters are the same. `*` stands for any letters and `?` for one letter: `"Fi*"`.
+- a comparison: `">=10"`, `"<>Fig"`, or with a cell: `">"&E1`.
+- a date, year first: `">=2026-12-01"`. Or use `">="&DATE(2026,12,1)`.
+- `"="` for blank cells and `"<>"` for cells that are not blank.
+
+All ranges have to be the same size. Otherwise the formula shows `#VALUE!`.
+
+## Dates, times and working days
+
+A date is a number of days. If you see 46379 where you want a date, choose a date in **Number format**.
+
+- `=DATEDIF(A1,TODAY(),"y")`: the age in whole years. `"m"` gives months and `"d"` gives days.
+- `=EDATE(A1,3)`: the same day three months later. `=EOMONTH(A1,0)` is the last day of the month.
+- `=WEEKDAY(A1)`: the day of the week, 1 for Sunday to 7 for Saturday.
+- `=WEEKNUM(A1)`: the number of the week in the year, with weeks that start on Sunday. `=ISOWEEKNUM(A1)` has weeks that start on Monday.
+- `=TIME(18,30,0)`, `=HOUR(A1)`, `=MINUTE(A1)` and `=SECOND(A1)` make times and take them apart.
+- `=DATEVALUE("2026-12-23")` and `=TIMEVALUE("18:30")` read text.
+- `=YEARFRAC(A1,B1)` and `=DAYS360(A1,B1)` count time for interest.
+
+`=NETWORKDAYS(A1,B1)` counts the working days from one date to another, and `=WORKDAY(A1,10)` gives the date ten working days later. For them the weekend is Saturday and Sunday. If yours is another one, use the functions that end in `.INTL`, with a number for the weekend:
+
+| Weekend | Number | Example |
+| --- | --- | --- |
+| Friday and Saturday | 7 | `=NETWORKDAYS.INTL(A1,B1,7)` |
+| Thursday and Friday | 6 | `=WORKDAY.INTL(A1,10,6)` |
+| Saturday and Sunday | 1 | `=NETWORKDAYS.INTL(A1,B1,1)` |
+| Friday only | 16 | `=NETWORKDAYS.INTL(A1,B1,16)` |
+| Sunday only | 11 | `=WORKDAY.INTL(A1,10,11)` |
+
+To leave out holidays too, put their dates in cells and add them at the end: `=NETWORKDAYS.INTL(A1,B1,7,E1:E9)`.
+
+Good to know:
+
+- In text, write the year first, as in `"2026-12-23"`. The order of day and month in `"1/2/2026"` depends on the country, so Jadawel does not guess and shows `#VALUE!`. A result that Excel saved in the file stays.
+- As in Excel, day 60 is February 29, 1900, a day that never existed.
+- `DATEDIF` with `"md"` can give a wrong or negative number, as it does in Excel. Use the other units.
 
 ## Select cells
 
@@ -49,7 +123,7 @@ Jadawel keeps up to 128 steps or 16 MiB of history, whichever comes first. When 
 - <kbd>Ctrl+C</kbd> copies the selected cells, <kbd>Ctrl+X</kbd> cuts them and <kbd>Ctrl+V</kbd> pastes them.
 - <kbd>Ctrl+D</kbd> fills the selection down from its first row.
 
-See [Find, copy and paste](07-find-and-copy.md).
+See [Find, replace, copy and paste](07-find-and-copy.md).
 
 ## A cell cannot be changed
 

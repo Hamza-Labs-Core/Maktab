@@ -14,6 +14,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Select the next object, the previous object |
 | <kbd>→</kbd>, <kbd>←</kbd>, <kbd>↑</kbd>, <kbd>↓</kbd> | Move the selected object by 8 pixels |
 | <kbd>Ctrl</kbd> + arrow | Move the selected object by 1 pixel |
+| <kbd>Alt</kbd> + arrow | Go to the next cell of the selected table |
+| <kbd>Shift</kbd> + click | Add an object to the selection, or choose cells of a table up to this one |
 | <kbd>Delete</kbd> | Delete the selected object |
 | <kbd>Esc</kbd> | Finish typing on the slide or cropping, or close a dialog |
 
@@ -22,6 +24,9 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | Keys | Action |
 | --- | --- |
 | <kbd>Enter</kbd> | New paragraph in the text |
+| <kbd>→</kbd>, <kbd>←</kbd> | Move the caret to that side, in Arabic text too |
+| <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move the caret by a word. On a Mac: <kbd>⌥</kbd> and the arrow |
+| <kbd>Home</kbd>, <kbd>End</kbd> | Start, end of the line. In text with Arabic letters: of the paragraph |
 
 ## Edit
 
@@ -34,9 +39,13 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+D</kbd> | Duplicate the selected objects or slides |
 | <kbd>Ctrl+A</kbd> | Select all the objects on the slide |
 | <kbd>Ctrl+G</kbd>, <kbd>Ctrl+Shift+G</kbd> | Group, ungroup |
+| <kbd>Ctrl+B</kbd>, <kbd>Ctrl+I</kbd>, <kbd>Ctrl+U</kbd> | Bold, italic, underline |
+| <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd>, <kbd>Ctrl+R</kbd>, <kbd>Ctrl+J</kbd> | Align left, center, right, justify |
 | <kbd>Ctrl+F</kbd> | Find |
 | <kbd>Ctrl+H</kbd> | Find and replace |
 | <kbd>F3</kbd>, <kbd>Shift+F3</kbd> | Next place, previous place |
+| <kbd>Ctrl+N</kbd> | New presentation, in its own window |
+| <kbd>Ctrl+O</kbd> | Open presentations |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
 | <kbd>Enter</kbd> | Confirm the save box |

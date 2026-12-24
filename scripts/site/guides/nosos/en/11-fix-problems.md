@@ -4,7 +4,7 @@
 
 Nosos looks for a new version by itself. You can also check at any time.
 
-1. Press <kbd>Ctrl+K</kbd> and run **Check for updates**.
+1. Press <kbd>Alt+Q</kbd> and run **Check for updates**.
 2. When a new version is ready, a bar under the title bar says **Version x.y.z is available.** Click **Update now**.
 3. Nothing is installed until you choose it. Each update is checked against the publisher's signature before it runs.
 
@@ -18,6 +18,7 @@ Nosos looks for a new version by itself. You can also check at any time.
 ## Remove Nosos
 
 - On Windows, open **Settings**, then **Apps**, then **Installed apps**. Choose Nosos and uninstall it. Your documents are not touched.
+- To remove what Nosos keeps for itself too, tick **Delete my data** in the window that removes it. It is off unless you tick it. It deletes the whole data folder and everything in it: the recovery copies of unsaved work, the list of recent files, the words you added to your dictionary, and your choices, such as your name and the page shade. This cannot be undone. The window shows which folder it is. Do not keep files of your own there.
 - Personal files that you keep inside the program folder are kept when you update or remove Nosos. The setup shows you where to find them.
 
 ## A file does not open
@@ -36,7 +37,7 @@ Nosos looks for a new version by itself. You can also check at any time.
 - **Could not save here.** The disk or the folder refused. The file is as it was. Choose another place.
 - **The document has macros.** Choose a name that ends in `.docm`.
 - **You chose the Nosos program folder.** Choose your Documents folder or another one.
-- **An edit would harm the file.** Nothing was written. Undo the last edit, then save.
+- **An edit would harm the file.** Nothing was written. Undo the last edit, then save. Or click **Save a copy** to keep all of your text in a new file.
 
 See [Save and Save As](04-save-and-save-as.md#save-and-save-as).
 

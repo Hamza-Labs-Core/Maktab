@@ -1,4 +1,4 @@
-# Find, copy and paste
+# Find, replace, copy and paste
 
 ## Find in a sheet
 
@@ -7,14 +7,36 @@
 3. Press <kbd>F3</kbd> or <kbd>Enter</kbd> for the next match. Hold <kbd>Shift</kbd> to go back.
 4. Press <kbd>Esc</kbd> to close the search box.
 
-The search box also has three buttons: **Previous match**, **Next match** and **Close find**. Between them it shows which match is selected and how many there are, such as `2 / 17`.
+The search box also has buttons for **Previous match**, **Next match**, **Replace** and **Close find**. It shows which match is selected and how many there are, such as `2 / 17`.
 
-- The search looks in the sheet that is open. When you switch sheets, the search starts again there.
+- The search looks in the sheet that is open. When you switch sheets, the search starts again there. Turn on **All sheets** to go on in the other sheets.
 - When you change a cell, the matches are found again.
 - A `+` after the count means that more matches may follow while the sheet is still being read.
 - **Save**, **Bold**, **Italic** and the command field work while you type in the search box. Other keys go to the text you type.
 
-There is no replace.
+The second row of the box has five options:
+
+| Option | What it does |
+| --- | --- |
+| **Match case** | *Red* and *red* are different |
+| **Whole cell** | The cell has this text and nothing else |
+| **Look in formulas** | Look in what was typed, such as `=SUM(A1:A5)`, not in the result |
+| **Match Arabic marks and hamza** | Off: *احمد* finds *أحمد* and *أَحْمَد*. On: only the same letters and marks |
+| **All sheets** | Go on in the other sheets, and replace in all of them |
+
+## Replace
+
+1. Press <kbd>Ctrl+H</kbd>, or run **Find and replace** from the command field.
+2. Type what you look for, then what to put in its place. Leave the second field empty to remove the text.
+3. Press **Replace** to change the selected match and go to the next one, or **Replace all** to change every match.
+
+**Replace all** is one step: one <kbd>Ctrl+Z</kbd> brings everything back. If a change is too large to be undone, Jadawel says so and does not make it.
+
+- To change formulas, turn on **Look in formulas**. A formula that would no longer be valid stays as it was.
+- The result of a formula cannot be replaced. The box says how many cells stayed as they were.
+- A number, percentage or date changes only if it then shows exactly what you asked for. Otherwise it stays as it was.
+- Rows hidden by a filter and hidden sheets are not changed.
+- A cell keeps its format, and a text with several fonts keeps them.
 
 ## Copy and paste
 
@@ -57,6 +79,8 @@ Formulas, names and charts that use the cells follow them. Press <kbd>Esc</kbd> 
 2. Press <kbd>Ctrl+D</kbd> to repeat the first row downwards, or <kbd>Ctrl+R</kbd> to repeat the first column across. In a right-to-left sheet, <kbd>Ctrl+R</kbd> fills to the left.
 
 If you select only one row, <kbd>Ctrl+D</kbd> fills it from the row above. If you select only one column, <kbd>Ctrl+R</kbd> fills it from the column before it.
+
+If you select a whole column, it is filled down to the last row that has something in it.
 
 ## When nothing is pasted
 

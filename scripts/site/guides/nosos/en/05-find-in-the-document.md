@@ -23,10 +23,21 @@ You do not need to write the text exactly as it appears:
 - Arabic diacritics and tatweel are ignored. The different forms of alef and yeh count as one letter, and so do teh marbuta and heh.
 - Eastern Arabic digits and Western digits are the same: `٢٠٢٦` finds `2026`.
 
+To search for exactly what you typed, click **Exact match** in the search box. To leave out words that only contain it, click **Whole words**.
+
+## Replace
+
+1. Press <kbd>Ctrl+H</kbd>, or click **Show replace** in the search box. A second field opens under the first.
+2. Type the new text under **Replace with**. Leave it empty to delete what is found.
+3. Click **Replace**, or press <kbd>Enter</kbd> in that field, to replace the marked match and go to the next one.
+4. Click **Replace all** to replace every match. Nosos tells you how many it replaced. One <kbd>Ctrl+Z</kbd> takes all of it back.
+
+The new text takes the look of the text it replaces. **Replace all** also changes headers and footers. A match in a note or a comment stays as it is, and Nosos tells you so.
+
 ## Copy a match
 
 Press <kbd>Ctrl+C</kbd> to copy the selected or marked match to the clipboard.
 
 ## Find a command instead
 
-The command field looks for commands, not text. Press <kbd>Ctrl+K</kbd> to use it. See [Start here](01-start-here.md#run-any-command-by-name).
+The command field looks for commands, not text. Press <kbd>Alt+Q</kbd> to use it. See [Start here](01-start-here.md#run-any-command-by-name).
