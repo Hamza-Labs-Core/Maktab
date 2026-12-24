@@ -257,9 +257,9 @@
     "alwaysAr": false
   },
   "wathaeq-blackout": {
-    "w1": 1280,
-    "h1": 800,
-    "w2": 2560,
+    "w1": 1120,
+    "h1": 350,
+    "w2": 2240,
     "alwaysAr": false
   },
   "bareed": {
