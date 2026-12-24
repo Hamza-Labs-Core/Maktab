@@ -48,6 +48,19 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+J</kbd> | Justify |
 | <kbd>Alt+X</kbd> | Turn the code before the caret into its character, or the character into its code |
 
+## Tables
+
+On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
+
+| Keys | Action |
+| --- | --- |
+| <kbd>Alt+Shift+↑</kbd>, <kbd>Alt+Shift+↓</kbd> | Move the row up or down |
+| <kbd>Alt+Shift+←</kbd>, <kbd>Alt+Shift+→</kbd> | Move the column to that side |
+| <kbd>Alt+Shift+Home</kbd> | Select the row |
+| <kbd>Alt+Shift+Page Up</kbd> | Select the column |
+| <kbd>Ctrl+A</kbd> twice | Select the table |
+| <kbd>Tab</kbd> in the last cell | Add a row |
+
 ## Files
 
 | Keys | Action |

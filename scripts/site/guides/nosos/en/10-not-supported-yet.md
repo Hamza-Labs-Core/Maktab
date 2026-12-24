@@ -18,8 +18,8 @@ These things do not work in this version of Nosos.
 
 ## Tables and objects
 
-- **Tables of another size.** **Insert table** adds a table with 2 rows and 2 columns.
-- **Several paragraphs or cells of a table at once.** A selection stays in one paragraph of a cell, so a list, a style, an alignment or a direction reaches one of them at a time.
+- **Merging or splitting cells, and changing their width.** Merged cells in a file are kept.
+- **Text of several cells at once, a part of each.** Dragging from one cell to another selects whole cells. A selection of text stays in one paragraph of a cell.
 
 ## Page
 
