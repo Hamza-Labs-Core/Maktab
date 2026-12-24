@@ -162,6 +162,28 @@ There are also `AVERAGEA`, `MAXA`, `MINA`, `AVEDEV`, `DEVSQ`, `GEOMEAN`, `HARMEA
 
 Jadawel cannot work out `TREND` with several columns of known x values. The cell keeps the result of the file, or shows `#UNKNOWN!`.
 
+## Work with text
+
+- `=TEXTSPLIT(A1," ")`: the words of A1, each in a cell of its own. `=TEXTSPLIT(A1,",",";")` starts a new row at every `;`. For several marks use a list: `{",","-"}`.
+- `=TEXTBEFORE(A1,"@")` and `=TEXTAFTER(A1,"@")`: what stands before and after a mark. Add `,2` for the second mark, or `,-1` for the last one.
+- `=REPLACE(A1,1,3,"+")`: other letters in the place of the first three. `=SUBSTITUTE(A1,"-","",2)` only replaces the second `-`.
+- `=FIND("a",A1)` tells where a letter is. `=SEARCH("a?c",A1)` does not care about capital letters and takes `?` for any letter and `*` for any text.
+- `=PROPER(A1)` starts every word with a capital letter. Arabic stays as it is.
+- `=TRIM(A1)` removes spaces that are too many, and `=CLEAN(A1)` removes line breaks. For the fixed space of web pages use `=SUBSTITUTE(A1,CHAR(160)," ")`.
+- `=VALUE(A1)` turns text into a number. With `=NUMBERVALUE(A1,",",".")` you say which mark is for the decimals and which one for the thousands. Without them, it reads the marks of your computer. `=FIXED(A1,1)` turns a number into text with those marks.
+- `=ARRAYTOTEXT(A1:B3)`: all the cells in one text.
+- `=UNICHAR(1580)` and `=UNICODE("ج")` turn the number of a letter into the letter and back.
+
+Three functions look for a pattern, a regular expression:
+
+- `=REGEXTEST(A1,"^[0-9]{5}$")`: `TRUE` if A1 is five digits and nothing else.
+- `=REGEXEXTRACT(A1,"[0-9]+")`: the first number in A1. Add `,1` for all of them, each in a cell of its own to the right.
+- `=REGEXREPLACE(A1,"([a-z]+) ([a-z]+)","$2, $1",0,1)`: swaps two words. The 1 at the end takes capital and small letters as the same.
+
+Excel has more kinds of patterns than Jadawel, such as `(?=a)`. Two groups at once with `REGEXEXTRACT` do not work either. Other results depend on the computer, such as `CODE("é")`, or on a setting of the workbook, such as how many letters an emoji has. In all of these cases the cell shows `#UNKNOWN!`, or keeps the result that Excel saved. Vowel marks in Arabic count as letters. In a text that has them, or signs such as `²`, Jadawel does not guess what `\w` and `\b` mean. Use a list such as `[a-z]` there.
+
+Not there: `DOLLAR`, `BAHTTEXT`, `PHONETIC` and `DBCS`. `TRANSLATE` and `DETECTLANGUAGE` need the internet, so Jadawel leaves them out.
+
 ## Dates, times and working days
 
 A date is a number of days. If you see 46379 where you want a date, choose a date in **Number format**.
@@ -201,6 +223,8 @@ Jadawel never shows a number that it is not sure of. The cell says so instead:
 - `#NAME?`: Jadawel does not know a function or a name in the formula. Check the spelling.
 
 Select the cell to read why at the bottom of the grid. The formula stays in the file you save, and Excel works it out when you open the file there. If Excel opens the file in Protected View, the cell shows `#VALUE!` until you click **Enable Editing**. In Jadawel the cell shows the same error again when you reopen the file.
+
+A name can be defined without `$`, as `B2` in place of `$B$2`. It then means another cell for every cell that uses it. A formula with such a name keeps the result of the file, and shows `#UNKNOWN!` when you type it.
 
 ### Results that may be out of date
 

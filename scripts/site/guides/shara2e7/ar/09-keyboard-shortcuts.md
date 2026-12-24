@@ -58,6 +58,7 @@
 | <kbd>Ctrl+O</kbd> | فتح عروض تقديمية |
 | <kbd>Ctrl+S</kbd> | حفظ |
 | <kbd>Ctrl+Shift+S</kbd>، <kbd>F12</kbd> | حفظ باسم |
+| <kbd>Ctrl+P</kbd> | طباعة أو حفظ بصيغة PDF |
 | <kbd>Enter</kbd> | تأكيد مربع الحفظ |
 
 ## العرض
