@@ -23,7 +23,7 @@ These things do not work in this version of Shara2e7.
 ## Text
 
 - **Finding text on a slide that opened as a picture.** The search finds only its notes.
-- **Formatting a part of the text.** Bold, the colour and the other text settings apply to all the text of an object or a cell.
+- **Formatting speaker notes.** They are plain text.
 - **Letter spacing.** Text that has it keeps it.
 
 ## Other

@@ -22,12 +22,12 @@ The dark page is available in the dark theme only.
 
 Nosos remembers the shade you chose.
 
-The dark page is for the screen only. Text colours are lightened so that you can read them. Pictures do not change. What you save, export or copy keeps the colours of the file.
+The dark page is for the screen only. Text colors are lightened so that you can read them. Pictures do not change. What you save, export or copy keeps the colors of the file.
 
 ## Panes
 
 - In the status bar, **Outline** shows or hides the side pane. **Thumbnails** opens it and switches between **Pages** and **Outline**.
-- **Inspector** in the status bar shows or hides the format panel. It holds the font, the size, the line spacing, the direction and alignment of the paragraph, and the text colour.
+- **Inspector** in the status bar shows or hides the format panel. It holds the font, the size, the line spacing, the direction and alignment of the paragraph, and the text color.
 
 ## Author name
 

@@ -1,12 +1,14 @@
 # اختصارات لوحة المفاتيح
 
-على Mac استخدم <kbd>Cmd</kbd> بدل <kbd>Ctrl</kbd>. وفي الرسم المفتوح للعرض فقط لا يعمل إلا <kbd>Ctrl+K</kbd> و<kbd>Ctrl+N</kbd> و<kbd>Ctrl+O</kbd> و<kbd>Ctrl+0</kbd> و<kbd>Ctrl+Shift+9</kbd>.
+على Mac استخدم <kbd>Cmd</kbd> بدل <kbd>Ctrl</kbd>. وفي الرسم المفتوح للعرض فقط لا يعمل إلا <kbd>F1</kbd> و<kbd>Ctrl+,</kbd> و<kbd>Ctrl+K</kbd> و<kbd>Ctrl+N</kbd> و<kbd>Ctrl+O</kbd> و<kbd>Ctrl+0</kbd> و<kbd>Ctrl+Shift+9</kbd>.
 
 ## في أي مكان في النافذة
 
 | المفاتيح | ما تفعله |
 | --- | --- |
 | <kbd>Ctrl+K</kbd> | فتح حقل الأوامر |
+| <kbd>F1</kbd> | فتح المساعدة |
+| <kbd>Ctrl+,</kbd> | فتح الإعدادات |
 | <kbd>Ctrl+N</kbd> | جديد من قالب |
 | <kbd>Ctrl+O</kbd> | فتح ملف |
 | <kbd>Ctrl+S</kbd> | حفظ |

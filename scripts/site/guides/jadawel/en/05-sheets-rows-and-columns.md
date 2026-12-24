@@ -32,7 +32,7 @@ One sheet must stay visible. Jadawel does not delete the last visible sheet.
 - Choose the sheet direction button on the toolbar. Its tooltip shows the current direction: **Sheet direction: left to right** or **Sheet direction: right to left**.
 - In the inspector, under **Sheet**, choose **Sheet left to right** or **Sheet right to left**.
 
-The direction changes the sheet only. The language of the window does not change. See [Appearance and language](08-settings-and-themes.md).
+The direction changes the sheet only. The language of the window does not change. See [Settings, panes and zoom](08-settings-and-themes.md).
 
 ## Rows and columns
 

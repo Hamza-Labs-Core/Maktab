@@ -37,7 +37,7 @@ Select two or more shapes. The alignment buttons appear on the toolbar. In a nar
 - **Align left**, **Align center**, **Align right**
 - **Align top**, **Align middle**, **Align bottom**
 
-The keys are <kbd>Alt+1</kbd> to <kbd>Alt+6</kbd>, in this order. In the command field, the two centre commands are **Center horizontally** and **Center vertically**.
+The keys are <kbd>Alt+1</kbd> to <kbd>Alt+6</kbd>, in this order. In the command field, the two center commands are **Center horizontally** and **Center vertically**.
 
 Left and right are those of the page, in English and in Arabic. A turned shape is lined up as you see it.
 
@@ -46,7 +46,7 @@ Left and right are those of the page, in English and in Arabic. A turned shape i
 Select three or more shapes. The first and the last stay, and those between them move. The buttons are under **Geometry** in the inspector:
 
 - **Distribute horizontally** (<kbd>Alt+7</kbd>) and **Distribute vertically** (<kbd>Alt+8</kbd>) make the gaps equal.
-- **Distribute centers horizontally** (<kbd>Alt+Shift+H</kbd>) and **Distribute centers vertically** (<kbd>Alt+Shift+V</kbd>) make the steps from centre to centre equal.
+- **Distribute centers horizontally** (<kbd>Alt+Shift+H</kbd>) and **Distribute centers vertically** (<kbd>Alt+Shift+V</kbd>) make the steps from center to center equal.
 
 ## Give shapes the same size
 
@@ -60,7 +60,7 @@ A shape with locked proportions keeps them.
 
 With **Smart guides** on, a shape you move stops where:
 
-- an edge or its centre is level with another shape,
+- an edge or its center is level with another shape,
 - the gaps in a row or a column are equal. A line with two ends marks each equal gap.
 
 While you resize, a side also stops at the width or height of another shape. Turned shapes are resized without guides.

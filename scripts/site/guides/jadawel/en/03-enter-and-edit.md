@@ -128,7 +128,7 @@ Select the cells and press <kbd>Delete</kbd> or <kbd>Backspace</kbd>. You can al
 - Press <kbd>Ctrl+Z</kbd> to undo.
 - Press <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> to redo.
 
-Jadawel keeps up to 128 steps or 16 MiB of history, whichever comes first. When the history is full, a line at the bottom of the grid says: *Undo unavailable · History is limited to 128 steps or 16 MiB, whichever comes first.*
+Jadawel keeps up to 128 steps or 16 MiB of history, whichever comes first. When the history is full, a line at the bottom of the grid says: “Undo unavailable · History is limited to 128 steps or 16 MiB, whichever comes first.”
 
 ## Copy, cut, paste and fill
 

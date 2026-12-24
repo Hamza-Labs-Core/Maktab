@@ -7,6 +7,8 @@ Click **Comments** in the toolbar. A bar with the tools appears over the page, a
 1. Select the text.
 2. Click **Highlight**, **Underline** or **Strikethrough**, or press <kbd>Ctrl+Shift+H</kbd>, <kbd>Ctrl+Shift+U</kbd> or <kbd>Ctrl+Shift+X</kbd>.
 
+The text can go over several pages, up to 100 at once. **Undo** then takes all of these marks back together.
+
 With no text selected, the tool stays on: drag over text to mark it, or drag over a picture or a scan to mark an area. Press <kbd>Esc</kbd> to put the tool away.
 
 ## Add a note
@@ -32,7 +34,7 @@ Replies stand under their comment in the list, with your name if you gave one. T
 
 ## Say what was decided
 
-Select a comment and click **Accepted**, **Rejected**, **Completed** or **Canceled**. The list shows the decision, and your name if you gave one. Click the same button again to take it back. If someone else made the same decision, the first click records yours.
+Select a comment and click **Accepted**, **Rejected**, **Completed** or **Canceled**. The list shows the decision, and your name if you gave one. Click the same button again to take it back. An earlier decision of someone else then shows again. If someone else made the same decision, the first click records yours.
 
 Replies and decisions are saved as the PDF standard describes, so other PDF apps can show them.
 

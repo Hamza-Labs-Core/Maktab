@@ -31,7 +31,7 @@ With the keyboard: use the arrow keys to move through the values, <kbd>Space</kb
 
 ### A filter made in Excel
 
-If the sheet already has an Excel filter rule that Jadawel cannot edit, the dialog says: *This sheet uses an Excel filter rule. Hidden rows stay as saved until you clear the filter.* It offers **Clear filter** and **Cancel** only.
+If the sheet already has an Excel filter rule that Jadawel cannot edit, the dialog says: “This sheet uses an Excel filter rule. Hidden rows stay as saved until you clear the filter.” It offers **Clear filter** and **Cancel** only.
 
 ## Format cells as a table
 
@@ -70,6 +70,15 @@ Click a cell in the table and press <kbd>Ctrl+T</kbd> again. You can rename it, 
 
 A table cannot hold merged cells or lie over another table.
 
+## Colors, bars and icons from rules
+
+An Excel file can have rules that format cells by their values. Excel calls this “conditional formatting”. Jadawel shows it: colors for high and low values, bars, icons, duplicates, dates and formulas. When you change a value, the colors change with it.
+
+- You cannot add or change a rule in Jadawel yet. A save keeps the rules of the file.
+- If Jadawel does not know a rule for sure, or it takes too long to work out, the rule shows nothing. The same is true of the rules after it in that cell. A missing color therefore does not mean that no rule applies.
+- On a dark page, Jadawel makes the colors of rules darker or lighter where the text would be hard to read. The file keeps its own colors. Text that a file hides, for example an error in white on a white cell, stays hidden.
+- A screen reader says that a rule formats the active cell, and which icon it has, for example “Icon 3 of 3”. Icon 1 is for the lowest values.
+
 ## Insert a chart
 
 1. Select a header row, a column of labels, and one or more columns of numbers. For example, a column of months and a column of sales, with a heading above each.
@@ -84,4 +93,4 @@ A pie chart takes one column of numbers, and none of them may be negative.
 - You cannot move, resize, edit or delete a chart. If it is not what you want, press <kbd>Ctrl+Z</kbd> right after you insert it.
 - Save as XLSX to keep the chart in the file. See [Open and save](02-open-and-save.md).
 
-If the selection does not fit, the dialog says: *Select headings, labels and numeric values for the chart.*
+If the selection does not fit, the dialog says: “Select headings, labels and numeric values for the chart.”

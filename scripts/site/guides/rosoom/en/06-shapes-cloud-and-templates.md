@@ -6,6 +6,8 @@
 2. Type in **Search shapes**. Search works in English and Arabic.
 3. Click a shape to add it to the active layer, or drag it onto the canvas.
 
+The shapes are in groups, such as **General**, **Arrows**, **Basic**, **Flowchart**, **Callouts** and **UML**. They are the shapes of draw.io and open there unchanged. Type the name of a group to see its shapes.
+
 With the keyboard, use <kbd>↑</kbd> and <kbd>↓</kbd> in the search field and press <kbd>Enter</kbd> to add the result. The six shapes you used most recently are listed first under **Recent**. When nothing matches, choose **Clear search**. To go back, press <kbd>Esc</kbd> or choose **Close library**.
 
 ## Cloud icons

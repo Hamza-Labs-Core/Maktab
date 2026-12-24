@@ -1,27 +1,36 @@
-# Appearance, language and zoom
+# Settings, panes and zoom
 
-Jadawel has no settings page. Change the appearance, the language and the panes from the title bar and the side rail.
+Language, theme and dark page are in Settings. They are one choice for all Maktab apps: change them in one app, and the others follow within a moment, also those that are open.
 
-## Appearance
+## Open Settings
 
-Choose **Appearance** in the title bar.
+- Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>.
+- Or press <kbd>Ctrl+K</kbd>, type **Settings** and press <kbd>Enter</kbd>.
 
-- **Light** is what Jadawel starts with.
-- **Dark** shows a dark page with light text.
-
-In the dark appearance you can still work on a white page. Choose **White page** on the toolbar or press <kbd>Ctrl+Shift+9</kbd>. **Dark page** brings the dark one back. Jadawel remembers this choice.
-
-Jadawel does not remember the appearance. The next time you start it, it is light again.
-
-The colors you gave your cells stay in the file. Saved and exported files do not change with the appearance or the page.
-
-You can also run **Switch dark / light appearance** from the command field.
+A choice applies at once. You do not have to save it.
 
 ## Language
 
-Choose **Language** in the title bar. It switches between English and Arabic.
+Choose Arabic, English or **Same as system**, the language of your computer. Until you choose, Jadawel follows the system.
 
-The language of the window changes. The direction of each sheet does not change. Jadawel does not remember this choice: when it starts, the language follows the file you open, and a blank workbook is in Arabic. To change a sheet's direction, see [Sheets, rows and columns](05-sheets-rows-and-columns.md).
+The language changes the window only. The direction of a sheet does not change. To change it, see [Sheets, rows and columns](05-sheets-rows-and-columns.md).
+
+To use another language for one time only, add `--rtl` for Arabic or `--ltr` for English when you start Jadawel from a terminal.
+
+## Light and dark theme
+
+Choose light, dark or **Same as system**. Until you choose, Jadawel follows the system.
+
+The command field also has **Switch dark / light appearance** and **Switch to Arabic**, or **Switch to English** in the Arabic window. To use the dark theme for one time only, start Jadawel with `--dark`.
+
+## Dark page
+
+In the dark theme, the grid opens on a dark page.
+
+- For a white page, choose **White page** on the toolbar or press <kbd>Ctrl+Shift+9</kbd>. **Dark page** brings the dark one back.
+- To choose the shade, open Settings. The shades are **Graphite**, **Slate** and **Warm charcoal**.
+
+The colors you gave your cells stay in the file. Saved and exported files do not change with the theme or the page.
 
 ## Show or hide the panes
 

@@ -1,12 +1,14 @@
 # Keyboard shortcuts
 
-On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, only <kbd>Ctrl+K</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+0</kbd> and <kbd>Ctrl+Shift+9</kbd> work.
+On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, only <kbd>F1</kbd>, <kbd>Ctrl+,</kbd>, <kbd>Ctrl+K</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+0</kbd> and <kbd>Ctrl+Shift+9</kbd> work.
 
 ## Anywhere in the window
 
 | Keys | What it does |
 | --- | --- |
 | <kbd>Ctrl+K</kbd> | Open the command field |
+| <kbd>F1</kbd> | Open help |
+| <kbd>Ctrl+,</kbd> | Open Settings |
 | <kbd>Ctrl+N</kbd> | New from template |
 | <kbd>Ctrl+O</kbd> | Open a file |
 | <kbd>Ctrl+S</kbd> | Save |
@@ -96,7 +98,7 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 
 | Keys | What it does |
 | --- | --- |
-| <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Tab</kbd> | Choose a layout or a colour |
+| <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Tab</kbd> | Choose a layout or a color |
 | <kbd>Space</kbd>, <kbd>←</kbd>, <kbd>→</kbd> | Switch the background, in Diagram theme |
 | <kbd>Enter</kbd> | Apply |
 | <kbd>Esc</kbd> | Cancel |

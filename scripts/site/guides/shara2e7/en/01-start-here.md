@@ -21,7 +21,7 @@ Press <kbd>Ctrl+N</kbd>, or click **File** and then **New presentation**. A new 
 - **Slides pane.** The slides as numbered thumbnails, with buttons to duplicate, move, hide and delete a slide.
 - **The slide.** You select and change objects here.
 - **Speaker notes.** A box under the slide.
-- **Inspector.** The position, the text and the colours of the selected object. Open it with **Inspector** in the status bar.
+- **Inspector.** The position, the text and the colors of the selected object. Open it with **Inspector** in the status bar.
 - **Status bar.** The slide number, the editing state, the pane buttons, the saved state, the zoom and **About Shara2e7**.
 
 Hold the pointer over an icon button to see its name.

@@ -6,18 +6,18 @@ Rosoom (رسوم) draws diagrams. It edits diagrams.net (draw.io) files and show
 
 Start Rosoom from its shortcut. A blank diagram opens, ready to edit. Double-click a `.drawio` file linked to Rosoom to open it.
 
-Rosoom always opens in Arabic and in the light appearance. To change either, see [Appearance and language](08-settings-and-themes.md).
+Rosoom follows the language and the theme of your computer. To choose your own, see [Settings](08-settings-and-themes.md).
 
 ## What Rosoom can open
 
 The **Open** dialog offers these files: `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx` and `.odg`.
 
 - Most `.drawio` diagrams open for editing.
-- A drawing that Rosoom can show but not edit, such as an SVG file, a Visio drawing or a `.drawio` file with a locked shape, opens **view only**. A line at the top says: *View only: this diagram has parts Rosoom cannot edit.* You can zoom, change page and open another file, but you cannot change or save the drawing. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).
+- A drawing that Rosoom can show but not edit, such as an SVG file, a Visio drawing or a `.drawio` file with a locked shape, opens **view only**. A line at the top says: “View only: this diagram has parts Rosoom cannot edit.” You can zoom, change page and open another file, but you cannot change or save the drawing. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).
 
 ## The window
 
-- **Title bar.** The app button lists the Maktab apps. **File** opens a menu with **New from template**, **Open**, **Save** and **Save as**. After it come the command field, **Appearance**, the language button (**English** or **عربي**) and the window buttons.
+- **Title bar.** The app button lists the Maktab apps. **File** opens a menu with **New from template**, **Open**, **Save** and **Save as**. After it come the command field, **Help**, **Settings** and the window buttons.
 - **Toolbar.** **Select**, **Shape**, **Decision**, **Connector**, **Undo**, **Redo**, **Delete**, **Bring to front**, **Send to back**, **Grid**, **Shapes**, **Inspector**, **Smart guides** and **Export**. In dark, **White page** is there too. The alignment buttons appear when two or more shapes are selected. In a narrow window, some buttons move into **Editing tools**.
 - **Library pane.** The shape presets, **All shapes**, **Cloud**, **Pages** and **Layers**.
 - **Canvas.** The page on a dotted background.
