@@ -72,6 +72,10 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | --- | --- |
 | <kbd>Enter</kbd> | Keep the change and move down |
 | <kbd>Tab</kbd> | Keep the change and move to the next column |
+| <kbd>←</kbd>, <kbd>→</kbd> | Move one character, to that side |
+| <kbd>Ctrl+←</kbd>, <kbd>Ctrl+→</kbd> | Move one word (<kbd>Option</kbd> on a Mac) |
+| <kbd>Home</kbd>, <kbd>End</kbd> | Go to the start or the end of the text. In Arabic text the start is on the right |
+| <kbd>Shift</kbd> with these keys | Select as you move |
 | <kbd>Esc</kbd> | Cancel the change |
 | <kbd>Ctrl+Z</kbd> | Cancel the change |
 

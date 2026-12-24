@@ -5,14 +5,14 @@
     "tree": "06fa76d5f27da04cb2d119926b05a0f39e02569b"
   },
   "jadawel": {
-    "ref": "v0.1.56",
-    "commit": "ab6352d7576bdf9fd8025c3d2077c9b975d9ad5a",
-    "tree": "d436df0f0aa707ae80bf49270f5908b11cf74c57"
+    "ref": "v0.1.57",
+    "commit": "4a599e768c5df4e940a35d866e3562ba62d6c531",
+    "tree": "5d17c57cf0c1d11c8acd207c4d9190e7074ed724"
   },
   "shara2e7": {
-    "ref": "v0.1.41",
-    "commit": "a79977feafe2d3b0d04146993b96f2a376f25219",
-    "tree": "e27b6bf00bbb6b7fc70d22582b2df5c765893611"
+    "ref": "v0.1.42",
+    "commit": "7d4b0e71c77acccf1b1f453a09683da30f8a7165",
+    "tree": "46fab2542b94a1483c3655029b2a154dacd2395f"
   },
   "wathaeq": {
     "ref": "v0.1.40",

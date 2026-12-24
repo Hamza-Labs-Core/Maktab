@@ -31,7 +31,7 @@
       }
     },
     "Jadawel": {
-      "tag": "v0.1.56",
+      "tag": "v0.1.57",
       "color": "var(--app-jadawel)",
       "btnColor": "var(--btn-jadawel)",
       "icon": "img/jadawel.svg",
@@ -39,24 +39,24 @@
       "enName": "Jadawel",
       "arRole": "الجداول الحسابية",
       "enRole": "Spreadsheets",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.56/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.57/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.56/JadawelSetup-0.1.56-windows-x64.exe",
-          "bytes": 44784056
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.57/JadawelSetup-0.1.57-windows-x64.exe",
+          "bytes": 44816312
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.56/Jadawel-0.1.56-macos-arm64.tar.gz",
-          "bytes": 21490073
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.57/Jadawel-0.1.57-macos-arm64.tar.gz",
+          "bytes": 21522610
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.56/Jadawel-0.1.56-linux-x64.tar.gz",
-          "bytes": 25266202
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.57/Jadawel-0.1.57-linux-x64.tar.gz",
+          "bytes": 25295853
         }
       }
     },
     "Shara2e7": {
-      "tag": "v0.1.41",
+      "tag": "v0.1.42",
       "color": "var(--app-shara2e7)",
       "btnColor": "var(--btn-shara2e7)",
       "icon": "img/shara2e7.svg",
@@ -64,19 +64,19 @@
       "enName": "Shara2e7",
       "arRole": "العروض التقديمية",
       "enRole": "Presentations",
-      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.41/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.42/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.41/Shara2e7Setup-0.1.41-windows-x64.exe",
-          "bytes": 43788736
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.42/Shara2e7Setup-0.1.42-windows-x64.exe",
+          "bytes": 43805120
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.41/Shara2e7-0.1.41-macos-arm64.tar.gz",
-          "bytes": 21894066
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.42/Shara2e7-0.1.42-macos-arm64.tar.gz",
+          "bytes": 21917572
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.41/Shara2e7-0.1.41-linux-x64.tar.gz",
-          "bytes": 25330678
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.42/Shara2e7-0.1.42-linux-x64.tar.gz",
+          "bytes": 25330532
         }
       }
     },
