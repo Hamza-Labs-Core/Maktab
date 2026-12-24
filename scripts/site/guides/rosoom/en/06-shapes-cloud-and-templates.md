@@ -41,6 +41,8 @@ To add one, choose **All shapes**, search for **lanes**, and click **Horizontal 
 - Drag a selected lane to another place in its pool. Its shapes go along.
 - To copy a lane with its shapes, press <kbd>Ctrl+D</kbd>, or copy it and paste it with a lane of the same kind selected. You can also hold <kbd>Alt</kbd> and drag it.
 - When you remove a lane, the lines connected to its shapes are removed too. Undo brings everything back.
+- You can remove the last lane too. The pool stays, and **Add lane** puts a new lane in it. This does not work yet for a pool that lies in a lane of another pool.
+- In some draw.io files, a shape lies in the pool but not in a lane. It stays in front of the lanes and moves with the lane under it. A locked one stays where it is. If it fills the pool like a lane, it keeps its place among the lanes.
 - Drag a handle of a lane or of the pool to resize it. The other lanes make room. A lane does not get smaller than the shapes in it.
 
 The keys are under [Keyboard shortcuts](09-keyboard-shortcuts.md#in-a-pool).

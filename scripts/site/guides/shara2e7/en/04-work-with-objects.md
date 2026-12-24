@@ -122,7 +122,28 @@ A row becomes higher when its text needs more room. When a table is selected tog
 - Latin and Arabic letters each have their own font. Click the name under **Latin font** or **Arabic font** in the inspector. All the fonts of this computer are in the list. Type a part of the name to find one, then click it, or choose it with the arrow keys and press <kbd>Enter</kbd>. To use a name that is not in the list, type all of it and press <kbd>Enter</kbd>. A font for Chinese, Japanese or Korean text stays as it is.
 - Click **Text right to left** or **Text left to right** for the direction.
 - Click **Align right**, **Align center**, **Align left** or **Justify**. Justified text fills the whole width of its lines.
-- Click **Bulleted list** to turn bullets on or off.
+- Click **Bulleted list** to turn bullets on or off. For numbers and other signs, see [Lists](04-work-with-objects.md#lists).
+
+## Lists
+
+Select the text, or write in it and select some lines. Then click **List styles** beside **Bulleted list**.
+
+- **Signs** are for lists without an order: •, ○, ▪, ✓, ➢ and –.
+- **Numbers and letters** count the lines: 1 2 3, Arabic letters, Latin letters or Roman numbers. The numbers follow when you add, move or delete a line.
+- **Start at** is the first number. Type it and press <kbd>Enter</kbd>.
+- **Increase list level** and **Decrease list level** move the lines in or out. A list has up to 9 levels, and each level counts by itself.
+- **No list** makes them plain lines again.
+
+While you write in a list:
+
+- <kbd>Enter</kbd> starts the next line of the list. On an empty line it goes one level out, and at the first level it ends the list.
+- At the start of a line, <kbd>Tab</kbd> moves it one level in and <kbd>Shift+Tab</kbd> one level out. In a cell of a table, <kbd>Tab</kbd> does not change the level: use **List styles**, or <kbd>Alt+Shift</kbd> with an arrow key.
+- <kbd>Backspace</kbd> at the start of a line joins it with the line before. To take only its sign or number away, click **No list**.
+- To leave the text with the keyboard, press <kbd>Esc</kbd>.
+
+Lists that you copy to Word, PowerPoint or a web page, or bring from there, stay lists. Other apps do not know every way to count: أ ب ت and (1) can arrive there as 1.
+
+When you choose another sign or number, it keeps the color and size that the old one had. A picture as a sign stays in the file until you choose another sign, but the slide does not show it.
 
 ## Colors
 

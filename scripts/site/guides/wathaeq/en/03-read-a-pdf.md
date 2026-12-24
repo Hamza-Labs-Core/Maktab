@@ -12,6 +12,20 @@ Read in **Reader mode**.
 
 Click **Sidebar** to show or hide the side pane.
 
+## Change the outline
+
+The outline is the list of titles beside the pages. Other readers show it as bookmarks. The tools above the list change it:
+
+- **Add a title** adds one for the place you are reading, and you type its name. If you selected text, that text is the name. The command field has **Add a title** too.
+- **Rename the title**, or double-click the title, or press <kbd>F2</kbd>. <kbd>Enter</kbd> keeps the new name and <kbd>Esc</kbd> the old one.
+- **Move the title up** and **Move the title down** change the order.
+- **Put it under the title above** and **Take it out one level** change the level.
+- **Delete the title**, or press <kbd>Delete</kbd>. The titles under it are deleted with it.
+
+The tools work on the title you clicked. A title moves together with those under it. <kbd>↑</kbd> and <kbd>↓</kbd> go through the titles. Press <kbd>Ctrl+Z</kbd> to undo. The change is in the file when you save.
+
+When you delete a page, the titles that lead to it go too. If the author of a file with a password does not allow changes, its titles stay as they are.
+
 ## Zoom
 
 - Click **Zoom in** or **Zoom out**. Each step makes the page 20% larger, or takes one such step back. The zoom goes from 25% to 800%.
@@ -37,7 +51,7 @@ Click **Page layout** to choose how pages are shown:
 1. Drag over the text to select it. You can drag on into the next pages.
 2. Press <kbd>Ctrl+C</kbd> or click **Copy**. The text goes to the clipboard as plain text.
 
-Check the text after you paste it. Some Arabic words can come out with their letters in the wrong order, an amount such as "250 USD" can come out as "USD 250", and on a page with columns the lines of the columns can be mixed.
+Check the text after you paste it. Some Arabic words can come out with their letters in the wrong order, an amount such as "250 USD" can come out as "USD 250", and on a page with columns the lines of the columns can be mixed. When a file does not say which letters it shows, Wathaeq tells you that some text could not be read.
 
 For a longer text, click where it begins, scroll to the end and click there while you hold <kbd>Shift</kbd>.
 
@@ -49,7 +63,21 @@ Press <kbd>Ctrl+A</kbd> to select all the text of the page. Press it again to se
 2. A bar shows the address: **Open external link: …**. Some links are marked **Unsafe link**. Check the address before you open the link.
 3. Click **Open** to open it in your browser or mail program. Click **Cancel** or press <kbd>Esc</kbd> to stay in Wathaeq.
 
+With the keyboard, press <kbd>Tab</kbd> until the link on the page has a frame, then press <kbd>Enter</kbd>. <kbd>Tab</kbd> goes to the links in view first, and then into the fields of a form.
+
 A link to another page of the PDF jumps to that page. Other links, such as ones that start a program, do nothing.
+
+## Read with a screen reader
+
+A screen reader finds each page by its number, and after it the text of the page line by line. Links have a name with their words and the site they lead to.
+
+- Only the pages in view are read. Go to the next page with <kbd>Page Down</kbd>.
+- The page says when its text is still being read, when it has no text, and when some of its text could not be read. A scanned page has no text.
+- The text you type in form fields and the text comments are not repeated in the lines of the page. The fields have names of their own, and the comments are in the side pane.
+- Some files do not say which letters they show, and Wathaeq then guesses some of them. The page says that some of its text may be wrong, but in rare files letters can be wrong without a message.
+- Headings are read as ordinary lines.
+
+This was checked on Windows with NVDA. Other screen readers have not been tried.
 
 ## What the shield tells you
 

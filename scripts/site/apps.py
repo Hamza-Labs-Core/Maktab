@@ -102,7 +102,7 @@ APPS_META = [
         "formats": ["PDF"],
         "ar_card_desc": "ابحث في النص العربي ودوّر الصفحات المائلة وأضف علامة مائية إلى نسخة PDF مستقلة تحفظ الأصل.",
         "en_card_desc": "Search Arabic text, rotate sideways pages, and watermark a separate PDF copy while keeping the original.",
-        "shots": ["wathaeq", "wathaeq-detail"],
+        "shots": ["wathaeq", "wathaeq-detail", "wathaeq-blackout"],
     },
     {
         "key": "Bareed",
@@ -858,7 +858,7 @@ APP_PAGES = [
         "cards": [
             {"h_ar": "الإعدادات والدليل داخل «نصوص»", "h_en": "Settings and help inside Nosos", "p_ar": "يبدأ «نصوص» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات دون أن يتغيّر اتجاه فقراتك. واضغط F1 لتقرأ الدليل دون اتصال.", "p_en": "Nosos starts in the language and theme of your computer, and you change both in Settings. Your paragraphs keep their direction. Press F1 to read the guide offline."},
             {"h_ar": "تصدير النص بصيغة Markdown أو HTML", "h_en": "Export text as Markdown or HTML", "p_ar": "استخرج كلمات التقرير وحدها بصيغة Markdown أو HTML أو كنص عادي دون تخطيط الصفحات.", "p_en": "Take just the words from a report as Markdown, HTML, or plain text without page layout."},
-            {"h_ar": "ابحث عن أي أمر بالمفتاحين Alt+Q", "h_en": "Find any command with Alt+Q", "p_ar": "اضغط Alt+Q وابحث عن الأمر الذي تريده، واستخدم F12 للحفظ باسم مع اختصارات التنسيق المعتادة.", "p_en": "Press Alt+Q to run commands by name, and use F12 for Save As alongside standard text shortcuts."},
+            {"h_ar": "كل خطوط جهازك في قائمة واحدة", "h_en": "Every font on your computer", "p_ar": "ترى اسم كل خط مكتوبًا به، وتبحث عنه بالاسم. وتستطيع تغيير خط النص العربي وحده أو اللاتيني وحده، وحجمه.", "p_en": "The font box shows each name in its own font and lets you search. You can set the font and size of only the Arabic or only the Latin text."},
             {"h_ar": "اكتب في أي خلية من الجدول", "h_en": "Type in any table cell", "p_ar": "ابدأ فقرة جديدة أو قائمة نقطية أو مرقمة داخل الخلية، والصق فيها نصًا من عدة أسطر. ويبقى ما في الخلية من روابط وصور وتعليقات.", "p_en": "Start a new paragraph, a bulleted list, or a numbered list in the cell, and paste text of several lines. Links, pictures, and comments in the cell stay."},
             {"h_ar": "ارفع النص عن السطر أو اخفضه", "h_en": "Raise or lower text", "p_ar": "حرّك النص فوق السطر أو تحته بالنقاط مع بقاء حجمه كما هو، ويظهر في Word في الموضع نفسه. يعمل ذلك في نص الصفحة وفي خلايا الجداول.", "p_en": "Move text above or below the line by points without making it smaller. Word shows it in the same place. This works in the text of the page and in table cells."},
             {"h_ar": "أدرج الرموز من قائمة", "h_en": "Insert symbols from a list", "p_ar": "ابحث عن الرمز باسمه العربي أو الإنجليزي وأدرجه في النص، وتبقى آخر الرموز التي أدرجتها في متناولك.", "p_en": "Find a symbol by its Arabic or English name and insert it. The ones you used last stay at hand."},
@@ -915,7 +915,7 @@ APP_PAGES = [
             {"h_ar": "العمود A على اليمين لكل ورقة عربية", "h_en": "Column A on the right for Arabic sheets", "p_ar": "ضع أسماء الفروع على اليمين واقرأ المبيعات والهوامش إلى يسارها، مع إبقاء أوراق أخرى من اليسار إلى اليمين في المصنّف نفسه.", "p_en": "Keep Arabic branch names on the right and figures to their left, while keeping LTR sheets in the same workbook."},
             {"h_ar": "التاريخ الهجري جزء من التطبيق", "h_en": "Umm al-Qura dates built in", "p_ar": "نسّق تواريخ الخلايا بتقويم أم القرى مباشرة دون إضافات خارجية أو اتصال بالإنترنت.", "p_en": "Format dates in the Umm al-Qura calendar directly with no add-ins or internet needed."},
             {"h_ar": "ابحث عن القيم بين الأوراق", "h_en": "Look values up across sheets", "p_ar": "استخدم VLOOKUP وXLOOKUP وHLOOKUP وINDIRECT. ويقبل INDIRECT أسماء الأوراق المكتوبة بالعربية.", "p_en": "Use VLOOKUP, XLOOKUP, HLOOKUP, and INDIRECT. Sheet names in Arabic work inside INDIRECT."},
-            {"h_ar": "تصدير إلى CSV وTSV", "h_en": "Export CSV and TSV", "p_ar": "احفظ مصنّف XLSX كاملًا، أو صدّر قيم الورقة النشطة إلى CSV أو TSV عند نقل البيانات.", "p_en": "Save complete XLSX workbooks, or export the active sheet's values to CSV or TSV."},
+            {"h_ar": "اكتب الأرقام والتواريخ كما اعتدت", "h_en": "Type numbers and dates your way", "p_ar": "تفهم الخلية 1,000 و5% والأرقام العربية فتدخل كلها في المجموع، ويصير 31/12/2026 تاريخًا بترتيب منطقة جهازك.", "p_en": "1,000, 5%, and Arabic digits all count in sums, and 31/12/2026 becomes a date in the order of your computer's region."},
             {"h_ar": "لوّن الخلايا بقواعد من صنعك", "h_en": "Color cells with your own rules", "p_ar": "أضف قواعد التنسيق الشرطي أو غيّرها: ميّز القيم والتواريخ والمكرر، أو استخدم تدرّجات لونية وأشرطة بيانات وأيقونات. وتعرض المعاينة النتيجة قبل تطبيقها.", "p_en": "Add and change conditional formatting: mark values, dates, or duplicates, or use color scales, data bars, and icons. A preview shows the result before you apply it."},
             {"h_ar": "الإعدادات والمساعدة داخل التطبيق", "h_en": "Settings and help in the app", "p_ar": "اختر اللغة والمظهر ولون الصفحة الداكنة مرة واحدة لتطبيقات مكتب التي تستخدم الإعدادات المشتركة. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Choose the language, theme, and dark page once for the Maktab apps that share Settings. Press F1 to read and search the guide offline."},
         ],
@@ -1044,10 +1044,10 @@ APP_PAGES = [
                 "cap_tag": "Shara2e7 · Slide 4",
             },
         ],
-        "more_h_ar": "الملاحظات والتقديم دون اتصال",
-        "more_h_en": "Speaker notes and offline presenting",
+        "more_h_ar": "قوائم وجداول ونصوص",
+        "more_h_en": "Lists, tables, and text",
         "cards": [
-            {"h_ar": "ملاحظاتك لك وحدك", "h_en": "Your notes stay with you", "p_ar": "اكتب نقاط حديثك أسفل الشريحة؛ يرى الجمهور الشريحة فقط بينما تتابع ملاحظاتك والشريحة القادمة.", "p_en": "Write speaker cues below each slide; the audience sees only the slide while you follow your notes."},
+            {"h_ar": "رقّم القوائم وقسّمها إلى مستويات", "h_en": "Number lists and give them levels", "p_ar": "رقّم الأسطر بالأرقام أو بالحروف العربية أو اللاتينية، أو اختر علامة أخرى. ويزيد Tab مستوى السطر وينقصه Shift+Tab.", "p_en": "Number the lines with digits, Arabic letters, or Latin letters, or pick another sign. Tab moves a line one level in, and Shift+Tab moves it out."},
             {"h_ar": "عدّل صفوف الجدول وأعمدته", "h_en": "Change the rows and columns of a table", "p_ar": "أضف الصفوف والأعمدة أو احذفها، واكتب ارتفاعها وعرضها أو اجعلها متساوية. وتظهر الخلايا الجديدة بشكل ما يجاورها.", "p_en": "Insert or delete rows and columns, type their size, or make them equal. New cells look like the ones beside them."},
             {"h_ar": "الإعدادات والدليل داخل «شرائح»", "h_en": "Settings and help inside Shara2e7", "p_ar": "يبدأ «شرائح» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. واضغط F1 لتقرأ الدليل وتبحث فيه دون اتصال.", "p_en": "Shara2e7 starts in the language and theme of your computer, and you change both in Settings. Press F1 to read and search the guide offline."},
             {"h_ar": "نسّق كلمة واحدة", "h_en": "Format a single word", "p_ar": "حدّد جزءًا من النص واجعله غامقًا أو ملونًا أو أكبر أو بخط آخر، أو قرّب أحرفه وباعد بينها. وتبقى الأحرف العربية متصلة.", "p_en": "Select part of a text and make it bold, colored, larger, or set in another font, or change its letter spacing. Arabic letters stay joined."},
@@ -1194,14 +1194,14 @@ APP_PAGES = [
         "hero_alt_en": "Wathaeq displaying a recording equipment agreement with a page outline and pricing table",
         "hero_cap_ar": "قراءة عقد PDF بالعربية في «وثائق» مع البحث العربي وخيار الصفحات الداكنة في المظهر الداكن",
         "hero_cap_en": "Recording equipment agreement",
-        "more_h_ar": "البحث والعلامة المائية والاقتصاص",
-        "more_h_en": "Search, watermarks, and cropping",
+        "more_h_ar": "الفهرس والعلامات المائية والاقتصاص",
+        "more_h_en": "Outlines, watermarks, and cropping",
         "cards": [
-            {"h_ar": "ابحث بالعربية والإنجليزية", "h_en": "Search in Arabic and English", "p_ar": "اضغط Ctrl+F للعثور على أي كلمة داخل ملف PDF يحتوي على نص قابل للتحديد والتنقّل بين النتائج.", "p_en": "Press Ctrl+F to find words in any PDF with selectable text and step between matches."},
+            {"h_ar": "عدّل فهرس الملف", "h_en": "Change the outline of a PDF", "p_ar": "أضف عنوانًا للموضع الذي تقرؤه، وأعد تسمية العناوين أو انقلها أو احذفها، أو ضع عنوانًا تحت آخر.", "p_en": "Add a title for the place you are reading, then rename titles, move them, put one under another, or delete them."},
             {"h_ar": "ميّز نسخة المسوّدة بعلامة مائية", "h_en": "Mark a copy as a draft", "p_ar": "ضع علامة مائية نصية بالعربية أو الإنجليزية على صفحات النسخة الجديدة واختر درجة شفافيتها.", "p_en": "Put an Arabic or English text watermark on a review copy and choose its opacity."},
             {"h_ar": "أخفِ الهوامش الواسعة", "h_en": "Hide wide margins visually", "p_ar": "اقتصّ الصفحة إلى الجزء الذي تريد عرضه فقط. يُخفى الباقي ولا يُحذف من الملف.", "p_en": "Crop the page to the area you want to see. Content outside is hidden, not deleted."},
             {"h_ar": "استعد ما لم تحفظه", "h_en": "Get unsaved changes back", "p_ar": "إذا توقف «وثائق» أو الجهاز قبل أن تحفظ، عرض عليك استعادة تغييراتك عند فتحه من جديد. تبقى هذه النسخة على جهازك وتُحذف حالما تحفظ.", "p_en": "If Wathaeq or the computer stops before you save, it offers to bring your changes back the next time you open it. That copy stays on your computer and is deleted as soon as you save."},
-            {"h_ar": "حدّد نصًا يمتد على عدة صفحات", "h_en": "Select text across pages", "p_ar": "تابع السحب إلى الصفحة التالية لتنسخ النص أو تظلّله. واضغط Ctrl+A مرتين لتحديد نص المستند كله.", "p_en": "Drag on into the next page to copy or highlight the text. Press Ctrl+A twice to select the text of the whole document."},
+            {"h_ar": "اقرأ الصفحات بقارئ الشاشة", "h_en": "Read pages with a screen reader", "p_ar": "يقرأ قارئ الشاشة الصفحة سطرًا سطرًا، وتصل إلى روابطها بمفتاح Tab. فُحص ذلك على Windows مع NVDA.", "p_en": "A screen reader reads the page line by line, and Tab takes you to its links. This was checked on Windows with NVDA."},
             {"h_ar": "احفظ النسخة بكلمة مرور", "h_en": "Save the copy with a password", "p_ar": "تُشفّر النسخة الجديدة بطريقة AES-256، ويبقى الملف الذي فتحته كما هو. ولا يحتفظ «وثائق» بكلمة المرور، فاحفظها في مكان آمن.", "p_en": "The new copy is encrypted with AES-256, and the file you opened stays as it was. Wathaeq does not keep the password, so store it somewhere safe."},
         ],
         "splits": [
@@ -1224,16 +1224,36 @@ APP_PAGES = [
                 "cap_en": "Equipment and payment terms",
                 "cap_tag": "Wathaeq · 153% zoom",
             },
+            {
+                "k_ar": "قبل المشاركة",
+                "k_en": "Before you share",
+                "h_ar": "احجب ما لا تريد مشاركته نهائيًا",
+                "h_en": "Black out parts of a PDF for good",
+                "p_ar": "حدّد الكلمات أو الصور أو المساحات، فيحفظ «وثائق» نسخة جديدة حُذفت منها، لا مغطاة فقط. ويبقى الملف الذي فتحته كما هو.",
+                "p_en": "Mark words, pictures, or areas. Wathaeq saves a copy in which they are removed, not just covered. The file you opened stays as it is.",
+                "bullets": [
+                    ("اضغط Ctrl+K وشغّل «حجب نهائي»، ثم اسحب فوق ما تريد حذفه.", "Press Ctrl+K, run Black out for good, and drag over what has to go."),
+                    ("ابحث عن اسم وحدّد كل نتائج البحث بنقرة واحدة.", "Search for a name and mark every search result with one click."),
+                    ("راجع الملف الجديد قبل مشاركته، وأرسله بدل الملف الأول.", "Look through the new file before you share it, and send that one, not the first."),
+                ],
+                "shot": "wathaeq-blackout",
+                "arabic_claim": False,
+                "alt_ar": "عقد في «وثائق» حُدّدت فيه كلمتان ومساحة من الجدول قبل الحجب",
+                "alt_en": "An agreement in Wathaeq with two words and an area of the table marked for black-out",
+                "cap_ar": "ثلاثة تحديدات قبل حفظ النسخة",
+                "cap_en": "Three marks, before the copy is saved",
+                "cap_tag": "Wathaeq · 153% zoom",
+            },
         ],
         "fmt_h_ar": "ما يفتحه «وثائق» وما يحفظه",
         "fmt_h_en": "What Wathaeq opens and saves",
         "supported": [
             ("الفتح", "Open", "ملفات PDF على جهازك دون اتصال.", "Local PDF files offline."),
-            ("الحفظ", "Save", "يكتب نسخة PDF مستقلة بعد التنظيم أو التدوير أو العلامة المائية.", "Writes a separate PDF copy after organizing, rotating, or watermarking."),
+            ("الحفظ", "Save", "يكتب نسخة PDF مستقلة بعد التنظيم أو التدوير أو الحجب أو إضافة علامة مائية.", "Writes a separate PDF copy after organizing, rotating, watermarking, or blacking out."),
             ("البحث", "Search", "بحث بالعربية والإنجليزية داخل النص القابل للتحديد.", "Arabic and English search across selectable text."),
         ],
         "limits": [
-            ("الاقتصاص ليس طمسًا", "Cropping is not redaction", "الاقتصاص يخفي الهوامش ولا يحذف النص من داخل الملف، فلا تستخدمه لطمس معلومات حساسة.", "Cropping hides margins without deleting underlying text—never use it to redact sensitive data."),
+            ("الاقتصاص لا يحذف", "Cropping is not redaction", "الاقتصاص يخفي الهوامش ولا يحذف النص من داخل الملف، فلا تستخدمه لإخفاء معلومات حساسة. لحذفها استخدم «حجب نهائي».", "Cropping hides margins and leaves the text in the file. To remove sensitive text, use Black out for good."),
             ("الصفحات المصوّرة", "Scanned pages", "لا يجري التطبيق تعرّفًا ضوئيًا (OCR) على الصفحات المصوّرة بالكامل.", "Image-only scans without selectable text are not searchable."),
         ],
         "shortcuts": [
@@ -1245,7 +1265,7 @@ APP_PAGES = [
             ("Ctrl+K", "بحث أو أمر سريع", "Find a command"),
         ],
         "faqs": [
-            ("هل يحذف الاقتصاص النص خارج الإطار؟", "Does cropping delete hidden text?", "لا، الاقتصاص يخفي الباقي عن العرض فقط ولا يحذفه من ملف PDF، فلا تعتمد عليه لإخفاء بيانات سرّية.", "No. Cropping only hides content from view; never rely on it to redact sensitive information."),
+            ("هل يحذف الاقتصاص النص خارج الإطار؟", "Does cropping delete hidden text?", "لا، الاقتصاص يخفي الباقي عن العرض فقط ولا يحذفه من ملف PDF، فلا تعتمد عليه لإخفاء بيانات سرّية. لحذفها من نسخة جديدة استخدم «حجب نهائي».", "No. Cropping only hides content from view. To remove sensitive information from a copy, use Black out for good."),
             ("هل يكتب «وثائق» فوق ملف PDF الأصلي؟", "Does Wathaeq overwrite my original PDF?", "لا، يحفظ نسخة PDF مستقلة حتى يبقى ملفك الأصلي كما هو.", "No. It saves a separate PDF copy so your original stays intact."),
             ("لماذا لا يجد البحث كلمات في ملف ممسوح ضوئيًا؟", "Why doesn't search match text in a scanned PDF?", "يعمل البحث على النص القابل للتحديد داخل الملف فقط، ولا يجري تعرّفًا ضوئيًا على الصور.", "Search matches selectable text layers; scanned images have no text layer."),
         ],
@@ -2026,7 +2046,7 @@ def render_help_html(preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("ما الذي يجدر معرفته عن صيغ الملفات والتصدير؟", "What should I know about file formats and export?", False)}</summary>
-            <div class="faq-body">{tr("في «نصوص» قد لا تتحوّل بعض ملفات ODT المعقّدة كما هي، وتصدير Markdown وHTML يحفظ النص وحده. في «جداول» يحفظ CSV وTSV قيم الورقة الحالية فقط. في «شرائح» تظهر ملفات ODP كصور عند التحرير. في «رسوم» يحفظ تصدير SVG وPNG صفحة واحدة في كل مرة. وفي «وثائق» يخفي الاقتصاص الهوامش دون حذف النص فلا يُستخدم لطمس المعلومات الحساسة.", "In Nosos, some complex ODT files do not convert cleanly yet and Markdown/HTML exports save words only. In Jadawel, CSV and TSV save only the active sheet's values. In Shara2e7, ODP slides import as pictures in edit mode. In Rosoom, SVG and PNG export one page at a time. In Wathaeq, cropping hides margins without deleting text and is not redaction.")}</div>
+            <div class="faq-body">{tr("في «نصوص» قد لا تتحوّل بعض ملفات ODT المعقّدة كما هي، وتصدير Markdown وHTML يحفظ النص وحده. في «جداول» يحفظ CSV وTSV قيم الورقة الحالية فقط. في «شرائح» تظهر ملفات ODP كصور عند التحرير. في «رسوم» يحفظ تصدير SVG وPNG صفحة واحدة في كل مرة. وفي «وثائق» يخفي الاقتصاص الهوامش ولا يحذف النص. لحذف المعلومات الحساسة استخدم «حجب نهائي».", "In Nosos, some complex ODT files do not convert cleanly yet and Markdown/HTML exports save words only. In Jadawel, CSV and TSV save only the active sheet's values. In Shara2e7, ODP slides import as pictures in edit mode. In Rosoom, SVG and PNG export one page at a time. In Wathaeq, cropping hides margins and leaves the text in the file. To remove sensitive text, use Black out for good.")}</div>
           </details>
           <details class="faq-item">
             <summary>{tr("كيف أبدّل لغة الواجهة أو المظهر؟", "How do I switch language or theme?", False)}</summary>

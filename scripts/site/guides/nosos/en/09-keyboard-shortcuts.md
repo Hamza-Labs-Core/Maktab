@@ -33,6 +33,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Ctrl+U</kbd> | Underline |
+| <kbd>Ctrl+D</kbd>, <kbd>Ctrl+Shift+F</kbd> | Choose a font |
+| <kbd>Ctrl+]</kbd>, <kbd>Ctrl+[</kbd> | Text 1 point larger or smaller |
 | <kbd>Ctrl+Shift+=</kbd> | Superscript |
 | <kbd>Ctrl+=</kbd> | Subscript |
 | <kbd>Ctrl+Shift+A</kbd> | All capitals |

@@ -24,9 +24,33 @@ Select text first. The change applies to the selection. With nothing selected, i
 - **Superscript** and **Subscript** set small letters above and below the line, as in m² and H₂O. They are in the **More** row. Press <kbd>Ctrl+Shift+=</kbd> or <kbd>Ctrl+=</kbd>, and press it again to go back to the line.
 - **All capitals** and **Small capitals** show Latin letters as capitals. The text itself stays as you typed it, so you can turn them off again. They are in the format panel: click **Inspector** in the status bar.
 - **Text position** in the same panel raises text above the line or lowers it, from 1 to 10 pt, without making it smaller. Choose **On the line** to put it back. To move it by any number of points, up to 200, press <kbd>Alt+Q</kbd> and run **Raise text by 1 pt** or **Lower text by 1 pt** as often as you need: each part of the selection moves from where it is.
-- The font box lists **Noto Naskh Arabic**, **Alexandria**, **Carlito**, **Caladea**, **Liberation Sans**, **Liberation Serif** and **Liberation Mono**.
-- The size box lists sizes from 8 to 72 pt.
-- To set the color of the text, open the format panel. Click **Inspector** in the status bar, then choose a color under **Ink**: **Black**, **Gray**, **Blue**, **Purple** or **Green**.
+- For the font, the size and the color, see the next three sections.
+
+## Choose a font
+
+1. Click the font box, or press <kbd>Ctrl+D</kbd>. The list has every font of the computer, each name written in its own font. The ones you chose last are on top.
+2. Type a part of the name, or press the arrow keys.
+3. Press <kbd>Enter</kbd>, or click the font.
+
+- **All text**, **Latin** and **Arabic** set which part of the text takes the font. In a text with both, each can have its own font and its own size. For **Arabic**, the list has only fonts with Arabic letters.
+- When a file names a font this computer does not have, a mark stands before its name in the font box, and the text is shown in another font. The file keeps the name, so the text looks right on a computer that has the font.
+- You can also type the name of a font this computer does not have, and press <kbd>Enter</kbd>.
+
+## Choose a size
+
+- Click in the size box, type any size from 1 to 1638 points, such as **13.5**, and press <kbd>Enter</kbd>. The arrow beside it lists common sizes.
+- Word files hold half points, so **13.3** becomes **13.5**.
+- Press <kbd>Ctrl+]</kbd> to make the text 1 point larger, and <kbd>Ctrl+[</kbd> to make it 1 point smaller. Each part of the selection changes from its own size.
+- To size only the Latin or only the Arabic text, open the font list, choose **Latin** or **Arabic**, and type the size under the list.
+
+## Choose a color
+
+1. Click **Text color** in the ribbon.
+2. Choose a color. The colors of the document's theme come first, with lighter and darker ones of each. Then come common colors and the ones you made last.
+
+- A color of the theme stays tied to it: when the theme of the document changes, for example in Word, the color follows.
+- For any other color, click in the color field and on the band under it, or type its code, such as **2F5496**. Then click **Apply**.
+- **Automatic** is black on white paper.
 
 ## Change a paragraph
 
@@ -35,7 +59,7 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Paragraph style**: **Body text** or **Heading 1** to **Heading 6**. The headings appear in the outline. The style box is in the **More** row.
 - **Align start**, **Center**, **Align end** and **Justify** set the alignment.
 - **Right to left** and **Left to right** set the direction of the paragraph. The icons of the alignment buttons follow that direction.
-- **Bulleted list** and **Numbered list** turn a list on or off. <kbd>Enter</kbd> in an item without text ends the list, and <kbd>Backspace</kbd> after the mark takes the item out of it.
+- **Bulleted list** and **Numbered list** turn a list on or off. <kbd>Enter</kbd> in an item without text ends the list, and <kbd>Backspace</kbd> after the mark takes the item out of it. The mark has the color, size, bold and italic of its text.
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
 - <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd> and <kbd>Ctrl+R</kbd> align the text to the left, the center and the right of the page, whichever way it runs. <kbd>Ctrl+J</kbd> justifies it.
 

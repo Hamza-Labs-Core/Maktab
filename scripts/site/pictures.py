@@ -47,6 +47,7 @@ PICTURES: dict[str, dict] = {
     "rosoom-tables":   {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
     "wathaeq":         {"w": 1280, "h": 800,  "always_ar": False, "closeup": False},
     "wathaeq-detail":  {"w": 1280, "h": 800,  "always_ar": False,  "closeup": False},
+    "wathaeq-blackout": {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
     "bareed":          {"w": 1280, "h": 803,  "always_ar": False, "closeup": False},
     "bareed-calendar": {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
     "bareed-rules":    {"w": 1280, "h": 800, "always_ar": False, "closeup": False},
@@ -217,6 +218,9 @@ def import_app_images(
                 det_2x = getter((f"detail-{lang}-{mode}.png", f"detail-{lang}-{mode}@2x.png"))
                 if det_2x is not None:
                     queue_pair(pending, "wathaeq-detail", lang, mode, None, det_2x, max_w_1x=1280, max_w_2x=2560)
+                marks = getter((f"retina-{lang}-black-out-{mode}.png",))
+                if marks is not None:
+                    queue_pair(pending, "wathaeq-blackout", lang, mode, None, marks, max_w_1x=1280, max_w_2x=2560)
             elif app == "Shara2e7":
                 for n in (2, 3, 4):
                     sl_2x = getter((f"slide-{lang}-{mode}-{n}@2x.png",))

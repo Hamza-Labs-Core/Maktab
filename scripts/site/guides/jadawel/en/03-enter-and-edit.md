@@ -18,12 +18,18 @@ To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+
 
 ## What the text becomes
 
-- A number such as `42` or `3.5` becomes a number.
+- A number such as `42`, `3.5`, `1,000` or `5%` becomes a number. Arabic digits work too. If your region writes decimals with a comma, or Jadawel cannot read the region, `1,500` stays text.
+- `31/12/2026` becomes a date, with the day and the month in the order of your computer's region. `2026-12-31` and `31 Dec 2026` are the same everywhere. An impossible date, such as `30/2/2026`, stays text.
+- `8:30`, `20:30` or `8:30 pm` becomes a time.
+- A cell without a number format gets one that suits what you typed: `1,000` keeps its comma and `5%` its sign. Numbers with a comma show at most two decimals, so `1,234.567` shows `1,234.57`. The cell keeps the whole number.
+- A column grows if a number with a format, a date or a time does not fit in it. A width that you set yourself stays.
+- In a cell that shows percentages, `10` means 10%. A number below 1 is a part of the whole there, so `0.1` is also 10%.
+- A date typed in a cell with a time gets a date format, and a time typed in a cell with a date gets a time format. Otherwise the cell keeps the format it has.
 - `TRUE` or `FALSE` becomes a true or false value.
 - Text that starts with `=` becomes a formula, for example `=A1*3`.
 - A formula can use whole columns and rows: `=SUM(A:A)` adds up column A, and `=SUM(4:4)` row 4. Only the cells that are filled are read.
 - Whole columns also work with a condition: `=SUM((A:A="Fig")*B:B)` adds up column B where column A says Fig. Outside a function they mean one cell: `=A:A*2` doubles the cell of column A in the same row.
-- Text that starts with `'` stays text, for example `'00123`. The apostrophe is not shown in the cell.
+- Text that starts with `'` stays text, for example `'00123` or `'1/2/2026`. The apostrophe is not shown in the cell.
 - In a cell with the **Text** number format, everything you type stays text, formulas too. A formula that is already there can still be edited.
 - A number with a leading zero, such as `00123`, stays text.
 - Anything else stays text.
@@ -60,7 +66,7 @@ Excel 2021 and later, and Excel for Microsoft 365, open these formulas the same 
 - `=INDIRECT("'"&A1&"'!B2")`: cell B2 of the sheet whose name is in A1. Sheet names in Arabic work too.
 - `=SUM(OFFSET(B1,1,0,COUNT(B:B)))`: a total that grows with the list in column B.
 
-`INDIRECT` cannot read another workbook. Jadawel then keeps the result of the file, or shows `#UNKNOWN!` if there is none.
+Jadawel does not read other workbooks. A formula with a link to one, such as `=[Prices.xlsx]Data!B2*A1`, keeps the result that Excel saved in the file, also after you change other cells. In a file from Excel, the formula bar shows a number in place of the name of the workbook: `[1]Data!B2`. A formula that adds up the same cell on several sheets, such as `=SUM('Jan 1:Mar 3'!B2)`, keeps its result too, and so does `INDIRECT` when it names another workbook. If you rename the first or the last of these sheets, the formula gets the new name. If you delete one of them, the next sheet between them takes its place. The formula stays in the file you save, and Excel works it out when you open it there. If the file has no result, or you type such a formula yourself, the cell shows `#UNKNOWN!`.
 
 Some functions say something about a cell. `=ISFORMULA(A1)` tells you whether A1 has a formula, `=FORMULATEXT(A1)` shows that formula, and `=SHEETS()` counts the sheets. `INFO`, and `CELL` with a word such as `"filename"`, depend on the computer that Excel runs on. Jadawel keeps the result of the file for them, or shows `#UNKNOWN!` if there is none.
 
@@ -121,6 +127,17 @@ Jadawel never shows a number that it is not sure of. The cell says so instead:
 - `#NAME?`: Jadawel does not know a function or a name in the formula. Check the spelling.
 
 Select the cell to read why at the bottom of the grid. The formula stays in the file you save, and Excel works it out when you open the file there. If Excel opens the file in Protected View, the cell shows `#VALUE!` until you click **Enable Editing**. In Jadawel the cell shows the same error again when you reopen the file.
+
+### Results that may be out of date
+
+A file from Excel can have a result that Jadawel cannot work out again after you change a number, for example because it does not know a function or because the formula reads another workbook. The result from the file stays, and an orange corner marks the cell. Cells that use this result are marked too. A result that does not depend on anything you changed is still right and gets no mark.
+
+- Point at the cell or select it to read why, and which function is missing. A screen reader says it as well.
+- Choose **Results that may be out of date** at the bottom of the grid, or run it from the command field, to see all of these cells beside the sheet. Click one to go there, or use the arrow keys and <kbd>Enter</kbd>.
+- A long list has pages of 200 cells. The buttons below it, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> turn them.
+- The marks are saved with the file, and you see them again when you open it here.
+- Excel works them all out when you open the saved file there. Once you save it in Excel, the marks are gone.
+- Charts and conditional formatting that use such a result show no sign of it.
 
 A result that Excel saved in the file stays in its cell. It goes when you change something and Jadawel works out a new one.
 

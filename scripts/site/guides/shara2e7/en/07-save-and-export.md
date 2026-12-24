@@ -42,7 +42,9 @@ Export writes a copy of the presentation as it is now. The presentation keeps it
 
 ## What a saved file loses
 
-A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation. Text keeps the names of its fonts for Latin, Arabic and East Asian letters, also when this computer does not have them.
+A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation. When you delete an object, its own steps leave the animation, and so do the steps that start with a click on it. Slides you move or copy keep their transition, animations and timings. Text keeps the names of its fonts for Latin, Arabic and East Asian letters, also when this computer does not have them.
+
+Comments stay with their slide, with their writers and answers. A slide you copy in the same presentation gets its own copy of them. When you delete an object that has a comment, the comment stays on the slide. When you change the words a comment is about, the comment stays on their object.
 
 These are lost:
 
@@ -50,8 +52,9 @@ These are lost:
 - **A digital signature.** It is only good for the file as it was.
 - **Animations of some edited paragraphs.** An animation stays with its paragraph when you add, delete or move other lines. When you join or replace paragraphs and Shara2e7 cannot tell which text the animation was for, it takes the animation away.
 - **The animation of a group you take apart, and of steps that start with a click on an object you delete.** The objects stay, without that animation.
+- **The animation of an object you cut or copy and paste on another slide.** The object comes without it, and Shara2e7 does not say so before it saves. An object you cut and paste on the same slide keeps its animation.
 - **A slide number, date or link whose text you replace together with the words around it.** It becomes ordinary text. A slide number or date also does when you change only its own text. Size, font and color can change without that.
-- **Comments, and some links, of slides you paste into another presentation.** Slides pasted together keep their links to each other. A link to a slide that was not pasted is taken away. A slide you cut and paste in the same presentation keeps everything, unless you paste it with the design of another slide.
+- **Comments, and some links, of slides you paste into another presentation.** Slides pasted together keep their links to each other. A link to a slide that was not pasted is taken away. A slide you cut and paste in the same presentation keeps everything, unless you paste it with the design of another slide. A slide you copy and paste with the design of another slide comes without its comments.
 - **Some "show slides 3 to 9" settings.** The show goes on to have the same slides when you add, delete or move slides. This is lost only when one range can no longer say which slides those are.
 - **Slides that opened as pictures.** They are saved as pictures. See [Slides that open as pictures](02-open-a-presentation.md#slides-that-open-as-pictures).
 
