@@ -208,6 +208,7 @@ for (const engine of [chromium, firefox, webkit]) {
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
     const open = '#shara2e7Editor[data-deck-slides="3"][data-deck-editing="true"]';
+    // A saved deck has as many slides as the first one.
     const load = async (buffer: Buffer = first) => {
       await app.page.locator("#fileInput").setInputFiles({
         name: "notes.pptx",
@@ -216,7 +217,7 @@ for (const engine of [chromium, firefox, webkit]) {
       });
       await app.page.locator("#shara2e7BeginEdit").click();
       const single = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
-      await app.page.locator(buffer !== notesPptx ? single : open).waitFor();
+      await app.page.locator((buffer === macrosPptx ? buffer : first) !== notesPptx ? single : open).waitFor();
       // Only setup here: the keyboard opens the list wherever the summary is on screen.
       if (!(await app.page.locator("#slideObjects[open]").count())) {
         await app.page.locator("#slideObjectsTitle").press("Enter");
@@ -864,7 +865,9 @@ for (const engine of [chromium, firefox, webkit]) {
     const shape = page.locator("#shara2e7ShapeList button").first();
     const text = page.locator("#sceneText");
     const old = (await shape.locator("bdi").textContent()) ?? "";
-    assert.equal(await page.locator("#shara2e7ShapesPanel input, #shara2e7ShapesPanel textarea").count(), 0);
+    // No text is typed in the panel. The lists of colors are the only other fields there.
+    const fields = '#shara2e7ShapesPanel input:not([type="color"]), #shara2e7ShapesPanel textarea';
+    assert.equal(await page.locator(fields).count(), 0);
     await page.locator(box).waitFor();
     const at = (await page.locator(box).boundingBox())!;
     await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
@@ -1565,7 +1568,12 @@ for (const engine of [chromium, firefox, webkit]) {
       ([id, attr, want]) => {
         const el = document.getElementById(id!) as HTMLInputElement | null;
         return (attr === "value" ? el?.value : el?.getAttribute(attr!)) === want;
-      }, [id, attr, want] as const);
+      }, [id, attr, want] as const).catch(async (error: Error) => {
+        // What the controls hold instead.
+        const seen = await page.evaluate(() => [...document.querySelectorAll("#shapeTextGroup [id], #shapeLook [id]")].map(el =>
+          [el.id, (el as HTMLInputElement).value, el.getAttribute("aria-pressed"), el.hasAttribute("disabled")].join(" ")));
+        throw new Error(`${id} is not ${want}: ${error.message}\n${seen.join("\n")}`);
+      });
     const type = async (id: string, text: string) => {
       await page.locator("#" + id).click();
       await page.keyboard.press("Control+a");

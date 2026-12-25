@@ -1,5 +1,6 @@
 //! How a shape on a slide looks, and how to change that for all of it.
 
+use super::map_shara2e7_err as fault;
 use maktab_protocol::web::look::{stepped, FillKind, Look, LookChange, Rgb, MAX_FONT_NAME_BYTES};
 use maktab_protocol::web::scene::TextSide;
 use maktab_protocol::web::WebErrorCode;
@@ -133,7 +134,7 @@ fn plain_fill(
     el: &SlideElement,
     color: Option<Rgb>,
     now: Fill,
-) -> anyhow::Result<Fill> {
+) -> Result<Fill, WebErrorCode> {
     let next = color.map(|color| painted(color, now));
     if fill_kind(session, idx, el, next)?.is_none() {
         return Ok(next);
@@ -174,11 +175,10 @@ fn is_solid(item: &Item) -> bool {
 }
 
 /// The page of a deck with one slide, as it is drawn.
-fn page_of(deck: &DeckSession) -> anyhow::Result<Page> {
-    let slide = deck.to_deck()?.slide(0);
-    slide
-        .map(|slide| slide.page.clone())
-        .ok_or_else(|| anyhow::anyhow!("not found"))
+fn page_of(deck: &DeckSession) -> Result<Page, WebErrorCode> {
+    let deck = deck.to_deck().map_err(|e| fault(&e))?;
+    let slide = deck.slide(0).ok_or(WebErrorCode::Conflict)?;
+    Ok(slide.page.clone())
 }
 
 /// The engine draws nothing where the file has a fill it does not know.
@@ -193,15 +193,17 @@ fn fill_kind(
     idx: usize,
     el: &SlideElement,
     fill: Fill,
-) -> anyhow::Result<Option<FillKind>> {
+) -> Result<Option<FillKind>, WebErrorCode> {
     let ElementKind::Shape { shape, .. } = &el.kind else {
         return Ok(None);
     };
-    let mut alone = session.only(idx, el.id)?;
-    alone.set_shape_paragraphs(0, el.id, Vec::new())?;
-    alone.set_shape_paint(0, el.id, fill, Some((MARK, 1.0)))?;
+    let mut alone = session.only(idx, el.id).map_err(|e| fault(&e))?;
+    alone
+        .set_shape_paragraphs(0, el.id, Vec::new())
+        .and_then(|()| alone.set_shape_paint(0, el.id, fill, Some((MARK, 1.0))))
+        .map_err(|e| fault(&e))?;
     let with = page_of(&alone)?;
-    alone.delete_elements(0, &[el.id])?;
+    alone.delete_elements(0, &[el.id]).map_err(|e| fault(&e))?;
     let mut behind = 0;
     each_drawn(&page_of(&alone)?.items, &mut |_| behind += 1);
     let (mut kind, mut solid, mut seen) = (None, false, 0);
@@ -229,7 +231,7 @@ impl Fills {
         session: &DeckSession,
         idx: usize,
         count: usize,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), WebErrorCode> {
         let elements = session
             .slide(idx)
             .map_or(&[][..], |slide| slide.elements.as_slice());
@@ -248,15 +250,16 @@ impl Fills {
         if self.0.len() + new.len() > MAX_FILLS {
             self.0.clear();
         }
-        let mut marked = session.single_slide(idx)?;
-        marked.together(|deck| {
+        let mut marked = session.single_slide(idx).map_err(|e| fault(&e))?;
+        let done = marked.together(|deck| {
             for (n, (el, _, fill)) in new.iter().enumerate() {
                 let [_, _, high, low] = (n as u32 + 1).to_be_bytes();
                 deck.set_shape_paragraphs(0, el.id, Vec::new())?;
                 deck.set_shape_paint(0, el.id, *fill, Some(([0, high, low, 255], 1.0)))?;
             }
             Ok(())
-        })?;
+        });
+        done.map_err(|e| fault(&e))?;
         let page = page_of(&marked)?;
         // One colour or none, for each shape that was drawn.
         let mut plain: Vec<Option<bool>> = vec![None; new.len()];
@@ -327,7 +330,6 @@ pub(crate) fn format_shape(
     id: u64,
     change: &LookChange,
     new_text_pt: f32,
-    fault: impl Fn(&dyn core::fmt::Display) -> WebErrorCode,
 ) -> Result<(), WebErrorCode> {
     if !change.is_valid() {
         return Err(WebErrorCode::Limit);
@@ -347,7 +349,7 @@ pub(crate) fn format_shape(
     };
     let paint = match change {
         LookChange::Fill(color) => {
-            let fill = plain_fill(session, idx, el, *color, *fill).map_err(|e| fault(&e))?;
+            let fill = plain_fill(session, idx, el, *color, *fill)?;
             Some((fill, *stroke))
         }
         LookChange::Outline(color) => {

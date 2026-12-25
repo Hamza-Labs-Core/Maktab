@@ -775,9 +775,7 @@ impl Shara2e7Session {
                         change,
                     } => {
                         let idx = resolve_slide(session, *slide)?;
-                        format_shape(session, idx, *shape, change, NEW_TEXT_PT, |e| {
-                            map_shara2e7_err(&e)
-                        })?;
+                        format_shape(session, idx, *shape, change, NEW_TEXT_PT)?;
                         Some(*shape)
                     }
                     SceneOp::Type(edit) => {

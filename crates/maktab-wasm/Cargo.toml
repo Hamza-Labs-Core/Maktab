@@ -14,7 +14,7 @@ nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text"]
 wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
 jadawel = ["dep:jadawel-core", "dep:jadawel-render"]
 rosoom = ["dep:rosoom-core", "dep:rosoom-render", "dep:roxmltree", "dep:flate2", "dep:base64", "dep:percent-encoding", "dep:anyhow"]
-shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render", "dep:anyhow"]
+shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 
 [dependencies]
 brotli-decompressor = "5"

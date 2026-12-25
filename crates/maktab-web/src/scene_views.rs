@@ -1297,6 +1297,8 @@ pub fn Shara2e7EditorView(
                 let _ = shp.append_child(&sh_title);
                 let _ = shp.append_child(&mk(&d, "div", "selection-info", "slideSelection"));
                 let _ = shp.append_child(&sh_form);
+                // Before the list: a slide can have more objects than the panel is high.
+                format.build(&d, bag, &tb, &shp);
                 let objects = mk(&d, "details", "", "slideObjects");
                 let _ = objects.append_child(&mk(
                     &d,
@@ -1306,7 +1308,6 @@ pub fn Shara2e7EditorView(
                 ));
                 let _ = objects.append_child(&sh_list);
                 let _ = shp.append_child(&objects);
-                format.build(&d, bag, &tb, &shp);
                 let _ = col.append_child(&shp);
 
                 let nsec = mk(&d, "div", "scene-subpanel", "shara2e7NotesSection");
