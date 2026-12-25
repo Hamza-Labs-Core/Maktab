@@ -1319,6 +1319,19 @@ impl EngineSession for RosoomSession {
         Ok(SceneReply::Diagram(self.summary()?))
     }
 
+    fn scene_losses(&self, rtl: bool) -> Result<String, WebErrorCode> {
+        let loses = match self.doc.as_ref() {
+            Some(RosoomDoc::Editable(session)) => session.lost_label_formatting(),
+            _ => false,
+        };
+        Ok(match (loses, rtl) {
+            (false, _) => "",
+            (true, false) => "• Part of the formatting of the text you edited",
+            (true, true) => "• جزء من تنسيق النص الذي عدّلته",
+        }
+        .to_owned())
+    }
+
     fn scene_edit_text(
         &mut self,
         target: Option<SceneTarget>,

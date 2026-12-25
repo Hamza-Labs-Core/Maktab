@@ -35,6 +35,8 @@ pub struct RosoomEditorState {
     /// Why the editing tools could not load for this document, if they could not.
     pub inspect_failed: Option<WebErrorCode>,
     pub simplified_copy_acknowledged: bool,
+    /// What the user agreed to lose in the saved file. Asked once.
+    pub accepted_losses: String,
     pub worker_restarted_notice: bool,
     /// Edits on their way, already shown.
     sent: SentEdits,
@@ -72,6 +74,7 @@ impl Default for RosoomEditorState {
             pending_page: None,
             inspect_failed: None,
             simplified_copy_acknowledged: false,
+            accepted_losses: String::new(),
             worker_restarted_notice: false,
             sent: SentEdits::default(),
             saved_rev: 0,

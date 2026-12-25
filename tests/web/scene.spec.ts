@@ -1008,6 +1008,73 @@ for (const engine of [chromium, firefox, webkit]) {
     await context.close();
   });
 
+  test(name + " a diagram whose text lost formatting to an edit is saved only after a yes, asked once, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const asked: string[] = [];
+    let answer = false;
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return answer ? dialog.accept() : dialog.dismiss();
+    });
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      const saved = (await readDownload(file)).toString("utf8");
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+      return saved;
+    };
+    for (const [lang, first, second, said] of [
+      ["en", "To do", "One", /• Part of the formatting of the text you edited/],
+      ["ar", "المهام", "واحد", /• جزء من تنسيق النص الذي عدّلته/],
+    ] as const) {
+      await setLang(page, lang);
+      const label = `&lt;b&gt;${first}&lt;/b&gt;&lt;hr&gt;${second}`;
+      await page.locator("#fileInput").setInputFiles({
+        name: "line.drawio", mimeType: "application/vnd.jgraph.mxfile",
+        buffer: Buffer.from(`<mxfile><diagram name="Line"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" value="${label}" vertex="1" parent="1" style="html=1;"><mxGeometry x="40" y="40" width="200" height="100" as="geometry"/></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`),
+      });
+      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+      await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+      await page.locator("#rosoomEditText:enabled").waitFor();
+      asked.length = 0;
+      answer = false;
+      // An edit that keeps the line is saved without a question.
+      assert.equal(await (await openText(page)).inputValue(), `${first}\n${second}`);
+      await page.keyboard.type("!");
+      await page.keyboard.press("Escape");
+      assert.match(await save(), /&lt;hr/);
+      assert.deepEqual(asked, []);
+      // As one row the label has no place for it.
+      await typeOver(page, `${first} ${second}`);
+      await page.keyboard.press("Escape");
+      downloads = 0;
+      await Promise.all([page.waitForEvent("dialog"), page.locator("#btnSaveTop").click()]);
+      assert.equal(asked.length, 1);
+      assert.match(asked[0]!, said);
+      // The diagram is still open and can be edited.
+      await openText(page);
+      await page.keyboard.type("?");
+      await page.keyboard.press("Escape");
+      assert.equal(downloads, 0, "a no saves nothing");
+      answer = true;
+      const saved = await save();
+      assert.equal(asked.length, 2);
+      assert.doesNotMatch(saved, /&lt;hr/);
+      // What was agreed to is not asked again.
+      await save();
+      assert.equal(asked.length, 2);
+      await closeDoc(page);
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
   test(name + " letters without a colour are white on a dark page and black on a light one, also while typed", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();

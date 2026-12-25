@@ -1291,6 +1291,42 @@ fn the_formatting_of_a_connector_label_counts_in_the_fingerprint() {
     assert_eq!(state_after(joined.apply(1, SceneOp::Type(both))), last);
 }
 
+/// An edit that costs a label its formatting is told before the file is written.
+#[test]
+fn a_save_says_when_an_edit_cost_a_label_its_formatting() {
+    let losses = |h: &mut RosoomHarness, rtl| match h
+        .send(Request::Scene(SceneRequest::Losses { rtl }), None)
+        .0
+    {
+        Reply::Scene(SceneReply::Losses(losses)) => losses,
+        other => panic!("expected losses, got {other:?}"),
+    };
+    for [first, second] in [["To do", "One"], ["المهام", "واحد"]] {
+        let html = format!("<b>{first}</b><hr>{second}");
+        let (mut h, node, _) = labelled(&html, "");
+        let label = h.inspect().pages[0].nodes[0].label.clone();
+        assert_eq!(label, format!("{first}\n{second}"));
+        assert_eq!(losses(&mut h, false), "");
+        // A letter more keeps the line between the two.
+        let end = (label.len(), label.len());
+        let more = typed_in(node, &label, end, "!", TypeJoin::New);
+        state_after(h.apply(1, SceneOp::Type(more)));
+        assert_eq!(losses(&mut h, false), "");
+        state_after(h.apply(2, SceneOp::Undo));
+        // As one row they have no place for it.
+        let gap = (first.len(), first.len() + 1);
+        let joined = typed_in(node, &label, gap, " ", TypeJoin::New);
+        state_after(h.apply(3, SceneOp::Type(joined)));
+        assert_eq!(
+            losses(&mut h, false),
+            "• Part of the formatting of the text you edited"
+        );
+        assert_eq!(losses(&mut h, true), "• جزء من تنسيق النص الذي عدّلته");
+        state_after(h.apply(4, SceneOp::Undo));
+        assert_eq!(losses(&mut h, false), "", "it is back");
+    }
+}
+
 /// The colour of `word` as the engine draws it.
 fn drawn_in(items: &[rosoom_core::Item], word: &str) -> Option<[u8; 4]> {
     items.iter().find_map(|item| match item {
