@@ -1505,7 +1505,14 @@ fn what_a_save_leaves_out_is_named_in_both_languages() {
         Reply::Scene(SceneReply::Losses(losses)) => losses,
         other => panic!("expected losses, got {other:?}"),
     };
-    let (mut h, _) = editing("macros.pptx");
+    let (mut h, slide) = editing("macros.pptx");
+    // Nothing was changed: the file is written as it was opened, with its macros.
+    assert_eq!(losses(&mut h, false), "");
+    let hide = SceneOp::SetSlideHidden {
+        slide,
+        hidden: true,
+    };
+    assert!(matches!(h.apply(2, hide), Reply::Applied { .. }));
     assert_eq!(losses(&mut h, false), "• Macros");
     assert_eq!(losses(&mut h, true), "• وحدات الماكرو");
     for name in ["fitted.pptx", "notes.pptx"] {
