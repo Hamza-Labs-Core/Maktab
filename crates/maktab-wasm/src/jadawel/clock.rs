@@ -4,9 +4,12 @@
 //! components of JS `Date` (`getFullYear`, `getMonth + 1`, `getDate`) for the civil
 //! day, never deriving local midnight by truncating UTC time.
 
+use crate::fonts::sha256;
 use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate, ClockError};
 use maktab_protocol::web::sheet::{CivilDate as WireCivilDate, ClockFaultKind};
 use maktab_protocol::web::WebErrorCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Map a core [`ClockError`] into an allowlisted telemetry fault kind.
 pub const fn clock_fault_kind(err: ClockError) -> ClockFaultKind {
@@ -88,5 +91,44 @@ impl CalcClock for WorkerCalcClock {
         {
             jadawel_core::clock::SystemClock.local_date()
         }
+    }
+}
+
+/// The clock of the session, with random numbers that come out the same when an edit is
+/// repeated. After a crash the recorded edits run again in a new worker, and every value must be
+/// the one from before.
+pub struct EditClock {
+    clock: Arc<dyn CalcClock>,
+    seed: AtomicU64,
+}
+
+impl EditClock {
+    pub fn new(clock: Arc<dyn CalcClock>) -> Arc<Self> {
+        Arc::new(Self {
+            clock,
+            seed: AtomicU64::new(0),
+        })
+    }
+
+    /// Everything until the next call belongs to the edit with this identifier. It is recorded
+    /// with the edit, and no two edits of a session have the same.
+    pub fn begin(&self, id: &[u8; 16]) {
+        let [a, b, c, d, e, f, g, h, ..] = sha256(id);
+        let seed = u64::from_le_bytes([a, b, c, d, e, f, g, h]);
+        self.seed.store(seed, Ordering::Relaxed);
+    }
+}
+
+impl CalcClock for EditClock {
+    fn monotonic_ms(&self) -> Result<f64, ClockError> {
+        self.clock.monotonic_ms()
+    }
+
+    fn local_date(&self) -> Result<CoreCivilDate, ClockError> {
+        self.clock.local_date()
+    }
+
+    fn random_seed(&self) -> Option<u64> {
+        Some(self.seed.load(Ordering::Relaxed))
     }
 }
