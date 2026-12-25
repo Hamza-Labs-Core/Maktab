@@ -600,8 +600,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await open('<mxCell id="g" value="Bare" style="group;transparentBounds=1;" vertex="1" parent="1"><mxGeometry as="geometry"/></mxCell>'
       + box("inside", "g"));
     await told("#rosoomHiddenLabelBanner", {
-      en: /label of a group is not shown here/,
-      ar: /لا تظهر هنا تسمية إحدى المجموعات/,
+      en: /label of a group is not shown here\. It stays in the file, also when you save it/,
+      ar: /لا تظهر هنا تسمية إحدى المجموعات\. تبقى في الملف حتى بعد حفظه/,
     });
     assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
     await closeDoc(page);

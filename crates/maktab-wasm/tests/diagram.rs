@@ -540,14 +540,14 @@ fn open_bytes(h: &mut RosoomHarness, xml: &[u8]) -> Reply {
     h.send(request, Some(xml)).0
 }
 
-/// Open a file that has to be editable. A worker has one file at a time, so the one before
-/// it is closed.
-fn open_to_edit(h: &mut RosoomHarness, xml: &str) {
-    h.send(Request::Close, None);
-    match open_bytes(h, xml.as_bytes()) {
+/// A file that has to be editable, in a worker of its own.
+fn open_to_edit(xml: &str) -> RosoomHarness {
+    let mut h = RosoomHarness::ready();
+    match open_bytes(&mut h, xml.as_bytes()) {
         Reply::Opened(meta) => assert!(meta.editable, "it is view only: {xml}"),
         other => panic!("it did not open: {other:?}: {xml}"),
     }
+    h
 }
 
 fn render_page(h: &mut RosoomHarness, page: u32) -> Reply {
@@ -700,6 +700,8 @@ fn readonly_diagram_over_page_cap_reports_partial_and_create_clears_too_large_fl
 
 #[test]
 fn a_diagram_the_engine_cannot_edit_opens_for_viewing_and_says_why() {
+    use maktab_wasm::dispatch::EngineSession;
+
     let shape = |id: &str, style: &str, x: &str| {
         format!(
             r#"<mxCell id="{id}" value="A" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="0" width="80" height="40" as="geometry"/></mxCell>"#
@@ -739,9 +741,21 @@ fn a_diagram_the_engine_cannot_edit_opens_for_viewing_and_says_why() {
             (Reply::Bytes { .. }, Payload::Bytes(bytes)) => assert_eq!(bytes, xml.as_bytes()),
             other => panic!("expected the original bytes, got {other:?}"),
         }
-        // The next diagram does not keep the reason.
-        open_to_edit(&mut h, &model(&good));
-        assert_eq!(h.inspect().view_only, ["", ""]);
+        // The next diagram in the same session does not keep the reason.
+        let mut session = RosoomSession::default();
+        for (file, reason) in [
+            (&xml, [why.reason(false), why.reason(true)]),
+            (&model(&good), ["", ""]),
+        ] {
+            let meta = session
+                .open(LocalFormat::Drawio, file.as_bytes())
+                .unwrap_or_else(|code| panic!("{code:?}: {file}"));
+            assert_eq!(meta.editable, reason[0].is_empty(), "{file}");
+            let SceneReply::Diagram(sum) = session.scene_inspect().unwrap() else {
+                panic!("expected DiagramSummary");
+            };
+            assert_eq!(sum.view_only, reason);
+        }
     }
 }
 
@@ -765,8 +779,7 @@ fn a_group_takes_a_label_only_where_draw_io_shows_one() {
         r#"x="400" y="100" width="200" height="120""#,
     );
     let bare = group("bare", "Bare", "transparentBounds=1;", "");
-    let mut h = RosoomHarness::ready();
-    open_to_edit(&mut h, &model(&(team + &plain)));
+    let mut h = open_to_edit(&model(&(team + &plain)));
     let page = h.inspect().pages.remove(0);
     assert!(!page.hides_a_label, "every label is shown");
     let id = |mute: bool, label: &str| {
@@ -812,9 +825,24 @@ fn a_group_takes_a_label_only_where_draw_io_shows_one() {
         other => panic!("expected the edited bytes, got {other:?}"),
     }
 
-    // A label that is not shown is told about.
-    open_to_edit(&mut h, &model(&bare));
-    assert!(h.inspect().pages[0].hides_a_label);
+    // A label that is not shown is told about, and an edited file still has it.
+    let mut h = open_to_edit(&model(&bare));
+    let page = h.inspect().pages.remove(0);
+    assert!(page.hides_a_label);
+    let inside = page.nodes.iter().find(|n| n.label == "In bare");
+    let target = SceneTarget::Node {
+        page: 0,
+        node: inside.expect("the shape in the group").id,
+    };
+    let delta = SceneDelta::new(10.0, 0.0).unwrap();
+    state_after(h.apply(4, SceneOp::Move { target, delta }));
+    match h.send(Request::Export(LocalFormat::Drawio), None) {
+        (Reply::Bytes { .. }, Payload::Bytes(bytes)) => {
+            let saved = String::from_utf8(bytes).unwrap();
+            assert!(saved.contains(r#"value="Bare""#), "{saved}");
+        }
+        other => panic!("expected the edited bytes, got {other:?}"),
+    }
 }
 
 #[test]
