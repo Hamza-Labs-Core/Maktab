@@ -1,22 +1,21 @@
-//! The buttons, lists and fields for the look of the selected shape, on the toolbar and in
-//! the properties. What they hold and mean is in [`crate::shara2e7::format`].
+//! The buttons, lists and fields for the look of the selected object of a slide or a diagram,
+//! on the toolbar and in the properties. What they hold and mean is in [`crate::shara2e7::format`].
 
 use crate::icons;
 use crate::jadawel::views::is_mac;
 use crate::locale::LocaleStrings;
+use crate::rosoom::RosoomEditorState;
 use crate::scene_views::{attr, dress, icon_btn, mk, set_flag, set_text, with_tip, Listeners};
 use crate::scene_views::{LocalCb, BTN_SEC};
-use crate::shara2e7::format::{
-    fonts, letter_style, size_limits, Field, ARABIC_SHOWN, LATIN_SHOWN, MIXED,
-};
+use crate::shara2e7::format::{fonts, Field, ARABIC_SHOWN, LATIN_SHOWN, MIXED};
 use crate::shara2e7::Shara2e7EditorState;
 use leptos::prelude::*;
-use maktab_protocol::web::look::{FillKind, Look, LookChange};
-use maktab_protocol::web::scene::{SceneOp, SceneTarget, TextSide};
+use maktab_protocol::web::look::{DiagramLook, FillKind, Look, LookChange};
+use maktab_protocol::web::scene::{DiagramNodeKind, SceneOp, SceneTarget, TextSide};
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, HtmlInputElement, HtmlSelectElement, KeyboardEvent};
 
-/// The shape a value is being typed for. It stays with that shape when another one is
+/// The object a value is being typed for. It stays with that object when another one is
 /// selected before the value is done.
 const BEGUN: &str = "data-begun";
 /// The value of this list is being looked for with the keys. A closed list takes each entry
@@ -40,10 +39,67 @@ const NONE: [(&str, LookChange); 2] = [
     ("shapeNoOutline", LookChange::Outline(None)),
 ];
 
+const DASHED: &str = "shapeDashed";
+
+/// Where the selected object is.
+#[derive(Clone, Copy)]
+pub(crate) enum Objects {
+    Deck(RwSignal<Shara2e7EditorState>),
+    Diagram(RwSignal<RosoomEditorState>),
+}
+
+impl Objects {
+    fn selected(self) -> Option<SceneTarget> {
+        match self {
+            Self::Deck(deck) => deck.with_untracked(Shara2e7EditorState::selected),
+            Self::Diagram(diagram) => diagram.with_untracked(|st| st.selected),
+        }
+    }
+
+    /// What `field` holds for the selected object, when it can change it.
+    fn value(self, field: Field) -> Option<String> {
+        match self {
+            Self::Deck(deck) => {
+                deck.with_untracked(|st| st.selected_look().map(|look| field.value(look)))
+            }
+            Self::Diagram(diagram) => diagram.with_untracked(|st| {
+                let (kind, look) = st.selected_look().filter(|_| st.can_edit())?;
+                field
+                    .is_for(kind, &look)
+                    .then(|| field.diagram_value(&look))
+            }),
+        }
+    }
+
+    /// `change` for `target`, unless it makes no difference.
+    fn change(self, target: SceneTarget, change: LookChange) -> Option<SceneOp> {
+        match self {
+            Self::Deck(deck) => deck.with_untracked(|st| st.format_shape(target, change)),
+            Self::Diagram(diagram) => diagram.with_untracked(|st| st.format_object(target, change)),
+        }
+    }
+
+    /// `change` for the selected object.
+    fn press(self, change: LookChange) -> Option<SceneOp> {
+        if let Self::Deck(deck) = self {
+            deck.with_untracked(|st| st.selected_look().map(|_| ()))?;
+        }
+        self.change(self.selected()?, change)
+    }
+
+    /// See [`Shara2e7EditorState::style_letters`]. A diagram has no such letters.
+    fn letters(self, key: &str) -> Option<SceneOp> {
+        match self {
+            Self::Deck(deck) => deck.with_untracked(|st| st.style_letters(key)),
+            Self::Diagram(_) => None,
+        }
+    }
+}
+
 /// What the controls work on.
 #[derive(Clone, Copy)]
 pub(crate) struct Format {
-    pub deck: RwSignal<Shara2e7EditorState>,
+    pub objects: Objects,
     pub strings: Memo<LocaleStrings>,
     pub on_op: LocalCb<SceneOp>,
     pub on_error: LocalCb<String>,
@@ -73,13 +129,34 @@ fn set_value(el: &Element, value: &str) {
     }
 }
 
-/// The value `el` was given is for this shape.
+/// `target` as [`begun`] reads it.
+fn name_of(target: SceneTarget) -> String {
+    match target {
+        SceneTarget::Shape { slide, shape } => format!("shape {slide} {shape}"),
+        SceneTarget::Node { page, node } => format!("node {page} {node}"),
+        SceneTarget::Edge { page, edge } => format!("edge {page} {edge}"),
+    }
+}
+
+/// The value `el` was given is for this object.
 fn begun(el: &Element) -> Option<SceneTarget> {
     let name = el.get_attribute(BEGUN)?;
-    let (slide, shape) = name.split_once(' ')?;
-    Some(SceneTarget::Shape {
-        slide: slide.parse().ok()?,
-        shape: shape.parse().ok()?,
+    let mut parts = name.split(' ');
+    let (kind, on, id) = (parts.next()?, parts.next()?, parts.next()?);
+    let id = id.parse().ok()?;
+    Some(match kind {
+        "shape" => SceneTarget::Shape {
+            slide: on.parse().ok()?,
+            shape: id,
+        },
+        "node" => SceneTarget::Node {
+            page: on.parse().ok()?,
+            node: id,
+        },
+        _ => SceneTarget::Edge {
+            page: on.parse().ok()?,
+            edge: id,
+        },
     })
 }
 
@@ -89,7 +166,7 @@ pub(crate) fn finish_begun() {
     let Some(d) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
-    for field in Field::ALL {
+    for field in Field::SLIDE.into_iter().chain(Field::DIAGRAM) {
         if let Some(el) = d.get_element_by_id(field.id()) {
             if el.has_attribute(BEGUN) {
                 let _ = el.remove_attribute(LOOKING);
@@ -108,49 +185,41 @@ impl Format {
         }
     }
 
-    /// Change the selected shape by what a button means for its look.
-    fn press(self, change: impl FnOnce(&Look) -> Option<LookChange>) {
-        self.send(self.deck.with_untracked(|st| {
-            let change = change(st.selected_look()?)?;
-            st.format_shape(st.selected()?, change)
-        }));
+    /// Change the selected object by what a button means for its look.
+    fn press(self, change: LookChange) {
+        self.send(self.objects.press(change));
     }
 
-    /// The value of `el` is for the shape that is selected now, unless it was begun before.
+    /// The value of `el` is for the object that is selected now, unless it was begun before.
     fn begin(self, el: &Element) {
-        let target = self.deck.with_untracked(Shara2e7EditorState::selected);
-        if let Some(SceneTarget::Shape { slide, shape }) =
-            target.filter(|_| !el.has_attribute(BEGUN))
-        {
-            attr(el, BEGUN, &format!("{slide} {shape}"));
+        let target = self.objects.selected();
+        if let Some(target) = target.filter(|_| !el.has_attribute(BEGUN)) {
+            attr(el, BEGUN, &name_of(target));
         }
     }
 
-    /// Show in `el` what the selected shape has.
+    /// Show in `el` what the selected object has.
     fn restore(self, el: &Element, field: Field) {
-        self.deck.with_untracked(|st| {
-            let look = st.selected_look();
-            put_back(el, look.map(|look| field.value(look)));
-            set_flag(el, "disabled", look.is_none());
-        });
+        let value = self.objects.value(field);
+        set_flag(el, "disabled", value.is_none());
+        put_back(el, value);
     }
 
-    /// The value in `el` is done: send it for the shape it was begun for.
+    /// The value in `el` is done: send it for the object it was begun for.
     fn finish(self, el: &Element, field: Field) {
         let Some(target) = begun(el) else {
             return;
         };
         let change = field.change(&value_of(el));
-        if change.is_none() && field == Field::Size {
-            let (from, to) = size_limits();
-            let words = self.strings.with_untracked(|s| s.shape_size_wrong.clone());
+        if let Some((from, to)) = field.limits().filter(|_| change.is_none()) {
+            let words = self.strings.with_untracked(|s| match field {
+                Field::LineWidth => s.shape_line_width_wrong.clone(),
+                _ => s.shape_size_wrong.clone(),
+            });
             let words = words.replace("{from}", &from).replace("{to}", &to);
             self.on_error.with_value(|f| f(words));
         }
-        let op = change.and_then(|change| {
-            self.deck
-                .with_untracked(|st| st.format_shape(target, change))
-        });
+        let op = change.and_then(|change| self.objects.change(target, change));
         self.send(op);
         self.restore(el, field);
     }
@@ -211,7 +280,7 @@ impl Format {
             field.id(),
         );
         match field {
-            Field::Size => {
+            Field::Size | Field::LineWidth => {
                 attr(&el, "type", "text");
                 attr(&el, "inputmode", "decimal");
                 attr(&el, "autocomplete", "off");
@@ -224,13 +293,13 @@ impl Format {
         el
     }
 
-    /// Put the controls into `toolbar` and `panel`.
+    /// Put the controls for a slide into `toolbar` and `panel`.
     pub fn build(self, d: &Document, bag: &mut Listeners, toolbar: &Element, panel: &Element) {
         let group = mk(d, "div", "pdf-toolbar-group", "shapeTextGroup");
         attr(&group, "role", "group");
         let step = |bag: &mut Listeners, (id, larger): (&str, bool)| {
             icon_btn(d, bag, &group, BTN_SEC, id, move || {
-                self.press(|_| Some(LookChange::SizeStep(larger)));
+                self.press(LookChange::SizeStep(larger));
             });
         };
         step(bag, STEPS[0]);
@@ -238,7 +307,7 @@ impl Format {
         step(bag, STEPS[1]);
         for (id, key) in STYLES {
             icon_btn(d, bag, &group, BTN_SEC, id, move || {
-                self.press(|look| letter_style(look, key));
+                self.send(self.objects.letters(key));
             });
         }
         let _ = toolbar.append_child(&group);
@@ -258,17 +327,44 @@ impl Format {
         attr(&sides, "dir", "ltr");
         for (id, side) in SIDES {
             icon_btn(d, bag, &sides, BTN_SEC, id, move || {
-                self.press(|_| Some(LookChange::Side(side)));
+                self.press(LookChange::Side(side));
             });
         }
         let _ = form.append_child(&sides);
+        self.paint_rows(d, bag, &form);
+        let _ = panel.append_child(&form);
+    }
+
+    /// Fill and outline, each with a button for none.
+    fn paint_rows(self, d: &Document, bag: &mut Listeners, form: &Element) {
         for (field, (id, change)) in [Field::Fill, Field::Outline].into_iter().zip(NONE) {
             let row = self.row(d, bag, field);
             icon_btn(d, bag, &row, BTN_SEC, id, move || {
-                self.press(|_| Some(change.clone()));
+                self.press(change.clone())
             });
             let _ = form.append_child(&row);
         }
+    }
+
+    /// Put the controls for a diagram into `panel`.
+    pub fn build_diagram(self, d: &Document, bag: &mut Listeners, panel: &Element) {
+        let form = mk(d, "div", "shape-look", "shapeLook");
+        attr(&form, "role", "group");
+        attr(&form, "aria-describedby", "shapeLookNote");
+        let _ = form.append_child(&self.row(d, bag, Field::Color));
+        self.paint_rows(d, bag, &form);
+        let row = self.row(d, bag, Field::LineWidth);
+        icon_btn(d, bag, &row, BTN_SEC, DASHED, move || {
+            let Objects::Diagram(diagram) = self.objects else {
+                return;
+            };
+            let look = diagram.with_untracked(RosoomEditorState::selected_look);
+            if let Some((_, look)) = look {
+                self.press(LookChange::Dashed(!look.dashed));
+            }
+        });
+        let _ = form.append_child(&row);
+        let _ = form.append_child(&mk(d, "p", "shape-note", "shapeLookNote"));
         let _ = panel.append_child(&form);
     }
 
@@ -362,7 +458,113 @@ fn is_arabic(text: &str) -> bool {
         .any(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}'))
 }
 
-/// Show the look of the selected shape in the controls, in the language of `s`.
+/// Name `el`, the control of `field`: `words`, before it or in its tip.
+fn name_field(d: &Document, el: &Element, field: Field, words: &str) {
+    match d.get_element_by_id(&format!("{}Label", field.id())) {
+        Some(label) => set_text(&label, words),
+        None => dress(el, "", words),
+    }
+}
+
+/// Name the button `id` and show whether it is on, and can be pressed.
+fn show_button(d: &Document, id: &str, icon: &str, words: &str, on: Option<&str>, off: bool) {
+    if let Some(el) = d.get_element_by_id(id) {
+        dress(&el, icon, words);
+        set_flag(&el, "disabled", off);
+        if let Some(on) = on {
+            attr(&el, "aria-pressed", on);
+        }
+    }
+}
+
+/// Why some of the look of the selected object cannot be changed here.
+fn diagram_note(
+    st: &RosoomEditorState,
+    look: Option<(Option<DiagramNodeKind>, DiagramLook)>,
+    s: &LocaleStrings,
+) -> String {
+    if st.summary.is_none() {
+        return String::new();
+    }
+    if !st.can_edit() {
+        return s.shape_note_view_only.clone();
+    }
+    let Some((kind, look)) = look else {
+        return String::new();
+    };
+    if look.locked {
+        return s.shape_note_locked.clone();
+    }
+    let own = match kind {
+        None => &s.shape_note_connector,
+        Some(DiagramNodeKind::TextBox) => &s.shape_note_text_box,
+        Some(_) => &s.shape_note_dashes,
+    };
+    format!("{own}\n{}", s.shape_note_letters)
+}
+
+/// Show the look of the selected object of a diagram in the controls, in the language of `s`.
+pub(crate) fn sync_diagram(d: &Document, st: &RosoomEditorState, s: &LocaleStrings) {
+    let by_id = |id: &str| d.get_element_by_id(id);
+    if let Some(el) = by_id("shapeLook") {
+        attr(&el, "aria-label", &s.shape_look);
+    }
+    let selected = st.selected_look();
+    let can_edit = st.can_edit();
+    let is_line = matches!(selected, Some((None, _)));
+    for field in Field::DIAGRAM {
+        let Some(el) = by_id(field.id()) else {
+            continue;
+        };
+        let words = match field {
+            Field::Color => &s.shape_text_color,
+            Field::Fill => &s.shape_fill,
+            Field::Outline if is_line => &s.shape_line,
+            Field::Outline => &s.shape_outline,
+            _ => &s.shape_line_width,
+        };
+        name_field(d, &el, field, words);
+        if !can_edit {
+            put_back(&el, None);
+        }
+        // As on a slide, a value that is being typed is left alone.
+        let typing = el.has_attribute(BEGUN);
+        let on = can_edit && selected.is_some_and(|(kind, look)| field.is_for(kind, &look));
+        set_flag(&el, "disabled", !on && !typing);
+        if let Some(state) = by_id(&format!("{}State", field.id())) {
+            let none = selected.is_some_and(|(_, look)| match field {
+                Field::Fill => look.fill.is_none(),
+                Field::Outline => look.outline.is_none(),
+                _ => false,
+            });
+            set_text(&state, if none { &s.shape_none } else { "" });
+            set_flag(&el, "data-unset", none);
+        }
+        if !typing {
+            let value = selected.map(|(_, look)| field.diagram_value(&look));
+            set_value(&el, &value.unwrap_or_default());
+        }
+    }
+    let takes = |change: LookChange| {
+        can_edit && selected.is_some_and(|(kind, look)| look.takes(kind, &change))
+    };
+    let look = selected.map(|(_, look)| look).unwrap_or_default();
+    let words = [&s.shape_no_fill, &s.shape_no_outline];
+    let has = [look.fill.is_some(), look.outline.is_some()];
+    for ((id, change), (words, has)) in NONE.into_iter().zip(words.into_iter().zip(has)) {
+        show_button(d, id, icons::NONE, words, None, !has || !takes(change));
+    }
+    let dashed = if look.dashed { "true" } else { "false" };
+    let off = !takes(LookChange::Dashed(!look.dashed));
+    show_button(d, DASHED, icons::DASHED, &s.shape_dashed, Some(dashed), off);
+    if let Some(note) = by_id("shapeLookNote") {
+        let words = diagram_note(st, selected, s);
+        set_flag(&note, "hidden", words.is_empty());
+        set_text(&note, &words);
+    }
+}
+
+/// Show the look of the selected shape of a slide in the controls, in the language of `s`.
 pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
     let by_id = |id: &str| d.get_element_by_id(id);
     let look = st.selected_look();
@@ -377,7 +579,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             attr(&el, "aria-label", words);
         }
     }
-    for field in Field::ALL {
+    for field in Field::SLIDE {
         let Some(el) = by_id(field.id()) else {
             continue;
         };
@@ -387,12 +589,9 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             Field::ArabicFont => &s.shape_arabic_font,
             Field::Color => &s.shape_text_color,
             Field::Fill => &s.shape_fill,
-            Field::Outline => &s.shape_outline,
+            _ => &s.shape_outline,
         };
-        match by_id(&format!("{}Label", field.id())) {
-            Some(label) => set_text(&label, words),
-            None => dress(&el, "", words),
-        }
+        name_field(d, &el, field, words);
         if !can_edit {
             // The document is away, as when its worker starts again. The value was for a
             // shape of before, and there may be another one in its place.
@@ -434,13 +633,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
         }
     }
     let button = |id: &str, icon: &str, words: &str, on: Option<&str>, off: bool| {
-        if let Some(el) = by_id(id) {
-            dress(&el, icon, words);
-            set_flag(&el, "disabled", off);
-            if let Some(on) = on {
-                attr(&el, "aria-pressed", on);
-            }
-        }
+        show_button(d, id, icon, words, on, off);
     };
     let off = look.is_none();
     button(

@@ -3,7 +3,7 @@
 //! stable IDs, deleted target orphaning, and simplified/flattened save guards.
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_protocol::web::look::{Look, LookChange};
+use maktab_protocol::web::look::{DiagramLook, Look, LookChange};
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
     DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect,
@@ -53,24 +53,29 @@ fn sample_page() -> DiagramPageSummary {
         name: "Page 1".to_owned(),
         width_bits: 800.0_f32.to_bits(),
         height_bits: 600.0_f32.to_bits(),
+        hides_a_label: false,
         nodes: vec![
             DiagramNodeSummary {
                 id: 101,
                 kind: DiagramNodeKind::Rectangle,
+                mute: false,
                 bounds: SceneRect::new(100.0, 100.0, 120.0, 60.0).unwrap(),
                 angle: SceneAngle::new(0.0).unwrap(),
                 label: "مُدْخَل A".to_owned(),
                 rtl: Some(true),
                 locked: false,
+                look: DiagramLook::default(),
             },
             DiagramNodeSummary {
                 id: 102,
                 kind: DiagramNodeKind::Diamond,
+                mute: false,
                 bounds: SceneRect::new(300.0, 100.0, 100.0, 100.0).unwrap(),
                 angle: SceneAngle::new(90.0).unwrap(),
                 label: "Gateway".to_owned(),
                 rtl: Some(false),
                 locked: false,
+                look: DiagramLook::default(),
             },
         ],
         edges: Vec::new(),
@@ -85,6 +90,7 @@ fn sample_diagram(rev: u32, simplified: bool) -> DiagramSummary {
         dirty: rev > 0,
         too_large: false,
         partial: false,
+        view_only: Default::default(),
         import_simplified: simplified,
         can_undo: rev > 0,
         can_redo: false,
@@ -523,6 +529,40 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
 const NODE: SceneTarget = SceneTarget::Node { page: 0, node: 101 };
 
 #[test]
+fn a_group_without_a_label_is_moved_but_has_nothing_to_type_in() {
+    let mut st = RosoomEditorState::default();
+    let mut summary = sample_diagram(1, false);
+    summary.pages[0].nodes[0].mute = true;
+    st.on_summary(summary);
+    st.select(Some(NODE));
+    assert!(st.can_move_selected());
+    assert_eq!(st.text_target(), None);
+    let other = SceneTarget::Node { page: 0, node: 102 };
+    st.select(Some(other));
+    assert_eq!(st.text_target(), Some(other));
+}
+
+#[test]
+fn why_a_diagram_is_view_only_and_a_hidden_label_are_told() {
+    let mut st = RosoomEditorState::default();
+    let mut summary = sample_diagram(0, false);
+    st.on_summary(summary.clone());
+    assert_eq!(st.why_view_only(false), None);
+    assert!(!st.hides_a_label());
+    summary.pages[0].hides_a_label = true;
+    summary.editable = false;
+    summary.view_only = ["Why.".to_owned(), "لماذا.".to_owned()];
+    st.on_summary(summary.clone());
+    assert_eq!(st.why_view_only(false), Some("Why."));
+    assert_eq!(st.why_view_only(true), Some("لماذا."));
+    assert!(st.hides_a_label());
+    // Its size has a message of its own.
+    summary.too_large = true;
+    st.on_summary(summary);
+    assert_eq!(st.why_view_only(false), None);
+}
+
+#[test]
 fn the_frame_of_a_node_gives_way_to_what_else_is_there() {
     let node = |id, x, y, w, h, deg| DiagramNodeSummary {
         id,
@@ -545,6 +585,7 @@ fn the_frame_of_a_node_gives_way_to_what_else_is_there() {
         label: String::new(),
         rtl: None,
         orthogonal: true,
+        look: DiagramLook::default(),
     }];
     let mut state = RosoomEditorState::default();
     state.on_summary(summary);
@@ -1188,11 +1229,110 @@ fn a_connector_is_found_near_its_line() {
         label: String::new(),
         rtl: None,
         orthogonal: true,
+        look: DiagramLook::default(),
     });
     assert_eq!(hit_test_page_edge(&page, pt(50.0, 9.0), 12.0), Some(7));
     assert_eq!(hit_test_page_edge(&page, pt(110.0, 60.0), 12.0), Some(7));
     assert_eq!(hit_test_page_edge(&page, pt(50.0, 30.0), 12.0), None);
     assert_eq!(hit_test_page_edge(&page, pt(-20.0, 0.0), 12.0), None);
+}
+
+#[test]
+fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
+    let plain = DiagramLook {
+        fill: Some([1; 3]),
+        outline: Some([2; 3]),
+        width: 150,
+        ..DiagramLook::default()
+    };
+    let mut summary = sample_diagram(1, false);
+    let page = &mut summary.pages[0];
+    page.nodes[0].look = plain;
+    page.nodes[1].kind = DiagramNodeKind::TextBox;
+    page.edges = vec![DiagramEdgeSummary {
+        id: 7,
+        from: None,
+        to: None,
+        points: vec![pt(0.0, 0.0), pt(100.0, 0.0)],
+        label: String::new(),
+        rtl: None,
+        orthogonal: true,
+        look: DiagramLook {
+            fill: None,
+            ..plain
+        },
+    }];
+    let mut state = RosoomEditorState::default();
+    state.on_summary(summary.clone());
+    let edge = SceneTarget::Edge { page: 0, edge: 7 };
+    let text_box = SceneTarget::Node { page: 0, node: 102 };
+    assert_eq!(state.selected_look(), None);
+    state.select(Some(NODE));
+    let look = |state: &RosoomEditorState| state.selected_look().expect("a look").1;
+    assert_eq!(look(&state), plain);
+
+    // Typing, a choice, typing: two steps of typing, and the text stays open.
+    state.label.open(false);
+    let mut joins = Vec::new();
+    for (text, change) in [
+        ("ab", Some(LookChange::Fill(Some([9; 3])))),
+        ("abc", None),
+        ("abcd", None),
+    ] {
+        state.label.typed(text.into());
+        for op in state.take_text_edits() {
+            joins.push(typed(&op).join);
+            state.sent(op);
+        }
+        if let Some(change) = change {
+            let op = state.format_object(NODE, change).expect("a change");
+            state.sent(op);
+        }
+    }
+    assert_eq!(joins, [TypeJoin::New, TypeJoin::New, TypeJoin::Run]);
+    assert!(state.label.open);
+    assert_eq!(look(&state).fill, Some([9; 3]));
+    // The same again is no edit, and neither is what it cannot have.
+    for change in [
+        LookChange::Fill(Some([9; 3])),
+        LookChange::Dashed(true),
+        LookChange::Bold(true),
+        LookChange::LineWidth(0),
+    ] {
+        let op = state.format_object(NODE, change.clone());
+        assert_eq!(op, None, "{change:?}");
+    }
+    assert!(state
+        .format_object(text_box, LookChange::Fill(None))
+        .is_none());
+    assert!(state
+        .format_object(text_box, LookChange::Color([5; 3]))
+        .is_some());
+    assert!(state.format_object(edge, LookChange::Fill(None)).is_none());
+
+    // One for the connector shows there, and a refusal brings the old looks back.
+    let dashed = state
+        .format_object(edge, LookChange::Dashed(true))
+        .expect("a change");
+    state.sent(dashed.clone());
+    state.edits_refused(vec![dashed], WebErrorCode::Unsupported);
+    assert_eq!(look(&state), plain);
+    state.select(Some(edge));
+    assert!(!look(&state).dashed);
+
+    // Locked, or only to be viewed: nothing.
+    summary.rev = 9;
+    summary.pages[0].edges[0].look.locked = true;
+    state.on_summary(summary.clone());
+    assert!(state
+        .format_object(edge, LookChange::Dashed(true))
+        .is_none());
+    summary.pages[0].edges[0].look.locked = false;
+    summary.editable = false;
+    state.on_summary(summary);
+    assert!(state
+        .format_object(edge, LookChange::Dashed(true))
+        .is_none());
 }
 
 #[test]

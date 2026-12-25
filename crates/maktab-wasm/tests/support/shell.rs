@@ -32,6 +32,11 @@ pub trait Editor {
     fn in_document(&self) -> String;
 }
 
+thread_local! {
+    /// The time, in milliseconds. It stands still until a test moves it.
+    pub static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 enum Mail {
     Booted(u32),
     Pack(PackId),
@@ -66,6 +71,8 @@ pub struct Shell<E: EngineSession, S> {
     pub saved: Vec<LocalFormat>,
     /// How many saves were reported as failed.
     pub lost: usize,
+    /// When a slide that came too small is asked for once more.
+    sharpen_at: Option<u64>,
     /// Edits the worker of now was given, replayed ones too.
     applied: usize,
 }
@@ -94,6 +101,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
             agrees: None,
             saved: Vec::new(),
             lost: 0,
+            sharpen_at: None,
             applied: 0,
         };
         let view = Viewport {
@@ -127,8 +135,9 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
         while let Some(action) = queue.pop_front() {
             match action {
                 HostAction::Spawn { generation, .. } => {
-                    let worker =
+                    let mut worker =
                         Dispatcher::new(self.engine, release_tag(WEB_RELEASE), E::default());
+                    worker.set_clock(|| NOW.get());
                     self.worker = Some((generation, worker));
                     self.applied = 0;
                     self.mail.push_back(Mail::Booted(generation));
@@ -150,6 +159,9 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                     frame,
                 } => self.pictures.push((slide, thumbnail, frame.w)),
                 HostAction::Draw { .. } => self.windows += 1,
+                HostAction::SharpenSlide { ms } => {
+                    self.sharpen_at = Some(NOW.get() + u64::from(ms));
+                }
                 HostAction::SceneTextDrawn => self.text_drawn.push(self.pictures.len()),
                 HostAction::SceneLosses { format, losses } => {
                     self.losses.push(losses);
@@ -237,6 +249,18 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                 self.sup.reply(generation, &out.header, arrived)
             }
         }
+    }
+
+    /// Nobody does anything for so long. What the page set a time for happens.
+    pub fn pass(&mut self, ms: u64) {
+        let end = NOW.get() + ms;
+        while let Some(at) = self.sharpen_at.filter(|at| *at <= end) {
+            self.sharpen_at = None;
+            NOW.set(at);
+            let actions = self.sup.sharpen_slide();
+            self.perform(actions);
+        }
+        NOW.set(end);
     }
 
     pub fn edit(&mut self, op: SceneOp) {

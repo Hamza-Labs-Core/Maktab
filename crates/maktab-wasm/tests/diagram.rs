@@ -8,6 +8,7 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
+use maktab_protocol::web::look::{DiagramLook, LookChange};
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
     ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TextSide,
@@ -20,6 +21,7 @@ use maktab_web::recovery::DocSource;
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::TextDraft;
 use maktab_web::supervisor::{HostAction, WorkerSupervisor};
+use rosoom_core::refusal::Refusal;
 use shell::{typed_text_outlives_its_worker, Editor, Shell};
 use support::drawn_base_pack;
 
@@ -539,6 +541,16 @@ fn open_bytes(h: &mut RosoomHarness, xml: &[u8]) -> Reply {
     h.send(request, Some(xml)).0
 }
 
+/// A file that has to be editable, in a worker of its own.
+fn open_to_edit(xml: &str) -> RosoomHarness {
+    let mut h = RosoomHarness::ready();
+    match open_bytes(&mut h, xml.as_bytes()) {
+        Reply::Opened(meta) => assert!(meta.editable, "it is view only: {xml}"),
+        other => panic!("it did not open: {other:?}: {xml}"),
+    }
+    h
+}
+
 fn render_page(h: &mut RosoomHarness, page: u32) -> Reply {
     h.send(
         Request::Scene(SceneRequest::RenderPage {
@@ -685,6 +697,153 @@ fn readonly_diagram_over_page_cap_reports_partial_and_create_clears_too_large_fl
     assert!(fresh.editable);
     assert!(!fresh.too_large);
     assert!(!fresh.partial);
+}
+
+#[test]
+fn a_diagram_the_engine_cannot_edit_opens_for_viewing_and_says_why() {
+    use maktab_wasm::dispatch::EngineSession;
+
+    let shape = |id: &str, style: &str, x: &str| {
+        format!(
+            r#"<mxCell id="{id}" value="A" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="0" width="80" height="40" as="geometry"/></mxCell>"#
+        )
+    };
+    let good = shape("good", "", "200");
+    let layer = format!(
+        r#"<mxCell id="l" value="{}" parent="0"/>"#,
+        "name ".repeat(40)
+    );
+    let long = format!("myKey={};", "x".repeat(5_000));
+    for (why, cells) in [
+        (Refusal::LayerName, layer),
+        (Refusal::LongStyle, shape("a", &long, "0")),
+        (Refusal::SameId, shape("a", "", "0").repeat(2)),
+        (Refusal::Unusual, shape("a", "fontSize=600;", "0")),
+        (
+            Refusal::Hidden,
+            r#"<mxCell id="x" parent="1" visible="0"/>"#.to_owned(),
+        ),
+    ] {
+        let xml = model(&(good.clone() + &cells));
+        let mut h = RosoomHarness::ready();
+        assert!(
+            matches!(open_bytes(&mut h, xml.as_bytes()), Reply::Opened(meta) if !meta.editable),
+            "{why:?}"
+        );
+        let sum = h.inspect();
+        assert!(!sum.editable && !sum.too_large, "{why:?}");
+        assert_eq!(
+            sum.view_only,
+            [why.reason(false), why.reason(true)],
+            "{why:?}"
+        );
+        assert!(matches!(render_page(&mut h, 0), Reply::Frame(_)));
+        match h.send(Request::Export(LocalFormat::Drawio), None) {
+            (Reply::Bytes { .. }, Payload::Bytes(bytes)) => assert_eq!(bytes, xml.as_bytes()),
+            other => panic!("expected the original bytes, got {other:?}"),
+        }
+        // The next diagram in the same session does not keep the reason.
+        let mut session = RosoomSession::default();
+        for (file, reason) in [
+            (&xml, [why.reason(false), why.reason(true)]),
+            (&model(&good), ["", ""]),
+        ] {
+            let meta = session
+                .open(LocalFormat::Drawio, file.as_bytes())
+                .unwrap_or_else(|code| panic!("{code:?}: {file}"));
+            assert_eq!(meta.editable, reason[0].is_empty(), "{file}");
+            let SceneReply::Diagram(sum) = session.scene_inspect().unwrap() else {
+                panic!("expected DiagramSummary");
+            };
+            assert_eq!(sum.view_only, reason);
+        }
+    }
+}
+
+#[test]
+fn a_group_takes_a_label_only_where_draw_io_shows_one() {
+    let group = |id: &str, label: &str, style: &str, at: &str| {
+        format!(
+            r#"<mxCell id="{id}" value="{label}" style="group;{style}" vertex="1" parent="1"><mxGeometry {at} as="geometry"/></mxCell><mxCell id="in-{id}" value="In {id}" vertex="1" parent="{id}"><mxGeometry x="20" y="40" width="60" height="30" as="geometry"/></mxCell>"#
+        )
+    };
+    let team = group(
+        "team",
+        "Team",
+        "fontSize=14;",
+        r#"x="100" y="100" width="200" height="120""#,
+    );
+    let plain = group(
+        "plain",
+        "",
+        "",
+        r#"x="400" y="100" width="200" height="120""#,
+    );
+    let bare = group("bare", "Bare", "transparentBounds=1;", "");
+    let mut h = open_to_edit(&model(&(team + &plain)));
+    let page = h.inspect().pages.remove(0);
+    assert!(!page.hides_a_label, "every label is shown");
+    let id = |mute: bool, label: &str| {
+        let mut found = page
+            .nodes
+            .iter()
+            .filter(|n| n.mute == mute && n.label == label);
+        let node = found.next().expect("the group is listed").id;
+        assert!(found.next().is_none());
+        SceneTarget::Node { page: 0, node }
+    };
+    let (team_at, plain_at) = (id(false, "Team"), id(true, ""));
+
+    // The group without a label has nothing to type in, and takes none.
+    assert!(label_style(&mut h, Some(plain_at)).is_none());
+    let before = h.inspect();
+    let label = SceneOp::Label {
+        target: plain_at,
+        text: "new".into(),
+        rtl: None,
+    };
+    let typed = SceneOp::Type(typed_in(plain_at, "", (0, 0), "new", TypeJoin::New));
+    for (i, op) in [label, typed].into_iter().enumerate() {
+        assert!(matches!(
+            h.apply(1 + i as u8, op),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+    }
+    assert_eq!(h.inspect(), before, "a refused label changes nothing");
+
+    // The one with a label is edited like a shape.
+    assert!(label_style(&mut h, Some(team_at)).is_some());
+    let typed = typed_in(team_at, "Team", (4, 4), " one", TypeJoin::New);
+    state_after(h.apply(3, SceneOp::Type(typed)));
+    match h.send(Request::Export(LocalFormat::Drawio), None) {
+        (Reply::Bytes { .. }, Payload::Bytes(bytes)) => {
+            let saved = String::from_utf8(bytes).unwrap();
+            assert!(saved.contains("Team one"), "{saved}");
+        }
+        other => panic!("expected the edited bytes, got {other:?}"),
+    }
+
+    // A label that is not shown is told about, and an edited file still has it.
+    let mut h = open_to_edit(&model(&bare));
+    let page = h.inspect().pages.remove(0);
+    assert!(page.hides_a_label);
+    let inside = page.nodes.iter().find(|n| n.label == "In bare");
+    let target = SceneTarget::Node {
+        page: 0,
+        node: inside.expect("the shape in the group").id,
+    };
+    let delta = SceneDelta::new(10.0, 0.0).unwrap();
+    state_after(h.apply(4, SceneOp::Move { target, delta }));
+    match h.send(Request::Export(LocalFormat::Drawio), None) {
+        (Reply::Bytes { .. }, Payload::Bytes(bytes)) => {
+            let saved = String::from_utf8(bytes).unwrap();
+            assert!(saved.contains(r#"value="Bare""#), "{saved}");
+        }
+        other => panic!("expected the edited bytes, got {other:?}"),
+    }
 }
 
 #[test]
@@ -932,6 +1091,193 @@ fn an_open_text_is_told_where_its_moved_shape_is() {
         delta: SceneDelta::new(40.0, 30.0).unwrap(),
     });
     assert_eq!(place(&shell), (x + 40.0, y + 30.0));
+}
+
+fn ports() -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures/ports.drawio");
+    std::fs::read(path).expect("the fixture")
+}
+
+/// The looks of the first page, shapes first, and the rest of it.
+fn looks(h: &mut RosoomHarness) -> (Vec<DiagramLook>, DiagramSummary) {
+    let mut sum = h.inspect();
+    let page = &mut sum.pages[0];
+    let nodes = page.nodes.iter_mut().map(|n| &mut n.look);
+    let edges = page.edges.iter_mut().map(|e| &mut e.look);
+    let looks = nodes.chain(edges).map(std::mem::take).collect();
+    // These tell of the document, not of what is in it.
+    (sum.rev, sum.dirty, sum.can_undo, sum.can_redo) = (0, false, false, false);
+    (looks, sum)
+}
+
+/// Each choice changes only its own value of its own object, is one undo step, and is in
+/// the file. A worker that gets the same edits ends in the same state.
+#[test]
+fn a_look_in_a_diagram_is_one_step_and_is_saved() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let open = |bytes: &[u8]| {
+        let mut h = RosoomHarness::ready();
+        assert!(matches!(open_bytes(&mut h, bytes), Reply::Opened(_)));
+        h
+    };
+    let mut h = open(&ports());
+    let mut again = open(&ports());
+    let page = h.inspect().pages.remove(0);
+    let node = SceneTarget::Node {
+        page: 0,
+        node: page.nodes[0].id,
+    };
+    let edge = SceneTarget::Edge {
+        page: 0,
+        edge: page.edges[0].id,
+    };
+    let (first, rest) = looks(&mut h);
+    assert_eq!(first[0].fill, Some([0xda, 0xe8, 0xfc]));
+    assert_eq!(first[0].outline, Some([0x6c, 0x8e, 0xbf]));
+    assert!(!first[2].dashed && first[2].fill.is_none());
+
+    let mut now = first.clone();
+    let mut id = 0;
+    for (target, at, change) in [
+        (node, 0, LookChange::Color([0xa0, 0, 0x20])),
+        (node, 0, LookChange::Fill(None)),
+        (node, 0, LookChange::Fill(Some([0xff, 0xf0, 0xc0]))),
+        (node, 0, LookChange::Outline(None)),
+        (node, 0, LookChange::Outline(Some([0, 0x50, 0xc0]))),
+        (node, 0, LookChange::LineWidth(425)),
+        (edge, 2, LookChange::Outline(Some([0x10, 0x80, 0x30]))),
+        (edge, 2, LookChange::LineWidth(300)),
+        (edge, 2, LookChange::Dashed(true)),
+    ] {
+        let before = now.clone();
+        now[at] = now[at].with(&change);
+        assert_ne!(now, before, "{change:?}");
+        let op = SceneOp::Format {
+            target,
+            change: change.clone(),
+        };
+        let mut step = |h: &mut RosoomHarness, again: &mut RosoomHarness, op: SceneOp| {
+            id += 1;
+            let state = fingerprint(h.apply(id, op.clone()));
+            assert_eq!(fingerprint(again.apply(id, op)), state, "{change:?}");
+            state
+        };
+        let on = step(&mut h, &mut again, op.clone());
+        assert_eq!(looks(&mut h), (now.clone(), rest.clone()), "{change:?}");
+        // The same once more is no step of its own: one Undo takes the first one back.
+        assert_eq!(step(&mut h, &mut again, op), on, "{change:?}");
+        let off = step(&mut h, &mut again, SceneOp::Undo);
+        assert_ne!(on, off, "{change:?}");
+        assert_eq!(looks(&mut h), (before, rest.clone()), "{change:?}");
+        assert_eq!(step(&mut h, &mut again, SceneOp::Redo), on, "{change:?}");
+        assert_eq!(looks(&mut h), (now.clone(), rest.clone()), "{change:?}");
+    }
+
+    let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected drawio bytes");
+    };
+    let xml = std::str::from_utf8(&saved).unwrap().to_ascii_lowercase();
+    for part in [
+        "fillcolor=#fff0c0;",
+        "strokecolor=#0050c0;",
+        "strokewidth=4.25;",
+        "fontcolor=#a00020;",
+        "strokecolor=#108030;",
+        "strokewidth=3;",
+        "dashed=1;",
+        // The other shape keeps its own.
+        "fillcolor=#d5e8d4;",
+        "strokecolor=#82b366;",
+    ] {
+        assert!(xml.contains(part), "{part} in {xml}");
+    }
+    assert_eq!(looks(&mut open(&saved)).0, now);
+
+    // No outline comes back as none, and keeps its width.
+    let none = SceneOp::Format {
+        target: node,
+        change: LookChange::Outline(None),
+    };
+    fingerprint(h.apply(100, none));
+    let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected drawio bytes");
+    };
+    let bare = looks(&mut open(&saved)).0[0];
+    assert_eq!((bare.outline, bare.width), (None, 425));
+}
+
+#[test]
+fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
+    let refused = |h: &mut RosoomHarness, target, change: LookChange, wanted| {
+        let before = h.inspect();
+        let op = SceneOp::Format {
+            target,
+            change: change.clone(),
+        };
+        let reply = h.apply(9, op);
+        assert!(
+            matches!(reply, Reply::Failed { code, .. } if code == wanted),
+            "{change:?}: {reply:?}"
+        );
+        assert_eq!(h.inspect(), before, "{change:?}");
+    };
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(open_bytes(&mut h, &ports()), Reply::Opened(_)));
+    let page = h.inspect().pages.remove(0);
+    let node = |page: &maktab_protocol::web::scene::DiagramPageSummary| SceneTarget::Node {
+        page: 0,
+        node: page.nodes[0].id,
+    };
+    let edge = SceneTarget::Edge {
+        page: 0,
+        edge: page.edges[0].id,
+    };
+    for change in [
+        LookChange::Bold(true),
+        LookChange::Size(200),
+        LookChange::Font("Arial".into()),
+        LookChange::Dashed(true),
+    ] {
+        refused(&mut h, node(&page), change, WebErrorCode::Unsupported);
+    }
+    for change in [
+        LookChange::Fill(Some([1; 3])),
+        LookChange::Color([1; 3]),
+        LookChange::Outline(None),
+    ] {
+        refused(&mut h, edge, change, WebErrorCode::Unsupported);
+    }
+    let gone = SceneTarget::Node {
+        page: 0,
+        node: u64::MAX,
+    };
+    refused(&mut h, gone, LookChange::Fill(None), WebErrorCode::Conflict);
+
+    // On a locked layer.
+    let xml = String::from_utf8(ports()).unwrap();
+    let layer = r#"<mxCell id="1" parent="0"/>"#;
+    assert!(xml.contains(layer));
+    let locked = xml.replace(layer, r#"<mxCell id="1" parent="0" style="locked=1;"/>"#);
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        open_bytes(&mut h, locked.as_bytes()),
+        Reply::Opened(_)
+    ));
+    let page = h.inspect().pages.remove(0);
+    assert!(page.nodes[0].look.locked && page.edges[0].look.locked);
+    let target = node(&page);
+    refused(
+        &mut h,
+        target,
+        LookChange::Fill(None),
+        WebErrorCode::Permission,
+    );
 }
 
 /// The answer was on its way when two rows were joined. It says nothing about that, so it

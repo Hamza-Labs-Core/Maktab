@@ -5,7 +5,7 @@
 //! same order from the same document, so that ends the same too.
 
 use super::frame::{Reader, Writer};
-use super::scene::TextSide;
+use super::scene::{DiagramNodeKind, TextSide};
 use super::WebErrorCode;
 use alloc::string::String;
 use core::ops::RangeInclusive;
@@ -19,6 +19,11 @@ pub const SIZE_STEP: u32 = 20;
 /// The engine reads every outline at least this wide, in hundredths of a point, and writes
 /// that width along with a colour. So it cannot colour one that may be thinner in the file.
 pub const THIN_OUTLINE: u32 = 38;
+
+/// Widths of a line in a diagram, in hundredths of the unit draw.io shows.
+pub const LINE_WIDTHS: RangeInclusive<u32> = 10..=6_400;
+/// The width of a new outline or line in a diagram, as draw.io starts one.
+pub const NEW_LINE_WIDTH: u32 = 100;
 
 /// Red, green and blue. How far a colour lets others through stays as it is.
 pub type Rgb = [u8; 3];
@@ -78,6 +83,107 @@ pub enum LookChange {
     Outline(Option<Rgb>),
     /// Every part of the text one [`SIZE_STEP`] larger, or else smaller.
     SizeStep(bool),
+    /// The width of an outline or a connector, in hundredths of the unit of its diagram.
+    LineWidth(u32),
+    /// A connector in dashes, or in one piece.
+    Dashed(bool),
+}
+
+/// How a shape or a connector of a diagram looks, with all of its text.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DiagramLook {
+    /// Of the text. Black for a connector: the colour of its label is not told.
+    pub color: Rgb,
+    pub fill: Option<Rgb>,
+    /// The outline of a shape, or the line of a connector. `None`: it is not drawn.
+    pub outline: Option<Rgb>,
+    /// In hundredths of the unit draw.io shows, also while there is no outline.
+    pub width: u32,
+    pub dashed: bool,
+    /// It is locked, or its layer is.
+    pub locked: bool,
+}
+
+impl DiagramLook {
+    /// How it looks after `change`.
+    pub fn with(mut self, change: &LookChange) -> Self {
+        match change {
+            LookChange::Color(color) => self.color = *color,
+            LookChange::Fill(color) => self.fill = *color,
+            LookChange::Outline(color) => {
+                self.outline = *color;
+                if color.is_some() && self.width == 0 {
+                    self.width = NEW_LINE_WIDTH;
+                }
+            }
+            LookChange::LineWidth(width) => self.width = *width,
+            LookChange::Dashed(on) => self.dashed = *on,
+            _ => {}
+        }
+        self
+    }
+
+    /// The engine can do `change` to this: to a node of `kind`, or without one to a
+    /// connector.
+    pub fn takes(&self, kind: Option<DiagramNodeKind>, change: &LookChange) -> bool {
+        let is_text = kind == Some(DiagramNodeKind::TextBox);
+        !self.locked
+            && match change {
+                LookChange::Color(_) => kind.is_some(),
+                LookChange::Fill(_) | LookChange::Outline(None) => kind.is_some() && !is_text,
+                LookChange::Outline(Some(_)) => !is_text,
+                LookChange::LineWidth(_) => !is_text && self.outline.is_some(),
+                LookChange::Dashed(_) => kind.is_none(),
+                _ => false,
+            }
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        write_rgb(w, self.color);
+        write_option(w, self.fill, write_rgb);
+        write_option(w, self.outline, write_rgb);
+        w.u32(self.width);
+        w.bool(self.dashed);
+        w.bool(self.locked);
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(Self {
+            color: read_rgb(r)?,
+            fill: read_option(r, read_rgb)?,
+            outline: read_option(r, read_rgb)?,
+            width: r.u32()?,
+            dashed: r.bool()?,
+            locked: r.bool()?,
+        })
+    }
+}
+
+/// The looks of a diagram one after another. Most are like the one before, and take one
+/// byte then: a large diagram has to fit into one message.
+#[derive(Default)]
+pub(crate) struct LookRun(DiagramLook);
+
+impl LookRun {
+    pub(crate) fn write(&mut self, w: &mut Writer, look: DiagramLook) {
+        w.bool(look != self.0);
+        if look != self.0 {
+            look.write(w);
+            self.0 = look;
+        }
+    }
+
+    pub(crate) fn read(&mut self, r: &mut Reader<'_>) -> Result<DiagramLook, WebErrorCode> {
+        if r.bool()? {
+            let look = DiagramLook::read(r)?;
+            // There is one way to write a message.
+            if look == self.0 {
+                return Err(WebErrorCode::BadFrame);
+            }
+            self.0 = look;
+        }
+        Ok(self.0)
+    }
 }
 
 /// The width of a new outline: 1.5 page units.
@@ -106,6 +212,7 @@ impl LookChange {
         match self {
             Self::Font(name) | Self::ArabicFont(name) => is_font_name(name),
             Self::Size(size) => TEXT_SIZES.contains(size),
+            Self::LineWidth(width) => LINE_WIDTHS.contains(width),
             _ => true,
         }
     }
@@ -163,6 +270,14 @@ impl LookChange {
                 w.u8(11);
                 w.bool(*larger);
             }
+            Self::LineWidth(width) => {
+                w.u8(12);
+                w.u32(*width);
+            }
+            Self::Dashed(on) => {
+                w.u8(13);
+                w.bool(*on);
+            }
         }
     }
 
@@ -179,6 +294,8 @@ impl LookChange {
             9 => Self::Fill(read_option(r, read_rgb)?),
             10 => Self::Outline(read_option(r, read_rgb)?),
             11 => Self::SizeStep(r.bool()?),
+            12 => Self::LineWidth(r.u32()?),
+            13 => Self::Dashed(r.bool()?),
             _ => return Err(WebErrorCode::BadFrame),
         };
         if change.is_valid() {
@@ -212,6 +329,8 @@ impl Look {
                 };
             }
             LookChange::SizeStep(larger) => next.size = stepped(self.size, *larger),
+            // Only in diagrams.
+            LookChange::LineWidth(_) | LookChange::Dashed(_) => {}
         }
         next
     }

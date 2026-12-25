@@ -17,7 +17,7 @@ use crate::scene::{
     field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft,
     DRAG_THRESHOLD_PX,
 };
-use crate::scene_format::{self, Format};
+use crate::scene_format::{self, Format, Objects};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
     add_shape_on_slide, add_slide_after, delete_slide_if_allowed, move_slide_earlier,
@@ -376,8 +376,15 @@ pub fn RosoomEditorView(
     on_select_page: LocalRetCb<u32, bool>,
     on_edit_text: LocalVoidCb,
     on_export: LocalCb<LocalFormat>,
+    on_error: LocalCb<String>,
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
+    let format = Format {
+        objects: Objects::Diagram(rosoom),
+        strings,
+        on_op,
+        on_error,
+    };
     let static_listeners = StoredValue::new_local(Listeners::default());
     let list_listeners = StoredValue::new_local(Listeners::default());
 
@@ -461,8 +468,10 @@ pub fn RosoomEditorView(
                 let (b_simp, _) = mk_banner(&d, "pdf-banner", "rosoomSimplifiedBanner", "status");
                 let (b_svg, _) = mk_banner(&d, "pdf-banner", "rosoomReadOnlySvgBanner", "status");
                 let (b_view, _) = mk_banner(&d, "pdf-banner", "rosoomViewOnlyBanner", "status");
+                let (b_label, _) = mk_banner(&d, "pdf-banner", "rosoomHiddenLabelBanner", "status");
                 let _ = banners.append_child(&b_view);
                 let _ = banners.append_child(&b_part);
+                let _ = banners.append_child(&b_label);
                 let _ = banners.append_child(&b_simp);
                 let _ = banners.append_child(&b_svg);
                 let _ = sec.append_child(&banners);
@@ -597,6 +606,7 @@ pub fn RosoomEditorView(
                 let _ = panel.append_child(&mk(&d, "h3", "panel-title", "propTitle"));
                 let _ = panel.append_child(&mk(&d, "div", "selection-info", "diagramBounds"));
                 let _ = panel.append_child(&form);
+                format.build_diagram(&d, bag, &panel);
                 let _ = body.append_child(&panel);
                 for id in ["rosoomBringFront", "rosoomSendBack"] {
                     if let Some(wrap) = g2
@@ -763,6 +773,7 @@ pub fn RosoomEditorView(
                     s.rosoom_simplified_warning.as_str(),
                 ),
                 ("rosoomReadOnlySvgBanner", s.rosoom_read_only_svg.as_str()),
+                ("rosoomHiddenLabelBanner", s.rosoom_hidden_label.as_str()),
             ] {
                 if let Some(span) = by_id(bid).and_then(|b| b.first_element_child()) {
                     set_text(&span, txt);
@@ -830,8 +841,13 @@ pub fn RosoomEditorView(
                 set_flag(
                     &el,
                     "hidden",
-                    !st.summary.as_ref().is_some_and(|x| !x.editable),
+                    !st.summary
+                        .as_ref()
+                        .is_some_and(|x| !x.editable && x.format == LocalFormat::Svg),
                 );
+            }
+            if let Some(el) = by_id("rosoomHiddenLabelBanner") {
+                set_flag(&el, "hidden", !st.hides_a_label());
             }
             if let Some(el) = by_id("rosoomConnectBtn") {
                 strings.with(|s| {
@@ -848,12 +864,15 @@ pub fn RosoomEditorView(
                 .as_ref()
                 .is_some_and(|x| x.too_large)
                 .then_some(WebErrorCode::Limit);
-            sync_view_only(
-                &d,
-                "rosoomViewOnlyBanner",
-                st.inspect_failed.or(too_large),
-                strings,
-            );
+            let failed = st.inspect_failed.or(too_large);
+            sync_view_only(&d, "rosoomViewOnlyBanner", failed, strings);
+            let why = st.why_view_only(locale.get() == Locale::Ar);
+            if let (None, Some(why), Some(banner)) = (failed, why, by_id("rosoomViewOnlyBanner")) {
+                set_flag(&banner, "hidden", false);
+                if let Some(span) = banner.first_element_child() {
+                    strings.with(|s| set_text(&span, &s.rosoom_view_only.replace("{why}", why)));
+                }
+            }
             sync_pages(&d, st, &pages_sig);
             for id in [
                 "rosoomAddRect",
@@ -880,11 +899,15 @@ pub fn RosoomEditorView(
                     set_flag(&el, "disabled", !has_node);
                 }
             }
-            for id in ["rosoomBringFront", "rosoomSendBack", "rosoomEditText"] {
+            if let Some(el) = by_id("rosoomEditText") {
+                set_flag(&el, "disabled", st.text_target().is_none());
+            }
+            for id in ["rosoomBringFront", "rosoomSendBack"] {
                 if let Some(el) = by_id(id) {
                     set_flag(&el, "disabled", !has_sel);
                 }
             }
+            strings.with(|s| scene_format::sync_diagram(&d, st, s));
             if let Some(el) = by_id("rosoomDelete") {
                 let locked = st.selected_node().is_some_and(|n| n.locked);
                 set_flag(&el, "disabled", !has_sel || locked);
@@ -1051,7 +1074,7 @@ pub fn Shara2e7EditorView(
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
     let format = Format {
-        deck,
+        objects: Objects::Deck(deck),
         strings,
         on_op,
         on_error,
@@ -2312,7 +2335,7 @@ fn scene_canvas() -> Option<HtmlCanvasElement> {
 }
 
 /// Size of the deck's slides in page units.
-fn slide_size(deck: &Shara2e7EditorState) -> (f32, f32) {
+pub fn slide_size(deck: &Shara2e7EditorState) -> (f32, f32) {
     let size = |bits: Option<u32>, fallback: f32| {
         bits.map(f32::from_bits)
             .filter(|v| *v > 0.0)
