@@ -798,10 +798,18 @@ fn the_slide_is_drawn_without_the_text_the_caret_is_in() {
 
     let style = text_style(&mut h, Some(target)).expect("a style");
     assert_eq!(style.target, target);
-    assert_eq!(
-        style.bounds,
-        SceneRect::new(120.0, 120.0, 400.0, 160.0).unwrap()
-    );
+    // The corners are round, with a sixth of the height as radius. The engine keeps text
+    // clear of them on all four sides.
+    let clear = 160.0 / 6.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    let b = style.bounds;
+    for (now, want) in [
+        (b.x(), 120.0 + clear),
+        (b.y(), 120.0 + clear),
+        (b.w(), 400.0 - 2.0 * clear),
+        (b.h(), 160.0 - 2.0 * clear),
+    ] {
+        assert!((now - want).abs() < 0.05, "{b:?}: {now} is not {want}");
+    }
     assert!(style.size() > 0.0 && !style.rtl);
     assert!(
         slide_pixels(&mut h, slide, false) == bare,
