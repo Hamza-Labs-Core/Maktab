@@ -643,7 +643,11 @@ for (const engine of [chromium, firefox, webkit]) {
           if (bytes[34] === 13 && bytes[35] === 4 && bytes.at(-1) === 0) {
             const slot = bytes.subarray(36, 52);
             first ??= slot.join();
-            if (slot.join() !== first) {
+            // Later only one part of the page is refused, each time it is asked for.
+            const kept = window as any;
+            const part = bytes.subarray(52).join();
+            if (kept.onePart && slot.join() !== first) kept.part ??= part;
+            if (slot.join() !== first && (!kept.onePart || kept.part === part)) {
               slot.fill(255);
               (window as any).refused = ((window as any).refused ?? 0) + 1;
             }
@@ -677,6 +681,23 @@ for (const engine of [chromium, firefox, webkit]) {
     await banner.waitFor({ state: "detached" });
     const [r, , , a] = await red();
     assert.ok(r! > 200 && a! > 200, "page 1 is back");
+
+    // A page of which one part cannot be shown says that, and shows the rest.
+    await page.evaluate(() => { (window as any).onePart = true; });
+    await page.locator("#pdfNextPage").click();
+    await page.locator('#wathaeqViewer[data-pdf-page="2"]').waitFor();
+    await banner.waitFor();
+    assert.match(await banner.innerText(), /تعذّر عرض أجزاء من هذه الصفحة/);
+    await setLang(page, "en");
+    assert.match(await banner.innerText(), /Parts of this page can't be shown here/);
+    const covered = await page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+      let pixels = 0;
+      for (let p = 3; p < data.length; p += 4) pixels += data[p]! > 0 ? 1 : 0;
+      return pixels / (canvas.width * canvas.height);
+    });
+    assert.ok(covered > 0.05 && covered < 0.95, `${covered} of the page is there`);
     assert.deepEqual(errors, []);
   });
 

@@ -3,7 +3,7 @@
 //! stable IDs, deleted target orphaning, and simplified/flattened save guards.
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_protocol::web::look::{DiagramLook, Look, LookChange};
+use maktab_protocol::web::look::{DiagramLook, FontName, Letters, Look, LookChange};
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
     DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect,
@@ -541,6 +541,41 @@ fn a_group_without_a_label_is_moved_but_has_nothing_to_type_in() {
     let other = SceneTarget::Node { page: 0, node: 102 };
     st.select(Some(other));
     assert_eq!(st.text_target(), Some(other));
+
+    // Together with a shape that has a label, in both orders: nothing to type in, and only
+    // that shape gets what is for its text. Both get what is for shapes.
+    let mut summary = lettered(1);
+    summary.pages[0].nodes[0].mute = true;
+    summary.pages[0].nodes[0].look.letters = None;
+    summary.pages[0].nodes[1].kind = DiagramNodeKind::Rectangle;
+    for [first, second] in [[NODE, other], [other, NODE]] {
+        let mut st = RosoomEditorState::default();
+        st.on_summary(summary.clone());
+        st.select(Some(first));
+        st.toggle(second);
+        assert_eq!(st.all_selected(), [first, second]);
+        assert_eq!(st.text_target(), None);
+        assert!(st.take_text_edits().is_empty());
+        let change = LookChange::Color([9; 3]);
+        assert_eq!(
+            st.format_objects(&st.all_selected(), change.clone()),
+            Some(SceneOp::Format {
+                target: other,
+                change
+            })
+        );
+        let change = LookChange::Fill(Some([9; 3]));
+        assert_eq!(
+            st.format_objects(&st.all_selected(), change.clone()),
+            Some(SceneOp::FormatAll {
+                targets: vec![first, second],
+                change
+            })
+        );
+        // Without the second one, the first is as it was alone.
+        st.toggle(second);
+        assert_eq!(st.text_target(), (first == other).then_some(other));
+    }
 }
 
 #[test]
@@ -1250,6 +1285,7 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
     let page = &mut summary.pages[0];
     page.nodes[0].look = plain;
     page.nodes[1].kind = DiagramNodeKind::TextBox;
+    page.nodes[1].look.letters = lettered(1).pages[0].nodes[1].look.letters;
     page.edges = vec![DiagramEdgeSummary {
         id: 7,
         from: None,
@@ -1298,6 +1334,8 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
         LookChange::Fill(Some([9; 3])),
         LookChange::Dashed(true),
         LookChange::Bold(true),
+        LookChange::Color([5; 3]),
+        LookChange::AutoColor,
         LookChange::LineWidth(0),
     ] {
         let op = state.format_object(NODE, change.clone());
@@ -1389,6 +1427,150 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
     assert!(state
         .format_object(edge, LookChange::Dashed(true))
         .is_none());
+}
+
+/// Two shapes with labels, and a connector whose label has no side.
+fn lettered(rev: u32) -> DiagramSummary {
+    let label = Letters {
+        font: Some(FontName::new("Georgia")),
+        size: 120,
+        sizes: false,
+        bold: Some(false),
+        italic: Some(true),
+        underline: Some(false),
+        side: Some(TextSide::Center),
+    };
+    let look = DiagramLook {
+        outline: Some([2; 3]),
+        width: 100,
+        letters: Some(label),
+        ..DiagramLook::default()
+    };
+    let mut summary = sample_diagram(rev, false);
+    let page = &mut summary.pages[0];
+    page.nodes[0].look = look;
+    page.nodes[1].look = look.with(&LookChange::Bold(true));
+    page.edges = vec![DiagramEdgeSummary {
+        id: 7,
+        from: None,
+        to: None,
+        points: vec![pt(0.0, 0.0), pt(100.0, 0.0)],
+        label: "flow".into(),
+        rtl: None,
+        orthogonal: true,
+        look: DiagramLook {
+            letters: Some(Letters {
+                side: None,
+                ..label
+            }),
+            ..look
+        },
+    }];
+    summary
+}
+
+#[test]
+fn several_objects_of_a_diagram_get_one_look_together() {
+    const OTHER: SceneTarget = SceneTarget::Node { page: 0, node: 102 };
+    const EDGE: SceneTarget = SceneTarget::Edge { page: 0, edge: 7 };
+    let mut state = RosoomEditorState::default();
+    state.on_summary(lettered(1));
+    state.select(Some(NODE));
+    state.toggle(OTHER);
+    state.toggle(EDGE);
+    assert_eq!(state.all_selected(), [NODE, OTHER, EDGE]);
+    assert_eq!(state.selected, Some(EDGE));
+    assert_eq!(state.label.text, "flow");
+    // With several there is no text to type in, and nothing to move.
+    assert!(state.text_target().is_none() && !state.can_move_selected());
+
+    // Bold for all, as one of them is not. Then it goes off again.
+    let bold = state.style_letters("b").expect("a change");
+    let wanted = SceneOp::FormatAll {
+        targets: vec![NODE, EDGE],
+        change: LookChange::Bold(true),
+    };
+    assert_eq!(bold, wanted, "one is bold already");
+    assert!(acts_on_selected(&bold));
+    state.sent(bold);
+    let bolds = |state: &RosoomEditorState| {
+        let looks = state.looks().into_iter();
+        looks
+            .map(|(_, look)| look.letters.and_then(|all| all.bold))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bolds(&state), [Some(true); 3]);
+    let off = state.style_letters("b").expect("a change");
+    assert!(matches!(&off, SceneOp::FormatAll { targets, change }
+        if targets.len() == 3 && *change == LookChange::Bold(false)));
+    state.edits_refused(vec![off], WebErrorCode::Unsupported);
+    assert_eq!(bolds(&state), [Some(false), Some(true), Some(false)]);
+
+    // A side is only for those that can have one.
+    let all = state.all_selected();
+    let side = state.format_objects(&all, LookChange::Side(TextSide::Right));
+    assert!(matches!(side, Some(SceneOp::FormatAll { targets, .. }) if targets == [NODE, OTHER]));
+    let one = state.format_objects(&all, LookChange::Fill(Some([1; 3])));
+    assert!(matches!(one, Some(SceneOp::FormatAll { targets, .. }) if targets.len() == 2));
+
+    // Out again, one by one. The one before it is then the one whose text is there.
+    state.toggle(EDGE);
+    assert_eq!(state.selected, Some(OTHER));
+    assert_eq!(state.label.text, "Gateway");
+    state.toggle(NODE);
+    assert_eq!(state.all_selected(), [OTHER]);
+    assert_eq!(state.text_target(), Some(OTHER));
+    state.toggle(OTHER);
+    assert!(state.all_selected().is_empty());
+
+    // An object that goes leaves the others selected. A plain choice is of one object.
+    for target in [NODE, EDGE, OTHER] {
+        state.toggle(target);
+    }
+    let mut next = lettered(2);
+    next.pages[0].nodes.truncate(1);
+    state.on_summary(next);
+    assert_eq!(state.all_selected(), [NODE, EDGE]);
+    assert_eq!(state.label.text, "flow");
+    state.select(Some(EDGE));
+    assert_eq!(state.all_selected(), [EDGE]);
+}
+
+#[test]
+fn a_press_that_adds_an_object_is_still_a_drag_when_it_moves() {
+    const OTHER: SceneTarget = SceneTarget::Node { page: 0, node: 102 };
+    let start = pt(340.0, 140.0);
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(1, false));
+    state.select(Some(NODE));
+    state.begin_toggle(OTHER, start, Some(1));
+    assert_eq!(
+        state.selected,
+        Some(NODE),
+        "nothing changes before the release"
+    );
+    assert_eq!(state.finish_drag(), Ok(None));
+    assert_eq!(state.all_selected(), [NODE, OTHER]);
+    // Taken away by the browser, the press does nothing.
+    state.begin_toggle(NODE, pt(110.0, 110.0), Some(1));
+    state.cancel_drag();
+    assert_eq!(state.finish_drag(), Ok(None));
+    assert_eq!(state.all_selected(), [NODE, OTHER]);
+
+    let moves = DragInput {
+        threshold: 3.0,
+        ..GRID
+    };
+    state.begin_toggle(OTHER, start, Some(1));
+    state.update_drag(pt(341.0, 140.0), moves).unwrap();
+    assert!(state.has_several());
+    state.update_drag(pt(400.0, 140.0), moves).unwrap();
+    assert_eq!(state.all_selected(), [OTHER]);
+    let op = state.finish_drag();
+    assert!(
+        matches!(op, Ok(Some(SceneOp::Move { target, .. })) if target == OTHER),
+        "{op:?}"
+    );
 }
 
 #[test]

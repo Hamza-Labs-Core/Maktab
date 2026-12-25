@@ -28,7 +28,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
   for (const [lang, file, rtl, free] of [
     ["en", buildKeyboardNavXlsx(), "false", "E8"],
-    // Its saved results are announced above the sheet until the first edit.
+    // It has formulas, whose saved results are announced above the sheet until the first edit.
     ["ar", readFileSync(new URL("./fixtures/rtl-frozen.xlsx", import.meta.url)), "true", "B8"],
   ] as const) {
     test(`${name} a sheet is never blank and stays in its place: ${lang}`, async t => {
@@ -196,7 +196,17 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.setViewportSize({ width: 390, height: 844 });
       await toFree();
       const cached = page.locator("#sheetCacheOnlyBanner");
-      if (!await cached.isVisible()) wrong.push("390: no notice about saved results before the first edit");
+      // Only a file with formulas has saved results, and only then is there a place for the notice.
+      const announced = await cached.isVisible();
+      if (announced !== (lang === "ar")) wrong.push(`390: the notice about saved results: ${announced}`);
+      if (announced) {
+        // The button is beside the text, not on a line of its own.
+        const [text, button] = await Promise.all(["#sheetCacheOnlyBanner > span", "#sheetDismissCache"]
+          .map((id) => page.locator(id).boundingBox()));
+        if (button!.y >= text!.y + text!.height || button!.y + button!.height <= text!.y) {
+          wrong.push(`390: the button at ${button!.y}, the text at ${text!.y}+${text!.height}`);
+        }
+      }
       const first = await drawn(page);
       await watchFrames(page);
       await page.keyboard.type("56");
@@ -210,6 +220,8 @@ for (const engine of [chromium, firefox, webkit]) {
       // The Arabic file has a formula that cannot be calculated, and that notice takes the place.
       const incomplete = await page.locator("#sheetIncompleteBanner").isVisible();
       if (incomplete !== (lang === "ar")) wrong.push(`390: the notice about the calculation: ${incomplete}`);
+      const places = await page.locator(".sheet-values-notice").count();
+      if (places !== (lang === "ar" ? 1 : 0)) wrong.push(`390: ${places} places for a notice`);
       assert.deepEqual(wrong, []);
       assert.deepEqual(errors, []);
     });

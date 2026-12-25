@@ -225,7 +225,7 @@ pub enum HostAction {
     },
     /// A delayed PDF tile from an older view or revision was closed and discarded.
     PdfTileDiscarded,
-    /// Every part of the page in view has ended, and none could be drawn.
+    /// Every part of the page in view has ended, and at least one could not be drawn.
     PdfPageFailed,
     /// Jadawel workbook metadata, sheet list and recalculation summary.
     SheetWorkbook(WorkbookSummary),
@@ -500,8 +500,9 @@ pub struct WorkerSupervisor {
     paint_dirty: bool,
     pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
     pdf_in_flight: usize,
-    /// Parts of the page in view that have not ended yet. None is counted once one is drawn.
+    /// Parts of the page in view that have not ended yet, and whether one will not come.
     pdf_page_open: usize,
+    pdf_page_lost: bool,
     recovering: bool,
     restarts_in_episode: u8,
     auto_restarts: u8,
@@ -573,6 +574,7 @@ impl WorkerSupervisor {
             pdf_tiles: VecDeque::new(),
             pdf_in_flight: 0,
             pdf_page_open: 0,
+            pdf_page_lost: false,
             recovering: false,
             restarts_in_episode: 0,
             auto_restarts: 0,
@@ -721,6 +723,7 @@ impl WorkerSupervisor {
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
         self.pdf_page_open = 0;
+        self.pdf_page_lost = false;
         self.caps = None;
         self.rev = 0;
         self.font_epoch = 0;
@@ -1044,6 +1047,7 @@ impl WorkerSupervisor {
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
         self.pdf_page_open = 0;
+        self.pdf_page_lost = false;
         self.waiting_pack = None;
     }
 
@@ -1860,6 +1864,7 @@ impl WorkerSupervisor {
         }
         self.view = self.view.wrapping_add(1);
         self.pdf_page_open = tiles.iter().filter(|req| !req.thumbnail).count();
+        self.pdf_page_lost = false;
         self.pdf_tiles = tiles.into_iter().map(|req| (req, 0)).collect();
         self.pump_pdf_tiles(&mut out);
         out
@@ -2048,18 +2053,19 @@ impl WorkerSupervisor {
                     .filter(|tile| !tile.thumbnail)
                     .count();
                 self.pdf_tiles.clear();
-                self.pdf_parts_failed(out, lost);
+                self.pdf_parts_ended(out, lost, true);
                 break;
             }
         }
     }
 
-    /// So many parts of the page in view will not come. After the last one the page is told,
-    /// unless a part was drawn.
-    fn pdf_parts_failed(&mut self, out: &mut Vec<HostAction>, parts: usize) {
+    /// So many parts of the page in view were drawn, or will not come (`lost`). After the last
+    /// one the page is told if any is missing.
+    fn pdf_parts_ended(&mut self, out: &mut Vec<HostAction>, parts: usize, lost: bool) {
         if self.pdf_page_open > 0 && parts > 0 {
             self.pdf_page_open = self.pdf_page_open.saturating_sub(parts);
-            if self.pdf_page_open == 0 {
+            self.pdf_page_lost |= lost;
+            if self.pdf_page_open == 0 && self.pdf_page_lost {
                 out.push(HostAction::PdfPageFailed);
             }
         }
@@ -2375,9 +2381,12 @@ impl WorkerSupervisor {
                         SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
                     ) => true,
                     // The open text has the colour of its shape, also after Undo.
-                    Command::SceneOp(SceneOp::Format { .. } | SceneOp::Undo | SceneOp::Redo) => {
-                        true
-                    }
+                    Command::SceneOp(
+                        SceneOp::Format { .. }
+                        | SceneOp::FormatAll { .. }
+                        | SceneOp::Undo
+                        | SceneOp::Redo,
+                    ) => true,
                     // A box on a slide can grow with its text, and text can shrink to fit.
                     Command::SceneOp(SceneOp::Type(_)) => self.engine == WebEngine::Shara2e7,
                     _ => false,
@@ -2554,7 +2563,7 @@ impl WorkerSupervisor {
                     {
                         self.pdf_tiles.push_front((req, retries + 1));
                     } else {
-                        self.pdf_parts_failed(&mut out, usize::from(!req.thumbnail));
+                        self.pdf_parts_ended(&mut out, usize::from(!req.thumbnail), true);
                     }
                 }
                 self.pump_pdf_tiles(&mut out);
@@ -2851,9 +2860,6 @@ impl WorkerSupervisor {
         }
         let current = view == self.view && rev == self.rev;
         if current {
-            if !req.thumbnail {
-                self.pdf_page_open = 0;
-            }
             out.push(HostAction::DrawPdfTile {
                 frame,
                 dx: frame.x,
@@ -2861,6 +2867,7 @@ impl WorkerSupervisor {
                 key: req.key,
                 region: req.region,
             });
+            self.pdf_parts_ended(out, usize::from(!req.thumbnail), false);
         } else {
             out.push(HostAction::Discard);
             out.push(HostAction::PdfTileDiscarded);

@@ -98,6 +98,38 @@ impl Rig {
 }
 
 #[test]
+fn only_a_file_with_formulas_says_that_it_shows_saved_results() {
+    for formula in [None, Some("SUM(A1:A2)")] {
+        let has_formula = formula.is_some();
+        let mut wb = Workbook::new("Saved", SourceFormat::Xlsx);
+        let mut sheet = Sheet::new("Sheet1");
+        let value = CellValue::Number(3.0);
+        sheet.set_cell(
+            2,
+            0,
+            Cell {
+                value,
+                formula: formula.map(Into::into),
+                ..Default::default()
+            },
+        );
+        wb.sheets.push(sheet);
+        let mut rig = Rig::new();
+        let bytes = write_xlsx(&wb).unwrap();
+        let open = Request::Open {
+            format: LocalFormat::Xlsx,
+            len: bytes.len() as u32,
+        };
+        assert!(matches!(rig.send(open, Some(&bytes)).0, Reply::Opened(_)));
+        let summary = match rig.send(Request::Sheet(SheetRequest::Inspect), None).0 {
+            Reply::Sheet(SheetReply::Workbook(w)) => w,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(summary.recalc.cache_only, has_formula);
+    }
+}
+
+#[test]
 fn distinguishes_cached_calculated_unsupported_circular_and_inert_external_refs() {
     let mut wb = Workbook::new("RecalcMix", SourceFormat::Xlsx);
     let mut sh = Sheet::new("Sheet1");

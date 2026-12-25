@@ -66,7 +66,7 @@ use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
 use crate::wathaeq::search::WathaeqSearchState;
 use crate::wathaeq::semantics::{format_page_position, PdfSemanticsStore};
-use crate::wathaeq::viewer::{PageNavOutcome, SummaryFollowup, WathaeqViewerState};
+use crate::wathaeq::viewer::{PageFailed, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
 use crate::wathaeq::views::{PdfOverlayView, WathaeqViewActions, WathaeqViewerView};
 use crate::worker_host::{
     EngineEvent, EngineHost, EngineView, PdfHostEvent, SceneHostEvent, SheetHostEvent, CANVAS_ID,
@@ -545,7 +545,7 @@ pub fn AppShell() -> impl IntoView {
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);
             viewer.pan_by(0, 0);
-            viewer.page_failed = false;
+            viewer.page_failed = None;
             tiles = viewer.plan_active_tiles();
             viewer.append_thumbnails(&mut tiles);
             if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
@@ -719,8 +719,8 @@ pub fn AppShell() -> impl IntoView {
                 pdf_viewer
                     .update(|v| v.record_cache_stats(live_bytes, peak_bytes, hits, tiles_drawn));
             }
-            PdfHostEvent::PageFailed => {
-                pdf_viewer.update(|v| v.page_failed = true);
+            PdfHostEvent::PageFailed { partly } => {
+                pdf_viewer.update(|v| v.page_failed = Some(PageFailed { partly }));
             }
             PdfHostEvent::TileDiscarded => {
                 pdf_viewer.update(WathaeqViewerState::record_stale_tile_discarded);
@@ -899,7 +899,7 @@ pub fn AppShell() -> impl IntoView {
                             format!(
                                 "{} {}",
                                 sheet_edit_refusal(s, code),
-                                sheet_dropped(s, dropped)
+                                sheet_dropped(s, locale.get_untracked(), dropped)
                             )
                             .trim_end()
                             .to_owned()
@@ -935,7 +935,14 @@ pub fn AppShell() -> impl IntoView {
                 }
                 SheetEffect::Busy => say(|s| &s.sheet_busy),
                 SheetEffect::Dropped(dropped) => {
-                    announce_error(strings.with_untracked(|s| sheet_dropped(s, dropped)));
+                    // A save that was dropped has a notice of its own above the sheet.
+                    if dropped.steps() > 0 {
+                        announce_error(
+                            strings.with_untracked(|s| {
+                                sheet_dropped(s, locale.get_untracked(), dropped)
+                            }),
+                        );
+                    }
                 }
             }
         }
@@ -1163,7 +1170,7 @@ pub fn AppShell() -> impl IntoView {
                     format!(
                         "{} {}",
                         sheet_edit_refusal(s, code),
-                        sheet_dropped(s, dropped)
+                        sheet_dropped(s, locale.get_untracked(), dropped)
                     )
                     .trim_end()
                     .to_owned()
@@ -1185,6 +1192,7 @@ pub fn AppShell() -> impl IntoView {
                 };
                 let name = crate::files::sanitize_download_name(stem, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    sheet_grid.update(|g| g.on_saved(format));
                     say_offered();
                 } else {
                     say(|s| &s.save_failed);
@@ -1982,6 +1990,11 @@ pub fn AppShell() -> impl IntoView {
             rosoom_state.update(|st| st.select(target));
         }
     }) as Box<dyn Fn(Option<SceneTarget>)>);
+    let toggle_scene_target = StoredValue::new_local(Box::new(move |target: SceneTarget| {
+        if save_scene_text() {
+            rosoom_state.update(|st| st.toggle(target));
+        }
+    }) as Box<dyn Fn(SceneTarget)>);
     let select_diagram_page = StoredValue::new_local(Box::new(move |page: u32| -> bool {
         let saved = save_scene_text();
         rosoom_state
@@ -4419,6 +4432,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_op=apply_scene_op
                                 selection_waits=selection_waits
                                 on_select=select_scene_target
+                                on_toggle=toggle_scene_target
                                 on_select_page=select_diagram_page
                                 on_edit_text=edit_scene_text
                                 on_export=export_scene
@@ -4538,16 +4552,17 @@ pub fn AppShell() -> impl IntoView {
                                         && is_letter_style(shortcut_key(&key, &ev.code()))
                                     {
                                         ev.prevent_default();
-                                        if diagram {
-                                            if !ev.repeat() {
-                                                say(|s| &s.shape_note_letters);
-                                            }
-                                            return;
-                                        }
-                                        let op = shara2e7_state.with_untracked(|d| {
-                                            let shown = !ev.repeat() && !d.presenter.is_presenting();
-                                            d.style_letters(shortcut_key(&key, &ev.code())).filter(|_| shown)
-                                        });
+                                        let code = ev.code();
+                                        let style = shortcut_key(&key, &code);
+                                        let op = if ev.repeat() {
+                                            None
+                                        } else if diagram {
+                                            rosoom_state.with_untracked(|st| st.style_letters(style))
+                                        } else {
+                                            shara2e7_state.with_untracked(|d| {
+                                                d.style_letters(style).filter(|_| !d.presenter.is_presenting())
+                                            })
+                                        };
                                         if let Some(op) = op {
                                             apply_scene_op.with_value(|f| f(op));
                                         }

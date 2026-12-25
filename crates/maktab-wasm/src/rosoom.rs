@@ -15,7 +15,6 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use crate::rosoom_look;
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
-use maktab_protocol::web::look::DiagramLook;
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
@@ -181,7 +180,7 @@ fn hash_port(buf: &mut Vec<u8>, end: Option<(u64, Port)>) {
     }
 }
 
-fn hash_text(buf: &mut Vec<u8>, text: &str) {
+pub(crate) fn hash_text(buf: &mut Vec<u8>, text: &str) {
     buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
     buf.extend_from_slice(text.as_bytes());
 }
@@ -446,7 +445,7 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v4");
+        buf.extend_from_slice(b"rosoom-v6");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
@@ -694,8 +693,12 @@ impl RosoomSession {
                         Some(target.semantic_id())
                     }
                     SceneOp::Format { target, change } => {
-                        rosoom_look::format(session, *target, change)?;
+                        rosoom_look::format(session, &[*target], change)?;
                         Some(target.semantic_id())
+                    }
+                    SceneOp::FormatAll { targets, change } => {
+                        rosoom_look::format(session, targets, change)?;
+                        targets.first().map(|target| target.semantic_id())
                     }
                     SceneOp::DeleteTarget { target } => match *target {
                         SceneTarget::Node { page, node } => {
@@ -1065,6 +1068,11 @@ fn build_editable_page_summary(
     let mut open: Vec<u64> = page.nodes.iter().map(|n| n.id).collect();
     page.retain_open(&mut open);
     let open: HashSet<u64> = open.into_iter().collect();
+    let inks = if page.nodes.iter().any(|n| n.plain_ink()) {
+        page.plain_inks()
+    } else {
+        HashMap::new()
+    };
     let mut nodes = Vec::with_capacity(page.nodes.len().min(MAX_SUMMARY_NODES));
     for node in page.nodes.iter().take(MAX_SUMMARY_NODES) {
         nodes.push(DiagramNodeSummary {
@@ -1076,12 +1084,15 @@ fn build_editable_page_summary(
             label: node.label.clone(),
             rtl: node.rtl,
             locked: !open.contains(&node.id),
-            look: DiagramLook {
-                locked: !open.contains(&node.id),
-                ..rosoom_look::of_node(page, node)
-            },
+            look: rosoom_look::of_node(
+                page,
+                node,
+                open.contains(&node.id),
+                inks.get(&Lettering::Shape(node.id)).copied(),
+            ),
         });
     }
+    let open: HashSet<u64> = page.open_lines().into_iter().collect();
     let mut edges = Vec::with_capacity(page.edges.len().min(MAX_SUMMARY_EDGES));
     for edge in page.edges.iter().take(MAX_SUMMARY_EDGES) {
         let resolved = session
@@ -1101,7 +1112,7 @@ fn build_editable_page_summary(
             label: edge.label.clone(),
             rtl: edge.rtl,
             orthogonal: edge.orthogonal,
-            look: rosoom_look::of_edge(page, edge),
+            look: rosoom_look::of_edge(page, edge, open.contains(&edge.id)),
         });
     }
     Ok(DiagramPageSummary {
