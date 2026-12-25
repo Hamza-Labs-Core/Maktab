@@ -1,6 +1,6 @@
 {
   "brand": "Maktab",
-  "hostTag": "maktab.hamzalabs.dev",
+  "hostTag": "app.maktab.hamzalabs.dev",
   "skipToMain": "Skip to workspace",
   "toolbarLabel": "Document actions",
   "langSwitcherLabel": "Language switcher",
@@ -16,6 +16,7 @@
   "dropLead": "Drop a file to open",
   "dropAccent": "locally",
   "backToLauncher": "Back to launcher",
+  "previewNote": "This is a preview. Your files stay on your computer and are never uploaded. Keep a copy of the original before you edit.",
   "appsHeading": "Apps",
   "appWathaeq": "Wathaeq",
   "typeWathaeq": "PDF",

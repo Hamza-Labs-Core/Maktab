@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, only <kbd>F1</kbd>, <kbd>Ctrl+,</kbd>, <kbd>Ctrl+K</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+P</kbd>, <kbd>Ctrl+0</kbd> and <kbd>Ctrl+Shift+9</kbd> work.
+On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, only <kbd>F1</kbd>, <kbd>Ctrl+,</kbd>, <kbd>Ctrl+K</kbd>, <kbd>Ctrl+F</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+P</kbd>, <kbd>Ctrl+0</kbd> and <kbd>Ctrl+Shift+9</kbd> work.
 
 ## Anywhere in the window
 
@@ -30,8 +30,10 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+Shift+E</kbd> | Select all connectors |
 | <kbd>Ctrl+Shift+L</kbd> | Lock or unlock the selection |
 | <kbd>Ctrl+Shift+C</kbd>, <kbd>Ctrl+Shift+V</kbd> | Copy the style, paste the style |
+| <kbd>Ctrl+Shift+P</kbd> | Format painter for one shape. Again: until <kbd>Esc</kbd>. <kbd>Enter</kbd> gives the style to the selection |
 | <kbd>Ctrl+Shift+D</kbd>, <kbd>Ctrl+Shift+R</kbd> | Set the default style, clear it |
 | <kbd>Ctrl+E</kbd> | Edit the style as text. <kbd>Ctrl+Enter</kbd> applies it |
+| <kbd>Ctrl+F</kbd> | Find shapes and connectors by their labels and data |
 | <kbd>Ctrl+M</kbd> | Edit the data of the selection, the page and the file. <kbd>Ctrl+Enter</kbd> applies it |
 | <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Fold or unfold the selected container |
 | <kbd>Shift+F10</kbd> | Open the menu for the selection |
@@ -78,6 +80,7 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+R</kbd> | Turn right |
 | <kbd>G</kbd> | Show or hide the grid |
 | <kbd>F2</kbd> | Write the label of the selected shape or connector, or rename the selected layer |
+| Letters, straight after you drop a shape from the library pane | Write its label. After anything else, they are shortcuts again |
 | Mouse wheel | Zoom towards the pointer |
 | Middle or right button drag | Pan the view |
 | <kbd>Alt</kbd> + drag | Move a copy |

@@ -15,7 +15,7 @@ If the update fails, the bar says **Update failed.** Choose **Try again**.
 
 On Windows, open **Settings** > **Apps** > **Installed apps**, choose Rosoom and uninstall it. Your drawings stay where you saved them.
 
-The cloud icon sets you added also stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole folder `%LOCALAPPDATA%\Rosoom` and everything in it, and you cannot undo that. The language, the theme and the dark page stay, because they belong to all Maktab apps that use the shared Settings.
+The cloud icon sets you added, the style you copied last and the copies of unsaved work also stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole folder `%LOCALAPPDATA%\Rosoom` and everything in it, and you cannot undo that. The language, the theme and the dark page stay, because they belong to all Maktab apps that use the shared Settings.
 
 ## The app warns before it opens
 
@@ -31,7 +31,7 @@ Rosoom says: “Could not open ‘name’. The current diagram is unchanged.”
 
 ## A file opens view only
 
-The line at the top says: “View only: this diagram has parts Rosoom cannot edit.” You can look, zoom and change page.
+The line at the top says: “View only: this diagram has parts Rosoom cannot edit.” You can look, zoom, search and change page.
 
 This also happens with a `.drawio` file, when it has:
 

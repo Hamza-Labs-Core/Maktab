@@ -31,7 +31,7 @@ main = "src/shell.ts"
 compatibility_date = "2026-01-01"
 workers_dev = false
 preview_urls = false
-routes = [{ pattern = "maktab.hamzalabs.dev", custom_domain = true }]
+routes = [{ pattern = "app.maktab.hamzalabs.dev", custom_domain = true }]
 [assets]
 directory = "../../crates/maktab-web/dist/public"
 binding = "ASSETS"

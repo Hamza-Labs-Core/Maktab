@@ -1,6 +1,6 @@
 //! Regional cloud BFF handoff allowlist for the anonymous launcher.
 //!
-//! The anonymous host (`maktab.hamzalabs.dev`) carries no session, auth, or R2 bindings.
+//! The anonymous host (`app.maktab.hamzalabs.dev`) carries no session, auth, or R2 bindings.
 //! Users who want cloud sync navigate directly to a fixed, allowlisted regional BFF origin
 //! with `rel="noopener noreferrer"` and zero tokens, query strings, or return URLs.
 

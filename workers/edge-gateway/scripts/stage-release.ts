@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AssetEntry, PackEntry, ReleaseManifest } from "../src/index.ts";
+import { CANONICAL_HOST, type AssetEntry, type PackEntry, type ReleaseManifest } from "../src/index.ts";
 import { buildBasePack } from "./build-pack.ts";
 
 const web = fileURLToPath(new URL("../../../crates/maktab-web/", import.meta.url));
@@ -121,6 +121,8 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
   const wasm = readFileSync(join(build, "maktab-web_bg.wasm"));
   if (!WebAssembly.validate(wasm)) throw Error("Invalid launcher WASM");
   const binary = emit("maktab-web_bg", "wasm", "application/wasm", wasm);
+  // The tab icon. Its own dark tile keeps it readable on light and dark tabs.
+  const icon = emit("icon", "svg", "image/svg+xml", readFileSync(new URL("../../../assets/logo-small.svg", import.meta.url)));
   const jsType = "text/javascript; charset=utf-8";
   const glue = readFileSync(join(build, "maktab-web.js"), "utf8")
     .replaceAll("maktab-web_bg.wasm", binary);
@@ -168,11 +170,11 @@ await init({ module_or_path: "${binary}" });
   const html = readFileSync(join(web, "index.html"), "utf8");
   const release = html.match(/name="maktab-release" content="([^"]+)"/)?.[1];
   if (!release || !html.includes("{{manifest-sha256}}")) throw Error("Missing release metadata");
-  const manifest = { schema: 1, release, protocolVersion: 1, host: "maktab.hamzalabs.dev", launcher, assets, workers, packs };
+  const manifest = { schema: 1, release, protocolVersion: 1, host: CANONICAL_HOST, launcher, assets, workers, packs };
   const json = JSON.stringify(manifest, null, 2) + "\n";
   writeFileSync(manifestPath, json);
   writeFileSync(join(dir, "index.html"), html.replace("{{manifest-sha256}}", sha(json))
-    .replace("/assets/style.css", style).replace("/assets/launcher.js", boot));
+    .replace("/assets/icon.svg", icon).replace("/assets/style.css", style).replace("/assets/launcher.js", boot));
   return manifest;
 }
 

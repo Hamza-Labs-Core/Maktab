@@ -1829,8 +1829,29 @@ html.theme-init #stage-img {
   margin: 0;
 }
 
-.setup-banner[hidden] {
-  display: none;
+.setup-banner .version-pill {
+  vertical-align: middle;
+}
+
+.sum-head {
+  margin: 28px 0 14px;
+}
+
+.keep {
+  white-space: nowrap;
+}
+
+.sum-list {
+  margin: 0;
+}
+
+.sum-list dd {
+  margin: 2px 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.sum-list dd:last-child {
+  margin-bottom: 0;
 }
 
 .dl-grid {

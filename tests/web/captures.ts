@@ -146,17 +146,20 @@ async function main() {
 
         // 1. Launcher
         await checkCommands(page, "shell");
-        for (const app of ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq", "sign"]) {
+        for (const app of ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq"]) {
           await page.locator(`.app-card[data-app="${app}"]`).click({ trial: true });
         }
+        // Signing does not work in the browser yet, so nothing offers it.
+        assert.equal(await page.locator(".app-card").count(), 5);
+        assert.ok(await page.locator("#previewNote").isVisible());
         await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-launcher-${tag}.png`) });
 
         if (tag === "en-dark") {
-          for (const app of ["wathaeq", "jadawel", "sign"]) {
+          for (const app of ["wathaeq", "jadawel"]) {
             await page.locator(`.app-card[data-app="${app}"]`).click();
             await page.locator("#editorView.active").waitFor();
-            assert.equal(await page.locator("header.titlebar").getAttribute("data-suite"), app === "sign" ? "wathaeq" : app);
+            assert.equal(await page.locator("header.titlebar").getAttribute("data-suite"), app);
             await closeIfOpen(page);
           }
         }

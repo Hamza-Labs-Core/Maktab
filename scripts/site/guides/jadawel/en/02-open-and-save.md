@@ -65,7 +65,7 @@ Cells that use a function from the macros keep their last result. Jadawel cannot
 2. The save window of your system opens with a suggested name. Choose the folder, the name and the type: `.xlsx`, `.xlsm` (with macros), `.xltx` (template) or `.xltm` (template with macros).
 3. Choose **Save**.
 
-If you choose a file that is already there, the system asks before you replace it. Some Linux desktops have no save window. There Jadawel asks for a path, and a path you type never replaces a file. After the save, the title bar shows the new file, and <kbd>Ctrl+S</kbd> saves there.
+If you choose a file that is already there, the system asks before you replace it. If another program changes that file while Jadawel saves, Jadawel leaves it as it is and tells you. Save again to replace it. Some Linux desktops have no save window. There Jadawel asks for a path, and a path you type never replaces a file. After the save, the title bar shows the new file, and <kbd>Ctrl+S</kbd> saves there.
 
 - If something would be left out, the dialog lists it with the names of its sheets. Scroll a long list with the mouse or with <kbd>Page Down</kbd> and <kbd>Page Up</kbd>.
 - If some formulas could not be recalculated, Jadawel asks you to continue with the saved results. Choose **Use cached results** to go on, or **Cancel**.
@@ -76,9 +76,23 @@ Jadawel refuses to save in its own program folder. Choose a folder such as Docum
 
 If the computer stops in the middle of a save, the file on the disk stays whole. The next time you open it, Jadawel tells you about the other version beside it, once. Click **Open it**, **Delete it** or **Keep it**.
 
+## Get unsaved work back
+
+While you work, Jadawel keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. A formula you have not finished, and a field you are typing in for a chart, are in the copy too.
+
+The next time you start Jadawel without a file, or open the same file, it says **Unsaved work was found**, with the name of the file, the age of the copy and the folder of the file.
+
+- **Restore** shows the work again as unsaved changes. Your file stays as it is until you save. If another program changed the file in the meantime, Jadawel asks before it replaces it.
+- **Later** keeps the copy. Jadawel asks again the next time.
+- **Delete the copy** removes it for good.
+
+If the copy does not have everything that was in the workbook, the question names what is missing. A copy from a newer version of Jadawel stays as it is, and Jadawel tells you to update.
+
+Jadawel deletes the copy when you save, or when you choose **Discard changes**. The copies are on your computer only, in the `recovery` folder inside the [Jadawel data folder](11-fix-problems.md). On Linux that is `~/.local/state/Jadawel`. They do not replace saving: work from the last few seconds before a power cut can be missing, and so can text that a field does not accept.
+
 ## What a saved file loses
 
-Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as comments, data validation, pivot tables, sparklines and page setup, stays in the file. [Conditional formatting](06-sort-filter-and-charts.md#colors-bars-and-icons-from-rules) is shown and stays in the file too. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
+Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as comments, pivot tables, sparklines and page setup, stays in the file. [Conditional formatting](06-sort-filter-and-charts.md#colors-bars-and-icons-from-rules) and [data validation](03-enter-and-edit.md#rules-for-what-may-be-typed) work here and stay in the file too. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
 
 Some things cannot stay. Jadawel names them before it saves, with their sheets:
 
@@ -96,7 +110,7 @@ Export writes a file and leaves the saved state of the workbook as it was.
 
 1. Press <kbd>Ctrl+K</kbd> and run **Export workbook or active sheet**, choose **Export** on the side rail, or choose **File** > **Export workbook or active sheet**.
 2. The save window of your system opens. Choose the folder, the name and the type.
-3. Choose **Save**. You cannot export over the file that is open in the window.
+3. Choose **Save**. You cannot export over the file that is open in the window. A file that another program changes meanwhile is not replaced, as with **Save as**.
 
 - **Excel** files (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) hold the whole workbook, with the same limits as a save. See [What a saved file loses](02-open-and-save.md#what-a-saved-file-loses).
 - **CSV** and **TSV** write the active sheet only, as text, the way the cells show it. A CSV file separates values with commas. A TSV file separates them with tabs. Formulas, formatting and charts are not in these files. Text that starts with `=`, `+`, `-` or `@` gets a `'` in front of it, so that another program does not run it as a formula.
@@ -116,7 +130,7 @@ The PDF keeps the text, so you can search and copy it, in Arabic too. A right-to
 Limits of printing:
 
 - Hidden sheets, rows and columns are not printed.
-- Headers and footers of the workbook are not printed yet. A picture prints as an empty frame. Shapes and text boxes are not printed.
+- Headers and footers of the workbook are not printed yet. Shapes and text boxes are not printed.
 - On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
 - On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - The PDF has no accessibility tags. A screen reader can read its words, but does not learn the row and the column of a cell.
@@ -131,7 +145,7 @@ When you close the window with changes that are not saved, Jadawel asks whether 
 - **Keep editing**, <kbd>Esc</kbd> or a click beside the question goes back to the workbook.
 - **Discard changes** closes the window without saving.
 
-On a Mac, **Quit Jadawel** (<kbd>Cmd</kbd>+<kbd>Q</kbd>) asks the same question.
+On a Mac, **Quit Jadawel** (<kbd>Cmd</kbd>+<kbd>Q</kbd>) and **Quit** in the Dock ask the same question.
 
 ## A file does not open
 

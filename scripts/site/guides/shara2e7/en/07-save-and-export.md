@@ -101,6 +101,20 @@ When something is lost, Shara2e7 says so before it saves or exports, with the sl
 - **A presentation that is still loading.** Wait a moment, then try again.
 - **A presentation that is open for reading only.**
 
+## Get unsaved work back
+
+While you work, Shara2e7 keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. A number you are still typing in the inspector is in the copy too.
+
+The next time you start Shara2e7 without a file, or open the same file, it says **Unsaved work was found**, with the name of the file, the age of the copy and the folder of the file.
+
+- **Restore** shows the work again as unsaved changes. Your file stays as it is until you save. If another program changed the file in the meantime, Shara2e7 asks before it replaces it.
+- **Later** keeps the copy. Shara2e7 asks again the next time.
+- **Delete the copy** removes it for good.
+
+If the copy does not have everything that was in the presentation, the question names what is missing. A copy from a newer version of Shara2e7 stays as it is, and Shara2e7 tells you to update.
+
+Shara2e7 deletes the copy when you save, or when you choose **Discard changes**. The copies are on your computer only, in the `recovery` folder inside the data folder of the app. On Linux that is `~/.local/state/Shara2e7`. They do not replace saving: work from the last few seconds before a power cut can be missing.
+
 ## Close with unsaved changes
 
 Shara2e7 asks whether to save your changes before the window closes.
@@ -109,4 +123,4 @@ Shara2e7 asks whether to save your changes before the window closes.
 - **Keep editing**, <kbd>Esc</kbd> or a click beside the question goes back to the presentation.
 - **Discard changes** closes the window without saving.
 
-On a Mac, **Quit Shara2e7** (<kbd>Cmd+Q</kbd>) asks the same question.
+On a Mac, **Quit Shara2e7** (<kbd>Cmd+Q</kbd>) and **Quit** in the Dock ask the same question.

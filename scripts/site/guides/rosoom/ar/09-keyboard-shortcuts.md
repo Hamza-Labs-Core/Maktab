@@ -1,6 +1,6 @@
 # اختصارات لوحة المفاتيح
 
-على Mac استخدم <kbd>Cmd</kbd> بدل <kbd>Ctrl</kbd>. وفي الرسم المفتوح للعرض فقط لا يعمل إلا <kbd>F1</kbd> و<kbd>Ctrl+,</kbd> و<kbd>Ctrl+K</kbd> و<kbd>Ctrl+N</kbd> و<kbd>Ctrl+O</kbd> و<kbd>Ctrl+P</kbd> و<kbd>Ctrl+0</kbd> و<kbd>Ctrl+Shift+9</kbd>.
+على Mac استخدم <kbd>Cmd</kbd> بدل <kbd>Ctrl</kbd>. وفي الرسم المفتوح للعرض فقط لا يعمل إلا <kbd>F1</kbd> و<kbd>Ctrl+,</kbd> و<kbd>Ctrl+K</kbd> و<kbd>Ctrl+F</kbd> و<kbd>Ctrl+N</kbd> و<kbd>Ctrl+O</kbd> و<kbd>Ctrl+P</kbd> و<kbd>Ctrl+0</kbd> و<kbd>Ctrl+Shift+9</kbd>.
 
 ## في أي مكان في النافذة
 
@@ -30,8 +30,10 @@
 | <kbd>Ctrl+Shift+E</kbd> | تحديد كل الموصلات |
 | <kbd>Ctrl+Shift+L</kbd> | قفل التحديد أو إلغاء قفله |
 | <kbd>Ctrl+Shift+C</kbd>، <kbd>Ctrl+Shift+V</kbd> | نسخ النمط، لصق النمط |
+| <kbd>Ctrl+Shift+P</kbd> | ناسخ التنسيق لشكل واحد، ومرة أخرى ليستمر حتى <kbd>Esc</kbd>. ويعطي <kbd>Enter</kbd> النمط للمحدد |
 | <kbd>Ctrl+Shift+D</kbd>، <kbd>Ctrl+Shift+R</kbd> | جعل النمط افتراضيًا، إلغاء النمط الافتراضي |
 | <kbd>Ctrl+E</kbd> | تحرير النمط كنص، و<kbd>Ctrl+Enter</kbd> لتطبيقه |
+| <kbd>Ctrl+F</kbd> | البحث عن الأشكال والموصلات بتسمياتها وبياناتها |
 | <kbd>Ctrl+M</kbd> | تحرير بيانات المحدد والصفحة والملف، و<kbd>Ctrl+Enter</kbd> لتطبيقها |
 | <kbd>Ctrl+Home</kbd>، <kbd>Ctrl+End</kbd> | طي الحاوية المحددة أو توسيعها |
 | <kbd>Shift+F10</kbd> | فتح قائمة التحديد |
@@ -78,6 +80,7 @@
 | <kbd>Ctrl+R</kbd> | تدوير إلى اليمين |
 | <kbd>G</kbd> | إظهار الشبكة أو إخفاؤها |
 | <kbd>F2</kbd> | كتابة تسمية الشكل أو الموصل المحدد، أو إعادة تسمية الطبقة المحددة |
+| الحروف بعد إفلات شكل من لوحة المكتبة مباشرة | كتابة تسميته. وبعد أي إجراء آخر تعود اختصارات |
 | عجلة الفأرة | التكبير حول المؤشر |
 | السحب بالزر الأوسط أو الأيمن | تحريك العرض |
 | <kbd>Alt</kbd> مع السحب | تحريك نسخة |
