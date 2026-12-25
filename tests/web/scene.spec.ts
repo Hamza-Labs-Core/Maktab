@@ -1147,15 +1147,23 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
     await page.locator(SCENE.list).first().click();
     await page.locator("#rosoomEditText:enabled").waitFor();
-    await typeOver(page, "To do One");
+    // This edit loses nothing and stays, so the diagram is not the opened file after Undo:
+    // that one would be written at once, without asking the worker.
+    await openText(page);
+    await page.keyboard.type("!");
+    await page.keyboard.press("Escape");
+    await typeOver(page, "To do One!");
     await page.keyboard.press("Escape");
     await page.locator("#rosoomUndo:enabled").click();
     await page.locator("#rosoomRedo:enabled").waitFor();
+    let downloads = 0;
+    page.on("download", () => downloads++);
     // Save, then the rows are one again before the worker answers.
     const release = await holdWorker(page);
     await page.locator("#btnSaveTop").click();
     await page.locator("#rosoomRedo:enabled").click();
     assert.deepEqual(asked, []);
+    assert.equal(downloads, 0, "the save waits for the worker");
     const [file] = await Promise.all([page.waitForEvent("download"), release()]);
     assert.doesNotMatch((await readDownload(file)).toString("utf8"), /&lt;hr/, "the edit is in the file");
     assert.equal(asked.length, 1, "asked once, before the file is written");

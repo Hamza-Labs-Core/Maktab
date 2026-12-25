@@ -45,6 +45,8 @@ const macrosPptx = readFileSync(new URL("./fixtures/macros.pptx", import.meta.ur
 const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
 /** One slide with two boxes, each a slide number. */
 const fieldsPptx = readFileSync(new URL("./fixtures/fields.pptx", import.meta.url));
+/** The same with macros. */
+const macrosFieldsPptx = readFileSync(new URL("./fixtures/macros-fields.pptx", import.meta.url));
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
@@ -216,7 +218,7 @@ for (const engine of [chromium, firefox, webkit]) {
       });
       await app.page.locator("#shara2e7BeginEdit").click();
       const single = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
-      await app.page.locator([macrosPptx, boldPptx, fieldsPptx].includes(buffer) ? single : open).waitFor();
+      await app.page.locator([macrosPptx, boldPptx, fieldsPptx, macrosFieldsPptx].includes(buffer) ? single : open).waitFor();
       // Only setup here: the keyboard opens the list wherever the summary is on screen.
       if (!(await app.page.locator("#slideObjects[open]").count())) {
         await app.page.locator("#slideObjectsTitle").press("Enter");
@@ -1543,24 +1545,59 @@ for (const engine of [chromium, firefox, webkit]) {
   });
 
   test(name + " a deck edited while a save asks what it loses is not saved without the question", async t => {
-    const { page, errors } = await openNotes(t, fieldsPptx);
+    const { page, errors, load } = await openNotes(t, fieldsPptx);
+    let downloads = 0;
+    page.on("download", () => downloads++);
     const asked: string[] = [];
     page.on("dialog", dialog => {
       asked.push(dialog.message());
       return dialog.accept();
     });
+    const save = async () => {
+      await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+    };
+    const number = /• .*slide 1/;
+    for (const [deck, lines] of [[fieldsPptx, [number]], [macrosFieldsPptx, [/• Macros/, number]]] as const) {
+      if (deck !== fieldsPptx) {
+        await closeDoc(page);
+        await load(deck);
+      }
+      asked.length = 0;
+      // This edit loses nothing and stays, so the deck is not the opened file after Undo:
+      // that one would be written at once, without asking the worker.
+      await page.locator("#pdfViewport").focus();
+      await page.keyboard.press("ArrowRight");
+      await page.locator("#shara2e7Undo:enabled").waitFor();
+      await typeOver(page, "12");
+      await page.keyboard.press("Escape");
+      await page.locator("#shara2e7Undo:enabled").click();
+      await page.locator("#shara2e7Redo:enabled").waitFor();
+      downloads = 0;
+      // Save, then the slide number is text again before the worker answers.
+      const release = await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#shara2e7Redo:enabled").click();
+      assert.deepEqual(asked, []);
+      assert.equal(downloads, 0, "the save waits for the worker");
+      const [file] = await Promise.all([page.waitForEvent("download"), release()]);
+      assert.equal(asked.length, 1, "asked once, before the file is written");
+      for (const line of lines) assert.match(asked[0]!, line);
+      assert.ok(!(await readDownload(file)).includes("vbaProject"));
+      await save();
+      assert.equal(asked.length, 1, "agreed to");
+      assert.equal(downloads, 2, "one file for each save");
+    }
+    // The same without a hurry: all that is lost is in one question.
+    await closeDoc(page);
+    await load(macrosFieldsPptx);
+    asked.length = 0;
     await typeOver(page, "12");
     await page.keyboard.press("Escape");
-    await page.locator("#shara2e7Undo:enabled").click();
-    await page.locator("#shara2e7Redo:enabled").waitFor();
-    // Save, then the slide number is text again before the worker answers.
-    const release = await holdWorker(page);
-    await page.locator("#btnSaveTop").click();
-    await page.locator("#shara2e7Redo:enabled").click();
-    assert.deepEqual(asked, []);
-    await Promise.all([page.waitForEvent("download"), release()]);
-    assert.equal(asked.length, 1, "asked once, before the file is written");
-    assert.match(asked[0]!, /• .*slide 1/);
+    await save();
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!, /• Macros/);
+    assert.match(asked[0]!, number);
     assert.deepEqual(errors, []);
   });
 
