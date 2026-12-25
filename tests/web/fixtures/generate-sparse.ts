@@ -8,7 +8,7 @@
 import { writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deflateRawSync } from "node:zlib";
+import { crc32, deflateRawSync } from "node:zlib";
 
 export interface XlsxCell {
   readonly ref: string;
@@ -36,18 +36,7 @@ export interface XlsxWorkbookSpec {
   readonly sheets: readonly XlsxSheetSpec[];
 }
 
-function crc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (const b of buf) {
-    crc ^= b;
-    for (let i = 0; i < 8; i++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function buildZip(entries: readonly [string, Buffer][]): Buffer {
+export function buildZip(entries: readonly [string, Buffer][]): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;

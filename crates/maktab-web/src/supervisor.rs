@@ -1313,6 +1313,11 @@ impl WorkerSupervisor {
         self.in_flight.is_none() && self.queued.is_empty()
     }
 
+    /// A frame is on its way, or the one on screen is not the newest any more.
+    pub fn is_painting(&self) -> bool {
+        self.painting || self.paint_dirty || !self.tiles.is_empty()
+    }
+
     /// No edit is in flight, queued or waiting as a draft.
     pub fn is_settled(&self) -> bool {
         self.is_idle() && self.drafts.is_empty()

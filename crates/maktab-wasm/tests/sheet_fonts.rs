@@ -241,6 +241,15 @@ fn a_sheet_looks_as_on_the_desktop() {
     }
     assert_eq!(web.lines().count(), desktop.lines().count());
 
+    // Some of these columns are too narrow for a number, whatever its weight.
+    for bold in [false, true] {
+        let ending = format!("bold: {bold}");
+        let is_cut = |line: &&str| line.starts_with("text \"##") && line.ends_with(&ending);
+        let cut = web.lines().filter(is_cut).count();
+        println!("{cut} numbers shown as ##, bold: {bold}");
+        assert!(cut > 0, "none is cut off, bold: {bold}");
+    }
+
     // Bold is a font of its own, not the regular one under another name. Some characters are
     // equally wide in both fonts, such as the digits and "#", but all have more ink in bold.
     let (regular, bold) = (store(&[regular_pack()]), store(&[bold_pack()]));

@@ -20,7 +20,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
-import { dir, openApp, openSheet, serve, settled, XLSX_MIME } from "./jadawel-kit.ts";
+import { dir, drawn, openApp, openSheet, pasteText, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
+import { buildLargeXlsx } from "./fixtures/generate-large.ts";
+import { buildRoomXlsx } from "./fixtures/generate-room.ts";
+import { unzip } from "./nosos-kit.ts";
 import {
   buildBoldXlsx,
   buildKeyboardNavXlsx,
@@ -72,6 +75,19 @@ async function downloadClick(page: Page, selector: string): Promise<Buffer> {
   const path = await dl.path();
   assert.ok(path, "expected downloaded file path");
   return readFileSync(path);
+}
+
+/** Widths of the columns A to D and heights of the rows 1 to 4 in a saved file. */
+function savedSizes(file: Buffer) {
+  const xml = unzip(file).get("xl/worksheets/sheet1.xml")!.toString();
+  const value = (tag: string, name: string) => Number(tag.match(new RegExp(` ${name}="([^"]+)"`))?.[1] ?? 0);
+  const [cols, rows] = ["col", "row"].map((name) => xml.match(new RegExp(`<${name} [^>]*>`, "g")) ?? []);
+  const near = (size: number) => Math.round(size * 10) / 10;
+  return {
+    widths: [1, 2, 3, 4].map((at) =>
+      near(value(cols!.find((tag) => value(tag, "min") <= at && at <= value(tag, "max")) ?? "", "width"))),
+    heights: [1, 2, 3, 4].map((at) => near(value(rows!.find((tag) => value(tag, "r") === at) ?? "", "ht"))),
+  };
 }
 
 function assertSheetTelemetryRedacted(log: string[]) {
@@ -656,6 +672,119 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(latin > 100 && arabic > 100, "both texts are drawn: " + ink);
     assert.ok(latinBold > latin * 1.12, "bold Latin has more ink: " + ink);
     assert.ok(arabicBold > arabic * 1.12, "bold Arabic has more ink: " + ink);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Jadawel: files that unpack to very much leave the page alive", async (t) => {
+    const MIB = 1024 * 1024;
+    const { state, origin } = await serve(t);
+    state.memory = true;
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    // The frame of a picture that is not drawn says why, in the language of the page.
+    const pixels = (page: Page) =>
+      page.evaluate(() => (document.querySelector("#engineCanvas") as HTMLCanvasElement).toDataURL());
+    for (const [what, large, inFrame] of [
+      ["within the 128 MiB of before", { pictures: 2, side: 2800, level: 0, sheets: 2, filling: 30 * MIB }, null],
+      ["close to the 256 MiB of now", { pictures: 4, side: 2800, level: 0, sheets: 4, filling: 30 * MIB }, null],
+      ["the largest picture that is drawn", { pictures: 1, side: 4000, level: 1, sheets: 1, filling: 0 }, false],
+      ["a picture with more pixels than the web draws", { pictures: 1, side: 8000, level: 1, sheets: 1, filling: 0 }, true],
+    ] as const) {
+      const { file, unpacked } = buildLargeXlsx(large);
+      const { context, page, errors } = await openApp(browser, origin);
+      await openSheet(page, "large.xlsx", XLSX_MIME, file);
+      await settled(page);
+      const memory = await workerMemory(page);
+      t.diagnostic(
+        `${what}: file ${(file.length / MIB).toFixed(1)} MiB, unpacked ${(unpacked / MIB).toFixed(1)} MiB, ` +
+          `worker ${(memory / MIB).toFixed(1)} MiB`,
+      );
+      // The worker has no limit of its own below the 4 GiB of WebAssembly.
+      assert.ok(memory < 1024 * MIB, `${what}: the worker took ${memory} bytes`);
+      await goTo(page, "A2");
+      await page.keyboard.type("7");
+      await page.keyboard.press("Enter");
+      await settled(page);
+      assert.equal(await page.locator("#grid-cell-r1-c0").innerText(), "7");
+      if (inFrame !== null) {
+        // The worker answers with the cells first and with the picture after them.
+        const frames = await drawn(page);
+        const english = await pixels(page);
+        await setLang(page, "ar");
+        await drawn(page, frames);
+        const arabic = await pixels(page);
+        assert.equal(arabic !== english, inFrame, `${what}: the text in the frame`);
+      }
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  });
+
+  test(name + " Jadawel: columns and rows make room for what is typed, also after a crash, and undo takes it back", async (t) => {
+    const { state, origin } = await serve(t);
+    // Well after the edits and the first save. The test checks that it did not come sooner.
+    state.traps = [150];
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log, errors } = await openApp(browser, origin, false);
+    await openSheet(page, "room.xlsx", XLSX_MIME, buildRoomXlsx());
+    const save = async () => savedSizes(await downloadClick(page, "#btnSaveTop"));
+    const first = savedSizes(buildRoomXlsx());
+    assert.deepEqual(first, { widths: [0, 6, 0, 0], heights: [0, 0, 0, 21] });
+
+    const edits = [
+      ["A1", "1234567890"],
+      ["B1", "1234567890"],
+      ["D1", "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0661"],
+      ["C2", "Total revenue by region and by month"],
+      ["C3", "إجمالي الإيرادات حسب المنطقة وحسب الشهر"],
+      ["C4", "Total revenue by region and by month"],
+    ] as const;
+    for (const [address, text] of edits) {
+      await goTo(page, address);
+      await page.locator("#sheetFormulaInput").fill(text);
+      await page.locator("#sheetFormulaInput").press("Enter");
+      const cell = `#grid-cell-r${Number(address[1]) - 1}-c${address.charCodeAt(0) - 65}`;
+      await page.waitForFunction((sel) => document.querySelector(sel)?.textContent, cell);
+      await settled(page);
+    }
+    const typed = await save();
+    // The usual column is about 9 wide and the usual row 15 high. What somebody chose stays.
+    const [a, b, c, d] = typed.widths as [number, number, number, number];
+    assert.ok(a > 9 && d > a, "numbers, also in Arabic digits: " + JSON.stringify(typed));
+    assert.deepEqual([b, c], [6, 0]);
+    assert.ok(typed.heights[1]! > 25 && typed.heights[2]! > 25, "wrapped text: " + JSON.stringify(typed));
+    assert.equal(typed.heights[3], 21);
+
+    assert.equal(await page.locator("#enginePanel").getAttribute("data-engine-generation"), "1");
+    for (let i = 0; i < 300; i += 1) {
+      if ((await page.locator("#enginePanel").getAttribute("data-engine-generation")) === "2") break;
+      await page.locator(i % 2 ? "#sheetZoomOut" : "#sheetZoomIn").click();
+      await page.waitForTimeout(60);
+    }
+    await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await settled(page);
+    assert.match(log.join("\n"), /worker\.replay/);
+    assert.deepEqual(await save(), typed);
+
+    for (const _ of edits) {
+      await page.locator("#sheetUndoBtn").click();
+      await settled(page);
+    }
+    assert.deepEqual(await save(), first);
+
+    // A number that is pasted gets the same room as one that is typed. The desktop does not do
+    // that yet: https://github.com/Hamza-Labs-Core/Jadawel/issues/299
+    await goTo(page, "A1");
+    await pasteText(page, "5\t1234567890\n12345678901\tText");
+    await page.waitForFunction(() => document.querySelector("#grid-cell-r1-c1")?.textContent === "Text");
+    await settled(page);
+    assert.deepEqual((await save()).widths, [d, 6, 0, 0]);
+    for (let cell = 0; cell < 4; cell += 1) {
+      await page.locator("#sheetUndoBtn").click();
+      await settled(page);
+    }
+    assert.deepEqual(await save(), first);
     assert.deepEqual(errors, []);
   });
 }

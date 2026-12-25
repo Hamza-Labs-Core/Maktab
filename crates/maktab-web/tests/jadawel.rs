@@ -22,6 +22,7 @@ use maktab_web::jadawel::queue::{
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
     project_accessible_rows, project_accessible_rows_with_selection, sheet_edit_refusal,
+    sheet_save_refusal,
 };
 use maktab_web::jadawel::{
     a1_address, normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump,
@@ -1078,6 +1079,24 @@ fn a_refused_fill_names_the_merged_cells_in_both_languages() {
             sheet_edit_refusal(strings, WebErrorCode::Trap),
             strings.save_failed
         );
+    }
+}
+
+#[test]
+fn a_refused_save_says_why_and_that_the_file_is_unchanged() {
+    let en = LocaleStrings::load(Locale::En);
+    let ar = LocaleStrings::load(Locale::Ar);
+    for (strings, words) in [(&en, "original file is unchanged"), (&ar, "لم يتغير")] {
+        for code in [WebErrorCode::Limit, WebErrorCode::Unsupported] {
+            let shown = sheet_save_refusal(strings, code);
+            assert!(shown.contains(words), "{shown}");
+        }
+        for (code, shown) in [
+            (WebErrorCode::UnsafeExport, &strings.sheet_export_refused),
+            (WebErrorCode::Trap, &strings.save_failed),
+        ] {
+            assert_eq!(&sheet_save_refusal(strings, code), shown);
+        }
     }
 }
 
