@@ -5,6 +5,10 @@
 //! `web_sys` + `Effect::new` so the anonymous launcher WASM stays well under the 750 KiB
 //! budget without duplicating dozens of `tachys` button/banner monomorphizations.
 
+mod line;
+
+pub use line::focus_line_handle;
+
 use crate::commands::StepKey;
 use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
@@ -2920,7 +2924,11 @@ const PORTS: [(ScenePort, &str); 4] = [
 /// Interactive Rosoom/Shara2e7 selection handles, snap guides, and drag ghost overlays
 /// rendered inside `#pdfViewport` via a single lightweight `web_sys` host.
 #[component]
-pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) -> impl IntoView {
+pub fn SceneCanvasOverlays(
+    surface: SceneSurface,
+    strings: Memo<LocaleStrings>,
+    on_op: LocalCb<SceneOp>,
+) -> impl IntoView {
     #[derive(Clone)]
     struct OverlayDom {
         /// One selection box with handles per editor: diagram, then slides.
@@ -3233,6 +3241,8 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
         }
         sync_attached(&host_el, &ghost_ov, delta.is_some());
     });
+
+    line::show_line(surface, strings, host_ref, on_op);
 
     // The text being typed, over the shape or connector it belongs to.
     let resized = RwSignal::new(());

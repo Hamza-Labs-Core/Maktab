@@ -45,8 +45,8 @@ use crate::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
-    drop_left_text, is_in_scene_text, slide_size, InlineAudienceView, PresenterConsoleView,
-    RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
+    drop_left_text, focus_line_handle, is_in_scene_text, slide_size, InlineAudienceView,
+    PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
@@ -1726,6 +1726,12 @@ pub fn AppShell() -> impl IntoView {
                 rosoom_state.update(|st| st.on_summary(summary));
                 send_typed(false);
             }
+            SceneHostEvent::Line { rev, parts } => {
+                let op = rosoom_state.try_update(|st| st.on_line(rev, parts));
+                if let Some(op) = op.flatten() {
+                    let _ = send_scene_op(op);
+                }
+            }
             SceneHostEvent::Deck(summary) => {
                 shara2e7_state.update(|st| st.on_summary(summary));
                 let detail_target = shara2e7_state.with_untracked(|d| {
@@ -2070,7 +2076,9 @@ pub fn AppShell() -> impl IntoView {
     // where it would be after letting go.
     Effect::new(move |_| {
         let mut trial = None;
+        let mut line = None;
         let target = if is_rosoom_document.get() {
+            line = rosoom_state.with(RosoomEditorState::line_target);
             trial = rosoom_state.with(RosoomEditorState::trial);
             rosoom_state.with(|st| st.text_target().filter(|_| st.label.open))
         } else if is_shara2e7_document.get() {
@@ -2081,6 +2089,7 @@ pub fn AppShell() -> impl IntoView {
         let host = engine_host.get_value();
         host.scene_edit_text(target);
         host.scene_try(trial);
+        host.scene_line(line);
     });
     let schedule_present_tick = move || {
         fn tick(
@@ -4844,13 +4853,20 @@ pub fn AppShell() -> impl IntoView {
                                     if is_rosoom_document.get_untracked()
                                         && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
                                     {
+                                        // To the ends and bends of the selected connector.
+                                        if matches!(key.as_str(), "PageDown" | "PageUp")
+                                            && focus_line_handle(key == "PageUp")
+                                        {
+                                            ev.prevent_default();
+                                            return;
+                                        }
                                         if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
                                             let op = rosoom_state.with_untracked(|st| {
                                                 if !st.can_edit() {
                                                     return None;
                                                 }
-                                                let SceneTarget::Node { page: _, node } = st.selected.filter(|_| st.can_move_selected())? else {
-                                                    return None;
+                                                let Some(SceneTarget::Node { page: _, node }) = st.selected.filter(|_| st.can_move_selected()) else {
+                                                    return st.nudge_line(dx, dy);
                                                 };
                                                 let page = st.active_page_summary()?;
                                                 nudge_node(page, node, dx, dy).ok()
@@ -4928,7 +4944,7 @@ pub fn AppShell() -> impl IntoView {
                                 <div class="engine-overlay" hidden=live(move || !engine_view.get().rich)>
                                     <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
                                 </div>
-                                <SceneCanvasOverlays surface=scene_surface strings=strings />
+                                <SceneCanvasOverlays surface=scene_surface strings=strings on_op=apply_scene_op />
                                 <Show when=live(move || is_pdf_document.get())>
                                     <PdfOverlayView
                                         pdf_viewer=pdf_viewer

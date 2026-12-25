@@ -1899,6 +1899,72 @@ fn a_refused_drag_is_taken_off_the_page() {
     assert_eq!(rig.drawn.len(), drawn + 1);
 }
 
+/// The picture of a drag that could not be drawn is asked for once more, although the hand
+/// rests, and then not again until it moves.
+#[test]
+fn a_refused_picture_of_a_drag_is_asked_for_once_more() {
+    use maktab_protocol::web::scene::{SceneDelta, SceneTrial};
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    let asked = |rig: &Rig| {
+        let tries = |request: &Request| {
+            matches!(
+                request,
+                Request::Scene(SceneRequest::RenderPage { trial: Some(_), .. })
+            )
+        };
+        rig.posts
+            .iter()
+            .filter(|(request, _)| tries(request))
+            .count()
+    };
+    // This worker draws no drag at all.
+    for (moves, times) in [(20.0, 2), (30.0, 4)] {
+        let op = SceneOp::Move {
+            target: SceneTarget::Node { page: 0, node: 1 },
+            delta: SceneDelta::new(moves, 10.0).unwrap(),
+        };
+        let actions = rig.sup.scene_try(Some(SceneTrial::Edit(op)));
+        rig.run(actions);
+        assert_eq!(asked(&rig), times);
+    }
+}
+
+/// The places of the handles are asked for when a connector is selected, after every edit,
+/// and again of a new worker.
+#[test]
+fn the_handles_of_a_connector_are_asked_for_when_they_can_have_changed() {
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let asked = |rig: &Rig| {
+        let lines = |request: &Request| match request {
+            Request::Scene(SceneRequest::LineParts { page, edge }) => Some((*page, *edge)),
+            _ => None,
+        };
+        let asked = rig.posts.iter().filter_map(|(request, _)| lines(request));
+        asked.collect::<Vec<_>>()
+    };
+    let select = |rig: &mut Rig, line| {
+        let actions = rig.sup.scene_line(line);
+        rig.run(actions);
+    };
+    select(&mut rig, Some((0, 9)));
+    select(&mut rig, Some((0, 9)));
+    assert_eq!(asked(&rig), [(0, 9)]);
+    rig.edit(insert(0, "x"));
+    assert_eq!(asked(&rig), [(0, 9); 2]);
+    let actions = rig.sup.fault(rig.sup.generation(), Fault::WorkerError);
+    rig.run(actions);
+    assert_eq!(asked(&rig), [(0, 9); 3]);
+    select(&mut rig, None);
+    rig.edit(insert(0, "y"));
+    assert_eq!(asked(&rig).len(), 3);
+}
+
 #[test]
 fn switching_diagram_page_and_viewport_together_renders_once_without_discard() {
     let mut rig = Rig::new(WebEngine::Rosoom);

@@ -22,6 +22,7 @@ use maktab_protocol::web::frame::{
     CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit,
     Typed, Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
+use maktab_protocol::web::line::LineParts;
 use maktab_protocol::web::pack::{FaceFamily, PackId, PackRef};
 use maktab_protocol::web::patch::{Patch, PatchStatus, MAX_PATCH_NODES};
 use maktab_protocol::web::pdf::{
@@ -282,6 +283,12 @@ pub enum HostAction {
     SceneHit(Option<SceneTarget>),
     /// How the text the caret is in is drawn. `None`: there is no such text.
     SceneTextStyle(Option<TextStyle>),
+    /// What can be taken hold of on the selected connector at this revision, or that it is
+    /// not there any more.
+    SceneLine {
+        rev: u32,
+        parts: Option<Box<LineParts>>,
+    },
     /// What the file would lose if it was saved in `format` now. See
     /// [`WorkerSupervisor::losses_when_idle`].
     SceneLosses {
@@ -351,6 +358,7 @@ enum Pending {
     SceneSlideDetail(u64),
     SceneHit,
     SceneText(Option<SceneTarget>),
+    SceneLine((u32, u64)),
     SceneFace(FaceFamily),
     SceneBoldFace(FaceFamily),
     SceneRenderSlide(SlideRender),
@@ -473,6 +481,9 @@ pub struct WorkerSupervisor {
     /// The text the caret is in, which the page is drawn without. A fresh worker is
     /// told again.
     scene_text: Option<SceneTarget>,
+    /// The page and the number of the connector that has handles. Every edit can change
+    /// where they are.
+    scene_line: Option<(u32, u64)>,
     /// The caret moved to another text or out of all: the page still has to be drawn
     /// with this last edit in it, if one was waiting.
     text_left: Option<Option<[u8; 16]>>,
@@ -518,6 +529,8 @@ pub struct WorkerSupervisor {
     painting: bool,
     /// The diagram is drawn as this drag would leave it. The document knows nothing of it.
     trial: Option<SceneTrial>,
+    /// A picture of this drag was refused, and is asked for once more.
+    trial_again: bool,
     /// A drag has ended while its edit was on the way. What was drawn last stays until
     /// the document has the edit, or the shape would jump back for a moment.
     landing: bool,
@@ -580,6 +593,7 @@ impl WorkerSupervisor {
             viewport: None,
             scene_page: 0,
             scene_text: None,
+            scene_line: None,
             text_left: None,
             owed: 0,
             long_texts: 0,
@@ -603,6 +617,7 @@ impl WorkerSupervisor {
             tiles: VecDeque::new(),
             painting: false,
             trial: None,
+            trial_again: false,
             landing: false,
             sheet_behind: false,
             paint_dirty: false,
@@ -1061,6 +1076,7 @@ impl WorkerSupervisor {
         if self.scene_text.is_some() {
             self.ask_text_style(out);
         }
+        self.ask_line(out);
         self.schedule_paint(out);
         self.pump_edits(out);
         self.send_waiting_export(out);
@@ -2223,9 +2239,17 @@ impl WorkerSupervisor {
         if self.engine != WebEngine::Rosoom || self.trial == trial {
             return out;
         }
-        self.trial = trial;
+        let before = std::mem::replace(&mut self.trial, trial);
+        self.trial_again = false;
         if self.trial.is_none() {
-            self.landing = !self.is_idle();
+            // Only its own edit ends a drag where it was seen last. Another one that is on
+            // its way says nothing about a drag that was given up.
+            let newest = self.queued.back();
+            let newest = newest.or(self.in_flight.as_ref().map(|edit| &edit.op));
+            self.landing = matches!(
+                (before, newest.map(|op| &op.command)),
+                (Some(SceneTrial::Edit(tried)), Some(Command::SceneOp(sent))) if tried == *sent
+            );
             if !self.landing {
                 // Nothing comes of it. A picture still on its way is not shown any more.
                 self.view = self.view.wrapping_add(1);
@@ -2233,6 +2257,29 @@ impl WorkerSupervisor {
         }
         self.schedule_paint(&mut out);
         out
+    }
+
+    /// This connector is selected and gets handles, or none is.
+    pub fn scene_line(&mut self, line: Option<(u32, u64)>) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.engine == WebEngine::Rosoom && self.scene_line != line {
+            self.scene_line = line;
+            if self.stage == Stage::Ready {
+                self.ask_line(&mut out);
+            }
+        }
+        out
+    }
+
+    fn ask_line(&mut self, out: &mut Vec<HostAction>) {
+        if let Some(line @ (page, edge)) = self.scene_line {
+            let _ = self.send(
+                out,
+                Request::Scene(SceneRequest::LineParts { page, edge }),
+                None,
+                Some((Pending::SceneLine(line), EDIT_WATCHDOG_MS)),
+            );
+        }
     }
 
     fn ask_text_style(&mut self, out: &mut Vec<HostAction>) {
@@ -2474,7 +2521,12 @@ impl WorkerSupervisor {
                 };
                 let reshaped = match &edit.op.command {
                     Command::SceneOp(
-                        SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
+                        SceneOp::Move { .. }
+                        | SceneOp::Resize { .. }
+                        | SceneOp::Rotate { .. }
+                        | SceneOp::Bend { .. }
+                        | SceneOp::RemoveBend { .. }
+                        | SceneOp::SetEnd { .. },
                     ) => true,
                     // The open text has the colour of its shape, also after Undo.
                     Command::SceneOp(
@@ -2529,6 +2581,7 @@ impl WorkerSupervisor {
                         // A text that is still open goes along with its shape.
                         self.ask_text_style(&mut out);
                     }
+                    self.ask_line(&mut out);
                 }
                 if self.engine == WebEngine::Jadawel {
                     self.sheet_behind = true;
@@ -2563,6 +2616,7 @@ impl WorkerSupervisor {
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
+                self.ask_line(&mut out);
                 if self.engine == WebEngine::Jadawel {
                     self.sheet_behind = true;
                     self.sheet_answered(&mut out, false);
@@ -2589,7 +2643,9 @@ impl WorkerSupervisor {
             (Pending::Paint(_), Reply::Failed { .. }) => {
                 self.painting = false;
                 self.tiles.clear();
-                if std::mem::take(&mut self.paint_dirty) {
+                // The hand may rest now: without another move nothing would ask for it.
+                let again = self.trial.is_some() && !std::mem::replace(&mut self.trial_again, true);
+                if std::mem::take(&mut self.paint_dirty) || again {
                     self.schedule_paint(&mut out);
                 }
             }
@@ -2752,6 +2808,22 @@ impl WorkerSupervisor {
                     out.push(HostAction::SceneTextStyle(None));
                 }
             }
+            (Pending::SceneLine(asked), reply) if self.scene_line == Some(asked) => {
+                let parts = match reply {
+                    Reply::Scene(SceneReply::LineParts(parts)) => parts,
+                    Reply::Failed { .. } => None,
+                    _ => {
+                        self.fail(&mut out, Fault::Decode);
+                        return out;
+                    }
+                };
+                out.push(HostAction::SceneLine {
+                    rev: envelope.rev,
+                    parts,
+                });
+            }
+            // Another connector is selected by now.
+            (Pending::SceneLine(_), _) => {}
             (Pending::SceneFace(family), Reply::Bytes { .. }) => {
                 self.has_faces = true;
                 out.push(HostAction::SceneFace(family));

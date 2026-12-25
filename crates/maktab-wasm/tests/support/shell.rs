@@ -186,6 +186,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                 news @ (HostAction::EditRejected(_)
                 | HostAction::SceneDiagram(_)
                 | HostAction::SceneDeck(_)
+                | HostAction::SceneLine { .. }
                 | HostAction::SceneSlideDetail { .. })
                     if queue
                         .iter()

@@ -13,8 +13,9 @@ use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
-use crate::rosoom_look;
+use crate::{rosoom_line, rosoom_look};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::line::{LineParts, NEAR_PARTS};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
@@ -26,9 +27,7 @@ use maktab_protocol::web::scene::{
     MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use rosoom_core::edit::{
-    DiagramPage, DiagramSession, Lettering, NodeKind, Port, RouteKind, Terminal,
-};
+use rosoom_core::edit::{DiagramPage, DiagramSession, Lettering, NodeKind, Port, Terminal};
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Align, Anchor, Box2, Document, Item, SvgFonts, TextBox, Transform};
@@ -390,6 +389,36 @@ fn drag(session: &mut DiagramSession, op: &SceneOp) -> Result<u64, WebErrorCode>
         } => session
             .rotate_node(*page as usize, *node, angle.degrees())
             .map(|()| *node),
+        // Its free ends and its bends. What is attached stays with its shape.
+        SceneOp::Move {
+            target: SceneTarget::Edge { page, edge },
+            delta,
+        } => session
+            .move_edge(*page as usize, *edge, delta.dx(), delta.dy())
+            .map(|_| *edge),
+        SceneOp::Bend {
+            target: SceneTarget::Edge { page, edge },
+            part,
+            to,
+            near,
+            level,
+        } => session
+            .bend(
+                *page as usize,
+                *edge,
+                rosoom_line::to_grip(*part),
+                (to.x(), to.y()),
+                *near as f32 / NEAR_PARTS,
+                *level,
+            )
+            .map(|_| *edge),
+        SceneOp::SetEnd {
+            target: SceneTarget::Edge { page, edge },
+            start,
+            to,
+        } => session
+            .set_terminal(*page as usize, *edge, *start, rosoom_line::to_terminal(*to))
+            .map(|_| *edge),
         SceneOp::Connect {
             from,
             to,
@@ -420,16 +449,14 @@ fn tried(session: &DiagramSession, trial: &SceneTrial) -> Result<DiagramSession,
         SceneTrial::Edit(op) => {
             drag(&mut copy, op)?;
         }
+        // The very connector that is made when it reaches a shape, with a free end until then.
         SceneTrial::Line { from, to } => {
-            copy.connect(
-                from.page as usize,
-                0,
-                Terminal::Node(from.node, to_port(from.port)),
-                Terminal::Point(to.x(), to.y()),
-                RouteKind::RightAngled,
-                "",
-            )
-            .map_err(|e| map_rosoom_err(&e))?;
+            let page = from.page as usize;
+            let start = (from.node, to_port(from.port));
+            let end = Terminal::Point(to.x(), to.y());
+            copy.add_edge(page, start, start, true, "")
+                .and_then(|edge| copy.set_terminal(page, edge, false, end))
+                .map_err(|e| map_rosoom_err(&e))?;
         }
     }
     Ok(copy)
@@ -516,7 +543,7 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v6");
+        buf.extend_from_slice(b"rosoom-v7");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
@@ -561,6 +588,14 @@ impl RosoomSession {
                         buf.extend_from_slice(&edge.id.to_le_bytes());
                         hash_port(&mut buf, edge.from_node);
                         hash_port(&mut buf, edge.to_node);
+                        for free in [edge.from_point, edge.to_point] {
+                            buf.push(u8::from(free.is_some()));
+                            let (x, y) = free.unwrap_or_default();
+                            buf.extend_from_slice(&x.to_bits().to_le_bytes());
+                            buf.extend_from_slice(&y.to_bits().to_le_bytes());
+                        }
+                        // A line bent by hand no longer finds its way by itself.
+                        buf.push(u8::from(edge.finds_its_way()));
                         buf.extend_from_slice(&(edge.waypoints.len() as u32).to_le_bytes());
                         for (x, y) in &edge.waypoints {
                             buf.extend_from_slice(&x.to_bits().to_le_bytes());
@@ -675,7 +710,18 @@ impl RosoomSession {
                     SceneOp::Move { .. }
                     | SceneOp::Resize { .. }
                     | SceneOp::Rotate { .. }
-                    | SceneOp::Connect { .. } => Some(drag(session, scene_op)?),
+                    | SceneOp::Connect { .. }
+                    | SceneOp::Bend { .. }
+                    | SceneOp::SetEnd { .. } => Some(drag(session, scene_op)?),
+                    SceneOp::RemoveBend {
+                        target: SceneTarget::Edge { page, edge },
+                        part,
+                    } => {
+                        session
+                            .remove_bend(*page as usize, *edge, rosoom_line::to_grip(*part))
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        Some(*edge)
+                    }
                     SceneOp::Label { target, .. } if is_mute(session.pages(), *target) => {
                         return Err(WebErrorCode::Unsupported);
                     }
@@ -1478,6 +1524,14 @@ impl EngineSession for RosoomSession {
         style.rtl = rtl;
         self.text_open = Some(target);
         Ok(Some(style))
+    }
+
+    fn scene_line_parts(&self, page: u32, edge: u64) -> Result<Option<LineParts>, WebErrorCode> {
+        let Some(RosoomDoc::Editable(session)) = &self.doc else {
+            return Err(WebErrorCode::Permission);
+        };
+        let shown = session.pages().get(page as usize);
+        Ok(shown.and_then(|shown| rosoom_line::parts(shown, page, edge)))
     }
 
     fn scene_hit_test(

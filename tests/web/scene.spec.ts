@@ -35,6 +35,7 @@ import {
   aDragGivenUpLeavesNothing, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
   otherPixels, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio,
 } from "./drag-kit.ts";
+import { aHandleGivenUpOrBrokenIsBack, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame } from "./line-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -894,11 +895,17 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Escape");
     await line.getByText("n", { exact: true }).waitFor();
     assert.deepEqual(await page.locator(SCENE.list + " bdi").allTextContents(), names);
-    // A finger that drags it does nothing. A tap on it opens its text.
+    // A finger takes hold of the end that is near and puts it beside the shape. A tap opens
+    // the text of the connector.
     const text = page.locator("#sceneText");
     await text.waitFor({ state: "hidden" });
+    const start = '#rosoomLine [data-line-part="start"]';
+    await page.locator(start + '[data-look="attached"]').waitFor();
     await finger(page, [x, y], 40);
+    await page.locator(start + '[data-look="free"]').waitFor();
     assert.ok(await text.isHidden());
+    await page.locator("#rosoomUndo:enabled").click();
+    await page.locator(start + '[data-look="attached"]').waitFor();
     await finger(page, [x, y]);
     await page.locator("#sceneText:focus").waitFor();
     assert.equal(await text.inputValue(), "n");
@@ -1592,6 +1599,41 @@ for (const engine of [chromium, firefox, webkit]) {
     });
   }
 
+  for (const lang of ["en", "ar"] as const) {
+    test(name + " the ends and bends of a connector are drawn as they will be, and are saved: " + lang, async t => {
+      const { page, load, errors } = await openPorts(t);
+      await setLang(page, lang);
+      await closeDoc(page);
+      await load(bentDrawio(), 3);
+      await everyHandleIsDrawnAsItWillBe(page, lang, async () => {
+        const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+        const saved = await readDownload(file);
+        await closeDoc(page);
+        await load(saved, 3);
+        return saved.toString();
+      });
+      assert.deepEqual(errors, []);
+    });
+
+    test(name + " the ends and bends of a connector from the keyboard, each with a name: " + lang, async t => {
+      const { page, load, errors } = await openPorts(t);
+      await setLang(page, lang);
+      await closeDoc(page);
+      await load(bentDrawio(), 3);
+      await theKeysDoTheSame(page, WORDS[lang]!);
+      const ids = (await auditIcons(page, lang)).map(icon => icon.id);
+      assert.ok(ids.includes("rosoomLine0"), "the handles are looked at too: " + ids);
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  test(name + " a bend that is given up is back: a finger, Escape, a double click, a broken worker", async t => {
+    const { page, load } = await openPorts(t);
+    await closeDoc(page);
+    await load(bentDrawio(), 3);
+    await aHandleGivenUpOrBrokenIsBack(page);
+  });
+
   test(name + " a drag in a diagram that is given up leaves nothing: no shape, Escape, a finger", async t => {
     const { page, load, errors } = await openPorts(t);
     await closeDoc(page);
@@ -1614,7 +1656,8 @@ for (const engine of [chromium, firefox, webkit]) {
     const seen = await howFastItFollows(page, "#rosoomSelectionOverlay", 60);
     const size = await page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) => `${el.width}x${el.height}`);
     t.diagnostic(`${name}: ${seen.pictures} pictures of ${size} for 60 moves, ${seen.middle} ms from one to the next, at most ${seen.slowest} ms`);
-    assert.ok(seen.pictures > 1, "it follows while it is dragged");
+    // Measured on the test machines: 75 to 103 ms from one to the next, and at most 111 ms.
+    assert.ok(seen.pictures > 3 && seen.middle <= 400 && seen.slowest <= 1000, "it follows while it is dragged: " + JSON.stringify({ ...seen, rest: "", during: "" }));
     await page.mouse.up();
     await page.locator('#rosoomEditor[data-rosoom-rev="1"]').waitFor();
     assert.equal(await otherPixels(page, seen.during, await settledPicture(page)), 0);

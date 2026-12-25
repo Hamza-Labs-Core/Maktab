@@ -418,6 +418,41 @@ async function main() {
           await page.locator(`#shapeBold[aria-pressed="${first}"]`).waitFor();
         }
         await shapes.first().click();
+        // The handles of a connector, a bend being made, and an end on its way to a shape.
+        const line = page.locator('#rosoomOutlineList [data-target-kind="edge"] button').first();
+        const showEnds = async () => {
+          await line.click();
+          await page.locator("#rosoomLine[data-line-rev]").waitFor({ state: "attached" });
+        };
+        const middle = async (selector: string) => {
+          const box = (await page.locator(selector).first().boundingBox())!;
+          return [box.x + box.width / 2, box.y + box.height / 2] as [number, number];
+        };
+        // A shape that neither end is on.
+        await showEnds();
+        const ends = (await page.locator("#rosoomLine button").evaluateAll(all => all.map(el => el.getAttribute("aria-label")))).join();
+        const names = (await shapes.allTextContents()).map(name => name.trim());
+        await shapes.nth(Math.max(names.findLastIndex(name => name && !ends.includes(name)), 0)).click();
+        const goal = (await page.locator("#rosoomSelectionOverlay").boundingBox())!;
+        await showEnds();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: join(outDir, `web-rosoom-ends-${tag}.png`) });
+        const bend = await middle('#rosoomLine button:not([data-look="attached"], [data-look="free"], [hidden])');
+        const end = await middle('#rosoomLine [data-line-part="end"]');
+        for (const [from, to, what] of [
+          [bend, [bend[0] + 45, bend[1] + 60], "bend"],
+          [end, [goal.x + goal.width - 3, goal.y + goal.height / 2], "reconnect"],
+        ] as const) {
+          await page.mouse.move(from[0], from[1]);
+          await page.mouse.down();
+          await page.mouse.move(to[0], to[1], { steps: 6 });
+          await page.waitForTimeout(700);
+          await page.screenshot({ path: join(outDir, `web-rosoom-${what}-${tag}.png`) });
+          await page.keyboard.press("Escape");
+          await page.mouse.up();
+        }
+        await shapes.first().click();
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-rosoom-typing-${tag}.png`);
         await closeIfOpen(page);
 

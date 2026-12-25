@@ -24,6 +24,7 @@ use maktab_protocol::web::frame::{
     CaretRequest, CaretView, Command, FrameMeta, Op, PdfEdit, PixelMode, Viewport,
     MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
+use maktab_protocol::web::line::LineParts;
 use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::patch::{Patch, PatchStatus};
 use maktab_protocol::web::pdf::{
@@ -164,6 +165,11 @@ pub enum SceneHostEvent {
     Hit(Option<SceneTarget>),
     /// How the text the caret is in is drawn, or that it is not there any more.
     TextStyle(Option<TextStyle>),
+    /// What can be taken hold of on the selected connector.
+    Line {
+        rev: u32,
+        parts: Option<Box<LineParts>>,
+    },
     /// What the file would lose if it was saved in `format` now, one a line.
     Losses {
         format: LocalFormat,
@@ -1054,6 +1060,12 @@ impl EngineHost {
         self.run(actions, None);
     }
 
+    /// Ask what can be taken hold of on this connector, now and after every edit.
+    pub fn scene_line(&self, line: Option<(u32, u64)>) {
+        let actions = self.with_supervisor(|supervisor| supervisor.scene_line(line));
+        self.run(actions, None);
+    }
+
     /// Draw the diagram as `trial` would leave it, or as it is.
     pub fn scene_try(&self, trial: Option<SceneTrial>) {
         let actions = self.with_supervisor(|supervisor| supervisor.scene_try(trial));
@@ -1878,6 +1890,7 @@ impl EngineHost {
                     | HostAction::SceneDiagram(_)
                     | HostAction::SceneDeck(_)
                     | HostAction::SceneSlideDetail { .. }
+                    | HostAction::SceneLine { .. }
                     // The answer to it is a save.
                     | HostAction::SceneLosses { .. }
             );
@@ -2238,6 +2251,9 @@ impl EngineHost {
                 }
                 HostAction::SceneTextStyle(style) => {
                     self.emit_scene(SceneHostEvent::TextStyle(style));
+                }
+                HostAction::SceneLine { rev, parts } => {
+                    self.emit_scene(SceneHostEvent::Line { rev, parts });
                 }
                 HostAction::SceneLosses { format, losses } => {
                     self.emit_scene(SceneHostEvent::Losses { format, losses });

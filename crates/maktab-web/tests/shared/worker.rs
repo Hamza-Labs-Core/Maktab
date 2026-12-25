@@ -278,6 +278,7 @@ impl Rig {
                 | HostAction::SceneDeck(_)
                 | HostAction::SceneSlideDetail { .. }
                 | HostAction::SceneHit(_)
+                | HostAction::SceneLine { .. }
                 | HostAction::SceneTextStyle(_)
                 | HostAction::SceneLosses { .. }
                 | HostAction::SharpenSlide { .. }

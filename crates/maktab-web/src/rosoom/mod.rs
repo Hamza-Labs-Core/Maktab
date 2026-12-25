@@ -1,5 +1,6 @@
 //! Rosoom diagram web editor state, outline, and connector tools (`S01-06`).
 
+pub mod line;
 pub mod outline;
 pub mod tools;
 
@@ -59,6 +60,8 @@ pub struct RosoomEditorState {
     back: Vec<LeftText>,
     /// See [`Self::came_back`].
     came_back: bool,
+    /// The handles of the selected connector.
+    line: line::LineState,
     /// Revision after which edits were held back by a fault. They are not in the
     /// document, and count as unsaved until it moves on.
     lost: Option<u32>,
@@ -91,6 +94,7 @@ impl Default for RosoomEditorState {
             left: Vec::new(),
             back: Vec::new(),
             came_back: false,
+            line: line::LineState::default(),
             lost: None,
         }
     }
@@ -118,6 +122,10 @@ impl RosoomEditorState {
         if self.label.open
             && own.is_some_and(|n| hit_test_rotated_rect(point, n.bounds, n.angle.degrees()))
         {
+            return self.selected;
+        }
+        // The line that has handles is taken hold of over the shapes below it too.
+        if self.line_is_at(point) {
             return self.selected;
         }
         // Of the two, the first in the list lies behind.
@@ -273,6 +281,7 @@ impl RosoomEditorState {
     /// again. A refused label is not lost with the selection: see [`Self::bring_back`].
     pub fn edits_refused(&mut self, ops: Vec<SceneOp>, code: WebErrorCode) -> Vec<SceneOp> {
         self.sent.clear();
+        self.line_stays();
         self.summary = self.confirmed_summary.clone();
         self.text_sent_rev = None;
         self.pending_page = None;
@@ -368,6 +377,7 @@ impl RosoomEditorState {
     /// The edits a fault held back were given up.
     pub fn edits_discarded(&mut self) {
         self.sent.clear();
+        self.line_stays();
         self.summary = self.confirmed_summary.clone();
         self.left.clear();
         self.back.clear();
@@ -533,6 +543,7 @@ impl RosoomEditorState {
         if self.selected == target {
             return;
         }
+        self.forget_line_focus();
         self.pending_page = None;
         if let Some(old) = self.selected {
             self.left
@@ -644,8 +655,21 @@ impl RosoomEditorState {
         if !self.can_edit() {
             return Err(WebErrorCode::Permission);
         }
+        // Only the connector that was selected before the press has handles.
+        let held = (self.line_target())
+            .filter(|(page, edge)| {
+                target
+                    == SceneTarget::Edge {
+                        page: *page,
+                        edge: *edge,
+                    }
+            })
+            .and_then(|_| self.line_part_at(start_page));
         let gesture = self.move_of(target, start_page, pointer_id);
         self.select(Some(target));
+        if let Some(held) = held {
+            return self.begin_line(held, start_page, pointer_id);
+        }
         if self.selected_node().is_some_and(|n| n.locked) {
             // A locked node can be selected, not moved.
             return Err(WebErrorCode::Permission);
@@ -817,6 +841,7 @@ impl RosoomEditorState {
 
     pub fn finish_drag(&mut self) -> Result<Option<SceneOp>, WebErrorCode> {
         self.active_guides.clear();
+        self.line_let_go();
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
@@ -824,11 +849,18 @@ impl RosoomEditorState {
             self.toggle(gesture.target);
             return Ok(None);
         }
-        self.op_of(gesture)
+        let op = self.op_of(gesture);
+        if matches!(gesture.kind, GestureKind::Line { .. }) && !matches!(op, Ok(Some(_))) {
+            self.line_stays();
+        }
+        op
     }
 
     /// What `gesture` does to the diagram when it ends as it is now.
     fn op_of(&self, gesture: Gesture) -> Result<Option<SceneOp>, WebErrorCode> {
+        if let GestureKind::Line { handle, input } = gesture.kind {
+            return Ok(self.line_op(gesture, handle, input));
+        }
         if matches!(gesture.target, SceneTarget::Edge { .. }) {
             // A connector goes where its shapes go.
             return Ok(None);
@@ -893,6 +925,7 @@ impl RosoomEditorState {
             self.pending_page = None;
         }
         self.gesture = None;
+        self.line_stays();
         self.active_guides.clear();
         self.connect_from = None;
         self.worker_restarted_notice = true;

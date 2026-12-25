@@ -10,6 +10,7 @@
 //! boundary by construction.
 
 use super::frame::{FrameMeta, PixelMode, Reader, Writer};
+use super::line::{LineEnd, LinePart, LineParts};
 use super::look::{read_option, write_option, DiagramLook, Look, LookChange, LookRun};
 use super::pack::FaceFamily;
 use super::{LocalFormat, WebErrorCode};
@@ -348,7 +349,7 @@ impl SceneRect {
     }
 }
 
-fn canonical_f32_bits(v: f32) -> u32 {
+pub(super) fn canonical_f32_bits(v: f32) -> u32 {
     if v == 0.0 {
         0.0f32.to_bits()
     } else {
@@ -783,6 +784,28 @@ pub enum SceneOp {
         targets: Vec<SceneTarget>,
         change: LookChange,
     },
+    /// Drag one part of a connector to a place.
+    Bend {
+        target: SceneTarget,
+        part: LinePart,
+        to: ScenePoint,
+        /// How far the corners beside it pull it into line, in parts of a page unit: see
+        /// [`super::line::NEAR_PARTS`].
+        near: u32,
+        /// Keep the line before it level or upright.
+        level: bool,
+    },
+    /// Take a bend out of a connector, or a part of a right-angled one.
+    RemoveBend {
+        target: SceneTarget,
+        part: LinePart,
+    },
+    /// Attach the start or the end of a connector to something else, or to nothing.
+    SetEnd {
+        target: SceneTarget,
+        start: bool,
+        to: LineEnd,
+    },
 }
 
 impl SceneOp {
@@ -860,6 +883,8 @@ impl SceneOp {
                 TextPlace::Notes(_) => "notes",
             },
             Self::Format { .. } | Self::FormatAll { .. } => "format",
+            Self::Bend { .. } | Self::RemoveBend { .. } => "bend",
+            Self::SetEnd { .. } => "reconnect",
         }
     }
 
@@ -1007,6 +1032,31 @@ impl SceneOp {
                 }
                 change.write(w);
             }
+            Self::Bend {
+                target,
+                part,
+                to,
+                near,
+                level,
+            } => {
+                w.u8(23);
+                target.write(w);
+                part.write(w);
+                to.write(w);
+                w.u32(*near);
+                w.bool(*level);
+            }
+            Self::RemoveBend { target, part } => {
+                w.u8(24);
+                target.write(w);
+                part.write(w);
+            }
+            Self::SetEnd { target, start, to } => {
+                w.u8(25);
+                target.write(w);
+                w.bool(*start);
+                to.write(w);
+            }
         }
     }
 
@@ -1120,6 +1170,22 @@ impl SceneOp {
                     change: LookChange::read(r)?,
                 }
             }
+            23 => Self::Bend {
+                target: SceneTarget::read(r)?,
+                part: LinePart::read(r)?,
+                to: ScenePoint::read(r)?,
+                near: r.u32()?,
+                level: r.bool()?,
+            },
+            24 => Self::RemoveBend {
+                target: SceneTarget::read(r)?,
+                part: LinePart::read(r)?,
+            },
+            25 => Self::SetEnd {
+                target: SceneTarget::read(r)?,
+                start: r.bool()?,
+                to: LineEnd::read(r)?,
+            },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1129,7 +1195,7 @@ impl SceneOp {
 /// the document stays as it is.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SceneTrial {
-    /// A move, a resize, a turn or a new connector.
+    /// A move, a resize, a turn, a new connector, or a change to one.
     Edit(SceneOp),
     /// A new connector that has no second shape yet. It ends at the pointer.
     Line { from: PortRef, to: ScenePoint },
@@ -1144,6 +1210,8 @@ impl SceneTrial {
                 | SceneOp::Resize { .. }
                 | SceneOp::Rotate { .. }
                 | SceneOp::Connect { .. }
+                | SceneOp::Bend { .. }
+                | SceneOp::SetEnd { .. }
         )
     }
 
@@ -1217,6 +1285,11 @@ pub enum SceneRequest {
     Losses {
         rtl: bool,
     },
+    /// What can be taken hold of on this connector.
+    LineParts {
+        page: u32,
+        edge: u64,
+    },
 }
 
 impl SceneRequest {
@@ -1283,6 +1356,11 @@ impl SceneRequest {
                 w.u8(8);
                 w.bool(*rtl);
             }
+            Self::LineParts { page, edge } => {
+                w.u8(11);
+                w.u32(*page);
+                w.u64(*edge);
+            }
         }
     }
 
@@ -1337,6 +1415,10 @@ impl SceneRequest {
             7 => Self::Face(FaceFamily::from_wire(r.u8()?)?),
             8 => Self::Losses { rtl: r.bool()? },
             9 => Self::BoldFace(FaceFamily::from_wire(r.u8()?)?),
+            11 => Self::LineParts {
+                page: r.u32()?,
+                edge: r.u64()?,
+            },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1532,6 +1614,8 @@ pub enum SceneReply {
     TextStyle(Option<TextStyle>),
     /// Answer to [`SceneRequest::Losses`]: one a line, and empty when nothing is lost.
     Losses(String),
+    /// Answer to [`SceneRequest::LineParts`]. `None` when it is not there, or is locked.
+    LineParts(Option<Box<LineParts>>),
 }
 
 impl SceneReply {
@@ -1625,6 +1709,10 @@ impl SceneReply {
             Self::Losses(losses) => {
                 w.u8(6);
                 w.str(losses);
+            }
+            Self::LineParts(parts) => {
+                w.u8(7);
+                write_option(w, parts.as_ref(), |w, parts| parts.write(w));
             }
             Self::SlideDetail(detail) => {
                 w.u8(4);
@@ -1809,6 +1897,7 @@ impl SceneReply {
                 None
             }),
             6 => Self::Losses(r.string(MAX_LOSSES_BYTES)?),
+            7 => Self::LineParts(read_option(r, |r| LineParts::read(r).map(Box::new))?),
             4 => {
                 let id = r.u64()?;
                 let index = r.u32()?;

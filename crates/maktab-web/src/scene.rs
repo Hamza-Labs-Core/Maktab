@@ -8,6 +8,7 @@
 use crate::commands::{StepKey, StepLine};
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
+use crate::rosoom::line::LineHandle;
 use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
     is_near_line, text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect,
@@ -429,6 +430,9 @@ pub fn acts_on_selected(op: &SceneOp) -> bool {
             | SceneOp::SendToBack { .. }
             | SceneOp::Format { .. }
             | SceneOp::FormatAll { .. }
+            | SceneOp::Bend { .. }
+            | SceneOp::RemoveBend { .. }
+            | SceneOp::SetEnd { .. }
             | SceneOp::DuplicateSlide { .. }
             | SceneOp::DeleteSlide { .. }
             | SceneOp::SetSlideHidden { .. }
@@ -975,6 +979,11 @@ pub enum GestureKind {
     Connect {
         from: PortRef,
     },
+    /// A part of a connector is held, with the keys of the last move.
+    Line {
+        handle: LineHandle,
+        input: DragInput,
+    },
 }
 
 /// Active reversible local drag/resize/rotate/connect ghost held on the main thread
@@ -1087,6 +1096,18 @@ impl Gesture {
         Self::with_kind(target, kind, start, base_rev, pointer_id)
     }
 
+    pub fn begin_line(
+        target: SceneTarget,
+        handle: LineHandle,
+        start: ScenePoint,
+        base_rev: u32,
+        pointer_id: Option<i32>,
+    ) -> Self {
+        let input = DragInput::default();
+        let kind = GestureKind::Line { handle, input };
+        Self::with_kind(target, kind, start, base_rev, pointer_id)
+    }
+
     /// True when an event of pointer `id` belongs to this gesture.
     pub fn follows(&self, id: i32) -> bool {
         self.pointer_id.is_none_or(|own| own == id)
@@ -1118,7 +1139,7 @@ impl Gesture {
             // It turns about its middle, wherever that is now.
             GestureKind::Rotate { initial_deg, .. } => near(initial_deg, deg),
             // It holds on to a node, wherever that is.
-            GestureKind::Connect { .. } => true,
+            GestureKind::Connect { .. } | GestureKind::Line { .. } => true,
         }
     }
 
@@ -1219,6 +1240,11 @@ impl Gesture {
                 self.latest = latest;
                 Ok(Vec::new())
             }
+            GestureKind::Line { handle, .. } => {
+                self.kind = GestureKind::Line { handle, input };
+                self.latest = latest;
+                Ok(Vec::new())
+            }
         }
     }
 
@@ -1287,7 +1313,7 @@ impl Gesture {
                     angle: SceneAngle::new(next_deg)?,
                 }))
             }
-            GestureKind::Connect { .. } => Ok(None),
+            GestureKind::Connect { .. } | GestureKind::Line { .. } => Ok(None),
         }
     }
 
@@ -1468,6 +1494,19 @@ impl SentEdits {
     pub fn answered(&mut self) {
         self.answered = self.latest_rev().unwrap_or(self.answered);
         self.line.clear();
+    }
+
+    /// No edit after `rev` moves a connector or a shape.
+    pub fn keeps_lines(&self, rev: u32) -> bool {
+        self.ops.iter().filter(|(to, _)| *to > rev).all(|(_, op)| {
+            matches!(
+                op,
+                SceneOp::Type(_)
+                    | SceneOp::Label { .. }
+                    | SceneOp::Format { .. }
+                    | SceneOp::FormatAll { .. }
+            )
+        })
     }
 
     /// The edits whose answer is on its way.

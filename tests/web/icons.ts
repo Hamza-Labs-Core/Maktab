@@ -25,6 +25,8 @@ export async function auditIcons(page: Page, lang: string) {
         tipId,
         tipRole: tip?.getAttribute("role") ?? null,
         tipText: tip?.querySelector(".tip-text")?.textContent ?? null,
+        // The name of a handle has the words of a shape in it, whatever language they are in.
+        said: tip?.querySelector(".tip-hint")?.textContent ?? tip?.querySelector(".tip-text")?.textContent ?? "",
       };
     });
   });
@@ -41,7 +43,7 @@ export async function auditIcons(page: Page, lang: string) {
     } else {
       assert.equal(accessible, item.label, "tooltip text must match the accessible name on " + item.id);
     }
-    assert.equal(/[\u0600-\u06FF]/.test(item.tipText ?? ""), lang === "ar", lang + " label on " + item.id + ": " + item.label);
+    assert.equal(/[\u0600-\u06FF]/.test(item.said), lang === "ar", lang + " label on " + item.id + ": " + item.label);
   }
   return report;
 }

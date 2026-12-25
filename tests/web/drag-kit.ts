@@ -120,14 +120,14 @@ export function crowdedDrawio(shapes: number): Buffer {
   return Buffer.from(`<mxfile><diagram id="p" name="p"><mxGraphModel pageWidth="2300" pageHeight="1700"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram></mxfile>`, "utf8");
 }
 
-const revision = async (page: Page) =>
+export const revision = async (page: Page) =>
   Number(await page.locator("#rosoomEditor").getAttribute("data-rosoom-rev"));
 
 /** The page as it is after an edit has been drawn since `watchPictures`. */
-const isDrawnAgain = (page: Page) =>
+export const isDrawnAgain = (page: Page) =>
   page.waitForFunction(() => (window as unknown as { drawn: Drawn[] }).drawn.length > 0);
 
-const isAt = (page: Page, rev: number) =>
+export const isAt = (page: Page, rev: number) =>
   page.locator(`#rosoomEditor[data-rosoom-rev="${rev}"]`).waitFor();
 
 /** The page during a drag is the one after letting go, to the last pixel: text, connectors

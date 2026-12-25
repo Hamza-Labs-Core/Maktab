@@ -1,5 +1,7 @@
 //! Rosoom worker integration tests (`--features rosoom`, S01-06).
 
+#[path = "support/lines.rs"]
+mod lines;
 #[path = "support/shell.rs"]
 mod shell;
 mod support;
@@ -994,9 +996,17 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
 }
 
 impl Editor for RosoomEditorState {
-    fn news(&mut self, news: HostAction, _: &mut WorkerSupervisor) -> Vec<HostAction> {
+    fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
         match news {
             HostAction::SceneDiagram(summary) => self.on_summary(summary),
+            HostAction::SceneLine { rev, parts } => {
+                // A key that waited for the places is sent now.
+                if let Some(op) = self.on_line(rev, parts) {
+                    let sent = sup.edit(Command::SceneOp(op.clone()));
+                    self.sent(op);
+                    return sent.expect("the key can be sent");
+                }
+            }
             HostAction::SceneTextStyle(None) => self.label.close(),
             HostAction::SceneTextStyle(style) => self.label.style = style,
             HostAction::EditRejected(code) | HostAction::SceneInspectFailed(code) => {
