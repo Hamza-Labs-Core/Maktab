@@ -10,8 +10,8 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
-    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TypeJoin,
-    TypedText,
+    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TextStand,
+    TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -778,7 +778,7 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
     for (target, picture) in [(node, &bare), (edge, &whole)] {
         let style = edit(&mut h, Some(target)).expect("a style");
         assert_eq!(style.target, target);
-        assert!(style.middle && style.size() > 0.0);
+        assert!(style.stand == TextStand::Middle && style.size() > 0.0);
         assert!(paint(&mut h) == *picture, "{target:?}");
     }
     assert_eq!(edit(&mut h, None), None);
@@ -902,6 +902,36 @@ fn text_typed_in_a_diagram_outlives_its_worker() {
         shell.enter_text();
         shell
     });
+}
+
+/// A text the document refused stays open while its shape is moved. Its field follows.
+#[test]
+fn an_open_text_is_told_where_its_moved_shape_is() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures/ports.drawio");
+    let source = DocSource::Bytes {
+        format: LocalFormat::Drawio,
+        bytes: std::fs::read(path).expect("the fixture").into(),
+    };
+    let mut shell =
+        Shell::<RosoomSession, _>::open(WebEngine::Rosoom, RosoomEditorState::default(), source);
+    let page = shell.editor.active_page_summary().expect("the page");
+    let target = SceneTarget::Node {
+        page: page.index,
+        node: page.nodes[0].id,
+    };
+    shell.editor.select(Some(target));
+    shell.enter_text();
+    let place = |shell: &Shell<RosoomSession, RosoomEditorState>| {
+        let style = shell.editor.label.style.expect("the style of the text");
+        (style.bounds.x(), style.bounds.y())
+    };
+    let (x, y) = place(&shell);
+    shell.edit(SceneOp::Move {
+        target,
+        delta: SceneDelta::new(40.0, 30.0).unwrap(),
+    });
+    assert_eq!(place(&shell), (x + 40.0, y + 30.0));
 }
 
 /// The log joins the edits of a visit. A worker that is given the joined edit ends in the

@@ -10,8 +10,8 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::scene::{
-    text_sum, DeckSummary, SceneDelta, SceneOp, SceneRect, SceneReply, SceneRequest, SceneTarget,
-    SlideLayout, SlideShapeKind, TextPlace, TextStyle, TypeJoin, TypedText,
+    text_sum, DeckSummary, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneReply, SceneRequest,
+    SceneTarget, SlideLayout, SlideShapeKind, TextPlace, TextStand, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -474,30 +474,35 @@ fn notes_and_flattened_pptx_fixtures_verify_hidden_notes_and_flattening() {
     );
     assert!(!edit_sum.truncated);
 
-    // Flattened PPTX triggers flattened=true on BeginDeckEdit.
-    let flat_bytes = std::fs::read(root.join("flattened.pptx")).expect("read flattened.pptx");
-    let mut hf = Shara2e7Harness::ready();
-    assert!(matches!(
-        hf.send(
-            Request::Open {
-                format: LocalFormat::Pptx,
-                len: flat_bytes.len() as u32,
-            },
-            Some(&flat_bytes),
-        )
-        .0,
-        Reply::Opened(_)
-    ));
-    assert!(matches!(
-        hf.apply(1, SceneOp::BeginDeckEdit),
-        Reply::Applied { .. }
-    ));
-    let flat_sum = hf.inspect();
-    assert!(flat_sum.editing);
-    assert!(
-        flat_sum.flattened,
-        "flattened.pptx with gradient fill must set flattened=true"
-    );
+    // A gradient has no tools in the editor. The slide keeps it, and stays editable.
+    // `flattened.pptx` is the same deck without its list of content types: the engine
+    // cannot put that file together again, so its slide becomes a picture.
+    for (name, flattened) in [("gradient.pptx", false), ("flattened.pptx", true)] {
+        let (mut h, slide) = editing(name);
+        let sum = h.inspect();
+        assert!(sum.editing);
+        assert_eq!(sum.flattened, flattened, "{name}");
+        let shapes = h.slide_detail(slide).shapes;
+        assert_eq!(shapes.len(), 1, "{name}");
+        assert_eq!(shapes[0].editable, !flattened, "{name}");
+        assert_eq!(shapes[0].text == "Gradient Slide", !flattened, "{name}");
+    }
+}
+
+/// The fixture `name`, being edited, and its first slide.
+fn editing(name: &str) -> (Shara2e7Harness, u64) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixtures");
+    let bytes = std::fs::read(root.join(name)).expect("the fixture");
+    let mut h = Shara2e7Harness::ready();
+    let open = Request::Open {
+        format: LocalFormat::Pptx,
+        len: bytes.len() as u32,
+    };
+    assert!(matches!(h.send(open, Some(&bytes)).0, Reply::Opened(_)));
+    let begun = h.apply(1, SceneOp::BeginDeckEdit);
+    assert!(matches!(begun, Reply::Applied { .. }), "{name}: {begun:?}");
+    let slide = h.inspect().slides[0].id;
+    (h, slide)
 }
 
 #[test]
@@ -793,10 +798,18 @@ fn the_slide_is_drawn_without_the_text_the_caret_is_in() {
 
     let style = text_style(&mut h, Some(target)).expect("a style");
     assert_eq!(style.target, target);
-    assert_eq!(
-        style.bounds,
-        SceneRect::new(120.0, 120.0, 400.0, 160.0).unwrap()
-    );
+    // The corners are round, with a sixth of the height as radius. The engine keeps text
+    // clear of them on all four sides.
+    let clear = 160.0 / 6.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    let b = style.bounds;
+    for (now, want) in [
+        (b.x(), 120.0 + clear),
+        (b.y(), 120.0 + clear),
+        (b.w(), 400.0 - 2.0 * clear),
+        (b.h(), 160.0 - 2.0 * clear),
+    ] {
+        assert!((now - want).abs() < 0.05, "{b:?}: {now} is not {want}");
+    }
     assert!(style.size() > 0.0 && !style.rtl);
     assert!(
         slide_pixels(&mut h, slide, false) == bare,
@@ -976,4 +989,668 @@ fn a_visit_joined_in_the_log_replays_to_the_same_deck() {
             assert_eq!(text, if undone { start } else { now.as_str() });
         }
     }
+}
+
+/// `fitted.pptx` has a box that is as high as its text, one whose text shrinks to fit, and
+/// a connector. A visit joined in the log changes the box and the size of the text as the
+/// letters did one by one, and Undo brings both back.
+#[test]
+fn boxes_that_fit_their_text_replay_to_the_same_deck() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let (mut each, slide) = editing("fitted.pptx");
+    let (mut joined, _) = editing("fitted.pptx");
+    let opened = each.slide_detail(slide).shapes;
+    assert_eq!(opened.len(), 3);
+    for (index, start, first) in [(0, "Grow", 10), (1, "Shrink", 60)] {
+        let shape = opened[index].id;
+        let target = SceneTarget::Shape { slide, shape };
+        let size = text_style(&mut each, Some(target)).expect("a style").size();
+        text_style(&mut each, None);
+        let mut now = start.to_owned();
+        let mut visit: Option<TypedText> = None;
+        let mut last = [0; 32];
+        for i in 0..9u8 {
+            let join = if i == 0 { TypeJoin::New } else { TypeJoin::Run };
+            // Lines are added, and the last of them is taken back.
+            let (range, text) = if i == 8 {
+                (now.len() - 5..now.len(), "")
+            } else {
+                (now.len()..now.len(), "\nline")
+            };
+            let op = typing(TextPlace::On(target), &now, range, text, join);
+            let SceneOp::Type(edit) = &op else {
+                unreachable!()
+            };
+            now = edit.apply(&now).unwrap();
+            visit = Some(match visit {
+                Some(visit) => visit.then(edit).expect("one run"),
+                None => edit.clone(),
+            });
+            last = fingerprint(each.apply(first + i, op.clone()));
+        }
+        let visit = SceneOp::Type(visit.unwrap());
+        assert_eq!(fingerprint(joined.apply(first, visit)), last);
+
+        let (was, is) = (
+            opened[index].bounds,
+            joined.slide_detail(slide).shapes[index].bounds,
+        );
+        let typed = text_style(&mut joined, Some(target))
+            .expect("a style")
+            .size();
+        text_style(&mut joined, None);
+        if index == 0 {
+            assert!(is.h() > was.h() + 100.0, "the box grows: {was:?} {is:?}");
+            assert_eq!(typed, size);
+        } else {
+            assert_eq!(is, was);
+            assert!(typed < size, "the text shrinks: {typed} of {size}");
+        }
+        for (now, before) in [(is.x(), was.x()), (is.y(), was.y()), (is.w(), was.w())] {
+            assert!(
+                (now - before).abs() < 0.01,
+                "only its height: {is:?} {was:?}"
+            );
+        }
+
+        for (id, op) in [(first + 20, SceneOp::Undo), (first + 21, SceneOp::Redo)] {
+            let undone = matches!(op, SceneOp::Undo);
+            let state = fingerprint(each.apply(id, op.clone()));
+            assert_eq!(fingerprint(joined.apply(id, op)), state);
+            let bounds = joined.slide_detail(slide).shapes[index].bounds;
+            assert_eq!(bounds, if undone { was } else { is });
+        }
+    }
+}
+
+#[test]
+fn a_box_as_high_as_its_text_keeps_its_height_while_the_text_is_open() {
+    let (mut h, slide) = editing("fitted.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    let grows = SceneTarget::Shape {
+        slide,
+        shape: shapes[0].id,
+    };
+    text_style(&mut h, Some(grows)).expect("a style");
+    let pixels = slide_pixels(&mut h, slide, false);
+    // Slides are 960 wide and drawn 640 wide.
+    let at = |x: usize, y: usize| {
+        let i = ((y * 2 / 3) * 640 + x * 2 / 3) * 4;
+        &pixels[i..i + 3]
+    };
+    for (x, y) in [(110, 106), (390, 106), (110, 153), (390, 153)] {
+        assert_eq!(at(x, y), [0xEE, 0xF2, 0xFF], "the box at {x},{y}");
+    }
+
+    // The caret goes where the engine puts the text: past the wide margin, in the middle.
+    let style = text_style(
+        &mut h,
+        Some(SceneTarget::Shape {
+            slide,
+            shape: shapes[1].id,
+        }),
+    )
+    .expect("a style");
+    let (left, right) = (40.0, 9.6);
+    assert!((style.inset.x() - right).abs() < 0.01);
+    assert!((style.bounds.x() + style.inset.x() - (500.0 + left)).abs() < 0.01);
+    assert!((style.bounds.x() + style.bounds.w() - 800.0).abs() < 0.01);
+    assert_eq!(style.stand, TextStand::Middle);
+}
+
+/// The parts of a saved deck. A part that is missing or cut short ends the test.
+fn parts(file: &[u8]) -> std::collections::HashMap<String, String> {
+    let word = |at: usize| usize::from(u16::from_le_bytes([file[at], file[at + 1]]));
+    let long = |at: usize| word(at) + (word(at + 2) << 16);
+    let end = (0..=file.len() - 22)
+        .rev()
+        .find(|at| file[*at..].starts_with(b"PK\x05\x06"))
+        .expect("a ZIP file");
+    let mut at = long(end + 16);
+    (0..word(end + 10))
+        .map(|_| {
+            let (packed, name, local) = (long(at + 20), word(at + 28), long(at + 42));
+            let path = String::from_utf8(file[at + 46..at + 46 + name].to_vec()).expect("a name");
+            let data = local + 30 + word(local + 26) + word(local + 28);
+            let raw = &file[data..data + packed];
+            let bytes = match word(at + 10) {
+                0 => raw.to_vec(),
+                _ => miniz_oxide::inflate::decompress_to_vec(raw).expect("a whole part"),
+            };
+            at += 46 + name + word(at + 30) + word(at + 32);
+            (path, String::from_utf8_lossy(&bytes).into_owned())
+        })
+        .collect()
+}
+
+/// The value of `name` in every `tag` of `xml`, with the whole tag.
+fn attributes<'a>(xml: &'a str, tag: &str, name: &str) -> Vec<(&'a str, &'a str)> {
+    let name = format!(" {name}=\"");
+    xml.split(&format!("<{tag} "))
+        .skip(1)
+        .map(|rest| {
+            // The space in front of the first name belongs to it.
+            let start = rest.as_ptr() as usize - xml.as_ptr() as usize - 1;
+            let tag = xml[start..].split('>').next().unwrap();
+            let from = tag.find(&name).expect("the attribute") + name.len();
+            (tag, tag[from..].split('"').next().unwrap())
+        })
+        .collect()
+}
+
+/// A slide as the file has it, in the order the file shows them.
+#[derive(Debug)]
+struct SavedSlide {
+    part: String,
+    number: String,
+    hidden: bool,
+    texts: Vec<String>,
+    notes: Option<String>,
+}
+
+fn saved_slides(file: &[u8]) -> Vec<SavedSlide> {
+    let parts = parts(file);
+    let texts = |xml: &str| -> Vec<String> {
+        let texts = xml.split("<a:t>").skip(1);
+        texts
+            .map(|rest| rest.split("</a:t>").next().unwrap().to_owned())
+            .collect()
+    };
+    let rels = &parts["ppt/_rels/presentation.xml.rels"];
+    let list = &parts["ppt/presentation.xml"];
+    let numbers = attributes(list, "p:sldId", "id");
+    let links = attributes(list, "p:sldId", "r:id");
+    let slides: Vec<_> = numbers
+        .into_iter()
+        .zip(links)
+        .map(|((_, number), (_, link))| {
+            let targets = attributes(rels, "Relationship", "Target");
+            let ids = attributes(rels, "Relationship", "Id");
+            let place = ids.iter().position(|id| id.1 == link).expect("the slide");
+            let file = targets[place].1.rsplit('/').next().unwrap();
+            let part = format!("ppt/slides/{file}");
+            let xml = &parts[&part];
+            let root = &xml[xml.find("<p:sld ").expect("a slide")..];
+            let root = root.split('>').next().unwrap();
+            let own = &parts[&format!("ppt/slides/_rels/{file}.rels")];
+            let notes = attributes(own, "Relationship", "Target")
+                .into_iter()
+                .find(|(tag, _)| tag.contains("/relationships/notesSlide\""))
+                .map(|(_, target)| {
+                    let notes = target.rsplit('/').next().unwrap();
+                    // Notes and slide have to name each other.
+                    let back = &parts[&format!("ppt/notesSlides/_rels/{notes}.rels")];
+                    assert!(back.contains(&format!("slides/{file}\"")), "{part}: {back}");
+                    texts(&parts[&format!("ppt/notesSlides/{notes}")]).concat()
+                });
+            SavedSlide {
+                hidden: root.contains(" show=\"0\"") || root.contains(" show=\"false\""),
+                number: number.to_owned(),
+                texts: texts(xml),
+                part,
+                notes,
+            }
+        })
+        .collect();
+    // No slide is left in the file that nothing shows.
+    let mut there: Vec<_> = parts
+        .keys()
+        .filter(|name| name.starts_with("ppt/slides/slide"))
+        .collect();
+    let mut shown: Vec<_> = slides.iter().map(|slide| &slide.part).collect();
+    there.sort();
+    shown.sort();
+    assert_eq!(there, shown);
+    slides
+}
+
+#[test]
+fn saved_slides_keep_their_order_number_notes_and_hiding() {
+    let open = |bytes: &[u8]| {
+        let mut h = Shara2e7Harness::ready();
+        let open = Request::Open {
+            format: LocalFormat::Pptx,
+            len: bytes.len() as u32,
+        };
+        assert!(matches!(h.send(open, Some(bytes)).0, Reply::Opened(_)));
+        let begun = h.apply(1, SceneOp::BeginDeckEdit);
+        assert!(matches!(begun, Reply::Applied { .. }), "{begun:?}");
+        h
+    };
+    let save = |h: &mut Shara2e7Harness| {
+        let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Pptx), None) else {
+            panic!("the deck is not saved");
+        };
+        saved
+    };
+    // What the editor shows: the page number on the slide, whether it is hidden, its notes.
+    let shown = |h: &mut Shara2e7Harness| -> Vec<(String, bool, String)> {
+        let slides = h.inspect().slides;
+        let details = slides.iter().map(|slide| h.slide_detail(slide.id));
+        details
+            .map(|slide| {
+                let page = slide.shapes.into_iter().find(|s| s.text.ends_with(" / 06"));
+                let page = page.map_or("new".to_owned(), |shape| shape.text[..2].to_owned());
+                (page, slide.hidden, slide.notes)
+            })
+            .collect()
+    };
+    // The same, from the file.
+    let stored = |slides: &[SavedSlide]| -> Vec<(String, bool, String)> {
+        let slides = slides.iter();
+        slides
+            .map(|slide| {
+                let page = slide.texts.iter().find(|text| text.ends_with(" / 06"));
+                let page = page.map_or("new".to_owned(), |text| text[..2].to_owned());
+                (page, slide.hidden, slide.notes.clone().unwrap_or_default())
+            })
+            .collect()
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixtures");
+    let original = std::fs::read(root.join("desktop/Tideline.pptx")).expect("the fixture");
+    let first = saved_slides(&original);
+    assert_eq!(first.len(), 6);
+
+    // An edit alone leaves every slide where it was.
+    let mut h = open(&original);
+    let ids: Vec<u64> = h.inspect().slides.iter().map(|slide| slide.id).collect();
+    let mut step = 1;
+    let mut apply = |h: &mut Shara2e7Harness, op: SceneOp| {
+        step += 1;
+        let done = h.apply(step, op);
+        assert!(matches!(done, Reply::Applied { .. }), "{done:?}");
+    };
+    apply(
+        &mut h,
+        SceneOp::SetSlideHidden {
+            slide: ids[2],
+            hidden: true,
+        },
+    );
+    apply(
+        &mut h,
+        SceneOp::Notes {
+            slide: ids[3],
+            text: "Notes of the fourth".into(),
+        },
+    );
+    let edited = save(&mut h);
+    let second = saved_slides(&edited);
+    assert_eq!(stored(&second), shown(&mut h));
+    for (was, now) in first.iter().zip(&second) {
+        assert_eq!((&was.part, &was.number), (&now.part, &now.number));
+        assert_eq!(was.texts, now.texts);
+    }
+    assert!(second[2].hidden);
+    assert_eq!(second[3].notes.as_deref(), Some("Notes of the fourth"));
+    assert_eq!(second[0].notes, first[0].notes);
+    assert!(first[0]
+        .notes
+        .as_ref()
+        .is_some_and(|notes| !notes.is_empty()));
+
+    // From the saved file: copy, delete, move and add slides, then save again.
+    let mut h = open(&edited);
+    assert_eq!(shown(&mut h), stored(&second));
+    let ids: Vec<u64> = h.inspect().slides.iter().map(|slide| slide.id).collect();
+    apply(&mut h, SceneOp::DuplicateSlide { slide: ids[1] });
+    let copy = h.inspect().slides[2].id;
+    apply(
+        &mut h,
+        SceneOp::Notes {
+            slide: copy,
+            text: "Notes of the copy".into(),
+        },
+    );
+    apply(&mut h, SceneOp::DeleteSlide { slide: ids[4] });
+    apply(
+        &mut h,
+        SceneOp::MoveSlide {
+            slide: ids[5],
+            to_index: 0,
+        },
+    );
+    apply(
+        &mut h,
+        SceneOp::AddSlide {
+            after_slide: Some(ids[0]),
+            layout: SlideLayout::Title,
+            rtl: false,
+        },
+    );
+    let arranged = save(&mut h);
+    let third = saved_slides(&arranged);
+    let pages: Vec<String> = stored(&third).into_iter().map(|slide| slide.0).collect();
+    assert_eq!(pages, ["06", "01", "new", "02", "02", "03", "04"]);
+    assert_eq!(stored(&third), shown(&mut h));
+    // A slide of the file keeps its part and its number wherever it goes.
+    for (now, was) in [(0, 5), (1, 0), (3, 1), (5, 2), (6, 3)] {
+        let (now, was) = (&third[now], &second[was]);
+        assert_eq!((&now.part, &now.number), (&was.part, &was.number));
+        assert_eq!(now.texts, was.texts);
+        assert_eq!((now.hidden, &now.notes), (was.hidden, &was.notes));
+    }
+    // The added and the copied one take nobody's, not even those of the deleted one.
+    for new in [&third[2], &third[4]] {
+        assert!(second.iter().all(|was| was.part != new.part));
+        assert!(second.iter().all(|was| was.number != new.number));
+    }
+    assert_ne!(third[2].part, third[4].part);
+    assert_ne!(third[2].number, third[4].number);
+    assert_eq!(third[4].texts, second[1].texts);
+    assert_eq!(third[4].notes.as_deref(), Some("Notes of the copy"));
+
+    // Opened once more, the editor shows what it showed before saving.
+    let mut again = open(&arranged);
+    assert_eq!(shown(&mut again), shown(&mut h));
+}
+
+#[test]
+fn an_object_the_editor_has_no_tools_for_moves_and_is_saved() {
+    let (mut h, slide) = editing("fitted.pptx");
+    let link = h.slide_detail(slide).shapes.pop().expect("the connector");
+    assert_eq!((link.text.as_str(), link.editable), ("Link", false));
+    let target = SceneTarget::Shape {
+        slide,
+        shape: link.id,
+    };
+    let delta = SceneDelta::new(30.0, -20.0).unwrap();
+    let moved = h.apply(2, SceneOp::Move { target, delta });
+    assert!(matches!(moved, Reply::Applied { .. }), "{moved:?}");
+
+    let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Pptx), None) else {
+        panic!("the deck is not saved");
+    };
+    let deck = shara2e7_core::open(&saved).expect("a deck");
+    let (again, flattened) =
+        shara2e7_core::edit::DeckSession::import(&deck, |_| unreachable!("nothing is flattened"))
+            .expect("an editable deck");
+    assert!(!flattened);
+    let kept = again.slides()[0].elements.last().expect("the connector");
+    assert!(matches!(
+        &kept.kind,
+        shara2e7_core::edit::ElementKind::Kept { name, .. } if name == "Link"
+    ));
+    assert!((kept.bounds.x - link.bounds.x() - 30.0).abs() < 0.01);
+    assert!((kept.bounds.y - link.bounds.y() + 20.0).abs() < 0.01);
+}
+
+/// `macros.pptx` has a box that grows, text at the bottom, sideways and upside down, a
+/// connector that rises over a text, and a macro.
+#[test]
+fn a_connector_is_found_at_its_line() {
+    let (mut h, slide) = editing("macros.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    let lines: Vec<_> = shapes.iter().map(|shape| shape.line).collect();
+    assert_eq!(lines, [None, None, None, None, None, Some(true)]);
+    let (under, link) = (shapes[4].id, shapes[5].id);
+    // At 300 the line is at 458, at 680 it is at 391.
+    for (x, y, want) in [
+        (300.0, 458.0, Some(link)),
+        (680.0, 392.0, Some(link)),
+        (680.0, 460.0, Some(under)),
+        (300.0, 380.0, None),
+        (120.0, 380.0, None),
+    ] {
+        let ask = SceneRequest::HitTest {
+            page_or_slide: slide,
+            point: ScenePoint::new(x, y).unwrap(),
+        };
+        let (reply, _) = h.send(Request::Scene(ask), None);
+        let want = want.map(|shape| SceneTarget::Shape { slide, shape });
+        assert_eq!(reply, Reply::Scene(SceneReply::Hit(want)), "{x},{y}");
+    }
+    let (mut h, slide) = editing("fitted.pptx");
+    assert_eq!(h.slide_detail(slide).shapes[2].line, Some(false));
+}
+
+#[test]
+fn text_is_typed_where_the_engine_draws_it() {
+    let (mut h, slide) = editing("macros.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    for (index, stand, angle, [x, y, w, hh]) in [
+        (0, TextStand::Top, 0.0, [60.0, 60.0, 300.0, 50.0]),
+        (1, TextStand::Bottom, 0.0, [500.0, 60.0, 300.0, 160.0]),
+        // It lies in a box as wide as the shape is high, about the same middle.
+        (2, TextStand::Top, 90.0, [775.0, 145.0, 240.0, 70.0]),
+        (3, TextStand::Top, 180.0, [500.0, 240.0, 300.0, 80.0]),
+    ] {
+        let shape = shapes[index].id;
+        let target = SceneTarget::Shape { slide, shape };
+        let style = text_style(&mut h, Some(target)).expect("a style");
+        assert_eq!(style.stand, stand, "{index}");
+        assert!((style.angle.degrees() - angle).abs() < 0.01, "{index}");
+        let b = style.bounds;
+        for (now, want) in [(b.x(), x), (b.y(), y), (b.w(), w), (b.h(), hh)] {
+            assert!((now - want).abs() < 0.6, "{index}: {b:?}");
+        }
+        // The usual margins are 9.6 beside the lines and 4.8 above; they lie down too.
+        let inset = if angle == 90.0 {
+            (4.8, 9.6)
+        } else {
+            (9.6, 4.8)
+        };
+        assert!((style.inset.x() - inset.0).abs() < 0.1, "{index}");
+        assert!((style.inset.y() - inset.1).abs() < 0.1, "{index}");
+    }
+    text_style(&mut h, None);
+
+    // A circle has less room than its box, on all sides alike.
+    let bounds = SceneRect::new(100.0, 200.0, 200.0, 100.0).unwrap();
+    let kind = SlideShapeKind::Ellipse;
+    let (text, rtl) = ("Round".to_owned(), false);
+    let add = SceneOp::AddSlideShape {
+        slide,
+        kind,
+        bounds,
+        text,
+        rtl,
+    };
+    assert!(matches!(h.apply(2, add), Reply::Applied { .. }));
+    let shape = h.slide_detail(slide).shapes.last().unwrap().id;
+    let target = SceneTarget::Shape { slide, shape };
+    let room = text_style(&mut h, Some(target)).expect("a style").bounds;
+    assert!(room.w() < 180.0 && room.h() < 90.0, "{room:?}");
+    assert!((room.x() + room.w() / 2.0 - 200.0).abs() < 0.1, "{room:?}");
+    assert!((room.y() + room.h() / 2.0 - 250.0).abs() < 0.1, "{room:?}");
+}
+
+/// Undo is for what was done last. A resize the box did not follow takes nothing else back.
+#[test]
+fn a_resize_of_only_the_height_of_a_growing_box_has_its_own_undo_step() {
+    let (mut h, slide) = editing("macros.pptx");
+    let first = h.slide_detail(slide).shapes[0].clone();
+    let target = SceneTarget::Shape {
+        slide,
+        shape: first.id,
+    };
+    let delta = SceneDelta::new(20.0, 0.0).unwrap();
+    assert!(matches!(
+        h.apply(2, SceneOp::Move { target, delta }),
+        Reply::Applied { .. }
+    ));
+    let moved = h.slide_detail(slide).shapes[0].bounds;
+    let taller = SceneRect::new(moved.x(), moved.y(), moved.w(), moved.h() + 60.0).unwrap();
+    let resize = SceneOp::Resize {
+        target,
+        bounds: taller,
+    };
+    assert!(matches!(h.apply(3, resize), Reply::Applied { .. }));
+    let close = |a: SceneRect, b: SceneRect| {
+        // The height the file has is not to the pixel the one of its text.
+        (a.h() - b.h()).abs() < 5.0
+            && [(a.x(), b.x()), (a.y(), b.y()), (a.w(), b.w())]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 0.01)
+    };
+    let stays = h.slide_detail(slide).shapes[0].bounds;
+    assert!(close(stays, moved), "it is as high as its text: {stays:?}");
+    assert!(matches!(h.apply(4, SceneOp::Undo), Reply::Applied { .. }));
+    let after = h.slide_detail(slide).shapes[0].bounds;
+    assert!(close(after, moved), "the move stays: {after:?}");
+    assert!(matches!(h.apply(5, SceneOp::Undo), Reply::Applied { .. }));
+    let back = h.slide_detail(slide).shapes[0].bounds;
+    assert!((back.x() - first.bounds.x()).abs() < 0.01);
+}
+
+#[test]
+fn what_a_save_leaves_out_is_named_in_both_languages() {
+    let losses = |h: &mut Shara2e7Harness, rtl| match h
+        .send(Request::Scene(SceneRequest::Losses { rtl }), None)
+        .0
+    {
+        Reply::Scene(SceneReply::Losses(losses)) => losses,
+        other => panic!("expected losses, got {other:?}"),
+    };
+    let (mut h, _) = editing("macros.pptx");
+    assert_eq!(losses(&mut h, false), "• Macros");
+    assert_eq!(losses(&mut h, true), "• وحدات الماكرو");
+    for name in ["fitted.pptx", "notes.pptx"] {
+        assert_eq!(losses(&mut editing(name).0, false), "", "{name}");
+    }
+}
+
+fn shell_with(name: &str) -> Shell<Shara2e7Session, Shara2e7EditorState> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixtures");
+    let bytes: std::rc::Rc<[u8]> = std::fs::read(root.join(name)).expect("the fixture").into();
+    let format = LocalFormat::Pptx;
+    let mut shell = Shell::open(
+        WebEngine::Shara2e7,
+        Shara2e7EditorState::default(),
+        DocSource::Bytes { format, bytes },
+    );
+    shell.edit(SceneOp::BeginDeckEdit);
+    assert!(shell.editor.is_editing_mode());
+    shell
+}
+
+/// The worker keeps two pictures at most, and refuses one more. The next slide of a show is
+/// asked for after others, and has to come all the same.
+#[test]
+fn a_picture_of_a_slide_that_was_refused_or_not_sent_comes_later() {
+    let mut shell = shell_with("notes.pptx");
+    let slides = shell
+        .editor
+        .summary
+        .as_ref()
+        .expect("a deck")
+        .slides
+        .clone();
+    let [a, b, c] = [slides[0].id, slides[1].id, slides[2].id];
+    shell.pictures.clear();
+    shell.hold = true;
+    for (slide, long_edge, small) in [(a, 640, false), (b, 180, true), (c, 320, true)] {
+        let actions = shell.sup.scene_render_slide(slide, long_edge, small);
+        shell.perform(actions);
+    }
+    assert!(shell.pictures.is_empty());
+    shell.let_go();
+    let shown: Vec<_> = shell.pictures.iter().map(|p| (p.0, p.1)).collect();
+    assert_eq!(shown, [(a, false), (b, true), (c, true)]);
+    assert!(
+        shell.pictures[2].2 > shell.pictures[1].2,
+        "in the size asked for"
+    );
+
+    // Nothing is drawn for a window nobody sees, and everything once it is seen again.
+    shell.pictures.clear();
+    for visible in [false, true] {
+        let actions = shell.sup.set_visible(visible);
+        shell.perform(actions);
+        let actions = if visible {
+            Vec::new()
+        } else {
+            shell.sup.scene_render_slide(c, 320, true)
+        };
+        shell.perform(actions);
+        let next = shell
+            .pictures
+            .iter()
+            .filter(|p| (p.0, p.1) == (c, true))
+            .count();
+        assert_eq!(next, usize::from(visible));
+    }
+
+    // An edit on its way does not take the picture away for good.
+    shell.pictures.clear();
+    shell.hold = true;
+    shell.edit(SceneOp::SetSlideHidden {
+        slide: b,
+        hidden: false,
+    });
+    let actions = shell.sup.scene_render_slide(c, 320, true);
+    shell.perform(actions);
+    shell.let_go();
+    assert!(shell.pictures.iter().any(|p| (p.0, p.1) == (c, true)));
+
+    // A slide that is not there is not asked for again and again.
+    shell.pictures.clear();
+    let actions = shell.sup.scene_render_slide(u64::from(u32::MAX), 320, true);
+    shell.perform(actions);
+    assert!(shell.pictures.is_empty());
+}
+
+#[test]
+fn a_save_asks_for_its_losses_after_the_last_edit() {
+    let mut shell = shell_with("macros.pptx");
+    let detail = shell.editor.active_slide_detail().expect("the slide");
+    let (slide, shape) = (detail.id, detail.shapes[1].id);
+    let target = SceneTarget::Shape { slide, shape };
+    let delta = SceneDelta::new(20.0, 0.0).unwrap();
+    shell.hold = true;
+    shell.edit(SceneOp::Move { target, delta });
+    let ask = shell.sup.losses_when_idle(LocalFormat::Pptx, false);
+    assert!(ask.expect("it waits").is_empty());
+    assert!(shell.losses.is_empty());
+    shell.let_go();
+    assert_eq!(shell.losses, ["• Macros"]);
+}
+
+/// The field and the outline follow the box as it grows, while the text is still open.
+#[test]
+fn the_field_grows_with_the_box_it_is_in() {
+    let mut shell = shell_with("macros.pptx");
+    let first = shell
+        .editor
+        .active_slide_detail()
+        .expect("the slide")
+        .shapes[0]
+        .clone();
+    shell.editor.select_shape(Some(first.id));
+    shell.enter_text();
+    let field = |shell: &Shell<_, Shara2e7EditorState>| {
+        shell
+            .editor
+            .shape_text
+            .style
+            .as_ref()
+            .expect("a style")
+            .bounds
+    };
+    assert!((field(&shell).h() - first.bounds.h()).abs() < 1.0);
+    shell.type_keys("\none\ntwo\nthree");
+    let outline = shell
+        .editor
+        .selected_shape_summary()
+        .expect("a shape")
+        .bounds;
+    assert!(
+        outline.h() > first.bounds.h() + 60.0,
+        "the outline: {outline:?}"
+    );
+    assert!(
+        (field(&shell).h() - outline.h()).abs() < 0.01,
+        "the field follows"
+    );
+    shell.edit(SceneOp::Undo);
+    let outline = shell
+        .editor
+        .selected_shape_summary()
+        .expect("a shape")
+        .bounds;
+    assert!((outline.h() - first.bounds.h()).abs() < 1.0, "{outline:?}");
+    assert!((field(&shell).h() - outline.h()).abs() < 0.01, "back again");
 }

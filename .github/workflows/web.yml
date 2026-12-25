@@ -342,9 +342,32 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      # The fonts at the commit of the Nosos pin in Cargo.toml, as in the font packs.
+      - name: Find the commit of the public document fonts
+        id: fonts
+        run: |
+          COMMIT="$(sed -nE 's|.*Hamza-Labs-Core/Nosos", rev = "([0-9a-f]{40})".*|\1|p' crates/maktab-wasm/Cargo.toml | sort -u)"
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected one Nosos commit, found: $COMMIT" >&2; exit 1; }
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+      - name: Fetch the pinned public document fonts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Hamza-Labs-Core/Nosos
+          ref: ${{ steps.fonts.outputs.commit }}
+          path: target/nosos-fonts
+          sparse-checkout: nosos-text/fonts
+          persist-credentials: false
       - run: cargo clippy -p maktab-wasm --features jadawel --all-targets -- -D warnings
+      # The desktop has its fonts built in, so it needs a build of its own.
+      - name: Write down how the desktop draws a sheet
+        run: cargo test -p maktab-wasm --features desktop-fonts --test sheet_fonts
+        env:
+          MAKTAB_DESKTOP_SHEET: ${{ github.workspace }}/target/desktop-sheet.txt
       - name: Test the worker crate with the Jadawel engine
         run: cargo test -p maktab-wasm --features jadawel
+        env:
+          MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts
+          MAKTAB_DESKTOP_SHEET: ${{ github.workspace }}/target/desktop-sheet.txt
 
   # The Rosoom diagram engine behind the worker session, natively.
   rosoom-engine:

@@ -31,8 +31,8 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  aWordFinishedLateStaysInItsText, boldHasMoreInk,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 
@@ -41,6 +41,9 @@ const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url), "utf8");
 const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url));
 const flattenedPptx = readFileSync(new URL("./fixtures/flattened.pptx", import.meta.url));
+const macrosPptx = readFileSync(new URL("./fixtures/macros.pptx", import.meta.url));
+const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
+const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
 
@@ -146,7 +149,7 @@ function assertPresenterTelemetryRedacted(log: string[]) {
   const joined = log.join("\n");
   assert.doesNotMatch(
     joined,
-    /MAKTAB_PRIVATE_NOTE_SENTINEL_S0106|HIDDEN_NOTE_SENTINEL|CLOSING_PRIVATE_NOTE|FLAT_NOTE_SENTINEL|notes\.pptx|flattened\.pptx/,
+    /MAKTAB_PRIVATE_NOTE_SENTINEL_S0106|HIDDEN_NOTE_SENTINEL|CLOSING_PRIVATE_NOTE|FLAT_NOTE_SENTINEL|notes\.pptx|flattened\.pptx|gradient\.pptx/,
   );
   const telemetry = log.filter(line => line.startsWith("{") && line.includes('"event"'));
   assert.ok(telemetry.length > 0, "expected structured telemetry lines");
@@ -184,24 +187,27 @@ async function clickObjectsOpen(page: Page) {
   }
 }
 
+const SCENE = { list: "#shara2e7ShapeList button", box: "#shara2e7SelectionOverlay", at: "data-shape-", app: "shara2e7" } as const;
+
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
-  /** notes.pptx open for editing, with its first shape selected. */
-  async function openNotes(t: TestContext) {
+  /** notes.pptx, or another deck, open for editing with its first shape selected. */
+  async function openNotes(t: TestContext, first: Buffer = notesPptx) {
     const { origin } = await serve(t);
     const browser = await engine.launch();
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
     const open = '#shara2e7Editor[data-deck-slides="3"][data-deck-editing="true"]';
-    const load = async (buffer: Buffer = notesPptx) => {
+    const load = async (buffer: Buffer = first) => {
       await app.page.locator("#fileInput").setInputFiles({
         name: "notes.pptx",
         mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         buffer,
       });
       await app.page.locator("#shara2e7BeginEdit").click();
-      await app.page.locator(open).waitFor();
+      const single = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
+      await app.page.locator([macrosPptx, boldPptx].includes(buffer) ? single : open).waitFor();
       // Only setup here: the keyboard opens the list wherever the summary is on screen.
       if (!(await app.page.locator("#slideObjects[open]").count())) {
         await app.page.locator("#slideObjectsTitle").press("Enter");
@@ -504,6 +510,17 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#shara2e7BeginEdit").click();
     await page.locator('#shara2e7Editor[data-deck-flattened="true"]').waitFor();
     await page.locator("#shara2e7FlattenedBanner").waitFor();
+    await closeDoc(page);
+
+    // A slide with a gradient keeps it and is edited as it is, without the warning.
+    await page.locator("#fileInput").setInputFiles({
+      name: "gradient.pptx",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      buffer: gradientPptx,
+    });
+    await page.locator("#shara2e7BeginEdit").click();
+    await page.locator('#shara2e7Editor[data-deck-editing="true"][data-deck-flattened="false"]').waitFor();
+    await page.locator("#shara2e7FlattenedBanner").waitFor({ state: "hidden" });
     await closeDoc(page);
 
     // 5. Worker trap during inline presentation blanks audience, requires explicit Resume, leaks zero notes.
@@ -1112,6 +1129,141 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  test(name + " the frame of a shape moves, resizes and turns it while its text is typed, in both languages", async t => {
+    const { page, errors } = await openNotes(t);
+    await theFrameMovesTheShapeWhileTyping(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a shape dragged by its frame loses no letter: touch, input method, slow worker, one line", async t => {
+    const { page, errors } = await openNotes(t);
+    await page.locator("#shara2e7AddShape").click();
+    await page.locator(SCENE.list).nth(1).waitFor();
+    await theFrameLosesNoLetter(page, SCENE, 1);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a right-click on the frame of a text neither ends the typing nor moves the shape", async t => {
+    const { page, errors } = await openNotes(t);
+    await theFrameTakesOnlyTheMainButton(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a shape beside or on top of the selected one is reached through its frame: mouse, finger, turned", async t => {
+    const { page, errors } = await openNotes(t);
+    await theFrameGivesWayToOtherShapes(page, SCENE, "#shara2e7AddShape");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a text whose slide cannot be loaded is given up only with a yes, and once the file is there", async t => {
+    const { page, errors } = await openNotes(t);
+    const slides = page.locator("#shara2e7SlideList .slide-sorter-item");
+    const text = page.locator("#sceneText");
+    const first = page.locator("#shara2e7ShapeList button").first();
+    const old = (await first.locator("bdi").textContent())!;
+    const id = (await slides.nth(0).getAttribute("data-slide-id"))!;
+    const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    // From now on the worker is asked for a slide that does not exist instead of the first one.
+    await page.evaluate(id => {
+      const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+      const state = window as unknown as { __noSlide: boolean; __asked: number };
+      state.__noSlide = true;
+      state.__asked = 0;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        const header = (args[0] as { header?: unknown } | undefined)?.header;
+        // The envelope has 34 bytes. Then: a question about the scene, for one slide.
+        if (state.__noSlide && header instanceof ArrayBuffer && header.byteLength === 44) {
+          const view = new DataView(header);
+          if (view.getUint8(34) === 40 && view.getUint8(35) === 5 && view.getBigUint64(36, true) === BigInt(id)) {
+            view.setBigUint64(36, 0xffffffffn, true);
+            state.__asked += 1;
+          }
+        }
+        post.apply(this, args);
+      } as typeof Worker.prototype.postMessage;
+    }, id);
+    // The editor remembers the slide it has seen last. The refusal has to come after the
+    // third slide is here, or the text would go back into the remembered first one. Edits
+    // are sent one by one: while the move is on its way the text waits, but not the
+    // question for the third slide.
+    const release = await holdWorker(page);
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("ArrowRight");
+    await openText(page);
+    await text.fill(["refused words", ...Array.from({ length: 600 }, (_, i) => "line " + i)].join("\n"));
+    await slides.nth(2).locator(".slide-select-btn").click();
+    await release();
+    const seen = () => page.evaluate(() => ({
+      asked: (window as unknown as { __asked: number }).__asked,
+      typing: document.querySelector<HTMLTextAreaElement>("#sceneText")?.value.slice(0, 20),
+      open: !document.querySelector(".scene-text")?.hasAttribute("hidden"),
+      said: [...document.querySelectorAll('[role="status"], [role="alert"], [aria-live]')].map(el => el.textContent?.trim()).filter(Boolean),
+    }));
+    await page.waitForFunction(() => (window as unknown as { __asked: number }).__asked > 0).catch(async err => {
+      throw new Error("the first slide was never asked for: " + JSON.stringify(await seen()), { cause: err });
+    });
+    await page.getByText(/refused words.*cannot be put back/).first().waitFor({ state: "attached" }).catch(async err => {
+      throw new Error("the slide failed, but it was not said: " + JSON.stringify(await seen()), { cause: err });
+    });
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const asked: string[] = [];
+    let answer = false;
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return answer ? dialog.accept() : dialog.dismiss();
+    });
+    // No: there is no file, and the text is still there.
+    await page.locator("#btnSaveTop").click();
+    await frames();
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!, /refused words.*Save without it\?/);
+    assert.equal(downloads, 0);
+
+    // Yes, but the file cannot be made: the text is not given up.
+    answer = true;
+    await page.evaluate(() => {
+      const url = URL.createObjectURL;
+      URL.createObjectURL = () => {
+        URL.createObjectURL = url;
+        throw new Error("no room");
+      };
+    });
+    await page.locator("#btnSaveTop").click();
+    await page.getByText(/Save failed/).first().waitFor({ state: "attached" });
+    assert.equal(asked.length, 2);
+    assert.equal(downloads, 0);
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+
+    // Yes, and here is the file. After that nothing is left to ask about.
+    for (const questions of [3, 3]) {
+      await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+      assert.equal(asked.length, questions);
+    }
+    // The slide can be loaded again, and has its old text.
+    await page.evaluate(() => { (window as unknown as { __noSlide: boolean }).__noSlide = false; });
+    await slides.nth(2).locator(".slide-select-btn").click();
+    await slides.nth(0).locator(".slide-select-btn").click();
+    await first.getByText(old, { exact: true }).waitFor();
+    assert.ok(await text.isHidden());
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a text box on a card is moved by its frame and the card stays: mouse, finger, typing, turned", async t => {
+    const { page, errors } = await openNotes(t);
+    await theFrameHoldsATextOnACard(page, SCENE, "#shara2e7AddShape");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a refused text moves with its shape", async t => {
+    const { page, errors } = await openNotes(t);
+    await aRefusedTextMovesWithItsShape(page, SCENE, Array.from({ length: 600 }, (_, i) => "line " + i).join("\n"));
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " an edited deck asks before it is closed or replaced; a key on a selected shape types its text", async t => {
     const { page, open } = await openNotes(t);
     const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
@@ -1175,5 +1327,199 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(x2 < x, "the left edge moves out too");
     assert.ok(Math.abs(x2 + w2 / 2 - (x + w / 2)) <= 2, `the centre stays: ${x + w / 2} then ${x2 + w2 / 2}`);
     assert.deepEqual([y2, h2], [y, h]);
+  });
+
+  /** Where the point (x, y) of a slide 960 wide is on the screen. */
+  async function onSlide(page: Page, x: number, y: number): Promise<[number, number]> {
+    const at = await wholePage(page);
+    return [at.x + x * at.width / 960, at.y + y * at.width / 960];
+  }
+
+  test(name + " a connector is chosen at its line, and what lies under its box stays in reach", async t => {
+    const { page, errors } = await openNotes(t, macrosPptx);
+    const { box } = SCENE;
+    for (const [x, y, w] of [[680, 460, 160], [300, 458, 800], [620, 480, 160], [680, 392, 800]] as const) {
+      await page.mouse.click(...await onSlide(page, x, y));
+      await waitNum(page, box, "data-shape-w", w);
+    }
+    // Far from the line, in its box, there is nothing: neither taken nor moved.
+    const before = await num(page, box, "data-shape-x");
+    const [x, y] = await onSlide(page, 200, 380);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y - 40, { steps: 5 });
+    await page.mouse.up();
+    await page.locator("#shara2e7ShapeList button").nth(5).click();
+    await waitNum(page, box, "data-shape-w", 800);
+    assert.equal(await num(page, box, "data-shape-x"), before);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " text at the bottom, sideways, upside down and in a growing box is typed where it is drawn", async t => {
+    const { page, errors } = await openNotes(t, macrosPptx);
+    const { list, box } = SCENE;
+    const choose = async (i: number) => {
+      await page.locator(list).nth(i).click();
+      await page.waitForFunction(([sel, i]) =>
+        document.querySelectorAll(sel as string)[i as number]?.getAttribute("aria-pressed") === "true", [list, i] as const);
+      await openText(page);
+      await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+    };
+    const read = () => page.evaluate(sel => {
+      const rect = (el: Element) => {
+        const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
+        return { left, top, right, bottom, width, height };
+      };
+      return {
+        text: rect(document.querySelector("#sceneText")!),
+        field: rect(document.querySelector(".scene-text")!),
+        shape: rect(document.querySelector(sel)!),
+        handles: [...document.querySelectorAll(sel + " .scene-resize-handle")].map(rect),
+      };
+    }, box);
+    const middle = (r: { left: number; right: number; top: number; bottom: number }) =>
+      [(r.left + r.right) / 2, (r.top + r.bottom) / 2] as const;
+
+    await choose(1);
+    const low = await read();
+    assert.ok(low.text.top > middle(low.shape)[1], "at the bottom: " + JSON.stringify(low));
+    assert.ok(Math.abs(low.shape.bottom - low.text.bottom) < 14, "at the bottom: " + JSON.stringify(low));
+    await page.keyboard.press("Escape");
+
+    await choose(2);
+    const side = await read();
+    assert.ok(side.text.height > side.text.width * 2, "sideways: " + JSON.stringify(side));
+    for (const [i, at] of middle(side.field).entries()) {
+      assert.ok(Math.abs(at - middle(side.shape)[i]!) < 3, "over its shape: " + JSON.stringify(side));
+    }
+    // Turned to the right, a text begins at the right side of its shape.
+    assert.ok(middle(side.text)[0] > middle(side.shape)[0], "sideways: " + JSON.stringify(side));
+    await page.keyboard.press("Escape");
+
+    await choose(3);
+    const down = await read();
+    assert.ok(middle(down.text)[1] > middle(down.shape)[1], "upside down: " + JSON.stringify(down));
+    await page.keyboard.press("Escape");
+
+    // The outline and the field follow the box while it grows, and no handle is on a letter.
+    await choose(0);
+    const small = await read();
+    const height = await num(page, box, "data-shape-h");
+    await page.keyboard.press("End");
+    for (const word of ["one", "two", "three"]) {
+      await page.keyboard.press("Enter");
+      await page.keyboard.type(word);
+    }
+    await page.waitForFunction(
+      ([sel, was]) => Number(document.querySelector(sel as string)?.getAttribute("data-shape-h")) > (was as number) + 60,
+      [box, height] as const);
+    await page.waitForFunction(sel => {
+      const field = document.querySelector(".scene-text")!.getBoundingClientRect();
+      const shape = document.querySelector(sel)!.getBoundingClientRect();
+      return Math.abs(field.height - shape.height) < 4 && Math.abs(field.top - shape.top) < 4;
+    }, box);
+    assert.ok(await page.locator("#sceneText:focus").count(), "it is still being typed");
+    const tall = await read();
+    assert.ok(tall.shape.height > small.shape.height + 30, JSON.stringify([small.shape, tall.shape]));
+    assert.equal(tall.handles.length, 8);
+    for (const handle of tall.handles) {
+      const { shape } = tall;
+      assert.ok(
+        handle.right <= shape.left || handle.left >= shape.right || handle.bottom <= shape.top || handle.top >= shape.bottom,
+        "a handle covers the text: " + JSON.stringify([handle, shape]));
+    }
+    await page.keyboard.press("Escape");
+    await page.locator("#shara2e7Undo:enabled").click();
+    await waitNum(page, box, "data-shape-h", height);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a deck that loses its macros is saved only after a yes, asked once, in both languages", async t => {
+    const { page, errors, load } = await openNotes(t);
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const asked: string[] = [];
+    let answer = false;
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return answer ? dialog.accept() : dialog.dismiss();
+    });
+    // notes.pptx loses nothing, and nothing is asked.
+    await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    assert.deepEqual(asked, []);
+    await closeDoc(page);
+    await load(macrosPptx);
+    downloads = 0;
+    const no = async (word: RegExp) => {
+      const count = asked.length;
+      await Promise.all([page.waitForEvent("dialog"), page.locator("#btnSaveTop").click()]);
+      assert.equal(asked.length, count + 1);
+      assert.match(asked.at(-1)!, word);
+    };
+    await no(/• Macros/);
+    await page.locator("#langToggle").click();
+    await page.locator('html[lang="ar"]').waitFor();
+    await no(/• وحدات الماكرو/);
+    assert.equal(downloads, 0, "a no saves nothing");
+    // The deck is still open and can be edited.
+    await typeOver(page, "after the no");
+    await page.keyboard.press("Escape");
+    answer = true;
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      return readDownload(file);
+    };
+    const saved = await save();
+    assert.equal(asked.length, 3);
+    assert.ok(!saved.includes("vbaProject"), "the file is without the macros");
+    // What was agreed to is not asked again, and another deck is asked about anew.
+    await save();
+    assert.equal(asked.length, 3);
+    await closeDoc(page);
+    await load(macrosPptx);
+    await save();
+    assert.equal(asked.length, 4);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " bold text on a slide has more ink than regular text, in Latin and Arabic", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await boldHasMoreInk(page, SCENE.list, SCENE.box);
+    // The field uses the same bold font, not a made-up one.
+    await page.locator(SCENE.list).nth(1).click();
+    await openText(page);
+    await page.waitForFunction(() => ["400", "700", "400 700"].every(weight =>
+      [...document.fonts].some(f => f.family.includes("Maktab") && f.status === "loaded" && f.weight.replace("normal", "400").replace(/^bold$/, "700") === weight)));
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the next slide is always shown to the presenter, or said to be loading", async t => {
+    const { page, errors } = await openNotes(t);
+    const release = await holdWorker(page);
+    await page.locator("#shara2e7PresentBtn").click();
+    await page.locator("#presenterConsole").waitFor();
+    const next = page.locator("#presenterNextCanvas");
+    const loading = page.locator("#presenterNextLoading");
+    await loading.waitFor();
+    assert.match((await loading.textContent())!, /Loading/);
+    assert.ok(await next.isHidden(), "no picture of another slide");
+    assert.ok(await release() > 0);
+    await nextSlideIsShown(page);
+    assert.ok(await loading.isHidden());
+    const first = await next.getAttribute("data-slide");
+    // Forth and back, faster than slides are drawn.
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press("PageDown");
+      await page.keyboard.press("PageUp");
+    }
+    await nextSlideIsShown(page);
+    assert.equal(await next.getAttribute("data-slide"), first);
+    // After the last slide there is none.
+    await page.keyboard.press("End");
+    await page.locator("#presenterEndOfShow").waitFor();
+    assert.ok(await next.isHidden() && await loading.isHidden());
+    await page.keyboard.press("Home");
+    await nextSlideIsShown(page);
+    assert.deepEqual(errors, []);
   });
 }

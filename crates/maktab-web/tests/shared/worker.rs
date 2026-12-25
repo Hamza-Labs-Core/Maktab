@@ -91,6 +91,9 @@ pub(crate) struct Rig {
     /// How many frames were drawn when the shell was told that a left text is on the page.
     pub(crate) text_drawn: Vec<usize>,
     pub(crate) faces: Vec<(FaceFamily, Vec<u8>)>,
+    pub(crate) bold_faces: Vec<(FaceFamily, Vec<u8>)>,
+    /// The pack with the bold font. Without it a request for it fails.
+    pub(crate) weights: Option<BuiltPack>,
 }
 
 impl Rig {
@@ -135,6 +138,8 @@ impl Rig {
             slide_failed: Vec::new(),
             text_drawn: Vec::new(),
             faces: Vec::new(),
+            bold_faces: Vec::new(),
+            weights: None,
         }
     }
 
@@ -192,7 +197,15 @@ impl Rig {
                 } => self.watches.push((generation, request, ms)),
                 HostAction::LoadPack(id) => {
                     self.pack_requests.push(id);
-                    if self.auto_fonts {
+                    if id == PackId::Weights {
+                        queue.extend(match &self.weights {
+                            Some(pack) => {
+                                let bytes: Rc<[u8]> = pack.compressed.clone().into();
+                                self.sup.pack_loaded(id, bytes)
+                            }
+                            None => self.sup.pack_failed(id, WebErrorCode::Unsupported),
+                        });
+                    } else if self.auto_fonts {
                         let bytes: Rc<[u8]> = self.base.compressed.clone().into();
                         queue.extend(self.sup.pack_loaded(id, bytes));
                     }
@@ -214,6 +227,10 @@ impl Rig {
                 },
                 HostAction::SceneFace(family) => match payload.take() {
                     Some(Payload::Bytes(bytes)) => self.faces.push((family, bytes)),
+                    other => panic!("a font without bytes: {other:?}"),
+                },
+                HostAction::SceneBoldFace(family) => match payload.take() {
+                    Some(Payload::Bytes(bytes)) => self.bold_faces.push((family, bytes)),
                     other => panic!("a font without bytes: {other:?}"),
                 },
                 HostAction::SceneTextDrawn => self.text_drawn.push(self.drawn.len()),
@@ -252,6 +269,7 @@ impl Rig {
                 | HostAction::SceneSlideDetail { .. }
                 | HostAction::SceneHit(_)
                 | HostAction::SceneTextStyle(_)
+                | HostAction::SceneLosses { .. }
                 | HostAction::DrawSlideFrame { .. } => {}
             }
         }

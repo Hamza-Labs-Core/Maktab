@@ -6,8 +6,8 @@ pub mod presenter;
 pub mod slides;
 
 use crate::scene::{
-    take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText, Refusal, ResizeHandle,
-    SentEdits, SnapGuide, TextDraft, WaitingText,
+    hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
+    LeftText, Refusal, ResizeHandle, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
 use maktab_protocol::web::scene::{
     DeckSummary, PresentState, SceneAngle, SceneOp, ScenePoint, SceneRect, SceneTarget,
@@ -40,6 +40,8 @@ pub struct Shara2e7EditorState {
     /// Text edits on their way: the revision that has all of them.
     text_sent_rev: Option<u32>,
     pub simplified_copy_acknowledged: bool,
+    /// What the user agreed to lose in the saved file, one a line. Asked once.
+    pub accepted_losses: String,
     pub worker_restarted_notice: bool,
     pub presenter: PresenterController,
     /// Edits on their way, already shown.
@@ -82,6 +84,7 @@ impl Default for Shara2e7EditorState {
             in_notes: false,
             text_sent_rev: None,
             simplified_copy_acknowledged: false,
+            accepted_losses: String::new(),
             worker_restarted_notice: false,
             presenter: PresenterController::default(),
             sent: SentEdits::default(),
@@ -119,6 +122,43 @@ impl Shara2e7EditorState {
             self.active_slide?
         };
         self.active_detail.as_ref().filter(|d| d.id == target_id)
+    }
+
+    /// The shape a press at `point` takes, with its slide: the topmost one there. On the
+    /// frame of the selection (`on_frame`), which is wider than the shape, the selected
+    /// one is taken where no other is but what it lies on, such as a card, and all along its
+    /// own border while its text is open. A line is taken within `reach` of it.
+    pub fn target_at(&self, point: ScenePoint, reach: f32, on_frame: bool) -> Option<(u64, u64)> {
+        let detail = self
+            .active_slide_detail()
+            .filter(|_| self.can_edit_slide_text())?;
+        let own = self.selected_shape_summary().filter(|_| on_frame);
+        let typing = own.filter(|sh| {
+            self.shape_text.open && hit_test_rotated_rect(point, sh.bounds, sh.angle.degrees())
+        });
+        // Of the two, the first in the list lies behind.
+        let carries_own = |hit: &u64| {
+            own.is_some_and(|own| {
+                let mut shapes = detail.shapes.iter();
+                shapes
+                    .find(|sh| sh.id == own.id || sh.id == *hit)
+                    .is_some_and(|sh| {
+                        sh.id != own.id
+                            && sh.line.is_none()
+                            && surrounds(
+                                (sh.bounds, sh.angle.degrees()),
+                                (own.bounds, own.angle.degrees()),
+                            )
+                    })
+            })
+        };
+        let shape = typing
+            .map(|sh| sh.id)
+            .or_else(|| {
+                slides::hit_test_slide_shape(detail, point, reach).filter(|hit| !carries_own(hit))
+            })
+            .or(own.map(|sh| sh.id))?;
+        Some((detail.id, shape))
     }
 
     pub fn selected_shape_summary(&self) -> Option<&SlideShapeSummary> {
@@ -322,11 +362,19 @@ impl Shara2e7EditorState {
         self.back.iter().map(name).collect()
     }
 
-    /// Give up the texts that cannot be shown, because their slides cannot be loaded.
-    pub fn drop_stuck_texts(&mut self) {
+    /// The texts that cannot be shown, because their slides cannot be loaded.
+    pub fn stuck_texts(&self) -> Vec<LeftText> {
+        let mut texts = self.back.clone();
+        texts.retain(|back| self.failed.contains(&slide_of(back.place)));
+        texts
+    }
+
+    /// Give up the texts in `named`. One that can be shown again by now is kept, and so
+    /// is one the user was not asked about.
+    pub fn drop_stuck_texts(&mut self, named: &[LeftText]) {
         let failed = &self.failed;
         self.back
-            .retain(|back| !failed.contains(&slide_of(back.place)));
+            .retain(|back| !(named.contains(back) && failed.contains(&slide_of(back.place))));
     }
 
     /// Nothing is taken from under the hands of the user: the caret is in no text, none
@@ -824,7 +872,16 @@ impl Shara2e7EditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
-        let rev = self.expected_rev();
+        let shape = self.active_slide_detail().and_then(|d| {
+            d.shapes
+                .iter()
+                .find(|sh| gesture.target.semantic_id() == sh.id)
+        });
+        let rev = if shape.is_some_and(|sh| gesture.finds(sh.bounds, sh.angle.degrees())) {
+            gesture.base_rev
+        } else {
+            self.expected_rev()
+        };
         gesture.finish(rev)
     }
 

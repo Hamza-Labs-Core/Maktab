@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { BROWSER_HEADERS, WEBSITE_URL, checkShell, checkWebsite } from "../scripts/check-live.ts";
 import { minifyCss, stageRelease } from "../scripts/stage-release.ts";
-import { BASE_FACES, sealPack } from "../scripts/build-pack.ts";
+import { BASE_FACES, sealPack, WEIGHTS_FACES } from "../scripts/build-pack.ts";
 import { brotliDecompressSync } from "node:zlib";
 import { stagedLauncher } from "../../../tests/web/measure-transfer.ts";
 import { describe, it } from "node:test";
@@ -462,7 +462,9 @@ it("builds font pack containers with the exact layout the worker parses and veri
   // The Base pack is exactly the two regular faces office layout depends on.
   assert.deepEqual(BASE_FACES.map(face => [face.family, face.weight, face.italic]),
     [["Carlito", 400, false], ["Noto Naskh Arabic", 400, false]]);
-  for (const face of BASE_FACES) assert.match(face.sha256, /^[0-9a-f]{64}$/);
+  // Bold Arabic is in the Base pack: that font is variable.
+  assert.deepEqual(WEIGHTS_FACES.map(face => [face.family, face.weight, face.italic]), [["Carlito", 700, false]]);
+  for (const face of [...BASE_FACES, ...WEIGHTS_FACES]) assert.match(face.sha256, /^[0-9a-f]{64}$/);
 });
 
 it("stages lazy engine workers and packs outside the launcher and pins every module", () => {

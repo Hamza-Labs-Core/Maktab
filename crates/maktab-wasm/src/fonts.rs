@@ -155,6 +155,20 @@ impl FontStore {
         self.packs.iter().flat_map(|(_, _, faces)| faces.iter())
     }
 
+    /// What the text engine is to know: every face, and Arabic in bold. The Arabic face
+    /// is a variable font, and the engine sets it to the weight it is registered with.
+    pub fn engine_faces(&self) -> impl Iterator<Item = (&Face, u16)> {
+        let naskh = |face: &&Face| face.family == FaceFamily::NotoNaskhArabic && !face.italic;
+        let has_bold = self.faces().any(|face| naskh(&face) && face.weight >= 600);
+        let bold = self
+            .faces()
+            .find(|face| naskh(face) && face.weight == 400)
+            .filter(|_| !has_bold);
+        self.faces()
+            .map(|face| (face, face.weight))
+            .chain(bold.map(|face| (face, 700)))
+    }
+
     /// First installed face that maps this character. Base faces are searched first.
     pub fn glyph(&self, ch: char) -> Option<Glyph> {
         self.faces().find_map(|face| face.glyph(ch))
