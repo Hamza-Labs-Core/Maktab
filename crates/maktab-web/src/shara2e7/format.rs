@@ -71,14 +71,13 @@ pub enum Field {
 
 impl Field {
     /// The controls for a shape on a slide.
-    pub const SLIDE: [Self; 7] = [
+    pub const SLIDE: [Self; 6] = [
         Self::Size,
         Self::Font,
         Self::ArabicFont,
         Self::Color,
         Self::Fill,
         Self::Outline,
-        Self::LineWidth,
     ];
     /// The controls for a shape or a connector of a diagram.
     pub const DIAGRAM: [Self; 6] = [
@@ -126,17 +125,7 @@ impl Field {
             Self::Color => hex(look.color.unwrap_or(NO_COLOR)),
             Self::Fill => hex(look.fill.unwrap_or(NO_FILL)),
             Self::Outline => hex(look.outline.unwrap_or(NEW_OUTLINE)),
-            Self::LineWidth if look.outline.is_none() => String::new(),
             Self::LineWidth => decimal(look.outline_width, 2),
-        }
-    }
-
-    /// The control can change a shape on a slide that looks like `look`.
-    pub fn is_for_shape(self, look: &Look, is_line: bool) -> bool {
-        match self {
-            Self::Fill => !is_line,
-            Self::LineWidth => look.outline_takes_width(),
-            _ => true,
         }
     }
 
@@ -387,7 +376,6 @@ mod tests {
             fill_kind: None,
             outline: Some([16, 0, 0]),
             outline_width: 113,
-            outline_own: true,
         }
     }
 
@@ -397,7 +385,7 @@ mod tests {
         let values = Field::SLIDE.map(|field| field.value(&look));
         assert_eq!(
             values,
-            ["18.5", "", "Amiri", "#0102ff", "#fefefe", "#100000", "1.13"]
+            ["18.5", "", "Amiri", "#0102ff", "#fefefe", "#100000"]
         );
         for (field, value) in Field::SLIDE.into_iter().zip(&values) {
             match field.change(value).expect("a value of its own") {
@@ -405,20 +393,6 @@ mod tests {
                 change => assert_eq!(look.with(&change), look, "{field:?}"),
             }
         }
-        // A shape without an outline has no width of one, and one of a style keeps its own.
-        let on = |look: &Look| Field::SLIDE.map(|field| field.is_for_shape(look, false));
-        assert_eq!(on(&look), [true; 7]);
-        let bare = look.with(&LookChange::Outline(None));
-        assert_eq!(Field::LineWidth.value(&bare), "");
-        let styled = Look {
-            outline_own: false,
-            ..look.clone()
-        };
-        assert_eq!(Field::LineWidth.value(&styled), "1.13");
-        for look in [bare, styled] {
-            assert_eq!(on(&look), [true, true, true, true, true, true, false]);
-        }
-        assert!(!Field::Fill.is_for_shape(&look, true));
         let mixed = Look {
             sizes: true,
             font: None,

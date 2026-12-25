@@ -1905,7 +1905,6 @@ for (const engine of [chromium, firefox, webkit]) {
       [() => press("shapeAlignRight"), "shapeAlignRight", "aria-pressed", "false", "true"],
       [() => paint("shapeFill", "#fff0c0"), "shapeFill", "value", "#eef2ff", "#fff0c0"],
       [() => paint("shapeOutline", "#0050c0"), "shapeOutline", "value", "#1c2026", "#0050c0"],
-      [() => type("shapeLineWidth", "٢٫٢٥"), "shapeLineWidth", "value", "1.13", "2.25"],
     ];
     choices[8]![3] = await page.locator("#shapeTextColor").inputValue();
     for (const [choose, id, attr, before, after] of choices) {
@@ -1991,7 +1990,7 @@ for (const engine of [chromium, firefox, webkit]) {
       ["shapeBold", "aria-pressed", "true"], ["shapeItalic", "aria-pressed", "true"],
       ["shapeUnderline", "aria-pressed", "false"], ["shapeTextColor", "value", "#a00020"],
       ["shapeAlignLeft", "aria-pressed", "true"], ["shapeFill", "value", "#fff0c0"],
-      ["shapeOutline", "value", "#0050c0"], ["shapeLineWidth", "value", "2.25"],
+      ["shapeOutline", "value", "#0050c0"],
     ] as const) await holds(id, attr, want);
     assert.deepEqual(errors, []);
   });
@@ -2039,15 +2038,9 @@ for (const engine of [chromium, firefox, webkit]) {
         await pick(i);
         await page.locator("#shapeFillState").getByText(say[key], { exact: true }).waitFor();
       }
-      // The shape with a thin outline is selected: both of its values can change.
+      // The shape with a thin outline is selected.
       assert.equal(await page.locator("#shapeOutlineState").innerText(), "");
       assert.ok(await page.locator("#shapeOutline").isEnabled(), "a thin outline takes a color");
-      assert.ok(await page.locator("#shapeLineWidth").isEnabled(), "and a width");
-      await shows(page, "shapeLineWidth", "0.25");
-      // One without an outline has no width to change.
-      await pick(0);
-      await shows(page, "shapeLineWidth", "");
-      assert.ok(await page.locator("#shapeLineWidth").isDisabled());
     }
 
     // A color takes the place of the gradient, nothing takes the place of the picture, and
@@ -2099,105 +2092,36 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.evaluate(() => document.documentElement.lang) === lang
       || await page.locator(`#langToggle[data-lang="${lang}"]`).click();
     await page.locator(`html[lang="${lang}"]`).waitFor();
-    return JSON.parse(readFileSync(`crates/maktab-web/locales/${lang}.json`, "utf8")) as Record<string, string>;
-  };
-  const typeWidth = async (page: Page, text: string) => {
-    await page.locator("#shapeLineWidth").click();
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.type(text);
-    await page.keyboard.press("Enter");
-  };
-  const paintOutline = async (page: Page, color: string) => {
-    await page.locator("#shapeOutline").fill(color);
-    await page.locator("#shapeOutline").dispatchEvent("change");
   };
 
-  test(name + " a new width or a new color of an outline keeps everything else of it in the saved file, in both languages", async t => {
+  test(name + " a new color of an outline keeps everything else of it in the saved file, in both languages", async t => {
     const { page, errors } = await openNotes(t, fillsPptx);
-    for (const [lang, typed] of [["ar", "٤٫٥"], ["en", "4.5"]] as const) {
-      const say = await inLanguage(page, lang);
-      assert.equal(await page.locator("#shapeLineWidthLabel").innerText(), say.shapeLineWidth);
-      // [which, its name in the file, its width as shown and as saved]
-      for (const [i, named, shown, width] of [[4, "None", "0.25", "3175"], [3, "Plain", "3", "38100"]] as const) {
+    const undone = async (id: string, rev: number, value: string) => {
+      await page.locator(`#${id}:enabled`).click();
+      await isRev(page, rev);
+      await shows(page, "shapeOutline", value);
+    };
+    for (const lang of ["ar", "en"] as const) {
+      await inLanguage(page, lang);
+      // [which, its name in the file, its width as saved]
+      for (const [i, named, width] of [[4, "None", "3175"], [3, "Plain", "38100"]] as const) {
         await pickShape(page, i);
-        await shows(page, "shapeLineWidth", shown);
+        await shows(page, "shapeOutline", "#2563eb");
         const was = await savedOutline(page, named);
         assert.ok(was.includes(`w="${width}"`) && was.includes('schemeClr val="accent1"') && was.includes("prstDash"), was);
-        for (const [change, id, before, after, wanted] of [
-          [() => typeWidth(page, typed), "shapeLineWidth", shown, "4.5", was.replace(`w="${width}"`, 'w="57150"')],
-          [() => paintOutline(page, "#c80028"), "shapeOutline", "#2563eb", "#c80028",
-            was.replace('schemeClr val="accent1"', 'srgbClr val="C80028"')],
-        ] as const) {
-          assert.notEqual(wanted, was);
-          await shows(page, id, before);
-          const rev = await deckRev(page);
-          await change();
-          await isRev(page, rev + 1);
-          await shows(page, id, after);
-          assert.equal(await savedOutline(page, named), wanted);
-          await page.locator("#shara2e7Undo:enabled").click();
-          await isRev(page, rev + 2);
-          await shows(page, id, before);
-          assert.equal(await savedOutline(page, named), was);
-          await page.locator("#shara2e7Redo:enabled").click();
-          await isRev(page, rev + 3);
-          await shows(page, id, after);
-          assert.equal(await savedOutline(page, named), wanted);
-          await page.locator("#shara2e7Undo:enabled").click();
-          await isRev(page, rev + 4);
-          await shows(page, id, before);
-        }
-      }
-      // A width that means nothing is refused in words.
-      const rev = await deckRev(page);
-      await typeWidth(page, "0");
-      const words = say.shapeLineWidthWrong!.replace("{from}", "0.1").replace("{to}", "64");
-      await page.getByText(words).first().waitFor({ state: "attached" });
-      await shows(page, "shapeLineWidth", "3");
-      assert.equal(await deckRev(page), rev);
-    }
-    assert.deepEqual(errors, []);
-  });
-
-  test(name + " an outline of the style or the layout keeps the color of the theme until it gets its own, in both languages", async t => {
-    const { page, errors } = await openNotes(t, outlinesPptx);
-    const field = page.locator("#shapeLineWidth");
-    const note = page.locator("#shapeLookNote");
-    for (const lang of ["ar", "en"] as const) {
-      const say = await inLanguage(page, lang);
-      for (const [i, named, width] of [[0, "Styled", "0.75"], [1, "Placeholder", "3"], [2, "Grouped", "0.75"]] as const) {
-        await pickShape(page, i);
-        await note.getByText(say.shapeOutlineStyled!, { exact: true }).waitFor();
-        await shows(page, "shapeLineWidth", width);
-        await shows(page, "shapeOutline", "#f97316");
-        assert.ok(await field.isDisabled(), named);
-        assert.equal(await savedOutline(page, named), "", "the outline is that of the theme");
+        const wanted = was.replace('schemeClr val="accent1"', 'srgbClr val="C80028"');
         const rev = await deckRev(page);
-        await paintOutline(page, "#c80028");
+        await page.locator("#shapeOutline").fill("#c80028");
+        await page.locator("#shapeOutline").dispatchEvent("change");
         await isRev(page, rev + 1);
-        await note.waitFor({ state: "hidden" });
-        await page.locator("#shapeLineWidth:enabled").waitFor();
-        await typeWidth(page, "4.5");
-        await isRev(page, rev + 2);
-        const saved = await savedOutline(page, named);
-        assert.ok(saved.includes('w="57150"') && saved.includes('srgbClr val="C80028"'), saved);
-        for (const n of [3, 4]) {
-          await page.locator("#shara2e7Undo:enabled").click();
-          await isRev(page, rev + n);
-        }
-        await note.getByText(say.shapeOutlineStyled!, { exact: true }).waitFor();
-        assert.ok(await field.isDisabled(), named);
-        assert.equal(await savedOutline(page, named), "");
+        await shows(page, "shapeOutline", "#c80028");
+        assert.equal(await savedOutline(page, named), wanted);
+        await undone("shara2e7Undo", rev + 2, "#2563eb");
+        assert.equal(await savedOutline(page, named), was);
+        await undone("shara2e7Redo", rev + 3, "#c80028");
+        assert.equal(await savedOutline(page, named), wanted);
+        await undone("shara2e7Undo", rev + 4, "#2563eb");
       }
-      // One of its own in the same group, and one with a style behind it.
-      for (const i of [3, 5]) {
-        await pickShape(page, i);
-        await shows(page, "shapeLineWidth", "1");
-        assert.ok(await field.isEnabled() && await note.isHidden());
-      }
-      // A connector has no controls for its line yet.
-      await pickShape(page, 4);
-      assert.ok(await field.isDisabled() && await page.locator("#shapeOutline").isDisabled() && await note.isHidden());
     }
     assert.deepEqual(errors, []);
   });

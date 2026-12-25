@@ -188,12 +188,6 @@ impl Shara2e7EditorState {
         self.can_edit_slide_text() && self.selected_shape_summary().is_some_and(|sh| sh.editable)
     }
 
-    /// The selected object is drawn as a line.
-    pub fn selected_is_line(&self) -> bool {
-        self.selected_shape_summary()
-            .is_some_and(|sh| sh.line.is_some())
-    }
-
     /// How the selected shape looks, when that can be changed.
     pub fn selected_look(&self) -> Option<&Look> {
         let shape = self.selected_shape_summary();

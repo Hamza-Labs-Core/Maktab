@@ -784,10 +784,8 @@ fn every_choice_of_a_look_is_one_undo_step_and_is_saved() {
         (LookChange::Side(TextSide::Right), true),
         (LookChange::Fill(None), true),
         (LookChange::Fill(Some([240, 220, 10])), true),
-        (LookChange::LineWidth(450), true),
         (LookChange::Outline(None), true),
         (LookChange::Outline(Some([0, 90, 200])), true),
-        (LookChange::LineWidth(225), true),
     ] {
         let before = slide_pixels(&mut h, slide, false);
         let next = look.with(&change);
@@ -1008,14 +1006,15 @@ fn line_of<'a>(slide: &'a str, name: &str) -> &'a str {
     &rest[..rest.find("</a:ln>").unwrap()]
 }
 
-/// Another width or another colour alone leaves the rest of an outline in the file: the other
-/// one of the two, its dashes and its ends. That holds for a thin outline and for a line too.
-/// Undo brings the old outline back as it was, and Redo the new one.
+/// Another colour alone leaves the rest of an outline in the file: how wide it is, its dashes
+/// and its ends. That holds for a thin outline and for a line too. Undo brings the old outline
+/// back as it was, and Redo the new one.
 #[test]
-fn a_new_width_or_color_of_an_outline_keeps_everything_else() {
+fn a_new_outline_color_keeps_everything_else() {
     let (mut h, slide) = editing("fills.pptx");
     let shapes = h.slide_detail(slide).shapes;
     let start = saved_slide(&mut h);
+    let color = LookChange::Outline(Some([200, 0, 40]));
     let mut id = 1;
     let mut apply = |h: &mut Shara2e7Harness, op| {
         id += 1;
@@ -1027,127 +1026,28 @@ fn a_new_width_or_color_of_an_outline_keeps_everything_else() {
         (5, "Bracket", "38100"),
     ] {
         let look = shapes[n].look.clone().unwrap();
-        assert!(look.outline_takes_width(), "{name}");
         let was = line_of(&start, name);
-        let wide = was.replace(&format!("w=\"{width}\""), "w=\"57150\"");
+        for kept in [&format!("w=\"{width}\""), "prstDash val=\"dash\""] {
+            assert!(was.contains(kept), "{kept}: {was}");
+        }
         let red = was.replace("schemeClr val=\"accent1\"", "srgbClr val=\"C80028\"");
-        assert!(wide != was && red != was, "{was}");
-        for (change, wanted) in [
-            (LookChange::LineWidth(450), wide),
-            (LookChange::Outline(Some([200, 0, 40])), red),
-        ] {
-            let seen = slide_pixels(&mut h, slide, false);
-            apply(&mut h, format(slide, shapes[n].id, change.clone()));
-            let now = h.slide_detail(slide).shapes[n].look.clone().unwrap();
-            assert_eq!(now, look.with(&change), "{name} {change:?}");
-            assert_eq!(line_of(&saved_slide(&mut h), name), wanted, "{change:?}");
-            assert_ne!(slide_pixels(&mut h, slide, false), seen, "{name}");
-            apply(&mut h, SceneOp::Undo);
-            assert_eq!(h.slide_detail(slide).shapes, shapes);
-            assert_eq!(line_of(&saved_slide(&mut h), name), was);
-            apply(&mut h, SceneOp::Redo);
-            assert_eq!(line_of(&saved_slide(&mut h), name), wanted, "{change:?}");
-            apply(&mut h, SceneOp::Undo);
-        }
+        assert_ne!(red, was);
+        let seen = slide_pixels(&mut h, slide, false);
+        apply(&mut h, format(slide, shapes[n].id, color.clone()));
+        let now = h.slide_detail(slide).shapes[n].look.clone().unwrap();
+        assert_eq!(now, look.with(&color), "{name}");
+        assert_eq!(line_of(&saved_slide(&mut h), name), red);
+        assert_ne!(slide_pixels(&mut h, slide, false), seen, "{name}");
+        apply(&mut h, SceneOp::Undo);
+        assert_eq!(h.slide_detail(slide).shapes, shapes);
+        assert_eq!(line_of(&saved_slide(&mut h), name), was);
+        apply(&mut h, SceneOp::Redo);
+        assert_eq!(line_of(&saved_slide(&mut h), name), red);
+        apply(&mut h, SceneOp::Undo);
     }
-    // The width it has is no change, so the file keeps its exact one.
-    let state = apply(&mut h, SceneOp::Redo);
-    let same = format(slide, shapes[4].id, LookChange::LineWidth(25));
-    assert_eq!(apply(&mut h, same), state);
-    assert!(line_of(&saved_slide(&mut h), "None").contains("w=\"3175\""));
-}
-
-/// An outline that is only that of the style or the layout: for a new width alone the engine
-/// would write the colour of the theme as a fixed one. So the width is refused, the file keeps
-/// the outline of the style, and a colour a person chooses makes it one of its own.
-#[test]
-fn an_outline_of_the_style_or_the_layout_keeps_the_color_of_the_theme() {
-    let (mut h, slide) = editing("styled-outlines.pptx");
-    let shapes = h.slide_detail(slide).shapes;
-    let own: Vec<_> = shapes
-        .iter()
-        .map(|shape| {
-            let look = shape.look.as_ref();
-            look.map(|look| (look.outline.is_some(), look.outline_own))
-        })
-        .collect();
-    // The style, the layout, one in a group, one of its own in the same group, a connector,
-    // and one of its own with a style behind it.
-    let styled = Some((true, false));
-    let of_its_own = Some((true, true));
-    assert_eq!(
-        own,
-        [styled, styled, styled, of_its_own, None, of_its_own],
-        "{shapes:?}"
-    );
-    let names = ["Styled", "Placeholder", "Grouped", "Grouped own"];
-    let mut id = 1;
-    let mut apply = |h: &mut Shara2e7Harness, op| {
-        id += 1;
-        h.apply(id, op)
-    };
-    let width = LookChange::LineWidth(450);
-    for (shape, name) in shapes.iter().zip(names).take(3) {
-        assert!(matches!(
-            apply(&mut h, format(slide, shape.id, width.clone())),
-            Reply::Failed {
-                code: WebErrorCode::Unsupported,
-                ..
-            }
-        ));
-        // An edit of something else writes the slide again, and the outline stays that of
-        // the style.
-        apply(&mut h, format(slide, shape.id, LookChange::Bold(true)));
-        assert_eq!(line_of(&saved_slide(&mut h), name), "", "{name}");
-        let color = LookChange::Outline(Some([200, 0, 40]));
-        apply(&mut h, format(slide, shape.id, color));
-        let reply = apply(&mut h, format(slide, shape.id, width.clone()));
-        assert!(matches!(reply, Reply::Applied { .. }), "{name}: {reply:?}");
-        let xml = saved_slide(&mut h);
-        let line = line_of(&xml, name);
-        assert!(
-            line.contains("w=\"57150\"") && line.contains("C80028"),
-            "{line}"
-        );
-        for _ in 0..2 {
-            apply(&mut h, SceneOp::Undo);
-        }
-        let look = h.slide_detail(slide).shapes;
-        let look = look.into_iter().find(|now| now.id == shape.id).unwrap();
-        assert!(!look.look.unwrap().outline_own, "{name}");
-    }
-    let xml = saved_slide(&mut h);
-    let reply = apply(&mut h, format(slide, shapes[3].id, width.clone()));
-    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
-    let was = line_of(&xml, names[3]);
-    let wide = was.replace("w=\"12700\"", "w=\"57150\"");
-    assert_ne!(was, wide);
-    assert_eq!(line_of(&saved_slide(&mut h), names[3]), wide);
-    // A connector is kept as it is.
-    assert!(matches!(
-        apply(&mut h, format(slide, shapes[4].id, width.clone())),
-        Reply::Failed {
-            code: WebErrorCode::Unsupported,
-            ..
-        }
-    ));
-    // In front of the others and on a copy of the slide, a shape is told as before.
-    let target = SceneTarget::Shape {
-        slide,
-        shape: shapes[0].id,
-    };
-    apply(&mut h, SceneOp::BringToFront { target });
-    apply(&mut h, SceneOp::DuplicateSlide { slide });
-    for slide in [slide, h.inspect().slides[1].id] {
-        let mut own: Vec<_> = h
-            .slide_detail(slide)
-            .shapes
-            .into_iter()
-            .map(|shape| shape.look.map(|look| look.outline_own))
-            .collect();
-        assert_eq!(own.pop(), Some(Some(false)));
-        let rest = [Some(false), Some(false), Some(true), None, Some(true)];
-        assert_eq!(own, rest);
+    let plain = line_of(&start, "Plain");
+    for kept in ["cap=\"rnd\"", "type=\"oval\"", "type=\"triangle\""] {
+        assert!(plain.contains(kept), "{kept}: {plain}");
     }
 }
 

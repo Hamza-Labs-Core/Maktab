@@ -79,12 +79,9 @@ impl Objects {
     /// What `field` holds for the selected objects, when it can change them.
     fn value(self, field: Field) -> Option<String> {
         match self {
-            Self::Deck(deck) => deck.with_untracked(|st| {
-                let is_line = st.selected_is_line();
-                let look = st.selected_look();
-                look.filter(|look| field.is_for_shape(look, is_line))
-                    .map(|look| field.value(look))
-            }),
+            Self::Deck(deck) => {
+                deck.with_untracked(|st| st.selected_look().map(|look| field.value(look)))
+            }
             Self::Diagram(diagram) => diagram.with_untracked(|st| {
                 let held = field.held(&st.looks());
                 (st.can_edit() && held.on).then_some(held.value)
@@ -381,12 +378,6 @@ impl Format {
         let _ = form.append_child(&self.row(d, bag, Field::Color));
         self.side_row(d, bag, &form);
         self.paint_rows(d, bag, &form);
-        let row = self.row(d, bag, Field::LineWidth);
-        if let Some(el) = row.query_selector("input").ok().flatten() {
-            attr(&el, "aria-describedby", "shapeLookNote");
-        }
-        let _ = form.append_child(&row);
-        let _ = form.append_child(&mk(d, "p", "shape-note", "shapeLookNote"));
         let _ = panel.append_child(&form);
     }
 
@@ -814,7 +805,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
     let by_id = |id: &str| d.get_element_by_id(id);
     let look = st.selected_look();
     let shape = st.selected_shape_summary();
-    let is_line = st.selected_is_line();
+    let is_line = shape.is_some_and(|sh| sh.line.is_some());
     let can_edit = st.can_edit_slide_text();
     if let Some(el) = by_id("shapeLook") {
         attr(&el, "aria-label", &s.shape_look);
@@ -829,8 +820,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             Field::ArabicFont => &s.shape_arabic_font,
             Field::Color => &s.shape_text_color,
             Field::Fill => &s.shape_fill,
-            Field::Outline => &s.shape_outline,
-            Field::LineWidth => &s.shape_line_width,
+            _ => &s.shape_outline,
         };
         name_field(d, &el, field, words);
         if !can_edit {
@@ -841,7 +831,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
         // A value that is being typed is left alone, also when an object without a look is
         // selected: its shape gets it when it is done.
         let typing = el.has_attribute(BEGUN);
-        let off = look.is_none_or(|look| !field.is_for_shape(look, is_line));
+        let off = look.is_none() || (field == Field::Fill && is_line);
         set_flag(&el, "disabled", off && !typing);
         if field.is_list() && !typing {
             slide_fonts(d, &el, field == Field::ArabicFont, look, s);
@@ -896,10 +886,5 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             .unwrap_or_default();
         set_flag(&note, "hidden", words.is_empty());
         set_text(&note, &words);
-    }
-    if let Some(note) = by_id("shapeLookNote") {
-        let styled = look.is_some_and(|look| look.outline.is_some() && !look.outline_own);
-        set_flag(&note, "hidden", !styled);
-        set_text(&note, if styled { &s.shape_outline_styled } else { "" });
     }
 }

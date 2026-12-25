@@ -2224,7 +2224,6 @@ mod tests {
             fill_kind: Some(crate::web::look::FillKind::Gradient),
             outline: None,
             outline_width: 0,
-            outline_own: false,
         };
         let mut now = look.clone();
         for change in [
@@ -2239,8 +2238,6 @@ mod tests {
             LookChange::Fill(None),
             LookChange::Fill(Some([9, 8, 7])),
             LookChange::Outline(Some([4, 5, 6])),
-            LookChange::LineWidth(10),
-            LookChange::LineWidth(6_400),
             LookChange::Outline(None),
             LookChange::Font(String::new()),
             LookChange::Size(40),
@@ -2256,27 +2253,18 @@ mod tests {
             now = next;
         }
         assert_eq!((now.size, now.sizes, now.fill_kind), (40, false, None));
-        for change in [LookChange::Dashed(true), LookChange::Dashed(false)] {
+        for change in [
+            LookChange::LineWidth(10),
+            LookChange::LineWidth(6_400),
+            LookChange::Dashed(true),
+            LookChange::Dashed(false),
+        ] {
             assert_eq!(
                 roundtrip_request(request(change.clone())),
                 request(change.clone())
             );
             assert_eq!(now.with(&change), now, "not on a slide");
         }
-        // Without an outline, and with one that is only that of its style, there is no width
-        // to change. Another colour makes it one of its own, and the same one does not.
-        let width = LookChange::LineWidth(300);
-        assert_eq!(now.with(&width), now);
-        let styled = Look {
-            outline: Some([4, 5, 6]),
-            outline_width: 75,
-            ..now.clone()
-        };
-        assert_eq!(styled.with(&width), styled);
-        assert_eq!(styled.with(&LookChange::Outline(Some([4, 5, 6]))), styled);
-        let own = styled.with(&LookChange::Outline(Some([7, 5, 6])));
-        assert_eq!((own.outline_width, own.outline_own), (75, true));
-        assert_eq!(own.with(&width).outline_width, 300);
         for larger in [true, false] {
             let step = LookChange::SizeStep(larger);
             assert_eq!(roundtrip_request(request(step.clone())), request(step));
@@ -2325,7 +2313,7 @@ mod tests {
                 shape(None),
                 SlideShapeSummary {
                     name: None,
-                    ..shape(Some(own))
+                    ..shape(Some(now))
                 },
             ],
         }));
