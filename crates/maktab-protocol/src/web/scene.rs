@@ -1103,6 +1103,8 @@ pub enum SceneRequest {
     /// The regular font of this family, as the engine draws with it. The shell shows
     /// text being typed in the same letters. Answered with the bytes of the font file.
     Face(FaceFamily),
+    /// The same, in bold.
+    BoldFace(FaceFamily),
     /// What the opened file has that a save as it is now leaves out, in Arabic with `rtl`.
     Losses {
         rtl: bool,
@@ -1161,6 +1163,10 @@ impl SceneRequest {
                 w.u8(7);
                 w.u8(family.wire());
             }
+            Self::BoldFace(family) => {
+                w.u8(9);
+                w.u8(family.wire());
+            }
             Self::Losses { rtl } => {
                 w.u8(8);
                 w.bool(*rtl);
@@ -1214,6 +1220,7 @@ impl SceneRequest {
             6 => Self::EditText(read_opt_target(r)?),
             7 => Self::Face(FaceFamily::from_wire(r.u8()?)?),
             8 => Self::Losses { rtl: r.bool()? },
+            9 => Self::BoldFace(FaceFamily::from_wire(r.u8()?)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -2194,8 +2201,10 @@ mod tests {
             assert_eq!(roundtrip_request(request.clone()), request);
         }
         for family in FaceFamily::ALL {
-            let request = Request::Scene(SceneRequest::Face(family));
-            assert_eq!(roundtrip_request(request.clone()), request);
+            for face in [SceneRequest::Face(family), SceneRequest::BoldFace(family)] {
+                let request = Request::Scene(face);
+                assert_eq!(roundtrip_request(request.clone()), request);
+            }
         }
         let bounds = SceneRect::new(10.0, 20.0, 300.0, 40.0).unwrap();
         let angle = SceneAngle::new(30.0).unwrap();

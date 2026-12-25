@@ -240,6 +240,7 @@ impl PdfRig {
                     | HostAction::SceneTextDrawn
                     | HostAction::SceneLosses { .. }
                     | HostAction::SceneFace(_)
+                    | HostAction::SceneBoldFace(_)
                     | HostAction::DrawSlideFrame { .. } => {}
                 }
             }

@@ -2200,3 +2200,166 @@ fn a_save_whose_question_is_not_answered_is_told() {
         assert_eq!(rig.sup.stage(), Stage::Ready);
     }
 }
+
+/// Diagrams and slides wait for the bold font before they are laid out, other documents
+/// do not load it, and a missing one keeps nobody from opening a file.
+#[test]
+fn the_bold_font_comes_before_a_diagram_or_deck_is_opened() {
+    use maktab_protocol::web::scene::SceneTarget;
+    let bold = support::pack(
+        PackId::Weights,
+        1,
+        &[support::FaceSpec {
+            weight: 700,
+            ..support::face(FaceFamily::Carlito, support::latin_font())
+        }],
+    );
+    let opened = |posts: &[(Request, bool)]| {
+        posts
+            .iter()
+            .filter(|(request, _)| matches!(request, Request::New { .. } | Request::Install(_)))
+            .map(|(request, _)| matches!(request, Request::New { .. }))
+            .collect::<Vec<_>>()
+    };
+    for (engine, there, packs) in [
+        (
+            WebEngine::Shara2e7,
+            true,
+            vec![PackId::Base, PackId::Weights],
+        ),
+        (WebEngine::Rosoom, true, vec![PackId::Base, PackId::Weights]),
+        (
+            WebEngine::Shara2e7,
+            false,
+            vec![PackId::Base, PackId::Weights],
+        ),
+        (WebEngine::Nosos, true, vec![PackId::Base]),
+    ] {
+        let mut rig = Rig::new(engine);
+        rig.sup = WorkerSupervisor::new(
+            engine,
+            WORKER_PATH.to_owned(),
+            vec![rig.base.key, bold.key],
+            SESSION,
+            false,
+        );
+        rig.weights = there.then(|| bold.clone());
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        assert_eq!(rig.sup.stage(), Stage::Ready, "{engine:?} {there}");
+        assert_eq!(rig.pack_requests, packs, "{engine:?} {there}");
+        let installs = if packs.len() == 2 && there { 2 } else { 1 };
+        let mut order = vec![false; installs];
+        order.push(true);
+        assert_eq!(opened(&rig.posts), order, "{engine:?} {there}");
+        if engine != WebEngine::Shara2e7 {
+            continue;
+        }
+
+        let target = Some(SceneTarget::Shape { slide: 1, shape: 1 });
+        let actions = rig.sup.scene_edit_text(target);
+        rig.run(actions);
+        assert_eq!(rig.faces.len(), 2);
+        assert_eq!(rig.bold_faces.len(), usize::from(there));
+
+        // A worker that takes over lays the document out as the one before it did, even
+        // when the bold font can no longer be loaded, or only now can be.
+        rig.weights = (!there).then(|| bold.clone());
+        rig.pack_requests.clear();
+        rig.posts.clear();
+        rig.fault(Fault::WorkerError);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        assert_eq!(rig.pack_requests, [PackId::Base]);
+        assert_eq!(opened(&rig.posts), order, "{engine:?} {there}");
+    }
+}
+
+/// A diagram or deck of `Rig` that can have the bold font, not opened yet.
+fn rig_with_bold() -> Rig {
+    let bold = support::pack(
+        PackId::Weights,
+        1,
+        &[support::FaceSpec {
+            weight: 700,
+            ..support::face(FaceFamily::Carlito, support::latin_font())
+        }],
+    );
+    let mut rig = Rig::new(WebEngine::Shara2e7);
+    rig.sup = WorkerSupervisor::new(
+        WebEngine::Shara2e7,
+        WORKER_PATH.to_owned(),
+        vec![rig.base.key, bold.key],
+        SESSION,
+        false,
+    );
+    rig.weights = Some(bold);
+    rig
+}
+
+#[test]
+fn a_bold_font_that_stalls_does_not_keep_a_deck_from_opening() {
+    let mut rig = rig_with_bold();
+    rig.stalled_weights = true;
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Installing);
+    let (generation, request, _) = *rig
+        .watches
+        .iter()
+        .find(|(.., ms)| *ms == BOLD_WAIT_MS)
+        .expect("the wait has a limit");
+    let actions = rig.sup.timed_out(SESSION, generation, request);
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+
+    // What comes later is for the next document. This one keeps the letters it has.
+    let posts = rig.posts.len();
+    let bytes: Rc<[u8]> = rig.weights.as_ref().unwrap().compressed.clone().into();
+    let actions = rig.sup.pack_loaded(PackId::Weights, bytes);
+    assert!(actions.is_empty());
+    rig.stalled_weights = false;
+    rig.pack_requests.clear();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.pack_requests, [PackId::Base]);
+    let bold = |(request, _): &(Request, bool)| matches!(request, Request::Install(key) if key.id == PackId::Weights);
+    assert!(!rig.posts[posts..].iter().any(bold));
+
+    // With the font there in time, the limit changes nothing.
+    let mut rig = rig_with_bold();
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    let (generation, request, _) = *rig
+        .watches
+        .iter()
+        .find(|(.., ms)| *ms == BOLD_WAIT_MS)
+        .expect("the wait has a limit");
+    assert!(rig.sup.timed_out(SESSION, generation, request).is_empty());
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+}
+
+/// Edits made to a document with bold letters are not done again in one without them.
+#[test]
+fn edits_are_kept_when_a_new_worker_refuses_the_bold_font() {
+    use maktab_protocol::web::frame::SceneEdit;
+    let mut rig = rig_with_bold();
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    rig.edit(Command::Scene(SceneEdit {
+        node: 1,
+        dx: 5,
+        dy: 5,
+    }));
+    assert_eq!(rig.sup.rev(), 1);
+    rig.refuse_weights = true;
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.status(), EngineStatus::FontsUnavailable);
+
+    // The next try has it again, and everything is there.
+    rig.refuse_weights = false;
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.rev(), 1);
+}

@@ -31,7 +31,7 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  aWordFinishedLateStaysInItsText,
+  aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
@@ -42,14 +42,21 @@ const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url),
 const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url));
 const flattenedPptx = readFileSync(new URL("./fixtures/flattened.pptx", import.meta.url));
 const macrosPptx = readFileSync(new URL("./fixtures/macros.pptx", import.meta.url));
+const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
 
 async function serve(t: TestContext) {
-  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const state = {
+    served: [] as Array<{ path: string; bytes: number }>,
+    traps: [] as number[],
+    /** The bold font is not answered before this is done. */
+    bold: Promise.resolve(),
+  };
   const server = createServer(async (req, res) => {
     const reqPath = req.url!;
+    if (reqPath.startsWith("/assets/pack-weights.")) await state.bold;
     let injected = false;
     const response = await handleRequest(new Request("https://" + CANONICAL_HOST + reqPath, { method: req.method }), {
       ASSETS: {
@@ -192,8 +199,9 @@ for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
   /** notes.pptx, or another deck, open for editing with its first shape selected. */
-  async function openNotes(t: TestContext, first: Buffer = notesPptx) {
-    const { origin } = await serve(t);
+  async function openNotes(t: TestContext, first: Buffer = notesPptx, bold?: Promise<void>) {
+    const { origin, state } = await serve(t);
+    if (bold) state.bold = bold;
     const browser = await engine.launch();
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
@@ -205,8 +213,8 @@ for (const engine of [chromium, firefox, webkit]) {
         buffer,
       });
       await app.page.locator("#shara2e7BeginEdit").click();
-      const macros = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
-      await app.page.locator(buffer === macrosPptx ? macros : open).waitFor();
+      const single = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
+      await app.page.locator([macrosPptx, boldPptx].includes(buffer) ? single : open).waitFor();
       // Only setup here: the keyboard opens the list wherever the summary is on screen.
       if (!(await app.page.locator("#slideObjects[open]").count())) {
         await app.page.locator("#slideObjectsTitle").press("Enter");
@@ -523,7 +531,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await closeDoc(page);
 
     // 5. Worker trap during inline presentation blanks audience, requires explicit Resume, leaks zero notes.
-    state.traps.push(18);
+    // The bold font is one more message before the show starts.
+    state.traps.push(19);
     const trapCtx = await openApp(browser, origin);
     await trapCtx.page.evaluate(() => {
       window.open = () => null;
@@ -1487,6 +1496,33 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Escape");
     await save();
     assert.equal(asked.length, 4);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " bold text on a slide has more ink than regular text, in Latin and Arabic", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await boldHasMoreInk(page, SCENE.list, SCENE.box);
+    // The field uses the same bold font, not a made-up one.
+    await page.locator(SCENE.list).nth(1).click();
+    await openText(page);
+    await page.waitForFunction(() => ["400", "700", "400 700"].every(weight =>
+      [...document.fonts].some(f => f.family.includes("Maktab") && f.status === "loaded" && f.weight.replace("normal", "400").replace(/^bold$/, "700") === weight)));
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a bold font that does not arrive leaves a deck with regular letters, and the next one has it", async t => {
+    let arrive = () => {};
+    const { page, errors, load } = await openNotes(t, boldPptx, new Promise<void>(done => { arrive = done; }));
+    t.after(() => arrive());
+    const [latin, latinBold] = await inkOfFour(page, SCENE.list, SCENE.box);
+    assert.ok(Math.abs(latinBold - latin) < latin * 0.05, "regular letters: " + [latin, latinBold]);
+
+    const late = page.waitForResponse(res => res.url().includes("/assets/pack-weights.") && res.ok());
+    arrive();
+    await (await late).finished();
+    await closeDoc(page);
+    await load(boldPptx);
+    await boldHasMoreInk(page, SCENE.list, SCENE.box);
     assert.deepEqual(errors, []);
   });
 
