@@ -284,6 +284,8 @@
   "sceneTextCameBack": "A text you typed earlier is shown again, so another item is selected now. First select the item you want to change.",
   "sceneTextStuck": "This text cannot be put back, because its slide cannot be edited here.",
   "sceneTextDropAsk": "Save without it?",
+  "shara2e7SaveLoses": "The saved copy will be without:\n{list}\n\nThe file you opened keeps all of it. Save the copy?",
+  "presentNextLoading": "Loading the slide…",
   "sceneSlideNumber": "slide {n}",
   "sceneLaterEditsLost": "Changes you made after it were not made either. Make them again.",
   "sceneEditsHeld": "A problem interrupted the last edits, so the last text you typed may be missing. Choose Recover edits before you save.",

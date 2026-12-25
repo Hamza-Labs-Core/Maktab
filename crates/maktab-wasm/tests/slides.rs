@@ -10,8 +10,8 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::scene::{
-    text_sum, DeckSummary, SceneDelta, SceneOp, SceneRect, SceneReply, SceneRequest, SceneTarget,
-    SlideLayout, SlideShapeKind, TextPlace, TextStyle, TypeJoin, TypedText,
+    text_sum, DeckSummary, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneReply, SceneRequest,
+    SceneTarget, SlideLayout, SlideShapeKind, TextPlace, TextStand, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -1090,7 +1090,7 @@ fn a_box_as_high_as_its_text_keeps_its_height_while_the_text_is_open() {
     assert!((style.inset.x() - right).abs() < 0.01);
     assert!((style.bounds.x() + style.inset.x() - (500.0 + left)).abs() < 0.01);
     assert!((style.bounds.x() + style.bounds.w() - 800.0).abs() < 0.01);
-    assert!(style.middle);
+    assert_eq!(style.stand, TextStand::Middle);
 }
 
 /// The parts of a saved deck. A part that is missing or cut short ends the test.
@@ -1368,4 +1368,281 @@ fn an_object_the_editor_has_no_tools_for_moves_and_is_saved() {
     ));
     assert!((kept.bounds.x - link.bounds.x() - 30.0).abs() < 0.01);
     assert!((kept.bounds.y - link.bounds.y() + 20.0).abs() < 0.01);
+}
+
+/// `macros.pptx` has a box that grows, text at the bottom, sideways and upside down, a
+/// connector that rises over a text, and a macro.
+#[test]
+fn a_connector_is_found_at_its_line() {
+    let (mut h, slide) = editing("macros.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    let lines: Vec<_> = shapes.iter().map(|shape| shape.line).collect();
+    assert_eq!(lines, [None, None, None, None, None, Some(true)]);
+    let (under, link) = (shapes[4].id, shapes[5].id);
+    // At 300 the line is at 458, at 680 it is at 391.
+    for (x, y, want) in [
+        (300.0, 458.0, Some(link)),
+        (680.0, 392.0, Some(link)),
+        (680.0, 460.0, Some(under)),
+        (300.0, 380.0, None),
+        (120.0, 380.0, None),
+    ] {
+        let ask = SceneRequest::HitTest {
+            page_or_slide: slide,
+            point: ScenePoint::new(x, y).unwrap(),
+        };
+        let (reply, _) = h.send(Request::Scene(ask), None);
+        let want = want.map(|shape| SceneTarget::Shape { slide, shape });
+        assert_eq!(reply, Reply::Scene(SceneReply::Hit(want)), "{x},{y}");
+    }
+    let (mut h, slide) = editing("fitted.pptx");
+    assert_eq!(h.slide_detail(slide).shapes[2].line, Some(false));
+}
+
+#[test]
+fn text_is_typed_where_the_engine_draws_it() {
+    let (mut h, slide) = editing("macros.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    for (index, stand, angle, [x, y, w, hh]) in [
+        (0, TextStand::Top, 0.0, [60.0, 60.0, 300.0, 50.0]),
+        (1, TextStand::Bottom, 0.0, [500.0, 60.0, 300.0, 160.0]),
+        // It lies in a box as wide as the shape is high, about the same middle.
+        (2, TextStand::Top, 90.0, [775.0, 145.0, 240.0, 70.0]),
+        (3, TextStand::Top, 180.0, [500.0, 240.0, 300.0, 80.0]),
+    ] {
+        let shape = shapes[index].id;
+        let target = SceneTarget::Shape { slide, shape };
+        let style = text_style(&mut h, Some(target)).expect("a style");
+        assert_eq!(style.stand, stand, "{index}");
+        assert!((style.angle.degrees() - angle).abs() < 0.01, "{index}");
+        let b = style.bounds;
+        for (now, want) in [(b.x(), x), (b.y(), y), (b.w(), w), (b.h(), hh)] {
+            assert!((now - want).abs() < 0.6, "{index}: {b:?}");
+        }
+        // The usual margins are 9.6 beside the lines and 4.8 above; they lie down too.
+        let inset = if angle == 90.0 {
+            (4.8, 9.6)
+        } else {
+            (9.6, 4.8)
+        };
+        assert!((style.inset.x() - inset.0).abs() < 0.1, "{index}");
+        assert!((style.inset.y() - inset.1).abs() < 0.1, "{index}");
+    }
+    text_style(&mut h, None);
+
+    // A circle has less room than its box, on all sides alike.
+    let bounds = SceneRect::new(100.0, 200.0, 200.0, 100.0).unwrap();
+    let kind = SlideShapeKind::Ellipse;
+    let (text, rtl) = ("Round".to_owned(), false);
+    let add = SceneOp::AddSlideShape {
+        slide,
+        kind,
+        bounds,
+        text,
+        rtl,
+    };
+    assert!(matches!(h.apply(2, add), Reply::Applied { .. }));
+    let shape = h.slide_detail(slide).shapes.last().unwrap().id;
+    let target = SceneTarget::Shape { slide, shape };
+    let room = text_style(&mut h, Some(target)).expect("a style").bounds;
+    assert!(room.w() < 180.0 && room.h() < 90.0, "{room:?}");
+    assert!((room.x() + room.w() / 2.0 - 200.0).abs() < 0.1, "{room:?}");
+    assert!((room.y() + room.h() / 2.0 - 250.0).abs() < 0.1, "{room:?}");
+}
+
+/// Undo is for what was done last. A resize the box did not follow takes nothing else back.
+#[test]
+fn a_resize_of_only_the_height_of_a_growing_box_has_its_own_undo_step() {
+    let (mut h, slide) = editing("macros.pptx");
+    let first = h.slide_detail(slide).shapes[0].clone();
+    let target = SceneTarget::Shape {
+        slide,
+        shape: first.id,
+    };
+    let delta = SceneDelta::new(20.0, 0.0).unwrap();
+    assert!(matches!(
+        h.apply(2, SceneOp::Move { target, delta }),
+        Reply::Applied { .. }
+    ));
+    let moved = h.slide_detail(slide).shapes[0].bounds;
+    let taller = SceneRect::new(moved.x(), moved.y(), moved.w(), moved.h() + 60.0).unwrap();
+    let resize = SceneOp::Resize {
+        target,
+        bounds: taller,
+    };
+    assert!(matches!(h.apply(3, resize), Reply::Applied { .. }));
+    let close = |a: SceneRect, b: SceneRect| {
+        // The height the file has is not to the pixel the one of its text.
+        (a.h() - b.h()).abs() < 5.0
+            && [(a.x(), b.x()), (a.y(), b.y()), (a.w(), b.w())]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 0.01)
+    };
+    let stays = h.slide_detail(slide).shapes[0].bounds;
+    assert!(close(stays, moved), "it is as high as its text: {stays:?}");
+    assert!(matches!(h.apply(4, SceneOp::Undo), Reply::Applied { .. }));
+    let after = h.slide_detail(slide).shapes[0].bounds;
+    assert!(close(after, moved), "the move stays: {after:?}");
+    assert!(matches!(h.apply(5, SceneOp::Undo), Reply::Applied { .. }));
+    let back = h.slide_detail(slide).shapes[0].bounds;
+    assert!((back.x() - first.bounds.x()).abs() < 0.01);
+}
+
+#[test]
+fn what_a_save_leaves_out_is_named_in_both_languages() {
+    let losses = |h: &mut Shara2e7Harness, rtl| match h
+        .send(Request::Scene(SceneRequest::Losses { rtl }), None)
+        .0
+    {
+        Reply::Scene(SceneReply::Losses(losses)) => losses,
+        other => panic!("expected losses, got {other:?}"),
+    };
+    let (mut h, _) = editing("macros.pptx");
+    assert_eq!(losses(&mut h, false), "• Macros");
+    assert_eq!(losses(&mut h, true), "• وحدات الماكرو");
+    for name in ["fitted.pptx", "notes.pptx"] {
+        assert_eq!(losses(&mut editing(name).0, false), "", "{name}");
+    }
+}
+
+fn shell_with(name: &str) -> Shell<Shara2e7Session, Shara2e7EditorState> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixtures");
+    let bytes: std::rc::Rc<[u8]> = std::fs::read(root.join(name)).expect("the fixture").into();
+    let format = LocalFormat::Pptx;
+    let mut shell = Shell::open(
+        WebEngine::Shara2e7,
+        Shara2e7EditorState::default(),
+        DocSource::Bytes { format, bytes },
+    );
+    shell.edit(SceneOp::BeginDeckEdit);
+    assert!(shell.editor.is_editing_mode());
+    shell
+}
+
+/// The worker keeps two pictures at most, and refuses one more. The next slide of a show is
+/// asked for after others, and has to come all the same.
+#[test]
+fn a_picture_of_a_slide_that_was_refused_or_not_sent_comes_later() {
+    let mut shell = shell_with("notes.pptx");
+    let slides = shell
+        .editor
+        .summary
+        .as_ref()
+        .expect("a deck")
+        .slides
+        .clone();
+    let [a, b, c] = [slides[0].id, slides[1].id, slides[2].id];
+    shell.pictures.clear();
+    shell.hold = true;
+    for (slide, long_edge, small) in [(a, 640, false), (b, 180, true), (c, 320, true)] {
+        let actions = shell.sup.scene_render_slide(slide, long_edge, small);
+        shell.perform(actions);
+    }
+    assert!(shell.pictures.is_empty());
+    shell.let_go();
+    let shown: Vec<_> = shell.pictures.iter().map(|p| (p.0, p.1)).collect();
+    assert_eq!(shown, [(a, false), (b, true), (c, true)]);
+    assert!(
+        shell.pictures[2].2 > shell.pictures[1].2,
+        "in the size asked for"
+    );
+
+    // Nothing is drawn for a window nobody sees, and everything once it is seen again.
+    shell.pictures.clear();
+    for visible in [false, true] {
+        let actions = shell.sup.set_visible(visible);
+        shell.perform(actions);
+        let actions = if visible {
+            Vec::new()
+        } else {
+            shell.sup.scene_render_slide(c, 320, true)
+        };
+        shell.perform(actions);
+        let next = shell
+            .pictures
+            .iter()
+            .filter(|p| (p.0, p.1) == (c, true))
+            .count();
+        assert_eq!(next, usize::from(visible));
+    }
+
+    // An edit on its way does not take the picture away for good.
+    shell.pictures.clear();
+    shell.hold = true;
+    shell.edit(SceneOp::SetSlideHidden {
+        slide: b,
+        hidden: false,
+    });
+    let actions = shell.sup.scene_render_slide(c, 320, true);
+    shell.perform(actions);
+    shell.let_go();
+    assert!(shell.pictures.iter().any(|p| (p.0, p.1) == (c, true)));
+
+    // A slide that is not there is not asked for again and again.
+    shell.pictures.clear();
+    let actions = shell.sup.scene_render_slide(u64::from(u32::MAX), 320, true);
+    shell.perform(actions);
+    assert!(shell.pictures.is_empty());
+}
+
+#[test]
+fn a_save_asks_for_its_losses_after_the_last_edit() {
+    let mut shell = shell_with("macros.pptx");
+    let detail = shell.editor.active_slide_detail().expect("the slide");
+    let (slide, shape) = (detail.id, detail.shapes[1].id);
+    let target = SceneTarget::Shape { slide, shape };
+    let delta = SceneDelta::new(20.0, 0.0).unwrap();
+    shell.hold = true;
+    shell.edit(SceneOp::Move { target, delta });
+    let ask = shell.sup.losses_when_idle(LocalFormat::Pptx, false);
+    assert!(ask.expect("it waits").is_empty());
+    assert!(shell.losses.is_empty());
+    shell.let_go();
+    assert_eq!(shell.losses, ["• Macros"]);
+}
+
+/// The field and the outline follow the box as it grows, while the text is still open.
+#[test]
+fn the_field_grows_with_the_box_it_is_in() {
+    let mut shell = shell_with("macros.pptx");
+    let first = shell
+        .editor
+        .active_slide_detail()
+        .expect("the slide")
+        .shapes[0]
+        .clone();
+    shell.editor.select_shape(Some(first.id));
+    shell.enter_text();
+    let field = |shell: &Shell<_, Shara2e7EditorState>| {
+        shell
+            .editor
+            .shape_text
+            .style
+            .as_ref()
+            .expect("a style")
+            .bounds
+    };
+    assert!((field(&shell).h() - first.bounds.h()).abs() < 1.0);
+    shell.type_keys("\none\ntwo\nthree");
+    let outline = shell
+        .editor
+        .selected_shape_summary()
+        .expect("a shape")
+        .bounds;
+    assert!(
+        outline.h() > first.bounds.h() + 60.0,
+        "the outline: {outline:?}"
+    );
+    assert!(
+        (field(&shell).h() - outline.h()).abs() < 0.01,
+        "the field follows"
+    );
+    shell.edit(SceneOp::Undo);
+    let outline = shell
+        .editor
+        .selected_shape_summary()
+        .expect("a shape")
+        .bounds;
+    assert!((outline.h() - first.bounds.h()).abs() < 1.0, "{outline:?}");
+    assert!((field(&shell).h() - outline.h()).abs() < 0.01, "back again");
 }
