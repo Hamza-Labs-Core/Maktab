@@ -6,6 +6,16 @@ on:
     branches: [main]
   # web.yml waits for these tests before it publishes the preview of the same commit.
   workflow_call:
+  # engines.yml starts these checks for a new engine version.
+  workflow_dispatch:
+
+# On the branches of engines.yml, the checks of a commit that was replaced stop. Everywhere
+# else each run has a group of its own and runs to its end. The name is written out: called by
+# web.yml, github.workflow and github.run_id are those of web.yml, and GitHub stops a called
+# workflow that asks for the group of its caller.
+concurrency:
+  group: edge-${{ startsWith(github.ref, 'refs/heads/automation/engine-') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/automation/engine-') }}
 
 permissions:
   contents: read
