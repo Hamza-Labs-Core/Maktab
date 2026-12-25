@@ -41,6 +41,7 @@ const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url), "utf8");
 const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url));
 const flattenedPptx = readFileSync(new URL("./fixtures/flattened.pptx", import.meta.url));
+const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
 
@@ -146,7 +147,7 @@ function assertPresenterTelemetryRedacted(log: string[]) {
   const joined = log.join("\n");
   assert.doesNotMatch(
     joined,
-    /MAKTAB_PRIVATE_NOTE_SENTINEL_S0106|HIDDEN_NOTE_SENTINEL|CLOSING_PRIVATE_NOTE|FLAT_NOTE_SENTINEL|notes\.pptx|flattened\.pptx/,
+    /MAKTAB_PRIVATE_NOTE_SENTINEL_S0106|HIDDEN_NOTE_SENTINEL|CLOSING_PRIVATE_NOTE|FLAT_NOTE_SENTINEL|notes\.pptx|flattened\.pptx|gradient\.pptx/,
   );
   const telemetry = log.filter(line => line.startsWith("{") && line.includes('"event"'));
   assert.ok(telemetry.length > 0, "expected structured telemetry lines");
@@ -506,6 +507,17 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#shara2e7BeginEdit").click();
     await page.locator('#shara2e7Editor[data-deck-flattened="true"]').waitFor();
     await page.locator("#shara2e7FlattenedBanner").waitFor();
+    await closeDoc(page);
+
+    // A slide with a gradient keeps it and is edited as it is, without the warning.
+    await page.locator("#fileInput").setInputFiles({
+      name: "gradient.pptx",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      buffer: gradientPptx,
+    });
+    await page.locator("#shara2e7BeginEdit").click();
+    await page.locator('#shara2e7Editor[data-deck-editing="true"][data-deck-flattened="false"]').waitFor();
+    await page.locator("#shara2e7FlattenedBanner").waitFor({ state: "hidden" });
     await closeDoc(page);
 
     // 5. Worker trap during inline presentation blanks audience, requires explicit Resume, leaks zero notes.
