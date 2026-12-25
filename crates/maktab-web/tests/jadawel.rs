@@ -1401,6 +1401,50 @@ fn a_save_that_was_dropped_is_told_until_it_was_seen_or_made_up_for() {
 }
 
 #[test]
+fn the_room_of_the_notice_about_saved_results_is_given_back() {
+    // The view after the first edit in a file with formulas.
+    let edited = || {
+        let mut k = Keyboard::at(0, 0, false);
+        k.grid.patch.as_mut().unwrap().recalc.cache_only = true;
+        assert!(!k.grid.keeps_notice_room());
+        k.typ("7");
+        k.press(key("Enter"));
+        k.acked();
+        k.show("", None);
+        assert!(k.grid.keeps_notice_room());
+        // More edits and moves leave the sheet where it is.
+        k.typ("8");
+        k.press(key("Enter"));
+        k.acked();
+        k.show("", None);
+        assert!(k.grid.keeps_notice_room());
+        k
+    };
+    let ways: [fn(&mut JadawelGridState); 5] = [
+        |grid| grid.scroll_by(0, 40),
+        |grid| assert!(grid.select_sheet(SheetId(2))),
+        |grid| assert!(grid.zoom_in()),
+        |grid| grid.on_saved(LocalFormat::Xlsx),
+        |grid| {
+            grid.on_refused(vec![GridEdit::Undo]);
+        },
+    ];
+    for (nr, give_back) in ways.into_iter().enumerate() {
+        let mut k = edited();
+        give_back(&mut k.grid);
+        assert!(!k.grid.keeps_notice_room(), "{nr}");
+    }
+
+    // Without formulas there is no notice, and so no room.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("7");
+    k.press(key("Enter"));
+    k.acked();
+    k.show("", None);
+    assert!(!k.grid.keeps_notice_room());
+}
+
+#[test]
 fn moves_and_clicks_that_wait_are_nothing_to_lose() {
     use SheetEffect::Held;
     // A worker that never answers.

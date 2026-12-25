@@ -858,6 +858,40 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  test(name + " Jadawel: the empty place of the notice about saved results goes when the sheet is scrolled", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    const sales = readFileSync(new URL("./fixtures/desktop/sales-en-light.xlsx", import.meta.url));
+    const place = page.locator(".sheet-values-notice");
+    const top = () => page.locator("#engineCanvas").evaluate((el) => Math.round(el.getBoundingClientRect().top));
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await openSheet(page, `sales-${width}.xlsx`, XLSX_MIME, sales);
+      await page.locator("#sheetCacheOnlyBanner").waitFor();
+      await drawn(page);
+      const before = await top();
+      await goTo(page, "A2");
+      await page.keyboard.type("7");
+      await page.keyboard.press("Enter");
+      await page.locator("#sheetCacheOnlyBanner").waitFor({ state: "hidden" });
+      await settled(page);
+      // Every formula in it can be calculated, so no other notice takes the place.
+      assert.equal(await page.locator("#sheetIncompleteBanner").isVisible(), false);
+      assert.equal(await place.count(), 1);
+      assert.equal(await top(), before, `${width}: the edit moved the sheet`);
+      const box = (await page.locator("#engineCanvas").boundingBox())!;
+      await page.mouse.move(box.x + 200, box.y + 150);
+      await page.mouse.wheel(0, 200);
+      await place.waitFor({ state: "detached" });
+      assert.ok(await top() < before, `${width}: the sheet took the place`);
+      await settled(page);
+      await closeDoc(page, true);
+    }
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " Jadawel: columns and rows make room for what is typed, also after a crash, and undo takes it back", async (t) => {
     const { state, origin } = await serve(t);
     // Well after the edits and the first save. The test checks that it did not come sooner.

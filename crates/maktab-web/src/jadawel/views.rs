@@ -1167,14 +1167,9 @@ pub fn JadawelWorkspaceView(
                     set_flag(&formula_input, "readonly", !editable);
                     set_text(&state_badge, cell_state_label(loc, active_state));
 
-                    // The first edit ends this notice. Its room stays, unless a notice that
-                    // comes with an edit takes it, so the sheet does not move under the pointer.
-                    let keeps_room = !cache_only
-                        && g.patch.is_some()
-                        && values_notice.parent_element().is_some()
-                        && !(g.recovery_conflict || g.refused_entry().is_some());
-                    let has_room = (cache_only || keeps_room) && !g.cache_banner_dismissed;
-                    set_flag(&b_cache, "hidden", g.cache_banner_dismissed);
+                    // The first edit ends this notice. Its room stays for a while.
+                    let has_room = cache_only && !g.cache_banner_dismissed || g.keeps_notice_room();
+                    set_flag(&b_cache, "hidden", !has_room);
                     let _ = b_cache
                         .class_list()
                         .toggle_with_force("past", !cache_only || incomplete);

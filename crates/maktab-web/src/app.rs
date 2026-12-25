@@ -63,7 +63,7 @@ use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
 use crate::wathaeq::search::WathaeqSearchState;
 use crate::wathaeq::semantics::{format_page_position, PdfSemanticsStore};
-use crate::wathaeq::viewer::{PageNavOutcome, SummaryFollowup, WathaeqViewerState};
+use crate::wathaeq::viewer::{PageFailed, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
 use crate::wathaeq::views::{PdfOverlayView, WathaeqViewActions, WathaeqViewerView};
 use crate::worker_host::{
     EngineEvent, EngineHost, EngineView, PdfHostEvent, SceneHostEvent, SheetHostEvent, CANVAS_ID,
@@ -534,7 +534,7 @@ pub fn AppShell() -> impl IntoView {
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);
             viewer.pan_by(0, 0);
-            viewer.page_failed = false;
+            viewer.page_failed = None;
             tiles = viewer.plan_active_tiles();
             viewer.append_thumbnails(&mut tiles);
             if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
@@ -701,8 +701,8 @@ pub fn AppShell() -> impl IntoView {
                 pdf_viewer
                     .update(|v| v.record_cache_stats(live_bytes, peak_bytes, hits, tiles_drawn));
             }
-            PdfHostEvent::PageFailed => {
-                pdf_viewer.update(|v| v.page_failed = true);
+            PdfHostEvent::PageFailed { partly } => {
+                pdf_viewer.update(|v| v.page_failed = Some(PageFailed { partly }));
             }
             PdfHostEvent::TileDiscarded => {
                 pdf_viewer.update(WathaeqViewerState::record_stale_tile_discarded);

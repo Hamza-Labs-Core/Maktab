@@ -1141,6 +1141,8 @@ impl JadawelGridState {
     /// export, and Undo, Redo and Fill. Without the edit, Undo would take back an older one,
     /// maybe out of sight, and Fill would copy what the cell held before.
     fn drop_dependent(&mut self, entry: Option<CellRef>) -> Dropped {
+        // The notice about this takes the room of the one that ended.
+        self.notice_room = None;
         let mut dropped = Dropped {
             entry,
             ..Dropped::default()
@@ -1193,6 +1195,7 @@ impl JadawelGridState {
 
     /// A file was made. A CSV copy does not make up for a workbook that was not saved.
     pub fn on_saved(&mut self, format: LocalFormat) {
+        self.notice_room = None;
         if self
             .queue
             .not_saved

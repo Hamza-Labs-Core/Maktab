@@ -153,6 +153,7 @@
   "pdfUndo": "Undo",
   "pdfRedo": "Redo",
   "pdfPageUnreadable": "This page can't be shown here. Your file is unchanged.",
+  "pdfPagePartlyUnreadable": "Parts of this page can't be shown here and are left empty. Your file is unchanged.",
   "pdfPartialBadge": "Partial preview",
   "pdfSignatureUnverified": "Signature unverified · Read-only",
   "pdfSignatureNote": "A signature alone doesn't establish its validity or tell you whether the file was modified.",
