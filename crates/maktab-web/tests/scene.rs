@@ -3249,3 +3249,55 @@ fn a_canvas_too_large_for_one_picture_keeps_its_shape() {
         }
     }
 }
+
+/// What one picture leaves of the pixels of a 4K and an 8K screen, and that a diagram that
+/// rests has all of them.
+#[test]
+fn a_diagram_that_rests_has_every_pixel_of_a_large_screen() {
+    use maktab_protocol::web::frame::Viewport;
+    use maktab_web::compositor::{
+        plan_grid, sharp_size, surface_size, MAX_SHARP_PX, MAX_SURFACE_PX, SMALL_SHARP_PX,
+    };
+    for (screen, all, share) in [(2.0, (3840, 2160), 0.711), (4.0, (7680, 4320), 0.356)] {
+        let (w, _, usual) = surface_size((1920, 1080), screen);
+        assert!((f64::from(w) / f64::from(all.0) - share).abs() < 0.001);
+        let sharp = sharp_size((1920.0, 1080.0), screen, usual, MAX_SHARP_PX);
+        assert_eq!(sharp, Some((all.0, all.1, screen)));
+        // A browser that refuses so many gets fewer, or keeps the usual picture.
+        let less = sharp_size((1920.0, 1080.0), screen, usual, SMALL_SHARP_PX).unwrap();
+        assert!(less.0 * less.1 <= SMALL_SHARP_PX && less.2 > usual);
+        assert_eq!(sharp_size((1920.0, 1080.0), screen, usual, 0), None);
+
+        let view = Viewport {
+            x: -7,
+            y: 13,
+            w: all.0,
+            h: all.1,
+            scale: 1,
+            font_epoch: 0,
+        };
+        let tiles = plan_grid(view);
+        assert!(tiles.iter().all(|t| t.w * t.h <= MAX_SURFACE_PX / 2));
+        let covered: u32 = tiles.iter().map(|t| t.w * t.h).sum();
+        assert_eq!(covered, all.0 * all.1);
+        // Each one starts where its neighbours end, or at an edge of the whole.
+        for t in &tiles {
+            let ends = |at: i32, from: i32, end: &dyn Fn(&Viewport) -> i32| {
+                at == from || tiles.iter().any(|other| end(other) == at)
+            };
+            assert!(ends(t.x, view.x, &|o| o.x + o.w as i32));
+            assert!(ends(t.y, view.y, &|o| o.y + o.h as i32));
+        }
+    }
+    // Only whole pixels of the screen, or the canvas would not fit in its place.
+    let sharp = |css, screen, usual| sharp_size(css, screen, usual, MAX_SHARP_PX);
+    assert_eq!(sharp((2500.0, 1800.0), 1.1, 0.9), Some((2750, 1980, 1.1)));
+    assert_eq!(sharp((2000.9, 1200.3), 1.5, 1.2), Some((3001, 1800, 1.5)));
+    // Where the usual picture has them all, there is no other.
+    assert_eq!(sharp((1200.0, 800.0), 2.0, 2.0), None);
+    assert_eq!(sharp((1200.0, 800.0), 0.5, 1.0), None);
+    assert_eq!(sharp((0.0, 800.0), 2.0, 1.0), None);
+    // More than an 8K screen has is not drawn.
+    let (w, h, ratio) = sharp((3000.0, 2000.0), 4.0, 0.8).unwrap();
+    assert!(w * h <= MAX_SHARP_PX && ratio < 4.0);
+}

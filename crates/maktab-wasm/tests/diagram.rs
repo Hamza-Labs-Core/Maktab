@@ -2955,3 +2955,96 @@ fn the_last_place_of_a_drag_is_always_drawn_and_nothing_jumps_back() {
     assert_eq!(shell.sup.rev(), 3);
     assert!(*shell.screens.last().unwrap() == both);
 }
+
+/// The parts a resting diagram is put together from on a 4K and an 8K screen are one
+/// picture: where they meet, lines, arrows and letters go on without a step.
+#[test]
+fn the_parts_of_a_sharp_picture_meet_without_a_step() {
+    let mut h = open_to_edit(&wired_diagram());
+    let mut part = |view: Viewport| {
+        let request = SceneRequest::RenderTile { page: 0, view };
+        match h.send(Request::Scene(request), None) {
+            (Reply::Frame(meta), Payload::Bytes(pixels)) => {
+                h.release(meta.lease);
+                assert!(!meta.partial);
+                assert_eq!(
+                    (meta.x, meta.y, meta.w, meta.h),
+                    (view.x, view.y, view.w, view.h)
+                );
+                pixels
+            }
+            (reply, _) => panic!("no picture: {reply:?}"),
+        }
+    };
+    let mut same = |parts: &[Viewport], whole: Viewport| {
+        let expected = part(whole);
+        let mut colors = 0;
+        let mut seen = 0;
+        for tile in parts {
+            let pixels = part(*tile);
+            let (left, right) = (
+                tile.x.max(whole.x),
+                (tile.x + tile.w as i32).min(whole.x + whole.w as i32),
+            );
+            let (top, bottom) = (
+                tile.y.max(whole.y),
+                (tile.y + tile.h as i32).min(whole.y + whole.h as i32),
+            );
+            if left >= right {
+                continue;
+            }
+            for y in top..bottom {
+                let row = |of: &Viewport| {
+                    let start = (y - of.y) as usize * of.w as usize + (left - of.x) as usize;
+                    start * 4..(start + (right - left) as usize) * 4
+                };
+                let (one, other) = (&pixels[row(tile)], &expected[row(&whole)]);
+                assert!(
+                    one == other,
+                    "row {y} of {tile:?} is another one in {whole:?}"
+                );
+                colors += one
+                    .as_chunks::<4>()
+                    .0
+                    .windows(2)
+                    .filter(|p| p[0] != p[1])
+                    .count();
+                seen += one.len();
+            }
+        }
+        assert_eq!(seen, expected.len(), "all of it was compared");
+        assert!(colors > 500, "something is drawn there: {colors}");
+    };
+    // The middle of a word, with a line through it, is where four parts meet.
+    let screen = |w: u32, h: u32, scale: f64, meet: (i32, i32)| Viewport {
+        x: (150.0 * scale) as i32 - meet.0,
+        y: (170.0 * scale) as i32 - meet.1,
+        w,
+        h,
+        scale: (scale * f64::from(Viewport::UNIT_SCALE)) as u32,
+        font_epoch: 1,
+    };
+    let view = screen(3840, 2160, 9.6, (1920, 1440));
+    let parts = maktab_web::compositor::plan_grid(view);
+    assert_eq!(parts.len(), 6);
+    // Cut elsewhere, so that each edge of the parts is in the middle of a picture.
+    for (top, h) in [(0, 500), (500, 700), (1200, 960)] {
+        let y = view.y + top;
+        same(&parts, Viewport { y, h, ..view });
+    }
+    let view = screen(7680, 4320, 19.2, (3840, 2592));
+    let around = Viewport {
+        x: view.x + 3840 - 400,
+        y: view.y + 2592 - 400,
+        w: 800,
+        h: 800,
+        ..view
+    };
+    let meets = |at: i32, len: u32, from: i32| at == from || at + len as i32 == from;
+    let parts: Vec<Viewport> = maktab_web::compositor::plan_grid(view)
+        .into_iter()
+        .filter(|t| meets(t.x, t.w, view.x + 3840) && meets(t.y, t.h, view.y + 2592))
+        .collect();
+    assert_eq!(parts.len(), 4);
+    same(&parts, around);
+}

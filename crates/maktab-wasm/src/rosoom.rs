@@ -37,7 +37,7 @@ use rosoom_core::edit::{
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Align, Anchor, Box2, Document, Item, SvgFonts, TextBox, Transform};
-use rosoom_render::{render_surface, FontRegistry, LocalText};
+use rosoom_render::{render_surface, render_tile, FontRegistry, LocalText};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1128,6 +1128,8 @@ impl RosoomSession {
         &mut self,
         page_idx: usize,
         view: Viewport,
+        // Others are shown beside it.
+        is_tile: bool,
         limits: &Limits,
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
@@ -1199,7 +1201,8 @@ impl RosoomSession {
         }
 
         let cancel = Arc::clone(&self.cancel);
-        let preview = render_surface(
+        let render = if is_tile { render_tile } else { render_surface };
+        let preview = render(
             &lowered_page,
             view.w,
             view.h,
@@ -1516,7 +1519,7 @@ impl EngineSession for RosoomSession {
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
         let page = self.active_page;
-        self.render_page_internal(page, view, limits, fonts)
+        self.render_page_internal(page, view, false, limits, fonts)
     }
 
     fn describe(&self, window: Window, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
@@ -1753,7 +1756,7 @@ impl EngineSession for RosoomSession {
         };
         let Some(trial) = trial else {
             self.active_page = page as usize;
-            return self.render_page_internal(page as usize, view, limits, fonts);
+            return self.render_page_internal(page as usize, view, false, limits, fonts);
         };
         let Some(RosoomDoc::Editable(session)) = &self.doc else {
             return Err(WebErrorCode::Permission);
@@ -1761,8 +1764,22 @@ impl EngineSession for RosoomSession {
         let copy = RosoomDoc::Editable(Box::new(tried(session, trial, self.look.as_ref())?));
         let partial = self.last_partial;
         let document = self.doc.replace(copy);
-        let surface = self.render_page_internal(page as usize, view, limits, fonts);
+        let surface = self.render_page_internal(page as usize, view, false, limits, fonts);
         self.doc = document;
+        self.last_partial = partial;
+        surface
+    }
+
+    fn scene_render_tile(
+        &mut self,
+        page: u32,
+        view: Viewport,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        // Whether something is missing is said of the picture that shows all of it.
+        let partial = self.last_partial;
+        let surface = self.render_page_internal(page as usize, view, true, limits, fonts);
         self.last_partial = partial;
         surface
     }

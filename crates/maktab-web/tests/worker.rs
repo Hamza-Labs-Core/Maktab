@@ -2825,3 +2825,166 @@ fn a_page_is_not_drawn_for_every_letter_that_waits() {
     );
     assert!(!rig.sup.is_painting() && rig.sup.is_settled());
 }
+
+/// A diagram that is on screen, and rests on a screen with more pixels than one picture has.
+fn resting_diagram() -> Rig {
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let actions = rig.sup.set_sharp(Some(view(3000, 1500)));
+    rig.run(actions);
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    assert!(!rig.drawn.is_empty() && rig.sharp.is_empty() && rig.rests > 0);
+    rig
+}
+
+/// Its time to rest is over.
+fn sharpen(rig: &mut Rig) {
+    let actions = rig.sup.sharpen();
+    rig.run(actions);
+}
+
+/// Each pixel of the picture came once, and it was shown with the last part only.
+fn is_one_sharp_picture(rig: &Rig) {
+    let of = rig.sup.sharp().unwrap();
+    let ends: Vec<bool> = rig.sharp.iter().map(|part| part.3).collect();
+    assert_eq!(ends, [false, false, false, true]);
+    let covered: u32 = rig.sharp.iter().map(|(frame, ..)| frame.w * frame.h).sum();
+    assert_eq!(covered, of.w * of.h);
+    for (frame, dx, dy, _) in &rig.sharp {
+        assert_eq!((frame.x - of.x, frame.y - of.y), (*dx, *dy));
+    }
+}
+
+#[test]
+fn a_diagram_that_rests_is_drawn_in_all_pixels_of_the_screen() {
+    let mut rig = resting_diagram();
+    let drawn = rig.drawn.len();
+    sharpen(&mut rig);
+    is_one_sharp_picture(&rig);
+    assert_eq!(rig.drawn.len(), drawn, "the usual picture stays as it is");
+    assert_eq!(rig.discarded, 0);
+    // The same again asks for nothing.
+    let rests = rig.rests;
+    let of = rig.sup.sharp();
+    assert!(rig.sup.set_sharp(of).is_empty());
+    assert_eq!(rig.rests, rests);
+
+    // Where one picture has all pixels there is nothing more to draw.
+    let actions = rig.sup.set_sharp(None);
+    rig.run(actions);
+    let posts = rig.posts.len();
+    sharpen(&mut rig);
+    assert_eq!((rig.posts.len(), rig.rests), (posts, rests));
+}
+
+/// Whatever changes while the parts come: none of them is shown, and once it rests again
+/// all of them are asked for anew.
+#[test]
+fn a_change_throws_away_the_parts_of_a_sharp_picture() {
+    use maktab_protocol::web::scene::{SceneDelta, SceneTrial};
+    let edit = || SceneOp::Move {
+        target: SceneTarget::Node { page: 0, node: 1 },
+        delta: SceneDelta::new(20.0, 10.0).unwrap(),
+    };
+    type Change<'a> = &'a dyn Fn(&mut Rig) -> Vec<HostAction>;
+    let changes: [(&str, Change<'_>); 7] = [
+        ("an edit, which is refused", &|rig| {
+            rig.sup.edit(Command::SceneOp(edit())).unwrap()
+        }),
+        ("another page", &|rig| rig.sup.set_scene_page(1)),
+        ("another place", &|rig| {
+            let at = |view| Viewport { x: 40, ..view };
+            let mut actions = rig.sup.set_sharp(Some(at(view(3000, 1500))));
+            actions.extend(rig.sup.set_viewport(at(view(320, 96))));
+            actions
+        }),
+        (
+            "a pixel of the screen, which is none of the usual picture",
+            &|rig| {
+                rig.sup.set_sharp(Some(Viewport {
+                    x: 1,
+                    ..view(3000, 1500)
+                }))
+            },
+        ),
+        ("another size, and the one before again", &|rig| {
+            let of = rig.sup.sharp();
+            let mut actions = rig.sup.set_sharp(Some(view(2900, 1500)));
+            actions.extend(rig.sup.set_sharp(of));
+            actions
+        }),
+        ("a hidden tab", &|rig| rig.sup.set_visible(false)),
+        ("a drag", &|rig| {
+            rig.sup.scene_try(Some(SceneTrial::Edit(edit())))
+        }),
+    ];
+    for (what, change) in changes {
+        let mut rig = resting_diagram();
+        rig.hold = true;
+        sharpen(&mut rig);
+        assert_eq!(rig.held.len(), 1, "one part is asked for at a time");
+        let actions = change(&mut rig);
+        rig.run(actions);
+        let (rests, discarded) = (rig.rests, rig.discarded);
+        rig.release();
+        assert!(rig.sharp.is_empty(), "{what}");
+        assert!(rig.discarded > discarded, "{what}");
+        assert!(rig.rests > rests, "{what}: it is asked for again");
+        assert_eq!(rig.sup.stage(), Stage::Ready, "{what}");
+        // Nothing sharp is drawn while something is dragged or nobody sees it.
+        if matches!(what, "a drag" | "a hidden tab") {
+            sharpen(&mut rig);
+            assert!(rig.sharp.is_empty(), "{what}");
+            let rests = rig.rests;
+            let mut actions = rig.sup.scene_try(None);
+            actions.extend(rig.sup.set_visible(true));
+            rig.run(actions);
+            assert!(rig.rests > rests, "{what}");
+        }
+        sharpen(&mut rig);
+        is_one_sharp_picture(&rig);
+    }
+}
+
+/// While an edit is on its way nothing sharp is asked for, but it is not forgotten.
+#[test]
+fn a_sharp_picture_waits_for_an_edit() {
+    let mut rig = resting_diagram();
+    rig.hold = true;
+    rig.edit(Command::SceneOp(SceneOp::Undo));
+    let (posts, rests) = (rig.held.len(), rig.rests);
+    sharpen(&mut rig);
+    assert_eq!((rig.held.len(), rig.rests), (posts, rests + 1));
+    rig.release();
+    sharpen(&mut rig);
+    is_one_sharp_picture(&rig);
+}
+
+/// The worker cannot draw it: what is on screen stays, nobody hears of it and it is not
+/// asked for again until something changes.
+#[test]
+fn a_sharp_picture_that_fails_changes_nothing() {
+    let mut rig = resting_diagram();
+    rig.refuse_pictures = true;
+    let (statuses, rests) = (rig.statuses.len(), rig.rests);
+    sharpen(&mut rig);
+    assert!(rig.sharp.is_empty() && !rig.sup.is_painting());
+    assert_eq!((rig.statuses.len(), rig.rests), (statuses, rests));
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    rig.refuse_pictures = false;
+    sharpen(&mut rig);
+    is_one_sharp_picture(&rig);
+
+    // A new worker knows nothing of the parts the old one was asked for.
+    rig.sharp.clear();
+    rig.hold = true;
+    sharpen(&mut rig);
+    rig.held.clear();
+    rig.hold = false;
+    rig.fault(Fault::Watchdog);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    sharpen(&mut rig);
+    is_one_sharp_picture(&rig);
+}

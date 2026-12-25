@@ -238,6 +238,17 @@ pub trait EngineSession {
     ) -> Result<Surface, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
+
+    /// One of several pictures of a page that are shown side by side.
+    fn scene_render_tile(
+        &mut self,
+        _page: u32,
+        _view: Viewport,
+        _limits: &Limits,
+        _fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
 }
 
 /// The attachment that actually arrived with a header.
@@ -1132,15 +1143,6 @@ impl<E: EngineSession> Dispatcher<E> {
                 if trial.is_some() && head.rev != self.rev {
                     return Err(WebErrorCode::Conflict);
                 }
-                if !self.fonts.has(PackId::Base) {
-                    return Ok((Reply::NeedPack(PackId::Base), Payload::None));
-                }
-                let len = pixels::checked_len(w, h, self.limits.max_surface_px)?;
-                if self.leases.len() >= usize::from(self.limits.frame_credits)
-                    || self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes
-                {
-                    return Err(WebErrorCode::Conflict);
-                }
                 let view = Viewport {
                     x,
                     y,
@@ -1149,51 +1151,73 @@ impl<E: EngineSession> Dispatcher<E> {
                     scale,
                     font_epoch,
                 };
-                let surface = self.document.scene_render_page(
-                    page,
-                    view,
-                    trial.as_deref(),
-                    &self.limits,
-                    &self.fonts,
-                )?;
-                if surface.w != w || surface.h != h {
-                    return Err(WebErrorCode::BadFrame);
-                }
-                let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
-                let lease = self.next_lease;
-                self.next_lease = self.next_lease.wrapping_add(1).max(1);
-                self.leases.push((lease, rgba.len()));
-                let mode = self
-                    .link
-                    .as_ref()
-                    .map_or(PixelMode::StraightRgba8, |link| link.pixel);
-                let frame = FrameMeta {
-                    lease,
-                    x,
-                    y,
-                    w,
-                    h,
-                    stride: w * 4,
-                    partial: surface.partial,
-                    mode,
-                };
-                tracing::info!(
-                    name: "render.frame",
-                    engine = self.engine.as_str(),
-                    generation = head.generation,
-                    mode = mode.as_str(),
-                    byte_len = rgba.len() as u64,
-                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
-                    outcome = "ok",
-                    "diagram page rendered"
-                );
-                let payload = match mode {
-                    PixelMode::Bitmap => Payload::Pixels { rgba, w, h },
-                    PixelMode::StraightRgba8 => Payload::Bytes(rgba),
-                };
-                Ok((Reply::Frame(frame), payload))
+                self.page_frame(head, started, view, |document, limits, fonts| {
+                    document.scene_render_page(page, view, trial.as_deref(), limits, fonts)
+                })
+            }
+            SceneRequest::RenderTile { page, view } => {
+                self.page_frame(head, started, view, |document, limits, fonts| {
+                    document.scene_render_tile(page, view, limits, fonts)
+                })
             }
         }
+    }
+
+    /// A picture of a diagram page or of a part of it, and its lease.
+    fn page_frame(
+        &mut self,
+        head: &EnvelopeHead,
+        started: u64,
+        view: Viewport,
+        render: impl FnOnce(&mut E, &Limits, &FontStore) -> Result<Surface, WebErrorCode>,
+    ) -> Result<(Reply, Payload), WebErrorCode> {
+        let Viewport { x, y, w, h, .. } = view;
+        if !self.fonts.has(PackId::Base) {
+            return Ok((Reply::NeedPack(PackId::Base), Payload::None));
+        }
+        let len = pixels::checked_len(w, h, self.limits.max_surface_px)?;
+        if self.leases.len() >= usize::from(self.limits.frame_credits)
+            || self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes
+        {
+            return Err(WebErrorCode::Conflict);
+        }
+        let surface = render(&mut self.document, &self.limits, &self.fonts)?;
+        if surface.w != w || surface.h != h {
+            return Err(WebErrorCode::BadFrame);
+        }
+        let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+        let lease = self.next_lease;
+        self.next_lease = self.next_lease.wrapping_add(1).max(1);
+        self.leases.push((lease, rgba.len()));
+        let mode = self
+            .link
+            .as_ref()
+            .map_or(PixelMode::StraightRgba8, |link| link.pixel);
+        let frame = FrameMeta {
+            lease,
+            x,
+            y,
+            w,
+            h,
+            stride: w * 4,
+            partial: surface.partial,
+            mode,
+        };
+        tracing::info!(
+            name: "render.frame",
+            engine = self.engine.as_str(),
+            generation = head.generation,
+            mode = mode.as_str(),
+            byte_len = rgba.len() as u64,
+            duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+            outcome = "ok",
+            "diagram page rendered"
+        );
+        let payload = match mode {
+            PixelMode::Bitmap => Payload::Pixels { rgba, w, h },
+            PixelMode::StraightRgba8 => Payload::Bytes(rgba),
+        };
+        Ok((Reply::Frame(frame), payload))
     }
 
     /// A live bitmap transfer failed in this realm. Switch the session to the copied

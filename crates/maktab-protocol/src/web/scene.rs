@@ -9,7 +9,7 @@
 //! strings, or edit capabilities so private presenter state cannot cross the audience
 //! boundary by construction.
 
-use super::frame::{FrameMeta, PixelMode, Reader, Writer};
+use super::frame::{read_viewport, write_viewport, FrameMeta, PixelMode, Reader, Viewport, Writer};
 use super::line::{LineAct, LineAsk, LineEnd, LineMove, LinePart, LineRoute, LineView};
 use super::look::{read_option, write_option, DiagramLook, Look, LookChange, LookRun};
 use super::pack::FaceFamily;
@@ -1371,6 +1371,12 @@ pub enum SceneRequest {
         /// has another revision than the request, so no drag is ever shown twice.
         trial: Option<Box<SceneTrial>>,
     },
+    /// One of the pictures that show a diagram page side by side. Lines and letters go on
+    /// from one into the next.
+    RenderTile {
+        page: u32,
+        view: Viewport,
+    },
     /// Fetch full untruncated notes and shape text for a single slide (up to 64 KiB each).
     SlideDetail {
         slide: u64,
@@ -1434,6 +1440,11 @@ impl SceneRequest {
                 if let Some(trial) = trial {
                     trial.write(w);
                 }
+            }
+            Self::RenderTile { page, view } => {
+                w.u8(12);
+                w.u32(*page);
+                write_viewport(w, view);
             }
             Self::SlideDetail { slide } => {
                 w.u8(5);
@@ -1514,6 +1525,10 @@ impl SceneRequest {
             8 => Self::Losses { rtl: r.bool()? },
             9 => Self::BoldFace(FaceFamily::from_wire(r.u8()?)?),
             11 => Self::Line(LineAsk::read(r)?),
+            12 => Self::RenderTile {
+                page: r.u32()?,
+                view: read_viewport(r)?,
+            },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -3103,6 +3118,17 @@ mod tests {
                 scale: 1 << 16,
                 font_epoch: 1,
                 trial: None,
+            }),
+            Request::Scene(SceneRequest::RenderTile {
+                page: 3,
+                view: Viewport {
+                    x: -1920,
+                    y: 1080,
+                    w: 1920,
+                    h: 1080,
+                    scale: 5 << 15,
+                    font_epoch: 2,
+                },
             }),
         ];
         for req in scene_reqs {

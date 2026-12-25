@@ -1248,7 +1248,7 @@ fn read_command(r: &mut Reader<'_>, tag: u8) -> Result<Command, WebErrorCode> {
     })
 }
 
-fn write_viewport(w: &mut Writer, view: &Viewport) {
+pub(crate) fn write_viewport(w: &mut Writer, view: &Viewport) {
     w.i32(view.x);
     w.i32(view.y);
     w.u32(view.w);
@@ -1257,7 +1257,7 @@ fn write_viewport(w: &mut Writer, view: &Viewport) {
     w.u32(view.font_epoch);
 }
 
-fn read_viewport(r: &mut Reader<'_>) -> Result<Viewport, WebErrorCode> {
+pub(crate) fn read_viewport(r: &mut Reader<'_>) -> Result<Viewport, WebErrorCode> {
     let view = Viewport {
         x: r.i32()?,
         y: r.i32()?,

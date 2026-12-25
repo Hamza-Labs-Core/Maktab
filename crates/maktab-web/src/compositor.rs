@@ -33,6 +33,56 @@ pub fn surface_size(css: (u32, u32), device_ratio: f64) -> (u32, u32, f64) {
     ((css_w * ratio) as u32, (css_h * ratio) as u32, ratio)
 }
 
+/// The most device pixels a diagram is drawn in once it rests: all those of an 8K screen.
+pub const MAX_SHARP_PX: u32 = 7680 * 4320;
+
+/// What Safari gives one canvas on a phone or tablet. More of it stays empty.
+pub const SMALL_SHARP_PX: u32 = 4096 * 4096;
+
+/// The largest of the pictures a sharp one is put together from. The worker answers nothing
+/// else while it draws one.
+const SHARP_TILE: (u32, u32) = (2048, 1024);
+
+/// [`surface_size`] for the picture of a diagram that rests: each device pixel that is wholly
+/// in the canvas has its own, up to `most` of them. `None` where the usual picture, with
+/// `usual` pixels to one of `css`, is as sharp already.
+pub fn sharp_size(
+    css: (f64, f64),
+    device_ratio: f64,
+    usual: f64,
+    most: u32,
+) -> Option<(u32, u32, f64)> {
+    // The browser's own zoom multiplies what the screen has.
+    let whole = device_ratio.clamp(1.0, 8.0);
+    let ratio = whole.min((f64::from(most) / (css.0 * css.1)).sqrt());
+    // A side of 500 pixels at 1.1 is not exactly 550.
+    let slack = if ratio < whole { 0.0 } else { 0.001 };
+    let scaled = |css: f64| (css * ratio + slack).floor() as u32;
+    let (w, h) = (scaled(css.0), scaled(css.1));
+    (ratio > usual * 1.01 && w > 0 && h > 0).then_some((w, h, ratio))
+}
+
+/// The pictures a sharp one is put together from, the top left one first. They have whole
+/// pixels as edges and are all about as large.
+pub fn plan_grid(view: Viewport) -> Vec<Viewport> {
+    let cut = |whole: u32, most: u32| {
+        let parts = u64::from(whole.div_ceil(most));
+        let edge = move |i: u64| (u64::from(whole) * i / parts.max(1)) as u32;
+        (0..parts).map(move |i| (edge(i), edge(i + 1) - edge(i)))
+    };
+    let rows = cut(view.h, SHARP_TILE.1);
+    rows.flat_map(|(top, h)| {
+        cut(view.w, SHARP_TILE.0).map(move |(left, w)| Viewport {
+            x: view.x.saturating_add_unsigned(left),
+            y: view.y.saturating_add_unsigned(top),
+            w,
+            h,
+            ..view
+        })
+    })
+    .collect()
+}
+
 /// The same canvas with at most `most` device pixels to one of `css`, which can be less than
 /// one: a large page that is enlarged on a phone is drawn a little softer.
 pub fn at_most(css: (u32, u32), surface: (u32, u32, f64), most: f64) -> (u32, u32, f64) {
@@ -169,8 +219,8 @@ pub fn plan_tiles(view: Viewport, max_px: u32) -> Vec<Viewport> {
 
 #[cfg(target_arch = "wasm32")]
 pub use dom::{
-    dispose, draw, draw_and_retain, draw_cached, draw_rgba_letterboxed, draw_to_canvases,
-    resize_keeping, supports_bitmap, CachedTile,
+    dispose, draw, draw_and_retain, draw_cached, draw_rgba_letterboxed, draw_sharp,
+    draw_to_canvases, resize_keeping, supports_bitmap, CachedTile,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -426,6 +476,35 @@ mod dom {
                     .map_err(|_| WebErrorCode::Unsupported)
             }
         }
+    }
+
+    /// [`draw`] a part of a picture of `size` on a canvas that nobody sees yet. It gets that
+    /// size first. An error when the browser has no such canvas: it does not say so, but
+    /// nothing that is drawn on it stays.
+    pub fn draw_sharp(
+        canvas: &HtmlCanvasElement,
+        size: (u32, u32),
+        frame: &FrameMeta,
+        payload: &JsValue,
+        dx: i32,
+        dy: i32,
+    ) -> Result<(), WebErrorCode> {
+        if (canvas.width(), canvas.height()) != size {
+            canvas.set_width(size.0);
+            canvas.set_height(size.1);
+            let (x, y) = (f64::from(size.0) - 1.0, f64::from(size.1) - 1.0);
+            let stays = context_2d(canvas).is_some_and(|context| {
+                context.fill_rect(x, y, 1.0, 1.0);
+                context
+                    .get_image_data(x, y, 1.0, 1.0)
+                    .is_ok_and(|pixel| pixel.data().get(3) == Some(&255))
+            });
+            if !stays {
+                dispose(payload);
+                return Err(WebErrorCode::Unsupported);
+            }
+        }
+        draw(canvas, frame, payload, dx, dy)
     }
 
     /// Draw a full slide or thumbnail frame to zero or more canvases, resizing each canvas

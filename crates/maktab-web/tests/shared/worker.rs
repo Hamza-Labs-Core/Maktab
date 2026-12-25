@@ -77,6 +77,10 @@ pub(crate) struct Rig {
     pub(crate) pack_requests: Vec<PackId>,
     pub(crate) statuses: Vec<EngineStatus>,
     pub(crate) drawn: Vec<(FrameMeta, i32, i32)>,
+    /// The parts of sharp pictures that were drawn, where, and whether one was the last.
+    pub(crate) sharp: Vec<(FrameMeta, i32, i32, bool)>,
+    /// How often the shell was told to ask for a sharp picture in a while.
+    pub(crate) rests: usize,
     pub(crate) discarded: usize,
     pub(crate) rejected: Vec<WebErrorCode>,
     pub(crate) export_failed: Vec<WebErrorCode>,
@@ -134,6 +138,8 @@ impl Rig {
             pack_requests: Vec::new(),
             statuses: Vec::new(),
             drawn: Vec::new(),
+            sharp: Vec::new(),
+            rests: 0,
             discarded: 0,
             rejected: Vec::new(),
             export_failed: Vec::new(),
@@ -229,6 +235,16 @@ impl Rig {
                     assert!(payload.take().is_some(), "a frame is drawn exactly once");
                     self.drawn.push((frame, dx, dy));
                 }
+                HostAction::DrawSharp {
+                    frame,
+                    dx,
+                    dy,
+                    last,
+                } => {
+                    assert!(payload.take().is_some(), "a frame is drawn exactly once");
+                    self.sharp.push((frame, dx, dy, last));
+                }
+                HostAction::Sharpen { .. } => self.rests += 1,
                 HostAction::Discard => {
                     assert!(payload.take().is_some(), "a payload is closed exactly once");
                     self.discarded += 1;
@@ -289,7 +305,6 @@ impl Rig {
                 | HostAction::SceneLine { .. }
                 | HostAction::SceneTextStyle(_)
                 | HostAction::SceneLosses { .. }
-                | HostAction::SharpenSlide { .. }
                 | HostAction::DrawSlideFrame { .. } => {}
             }
         }
@@ -304,7 +319,10 @@ impl Rig {
         let paint = matches!(request.body, Request::Paint(_));
         let slide = matches!(
             request.body,
-            Request::Scene(maktab_protocol::web::scene::SceneRequest::RenderSlide { .. })
+            Request::Scene(
+                maktab_protocol::web::scene::SceneRequest::RenderSlide { .. }
+                    | maktab_protocol::web::scene::SceneRequest::RenderTile { .. }
+            )
         );
         if (paint || slide) && self.refuse_pictures {
             let refusal = request.head().with(Reply::Failed {

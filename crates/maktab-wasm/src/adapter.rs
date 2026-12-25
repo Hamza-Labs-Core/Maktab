@@ -416,6 +416,16 @@ impl EngineSession for TestAdapter {
         })
     }
 
+    fn scene_render_tile(
+        &mut self,
+        _page: u32,
+        view: Viewport,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        self.paint(view, limits, fonts)
+    }
+
     fn paint(
         &mut self,
         view: Viewport,
