@@ -393,7 +393,9 @@ impl LookChange {
         }
     }
 
-    /// A connector on a slide can have this: only another line.
+    /// A connector on a slide can have this: only another line. The engine could take the line
+    /// away too, but nothing would be left to see of the connector, and a diagram on the web does
+    /// not allow it either.
     pub fn is_for_connector(&self) -> bool {
         matches!(self, Self::Outline(Some(_)) | Self::LineWidth(_))
     }
