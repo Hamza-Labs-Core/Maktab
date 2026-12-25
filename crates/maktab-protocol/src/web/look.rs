@@ -293,7 +293,9 @@ impl DiagramLook {
         let is_text = kind == Some(DiagramNodeKind::TextBox);
         !self.locked
             && match change {
-                LookChange::Color(_) | LookChange::AutoColor => kind.is_some(),
+                LookChange::Color(_) | LookChange::AutoColor => {
+                    kind.is_some() && self.letters.is_some()
+                }
                 LookChange::Fill(_) | LookChange::Outline(None) => kind.is_some() && !is_text,
                 LookChange::Outline(Some(_)) => !is_text,
                 LookChange::LineWidth(_) => !is_text && self.outline.is_some(),

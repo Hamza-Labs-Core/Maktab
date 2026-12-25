@@ -522,7 +522,8 @@ mod tests {
             letters: None,
             ..look
         };
-        assert_eq!(fields(Some(Ellipse), &silent)[..3], [false, false, true]);
+        assert_eq!(fields(Some(Ellipse), &silent)[..3], [false; 3]);
+        assert_eq!(fields(Some(Ellipse), &silent)[3..], [true; 3]);
         assert!(!Field::ArabicFont.is_for(Some(Ellipse), &look));
     }
 

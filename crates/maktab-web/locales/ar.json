@@ -242,6 +242,8 @@
   "rosoomExportSvg": "تصدير SVG لصفحة واحدة",
   "rosoomSimplifiedWarning": "استيراد مبسّط · احفظ نسخة منفصلة لحماية الملف الأصلي.",
   "rosoomReadOnlySvg": "معاينة SVG للقراءة فقط · معروضة بأمان دون نصوص برمجية نشطة.",
+  "rosoomViewOnly": "فُتح هذا المخطط للعرض فقط. {why} ما زال بإمكانك حفظ نسخة منه.",
+  "rosoomHiddenLabel": "لا تظهر هنا تسمية إحدى المجموعات. تبقى في الملف حتى بعد حفظه.",
   "rosoomPartialWarning": "تعذّر عرض بعض أجزاء هذا المخطط أو إدراجها هنا.",
   "rosoomNudgeUp": "تحريك للأعلى",
   "rosoomNudgeDown": "تحريك للأسفل",

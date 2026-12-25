@@ -1284,6 +1284,8 @@ impl SceneRequest {
 pub struct DiagramNodeSummary {
     pub id: u64,
     pub kind: DiagramNodeKind,
+    /// A group without a label, which has no place for one.
+    pub mute: bool,
     pub bounds: SceneRect,
     pub angle: SceneAngle,
     pub label: String,
@@ -1312,6 +1314,8 @@ pub struct DiagramPageSummary {
     pub name: String,
     pub width_bits: u32,
     pub height_bits: u32,
+    /// The file has a label of a group that is not shown.
+    pub hides_a_label: bool,
     pub nodes: Vec<DiagramNodeSummary>,
     pub edges: Vec<DiagramEdgeSummary>,
 }
@@ -1334,6 +1338,9 @@ pub struct DiagramSummary {
     pub editable: bool,
     pub import_simplified: bool,
     pub partial: bool,
+    /// Why the engine cannot edit it, in English and in Arabic. Empty when it can, and
+    /// when it does not say.
+    pub view_only: [String; 2],
     pub can_undo: bool,
     pub can_redo: bool,
     pub dirty: bool,
@@ -1451,6 +1458,9 @@ impl SceneReply {
                 w.bool(summary.editable);
                 w.bool(summary.import_simplified);
                 w.bool(summary.partial);
+                for why in &summary.view_only {
+                    w.str(why);
+                }
                 w.bool(summary.can_undo);
                 w.bool(summary.can_redo);
                 w.bool(summary.dirty);
@@ -1462,10 +1472,12 @@ impl SceneReply {
                     w.str(&page.name);
                     w.u32(page.width_bits);
                     w.u32(page.height_bits);
+                    w.bool(page.hides_a_label);
                     w.u32(page.nodes.len() as u32);
                     for node in &page.nodes {
                         w.u64(node.id);
                         w.u8(node.kind.wire());
+                        w.bool(node.mute);
                         node.bounds.write(w);
                         node.angle.write(w);
                         w.str(&node.label);
@@ -1559,6 +1571,10 @@ impl SceneReply {
                 let editable = r.bool()?;
                 let import_simplified = r.bool()?;
                 let partial = r.bool()?;
+                let view_only = [
+                    r.string(MAX_SCENE_LABEL_BYTES)?,
+                    r.string(MAX_SCENE_LABEL_BYTES)?,
+                ];
                 let can_undo = r.bool()?;
                 let can_redo = r.bool()?;
                 let dirty = r.bool()?;
@@ -1574,6 +1590,7 @@ impl SceneReply {
                     let name = r.string(MAX_SCENE_NAME_BYTES)?;
                     let width_bits = read_positive_dim_bits(r)?;
                     let height_bits = read_positive_dim_bits(r)?;
+                    let hides_a_label = r.bool()?;
                     let node_len = r.u32()? as usize;
                     if node_len > MAX_SUMMARY_NODES {
                         return Err(WebErrorCode::Limit);
@@ -1583,6 +1600,7 @@ impl SceneReply {
                         nodes.push(DiagramNodeSummary {
                             id: r.u64()?,
                             kind: DiagramNodeKind::from_wire(r.u8()?)?,
+                            mute: r.bool()?,
                             bounds: SceneRect::read(r)?,
                             angle: SceneAngle::read(r)?,
                             label: r.string(MAX_SCENE_LABEL_BYTES)?,
@@ -1628,6 +1646,7 @@ impl SceneReply {
                         name,
                         width_bits,
                         height_bits,
+                        hides_a_label,
                         nodes,
                         edges,
                     });
@@ -1638,6 +1657,7 @@ impl SceneReply {
                     editable,
                     import_simplified,
                     partial,
+                    view_only,
                     can_undo,
                     can_redo,
                     dirty,
@@ -2453,6 +2473,7 @@ mod tests {
             label: "x".into(),
             rtl: None,
             locked: false,
+            mute: false,
             look,
         };
         let reply = |looks: [DiagramLook; 3]| {
@@ -2466,8 +2487,10 @@ mod tests {
                 import_simplified: false,
                 dirty: false,
                 too_large: false,
+                view_only: Default::default(),
                 pages: vec![DiagramPageSummary {
                     index: 0,
+                    hides_a_label: false,
                     name: "x".into(),
                     width_bits: 960.0f32.to_bits(),
                     height_bits: 540.0f32.to_bits(),
