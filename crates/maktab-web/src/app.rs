@@ -3064,7 +3064,6 @@ pub fn AppShell() -> impl IntoView {
         let mut push = |action: PaletteAction, label: String| {
             let cmd = match action {
                 PaletteAction::Command(cmd) => Some(cmd),
-                PaletteAction::LaunchSign => Some(CommandId::LaunchEngine(WebEngine::Wathaeq)),
                 PaletteAction::NextQueuedFile => Some(CommandId::OpenFile),
                 PaletteAction::RetryDownload => None,
             };
@@ -3118,10 +3117,6 @@ pub fn AppShell() -> impl IntoView {
             );
         }
         push(
-            PaletteAction::LaunchSign,
-            format!("{} · {}", s.app_sign, s.type_sign),
-        );
-        push(
             PaletteAction::Command(CommandId::RestartSession),
             s.recovery_restart.clone(),
         );
@@ -3158,7 +3153,6 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PaletteAction::Command(CommandId::LaunchEngine(engine)) => launch_engine_action(engine),
-            PaletteAction::LaunchSign => launch_engine_action(WebEngine::Wathaeq),
             PaletteAction::Command(CommandId::RestartSession) => on_restart_recovery(),
             PaletteAction::Command(CommandId::SaveRecoveryCopy) => save_recovery(),
             PaletteAction::Command(CommandId::OpenCommandPalette) => {}

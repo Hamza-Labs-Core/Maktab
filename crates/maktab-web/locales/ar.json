@@ -1,6 +1,6 @@
 {
   "brand": "مكتب",
-  "hostTag": "maktab.hamzalabs.dev",
+  "hostTag": "app.maktab.hamzalabs.dev",
   "skipToMain": "تخطي إلى مساحة العمل",
   "toolbarLabel": "إجراءات المستند",
   "langSwitcherLabel": "مبدّل اللغة",
@@ -16,6 +16,7 @@
   "dropLead": "أسقط ملفًا لفتحه",
   "dropAccent": "محليًا",
   "backToLauncher": "العودة إلى المُشغّل",
+  "previewNote": "هذه نسخة تجريبية. تبقى ملفاتك على جهازك ولا تُرفع إلى أي مكان. احتفظ بنسخة من الملف الأصلي قبل التحرير.",
   "appsHeading": "التطبيقات",
   "appWathaeq": "وثائق",
   "typeWathaeq": "PDF",

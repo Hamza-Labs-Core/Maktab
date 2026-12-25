@@ -1,17 +1,28 @@
-# Maktab Anonymous Static Shell — Cloudflare Worker Static Assets (`maktab.hamzalabs.dev`)
+# Maktab Anonymous Static Shell — Cloudflare Worker Static Assets (`app.maktab.hamzalabs.dev`)
+#
+# A public preview of the web editors: local files only, no accounts and no sharing.
+# `maktab.hamzalabs.dev` belongs to the website (`website/wrangler.jsonc`). Never route it here:
+# wrangler would take the address from the website without asking.
 #
 # Hard invariants:
 # - Exact host only; no wildcard, no ME/AE/API route, no workers.dev or preview URLs.
 # - Request logging and body capture disabled (`observability.enabled = false`).
 # - Zero R2, KV, D1, Queue, Analytics, or auth secret bindings.
-# - Never deploy from CI or automation without owner authorization.
+#
+# Publishing: on 2026-12-24 the owner authorized automatic publishing of this static preview.
+# The `publish-web-preview` job in `.github/workflows/web.yml` does it on main. The authorization
+# covers this Worker only. The EU and US blob gateways still need their own.
+#
+# Going back: `npx wrangler rollback --name maktab-shell`, or Workers > maktab-shell >
+# Deployments in the Cloudflare dashboard, restores the previous version. The next merge to main
+# publishes again, so revert the faulty change on main as well.
 
 name = "maktab-shell"
 main = "src/shell.ts"
 compatibility_date = "2026-01-01"
 workers_dev = false
 preview_urls = false
-routes = [{ pattern = "maktab.hamzalabs.dev", custom_domain = true }]
+routes = [{ pattern = "app.maktab.hamzalabs.dev", custom_domain = true }]
 
 [observability]
 enabled = false

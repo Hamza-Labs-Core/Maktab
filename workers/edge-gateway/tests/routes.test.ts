@@ -76,7 +76,11 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
     // Shell binds ONLY ASSETS with run_worker_first and exact canonical host.
     assert.match(shellToml, /^name = "maktab-shell"$/m);
     assert.match(shellToml, /^main = "src\/shell\.ts"$/m);
-    assert.match(shellToml, /pattern = "maktab\.hamzalabs\.dev", custom_domain = true/);
+    assert.match(shellToml, /^routes = \[\{ pattern = "app\.maktab\.hamzalabs\.dev", custom_domain = true \}\]$/m);
+    assert.equal(CANONICAL_HOST, "app.maktab.hamzalabs.dev");
+    // The bare address belongs to the website. The preview must never take it.
+    assert.equal(shellToml.match(/pattern\s*=/g)?.length, 1);
+    assert.match(readRepoFile("website/wrangler.jsonc"), /"pattern": "maktab\.hamzalabs\.dev"/);
     assert.match(shellToml, /binding = "ASSETS"/);
     assert.match(shellToml, /run_worker_first = true/);
     assert.doesNotMatch(shellToml, /r2_buckets|kv_namespaces|d1_databases|\[vars\]/);
@@ -297,6 +301,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
     assert.equal(res.headers.get("Content-Security-Policy"), STRICT_CSP);
     assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
     assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.equal(res.headers.get("X-Robots-Tag"), "noindex");
     assert.equal(res.headers.get("Cache-Control"), "no-cache");
 
     // Share, sign, auth, and internal endpoints are rejected with zero reflection.

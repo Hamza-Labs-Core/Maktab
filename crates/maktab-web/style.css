@@ -1005,6 +1005,14 @@ html[dir="rtl"] .drop-title {
 }
 
 /* App Launcher Grid */
+.preview-note {
+  margin-block: 0 20px;
+  font-size: 13px;
+  line-height: 1.7;
+  text-align: center;
+  color: var(--ink-secondary);
+}
+
 .section-header {
   display: flex;
   align-items: baseline;
@@ -1021,7 +1029,7 @@ html[dir="rtl"] .drop-title {
 
 .app-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -1051,7 +1059,6 @@ html[dir="rtl"] .drop-title {
 .app-cell:nth-child(3) .app-card { animation-delay: 140ms; }
 .app-cell:nth-child(4) .app-card { animation-delay: 180ms; }
 .app-cell:nth-child(5) .app-card { animation-delay: 220ms; }
-.app-cell:nth-child(6) .app-card { animation-delay: 260ms; }
 
 .app-card:hover {
   border-color: var(--border-strong);
@@ -1084,7 +1091,6 @@ html[dir="rtl"] .drop-title {
 .app-card[data-app="jadawel"] .app-badge { color: var(--accent-jadawel); }
 .app-card[data-app="shara2e7"] .app-badge { color: var(--accent-shara2e7); }
 .app-card[data-app="rosoom"] .app-badge { color: var(--accent-rosoom); }
-.app-card[data-app="sign"] .app-badge { color: var(--accent-maktab); }
 
 .app-badge svg {
   width: 24px;
