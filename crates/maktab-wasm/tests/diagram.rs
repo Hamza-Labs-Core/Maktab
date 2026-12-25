@@ -3048,3 +3048,50 @@ fn the_parts_of_a_sharp_picture_meet_without_a_step() {
     assert_eq!(parts.len(), 4);
     same(&parts, around);
 }
+
+/// The parts of a sharp picture are drawn from one prepared page. It is never an old one,
+/// even when no other picture comes between.
+#[test]
+fn the_parts_of_a_sharp_picture_are_of_the_page_as_it_is() {
+    let part = |h: &mut RosoomHarness| {
+        let view = Viewport {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 520,
+            scale: 2 * Viewport::UNIT_SCALE,
+            font_epoch: 1,
+        };
+        let request = SceneRequest::RenderTile { page: 0, view };
+        match h.send(Request::Scene(request), None) {
+            (Reply::Frame(meta), Payload::Bytes(pixels)) => {
+                h.release(meta.lease);
+                pixels
+            }
+            (reply, _) => panic!("no picture: {reply:?}"),
+        }
+    };
+    let mut h = open_to_edit(&wired_diagram());
+    let first = part(&mut h);
+    assert!(part(&mut h) == first, "again from the prepared page");
+    let target = h.inspect().pages[0].nodes[2].id;
+    let target = SceneTarget::Node {
+        page: 0,
+        node: target,
+    };
+    let move_it = SceneOp::Move {
+        target,
+        delta: SceneDelta::new(20.0, 10.0).unwrap(),
+    };
+    h.apply(1, move_it);
+    let moved = part(&mut h);
+    assert!(moved != first);
+    // The shell shows the text itself now, and then no more.
+    h.send(Request::Scene(SceneRequest::EditText(Some(target))), None);
+    let bare = part(&mut h);
+    assert!(bare != moved);
+    h.send(Request::Scene(SceneRequest::EditText(None)), None);
+    assert!(part(&mut h) == moved);
+    h.apply(2, SceneOp::Undo);
+    assert!(part(&mut h) == first);
+}

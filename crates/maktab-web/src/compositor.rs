@@ -43,23 +43,42 @@ pub const SMALL_SHARP_PX: u32 = 4096 * 4096;
 /// else while it draws one.
 const SHARP_TILE: (u32, u32) = (2048, 1024);
 
+/// The canvas of a picture of a diagram that rests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SharpSize {
+    pub w: u32,
+    pub h: u32,
+    /// Its pixels to one of CSS.
+    pub ratio: f64,
+    /// How far it starts from the left and the top of the usual canvas, in its own pixels.
+    pub inset: (f64, f64),
+}
+
 /// [`surface_size`] for the picture of a diagram that rests: each device pixel that is wholly
-/// in the canvas has its own, up to `most` of them. `None` where the usual picture, with
-/// `usual` pixels to one of `css`, is as sharp already.
-pub fn sharp_size(
-    css: (f64, f64),
-    device_ratio: f64,
-    usual: f64,
-    most: u32,
-) -> Option<(u32, u32, f64)> {
+/// in `room`, the left, top, width and height of the usual canvas on the page, has its own, up
+/// to `most` of them. It starts at a whole one, or a browser could blur it. `None` where the
+/// usual picture, with `usual` pixels to one of CSS, is as sharp already.
+pub fn sharp_size(room: [f64; 4], device_ratio: f64, usual: f64, most: u32) -> Option<SharpSize> {
+    let [left, top, css_w, css_h] = room;
     // The browser's own zoom multiplies what the screen has.
     let whole = device_ratio.clamp(1.0, 8.0);
-    let ratio = whole.min((f64::from(most) / (css.0 * css.1)).sqrt());
-    // A side of 500 pixels at 1.1 is not exactly 550.
-    let slack = if ratio < whole { 0.0 } else { 0.001 };
-    let scaled = |css: f64| (css * ratio + slack).floor() as u32;
-    let (w, h) = (scaled(css.0), scaled(css.1));
-    (ratio > usual * 1.01 && w > 0 && h > 0).then_some((w, h, ratio))
+    let ratio = whole.min((f64::from(most) / (css_w * css_h)).sqrt());
+    let side = |from: f64, css: f64| {
+        if ratio < whole {
+            return (0.0, (css * ratio) as u32);
+        }
+        // A side of 500 pixels at 1.1 is not exactly 550.
+        let start = (from * ratio - 0.001).ceil();
+        let end = ((from + css) * ratio + 0.001).floor();
+        ((start - from * ratio).max(0.0), (end - start) as u32)
+    };
+    let ((x, w), (y, h)) = (side(left, css_w), side(top, css_h));
+    (ratio > usual * 1.01 && w > 0 && h > 0).then_some(SharpSize {
+        w,
+        h,
+        ratio,
+        inset: (x, y),
+    })
 }
 
 /// The pictures a sharp one is put together from, the top left one first. They have whole

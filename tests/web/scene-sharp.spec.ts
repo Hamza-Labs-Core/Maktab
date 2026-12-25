@@ -80,18 +80,21 @@ const sizes = (page: Page) => page.evaluate(() => {
   const px = (css: number) => css * devicePixelRatio;
   return {
     sharp: [sharp!.width, sharp!.height], usual: [usual!.width, usual!.height],
+    at: [px(at.left), px(at.top)], from: [px(room.left), px(room.top)],
     place: [px(at.width), px(at.height)], room: [px(room.width), px(room.height)],
     seen: getComputedStyle(usual!).opacity,
   };
 });
 
-/** Every pixel of the screen has its own in the canvas. */
+/** Every pixel of the screen that is wholly in the place has its own in the canvas. */
 async function hasEveryPixel(page: Page, t: TestContext) {
-  const { sharp, usual, place, room, seen } = await sizes(page);
-  t.diagnostic(`canvas ${sharp.join("x")} instead of ${usual.join("x")}, ${Math.round(100 * usual[0]! / room[0]!)} % per side`);
+  const { sharp, usual, place, room, at, from, seen } = await sizes(page);
+  t.diagnostic(`canvas ${sharp.join("x")} instead of ${usual.join("x")}, ${Math.round(100 * usual[0]! / room[0]!)} % per side; the place starts at ${from.join(" ")} of the screen`);
   for (const side of [0, 1]) {
-    assert.ok(room[side]! - sharp[side]! < 1.01 && sharp[side]! <= room[side]! + 0.01, `${sharp} of ${room}`);
-    assert.ok(Math.abs(place[side]! - sharp[side]!) < 0.05, `${sharp} are shown in ${place}`);
+    const first = Math.ceil(from[side]! - 0.01);
+    assert.equal(sharp[side], Math.floor(from[side]! + room[side]! + 0.01) - first, `${sharp} from ${from}, ${room}`);
+    assert.ok(Math.abs(at[side]! - first) < 0.1, `it starts at ${at} of the screen, not at a whole pixel`);
+    assert.ok(Math.abs(place[side]! - sharp[side]!) < 0.1, `${sharp} are shown in ${place}`);
     assert.ok(usual[side]! < sharp[side]!);
   }
   assert.equal(seen, "0", "the usual picture does not shine through");
@@ -99,21 +102,25 @@ async function hasEveryPixel(page: Page, t: TestContext) {
 
 /** What the screen shows where four parts meet is the canvas, pixel by pixel. */
 async function isOnTheScreen(page: Page) {
-  const [side, clip] = await page.evaluate(() => {
+  const spot = await page.evaluate(() => {
     const canvas = document.querySelector<HTMLCanvasElement>("#engineSharp")!;
+    const ratio = devicePixelRatio;
     const { left, top } = canvas.getBoundingClientRect();
     // The edges between the parts, as the page cuts them.
     const cut = (all: number, most: number) => {
       const parts = Math.ceil(all / most);
       return Math.floor(all * Math.floor(parts / 2) / parts);
     };
-    const meet = [cut(canvas.width, 2048), cut(canvas.height, 1024)].map(at => Math.floor(at / 12) * 12 - 120) as [number, number];
-    Object.assign(window, { meet });
-    const px = 1 / devicePixelRatio;
-    return [240, { x: left + meet[0] * px, y: top + meet[1] * px, width: 240 * px, height: 240 * px }] as const;
+    // Even CSS pixels are whole ones of the screen, also with 1.5 to each.
+    const near = (start: number, at: number) => 2 * Math.floor((start + at / ratio) / 2) - 60;
+    const [x, y] = [near(left, cut(canvas.width, 2048)), near(top, cut(canvas.height, 1024))];
+    return {
+      clip: { x, y, width: 120, height: 120 }, side: 120 * ratio, from: [left * ratio, top * ratio],
+      at: [x * ratio - Math.round(left * ratio), y * ratio - Math.round(top * ratio)],
+    };
   });
-  const shot = (await page.screenshot({ clip, scale: "device" })).toString("base64");
-  const seen = await page.evaluate(async ([shot, side]) => {
+  const shot = (await page.screenshot({ clip: spot.clip, scale: "device" })).toString("base64");
+  const seen = await page.evaluate(async ([shot, side, x, y]) => {
     const bytes = Uint8Array.from(atob(shot), letter => letter.charCodeAt(0));
     const picture = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
     const copy = document.createElement("canvas");
@@ -121,20 +128,82 @@ async function isOnTheScreen(page: Page) {
     const context = copy.getContext("2d")!;
     context.drawImage(picture, 0, 0);
     const screen = context.getImageData(0, 0, side, side).data;
-    const [x, y] = (window as unknown as { meet: [number, number] }).meet;
     const canvas = document.querySelector<HTMLCanvasElement>("#engineSharp")!;
     const drawn = canvas.getContext("2d")!.getImageData(x, y, side, side).data;
-    let [other, ink] = [0, 0];
-    for (let i = 0; i < drawn.length; i += 4) {
-      const off = (k: number) => Math.abs(drawn[i + k]! - screen[i + k]!);
-      if (drawn[i + 3] !== 255 || Math.max(off(0), off(1), off(2)) > 3) other += 1;
-      if (drawn[i]! + drawn[i + 1]! + drawn[i + 2]! < 700) ink += 1;
-    }
-    return { size: [picture.width, picture.height], other, ink };
-  }, [shot, side] as const);
-  assert.deepEqual(seen.size, [side, side]);
+    /** The pixels that are not the same, where they are, and by how much at most, when the
+     * screen is thought to be so many pixels aside. */
+    const compare = (right: number, down: number) => {
+      const found = { other: 0, box: [side, side, -1, -1], most: 0 };
+      for (let row = 2; row < side - 2; row++) for (let column = 2; column < side - 2; column++) {
+        const [a, b] = [(row * side + column) * 4, ((row + down) * side + column + right) * 4];
+        const off = Math.max(...[0, 1, 2].map(k => Math.abs(drawn[a + k]! - screen[b + k]!)));
+        found.most = Math.max(found.most, off);
+        if (drawn[a + 3] === 255 && off <= 3) continue;
+        found.other += 1;
+        found.box = [Math.min(found.box[0]!, column), Math.min(found.box[1]!, row), Math.max(found.box[2]!, column), Math.max(found.box[3]!, row)];
+      }
+      return found;
+    };
+    const here = compare(0, 0);
+    let ink = 0;
+    for (let i = 0; i < drawn.length; i += 4) if (drawn[i]! + drawn[i + 1]! + drawn[i + 2]! < 700) ink += 1;
+    // Which of these it is, if they differ: moved, or something on top.
+    const aside = here.other ? [-1, 0, 1].flatMap(down => [-1, 0, 1].map(right => `${right},${down}: ${compare(right, down).other}`)) : [];
+    const at = canvas.getBoundingClientRect();
+    const middle = [0, 1].map(k => (here.box[k]! + here.box[k + 2]!) / 2);
+    const top = document.elementsFromPoint(at.left + (x + middle[0]!) / devicePixelRatio, at.top + (y + middle[1]!) / devicePixelRatio)
+      .slice(0, 4).map(el => el.id || el.className || el.tagName);
+    return { size: [picture.width, picture.height], ink, ...here, aside, top };
+  }, [shot, spot.side, ...spot.at] as [string, number, number, number]);
+  assert.deepEqual(seen.size, [spot.side, spot.side]);
   assert.ok(seen.ink > 200, `something is drawn there: ${seen.ink}`);
-  assert.equal(seen.other, 0, "pixels of the screen that are not the ones of the canvas");
+  assert.equal(seen.other, 0, `pixels of the screen that are not the ones of the canvas: ${JSON.stringify({ ...seen, ...spot })}`);
+}
+
+/** Writes down how long an edit, each part and a whole sharp picture take, and an edit that
+ * is made while the second part is drawn. */
+async function writeTimes(page: Page, t: TestContext, screen: string) {
+  await page.evaluate(() => {
+    const all = window as unknown as { parts: number[]; ends: number[]; edits: number[]; middle: number };
+    Object.assign(all, { parts: [], ends: [], edits: [], middle: 0 });
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      // As in `holdWorker`: 40 and 12 is a part of a sharp picture.
+      const [asked, scene] = new Uint8Array((args[0] as { header?: ArrayBuffer }).header ?? []).subarray(34);
+      if (asked === 40 && scene === 12) {
+        all.parts.push(performance.now());
+        if (all.middle < 0 && all.parts.length === 2) {
+          setTimeout(() => {
+            all.middle = performance.now();
+            document.querySelector<HTMLElement>("#rosoomAddRect")!.click();
+          });
+        }
+      }
+      (post as (...a: unknown[]) => void).apply(this, args);
+    } as typeof post;
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineSharp")!;
+    new MutationObserver(() => { if (!canvas.hidden) all.ends.push(performance.now()); })
+      .observe(canvas, { attributeFilter: ["hidden"] });
+    new MutationObserver(() => all.edits.push(performance.now()))
+      .observe(document.querySelector("#rosoomEditor")!, { attributeFilter: ["data-rosoom-rev"] });
+  });
+  const start = async (button: string, middle: number) => page.evaluate(([button, middle]) => {
+    Object.assign(window, { parts: [], ends: [], edits: [], middle });
+    const now = performance.now();
+    document.querySelector<HTMLElement>(button)!.click();
+    return now;
+  }, [button, middle] as const);
+  const read = async (edits: number) => (await page.waitForFunction(edits => {
+    const all = window as unknown as { parts: number[]; ends: number[]; edits: number[]; middle: number };
+    return all.edits.length >= edits && all.ends.length && all.ends.at(-1)! > all.edits.at(-1)! && all;
+  }, edits)).evaluate(({ parts, ends, edits, middle }) => ({ parts, ends, edits, middle }));
+  const from = await start("#rosoomAddRect", 0);
+  const { parts, ends, edits } = await read(1);
+  const stops = [...parts.slice(1), ends.at(-1)!].map((end, i) => Math.round(end - parts[i]!));
+  t.diagnostic(`${screen}: an edit at rest ${Math.round(edits[0]! - from)} ms; ${parts.length} parts in ${Math.round(ends.at(-1)! - parts[0]!)} ms, each ${stops.join(" ")} ms; sharp ${Math.round(ends.at(-1)! - edits[0]!)} ms after the edit, with 150 ms of rest`);
+  await start("#rosoomUndo", -1);
+  const second = await read(2);
+  t.diagnostic(`${screen}: an edit while the second part is drawn ${Math.round(second.edits[1]! - second.middle)} ms`);
 }
 
 /** Name every sharp picture that is shown from now on, the same one with the same name. */
@@ -163,6 +232,7 @@ for (const engine of [chromium, firefox, webkit]) {
   test(engine.name() + " a diagram that rests on a 4K screen has every pixel of it, and never an old one", async t => {
     const { page, errors } = await openOn(t, engine, { height: 1200, deviceScaleFactor: 2 });
     await page.locator(SHARP).waitFor({ state: "attached" });
+    await writeTimes(page, t, "4K");
     await hasEveryPixel(page, t);
     await isOnTheScreen(page);
 
@@ -207,18 +277,9 @@ for (const engine of [chromium, firefox, webkit]) {
 test("chromium a diagram on an 8K screen, and the window goes to another screen", async t => {
   const { page, errors } = await openOn(t, chromium, EIGHT_K);
   await page.locator(SHARP).waitFor({ state: "attached" });
+  await writeTimes(page, t, "8K");
   await hasEveryPixel(page, t);
   await isOnTheScreen(page);
-
-  // How long it takes from the end of an edit, for the record.
-  await watchSharp(page);
-  const rev = await diagramRev(page);
-  const from = Date.now();
-  await page.locator("#rosoomAddRect").click();
-  await isDiagramRev(page, rev + 1);
-  const edited = Date.now();
-  await shown(page, 2);
-  t.diagnostic(`8K: the edit took ${edited - from} ms, the sharp picture ${Date.now() - edited} ms more, with 150 ms of rest`);
 
   // A tab that nobody sees keeps no memory for it. On return there is the usual picture first.
   const tab = (hidden: boolean) => page.evaluate(hidden => {

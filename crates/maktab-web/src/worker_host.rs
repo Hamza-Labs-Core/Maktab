@@ -6,7 +6,7 @@
 //! Exception text, stacks and message contents never reach telemetry: every browser
 //! failure is reduced to a fixed fault kind.
 
-use crate::compositor::{self, CachedTile};
+use crate::compositor::{self, CachedTile, SharpSize};
 use crate::font_cache::{
     fetch_pack, IdbPackStore, LoadAction, PackLoader, PackSource, ReleaseManifest,
 };
@@ -452,19 +452,29 @@ fn fit_canvas(canvas: &HtmlCanvasElement, w: u32, h: u32) {
     }
 }
 
-/// The canvas for a sharp picture has this many pixels, with so many to a CSS pixel, or none.
+/// The canvas for a sharp picture has this size and place, or none.
 /// It gets them with the first part, as they take much memory.
-fn place_sharp(size: Option<(u32, u32, f64)>) {
+fn place_sharp(size: Option<SharpSize>) {
     let Some(sharp) = canvas_by_id(SHARP_ID) else {
         return;
     };
-    let (w, h, ratio) = size.unwrap_or((0, 0, 1.0));
+    let SharpSize { w, h, ratio, inset } = size.unwrap_or(SharpSize {
+        w: 0,
+        h: 0,
+        ratio: 1.0,
+        inset: (0.0, 0.0),
+    });
     if (sharp.width(), sharp.height()) != (w, h) {
         sharp.set_hidden(true);
         fit_canvas(&sharp, 0, 0);
     }
-    for (side, px) in [("width", w), ("height", h)] {
-        let px = format!("{}px", f64::from(px) / ratio);
+    for (side, px) in [
+        ("width", f64::from(w)),
+        ("height", f64::from(h)),
+        ("left", inset.0),
+        ("top", inset.1),
+    ] {
+        let px = format!("{}px", px / ratio);
         let _ = sharp.style().set_property(side, &px);
     }
 }
@@ -1950,9 +1960,9 @@ impl EngineHost {
             let zoom = f64::from(zoom);
             (zoom, f64::from(x) * zoom, f64::from(y) * zoom)
         });
-        let view = |(w, h, ratio): (u32, u32, f64)| Viewport {
-            x: (x * ratio).round() as i32,
-            y: (y * ratio).round() as i32,
+        let view = |(w, h, ratio): (u32, u32, f64), inset: (f64, f64)| Viewport {
+            x: (x * ratio + inset.0).round() as i32,
+            y: (y * ratio + inset.1).round() as i32,
             w,
             h,
             scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)).round() as u32,
@@ -1961,14 +1971,18 @@ impl EngineHost {
         if engine == Some(WebEngine::Rosoom) {
             let room = canvas.get_bounding_client_rect();
             let most = self.0.borrow().most_sharp;
-            let size =
-                compositor::sharp_size((room.width(), room.height()), raw_ratio, ratio, most);
+            let size = compositor::sharp_size(
+                [room.left(), room.top(), room.width(), room.height()],
+                raw_ratio,
+                ratio,
+                most,
+            );
             place_sharp(size);
-            let sharp = size.map(view);
+            let sharp = size.map(|size| view((size.w, size.h, size.ratio), size.inset));
             let actions = self.with_supervisor(|supervisor| supervisor.set_sharp(sharp));
             self.run(actions, None);
         }
-        Some(view((w, h, ratio)))
+        Some(view((w, h, ratio), (0.0, 0.0)))
     }
 
     /// Give back the memory of the sharp picture until there is another one.

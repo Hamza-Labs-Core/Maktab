@@ -3261,12 +3261,13 @@ fn a_diagram_that_rests_has_every_pixel_of_a_large_screen() {
     for (screen, all, share) in [(2.0, (3840, 2160), 0.711), (4.0, (7680, 4320), 0.356)] {
         let (w, _, usual) = surface_size((1920, 1080), screen);
         assert!((f64::from(w) / f64::from(all.0) - share).abs() < 0.001);
-        let sharp = sharp_size((1920.0, 1080.0), screen, usual, MAX_SHARP_PX);
-        assert_eq!(sharp, Some((all.0, all.1, screen)));
+        let room = [0.0, 0.0, 1920.0, 1080.0];
+        let sharp = sharp_size(room, screen, usual, MAX_SHARP_PX).unwrap();
+        assert_eq!((sharp.w, sharp.h, sharp.ratio), (all.0, all.1, screen));
         // A browser that refuses so many gets fewer, or keeps the usual picture.
-        let less = sharp_size((1920.0, 1080.0), screen, usual, SMALL_SHARP_PX).unwrap();
-        assert!(less.0 * less.1 <= SMALL_SHARP_PX && less.2 > usual);
-        assert_eq!(sharp_size((1920.0, 1080.0), screen, usual, 0), None);
+        let less = sharp_size(room, screen, usual, SMALL_SHARP_PX).unwrap();
+        assert!(less.w * less.h <= SMALL_SHARP_PX && less.ratio > usual);
+        assert_eq!(sharp_size(room, screen, usual, 0), None);
 
         let view = Viewport {
             x: -7,
@@ -3290,14 +3291,31 @@ fn a_diagram_that_rests_has_every_pixel_of_a_large_screen() {
         }
     }
     // Only whole pixels of the screen, or the canvas would not fit in its place.
-    let sharp = |css, screen, usual| sharp_size(css, screen, usual, MAX_SHARP_PX);
-    assert_eq!(sharp((2500.0, 1800.0), 1.1, 0.9), Some((2750, 1980, 1.1)));
-    assert_eq!(sharp((2000.9, 1200.3), 1.5, 1.2), Some((3001, 1800, 1.5)));
+    let sharp = |room, screen, usual| sharp_size(room, screen, usual, MAX_SHARP_PX);
+    let at = |room, screen, usual| {
+        let size = sharp(room, screen, usual).unwrap();
+        assert_eq!(size.ratio, screen);
+        let near = |inset: f64| (inset * 1000.0).round() / 1000.0;
+        (size.w, size.h, near(size.inset.0), near(size.inset.1))
+    };
+    assert_eq!(
+        at([0.0, 0.0, 2500.0, 1800.0], 1.1, 0.9),
+        (2750, 1980, 0.0, 0.0)
+    );
+    assert_eq!(
+        at([0.0, 0.0, 2000.9, 1200.3], 1.5, 1.2),
+        (3001, 1800, 0.0, 0.0)
+    );
+    // It starts at a whole one too: at 151.5 and 300.6 of the screen, up to 3151.5 and 2100.6.
+    assert_eq!(
+        at([101.0, 200.4, 2000.0, 1200.0], 1.5, 1.2),
+        (2999, 1799, 0.5, 0.4)
+    );
     // Where the usual picture has them all, there is no other.
-    assert_eq!(sharp((1200.0, 800.0), 2.0, 2.0), None);
-    assert_eq!(sharp((1200.0, 800.0), 0.5, 1.0), None);
-    assert_eq!(sharp((0.0, 800.0), 2.0, 1.0), None);
+    assert_eq!(sharp([0.0, 0.0, 1200.0, 800.0], 2.0, 2.0), None);
+    assert_eq!(sharp([0.0, 0.0, 1200.0, 800.0], 0.5, 1.0), None);
+    assert_eq!(sharp([0.0, 0.0, 0.0, 800.0], 2.0, 1.0), None);
     // More than an 8K screen has is not drawn.
-    let (w, h, ratio) = sharp((3000.0, 2000.0), 4.0, 0.8).unwrap();
-    assert!(w * h <= MAX_SHARP_PX && ratio < 4.0);
+    let size = sharp([10.3, 20.7, 3000.0, 2000.0], 4.0, 0.8).unwrap();
+    assert!(size.w * size.h <= MAX_SHARP_PX && size.ratio < 4.0);
 }

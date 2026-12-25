@@ -36,7 +36,7 @@ use rosoom_core::edit::{
 };
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
-use rosoom_core::{Align, Anchor, Box2, Document, Item, SvgFonts, TextBox, Transform};
+use rosoom_core::{Align, Anchor, Box2, Document, Item, Page, SvgFonts, TextBox, Transform};
 use rosoom_render::{render_surface, render_tile, FontRegistry, LocalText};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +54,9 @@ enum RosoomDoc {
 }
 
 /// Stateful Rosoom diagram session inside the dedicated `rosoom` worker.
+/// The revision, the page, the text that is left out and the fonts.
+type PageState = (u32, usize, Option<SceneTarget>, u32);
+
 pub struct RosoomSession {
     format: LocalFormat,
     original_bytes: Vec<u8>,
@@ -86,6 +89,9 @@ pub struct RosoomSession {
     moved: Moved,
     /// The label the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
+    /// The page as the parts of a sharp picture are drawn from it, and what it was made of.
+    /// Any other picture and any edit take it away.
+    prepared: Option<(PageState, Page)>,
     clock: fn() -> u64,
     cancel: Arc<AtomicBool>,
 }
@@ -592,6 +598,7 @@ impl RosoomSession {
             saved_plain: HashSet::new(),
             look: None,
             line: None,
+            prepared: None,
             moved: Moved::default(),
             text_open: None,
             clock,
@@ -1146,8 +1153,13 @@ impl RosoomSession {
             }
         }
 
-        let mut lowered_page = match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
-            RosoomDoc::Editable(session) => {
+        let state = (self.rev, page_idx, self.text_open, fonts.epoch());
+        let prepared = self.prepared.take();
+        let prepared = prepared.filter(|(of, _)| is_tile && *of == state);
+        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let mut lowered_page = match (prepared, doc) {
+            (Some((_, page)), _) => page,
+            (None, RosoomDoc::Editable(session)) => {
                 let shown = if page_idx < session.pages().len() {
                     page_idx
                 } else {
@@ -1176,7 +1188,7 @@ impl RosoomSession {
                 }
                 page.lower().map_err(|e| map_rosoom_err(&e))?
             }
-            RosoomDoc::ReadOnly(doc) => doc
+            (None, RosoomDoc::ReadOnly(doc)) => doc
                 .pages
                 .get(page_idx)
                 .or_else(|| doc.pages.first())
@@ -1213,6 +1225,9 @@ impl RosoomSession {
         )
         .map_err(|e| map_rosoom_err(&e))?;
 
+        if is_tile {
+            self.prepared = Some((state, lowered_page));
+        }
         self.last_partial = preview.partial;
         if preview.partial {
             tracing::warn!(
@@ -1392,6 +1407,7 @@ impl EngineSession for RosoomSession {
         self.source_digest = sha256(bytes);
         self.active_page = 0;
         self.rev = 0;
+        self.prepared = None;
         self.line = None;
         self.moved.forget();
         self.dirty = false;
@@ -1472,6 +1488,7 @@ impl EngineSession for RosoomSession {
         self.doc = Some(RosoomDoc::Editable(Box::new(session)));
         self.active_page = 0;
         self.rev = 0;
+        self.prepared = None;
         self.line = None;
         self.moved.forget();
         self.dirty = false;
@@ -1493,6 +1510,7 @@ impl EngineSession for RosoomSession {
     }
 
     fn apply(&mut self, op: &Op, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        self.prepared = None;
         let typing = self.typing.take();
         let done = match &op.command {
             Command::SceneOp(SceneOp::Press { key, moves }) => {
@@ -1624,6 +1642,7 @@ impl EngineSession for RosoomSession {
         self.source_digest = [0; 32];
         self.active_page = 0;
         self.rev = 0;
+        self.prepared = None;
         self.line = None;
         self.moved.forget();
         self.dirty = false;
