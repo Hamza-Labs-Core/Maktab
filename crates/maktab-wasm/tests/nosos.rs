@@ -1421,27 +1421,31 @@ fn a_new_document_is_a_docx_from_its_first_keystroke() {
 }
 
 /// Caret stops of the mixed line: byte offset and x, in document pixels.
+///
+/// Since Nosos 0.1.64 the Arabic letters are drawn a little smaller here, at 0.915 of
+/// their size, so that they fit the line of the font the file asks for, as in Word. The
+/// Latin letters are as they were.
 const GOLDEN_CARETS: &[(u32, i32)] = &[
     (0, 744),
     (4, 737),
-    (8, 726),
-    (14, 719),
-    (18, 712),
-    (19, 682),
-    (20, 691),
-    (21, 700),
-    (22, 682),
-    (23, 656),
-    (25, 663),
-    (27, 670),
-    (28, 656),
-    (29, 652),
-    (33, 644),
+    (8, 728),
+    (14, 722),
+    (18, 715),
+    (19, 684),
+    (20, 694),
+    (21, 702),
+    (22, 684),
+    (23, 660),
+    (25, 666),
+    (27, 673),
+    (28, 660),
+    (29, 656),
+    (33, 648),
 ];
 /// Dark pixels of the mixed line at pixel ratio 1 and 2.
-const GOLDEN_INK: (usize, usize) = (128, 727);
+const GOLDEN_INK: (usize, usize) = (132, 682);
 
-/// Dark pixels inside `bounds` scaled by `scale`, the first row that has one, and the
+/// Dark pixels inside `bounds` scaled by `scale`, the first row that has any ink, and the
 /// picture in characters, to see what is wrong when a check of it fails.
 fn ink(
     adapter: &mut NososAdapter,
@@ -1474,9 +1478,12 @@ fn ink(
                 160..240 => '.',
                 _ => ' ',
             });
-            if dark && (bounds[1] * scale..(bounds[1] + bounds[3]) * scale).contains(&y) {
-                count += 1;
-                first = first.min(y as u32);
+            if (bounds[1] * scale..(bounds[1] + bounds[3]) * scale).contains(&y) {
+                count += usize::from(dark);
+                // A thin mark over a letter can be only grey at one ratio.
+                if px[0] < 240 {
+                    first = first.min(y as u32);
+                }
             }
         }
         picture.push('\n');
@@ -1774,6 +1781,56 @@ fn a_caret_says_how_its_paragraph_is_formatted() {
         .unwrap();
     let arabic = caret_at(&adapter, &fonts, 0, 0);
     assert!(arabic.runs.iter().all(|run| run.marks & marks::BOLD != 0));
+}
+
+/// Bold taken away is written where the style of the paragraph would bring it back, for
+/// Latin letters and for Arabic ones, and not where the text is plain by itself.
+#[test]
+fn bold_taken_away_stays_away_in_a_bold_style() {
+    let styles = format!(
+        "<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:styleId=\"Strong1\">\
+         <w:name w:val=\"Strong1\"/><w:rPr><w:b/><w:bCs/><w:i/><w:iCs/></w:rPr></w:style></w:styles>"
+    );
+    let styled =
+        "<w:p><w:pPr><w:pStyle w:val=\"Strong1\"/></w:pPr><w:r><w:t>Latin</w:t></w:r></w:p>";
+    let related: Related = (
+        "styles.xml",
+        "styles",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        styles.into_bytes(),
+    );
+    let body = format!("{styled}{}", paragraph("Plain", false));
+    let (mut adapter, fonts) = opened(&docx_related(&body, Some(&related)));
+    let both = marks::BOLD | marks::ITALIC;
+    assert_eq!(caret_at(&adapter, &fonts, 0, 0).runs[0].marks, both);
+    for block in [0, 1] {
+        let patch = FormatPatch {
+            bold: Some(false),
+            italic: Some(false),
+            underline: Some(false),
+        };
+        let edit = DocEdit::Format {
+            block,
+            start: 0,
+            end: 5,
+            patch,
+        };
+        adapter.apply(&doc(block as u8 + 1, edit), &fonts).unwrap();
+    }
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+    let (styled, plain) = xml.split_once("</w:p>").unwrap();
+    for off in ["b", "bCs", "i", "iCs"] {
+        assert!(styled.contains(&format!("<w:{off} w:val=\"0\"/>")), "{xml}");
+    }
+    assert!(
+        !plain.contains("<w:b ") && !plain.contains("<w:b/>"),
+        "{xml}"
+    );
+    let (adapter, fonts) = opened(&saved);
+    for block in [0, 1] {
+        assert_eq!(caret_at(&adapter, &fonts, block, 0).runs[0].marks, 0);
+    }
 }
 
 fn list_item(text: &str, level: u8) -> String {
