@@ -5,8 +5,9 @@ answers with its size, and SHA256SUMS.txt (and release.json, where the app has o
 agree with what GitHub stored. Anything else raises Problem.
 
 The version on offer never goes back, unless GitHub says that it was withdrawn: deleted,
-made a draft or a prerelease, or without its files. Then the newest complete older one
-is offered. An error, a rate limit or a timeout says nothing about a release.
+made a draft or a prerelease, or without one of its files in two runs, because a file can
+be missing for a moment while it is replaced. Then the newest complete older one is
+offered. An error, a rate limit or a timeout says nothing about a release.
 """
 import hashlib
 from http.client import HTTPException
@@ -19,6 +20,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 SITE = Path(__file__).resolve().parents[2] / "website"
 DATA = SITE / "downloads.json"
@@ -76,6 +78,18 @@ def get(url: str, method: str = "GET", token: str | None = None) -> tuple[dict, 
             time.sleep(2 * attempt + 1)
 
 
+class Lost(Problem):
+    """A file of the release on offer is gone, and GitHub does not list it either."""
+
+    def __init__(self, tag: str, name: str):
+        super().__init__(f"{tag} has lost {name}")
+        self.sighting = f"{tag} {name}"
+
+
+class StillListed(Problem):
+    """A file does not answer, but GitHub lists it."""
+
+
 def missing(problem: Problem) -> bool:
     """The answer was that there is no such thing, and not that something went wrong."""
     return getattr(problem.__cause__, "code", None) == 404
@@ -99,8 +113,8 @@ def latest(repo: str) -> dict:
 
 
 def withdrawn(repo: str, entry: dict) -> str | None:
-    """Why the release on offer must go, when GitHub clearly says so. Raises Problem when
-    the answer is not clear."""
+    """Why the release on offer must go, when GitHub clearly says so. Raises Lost when only
+    a file is gone, and another Problem when the answer is not clear."""
     tag = entry["tag"]
     try:
         release = api(repo, "releases/tags/" + tag)
@@ -115,13 +129,20 @@ def withdrawn(repo: str, entry: dict) -> str | None:
         raise Problem(f"unexpected answer about {tag}")
     if release["draft"] or release["prerelease"]:
         return "is a draft" if release["draft"] else "is a prerelease"
+    there = {a["name"] for a in release["assets"]}
+    unclear = None
     for file in entry["files"].values():
+        name = file["url"].rsplit("/", 1)[-1]
         try:
             get(file["url"], "HEAD")
         except Problem as e:
-            if missing(e):
-                return "has lost " + file["url"].rsplit("/", 1)[-1]
-            raise
+            if not missing(e):
+                raise
+            if name not in there:
+                raise Lost(tag, name) from e
+            unclear = StillListed(f"{name} does not answer, but GitHub lists it")
+    if unclear:
+        raise unclear
     return None
 
 
@@ -235,33 +256,60 @@ def newer(a: dict, b: dict) -> dict:
     return b if version(b["tag"]) > version(a["tag"]) else a
 
 
-def resolve(base: dict) -> tuple[dict, list[str], dict[str, str]]:
+class Resolved(NamedTuple):
+    data: dict
+    problems: list[str]
+    back: dict[str, str]  # Versions that were withdrawn, by repository
+    lost: dict[str, str]  # Files that were gone in this run: "version name"
+
+
+def resolve(base: dict, seen: dict[str, str] | None = None) -> Resolved:
     """The newest complete releases. An app keeps its version from base when its latest
     release is older, incomplete or does not answer, and the reason is in the list. It goes
-    back only when its version was withdrawn. Those versions are in the last answer."""
-    def one(repo: str, old: dict) -> tuple[dict, str | None, str | None]:
+    back only when its version was withdrawn. seen has what was lost in an earlier run: a
+    lost file counts as a withdrawal only when it was seen before."""
+    seen = seen or {}
+
+    def one(repo: str, old: dict) -> tuple[dict, str | None, str | None, str | None]:
+        lost = None
         try:
             found = latest(repo)
             if newer(found, old) is found:
-                return found, None, None
+                return found, None, None, None
             reason, behind = f"the latest release is {found['tag']}, which is older", True
         except Problem as e:
             reason, behind = str(e), False
         try:
-            if why := withdrawn(repo, old):
+            try:
+                why = withdrawn(repo, old)
+            except Lost as e:
+                lost = e.sighting
+                if seen.get(repo) != lost:
+                    raise Problem(f"{e}. The next run goes back if it is still gone") from e
+                why = str(e).removeprefix(old["tag"] + " ") + " in two runs"
+            except StillListed:
+                raise
+            except Problem:
+                # Not clear, so what an earlier run saw still stands.
+                lost = seen.get(repo) if seen.get(repo, "").startswith(old["tag"] + " ") else None
+                raise
+            if why:
                 found = older(repo, old["tag"])
                 print(f"{repo} goes back to {found['tag']}: {old['tag']} {why}")
                 # An older latest release is what a withdrawal looks like. Anything else is a problem of its own.
-                return found, None if behind else f"{repo} went back to {found['tag']}: {old['tag']} {why}, and {reason}", old["tag"]
+                return found, None if behind else f"{repo} went back to {found['tag']}: {old['tag']} {why}, and {reason}", old["tag"], None
         except (Problem, KeyError, TypeError) as e:
             reason += f"; {e}"
-        return old, f"{repo} stays at {old['tag']}: {reason}", None
+        return old, f"{repo} stays at {old['tag']}: {reason}", None, lost
 
     entries = {**base["apps"], SETUP: base["setup"]}
     with ThreadPoolExecutor(4) as pool:
         results = dict(zip(entries, pool.map(one, entries, entries.values())))
     data = {"web": base["web"], "apps": {app: results[app][0] for app in APPS}, "setup": results[SETUP][0]}
-    return data, [r[1] for r in results.values() if r[1]], {repo: r[2] for repo, r in results.items() if r[2]}
+    return Resolved(
+        data, [r[1] for r in results.values() if r[1]],
+        {repo: r[2] for repo, r in results.items() if r[2]}, {repo: r[3] for repo, r in results.items() if r[3]},
+    )
 
 
 def read() -> dict:
@@ -276,7 +324,7 @@ def write(data: dict) -> None:
 
 def main() -> None:
     if "--refresh" in sys.argv:
-        data, problems, _ = resolve(read())
+        data, problems, *_ = resolve(read())
         for app, entry in [*data["apps"].items(), (SETUP, data["setup"])]:
             print(app, entry["tag"])
         if problems:

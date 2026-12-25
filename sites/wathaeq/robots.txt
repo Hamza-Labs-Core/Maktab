@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://wathaeq.hamzalabs.dev/sitemap.xml

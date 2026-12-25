@@ -18,7 +18,8 @@ Checks:
    - light mode NEVER displays cover-3d-*.webp; dark mode displays cover-3d-*.webp
    - every [data-arabic-claim="true"] image stays -ar- on both AR and EN and after language toggle
    - contrast >= 7:1 body and >= 4.5:1 all
-8. The user guides, in check_guides.py.
+8. What search engines and share previews read, in check_seo.py.
+9. The user guides, in check_guides.py.
 """
 import ast
 from concurrent.futures import ThreadPoolExecutor
@@ -39,6 +40,8 @@ from playwright.sync_api import sync_playwright
 
 import apps
 import check_guides
+import check_seo
+import seo
 from downloads import APPS, DATA, SETUP, SITE
 import pictures
 
@@ -245,7 +248,7 @@ def head(url: str) -> None:
         ],
         text=True,
     )
-    print(status, url.split("/")[-1], url.split("/")[4])
+    print(status, url)
     assert status == "200", url
 
 
@@ -371,7 +374,8 @@ def check_arabic_bidi() -> None:
             if m3:
                 self.hits.append(f"unwrapped-wildcard:{m3.group(0)!r} in {txt!r}")
 
-    ar_pages = [p for p in SITES_DIR.glob("*/ar/**/*.html")] + list(SITE.rglob("*.html"))
+    ar_pages = [p for p in SITES_DIR.glob("*/ar/**/*.html")] + [
+        p for p in SITE.rglob("*.html") if not p.is_relative_to(SITE / "en")]
     for p in ar_pages:
         scanner = BidiScanner(is_bilingual=(SITE in p.parents))
         scanner.feed(p.read_text(encoding="utf-8"))
@@ -530,8 +534,9 @@ def browser_checks() -> None:
                     for lang in ("ar", "en"):
                         for theme in ("dark", "light"):
                             errors.clear()
-                            resp = page.goto(f"{suite_base}/{route}?lang={lang}&theme={theme}", wait_until="load")
+                            resp = page.goto(f"{suite_base}/{"en/" if lang == "en" else ""}{route}?theme={theme}", wait_until="load")
                             assert resp.status == 200, (route, resp.status)
+                            assert page.locator("html").get_attribute("lang") == lang, (route, lang)
                             assert not errors, (route, errors)
                             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (route, lang, theme, width, dpr)
                             if dpr == 1 and width in (390, 768):
@@ -554,7 +559,7 @@ def browser_checks() -> None:
                 # Verify outermost perimeter of home .hero-art-box equals page background at 390/768/1440 dark (AR & EN)
                 if dpr == 1 and width in (390, 768, 1440):
                     for lang in ("ar", "en"):
-                        page.goto(f"{suite_base}/?lang={lang}&theme=dark", wait_until="load")
+                        page.goto(f"{suite_base}/{"en/" if lang == "en" else ""}?theme=dark", wait_until="load")
                         page.evaluate("async () => { for (const i of document.querySelectorAll('img')) { i.loading='eager'; try { await i.decode(); } catch {} } }")
                         hero_el = page.locator("section.hero")
                         box = page.locator(".hero-art-box").bounding_box()
@@ -583,7 +588,7 @@ def browser_checks() -> None:
                 if width == 1440 and dpr == 2:
                     # The invoice grid follows the page language through a theme change.
                     for lang in ("ar", "en"):
-                        page.goto(f"{suite_base}/?lang={lang}&theme=dark", wait_until="load")
+                        page.goto(f"{suite_base}/{"en/" if lang == "en" else ""}?theme=dark", wait_until="load")
                         page.click('[data-job="sales"]')
                         invoice = page.locator('[data-job-panel="sales"] img[data-shot]')
                         for mode in ("dark", "light"):
@@ -651,10 +656,93 @@ def browser_checks() -> None:
                                 assert not v, (slug, lang, theme, v)
                 ctx.close()
             check_system_theme(browser, suite_base, app_bases)
+            check_old_addresses(browser, suite_base)
+            check_chosen_language(browser, suite_base)
             browser.close()
     finally:
         for s in servers:
             s.shutdown()
+
+
+def check_old_addresses(browser, base: str) -> None:
+    """The language was ?lang= before each language had its address. Those links still work."""
+    page = browser.new_page()
+    for old, new in (
+        ("/?lang=en", "/en/"), ("/?lang=ar", "/"), ("/downloads/?lang=en&theme=light#verify", "/en/downloads/?theme=light#verify"),
+        ("/help/?lang=en", "/en/help/"), ("/bareed/?lang=en", "/en/bareed/"), ("/web/?lang=en", "/en/web/"),
+        ("/en/downloads/?lang=ar", "/downloads/"), ("/en/?lang=ar", "/"),
+    ):
+        page.goto(base + old, wait_until="load")
+        page.wait_for_url(base + new, timeout=5000)
+    # The language link leads to the same page.
+    for path in ("", "web/", "downloads/", "help/", "bareed/"):
+        page.goto(f"{base}/{path}", wait_until="load")
+        page.click("#lang-toggle")
+        page.wait_for_url(lambda url: url.split("?")[0] == f"{base}/en/{path}", timeout=5000)
+        page.click("#lang-toggle")
+        page.wait_for_url(lambda url: url.split("?")[0] == f"{base}/{path}", timeout=5000)
+    for path, lang in (("/no-such-page", "ar"), ("/en/no-such-page", "en")):
+        assert page.goto(base + path).status == 404 and page.locator("html").get_attribute("lang") == lang, path
+    page.close()
+
+
+def check_chosen_language(browser, base: str) -> None:
+    """The home page opens in the language that someone chose. Nobody else is sent on."""
+    def opens(page, path: str, at: str) -> None:
+        page.goto(base + path, wait_until="load")
+        page.wait_for_url(base + at, timeout=5000)
+        page.wait_for_timeout(150)  # It must also stay there.
+        assert page.url == base + at, (path, page.url)
+
+    for locale in ("ar", "en-US", "fr"):
+        ctx = browser.new_context(locale=locale)
+        page = ctx.new_page()
+        moves = []
+        page.on("framenavigated", lambda frame: moves.append(frame.url))
+        for path in ("/", "/en/", "/downloads/", "/en/downloads/"):
+            moves.clear()
+            opens(page, path, path)
+            assert set(moves) == {base + path}, (locale, moves)
+        assert page.evaluate("localStorage.getItem('maktab_lang')") is None, "a visit is not a choice"
+        ctx.close()
+
+    ctx = browser.new_context()
+    page = ctx.new_page()
+    page.goto(base + "/", wait_until="load")
+    for chosen, here, other in (("en", "/en/", "/"), ("ar", "/", "/en/")):
+        page.click("#lang-toggle")
+        page.wait_for_url(base + here, timeout=5000)
+        assert page.evaluate("localStorage.getItem('maktab_lang')") == chosen
+        opens(page, other, here)
+        opens(page, here, here)
+        opens(page, other + "?theme=light#faq", here + "?theme=light#faq")
+        # Only the home page. A link to another page, or one that names a language, is followed as it is.
+        opens(page, other + "help/", other + "help/")
+        opens(page, other + "?lang=" + ("ar" if chosen == "en" else "en"), other)
+        opens(page, here + "?lang=" + ("ar" if chosen == "en" else "en"), other)
+        opens(page, here, here)
+        # A click on the site itself leads where it says: the Maktab name, in the language of the page.
+        for path in ("help/", "downloads/"):
+            page.goto(base + other + path, wait_until="load")
+            page.click(".site-header .brand")
+            page.wait_for_url(base + other, timeout=5000)
+            page.wait_for_timeout(150)
+            assert page.url == base + other, (chosen, path, page.url)
+        # So does a link on an app site. From anywhere else, the choice counts.
+        for site, at in (("https://nosos.hamzalabs.dev/", other), ("https://example.com/", here), ("https://nosos.hamzalabs.dev.example.com/", here)):
+            page.goto(base + other, referer=site, wait_until="load")
+            page.wait_for_url(base + at, timeout=5000)
+            page.wait_for_timeout(150)
+            assert page.url == base + at, (chosen, site, page.url)
+        opens(page, here, here)
+    # A menu on the language link is not a choice. Opening it in a new tab is.
+    saved = "localStorage.getItem('maktab_lang')"
+    before = page.evaluate(saved)
+    page.click("#lang-toggle", button="right")
+    assert page.evaluate(saved) == before, "a right-click is not a choice"
+    page.click("#lang-toggle", button="middle")
+    assert page.evaluate(saved) != before, "the middle button opens the other language"
+    ctx.close()
 
 
 def check_system_theme(browser, suite_base: str, app_bases: dict[str, str]) -> None:
@@ -766,8 +854,9 @@ def main() -> None:
     check_images()
     check_lint()
     check_arabic_bidi()
+    check_seo.main()
     data = json.loads(DATA.read_text(encoding="utf-8"))
-    urls = []
+    urls = [("Web", seo.WEB_APP)]
     for app_name, info in [*data["apps"].items(), (SETUP, data["setup"])]:
         sums = info["checksums"]
         urls += [(app_name, u) for u in (sorted(set(sums.values())) if app_name == SETUP else [sums])]
