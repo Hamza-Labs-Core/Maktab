@@ -87,16 +87,20 @@ pub enum LookChange {
     LineWidth(u32),
     /// A connector in dashes, or in one piece.
     Dashed(bool),
+    /// Text without a colour of its own, in a diagram: black or white, by what is under it.
+    AutoColor,
 }
 
 /// How a shape or a connector of a diagram looks, with all of its text.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DiagramLook {
-    /// Of the text. Black for a connector: the colour of its label is not told.
+    /// Of the text, as this page draws it. Black for a connector: the colour of its label is
+    /// not told.
     pub color: Rgb,
-    /// The text has no colour of its own. It is black, or white where the page is dark, so
-    /// `color` does not tell how it looks.
+    /// The text has no colour of its own: `color` is black, or white where the page is dark.
     pub auto_color: bool,
+    /// Some of the text has another colour than `color`.
+    pub colors: bool,
     pub fill: Option<Rgb>,
     /// The outline of a shape, or the line of a connector. `None`: it is not drawn.
     pub outline: Option<Rgb>,
@@ -113,8 +117,10 @@ impl DiagramLook {
         match change {
             LookChange::Color(color) => {
                 self.color = *color;
-                self.auto_color = false;
+                (self.auto_color, self.colors) = (false, false);
             }
+            // Which one it is shown in, the engine tells later.
+            LookChange::AutoColor => (self.auto_color, self.colors) = (true, false),
             LookChange::Fill(color) => self.fill = *color,
             LookChange::Outline(color) => {
                 self.outline = *color;
@@ -135,7 +141,7 @@ impl DiagramLook {
         let is_text = kind == Some(DiagramNodeKind::TextBox);
         !self.locked
             && match change {
-                LookChange::Color(_) => kind.is_some(),
+                LookChange::Color(_) | LookChange::AutoColor => kind.is_some(),
                 LookChange::Fill(_) | LookChange::Outline(None) => kind.is_some() && !is_text,
                 LookChange::Outline(Some(_)) => !is_text,
                 LookChange::LineWidth(_) => !is_text && self.outline.is_some(),
@@ -147,6 +153,7 @@ impl DiagramLook {
     pub(crate) fn write(&self, w: &mut Writer) {
         write_rgb(w, self.color);
         w.bool(self.auto_color);
+        w.bool(self.colors);
         write_option(w, self.fill, write_rgb);
         write_option(w, self.outline, write_rgb);
         w.u32(self.width);
@@ -158,6 +165,7 @@ impl DiagramLook {
         Ok(Self {
             color: read_rgb(r)?,
             auto_color: r.bool()?,
+            colors: r.bool()?,
             fill: read_option(r, read_rgb)?,
             outline: read_option(r, read_rgb)?,
             width: r.u32()?,
@@ -286,6 +294,7 @@ impl LookChange {
                 w.u8(13);
                 w.bool(*on);
             }
+            Self::AutoColor => w.u8(14),
         }
     }
 
@@ -304,6 +313,7 @@ impl LookChange {
             11 => Self::SizeStep(r.bool()?),
             12 => Self::LineWidth(r.u32()?),
             13 => Self::Dashed(r.bool()?),
+            14 => Self::AutoColor,
             _ => return Err(WebErrorCode::BadFrame),
         };
         if change.is_valid() {
@@ -338,7 +348,7 @@ impl Look {
             }
             LookChange::SizeStep(larger) => next.size = stepped(self.size, *larger),
             // Only in diagrams.
-            LookChange::LineWidth(_) | LookChange::Dashed(_) => {}
+            LookChange::LineWidth(_) | LookChange::Dashed(_) | LookChange::AutoColor => {}
         }
         next
     }

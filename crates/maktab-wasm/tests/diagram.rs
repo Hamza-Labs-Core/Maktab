@@ -1110,6 +1110,101 @@ fn black_is_a_choice_for_text_without_a_colour_of_its_own() {
     }
 }
 
+/// The colour told is the one on the page. A colour of some of the words, or one with a
+/// name, is not "none of its own", and the way back takes both away.
+#[test]
+fn text_tells_the_colour_it_is_shown_in_and_can_go_back_to_none() {
+    let shape = |id: u32, style: &str, words: &str| {
+        let y = id * 60;
+        format!(
+            r#"<mxCell id="s{id}" value="{words}" style="html=1;{style}" vertex="1" parent="1"><mxGeometry x="20" y="{y}" width="160" height="40" as="geometry"/></mxCell>"#
+        )
+    };
+    let red = |words: &str| format!("&lt;font color=&quot;#ff0000&quot;&gt;{words}&lt;/font&gt;");
+    let cells = [
+        shape(1, "text;", "on the page"),
+        shape(2, "fillColor=#FFF2CC;", "on a card"),
+        shape(3, "text;", &format!("some {}", red("red"))),
+        shape(4, "text;", &red("all red")),
+        shape(5, "text;fontColor=red;", "named"),
+        shape(
+            6,
+            "text;fontColor=#00aa00;",
+            &format!("green {}", red("red")),
+        ),
+    ];
+    let light = model(&cells.concat());
+    let dark = light.replace("<mxGraphModel ", r##"<mxGraphModel background="#1C1F24" "##);
+    const BLACK: [u8; 3] = [0; 3];
+    const WHITE: [u8; 3] = [255; 3];
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 170, 0];
+    for (xml, page) in [(light, BLACK), (dark, WHITE)] {
+        let mut h = RosoomHarness::ready();
+        assert!(matches!(
+            open_bytes(&mut h, xml.as_bytes()),
+            Reply::Opened(_)
+        ));
+        let told = |h: &mut RosoomHarness| -> Vec<_> {
+            let of = |look: &DiagramLook| (look.color, look.auto_color, look.colors);
+            looks(h).0.iter().map(of).collect()
+        };
+        let start = told(&mut h);
+        assert_eq!(
+            [start[0], start[1], start[3], start[4], start[5]],
+            [
+                (page, true, false),
+                (BLACK, true, false),
+                (RED, false, false),
+                (RED, false, false),
+                (GREEN, false, true),
+            ]
+        );
+        // Not "none of its own", and not one colour either.
+        assert_eq!((start[2].1, start[2].2), (false, true));
+        let ids: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+        let op = |at: usize, change| SceneOp::Format {
+            target: SceneTarget::Node {
+                page: 0,
+                node: ids[at],
+            },
+            change,
+        };
+        for at in [2, 3, 4, 5] {
+            let before = told(&mut h)[at];
+            for (change, wanted) in [
+                (LookChange::Color(GREEN), (GREEN, false, false)),
+                (LookChange::AutoColor, (page, true, false)),
+            ] {
+                let next = h.inspect().rev as u8;
+                let reply = h.apply(next, op(at, change));
+                assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+                assert_eq!(told(&mut h)[at], wanted, "{at}");
+            }
+            for _ in 0..2 {
+                let next = h.inspect().rev as u8;
+                h.apply(next, SceneOp::Undo);
+            }
+            assert_eq!(told(&mut h)[at], before, "{at}");
+            for _ in 0..2 {
+                let next = h.inspect().rev as u8;
+                h.apply(next, SceneOp::Redo);
+            }
+        }
+        let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
+        let Payload::Bytes(saved) = saved else {
+            panic!("expected drawio bytes");
+        };
+        let mut again = RosoomHarness::ready();
+        assert!(matches!(open_bytes(&mut again, &saved), Reply::Opened(_)));
+        let shown = told(&mut again);
+        assert_eq!(shown[1], (BLACK, true, false));
+        for at in [0, 2, 3, 4, 5] {
+            assert_eq!(shown[at], (page, true, false), "{at}");
+        }
+    }
+}
+
 #[test]
 fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
     let refused = |h: &mut RosoomHarness, target, change: LookChange, wanted| {

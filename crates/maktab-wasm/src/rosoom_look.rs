@@ -7,8 +7,8 @@ use crate::rosoom::{from_node_kind, map_rosoom_err};
 use maktab_protocol::web::look::{DiagramLook, LookChange, Rgb, NEW_LINE_WIDTH};
 use maktab_protocol::web::scene::{DiagramNodeKind, SceneTarget};
 use maktab_protocol::web::WebErrorCode;
-use rosoom_core::edit::{DiagramEdge, DiagramNode, DiagramSession};
-use rosoom_core::Color;
+use rosoom_core::edit::{DiagramEdge, DiagramNode, DiagramSession, Lettering, Retype};
+use rosoom_core::{Color, TextBox};
 
 const PLAIN: Color = [0, 0, 0, 255];
 
@@ -39,13 +39,36 @@ fn unit(width: u32) -> f32 {
     width as f32 / 100.0
 }
 
-/// `open`: neither it, its layer nor what it is in is locked or hidden.
-pub(crate) fn of_node(node: &DiagramNode, open: bool) -> DiagramLook {
+/// The colour that words in the label of `node` have of their own: of all words, and whether
+/// they are not all the same.
+fn inner_color(node: &DiagramNode) -> (Option<Color>, bool) {
+    let Some(html) = node.html_label.as_deref().filter(|raw| raw.contains('<')) else {
+        return (None, false);
+    };
+    let mut text = TextBox::default();
+    rosoom_core::label::rich(&mut text, html);
+    let mut colors = text.runs.iter().map(|run| run.color);
+    let first = colors.next().flatten();
+    if colors.all(|color| color == first) {
+        (first, false)
+    } else {
+        (None, true)
+    }
+}
+
+/// `open`: neither it, its layer nor what it is in is locked or hidden. `shown` is the
+/// colour of text that has none of its own, where it is not black.
+pub(crate) fn of_node(node: &DiagramNode, open: bool, shown: Option<Color>) -> DiagramLook {
     // The engine draws neither for a text box.
     let has_shape = from_node_kind(node.kind) != DiagramNodeKind::TextBox;
+    let (inner, colors) = inner_color(node);
+    let auto_color = node.plain_ink() && inner.is_none() && !colors;
     DiagramLook {
-        color: rgb(node.text_color),
-        auto_color: node.plain_ink(),
+        color: rgb(inner
+            .or(shown.filter(|_| auto_color))
+            .unwrap_or(node.text_color)),
+        auto_color,
+        colors,
         fill: node.fill.filter(|fill| has_shape && fill[3] > 0).map(rgb),
         outline: drawn(node.stroke, node.stroke_width).filter(|_| has_shape),
         width: hundredths(node.stroke_width),
@@ -59,6 +82,7 @@ pub(crate) fn of_edge(edge: &DiagramEdge, open: bool) -> DiagramLook {
     DiagramLook {
         color: [0; 3],
         auto_color: false,
+        colors: false,
         fill: None,
         outline: drawn(line.color, line.width),
         width: hundredths(line.width),
@@ -100,13 +124,20 @@ pub(crate) fn format(
             let kind = Some(from_node_kind(node.kind));
             let mut open = vec![id];
             page.retain_open(&mut open);
-            if !is_new(of_node(node, !open.is_empty()), kind, change)? {
+            if !is_new(of_node(node, !open.is_empty(), None), kind, change)? {
                 return Ok(());
             }
             let (ink, fill, line) = (node.text_color, node.fill, node.stroke);
             let no_width = node.stroke_width <= 0.0;
+            let letters = |session: &mut DiagramSession, change| {
+                session.retype(at, &[Lettering::Shape(id)], &[change])
+            };
             match change {
-                LookChange::Color(color) => session.set_node_ink(at, id, painted(*color, ink)),
+                // Also of words that have another one in the label.
+                LookChange::Color(color) => {
+                    letters(session, Retype::Color(painted(*color, ink))).map(|_| ())
+                }
+                LookChange::AutoColor => letters(session, Retype::NoColor).map(|_| ()),
                 LookChange::Fill(color) => {
                     let fill = color.map(|color| painted(color, fill.unwrap_or(PLAIN)));
                     session.set_node_style(at, id, Some(fill), None, None)

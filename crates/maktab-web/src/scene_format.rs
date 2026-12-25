@@ -40,6 +40,7 @@ const NONE: [(&str, LookChange); 2] = [
 ];
 
 const DASHED: &str = "shapeDashed";
+const AUTO_COLOR: &str = "shapeAutoColor";
 
 /// Where the selected object is.
 #[derive(Clone, Copy)]
@@ -351,7 +352,11 @@ impl Format {
         let form = mk(d, "div", "shape-look", "shapeLook");
         attr(&form, "role", "group");
         attr(&form, "aria-describedby", "shapeLookNote");
-        let _ = form.append_child(&self.row(d, bag, Field::Color));
+        let row = self.row(d, bag, Field::Color);
+        icon_btn(d, bag, &row, BTN_SEC, AUTO_COLOR, move || {
+            self.press(LookChange::AutoColor);
+        });
+        let _ = form.append_child(&row);
         self.paint_rows(d, bag, &form);
         let row = self.row(d, bag, Field::LineWidth);
         icon_btn(d, bag, &row, BTN_SEC, DASHED, move || {
@@ -533,6 +538,7 @@ pub(crate) fn sync_diagram(d: &Document, st: &RosoomEditorState, s: &LocaleStrin
         set_flag(&el, "disabled", !on && !typing);
         if let Some(state) = by_id(&format!("{}State", field.id())) {
             let words: &str = match (field, selected.map(|(_, look)| look)) {
+                (Field::Color, Some(look)) if look.colors => &s.shape_mixed,
                 (Field::Color, Some(look)) if look.auto_color => &s.shape_color_auto,
                 (Field::Fill, Some(look)) if look.fill.is_none() => &s.shape_none,
                 (Field::Outline, Some(look)) if look.outline.is_none() => &s.shape_none,
@@ -555,6 +561,15 @@ pub(crate) fn sync_diagram(d: &Document, st: &RosoomEditorState, s: &LocaleStrin
     for ((id, change), (words, has)) in NONE.into_iter().zip(words.into_iter().zip(has)) {
         show_button(d, id, icons::NONE, words, None, !has || !takes(change));
     }
+    let off = look.auto_color || !takes(LookChange::AutoColor);
+    show_button(
+        d,
+        AUTO_COLOR,
+        icons::AUTO,
+        &s.shape_color_auto_button,
+        None,
+        off,
+    );
     let dashed = if look.dashed { "true" } else { "false" };
     let off = !takes(LookChange::Dashed(!look.dashed));
     show_button(d, DASHED, icons::DASHED, &s.shape_dashed, Some(dashed), off);

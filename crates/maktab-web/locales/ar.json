@@ -320,6 +320,7 @@
   "shapeMixed": "قيم مختلفة",
   "shapeNone": "بلا",
   "shapeColorAuto": "تلقائي",
+  "shapeColorAutoButton": "لون تلقائي للنص",
   "shapeFontMixedNote": "في النص خطوط مختلفة. يحتفظ بها الملف، لكن هذه الصفحة تعرضها كلها بخط {shown}.",
   "shapeFillPicture": "صورة. إن اخترت لونًا حلّ محلها.",
   "shapeFillGradient": "تدرج لوني. إن اخترت لونًا حلّ محله.",

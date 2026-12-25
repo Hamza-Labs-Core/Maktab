@@ -1573,7 +1573,11 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " text without its own color on a dark page is Automatic until a color is chosen, black too", async t => {
     const { page, errors, load } = await openPorts(t);
     await closeDoc(page);
-    const dark = portsDrawio.toString("utf8").replace("<mxGraphModel ", '<mxGraphModel background="#1C1F24" ');
+    // The first shape shows the page, the second one is light.
+    const dark = portsDrawio.toString("utf8")
+      .replace("<mxGraphModel ", '<mxGraphModel background="#1C1F24" ')
+      .replace("fillColor=#dae8fc", "fillColor=none");
+    assert.ok(dark.includes("#1C1F24") && dark.includes("fillColor=none"));
     await load(Buffer.from(dark));
     const state = page.locator("#shapeTextColorState");
     const says = (words: string) => page.waitForFunction(words =>
@@ -1587,8 +1591,12 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.ok(await state.isVisible());
     }
     const auto = WORDS.en!.shapeColorAuto!;
-    // A list of colors says nothing when the color it had is chosen, so it cannot have black.
-    assert.notEqual(await page.locator("#shapeTextColor").inputValue(), "#000000");
+    // White, as the text is. A list of colors says nothing when the color it had is chosen,
+    // so this is a shade next to it.
+    await holds(page, "shapeTextColor", "#fefefe");
+    const back = page.locator("#shapeAutoColor");
+    assert.ok(await back.isDisabled());
+    assert.ok((await auditIcons(page, "en")).some(icon => icon.id === "shapeAutoColor"));
     const was = await diagramRev(page);
     await paint(page, "shapeTextColor", "#000000");
     await says("");
@@ -1599,6 +1607,15 @@ for (const engine of [chromium, firefox, webkit]) {
     await isDiagramRev(page, was + 2);
     await page.locator("#rosoomRedo:enabled").click();
     await says("");
+    // The way back is one step too.
+    await back.click();
+    await says(auto);
+    await holds(page, "shapeTextColor", "#fefefe");
+    await isDiagramRev(page, was + 4);
+    assert.ok(await back.isDisabled());
+    await page.locator("#rosoomUndo:enabled").click();
+    await says("");
+    await isDiagramRev(page, was + 5);
     const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     const saved = await readDownload(file);
     assert.equal(saved.toString("utf8").split("fontColor=#000000").length, 2);
@@ -1608,6 +1625,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await says("");
     await page.locator(SCENE.list).nth(1).click();
     await says(auto);
+    await holds(page, "shapeTextColor", "#010101");
     assert.deepEqual(errors, []);
   });
 
@@ -1695,7 +1713,7 @@ for (const engine of [chromium, firefox, webkit]) {
         }
         await note.getByText(WORDS[lang]![key]!, { exact: true }).waitFor();
       }
-      for (const id of ["shapeTextColor", "shapeFill", "shapeNoFill", "shapeOutline", "shapeNoOutline", "shapeLineWidth", "shapeDashed"]) {
+      for (const id of ["shapeTextColor", "shapeFill", "shapeNoFill", "shapeOutline", "shapeNoOutline", "shapeLineWidth", "shapeDashed", "shapeAutoColor"]) {
         assert.ok(await page.locator("#" + id).isDisabled(), id);
       }
     };

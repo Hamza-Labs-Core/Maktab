@@ -99,8 +99,10 @@ impl Field {
     /// What the control holds for `look`, the look of an object in a diagram.
     pub fn diagram_value(self, look: &DiagramLook) -> String {
         match self {
-            // Not quite black: a list of colours tells only of another one than it had.
-            Self::Color if look.auto_color => hex(NO_COLOR),
+            Self::Color if look.colors => hex(NO_COLOR),
+            // Nearly the one it is shown in: a list of colours tells only of another one than
+            // it had, and this one can be chosen too.
+            Self::Color if look.auto_color => hex(look.color.map(|part| part ^ 1)),
             Self::Color => hex(look.color),
             Self::Fill => hex(look.fill.unwrap_or(NO_FILL)),
             Self::Outline => hex(look.outline.unwrap_or(NEW_OUTLINE)),
@@ -351,7 +353,24 @@ mod tests {
             auto_color: true,
             ..look
         };
-        assert_ne!(Field::Color.diagram_value(&auto), "#000000");
+        assert_eq!(Field::Color.diagram_value(&auto), "#010101");
+        let on_dark = DiagramLook {
+            color: [255; 3],
+            ..auto
+        };
+        assert_eq!(Field::Color.diagram_value(&on_dark), "#fefefe");
+        let mixed = DiagramLook {
+            colors: true,
+            ..look
+        };
+        assert_eq!(Field::Color.diagram_value(&mixed), hex(NO_COLOR));
+        assert_eq!(
+            mixed.with(&LookChange::AutoColor),
+            DiagramLook {
+                auto_color: true,
+                ..look
+            }
+        );
         let black = auto.with(&LookChange::Color([0; 3]));
         assert_ne!(black, auto);
         assert_eq!(Field::Color.diagram_value(&black), "#000000");

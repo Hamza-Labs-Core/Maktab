@@ -320,6 +320,7 @@
   "shapeMixed": "Not all the same",
   "shapeNone": "None",
   "shapeColorAuto": "Automatic",
+  "shapeColorAutoButton": "Automatic text color",
   "shapeFontMixedNote": "The text has several fonts. The file keeps them, but this page shows them all in {shown}.",
   "shapeFillPicture": "A picture. A color takes its place.",
   "shapeFillGradient": "A gradient. A color takes its place.",

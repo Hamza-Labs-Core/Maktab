@@ -2387,6 +2387,7 @@ mod tests {
         let look = DiagramLook {
             color: [1, 2, 3],
             auto_color: true,
+            colors: true,
             fill: Some([4, 5, 6]),
             outline: Some([7, 8, 9]),
             width: 150,
@@ -2458,8 +2459,8 @@ mod tests {
         }
         let one = size(reply([look, look, look])) - size(reply([plain; 3]));
         let two = size(reply([look, look, line])) - size(reply([look; 3]));
-        // Two colours that may be missing, one that may not, a number and three marks.
-        assert_eq!((one, two), (3 + 4 + 4 + 4 + 3, 3 + 1 + 4 + 4 + 3));
+        // Two colours that may be missing, one that may not, a number and four marks.
+        assert_eq!((one, two), (3 + 4 + 4 + 4 + 4, 3 + 1 + 4 + 4 + 4));
     }
 
     fn roundtrip_reply(body: Reply) -> Reply {

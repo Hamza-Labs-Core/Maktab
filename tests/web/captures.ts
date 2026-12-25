@@ -50,7 +50,7 @@ const commands = {
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
     "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +
     "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomEditText " +
-    "shapeTextColor shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth shapeDashed " +
+    "shapeTextColor shapeAutoColor shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth shapeDashed " +
     "rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
 };
 

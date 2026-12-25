@@ -257,8 +257,14 @@ pub const NONE: &str = icon!(r#"<circle cx="12" cy="12" r="8"/><path d="M6.4 17.
 /// A line in dashes.
 pub const DASHED: &str = icon!(r#"<path d="M3 12h4M10 12h4M17 12h4"/>"#);
 
+/// Black or white, by what is under it.
+pub const AUTO: &str = icon!(
+    r#"<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>"#
+);
+
 /// Every icon, for tests that check the set stays well-formed.
-pub const ALL: [&str; 60] = [
+pub const ALL: [&str; 61] = [
+    AUTO,
     DASHED,
     CHECK,
     SAVE,

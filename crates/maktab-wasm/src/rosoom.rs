@@ -1027,6 +1027,11 @@ fn build_editable_page_summary(
     let mut open: Vec<u64> = page.nodes.iter().map(|n| n.id).collect();
     page.retain_open(&mut open);
     let open: HashSet<u64> = open.into_iter().collect();
+    let inks = if page.nodes.iter().any(|n| n.plain_ink()) {
+        page.plain_inks()
+    } else {
+        HashMap::new()
+    };
     let mut nodes = Vec::with_capacity(page.nodes.len().min(MAX_SUMMARY_NODES));
     for node in page.nodes.iter().take(MAX_SUMMARY_NODES) {
         nodes.push(DiagramNodeSummary {
@@ -1037,7 +1042,11 @@ fn build_editable_page_summary(
             label: node.label.clone(),
             rtl: node.rtl,
             locked: !open.contains(&node.id),
-            look: rosoom_look::of_node(node, open.contains(&node.id)),
+            look: rosoom_look::of_node(
+                node,
+                open.contains(&node.id),
+                inks.get(&Lettering::Shape(node.id)).copied(),
+            ),
         });
     }
     let open: HashSet<u64> = page.open_lines().into_iter().collect();
