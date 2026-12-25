@@ -3083,6 +3083,30 @@ fn text_typed_with_no_paragraph_to_go_to_waits_for_review() {
         assert_eq!(edits(&doc.apply_draft((2, 2))), [text(0, 2, 2, "Edited!")]);
     }
 
+    // Asked for while a press is looked up, the draft goes in where that brings the caret.
+    // Until then it is still kept, and it is not asked for twice.
+    let missed = || {
+        let mut doc = pressed(HERE);
+        doc.input("Edited", (6, 6));
+        locate_failed(&mut doc, WebErrorCode::Unsupported);
+        assert!(!doc.draft_can_wait(), "nothing was pressed");
+        doc.press(HERE, Unit::Letter, Reach::New, (0, 0));
+        assert!(doc.draft_can_wait());
+        assert!(edits(&doc.apply_draft((0, 0))).is_empty());
+        assert_eq!(doc.draft(), Some("Edited"));
+        assert!(!doc.draft_can_wait());
+        doc
+    };
+    let mut doc = missed();
+    let step = located(&mut doc, caret(0, 2, "ab"));
+    assert_eq!(edits(&step), [text(0, 2, 2, "Edited")]);
+    assert!(step.render && doc.draft().is_none());
+    // Where there is no text again, it is kept.
+    let mut doc = missed();
+    let step = locate_failed(&mut doc, WebErrorCode::Unsupported);
+    assert!(edits(&step).is_empty() && !doc.is_busy());
+    assert_eq!(doc.draft(), Some("Edited"));
+
     // A paragraph that went away under the caret: only what is typed after it is new.
     let mut doc = placed(1, 0, 0, "old");
     doc.undo();

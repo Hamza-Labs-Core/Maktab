@@ -3074,10 +3074,24 @@ pub fn AppShell() -> impl IntoView {
                     let _ = t.pan_by(dx as f32 / t.zoom, dy as f32 / t.zoom);
                 }
             });
+        }
+    };
+    // Heard on the stage and in the margin around it, and not only on the picture of a
+    // document, which can be on its way under the pointer. The outline beside it scrolls itself.
+    let on_document_wheel = move |ev: ev::WheelEvent| {
+        // The browser zooms, also for two fingers on a trackpad.
+        if ev.ctrl_key() || ev.meta_key() {
             return;
         }
         let view = engine_view.get_untracked();
-        if view.rich {
+        let around = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|el| {
+                el.matches("#enginePanel, #pdfViewport, #pdfViewport *")
+                    .unwrap_or(false)
+            });
+        if view.rich && around {
             let delta = (ev.delta_y() / view.fit.zoom).clamp(-2000.0, 2000.0) as i32;
             rich.leave();
             engine_host
@@ -3620,7 +3634,9 @@ pub fn AppShell() -> impl IntoView {
     });
     let draft_blocked = Signal::derive(move || {
         if on_page() {
-            !engine_view.get().rich || rich_busy.get() || rich_surface.with(Option::is_none)
+            // Behind a tap that is looked up it waits, as the buttons of the toolbar do.
+            !engine_view.get().rich
+                || !rich.on_way.get() && (rich_busy.get() || rich_surface.with(Option::is_none))
         } else {
             !editable.get() || is_composing.get()
         }
@@ -4773,6 +4789,7 @@ pub fn AppShell() -> impl IntoView {
                             id="enginePanel"
                             data-paper=live(move || if paper_available() && dark_paper.get() {paper_tone.get()} else {"white".to_string()})
                             node_ref=engine_panel_ref
+                            on:wheel=on_document_wheel
                         >
                             <div hidden=live(move || !engine_view.get().rich)>
                                 <RichToolbar editor=rich view=engine_view strings=strings />

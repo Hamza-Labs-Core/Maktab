@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { type Browser, chromium, firefox, type Page, webkit } from "playwright";
 import {
-  caretBox, closeDocument, docx, drive, fingers, locales, nodeIs, open, openFile, overlay, paragraph, rev, rich, save, select, selection,
+  caretBox, closeDocument, documentXml, docx, drive, fingers, locales, nodeIs, open, openFile, overlay, paragraph, rev, rich, save, select, selection,
   serve, setLang, still,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
@@ -602,13 +602,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const finger100 = 100 / await zoom();
     await page.waitForFunction(least =>
       Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > least, finger100 + 50);
-    await page.waitForFunction(async () => {
-      const at = () => document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll");
-      const before = at();
-      await new Promise(done => setTimeout(done, 300));
-      return at() === before;
-    });
-    await still(page);
+    await still(page, 300);
     assert.ok(await scroll() > finger100 + 50);
     await page.touchscreen.tap(x, seen.y + 200);
     await tapped(page);
@@ -757,6 +751,207 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await block(page), 1);
     await page.keyboard.type("x");
     await page.waitForFunction(() => document.querySelector("#engine-node-1")?.textContent?.includes("x"));
+    // A button that is pressed soon after such a tap keeps the keyboard, and the tap counts.
+    await still(page);
+    await finger(["down", 7, x, y], ["up", 7, x, y]);
+    await page.locator("#langToggle").click();
+    const focus = () => page.evaluate(() => document.activeElement?.id);
+    const had = await focus();
+    await page.waitForTimeout(600);
+    assert.equal(await focus(), had, "the keyboard stays where the button left it");
+    await still(page);
+    assert.equal(await block(page), 0, "the caret is where was tapped");
+  });
+
+  test(`${name} Bold and Insert soon after a slow tap act where was tapped`, async t => {
+    const { page, finger } = await phone(t, paragraph("First words") + paragraph("Last words"));
+    await overlay(page).focus();
+    await page.locator('#caretOverlay[aria-busy="false"][data-block="0"]').waitFor();
+    await key(page, "Control+End");
+    await still(page);
+    assert.equal(await block(page), 1);
+    // At the end of the last line. The browser makes no press of the mouse of these fingers.
+    const behind = async () => {
+      const box = await caretBox(page);
+      return [Math.round(box.x + 40), Math.round(box.y + box.height / 2)] as const;
+    };
+    let [x, y] = await behind();
+    const slowTap = () => finger(["down", 7, x, y], ["up", 7, x, y]);
+    await key(page, "ArrowUp");
+    await still(page);
+    assert.equal(await block(page), 0);
+    await select(page, 0, 5);
+    await still(page);
+    assert.deepEqual(await selection(page), [0, 5]);
+    await slowTap();
+    await page.locator("#richBold").click();
+    await tapped(page);
+    await still(page);
+    assert.equal(await block(page), 1);
+    assert.deepEqual(await selection(page), [10, 10]);
+    await page.keyboard.type("x");
+    await nodeIs(page, 1, "Last wordsx");
+    await still(page);
+    const xml = documentXml((await save(page)).bytes);
+    assert.deepEqual([...xml.matchAll(/<w:r\b(?:(?!<\/w:r>)[^])*?<\/w:r>/g)].map(([run]) => run)
+      .filter(run => /<w:b(?: w:val="(?:1|true)")?\/>/.test(run)).map(run => /<w:t\b[^>]*>([^<]*)/.exec(run)?.[1]), ["x"], xml);
+
+    // The first saved copy put a button above the page, so the lines are further down now.
+    await page.locator("#retryDownload").waitFor();
+    await key(page, "End");
+    await still(page);
+    assert.equal(await block(page), 1);
+    [x, y] = await behind();
+    // A word whose worker broke is kept beside the document.
+    await key(page, "ArrowUp");
+    await key(page, "Home");
+    await still(page);
+    const line = await caretBox(page);
+    await holdWorker(page);
+    await drive(page, [{ kind: "start" }, { kind: "input", value: "keptFirst words", composing: true }]);
+    await page.waitForTimeout(300);
+    assert.ok(await page.evaluate(() => (window as unknown as { __break: () => number }).__break()) > 0);
+    await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await drive(page, [{ kind: "end" }]);
+    await page.locator("#draftReview").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#draftText").textContent(), "kept");
+    await page.locator("#draftApply:not([disabled])").waitFor();
+    await still(page);
+    assert.equal(await block(page), 0);
+    const now = await caretBox(page);
+    assert.ok(Math.abs(now.x - line.x) < 1 && Math.abs(now.y - line.y) < 1,
+      `the page stays where it is when the kept word is shown: from ${line.x}, ${line.y} to ${now.x}, ${now.y}`);
+    // The engine is held, so the tap surely is still looked up when the button is let go.
+    const release = await holdWorker(page);
+    await slowTap();
+    await page.locator("#draftApply").click();
+    assert.equal(await page.locator("#draftText").textContent(), "kept", "it is seen until it goes in");
+    await release();
+    await nodeIs(page, 1, "Last wordsxkept").catch(async error => {
+      const state = await page.evaluate(() => {
+        const caret = document.querySelector("#caretOverlay") as HTMLTextAreaElement;
+        const { x, y } = document.querySelector("#docCaret")!.getBoundingClientRect();
+        return {
+          lines: [0, 1].map(index => document.querySelector("#engine-node-" + index)?.textContent),
+          block: caret.getAttribute("data-block"), at: caret.selectionStart, busy: caret.getAttribute("aria-busy"), drawn: [x, y],
+          kept: document.querySelector("#draftReview:not([hidden]) #draftText")?.textContent ?? "not shown any more",
+          insert: document.querySelector("#draftApply")?.hasAttribute("disabled") ? "disabled" : "enabled",
+        };
+      });
+      throw new Error(`the kept word is not where was tapped, at ${x}, ${y}: ${JSON.stringify(state)}`, { cause: error });
+    });
+    await nodeIs(page, 0, "First words");
+    await page.locator("#draftReview").waitFor({ state: "hidden" });
+  });
+
+  test(`${name} the wheel works in the margin beside a page, and the outline keeps its own`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openFile(page, "wide.docx", docx(Array.from({ length: 200 }, (_, index) => paragraph(`Line ${index}`)).join("")));
+    await rich(page, { rev: "0" });
+    await still(page);
+    const scroll = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll"));
+    const stage = (await page.locator("#pdfViewport").boundingBox())!;
+    const y = stage.y + 200;
+    for (const x of [stage.x - 30, stage.x + stage.width + 30]) {
+      assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [x, y] as const), "enginePanel");
+      const was = await scroll();
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, 200);
+      await page.waitForFunction(was =>
+        Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > was, was);
+      await still(page);
+    }
+    const was = await scroll();
+    await page.locator(".document-outline").hover();
+    await page.mouse.wheel(0, 200);
+    await page.waitForFunction(() => document.querySelector(".document-outline")!.scrollTop > 0);
+    await page.waitForTimeout(300);
+    assert.equal(await scroll(), was);
+    // With Ctrl or Cmd the browser zooms, and the document stays where it is.
+    const turn = (keys: WheelEventInit) => page.locator("#engineCanvas").evaluate((canvas, keys) => {
+      canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100, ...keys }));
+    }, keys);
+    for (const keys of [{ ctrlKey: true }, { metaKey: true }]) {
+      await turn(keys);
+      await page.waitForTimeout(300);
+      assert.equal(await scroll(), was, JSON.stringify(keys));
+    }
+    await turn({});
+    await page.waitForFunction(was =>
+      Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > was, was);
+  });
+
+  test(`${name} the wheel turns a fitted page also where the picture is not there yet`, async t => {
+    const lines = Array.from({ length: 700 }, (_, index) => paragraph(`Line ${index}`)).join("");
+    const { page, finger, scroll, zoom, seen } = await phone(t, lines, { reducedMotion: "no-preference" });
+    const [x, y] = [seen.x + 60, seen.y + 300];
+    const under = () => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [x, seen.y + 200] as const);
+    const release = await holdWorker(page);
+    await finger(["down", 7, x, y], ["move", 7, x, y - 40], ["move", 7, x, y - 100], ["up", 7, x, y - 100]);
+    // The glide is over, and the engine is held: only the wheel moves the page from here on.
+    let top = -1;
+    while (top !== await scroll()) {
+      top = await scroll();
+      await page.waitForTimeout(300);
+    }
+    assert.equal(await under(), "pdfViewport", "the picture is out of view");
+    await page.mouse.move(x, seen.y + 200);
+    // How far the wheel turns is what the browser tells the page.
+    await page.evaluate(() => {
+      const turned = window as unknown as { turned: number };
+      turned.turned = 0;
+      window.addEventListener("wheel", ev => { turned.turned += ev.deltaY; }, { capture: true, passive: true });
+    });
+    const turns = async (by: number, what: string) => {
+      const before = await page.evaluate(() => (window as unknown as { turned: number }).turned);
+      await page.mouse.wheel(0, by);
+      await page.waitForFunction(was =>
+        document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll") !== was, String(top));
+      await page.waitForTimeout(300);
+      const [now, turned] = [await scroll(), await page.evaluate(() => (window as unknown as { turned: number }).turned) - before];
+      assert.ok(turned * by > 0 && Math.abs(now - top - turned / await zoom()) < 3, `${what}, by ${turned}: from ${top} to ${now}`);
+      top = now;
+    };
+    await turns(200, "down");
+    await turns(-100, "up");
+    await release();
+    await still(page);
+    assert.equal(await under(), "engineCanvas", "the picture is there again");
+    await turns(100, "once on the picture");
+  });
+
+  test(`${name} two fingers that tap on a large screen place no caret`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    await fingers(page);
+    await openFile(page, "wide.docx", docx(paragraph("First") + paragraph("Last")));
+    await rich(page, { rev: "0" });
+    await still(page);
+    const tap = (...ids: number[]) => page.locator("#engineCanvas").evaluate((canvas, ids) => {
+      const { left, top } = canvas.getBoundingClientRect();
+      for (const kind of ["pointerdown", "pointerup"]) {
+        for (const id of ids) {
+          canvas.dispatchEvent(new PointerEvent(kind, {
+            pointerId: id, pointerType: "touch", isPrimary: id === 7, bubbles: true, clientX: left + 60 + id * 20, clientY: top + 80,
+          }));
+        }
+      }
+    }, ids);
+    await tap(7, 8);
+    await page.waitForTimeout(700);
+    await still(page);
+    assert.equal(await page.locator("#caretOverlay:focus").count(), 0, "no keys");
+    assert.equal(await overlay(page).getAttribute("data-block"), null, "no caret");
+    // One finger that does the same brings both.
+    await tap(7);
+    await tapped(page);
+    assert.equal(await block(page), 0);
   });
 
   test(`${name} a finger that rested on a fitted page takes the selection along`, async t => {

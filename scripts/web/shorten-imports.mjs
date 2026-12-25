@@ -3,7 +3,8 @@
  * every function that the module takes from its script a long name with a random ending, which
  * is written in both files and does not compress. Here they get names of one to three letters.
  * The notes about the build that are left in the module, and the comments and the space at the
- * start of the lines of the script, go too.
+ * start of the lines of the script, go too. A comment with a license may not go: with one the
+ * build stops, and it needs a place where people can read it.
  *
  *   node shorten-imports.mjs <folder with maktab-web.js and maktab-web_bg.wasm>
  */
@@ -59,9 +60,13 @@ function pastType(bytes, at) {
 
 /** The script and the module with short names for what one takes from the other. */
 export function shorten(script, wasm) {
+  const license = /^.*(?:\/\*!|@license|@preserve|spdx-license-identifier|licensed under|copyright).*$/im.exec(script);
+  if (license) throw Error("A license in the script: " + license[0].trim());
   const module = new WebAssembly.Module(wasm);
-  const taken = [...new Set(WebAssembly.Module.imports(module).map(({ name }) => name))].filter(name => name.startsWith("__wb"));
+  const names = [...new Set(WebAssembly.Module.imports(module).map(({ name }) => name))];
+  const taken = names.filter(name => name.startsWith("__wb"));
   const short = new Map(taken.map((name, index) => [name, "_" + index.toString(36)]));
+  for (const name of short.values()) if (names.includes(name)) throw Error("Taken already: " + name);
   const seen = new Set();
   const text = script
     .replace(/^ *\/\*\*?[^]*?\*\/\n/gm, "")
