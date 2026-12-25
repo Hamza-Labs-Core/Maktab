@@ -434,6 +434,8 @@ pub struct Texts {
     pub rosoom_export_svg: String,
     pub rosoom_simplified_warning: String,
     pub rosoom_read_only_svg: String,
+    pub rosoom_view_only: String,
+    pub rosoom_hidden_label: String,
     pub rosoom_partial_warning: String,
     pub rosoom_nudge_up: String,
     pub rosoom_nudge_down: String,

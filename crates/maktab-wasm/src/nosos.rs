@@ -502,7 +502,7 @@ fn fill_edge(
             return;
         };
         let (paper, strip) = row.split_at_mut(4);
-        for pixel in strip.chunks_exact_mut(4) {
+        for pixel in strip.as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(paper);
         }
     }

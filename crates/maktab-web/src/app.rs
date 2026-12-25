@@ -2345,6 +2345,7 @@ pub fn AppShell() -> impl IntoView {
                     export_stops.set_value(0);
                     save_refused.set(None);
                     let rtl = st.locale == Locale::Ar;
+                    greeting.set_value(Some(document().active_element()));
                     let document = if source.original_bytes.is_empty() {
                         if source.format == LocalFormat::Docx {
                             // A new document is a real one from its first keystroke.
@@ -2363,7 +2364,6 @@ pub fn AppShell() -> impl IntoView {
                     };
                     let shadow =
                         text.then(|| String::from_utf8_lossy(&source.original_bytes).into_owned());
-                    greeting.set_value(Some(document().active_element()));
                     let host = engine_host.get_value();
                     host.open(source.engine, document, shadow, source.format, st.session);
                 }
