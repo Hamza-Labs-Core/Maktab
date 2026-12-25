@@ -3596,6 +3596,11 @@ pub fn AppShell() -> impl IntoView {
                     class="state-icon mode-chip"
                     class:dirty=live(move || is_dirty.get())
                     id="modeChip"
+                    role="img"
+                    aria-label=live(mode_label)
+                    aria-describedby="tip-mode"
+                    data-tip="tip-mode"
+                    inner_html=live(move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER })
                     data-unsaved=live(move || {
                         let scene = if is_rosoom_document.get() {
                             rosoom_state.with(RosoomEditorState::unsaved)
@@ -3606,11 +3611,6 @@ pub fn AppShell() -> impl IntoView {
                         };
                         if scene.is_empty() && is_dirty.get() { "document" } else { scene }
                     })
-                    role="img"
-                    aria-label=live(mode_label)
-                    aria-describedby="tip-mode"
-                    data-tip="tip-mode"
-                    inner_html=live(move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER })
                 ></span>
                 {tip("tip-mode", mode_label, None)}
                 <Show when=live(move || saved_on_device.get() && !is_dirty.get())>
