@@ -18,8 +18,8 @@ shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 
 [dependencies]
 brotli-decompressor = "5"
-jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "eedb391eb34e2adca5837c0e9d3c4423eebcf345", default-features = false, optional = true }
-jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "eedb391eb34e2adca5837c0e9d3c4423eebcf345", default-features = false, optional = true }
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "b81d8c7df24b3de2edb7423677661bf1ca5c67ee", default-features = false, optional = true }
+jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "b81d8c7df24b3de2edb7423677661bf1ca5c67ee", default-features = false, optional = true }
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
 nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
@@ -30,8 +30,8 @@ maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }
 tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
-wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "fac41bfa15156cfdeb842f705e012d909ecab187", default-features = false, optional = true }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "fac41bfa15156cfdeb842f705e012d909ecab187", default-features = false, optional = true }
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "19958aff02d45ecde76d0b1c69d14271225b5ba1", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
 # engine already reads diagrams with.
