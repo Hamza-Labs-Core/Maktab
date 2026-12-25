@@ -531,7 +531,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await closeDoc(page);
 
     // 5. Worker trap during inline presentation blanks audience, requires explicit Resume, leaks zero notes.
-    state.traps.push(18);
+    // The bold font is one more message before the show starts.
+    state.traps.push(19);
     const trapCtx = await openApp(browser, origin);
     await trapCtx.page.evaluate(() => {
       window.open = () => null;
