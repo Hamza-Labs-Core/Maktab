@@ -69,7 +69,9 @@ jobs:
       - name: Build release wasm32 launcher
         run: cargo build -p maktab-web --profile wasm-release --target wasm32-unknown-unknown
         env:
-          RUSTFLAGS: ${{ env.LAUNCHER_RUSTFLAGS }}
+          # The names of the functions stay until wasm-opt has sorted by them. It writes none.
+          RUSTFLAGS: ${{ env.LAUNCHER_RUSTFLAGS }} -Csymbol-mangling-version=v0
+          CARGO_PROFILE_WASM_RELEASE_STRIP: none
       - name: Generate JS glue with the resolved wasm-bindgen version
         run: |
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
@@ -83,7 +85,12 @@ jobs:
           echo "${BINARYEN_SHA256}  target/binaryen.tar.gz" | sha256sum -c -
           mkdir -p target/binaryen
           tar -xzf target/binaryen.tar.gz --strip-components=1 -C target/binaryen
-          target/binaryen/bin/wasm-opt -Oz --converge --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
+          target/binaryen/bin/wasm-opt -Oz --converge --reorder-functions-by-name --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
+          # Sorted by name, the copies of one generic function are side by side and compress better.
+          if grep -aqF 'reactive_graph[' target/web-bindgen/maktab-web_bg.opt.wasm; then
+            echo "The launcher still has the names of its functions" >&2
+            exit 1
+          fi
           mv target/web-bindgen/maktab-web_bg.opt.wasm target/web-bindgen/maktab-web_bg.wasm
       - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
