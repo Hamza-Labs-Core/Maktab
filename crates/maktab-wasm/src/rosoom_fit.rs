@@ -34,10 +34,7 @@ pub fn show_what_fits(bytes: &[u8]) -> Option<(Document, bool)> {
     };
     let file = roxmltree::Document::parse_with_options(text, options).ok()?;
     let root = file.root_element();
-    let mut doc = Document {
-        pages: Vec::new(),
-        external: Vec::new(),
-    };
+    let mut doc = Document::default();
     let mut left_out = false;
     let mut shown = 0usize;
     let mut any = false;
@@ -130,8 +127,8 @@ fn page_size(model: &str) -> (f32, f32) {
 
 /// One page, whole if it can be read, else cut down. True when something was left out.
 fn read_page(name: &str, model: &str) -> Option<(Page, bool)> {
-    if let Some(page) = parse_one(name, model) {
-        return Some((page, false));
+    if let Some(read) = parse_one(name, model) {
+        return Some(read);
     }
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
@@ -159,7 +156,7 @@ fn read_page(name: &str, model: &str) -> Option<(Page, bool)> {
             cut.push_str(unit.xml);
         }
         cut.push_str("</root></mxGraphModel>");
-        if let Some(page) = parse_one(name, &cut) {
+        if let Some((page, _)) = parse_one(name, &cut) {
             return Some((page, true));
         }
         keep /= 2;
@@ -167,8 +164,9 @@ fn read_page(name: &str, model: &str) -> Option<(Page, bool)> {
     None
 }
 
-/// Read one page through the viewer, as a file of its own.
-fn parse_one(name: &str, model: &str) -> Option<Page> {
+/// Read one page through the viewer, as a file of its own. True when the viewer says
+/// that it left something out.
+fn parse_one(name: &str, model: &str) -> Option<(Page, bool)> {
     let mut file = String::with_capacity(model.len() + name.len() + 48);
     file.push_str("<mxfile><diagram name=\"");
     for c in name.chars() {
@@ -183,11 +181,9 @@ fn parse_one(name: &str, model: &str) -> Option<Page> {
     file.push_str("\">");
     file.push_str(model);
     file.push_str("</diagram></mxfile>");
-    rosoom_core::parse(file.as_bytes())
-        .ok()?
-        .pages
-        .into_iter()
-        .next()
+    let read = rosoom_core::parse(file.as_bytes()).ok()?;
+    let cut = !read.unshown.is_empty();
+    Some((read.pages.into_iter().next()?, cut))
 }
 
 /// One cell of a page, with what it connects when it is a connector.
@@ -254,7 +250,7 @@ fn count_items(items: &[Item]) -> usize {
     items
         .iter()
         .map(|item| match item {
-            Item::Group { items, .. } => 1 + count_items(items),
+            Item::Group { items, .. } | Item::Shadow(items) => 1 + count_items(items),
             _ => 1,
         })
         .sum()

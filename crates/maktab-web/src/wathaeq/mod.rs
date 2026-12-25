@@ -210,8 +210,10 @@ pub fn plan_viewport_tiles(
         }
     }
 
-    visible.sort_by_key(|(d, req)| (*d, req.key.y, req.key.x));
-    margin.sort_by_key(|(d, req)| (*d, req.key.y, req.key.x));
+    // One closure for both, so that the launcher has the code for sorting once.
+    let nearest = |(d, req): &(i64, PdfTileRequest)| (*d, req.key.y, req.key.x);
+    visible.sort_by_key(nearest);
+    margin.sort_by_key(nearest);
 
     visible
         .into_iter()

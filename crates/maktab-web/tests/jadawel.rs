@@ -1064,6 +1064,60 @@ fn shift_arrow_then_ctrl_d_fills_whole_merged_rows() {
 }
 
 #[test]
+fn a_typed_number_is_read_as_rust_reads_it() {
+    use maktab_web::jadawel::typed_number;
+    for text in [
+        "0",
+        "-0",
+        "7",
+        "150",
+        "+150",
+        "-25",
+        "87.5",
+        "33.3",
+        "0.1",
+        ".5",
+        "5.",
+        "007.250",
+        "1e2",
+        "1E+2",
+        "125e-1",
+        "1.5e3",
+        "0e999",
+        "123456789012345",
+        "3.14159265358979",
+        "399.99999",
+        "112.35",
+        "1e22",
+        "0.001",
+        "",
+        ".",
+        "+",
+        "-",
+        "e5",
+        "1e",
+        "1e+",
+        "--1",
+        "1 0",
+        "1_0",
+        "1,5",
+        "12a",
+        "0x10",
+        "1.2.3",
+        "1e2.5",
+        "٥",
+        "%",
+    ] {
+        assert_eq!(typed_number(text), text.parse::<f64>().ok(), "{text:?}");
+    }
+    // Neither is a number that a view can have. The caller refuses what is not finite.
+    assert_eq!(typed_number("inf"), None);
+    assert_eq!(typed_number("NaN"), None);
+    assert_eq!(typed_number("1e999"), Some(f64::INFINITY));
+    assert_eq!(typed_number("1e-999"), Some(0.0));
+}
+
+#[test]
 fn a_refused_fill_names_the_merged_cells_in_both_languages() {
     let en = LocaleStrings::load(Locale::En);
     let ar = LocaleStrings::load(Locale::Ar);

@@ -274,6 +274,11 @@ fn announce(
 
 /// A value on the page that follows the state. The view code behind it is built once for
 /// every kind of value, not once for every place, which keeps the launcher small.
+///
+/// Use it for a single text or attribute, not for a closure that returns a whole `view!`.
+/// The launcher is built with `--cfg erase_components`: when such a closure runs again,
+/// Leptos removes all attributes of its elements and sets them anew, also those that did
+/// not change. An input in there can lose its text or its caret.
 type Live<T> = Box<dyn Fn() -> T + Send + Sync>;
 
 fn live<T>(value: impl Fn() -> T + Send + Sync + 'static) -> Live<T> {
@@ -1752,8 +1757,9 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::Losses { format, losses } => {
-                let known = shara2e7_state.with_untracked(|st| st.accepted_losses == losses);
-                if !known {
+                // Empty when there is nothing to ask. No edit is on its way now, so the file
+                // is written as it was when this was answered.
+                if !losses.is_empty() {
                     let ask = text_now(strings, |s| &s.shara2e7_save_loses);
                     let ask = ask.replace("{list}", &losses);
                     let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
@@ -1761,7 +1767,6 @@ pub fn AppShell() -> impl IntoView {
                         leaves_texts_out.set_value(Vec::new());
                         return;
                     }
-                    shara2e7_state.update(|st| st.accepted_losses = losses);
                 }
                 if engine_host.get_value().export_when_idle(format).is_err() {
                     leaves_texts_out.set_value(Vec::new());
@@ -1878,7 +1883,10 @@ pub fn AppShell() -> impl IntoView {
         }
         leaves_texts_out.set_value(shara2e7_state.with_untracked(Shara2e7EditorState::stuck_texts));
         let host = engine_host.get_value();
-        let sent = if is_shara2e7_document.get_untracked() {
+        // A picture of a diagram is not the file that is edited on.
+        let keeps_diagram = is_rosoom_document.get_untracked()
+            && matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram);
+        let sent = if is_shara2e7_document.get_untracked() || keeps_diagram {
             // What the file would lose is said before it is written.
             host.losses_when_idle(format, locale.get_untracked() == Locale::Ar)
         } else {
@@ -3866,7 +3874,7 @@ pub fn AppShell() -> impl IntoView {
                 <nav class="toolbar-row" role="toolbar" aria-label=tr(|s| &s.toolbar_label)>
                     <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                        <span>{live(move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file })}</span>
+                        <span>{live(move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file.clone() })}</span>
                         <kbd class="kbd hide-sm">"Ctrl+O"</kbd>
                     </button>
 
