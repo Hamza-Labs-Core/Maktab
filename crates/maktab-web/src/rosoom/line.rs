@@ -4,7 +4,7 @@
 
 use super::RosoomEditorState;
 use crate::locale::LocaleStrings;
-use crate::scene::{hit_test_rotated_rect, DragInput, Gesture, GestureKind};
+use crate::scene::{arrow_delta, hit_test_rotated_rect, DragInput, Gesture, GestureKind};
 use maktab_protocol::web::line::{
     LineAct, LineAsk, LineHandle, LineHold, LineLook, LineMark, LineMove, LinePart, LineView,
     NEAR_PARTS, PIXEL_PARTS,
@@ -84,6 +84,23 @@ impl RosoomEditorState {
         let focus = self.line.focus?.handle;
         let mut marks = self.line_marks().iter();
         marks.position(|mark| Some(mark.handle) == focus)
+    }
+
+    /// Something of the line has the focus, although its handle may not be known yet.
+    pub fn holds_line_focus(&self) -> bool {
+        self.line.focus.is_some()
+    }
+
+    /// After a deletion nothing of the line has the focus, as in the app.
+    pub(super) fn line_sent(&mut self, op: &SceneOp) {
+        if matches!(op, SceneOp::Line(line) if line.act == LineAct::Remove) {
+            self.line.focus = None;
+        }
+    }
+
+    /// How far an arrow key moves something: a step of the grid, or five with Shift.
+    pub fn arrow_delta(&self, key: &str, shift: bool) -> Option<(f32, f32)> {
+        arrow_delta(key, self.snap_grid * if shift { 5.0 } else { 1.0 })
     }
 
     pub fn focus_line(&mut self, index: usize) {

@@ -184,10 +184,18 @@ export async function theKeysDoTheSame(page: Page, words: Record<string, string>
   await said.getByText(place[0]!).waitFor({ state: "attached" });
   const told = (await said.textContent())!.slice(place[0]!.length).split(place[1]!).map(Number);
   assert.ok(told.length === 2 && Math.abs(told[0]! - at.x) < 0.51 && Math.abs(told[1]! - at.y) < 0.51, `${told}, not ${at.x}, ${at.y}`);
-  await page.keyboard.press("Delete");
+  const bends = async () => (await marks(page)).filter(({ look }) => look === "bend").length;
+  await page.keyboard.down("Delete");
   await linesAre(page, now + 2);
-  assert.equal((await marks(page)).filter(({ look }) => look === "bend").length, 2);
-  assert.ok(await page.evaluate(() => document.activeElement?.classList.contains("scene-line-handle")), "the focus stays in the line");
+  assert.equal(await bends(), 2);
+  // As in the app, nothing of the line is selected then. The key that is still down takes
+  // out no other bend: the number of the next edit tells it too.
+  await page.locator("#pdfViewport:focus").waitFor();
+  await page.locator(handle("bend-0")).focus();
+  await page.keyboard.down("Delete");
+  await page.keyboard.up("Delete");
+  await focused(page, "bend-0");
+  assert.equal(await bends(), 2);
 
   // The end: to the other shape, to a point of it, and off it.
   await page.locator(handle("end")).focus();
@@ -210,6 +218,27 @@ export async function theKeysDoTheSame(page: Page, words: Record<string, string>
   await linesAre(page, now + 6);
   const moved = await marks(page);
   assert.ok(Math.abs(moved.at(-1)!.x - was.at(-1)!.x - 10) < 0.05, "the free end goes along");
+}
+
+/** As many edits wait as there is room for. A drag more is not made, and the page says so. */
+export async function aDragThatCannotBeSentIsTold(page: Page, words: Record<string, string>) {
+  await chooseLine(page, 1);
+  const before = await marks(page);
+  const rev = await revision(page);
+  await page.locator(handle("bend-0")).focus();
+  const told = page.locator("#toast.show", { hasText: words.sceneNotDone! });
+  const go = await holdWorker(page);
+  // One is on its way to the worker, and 64 wait for it.
+  for (let i = 0; i < 65; i += 1) await page.keyboard.press(i % 2 ? "ArrowUp" : "ArrowDown");
+  assert.equal(await told.count(), 0, "there was room for these");
+  await holdAndMove(page, handle("bend-0"), [60, 50]);
+  await page.mouse.up();
+  await told.waitFor();
+  await go();
+  await linesAre(page, rev + 65);
+  await atRest(page);
+  const [was, now] = [before, await marks(page)].map(all => all.find(({ part }) => part === "bend-0")!);
+  assert.ok(Math.abs(now!.x - was!.x) < 0.05 && Math.abs(now!.y - was!.y - 10) < 0.05, JSON.stringify([was, now]));
 }
 
 /** The page is larger than its window: it moves to the handle that gets the focus. */

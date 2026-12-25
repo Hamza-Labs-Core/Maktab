@@ -8,7 +8,6 @@ use super::{
 use crate::locale::LocaleStrings;
 use crate::rosoom::line::look_name;
 use crate::rosoom::RosoomEditorState;
-use crate::scene::arrow_nudge_delta;
 use leptos::html::Div;
 use leptos::prelude::*;
 use maktab_protocol::web::line::{LineAct, LineGoal, LineHandle, LinePart};
@@ -154,13 +153,20 @@ impl LineDom {
     }
 
     /// The focus stays on the part it was on, although another button may stand for it now.
-    fn keep_focus(&self, d: &Document, shown: usize, focus: Option<usize>) {
-        let active = d.active_element();
-        let Some(active) = active.filter(|el| self.handles.iter().any(|h| h.button == *el)) else {
+    /// `held`: a part has it, but the document was asked again and may call it otherwise.
+    fn keep_focus(&self, d: &Document, shown: usize, focus: Option<usize>, held: bool) {
+        let Some(active) = d.active_element() else {
             return;
         };
-        if shown == 0 {
+        let Some(at) = self.handles.iter().position(|h| h.button == active) else {
+            return;
+        };
+        if shown == 0 || !held {
             return focus_stage();
+        }
+        // The next answer tells which one it is. Another one must not take the keys until then.
+        if focus.is_none() && at < shown {
+            return;
         }
         let button = &self.handles[focus.unwrap_or(0)].button;
         if *button != active {
@@ -286,7 +292,7 @@ pub(super) fn show_line(
                 });
             });
         }
-        let (focus, went) = strings.with(|s| {
+        let (focus, held, went) = strings.with(|s| {
             surface.rosoom.with_untracked(|st| {
                 let marks = &st.line_marks()[..count];
                 let goal = st.line().and_then(|line| line.goal.as_ref());
@@ -320,10 +326,11 @@ pub(super) fn show_line(
                 for handle in dom.handles.iter().skip(count) {
                     set_flag(&handle.button, "hidden", true);
                 }
-                (st.line_focus(), dom.say(st, s, &names))
+                let held = st.holds_line_focus();
+                (st.line_focus(), held, dom.say(st, s, &names))
             })
         });
-        dom.keep_focus(&d, count, focus);
+        dom.keep_focus(&d, count, focus, held);
         let active = d.active_element();
         if went && active.is_some_and(|el| dom.handles.iter().any(|h| h.button == el)) {
             show_focus(surface);
@@ -409,7 +416,8 @@ fn press_key(surface: SceneSurface, send: LocalCb<SceneOp>, index: usize, ev: &K
             }
             None
         }
-        "Delete" | "Backspace" if !is_end => Some(LineAct::Remove),
+        // A key that is held down takes out one bend only.
+        "Delete" | "Backspace" if !is_end => (!ev.repeat()).then_some(LineAct::Remove),
         "Enter" if is_end => {
             let rtl = doc()
                 .and_then(|d| d.document_element())
@@ -419,7 +427,10 @@ fn press_key(surface: SceneSurface, send: LocalCb<SceneOp>, index: usize, ev: &K
         " " if is_end => Some(LineAct::Point { back }),
         // They would press the button, which does nothing.
         "Enter" | " " => None,
-        _ => match arrow_nudge_delta(&key, back) {
+        _ => match surface
+            .rosoom
+            .with_untracked(|st| st.arrow_delta(&key, back))
+        {
             Some((dx, dy)) => SceneDelta::new(dx, dy).ok().map(LineAct::Move),
             None => return,
         },

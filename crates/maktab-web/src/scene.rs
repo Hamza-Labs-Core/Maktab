@@ -306,6 +306,11 @@ pub fn arrow_nudge_delta(key: &str, shift: bool) -> Option<(f32, f32)> {
     } else {
         ARROW_NUDGE_PX
     };
+    arrow_delta(key, step)
+}
+
+/// The way an arrow key moves something, `step` far.
+pub fn arrow_delta(key: &str, step: f32) -> Option<(f32, f32)> {
     match key {
         "ArrowUp" => Some((0.0, -step)),
         "ArrowDown" => Some((0.0, step)),
@@ -1519,19 +1524,6 @@ impl SentEdits {
     pub fn answered(&mut self) {
         self.answered = self.latest_rev().unwrap_or(self.answered);
         self.line.clear();
-    }
-
-    /// No edit after `rev` moves a connector or a shape.
-    pub fn keeps_lines(&self, rev: u32) -> bool {
-        self.ops.iter().filter(|(to, _)| *to > rev).all(|(_, op)| {
-            matches!(
-                op,
-                SceneOp::Type(_)
-                    | SceneOp::Label { .. }
-                    | SceneOp::Format { .. }
-                    | SceneOp::FormatAll { .. }
-            )
-        })
     }
 
     /// The edits whose answer is on its way.

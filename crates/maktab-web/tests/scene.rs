@@ -178,6 +178,13 @@ fn snap_object_alignment_grid_nudge_and_bounds_guard_coordinates() {
     assert_eq!(arrow_nudge_delta("ArrowUp", false), Some((0.0, -10.0)));
     assert_eq!(arrow_nudge_delta("ArrowDown", true), Some((0.0, 40.0)));
     assert_eq!(arrow_nudge_delta("KeyA", false), None);
+    // In a diagram a step of the grid, and five with Shift, as in the app.
+    let mut grid = RosoomEditorState::default();
+    assert_eq!(grid.arrow_delta("ArrowLeft", false), Some((-10.0, 0.0)));
+    assert_eq!(grid.arrow_delta("ArrowDown", true), Some((0.0, 50.0)));
+    grid.snap_grid = 4.0;
+    assert_eq!(grid.arrow_delta("ArrowUp", true), Some((0.0, -20.0)));
+    assert_eq!(grid.arrow_delta("KeyA", true), None);
 
     assert!(validate_page_bounds(
         SceneRect::new(10.0, 10.0, 100.0, 50.0).unwrap(),

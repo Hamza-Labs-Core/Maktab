@@ -222,8 +222,12 @@ fn every_change_of_every_connector_is_as_it_was_drawn_and_is_saved() {
             // Rosoom writes the way a curve found by itself as two bends when it came from
             // draw.io, and does not find its way any more after that: Rosoom #256. The app
             // does the same. So its parts differ, but the line is drawn nearly the same.
+            // When they do not differ any more, that is fixed: take this exception out.
             let is_known = kind == "curved" && matches!(op, SceneOp::SetEnd { .. });
             if is_known {
+                if other_line(&read, &now).is_none() {
+                    wrong.push(format!("{what}: Rosoom #256 is fixed, compare it in full"));
+                }
                 let far = strays(&read.drawn, &now.drawn).max(strays(&now.drawn, &read.drawn));
                 if far > 20.0 {
                     wrong.push(format!("{what}: it is drawn {far} off in {saved}"));
@@ -529,6 +533,9 @@ fn the_keys_move_ends_and_bends_and_none_is_lost() {
     assert!(is_near(bend(&shell).unwrap(), at(130.0, 140.0)));
     key(&mut shell, LineAct::Remove);
     assert_eq!(bend(&shell), None);
+    // As in the app nothing of the line is selected then, so one more takes nothing out.
+    assert_eq!(shell.editor.line_focus(), None);
+    assert_eq!(shell.editor.line_key(LineAct::Remove), None);
     shell.edit(SceneOp::Undo);
     assert!(is_near(bend(&shell).unwrap(), at(130.0, 140.0)));
 
@@ -647,6 +654,217 @@ fn what_changes_nothing_is_no_edit() {
     assert_eq!(done(&shell), was);
     shell.edit(SceneOp::Undo);
     assert_eq!(third(&shell), first);
+
+    // Attached to nothing, the whole of it is dragged, and the grid takes a small drag away.
+    let mut shell = open_shell(&wired_diagram());
+    let first = third(&shell);
+    shell.edit(name_third(&shell, "Before"));
+    let edge = shell.editor.active_page_summary().unwrap().edges[1].id;
+    let line = SceneTarget::Edge { page: 0, edge };
+    shell.editor.select(Some(line));
+    show_drag(&mut shell);
+    let (was, before) = (done(&shell), parts(&shell));
+    assert!(before.ends.iter().all(|end| end.node.is_none()));
+    let drag = |shell: &mut DiagramShell, dx: f32, dy: f32| {
+        shell
+            .editor
+            .begin_line(None, at(150.0, 35.0), None)
+            .unwrap();
+        let input = DragInput {
+            shift: false,
+            alt: false,
+            ctrl: false,
+            grid: 10.0,
+            threshold: 0.0,
+        };
+        let to = at(150.0 + dx, 35.0 + dy);
+        shell.editor.update_drag(to, input).unwrap();
+        show_drag(shell);
+        let_go_of_it(shell);
+    };
+    drag(&mut shell, 4.0, -3.0);
+    assert_eq!((done(&shell), parts(&shell)), (was, before.clone()));
+    drag(&mut shell, 14.0, -3.0);
+    assert_eq!(done(&shell), (was.0 + 1, was.1 + 1));
+    let went = parts(&shell).ends[1].at.x() - before.ends[1].at.x();
+    assert!((went - 10.0).abs() < 0.02, "{went}");
+    shell.edit(SceneOp::Undo);
+    shell.edit(SceneOp::Undo);
+    assert_eq!(third(&shell), first, "Undo takes the edit before");
+}
+
+fn bends(shell: &DiagramShell) -> Vec<ScenePoint> {
+    let line = parts(shell);
+    let bends = line.grips.iter();
+    bends
+        .filter(|(part, _)| matches!(part, LinePart::Bend(_)))
+        .map(|(_, at)| *at)
+        .collect()
+}
+
+/// The handle with the focus.
+fn focused(shell: &DiagramShell) -> Option<LineHandle> {
+    let index = shell.editor.line_focus()?;
+    Some(shell.editor.line_marks()[index].handle)
+}
+
+const LEG: fn(u32) -> LineHandle = |i| LineHandle::Part(LinePart::Leg(i));
+const BEND: fn(u32) -> LineHandle = |i| LineHandle::Part(LinePart::Bend(i));
+
+/// The keys go on to the next part before the first answer. What was moved before it moves
+/// that part too, or gives it another number, and it is still that part they move.
+#[test]
+fn keys_ahead_of_the_worker_move_the_part_they_are_on() {
+    // A bend, then the middle behind it, whose place changes with the bend.
+    let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
+    select_line(&mut shell);
+    let leg = shell.editor.line_marks()[mark_of(&shell, LEG(1)).unwrap()].at;
+    focus(&mut shell, BEND(0));
+    shell.hold = true;
+    key(&mut shell, by(0.0, 10.0));
+    focus(&mut shell, LEG(1));
+    key(&mut shell, by(0.0, 10.0));
+    // The same key again goes on with the bend it has made.
+    key(&mut shell, by(0.0, 10.0));
+    shell.let_go();
+    show_drag(&mut shell);
+    assert_eq!(done(&shell), (3, 3));
+    let now = bends(&shell);
+    assert_eq!(now.len(), 2, "a new bend is made: {now:?}");
+    assert!(is_near(now[0], at(120.0, 110.0)), "{now:?}");
+    assert!((now[1].x() - leg.x()).abs() < 10.0 && now[1].y() > leg.y() + 20.0);
+    assert_eq!(focused(&shell), Some(BEND(1)));
+
+    // A middle, then the bend behind it, which has another number once the middle is a bend.
+    let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
+    select_line(&mut shell);
+    let leg = shell.editor.line_marks()[mark_of(&shell, LEG(0)).unwrap()].at;
+    focus(&mut shell, LEG(0));
+    shell.hold = true;
+    key(&mut shell, by(0.0, 10.0));
+    focus(&mut shell, BEND(0));
+    key(&mut shell, by(10.0, 0.0));
+    shell.let_go();
+    show_drag(&mut shell);
+    let now = bends(&shell);
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert!(is_near(now[0], at(leg.x(), leg.y() + 10.0)), "{now:?}");
+    assert!(is_near(now[1], at(130.0, 100.0)), "{now:?}");
+    assert_eq!(focused(&shell), Some(BEND(1)));
+}
+
+/// Undo moves the middle that has the focus along with the bend beside it. The focus stays.
+#[test]
+fn undo_leaves_the_focus_on_its_part() {
+    let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
+    select_line(&mut shell);
+    focus(&mut shell, BEND(0));
+    key(&mut shell, by(0.0, 20.0));
+    focus(&mut shell, LEG(1));
+    let was = parts(&shell);
+    shell.edit(SceneOp::Undo);
+    show_drag(&mut shell);
+    assert_ne!(parts(&shell), was);
+    assert_eq!(focused(&shell), Some(LEG(1)));
+    key(&mut shell, by(0.0, 10.0));
+    let now = bends(&shell);
+    assert!(
+        now.len() == 2 && is_near(now[0], at(120.0, 100.0)),
+        "{now:?}"
+    );
+}
+
+/// Undo while a middle is dragged: the drag goes on with that middle, and what is let go is
+/// what was seen.
+#[test]
+fn a_dragged_middle_stays_in_the_hand_through_undo() {
+    let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
+    select_line(&mut shell);
+    focus(&mut shell, BEND(0));
+    key(&mut shell, by(0.0, 20.0));
+    let index = mark_of(&shell, LEG(1)).unwrap();
+    let from = shell.editor.line_marks()[index].at;
+    shell.editor.begin_line(Some(index), from, None).unwrap();
+    let to = (from.x() + 5.0, from.y() + 40.0);
+    drag_to(&mut shell, to.0, to.1);
+    shell.edit(SceneOp::Undo);
+    show_drag(&mut shell);
+    let marks = shell.editor.line_marks().iter();
+    let held: Vec<_> = marks.filter(|mark| !mark.away).collect();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].handle, LEG(1));
+    assert!(is_near(held[0].at, at(to.0, to.1)));
+    let shown = shell.screens.last().unwrap().clone();
+    let_go_of_it(&mut shell);
+    assert!(*shell.screens.last().unwrap() == shown, "as it was shown");
+    let now = bends(&shell);
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert!(is_near(now[0], at(120.0, 100.0)), "the bend is back");
+    assert!(is_near(now[1], at(to.0, to.1)), "{now:?}");
+    shell.edit(SceneOp::Undo);
+    assert_eq!(bends(&shell).len(), 1, "one step");
+}
+
+/// What cannot be turned, and the row of a table made wider, which is always as wide as the
+/// table: no edit either, and it is shown as it is.
+#[test]
+fn what_stays_as_it_is_leaves_nothing_to_undo() {
+    let mut cells = table_cells();
+    cells.push(r#"<mxCell id="g" value="" style="group" vertex="1" connectable="0" parent="1"><mxGeometry x="10" y="10" width="100" height="60" as="geometry"/></mxCell><mxCell id="in" value="In" style="html=1;" vertex="1" parent="g"><mxGeometry x="10" y="10" width="60" height="30" as="geometry"/></mxCell>"#.to_owned());
+    cells.push(r#"<mxCell id="k" value="Pod" style="shape=mxgraph.kubernetes.icon2;prIcon=pod;html=1;" vertex="1" parent="1"><mxGeometry x="200" y="130" width="50" height="48" as="geometry"/></mxCell>"#.to_owned());
+    let mut shell = open_shell(&table_diagram(&cells));
+    let nodes = shell.editor.active_page_summary().unwrap().nodes.clone();
+    let find = |label: &str| {
+        let node = nodes.iter().find(|node| node.label == label);
+        let node = node.unwrap_or_else(|| panic!("{label} is listed"));
+        let target = SceneTarget::Node {
+            page: 0,
+            node: node.id,
+        };
+        (target, node.bounds)
+    };
+    let turn = |target| SceneOp::Rotate {
+        target,
+        angle: SceneAngle::new(30.0).unwrap(),
+    };
+    let (shape, _) = find("In");
+    let (row, b) = find("q");
+    let ops = [
+        ("a table", turn(find("t").0)),
+        ("a group", turn(find("").0)),
+        ("a logo", turn(find("Pod").0)),
+        (
+            "a row sideways",
+            SceneOp::Resize {
+                target: row,
+                bounds: SceneRect::new(b.x(), b.y(), b.w() + 40.0, b.h()).unwrap(),
+            },
+        ),
+    ];
+    let named = |text: &str| SceneOp::Label {
+        target: shape,
+        text: text.into(),
+        rtl: None,
+    };
+    shell.edit(named("Before"));
+    let (was, before) = (
+        done(&shell),
+        shell.editor.active_page_summary().unwrap().clone(),
+    );
+    for (what, op) in ops {
+        shell.edit(op);
+        assert_eq!(done(&shell), was, "{what}");
+        let now = shell.editor.active_page_summary().unwrap();
+        assert_eq!(*now, before, "{what}: it is shown as it is");
+        assert_eq!(shell.editor.expected_rev(), was.0, "{what}");
+    }
+    // What does change is an edit as before.
+    shell.edit(turn(shape));
+    assert_eq!(done(&shell), (was.0 + 1, was.1 + 1));
+    shell.edit(SceneOp::Undo);
+    shell.edit(SceneOp::Undo);
+    let page = shell.editor.active_page_summary().unwrap();
+    assert!(page.nodes.iter().any(|node| node.label == "In"));
 }
 
 /// What was done after an edit that changes nothing, and a save that waited for all of it,
@@ -926,9 +1144,8 @@ fn a_new_connector_is_made_as_in_the_app() {
     assert!(*shell.screens.last().unwrap() == shown);
 }
 
-/// A connector goes to the row of a table, wherever in it it is let go.
-#[test]
-fn a_new_connector_goes_to_the_row_of_a_table() {
+/// A shape and a table of two rows.
+fn table_cells() -> Vec<String> {
     let cell = |id: &str, style: &str, parent: &str, [x, y, w, h]: [i32; 4]| {
         format!(
             r#"<mxCell id="{id}" value="{id}" style="{style}html=1;" vertex="1" parent="{parent}"><mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>"#
@@ -937,7 +1154,7 @@ fn a_new_connector_goes_to_the_row_of_a_table() {
     let table = "shape=table;startSize=0;container=1;collapsible=0;childLayout=tableLayout;";
     let row = "shape=tableRow;horizontal=0;startSize=0;swimlaneHead=0;swimlaneBody=0;fillColor=none;collapsible=0;dropTarget=0;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;";
     let part = "shape=partialRectangle;connectable=0;";
-    let cells = [
+    vec![
         shape("a", 10, 150),
         cell("t", table, "1", [150, 20, 160, 80]),
         cell("r", row, "t", [0, 0, 160, 40]),
@@ -946,12 +1163,20 @@ fn a_new_connector_goes_to_the_row_of_a_table() {
         cell("q", row, "t", [0, 40, 160, 40]),
         cell("q1", part, "q", [0, 0, 80, 40]),
         cell("q2", part, "q", [80, 0, 80, 40]),
-    ];
-    let xml = format!(
+    ]
+}
+
+fn table_diagram(cells: &[String]) -> String {
+    format!(
         r#"<mxfile><diagram name="Table">{}</diagram></mxfile>"#,
         model(&cells.concat())
-    );
-    let mut shell = open_shell(&xml);
+    )
+}
+
+/// A connector goes to the row of a table, wherever in it it is let go.
+#[test]
+fn a_new_connector_goes_to_the_row_of_a_table() {
+    let mut shell = open_shell(&table_diagram(&table_cells()));
     let nodes = shell.editor.active_page_summary().unwrap().nodes.clone();
     let row = nodes.iter().find(|node| node.label == "q").expect("a row");
     let from = (0, ScenePort::North, (50.0, 150.0));

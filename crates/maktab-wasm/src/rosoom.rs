@@ -384,6 +384,7 @@ fn drag(
     op: &SceneOp,
     look: Option<&Look>,
 ) -> Result<(u64, bool), WebErrorCode> {
+    let before = session.revision();
     match op {
         SceneOp::Move {
             target: SceneTarget::Node { page, node },
@@ -398,14 +399,16 @@ fn drag(
             let bounds = Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h());
             session
                 .resize_node(*page as usize, *node, bounds)
-                .map(|()| (*node, true))
+                // The row of a table is always as wide as the table.
+                .map(|()| (*node, session.revision() != before))
         }
         SceneOp::Rotate {
             target: SceneTarget::Node { page, node },
             angle,
         } => session
             .rotate_node(*page as usize, *node, angle.degrees())
-            .map(|()| (*node, true)),
+            // A table, a group and an official logo stay upright.
+            .map(|()| (*node, session.revision() != before)),
         // Its free ends and its bends. What is attached stays with its shape.
         SceneOp::Move {
             target: SceneTarget::Edge { page, edge },
@@ -721,7 +724,7 @@ impl RosoomSession {
         Ok(line.and_then(|line| {
             let hand = Hand::new(session, &line, op.pixel);
             let hold = Moved::held_by(self.moved.as_ref(), &line, op);
-            hand.edit(hold, hand.find(hold)?, &op.act)
+            hand.edit(hold.0, hand.find(hold)?, &op.act)
         }))
     }
 

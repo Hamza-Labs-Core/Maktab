@@ -104,6 +104,14 @@ fn look_of(part: LinePart) -> LineLook {
     }
 }
 
+/// Two parts of one kind, whatever their numbers are.
+fn is_alike(part: LinePart, other: LinePart) -> bool {
+    match (part, other) {
+        (LinePart::Segment { upright: a, .. }, LinePart::Segment { upright: b, .. }) => a == b,
+        _ => core::mem::discriminant(&part) == core::mem::discriminant(&other),
+    }
+}
+
 /// A part that was moved is a bend then, or still a part of a right-angled line.
 fn becomes(part: LinePart, other: LinePart) -> bool {
     match (part, other) {
@@ -301,16 +309,20 @@ impl<'a> Hand<'a> {
     }
 
     /// What the page holds, wherever it is now. An end is an end wherever it is. A part that
-    /// is no longer at its place is the nearest one of the kind it became.
-    pub fn find(&self, hold: LineHold) -> Option<Held> {
+    /// the last edit moved (`moved`) is the nearest one of the kind it became. Any other part
+    /// that is not at its place got another number, or its place changed with a part beside it.
+    pub fn find(&self, (hold, moved): (LineHold, bool)) -> Option<Held> {
         let part = match hold.handle {
             Some(LineHandle::Part(part)) => part,
             Some(end) => return Some(Held::Handle(end)),
             None => return self.at(hold.at),
         };
         let grips = &self.line.grips;
-        let is_there =
-            |(other, at): &(LinePart, ScenePoint)| *other == part && apart(*at, hold.at) < 0.5;
+        let is_here = |at: ScenePoint| apart(at, hold.at) < 0.5;
+        let same = |kind: &dyn Fn(LinePart, ScenePoint) -> bool| {
+            let mut grips = grips.iter();
+            grips.find(|(other, at)| kind(*other, *at)).map(|p| p.0)
+        };
         let near = |wanted: &dyn Fn(LinePart) -> bool| {
             let grips = grips.iter().filter(|(other, _)| wanted(*other));
             nearest(
@@ -318,11 +330,14 @@ impl<'a> Hand<'a> {
                 f32::INFINITY,
             )
         };
-        let found = if grips.iter().any(is_there) {
-            Some(part)
-        } else {
-            near(&|other| becomes(part, other)).or_else(|| near(&|_| true))
+        let by_name = || {
+            same(&|other, at| is_alike(part, other) && is_here(at))
+                .or_else(|| same(&|other, _| other == part))
         };
+        let found = same(&|other, at| other == part && is_here(at))
+            .or_else(|| if moved { None } else { by_name() })
+            .or_else(|| near(&|other| becomes(part, other)))
+            .or_else(|| near(&|_| true));
         found.map(|part| Held::Handle(LineHandle::Part(part)))
     }
 
@@ -408,6 +423,10 @@ impl<'a> Hand<'a> {
                     } else {
                         dx = 0.0;
                     }
+                }
+                // The grid can take all of a small drag away.
+                if dx == 0.0 && dy == 0.0 {
+                    return None;
                 }
                 let delta = SceneDelta::new(dx, dy).ok()?;
                 Some((SceneOp::Move { target, delta }, on(drag.to)))
@@ -642,18 +661,22 @@ impl Moved {
         }
     }
 
-    /// `hold` as it is called now, when it is what the last edit moved.
-    fn now(moved: Option<&Self>, line: &LineParts, hold: LineHold) -> LineHold {
-        moved
-            .filter(|m| (m.page, m.edge, m.was) == (line.page, line.edge, hold))
-            .map_or(hold, |m| m.now)
+    /// `hold` as it is called now, and whether it is what the last edit moved. The page can
+    /// have it at a place on the way, where it was shown while it was dragged.
+    fn now(moved: Option<&Self>, line: &LineParts, hold: LineHold) -> (LineHold, bool) {
+        let last =
+            moved.filter(|m| (m.page, m.edge, m.was.handle) == (line.page, line.edge, hold.handle));
+        match last {
+            Some(last) if last.was == hold => (last.now, true),
+            last => (hold, last.is_some()),
+        }
     }
 
     /// What `op` holds. A pointer that comes down again takes what is there now, a key goes
     /// on with what the key before it moved.
-    pub fn held_by(moved: Option<&Self>, line: &LineParts, op: &LineMove) -> LineHold {
+    pub fn held_by(moved: Option<&Self>, line: &LineParts, op: &LineMove) -> (LineHold, bool) {
         match op.act {
-            LineAct::Drag { .. } if op.hold.handle.is_none() => op.hold,
+            LineAct::Drag { .. } if op.hold.handle.is_none() => (op.hold, false),
             _ => Self::now(moved, line, op.hold),
         }
     }

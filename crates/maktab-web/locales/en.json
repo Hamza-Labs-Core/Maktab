@@ -327,6 +327,7 @@
   "sceneSlideNumber": "slide {n}",
   "sceneLaterEditsLost": "Changes you made after it were not made either. Make them again.",
   "sceneEditsHeld": "A problem interrupted the last edits, so the last text you typed may be missing. Choose Recover edits before you save.",
+  "sceneNotDone": "The last change could not be made. Wait a moment, then try again.",
   "saveOtherFailed": "The download is ready, but the {files} file you asked for before it was not saved. Save it again.",
   "saveClosed": "The document closed before your save was finished, so no file was saved.",
   "saveNotMade": "No file was saved.",

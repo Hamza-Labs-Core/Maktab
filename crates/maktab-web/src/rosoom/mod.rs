@@ -265,6 +265,7 @@ impl RosoomEditorState {
         if matches!(op, SceneOp::Format { .. } | SceneOp::FormatAll { .. }) {
             self.label.end_step();
         }
+        self.line_sent(&op);
         self.sent.push(next_rev, op);
         if let Some(summary) = self.summary.as_mut() {
             show_sent(summary, &self.sent.newest());
@@ -281,6 +282,11 @@ impl RosoomEditorState {
     /// or unsaved as before, and there is nothing to undo.
     pub fn edit_unchanged(&mut self, rev: u32) {
         self.sent.skips(rev);
+        // It was shown as if it were made.
+        self.summary = self.confirmed_summary.clone();
+        if let Some(summary) = self.summary.as_mut() {
+            show_sent(summary, &self.sent);
+        }
         self.text_sent_rev = self.text_sent_rev.map(|sent| one_less(sent, rev));
         self.label.skips(rev);
         for left in &mut self.left {

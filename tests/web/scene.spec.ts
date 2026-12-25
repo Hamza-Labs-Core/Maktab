@@ -36,7 +36,7 @@ import {
   otherPixels, revision, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio, aNewConnectorIsClearOnADarkPage,
 } from "./drag-kit.ts";
 import {
-  aHandleGivenUpOrBrokenIsBack, aPinchOnAHandleOnlyZooms, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame, theViewGoesToTheFocus,
+  aDragThatCannotBeSentIsTold, aHandleGivenUpOrBrokenIsBack, aPinchOnAHandleOnlyZooms, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame, theViewGoesToTheFocus,
 } from "./line-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -321,7 +321,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const xAfterSmallNudge = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-x"));
     await page.keyboard.press("Shift+ArrowRight");
     await page.waitForFunction(
-      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-x")) >= prev + 35,
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-x")) >= prev + 45,
       xAfterSmallNudge,
     );
 
@@ -1642,6 +1642,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await theKeysDoTheSame(page, WORDS[lang]!);
       const ids = (await auditIcons(page, lang)).map(icon => icon.id);
       assert.ok(ids.includes("rosoomLine0"), "the handles are looked at too: " + ids);
+      await aDragThatCannotBeSentIsTold(page, WORDS[lang]!);
       await theViewGoesToTheFocus(page);
       assert.deepEqual(errors, []);
     });

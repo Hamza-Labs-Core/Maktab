@@ -1593,6 +1593,17 @@ pub fn AppShell() -> impl IntoView {
             |s| &s.save_failed
         });
     };
+    // An edit that cannot be sent is not made. What was dragged is back at its place, so the
+    // user is told why.
+    let edit_scene = StoredValue::new_local(Box::new(move |op: SceneOp| {
+        if send_scene_op(op).is_err() {
+            say(if engine_view.with_untracked(|view| view.drafts) {
+                |s| &s.scene_edits_held
+            } else {
+                |s| &s.scene_not_done
+            });
+        }
+    }) as Box<dyn Fn(SceneOp)>);
     // Text being typed goes into the document: while it is typed, and before anything
     // else happens to the document. False means it could not be sent: it is then kept
     // where it is typed.
@@ -1990,8 +2001,8 @@ pub fn AppShell() -> impl IntoView {
         if acts_on_selected(&op) && selection_waits.with_value(|waits| waits()) {
             return;
         }
-        if save_scene_text() && send_scene_op(op).is_err() {
-            say(|s| &s.save_failed);
+        if save_scene_text() {
+            edit_scene.with_value(|edit| edit(op));
         }
     }) as Box<dyn Fn(SceneOp)>);
     let export_scene = StoredValue::new_local(Box::new(move |format: LocalFormat| {
@@ -3969,7 +3980,7 @@ pub fn AppShell() -> impl IntoView {
         let up_handle = window_event_listener(ev::pointerup, move |ev| {
             pinch_up(ev.pointer_id());
             if let Some(op) = scene_surface.release(&ev) {
-                let _ = send_scene_op(op);
+                edit_scene.with_value(|edit| edit(op));
             }
         });
         let cancel_handle = window_event_listener(ev::pointercancel, move |ev| {
@@ -4852,11 +4863,12 @@ pub fn AppShell() -> impl IntoView {
                                             ev.prevent_default();
                                             return;
                                         }
-                                        if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
+                                        if moves {
                                             let op = rosoom_state.with_untracked(|st| {
                                                 if !st.can_edit() {
                                                     return None;
                                                 }
+                                                let (dx, dy) = st.arrow_delta(&key, ev.shift_key())?;
                                                 let Some(SceneTarget::Node { page: _, node }) = st.selected.filter(|_| st.can_move_selected()) else {
                                                     return st.nudge_line(dx, dy);
                                                 };
@@ -4865,7 +4877,7 @@ pub fn AppShell() -> impl IntoView {
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
-                                                let _ = send_scene_op(op);
+                                                edit_scene.with_value(|edit| edit(op));
                                             }
                                             return;
                                         }
@@ -4885,7 +4897,7 @@ pub fn AppShell() -> impl IntoView {
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
-                                                let _ = send_scene_op(op);
+                                                edit_scene.with_value(|edit| edit(op));
                                             }
                                             return;
                                         }
