@@ -7,6 +7,7 @@ import re
 
 ORG = "Hamza Labs"
 SUITE = "https://maktab.hamzalabs.dev/"
+WEB_APP = "https://app.maktab.hamzalabs.dev/"  # Published by web.yml, and left out of search there
 LOCALE = {"ar": "ar_AR", "en": "en_US"}
 ORG_ID = SUITE + "#organization"
 
@@ -90,6 +91,17 @@ def application(app: dict, lang: str, info: dict, desc: str) -> dict:
         "image": f"{SUITE}img/og-{slug}-{lang}.png",
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "publisher": organization(),
+    }
+
+
+def web_application(lang: str) -> dict:
+    return {
+        "@type": "WebApplication", "name": "Maktab on the web" if lang == "en" else "مكتب على الويب",
+        "description": "A preview of Maktab in the browser. Files stay on your computer." if lang == "en"
+        else "نسخة تجريبية من مكتب في المتصفح. تبقى ملفاتك على جهازك.",
+        "url": WEB_APP, "inLanguage": ["ar", "en"], "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Any", "browserRequirements": "Requires JavaScript and WebAssembly",
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "publisher": organization(),
     }
 
 

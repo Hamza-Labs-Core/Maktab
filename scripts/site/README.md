@@ -6,7 +6,7 @@ Run `python scripts/site/apps.py` after changing copy, CSS, JS, screenshots, or 
 
 - `website/` (`maktab.hamzalabs.dev`), Arabic at `/` and English at `/en/`, with the same pages under both:
   - `/` (`website/index.html`) — main suite page
-  - `/web/` (`website/web/index.html`) — Maktab on the web (in development)
+  - `/web/` (`website/web/index.html`) — Maktab on the web, with a link to the preview at `app.maktab.hamzalabs.dev`
   - `/downloads/` (`website/downloads/index.html`) — all apps, systems, sizes, versions, the SHA-256 of every file, and `Maktab Setup`
   - `/help/` (`website/help/index.html`) — common questions and keyboard shortcuts
   - `/bareed/` (`website/bareed/index.html`) — Bareed overview linking onward to `bareed.hamzalabs.dev`

@@ -392,7 +392,7 @@ def render_header(ctx: RouteCtx) -> str:
         </div>{guide_nav}
         <a class="nav-link" href="{ctx.web_href}"{' aria-current="page"' if ctx.active == 'web' else ''}>
           <span>{tr("مكتب على الويب", "Maktab on the web", False)}</span>
-          <span class="nav-dev-tag">{tr("قيد التطوير", "In development", False)}</span>
+          <span class="nav-dev-tag">{tr("نسخة تجريبية", "Preview", False)}</span>
         </a>
         <a class="nav-link" href="{ctx.downloads_href}"{' aria-current="page"' if ctx.active == 'downloads' else ''}>{tr("التنزيل", "Downloads", False)}</a>
         <a class="nav-link" href="{ctx.help_href}"{' aria-current="page"' if ctx.active == 'help' else ''}>{tr("المساعدة", "Help", False)}</a>
@@ -428,7 +428,7 @@ def render_header(ctx: RouteCtx) -> str:
             <a href="{ctx.home_href}"><span>{tr("الرئيسية", "Home", False)}</span></a>
             <a href="{ctx.web_href}">
               <span>{tr("مكتب على الويب", "Maktab on the web", False)}</span>
-              <span class="nav-dev-tag">{tr("قيد التطوير", "In development", False)}</span>
+              <span class="nav-dev-tag">{tr("نسخة تجريبية", "Preview", False)}</span>
             </a>
             <a href="{ctx.downloads_href}"><span>{tr("التنزيل", "Downloads", False)}</span></a>
             <a href="{ctx.help_href}"><span>{tr("المساعدة", "Help", False)}</span></a>
@@ -476,7 +476,7 @@ def render_footer(ctx: RouteCtx) -> str:
         <div class="footer-col">
           <h2>{tr("الويب والتنزيل", "Web & Downloads", False)}</h2>
           <ul>
-            <li><a href="{ctx.web_href}">{tr("مكتب على الويب — قيد التطوير", "Maktab on the web — In development", False)}</a></li>
+            <li><a href="{ctx.web_href}">{tr("مكتب على الويب — نسخة تجريبية", "Maktab on the web — Preview", False)}</a></li>
             <li><a href="{ctx.downloads_href}">{tr("التنزيل لكل الأنظمة", "Downloads for all systems", False)}</a></li>
             <li><a href="{bareed_ext}"{bareed_attr} rel="noopener noreferrer">{tr("موقع تطبيق «بريد»", "Bareed website")}</a></li>
           </ul>
@@ -1939,10 +1939,10 @@ def render_home_html(dl: dict, lang: str = "ar", preview: bool = False) -> str:
       <div class="container">
         <div class="web-callout">
           <div>
-            <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
+            <span class="dev-pill">{tr("نسخة تجريبية مفتوحة", "Preview, open now", False)}</span>
             <h2>{tr("مكتب على الويب", "Maktab on the web", False)}</h2>
-            <p>{tr("نعمل على نسخة من «مكتب» لتحرير المستندات والجداول والعروض التقديمية في المتصفح.", "We’re building a version of Maktab for editing documents, spreadsheets, and presentations in your browser.", False)}</p>
-            <a class="btn btn-secondary" href="{ctx.web_href}">{tr("حالة تطبيقات الويب", "Web app status", False)}</a>
+            <p>{tr("جرّب «مكتب» في المتصفح للمستندات والجداول والعروض والمخططات وملفات PDF. تبقى ملفاتك على جهازك. احتفظ بنسخة من الملف الأصلي قبل التحرير.", "Try Maktab in your browser for documents, spreadsheets, slides, diagrams, and PDFs. Your files stay on your computer. Keep a copy of the original before you edit.", False)}</p>
+            <a class="btn btn-secondary" href="{ctx.web_href}">{tr("عن النسخة التجريبية", "About the preview", False)}</a>
           </div>
           <div class="web-status-box">
             <h3>{tr("تطبيقات سطح المكتب متاحة الآن", "Desktop apps are available now", False)}</h3>
@@ -2023,7 +2023,7 @@ def render_home_html(dl: dict, lang: str = "ar", preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل يمكنني تجربة «مكتب على الويب» الآن؟", "Can I use Maktab on the web now?", False)}</summary>
-            <div class="faq-body">{tr("قيد التطوير، غير متاح بعد.", "In development, not open yet.", False)} <a href="{ctx.web_href}">{tr("حالة تطبيقات الويب", "Web app status", False)}</a></div>
+            <div class="faq-body">{tr("نعم، كنسخة تجريبية تعمل في المتصفح. تبقى ملفاتك على جهازك. احتفظ بنسخة من الملف الأصلي قبل التحرير.", "Yes, as a preview that runs in your browser. Your files stay on your computer. Keep a copy of the original before you edit.", False)} <a href="{ctx.web_href}">{tr("عن النسخة التجريبية", "About the preview", False)}</a></div>
           </details>
           <details class="faq-item">
             <summary>{tr("أين أجد اختصارات لوحة المفاتيح وبقية الأسئلة؟", "Where can I find shortcuts and more help?", False)}</summary>
@@ -2059,23 +2059,45 @@ def render_web_html(lang: str = "ar", preview: bool = False) -> str:
     main_html = f"""
     <section class="hero">
       <div class="container hero-single">
-        <span class="dev-pill">{tr("قيد التطوير، غير متاح بعد", "In development, not open yet", False)}</span>
+        <span class="dev-pill">{tr("نسخة تجريبية مفتوحة", "Preview, open now", False)}</span>
         <h1>{tr("مكتب على الويب", "Maktab on the web", False)}</h1>
-        <p class="hero-lead">{tr("تطبيقات سطح المكتب الستة متاحة للتنزيل على Windows وmacOS وLinux. اختر تطبيقًا وثبّته على جهازك.", "All six desktop apps are available for Windows, macOS, and Linux. Choose the apps you need and install them individually.")}</p>
+        <p class="hero-lead">{tr("افتح ملفًا من جهازك في المتصفح وحرّره دون تثبيت شيء. هذه نسخة تجريبية من «مكتب»، فلا تعتمد عليها وحدها في ملفاتك المهمة.", "Open a file from your computer in the browser and edit it, with nothing to install. This is a preview of Maktab, so do not rely on it alone for important files.")}</p>
         <div class="hero-ctas">
-          <a class="btn btn-primary" href="{ctx.downloads_href}">{tr("تنزيل تطبيقات سطح المكتب", "Download desktop apps", False)}</a>
-          <a class="btn btn-secondary" href="{ctx.help_href}">{tr("المساعدة", "Help", False)}</a>
+          <a class="btn btn-primary" href="{seo.WEB_APP}">{tr("افتح النسخة التجريبية", "Open the preview", False)}</a>
+          <a class="btn btn-secondary" href="{ctx.downloads_href}">{tr("تنزيل تطبيقات سطح المكتب", "Download desktop apps", False)}</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="before-you-start">
+      <div class="container">
+        <div class="section-head">
+          <h2>{tr("قبل أن تبدأ", "Before you start", False)}</h2>
+        </div>
+        <div class="cards-3">
+          <article class="info-card">
+            <h3>{tr("ملفاتك تبقى على جهازك", "Your files stay on your computer", False)}</h3>
+            <p>{tr("يفتح المتصفح الملف ويحرّره على جهازك، ولا يُرفع إلى أي مكان.", "The browser opens and edits the file on your computer. It is never uploaded.", False)}</p>
+          </article>
+          <article class="info-card">
+            <h3>{tr("احتفظ بنسخة من الأصل", "Keep a copy of the original", False)}</h3>
+            <p>{tr("انسخ الملف قبل تحريره. وعند الانتهاء اختر «حفظ نسخة»، ثم افتحها وتأكد منها.", "Copy the file before you edit it. When you finish, choose Save a copy, then open that copy and check it.", False)}</p>
+          </article>
+          <article class="info-card">
+            <h3>{tr("خمسة تطبيقات", "Five apps", False)}</h3>
+            <p>{tr("«نصوص» و«جداول» و«شرائح» و«رسوم» و«وثائق». وتُفتح بعض الملفات للقراءة فقط. أما «بريد» فلسطح المكتب وحده.", "Nosos, Jadawel, Shara2e7, Rosoom, and Wathaeq. Some files open for reading only. Bareed is for the desktop only.", False)}</p>
+          </article>
         </div>
       </div>
     </section>"""
     return wrap_html(
         ctx, "page-web",
-        "مكتب على الويب (قيد التطوير، غير متاح بعد)",
-        "Maktab on the web (in development, not open yet)",
-        "نسخة «مكتب» لتحرير المستندات والجداول والعروض في المتصفح قيد التطوير وغير متاحة بعد. تطبيقات سطح المكتب الستة متاحة للتنزيل الآن.",
-        "A version of Maktab for documents, spreadsheets, and slides in the browser is in development and not open yet. The six desktop apps are ready to download.",
+        "مكتب على الويب — نسخة تجريبية تعمل في المتصفح",
+        "Maktab on the web — Preview that runs in your browser",
+        "جرّب «مكتب» في المتصفح: مستندات وجداول وعروض ومخططات وملفات PDF بالعربية والإنجليزية. نسخة تجريبية، وتبقى ملفاتك على جهازك.",
+        "Try Maktab in your browser: documents, spreadsheets, slides, diagrams, and PDFs in Arabic and English. A preview, and your files stay on your computer.",
         "maktab", main_html,
-        graph=[suite_crumbs(ctx, "مكتب على الويب", "Maktab on the web")],
+        graph=[suite_crumbs(ctx, "مكتب على الويب", "Maktab on the web"), seo.web_application(lang)],
     )
 
 
@@ -2297,7 +2319,7 @@ def render_help_html(lang: str = "ar", preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("هل «مكتب على الويب» متاح الآن؟", "Is Maktab on the web open now?", False)}</summary>
-            <div class="faq-body">{tr("قيد التطوير، غير متاح بعد.", "In development, not open yet.", False)} <a href="{ctx.web_href}">{tr("حالة تطبيقات الويب", "Web app status", False)}</a></div>
+            <div class="faq-body">{tr("نعم، كنسخة تجريبية تعمل في المتصفح. تبقى ملفاتك على جهازك. احتفظ بنسخة من الملف الأصلي قبل التحرير.", "Yes, as a preview that runs in your browser. Your files stay on your computer. Keep a copy of the original before you edit.", False)} <a href="{ctx.web_href}">{tr("عن النسخة التجريبية", "About the preview", False)}</a></div>
           </details>
           <details class="faq-item">
             <summary>{tr("كيف أبلّغ عن مشكلة أو أراجع الشفرة المصدرية؟", "How do I report an issue or read the source?", False)}</summary>

@@ -41,6 +41,7 @@ from playwright.sync_api import sync_playwright
 import apps
 import check_guides
 import check_seo
+import seo
 from downloads import APPS, DATA, SETUP, SITE
 import pictures
 
@@ -247,7 +248,7 @@ def head(url: str) -> None:
         ],
         text=True,
     )
-    print(status, url.split("/")[-1], url.split("/")[4])
+    print(status, url)
     assert status == "200", url
 
 
@@ -834,7 +835,7 @@ def main() -> None:
     check_arabic_bidi()
     check_seo.main()
     data = json.loads(DATA.read_text(encoding="utf-8"))
-    urls = []
+    urls = [("Web", seo.WEB_APP)]
     for app_name, info in [*data["apps"].items(), (SETUP, data["setup"])]:
         sums = info["checksums"]
         urls += [(app_name, u) for u in (sorted(set(sums.values())) if app_name == SETUP else [sums])]

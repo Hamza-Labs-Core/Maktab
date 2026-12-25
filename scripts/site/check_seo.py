@@ -28,7 +28,7 @@ FOLDERS = {
     **{f"{slug}.hamzalabs.dev": apps.SITES_DIR / slug for slug in (*apps.STANDALONE_SLUGS, "bareed")},
 }
 TYPES = {"index": {"Organization", "WebSite", "FAQPage"}, "help": {"BreadcrumbList", "FAQPage"},
-         "web": {"BreadcrumbList"}, "downloads": {"BreadcrumbList", "SoftwareApplication"},
+         "web": {"BreadcrumbList", "WebApplication"}, "downloads": {"BreadcrumbList", "SoftwareApplication"},
          "app": {"SoftwareApplication", "BreadcrumbList", "FAQPage"}, "guide": {"BreadcrumbList"}}
 
 
@@ -167,6 +167,8 @@ def check_page(url: str, page: Page, text: str, found: dict, data: dict) -> None
             assert item["downloadUrl"] == [f["url"] for f in info["files"].values()], app
             assert all(f'href="{u}"' in text for u in item["downloadUrl"]), "a download that is not on the page"
             assert item["offers"]["price"] == "0" and item["publisher"]["name"] == seo.ORG
+        elif item["@type"] == "WebApplication":
+            assert item["url"] == seo.WEB_APP and f'href="{seo.WEB_APP}"' in text and item["name"] in visible, item
         elif item["@type"] == "FAQPage":
             for q in item["mainEntity"]:
                 assert q["name"] in visible and q["acceptedAnswer"]["text"] in visible, q["name"]
