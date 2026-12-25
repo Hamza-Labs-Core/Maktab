@@ -13,7 +13,7 @@ const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url), "utf8");
 
 // Goes in front of the worker's entry module on the wire, so release files carry no test hook.
-const memoryProbe = `{
+export const memoryProbe = `{
   const instantiate = WebAssembly.instantiate;
   WebAssembly.instantiate = async (...all) => {
     const made = await instantiate.apply(WebAssembly, all);
@@ -30,7 +30,7 @@ export async function workerMemory(page: Page): Promise<number> {
     const bytes = await worker.evaluate(() => (self as any).testMemory?.buffer.byteLength);
     if (bytes) return bytes;
   }
-  assert.fail("no Jadawel worker");
+  assert.fail("no worker with an engine");
 }
 
 export async function serve(t: TestContext) {

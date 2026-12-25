@@ -8,6 +8,7 @@
  * Chromium, Firefox and WebKit.
  */
 
+import { memoryProbe, workerMemory } from "./jadawel-kit.ts";
 import { checkSave } from "./save-matrix.ts";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
@@ -443,6 +444,30 @@ function make600PagePdf(): Buffer {
   return makeFlatePdf(pages, [], "", "/MediaBox [0 0 612 792]");
 }
 
+/**
+ * Pages with a picture that is too large, and one of 7.5 MiB that every copy of a page
+ * without the first has to carry. The file has each picture once.
+ */
+function makeTooLargePicturesPdf(pages: number): Buffer {
+  const side = 2800;
+  const image = (size: number, data: Buffer) => Buffer.concat([
+    Buffer.from(
+      `<< /Type /XObject /Subtype /Image /Width ${size} /Height ${size} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length ${data.length} >>\nstream\n`,
+      "latin1",
+    ),
+    data,
+    Buffer.from("\nendstream", "latin1"),
+  ]);
+  const page: FlatePageSpec = {
+    extraResources: "/XObject << /Im0 900 0 R /Im1 901 0 R >>",
+    content: "0.9 0.1 0.1 rg 0 0 612 792 re f q 100 0 0 100 0 692 cm /Im0 Do Q q 1 0 0 1 300 300 cm /Im1 Do Q",
+  };
+  return makeFlatePdf(Array(pages).fill(page), [
+    [900, image(60_000, Buffer.from("1234"))],
+    [901, image(side, Buffer.alloc(side * side, 0x55))],
+  ]);
+}
+
 const arabicRotatedPdf = makeArabicRotated12PagePdf();
 const partialPdf = makePartialPdf();
 const signedPdf = makeSignedObjStmPdf();
@@ -450,7 +475,12 @@ const colorPagesPdf = makeColorPagesPdf();
 const sixHundredPagePdf = make600PagePdf();
 
 async function serve(t: TestContext) {
-  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const state = {
+    served: [] as Array<{ path: string; bytes: number }>,
+    traps: [] as number[],
+    /** Lets `workerMemory` see the memory of the workers that start from now on. */
+    memory: false,
+  };
   const server = createServer(async (req, res) => {
     const path = req.url!;
     let injected = false;
@@ -463,6 +493,10 @@ async function serve(t: TestContext) {
             injected = true;
             const after = String(state.traps.shift());
             raw = Buffer.concat([raw, Buffer.from("\n" + trapSource.replace('"__TRAP_AFTER__"', after))]);
+          }
+          if (asset === manifest.workers.wathaeq && state.memory) {
+            injected = true;
+            raw = Buffer.concat([Buffer.from(memoryProbe), raw]);
           }
           if (asset.endsWith(".woff2") || asset.endsWith(".bin")) return new Response(raw);
           return new Response(gzipSync(raw, { level: 9 }), { headers: { "content-encoding": "gzip" } });
@@ -950,6 +984,46 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assertPdfTelemetryRedacted(log);
+  });
+
+  test(name + " Wathaeq: many pictures that are too large stay within the worker's memory, and the page says so", async t => {
+    const MIB = 1024 * 1024;
+    const { state, origin } = await serve(t);
+    state.memory = true;
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin, false);
+    await openPdf(page, "too-large.pdf", makeTooLargePicturesPdf(40));
+    await page.locator('#wathaeqViewer[data-pdf-pages="40"]:not([data-pdf-tiles="0"])').waitFor();
+    const paperIs = (red: boolean) => page.waitForFunction(red => {
+      const c = document.querySelector("#engineCanvas") as HTMLCanvasElement | null;
+      if (!c || c.width < 150 || c.height < 150) return false;
+      const d = c.getContext("2d")?.getImageData(120, 120, 1, 1).data;
+      return !!d && d[3] > 200 && d[0] > 200 && (red ? d[1] < 60 : d[1] > 240 && d[2] > 240);
+    }, red);
+    await paperIs(true);
+    // The previews next to these pages are all forty.
+    for (const number of ["1", "10", "19", "28", "37"]) {
+      await page.locator("#pdfPageInput").fill(number);
+      await page.locator("#pdfPageInput").press("Enter");
+      await page.locator(`#wathaeqViewer[data-pdf-page="${number}"]`).waitFor();
+      await page.waitForFunction(() => {
+        const all = [...document.querySelectorAll<HTMLCanvasElement>("#pdfOrganizerList .pdf-thumbnail")];
+        return all.length === 9 && all.every(c =>
+          c.width > 20 && c.height > 20 && c.getContext("2d")!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 200);
+      });
+    }
+    // No room for a copy of this one: it is empty, and the banner says why.
+    await paperIs(false);
+    const banner = page.locator("#pdfPartialBanner");
+    assert.match(await banner.innerText(), /pictures that are too large are grey, or their page stays empty/);
+    await setLang(page, "ar");
+    assert.match(await banner.innerText(), /الصور الأكبر من الحد تظهر رمادية، أو تبقى صفحتها فارغة/);
+    const memory = await workerMemory(page);
+    t.diagnostic(`worker ${(memory / MIB).toFixed(1)} MiB`);
+    // With the 256 MiB for copies that the desktop has, the copies alone would take 250.
+    assert.ok(memory < 256 * MIB, `the worker took ${memory} bytes`);
+    assert.deepEqual(errors, []);
   });
 
   test(name + " Wathaeq worker-crash recovery replays slot order and restores active page by slot", async t => {
