@@ -1753,8 +1753,9 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::Losses { format, losses } => {
-                let known = shara2e7_state.with_untracked(|st| st.accepted_losses == losses);
-                if !known {
+                // Empty when there is nothing to ask. No edit is on its way now, so the file
+                // is written as it was when this was answered.
+                if !losses.is_empty() {
                     let ask = text_now(strings, |s| &s.shara2e7_save_loses);
                     let ask = ask.replace("{list}", &losses);
                     let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
@@ -1762,7 +1763,6 @@ pub fn AppShell() -> impl IntoView {
                         leaves_texts_out.set_value(Vec::new());
                         return;
                     }
-                    shara2e7_state.update(|st| st.accepted_losses = losses);
                 }
                 if engine_host.get_value().export_when_idle(format).is_err() {
                     leaves_texts_out.set_value(Vec::new());
@@ -1879,7 +1879,10 @@ pub fn AppShell() -> impl IntoView {
         }
         leaves_texts_out.set_value(shara2e7_state.with_untracked(Shara2e7EditorState::stuck_texts));
         let host = engine_host.get_value();
-        let sent = if is_shara2e7_document.get_untracked() {
+        // A picture of a diagram is not the file that is edited on.
+        let keeps_diagram = is_rosoom_document.get_untracked()
+            && matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram);
+        let sent = if is_shara2e7_document.get_untracked() || keeps_diagram {
             // What the file would lose is said before it is written.
             host.losses_when_idle(format, locale.get_untracked() == Locale::Ar)
         } else {
