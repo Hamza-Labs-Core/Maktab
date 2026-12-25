@@ -1789,6 +1789,31 @@ export async function theKeysUndoAndRedo(page: Page, editor: {
   rev += 3;
   await fillIs(start);
 
+  // Undo and Redo in line are done in the order they were pressed.
+  release = await holdWorker(page);
+  for (const keys of ["Control+y", "Control+y", "Control+z", "Control+y"]) await pressStep(page, keys);
+  await release();
+  rev += 4;
+  await fillIs("#102030");
+  // Who starts to type does not mean the Undo in line for that.
+  release = await holdWorker(page);
+  for (let i = 0; i < 2; i++) await pressStep(page, "Control+z");
+  await openText(page);
+  await page.keyboard.type("qq");
+  await release();
+  await item.getByText("qq").waitFor();
+  await page.waitForFunction(want =>
+    (document.getElementById("shapeFill") as HTMLInputElement | null)?.value === want, other);
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator("#shapeFill").inputValue(), other);
+  await page.keyboard.press("Escape");
+  await page.locator("#sceneText").waitFor({ state: "hidden" });
+  for (let i = 0; i < 2; i++) await pressStep(page, "Control+z");
+  await page.locator(`#${editor.undo}:disabled`).waitFor();
+  await page.waitForFunction(([sel, name]) => document.querySelector(sel!)?.textContent === name, [editor.places[0], name] as const);
+  rev = await editor.rev();
+  await fillIs(start);
+
   // The Undo button turns itself off with the last step. The keys work on after it.
   await paint();
   await page.locator(`#${editor.undo}:enabled`).focus();

@@ -5,6 +5,7 @@ use crate::icons;
 use crate::jadawel::views::is_mac;
 use crate::locale::LocaleStrings;
 use crate::rosoom::RosoomEditorState;
+use crate::scene::Steps;
 use crate::scene_views::{attr, dress, icon_btn, mk, set_flag, set_text, with_tip, Listeners};
 use crate::scene_views::{LocalCb, BTN_SEC};
 use crate::shara2e7::format::{fonts, Field, ARABIC_SHOWN, LATIN_SHOWN, MIXED};
@@ -54,6 +55,14 @@ pub(crate) enum Objects {
 }
 
 impl Objects {
+    /// See [`crate::scene::SentEdits::forget_steps`].
+    fn forget_steps(self) {
+        match self {
+            Self::Deck(deck) => deck.update_untracked(|st| st.sent_edits().forget_steps()),
+            Self::Diagram(diagram) => diagram.update_untracked(|st| st.sent_edits().forget_steps()),
+        }
+    }
+
     fn selected(self) -> Option<SceneTarget> {
         match self {
             Self::Deck(deck) => deck.with_untracked(Shara2e7EditorState::selected),
@@ -197,6 +206,7 @@ impl Format {
 
     /// The value of `el` is for the object that is selected now, unless it was begun before.
     fn begin(self, el: &Element) {
+        self.objects.forget_steps();
         let target = self.objects.selected();
         if let Some(target) = target.filter(|_| !el.has_attribute(BEGUN)) {
             attr(el, BEGUN, &name_of(target));

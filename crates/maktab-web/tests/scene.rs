@@ -2767,6 +2767,94 @@ fn text_a_fault_held_back_is_unsaved_until_it_is_recovered_or_discarded() {
     assert!(!slides.has_unsaved_work());
 }
 
+/// An edit or a Redo that makes the document too large is answered too: Undo leads back,
+/// as often as it is needed, and the revisions go on.
+#[test]
+fn undo_goes_on_when_a_document_has_outgrown_the_editor() {
+    fn check<S: Steps>(
+        mut state: S,
+        edit: SceneOp,
+        sent: fn(&mut S, SceneOp),
+        fails: fn(&mut S),
+        fits: fn(&mut S, u32),
+        rev: fn(&S) -> u32,
+    ) {
+        let (undo, redo) = (StepKey::Undo, StepKey::Redo);
+        let asks = |state: &mut S, key, on| state.sent_edits().asks_step(key, on, false);
+        let start = rev(&state);
+        // Edit, too large, Undo, Redo, too large, Undo.
+        sent(&mut state, edit.clone());
+        fails(&mut state);
+        assert!(asks(&mut state, undo, true));
+        sent(&mut state, SceneOp::Undo);
+        assert_eq!(rev(&state), start + 2);
+        assert!(!asks(&mut state, undo, true), "this one is on its way");
+        fits(&mut state, start + 2);
+        assert_eq!(state.sent_edits().next_step([false, true]), None);
+        assert!(asks(&mut state, redo, true));
+        sent(&mut state, SceneOp::Redo);
+        fails(&mut state);
+        assert!(asks(&mut state, undo, true));
+        sent(&mut state, SceneOp::Undo);
+        assert_eq!(rev(&state), start + 4);
+        fits(&mut state, start + 4);
+
+        // Two edits, and still too large after the first Undo. What waited is forgotten.
+        for _ in 0..2 {
+            sent(&mut state, edit.clone());
+            fails(&mut state);
+        }
+        assert!(asks(&mut state, undo, true));
+        sent(&mut state, SceneOp::Undo);
+        assert!(!asks(&mut state, undo, true));
+        fails(&mut state);
+        assert_eq!(state.sent_edits().next_step([true, false]), None);
+        assert!(asks(&mut state, undo, true));
+        sent(&mut state, SceneOp::Undo);
+        assert_eq!(rev(&state), start + 8);
+        fits(&mut state, start + 8);
+        assert!(state.sent_edits().is_empty());
+
+        // After a refusal the revisions start lower again, and steps wait as before.
+        sent(&mut state, edit.clone());
+        fails(&mut state);
+        state.sent_edits().clear();
+        sent(&mut state, SceneOp::Undo);
+        assert!(!asks(&mut state, undo, true));
+
+        // Typing is not what the Undo in line was for.
+        state.sent_edits().forget_steps();
+        fits(&mut state, start + 9);
+        assert_eq!(state.sent_edits().next_step([true, true]), None);
+    }
+
+    let mut diagram = RosoomEditorState::default();
+    diagram.on_summary(sample_diagram(1, false));
+    check(
+        diagram,
+        SceneOp::DeleteTarget { target: NODE },
+        |st, op| st.sent(op),
+        |st| st.on_inspect_failed(WebErrorCode::Limit),
+        |st, rev| st.on_summary(sample_diagram(rev, false)),
+        RosoomEditorState::expected_rev,
+    );
+    let mut slides = Shara2e7EditorState::default();
+    slides.on_summary(deck(1));
+    check(
+        slides,
+        SceneOp::DeleteTarget {
+            target: SceneTarget::Shape {
+                slide: 11,
+                shape: 1100,
+            },
+        },
+        |st, op| st.sent(op),
+        |st| st.on_inspect_failed(WebErrorCode::Limit),
+        |st, rev| st.on_summary(deck(rev)),
+        Shara2e7EditorState::expected_rev,
+    );
+}
+
 #[test]
 fn the_field_closes_when_editing_is_switched_off_and_what_was_typed_still_counts() {
     let mut failed = typing_in_a_node("typed");

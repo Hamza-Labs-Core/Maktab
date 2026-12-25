@@ -320,6 +320,7 @@ impl RosoomEditorState {
     /// The editing tools could not load.
     pub fn on_inspect_failed(&mut self, code: WebErrorCode) {
         self.inspect_failed = Some(code);
+        self.sent.answered();
         self.lock_text();
     }
 

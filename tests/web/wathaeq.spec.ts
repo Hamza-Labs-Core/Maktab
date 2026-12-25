@@ -1136,6 +1136,16 @@ for (const engine of [chromium, firefox, webkit]) {
     await turned(0);
     await pressStep(page, "Control+y");
     await turned(90);
+    // Save is off while an edit is on its way. It is not the editor's, so the page does not
+    // take the focus from it.
+    await page.locator("#btnSaveTop:enabled").focus();
+    await pressStep(page, "Control+z");
+    await turned(0);
+    await page.locator("#btnSaveTop:enabled").waitFor();
+    assert.notEqual(await page.evaluate(() => document.activeElement?.id), "pdfViewport");
+    await page.locator("#pdfZoomIn").focus();
+    await pressStep(page, "Control+y");
+    await turned(90);
     // Quick presses all count, by the keys and with the button.
     for (const deg of [180, 270]) {
       await row.locator("summary").click();

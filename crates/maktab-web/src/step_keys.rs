@@ -142,12 +142,13 @@ fn op_of(key: StepKey) -> SceneOp {
 
 /// Called after the controls of an editor were turned on and off. If the one with the focus
 /// is off now, the page gets the focus: Firefox sends the keys to a control that is off, and
-/// nobody hears of them.
+/// nobody hears of them. Not from a field that was typed in: the next letters would take the
+/// place of the text of the selected shape. Controls outside the editor are not its own.
 pub fn leave_what_is_off(d: &Document) {
-    let is = |el: &Element, which: &str| el.matches(which).unwrap_or(false);
-    let leaves = d.active_element().is_some_and(|el| {
-        is(&el, ":disabled") && !is(&el, "[role=dialog] *, [role=alertdialog] *")
-    });
+    const OFF: &str = ":is(#rosoomEditor, #shara2e7Editor, #wathaeqViewer) :disabled";
+    let leaves = d
+        .active_element()
+        .is_some_and(|el| el.matches(OFF).unwrap_or(false) && !keeps_keys(&el));
     let page = d.get_element_by_id("pdfViewport").filter(|_| leaves);
     if let Some(page) = page.and_then(|page| page.dyn_into::<HtmlElement>().ok()) {
         let options = FocusOptions::new();

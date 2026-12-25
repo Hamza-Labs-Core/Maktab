@@ -1405,6 +1405,8 @@ pub struct SentEdits {
     ops: Vec<(u32, SceneOp)>,
     /// Undo and Redo that were asked for meanwhile.
     line: StepLine,
+    /// Edits up to this revision were answered, but not with a summary that confirms them.
+    answered: u32,
 }
 
 /// An editor with [`SentEdits`].
@@ -1432,8 +1434,7 @@ impl SentEdits {
 
     /// An edit was refused. The ones sent after it were dropped with it.
     pub fn clear(&mut self) {
-        self.ops.clear();
-        self.line.clear();
+        *self = Self::default();
     }
 
     pub fn len(&self) -> u32 {
@@ -1449,7 +1450,7 @@ impl SentEdits {
     pub fn newest(&self) -> Self {
         Self {
             ops: self.ops.last().cloned().into_iter().collect(),
-            line: StepLine::default(),
+            ..Self::default()
         }
     }
 
@@ -1457,13 +1458,29 @@ impl SentEdits {
         self.ops.is_empty()
     }
 
+    /// The document has the edits, but it has become too large to be described. They stay
+    /// in the list, which the next revision is counted from, and no step waits for them.
+    pub fn answered(&mut self) {
+        self.answered = self.latest_rev().unwrap_or(self.answered);
+        self.line.clear();
+    }
+
+    /// The edits whose answer is on its way.
+    fn unanswered(&self) -> impl Iterator<Item = &SceneOp> + '_ {
+        let after = self.answered;
+        self.ops
+            .iter()
+            .filter(move |(rev, _)| *rev > after)
+            .map(|(_, op)| op)
+    }
+
     /// Whether `key` depends on an answer that is on its way. An Undo that is `on` takes
     /// back an edit on its way too, so it only waits for another step.
     fn holds(&self, key: StepKey, on: bool) -> bool {
         if on && key == StepKey::Undo {
-            self.ops.iter().any(|(_, op)| is_step(op))
+            self.unanswered().any(is_step)
         } else {
-            !self.ops.is_empty()
+            self.unanswered().next().is_some()
         }
     }
 
@@ -1486,9 +1503,14 @@ impl SentEdits {
     /// A step was done. If nothing left for the document, no answer will come, and the
     /// presses in line would be done at some later time.
     pub fn step_done(&mut self) {
-        if self.ops.is_empty() {
+        if self.unanswered().next().is_none() {
             self.line.clear();
         }
+    }
+
+    /// The user types something. An Undo from before is not meant for that.
+    pub fn forget_steps(&mut self) {
+        self.line.clear();
     }
 
     /// Where `target` is shown: its place `rect` and turn `deg` in the document at

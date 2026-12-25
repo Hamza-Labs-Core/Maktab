@@ -470,6 +470,7 @@ impl Shara2e7EditorState {
     /// The editing tools could not load.
     pub fn on_inspect_failed(&mut self, code: WebErrorCode) {
         self.inspect_failed = Some(code);
+        self.sent.answered();
         self.in_notes = false;
         self.lock_text();
     }

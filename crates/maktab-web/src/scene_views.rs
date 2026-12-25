@@ -15,8 +15,8 @@ use crate::rosoom::outline::{
 use crate::rosoom::tools::{build_connect_op, can_export_single_page_svg, create_node_op};
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft,
-    DRAG_THRESHOLD_PX,
+    field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, Steps,
+    TextDraft, DRAG_THRESHOLD_PX,
 };
 use crate::scene_format::{self, Format, Objects};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
@@ -1347,7 +1347,12 @@ pub fn Shara2e7EditorView(
                 on_typing(
                     bag,
                     &nta,
-                    move |change| deck.update(|st| change(&mut st.notes)),
+                    move |change| {
+                        deck.update(|st| {
+                            st.sent_edits().forget_steps();
+                            change(&mut st.notes);
+                        })
+                    },
                     on_commit_text,
                 );
                 bag.on(&nta, "focus", move |_| {
@@ -1492,8 +1497,11 @@ pub fn Shara2e7EditorView(
             let has_shape = editing && st.selected_shape.is_some();
             let can_text = st.can_edit_shape_text();
             let can_notes = st.can_edit_slide_text();
-            let can_undo = st.summary.as_ref().is_some_and(|s| s.can_undo);
-            let can_redo = st.summary.as_ref().is_some_and(|s| s.can_redo);
+            // An edit can make a deck outgrow the editor. Undo leads back out.
+            let outgrown =
+                st.inspect_failed.is_some() && st.summary.as_ref().is_some_and(|s| s.editing);
+            let can_undo = outgrown || st.summary.as_ref().is_some_and(|s| s.can_undo);
+            let can_redo = !outgrown && st.summary.as_ref().is_some_and(|s| s.can_redo);
             let no_slides = st.summary.as_ref().is_none_or(|s| s.slides.is_empty());
 
             if let Some(sec) = by_id("shara2e7Editor") {
@@ -1868,7 +1876,7 @@ pub fn Shara2e7EditorView(
                 }
             }
             [
-                editing && (can_undo || st.has_rejected_text()),
+                outgrown || editing && (can_undo || st.has_rejected_text()),
                 editing && can_redo,
             ]
         });
@@ -3218,6 +3226,10 @@ impl SceneSurface {
             area,
             move |change| {
                 if self.holds_selected() {
+                    self.rosoom
+                        .update_untracked(|st| st.sent_edits().forget_steps());
+                    self.deck
+                        .update_untracked(|st| st.sent_edits().forget_steps());
                     self.change_text(change);
                 }
             },
