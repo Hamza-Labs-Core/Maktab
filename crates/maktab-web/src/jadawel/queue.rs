@@ -565,7 +565,8 @@ impl JadawelGridState {
                 formula.begin_edit(None, inline);
             } else {
                 // In the formula bar the caret was put somewhere in text that is not there
-                // yet, so nothing typed there can be saved without the user seeing it.
+                // yet. Unless the cell turns out to be empty, nothing typed there can be
+                // saved without the user seeing it.
                 formula.begin_pending(inline, !inline);
             }
         }
@@ -612,7 +613,7 @@ impl JadawelGridState {
                 } else {
                     (0, step)
                 };
-                if formula.is_unfinishable() {
+                if !formula.can_enter() {
                     return vec![SheetEffect::FinishFirst];
                 }
                 if self.is_full(1) {
@@ -631,7 +632,12 @@ impl JadawelGridState {
             }
             _ => {}
         }
-        if let EditBase::Pending { trim, stuck } = &mut formula.base {
+        if let EditBase::Pending {
+            trim,
+            stuck,
+            placed,
+        } = &mut formula.base
+        {
             let moves = matches!(key.key.as_str(), "Home" | "End" | "PageUp" | "PageDown")
                 || key.is_arrow();
             let edits_whole = key.ctrl && matches!(key.key.as_str(), "a" | "x" | "y" | "z");
@@ -639,7 +645,7 @@ impl JadawelGridState {
                 if formula.draft.is_empty() && !key.ctrl {
                     *trim += 1;
                 } else {
-                    *stuck = true;
+                    (*stuck, *placed) = (true, false);
                 }
                 formula.untouched = false;
                 return vec![SheetEffect::Held];
@@ -647,7 +653,7 @@ impl JadawelGridState {
             if moves || edits_whole || (key.ctrl && key.key == "Backspace") {
                 // The rest of the text is not here to move or select in. The draft stays
                 // open until it is, and the user goes on from there.
-                *stuck = true;
+                (*stuck, *placed) = (true, false);
                 return vec![SheetEffect::Held];
             }
         }
@@ -730,7 +736,19 @@ impl JadawelGridState {
     ) {
         formula.set_active_cell(self.active_cell());
         let (rows, cols) = (entry.move_row, entry.move_col);
-        if let Some(raw) = formula.take_entry(entry) {
+        if let Some(text) = entry.to_show_first(&formula.committed_raw) {
+            if self.queue.steps.is_empty() && !formula.editing {
+                formula.begin_edit(Some(&text), false);
+                out.extend([SheetEffect::FinishFirst, SheetEffect::ShowDraft]);
+                return;
+            }
+            // The user went on already. The text is kept like an entry the worker refused,
+            // and what came after it still goes where it was meant to.
+            self.queue.refused.push_back((self.active_cell(), text));
+            if self.cancel_saves() {
+                out.push(SheetEffect::Busy);
+            }
+        } else if let Some(raw) = formula.take_entry(entry) {
             let at = self.active_cell();
             self.send(GridEdit::SetInput { at, raw, date }, out);
         }
@@ -983,6 +1001,16 @@ impl JadawelGridState {
         if let Some(GridEdit::SetInput { at, raw, .. }) = edits.next() {
             self.queue.refused.push_back((at, raw));
         }
+        let cancelled_export = self.cancel_saves();
+        let rest: Vec<GridEdit> = edits.collect();
+        for edit in rest.into_iter().rev() {
+            self.queue.steps.push_front(Step::Resend(edit));
+        }
+        cancelled_export
+    }
+
+    /// Drop every waiting save and export. Returns whether there was one.
+    fn cancel_saves(&mut self) -> bool {
         let before = self.queue.steps.len();
         self.queue.steps.retain(|step| {
             !matches!(
@@ -990,12 +1018,7 @@ impl JadawelGridState {
                 Step::Input(SheetInput::Save(_) | SheetInput::ExportCsv(_))
             )
         });
-        let cancelled_export = self.queue.steps.len() != before;
-        let rest: Vec<GridEdit> = edits.collect();
-        for edit in rest.into_iter().rev() {
-            self.queue.steps.push_front(Step::Resend(edit));
-        }
-        cancelled_export
+        self.queue.steps.len() != before
     }
 
     /// The oldest refused entry: its cell and its text.

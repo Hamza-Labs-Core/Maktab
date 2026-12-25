@@ -661,6 +661,8 @@ impl Keyboard {
             match effect {
                 SheetEffect::FocusEditor => self.focus = Focus::Editor,
                 SheetEffect::FocusGrid => self.focus = Focus::Grid,
+                SheetEffect::FinishFirst if self.formula.inline_open => self.focus = Focus::Editor,
+                SheetEffect::FinishFirst => self.focus = Focus::Bar,
                 _ => {}
             }
         }
@@ -990,7 +992,7 @@ fn a_refused_jump_releases_the_held_keys_in_order() {
 
 #[test]
 fn focusing_the_formula_bar_while_the_sheet_catches_up_keeps_every_entry() {
-    use SheetEffect::{FinishFirst, FocusGrid, Held, ShowDraft, Sync};
+    use SheetEffect::{Busy, FinishFirst, FocusGrid, Held, ShowDraft, Sync};
     let mut k = Keyboard::at(0, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
     k.typ("5");
@@ -1000,16 +1002,54 @@ fn focusing_the_formula_bar_while_the_sheet_catches_up_keeps_every_entry() {
     assert_eq!(k.bar(), [Held]);
     assert_eq!(k.formula.draft, "");
     k.typ("x");
-    assert_eq!(k.press(key("Enter")), [FinishFirst]);
-    assert_eq!(k.formula.draft, "x");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert!(k.grid.has_unfinished_input(&k.formula));
     assert_eq!(k.answer(ask, 49, 0), [k.set(49, 0, "5"), Sync]);
-    assert_eq!(k.formula.draft, "x");
     assert_eq!(k.acked(), [Sync]);
-    assert_eq!(k.show("below", None), [ShowDraft]);
-    assert_eq!(k.formula.draft, "belowx");
+    assert_eq!(k.show("below", None), [FinishFirst, ShowDraft]);
+    assert_eq!((k.focus, k.formula.draft.as_str()), (Focus::Bar, "belowx"));
     assert_eq!(
         k.press(key("Enter")),
         [FocusGrid, k.set(50, 0, "belowx"), Sync]
+    );
+
+    // In an empty cell there is nothing to see first: Enter and Tab are not lost, and what
+    // is typed after them goes into the next cell.
+    for (name, row, col) in [("Enter", 6, 2), ("Tab", 5, 3)] {
+        let mut k = Keyboard::at(0, 0, false);
+        let go = SheetInput::Select {
+            sheet: None,
+            row: 5,
+            col: 2,
+            extend: false,
+        };
+        assert_eq!(k.send(go), [Sync]);
+        assert_eq!(k.bar(), [Held]);
+        k.typ("12");
+        assert_eq!(k.press(key(name)), [FocusGrid]);
+        k.typ("34");
+        assert_eq!(k.show("", None), [k.set(5, 2, "12"), Sync]);
+        assert_eq!(
+            k.press(key("Enter")),
+            [FocusGrid, k.set(row, col, "34"), Sync]
+        );
+    }
+
+    // The user went on before the cell turned out to hold something. The entry is kept for
+    // them, nothing is overwritten, and the next one still goes into the next cell.
+    let mut k = Keyboard::at(0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.bar(), [Held]);
+    k.typ("x");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    k.typ("y");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+    assert_eq!(k.answer(ask, 49, 0), []);
+    assert_eq!(k.show("below", None), [Busy, Sync, k.set(50, 0, "y"), Sync]);
+    assert_eq!(
+        k.grid.refused_entry(),
+        Some(&(CellRef::new(1, 49, 0), "belowx".to_string()))
     );
 
     // Only looking at the bar, and leaving it, changes nothing.
