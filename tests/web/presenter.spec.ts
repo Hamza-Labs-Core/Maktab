@@ -1167,13 +1167,29 @@ for (const engine of [chromium, firefox, webkit]) {
         post.apply(this, args);
       } as typeof Worker.prototype.postMessage;
     }, id);
-    await openText(page);
+    // The editor remembers the slide it has seen last. The refusal has to come after the
+    // third slide is here, or the text would go back into the remembered first one. Edits
+    // are sent one by one: while the move is on its way the text waits, but not the
+    // question for the third slide.
     const release = await holdWorker(page);
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("ArrowRight");
+    await openText(page);
     await text.fill(["refused words", ...Array.from({ length: 600 }, (_, i) => "line " + i)].join("\n"));
     await slides.nth(2).locator(".slide-select-btn").click();
     await release();
-    await page.getByText(/refused words.*cannot be put back/).first().waitFor({ state: "attached" });
-    assert.ok(await page.evaluate(() => (window as unknown as { __asked: number }).__asked) > 0);
+    const seen = () => page.evaluate(() => ({
+      asked: (window as unknown as { __asked: number }).__asked,
+      typing: document.querySelector<HTMLTextAreaElement>("#sceneText")?.value.slice(0, 20),
+      open: !document.querySelector(".scene-text")?.hasAttribute("hidden"),
+      said: [...document.querySelectorAll('[role="status"], [role="alert"], [aria-live]')].map(el => el.textContent?.trim()).filter(Boolean),
+    }));
+    await page.waitForFunction(() => (window as unknown as { __asked: number }).__asked > 0).catch(async err => {
+      throw new Error("the first slide was never asked for: " + JSON.stringify(await seen()), { cause: err });
+    });
+    await page.getByText(/refused words.*cannot be put back/).first().waitFor({ state: "attached" }).catch(async err => {
+      throw new Error("the slide failed, but it was not said: " + JSON.stringify(await seen()), { cause: err });
+    });
     await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
 
     let downloads = 0;
