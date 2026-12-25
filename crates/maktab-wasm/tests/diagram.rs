@@ -2720,7 +2720,7 @@ fn wired_diagram() -> String {
 }
 
 /// The page as it would be after `trial`, asked for by a page that knows revision `rev`.
-fn tried_pixels(h: &mut RosoomHarness, rev: u32, trial: SceneTrial) -> Result<Vec<u8>, Reply> {
+fn tried_pixels(h: &mut RosoomHarness, rev: u32, trial: SceneTrial) -> Result<Vec<u8>, Box<Reply>> {
     let request = Request::Scene(SceneRequest::RenderPage {
         page: 0,
         x: 0,
@@ -2736,7 +2736,7 @@ fn tried_pixels(h: &mut RosoomHarness, rev: u32, trial: SceneTrial) -> Result<Ve
             h.release(meta.lease);
             Ok(pixels)
         }
-        (reply, _) => Err(reply),
+        (reply, _) => Err(Box::new(reply)),
     }
 }
 
@@ -2797,7 +2797,7 @@ fn a_drag_is_drawn_as_it_will_be_and_leaves_no_trace() {
         // Asked for before the edit and drawn after it, it would be made twice.
         assert!(
             matches!(
-                tried_pixels(&mut h, rev, SceneTrial::Edit(op)),
+                tried_pixels(&mut h, rev, SceneTrial::Edit(op)).map_err(|reply| *reply),
                 Err(Reply::Failed {
                     code: WebErrorCode::Conflict,
                     ..
