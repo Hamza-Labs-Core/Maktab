@@ -582,12 +582,15 @@ fn text_typed_before_the_first_caret_goes_in_at_that_caret() {
     settle(&mut doc, "EdiFirst");
     assert!(!doc.is_busy());
 
-    // After a press on the page it goes where the press was, also through a restart.
+    // After a press on the page it goes where the press was, also through a restart
+    // once the place is known.
     let mut doc = RichDocument::new();
+    doc.pressed(true);
     doc.input(BASE, (2, 2));
-    doc.suspend();
-    doc.resume();
     assert_eq!(locates(&doc.place(point(1, 3))), [point(1, 3)]);
+    doc.suspend();
+    assert_eq!(doc.ahead(), BASE);
+    assert_eq!(locates(&doc.resume()), [point(1, 3)]);
     let step = doc.located(caret(1, 3, "abc"));
     assert_eq!(edits(&step), [text(1, 3, 3, BASE)]);
 
@@ -609,10 +612,85 @@ fn text_typed_before_the_first_caret_goes_in_at_that_caret() {
 
     // Another document gets nothing of it.
     let mut doc = RichDocument::new();
+    doc.enter();
     doc.input("secret", (6, 6));
     doc.reset();
     doc.enter();
     assert!(edits(&doc.located(caret(0, 0, "First"))).is_empty());
+}
+
+#[test]
+fn text_typed_after_a_press_the_worker_never_answers_is_shown_for_review() {
+    // The worker stops with the press unanswered. No caret comes after the restart.
+    let mut doc = RichDocument::new();
+    doc.pressed(true);
+    doc.input("Edited", (6, 6));
+    let step = doc.suspend();
+    assert!(step.render);
+    assert_eq!(step.notice, Some(Notice::Conflict));
+    assert_eq!(doc.draft(), Some("Edited"));
+    assert!(doc.resume().intents.is_empty());
+    assert!(!doc.is_busy(), "a save is possible again");
+
+    // The press comes while the worker restarts: it asks nothing.
+    let mut doc = RichDocument::new();
+    doc.suspend();
+    doc.pressed(false);
+    let step = doc.input("E", (1, 1));
+    assert_eq!(step.notice, Some(Notice::Conflict));
+    // Said once. Every letter joins the text.
+    assert_eq!(doc.input("d", (1, 1)).notice, None);
+    assert_eq!(doc.draft(), Some("Ed"));
+    doc.resume();
+    assert!(!doc.is_busy());
+
+    // A word is composed when the worker stops: it is shown when the word is done.
+    let mut doc = RichDocument::new();
+    doc.pressed(true);
+    doc.input("a ", (2, 2));
+    doc.composition_start();
+    assert_eq!(doc.suspend().notice, None);
+    doc.resume();
+    let step = doc.composition_end(&format!("a {COMPOSED}"), (5, 5));
+    assert_eq!(step.notice, Some(Notice::Conflict));
+    assert_eq!(doc.draft(), Some(format!("a {COMPOSED}").as_str()));
+    assert!(doc.ahead().is_empty() && !doc.is_busy());
+}
+
+#[test]
+fn text_typed_ahead_goes_to_the_last_of_two_early_presses() {
+    // The answer to the first press comes before the one to the second.
+    let mut doc = RichDocument::new();
+    doc.pressed(true);
+    doc.pressed(true);
+    doc.input("Edited", (6, 6));
+    doc.place(point(0, 1));
+    assert_eq!(doc.located(caret(0, 1, "First")), Step::default());
+    doc.place(point(1, 2));
+    let step = doc.located(caret(1, 2, "Last"));
+    assert_eq!(edits(&step), [text(1, 2, 2, "Edited")]);
+
+    // Both places are known before the first caret comes.
+    let mut doc = RichDocument::new();
+    doc.pressed(true);
+    doc.pressed(true);
+    doc.input("Edited", (6, 6));
+    doc.place(point(0, 1));
+    doc.place(point(1, 2));
+    assert_eq!(doc.located(caret(0, 1, "First")), Step::default());
+    let step = doc.located(caret(1, 2, "Last"));
+    assert_eq!(edits(&step), [text(1, 2, 2, "Edited")]);
+
+    // The second press finds no text: the first place counts, and is asked for again.
+    let mut doc = RichDocument::new();
+    doc.pressed(true);
+    doc.pressed(true);
+    doc.input("Edited", (6, 6));
+    doc.place(point(0, 1));
+    doc.located(caret(0, 1, "First"));
+    assert_eq!(locates(&doc.missed()), [point(0, 1)]);
+    let step = doc.located(caret(0, 1, "First"));
+    assert_eq!(edits(&step), [text(0, 1, 1, "Edited")]);
 }
 
 #[test]
@@ -634,6 +712,7 @@ fn a_word_composed_before_the_first_caret_is_kept() {
     // The answer to a press comes meanwhile: the word goes where the press was, or
     // waits for review when there is no text.
     let mut doc = RichDocument::new();
+    doc.pressed(true);
     doc.composition_start();
     assert_eq!(doc.place(point(1, 3)), Step::default());
     let step = doc.composition_end(COMPOSED, (3, 3));
@@ -641,6 +720,7 @@ fn a_word_composed_before_the_first_caret_is_kept() {
     let step = doc.located(caret(1, 3, "abc"));
     assert_eq!(edits(&step), [text(1, 3, 3, COMPOSED)]);
     let mut doc = RichDocument::new();
+    doc.pressed(true);
     doc.composition_start();
     assert_eq!(doc.missed(), Step::default());
     doc.composition_end(COMPOSED, (3, 3));
@@ -679,6 +759,7 @@ fn text_typed_ahead_with_no_paragraph_to_go_to_waits_for_review() {
 
     // The same after a press where there is no text.
     let mut doc = RichDocument::new();
+    doc.pressed(true);
     doc.input("Edited", (6, 6));
     assert_eq!(doc.missed().notice, Some(Notice::Conflict));
     assert_eq!(doc.draft(), Some("Edited"));

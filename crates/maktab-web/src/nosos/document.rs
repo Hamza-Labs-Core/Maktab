@@ -181,8 +181,9 @@ pub struct RichDocument {
     stable: Option<TextPoint>,
     /// After joining paragraphs: bytes of the joined one, counted from the end.
     join_tail: Option<u32>,
-    /// The engine found no place for a first caret, so what is typed has none either.
-    nowhere: bool,
+    /// Presses and carets the engine was asked about and has not answered.
+    presses: u32,
+    lookups: u32,
     /// Direction to keep looking in when a block cannot hold a caret.
     seek: i8,
     /// A composition that could not be applied, kept for the user to review.
@@ -526,11 +527,12 @@ impl RichDocument {
         })
     }
 
-    fn locate(&self) -> Vec<Intent> {
+    fn locate(&mut self) -> Vec<Intent> {
         // While edits are on their way the answer would describe an older document.
         // The acknowledgement asks again.
         match self.wanted {
             Some(point) if self.unacked == 0 && !self.suspended && !self.is_composing() => {
+                self.lookups = self.lookups.saturating_add(1);
                 vec![Intent::Locate(point)]
             }
             _ => Vec::new(),
@@ -545,26 +547,30 @@ impl RichDocument {
         // Before the worker is ready this is only remembered, and asked on resume.
         self.wanted = Some(downstream(0, 0));
         self.seek = 1;
-        self.nowhere = false;
         Step {
             intents: self.locate(),
             ..Step::default()
         }
     }
 
+    /// A press on the page. `asked` when the engine was asked what is there; it is not
+    /// while its worker restarts.
+    pub fn pressed(&mut self, asked: bool) {
+        self.presses = self.presses.saturating_add(u32::from(asked));
+    }
+
     /// Put the caret at a logical position, such as the one under a pointer.
     pub fn place(&mut self, point: TextPoint) -> Step {
+        self.presses = self.presses.saturating_sub(1);
         if self.is_composing() {
             if self.window.is_none() {
                 // Asked when the composition ends. Its text goes there.
                 self.wanted = Some(point);
-                self.nowhere = false;
             }
             return Step::default();
         }
         self.wanted = Some(point);
         self.seek = 0;
-        self.nowhere = false;
         self.join_tail = None;
         self.break_run();
         Step {
@@ -575,8 +581,13 @@ impl RichDocument {
 
     /// The engine placed a caret.
     pub fn located(&mut self, caret: Caret) -> Step {
+        self.lookups = self.lookups.saturating_sub(1);
         if self.is_composing() || self.unacked > 0 || self.suspended {
             // Stale geometry. The composing surface is never replaced.
+            return Step::default();
+        }
+        if !self.ahead().is_empty() && (self.lookups > 0 || self.presses > 0) {
+            // A later press says where the text goes.
             return Step::default();
         }
         if let Some(tail) = self.join_tail.take() {
@@ -623,6 +634,7 @@ impl RichDocument {
 
     /// The engine could not place a caret at the wanted position.
     pub fn locate_failed(&mut self, code: WebErrorCode) -> Step {
+        self.lookups = self.lookups.saturating_sub(1);
         if self.is_composing() || self.suspended {
             return Step::default();
         }
@@ -672,33 +684,32 @@ impl RichDocument {
 
     /// There is no text under the pointer.
     pub fn missed(&mut self) -> Step {
-        if self.wanted.is_some() {
-            // The caret stays, or is on its way.
-            return Step::default();
+        self.presses = self.presses.saturating_sub(1);
+        if self.wanted.is_none() {
+            return self.no_place();
         }
-        if self.is_composing() {
-            // Said when the composition ends.
-            self.nowhere = true;
-            return Step::default();
+        // The caret stays, or is on its way. One that waited for this press did not go in.
+        let again = !self.ahead().is_empty() && self.lookups == 0 && self.presses == 0;
+        Step {
+            intents: if again { self.locate() } else { Vec::new() },
+            ..Step::default()
         }
-        self.no_place()
     }
 
-    /// No first caret is coming. What was typed ahead of it is kept for the user to
-    /// decide, not left where nobody sees it.
+    /// What was typed ahead of a first caret that nobody is asking for is kept for the
+    /// user to decide, not left where nobody sees it.
     fn no_place(&mut self) -> Step {
-        if self.window.is_some() {
+        let asking = self.wanted.is_some() || self.presses > 0;
+        if asking || self.is_composing() || self.ahead().is_empty() {
             return Step::default();
         }
-        self.nowhere = true;
-        if self.text.is_empty() {
-            return Step::default();
-        }
+        // Said once, and not again for every letter that joins it.
+        let news = self.draft.is_none();
         let ahead = std::mem::take(&mut self.text);
         self.draft.get_or_insert_with(String::new).push_str(&ahead);
         Step {
             render: true,
-            notice: Some(Notice::Conflict),
+            notice: news.then_some(Notice::Conflict),
             ..Step::default()
         }
     }
@@ -706,11 +717,7 @@ impl RichDocument {
     /// The surface holds this, and there is no caret yet.
     fn type_ahead(&mut self, value: &str) -> Step {
         value.clone_into(&mut self.text);
-        if self.nowhere {
-            self.no_place()
-        } else {
-            Step::default()
-        }
+        self.no_place()
     }
 
     fn bytes(&self, start: u32, end: u32) -> (u32, u32) {
@@ -733,9 +740,8 @@ impl RichDocument {
     fn settle(&mut self, outcome: Outcome, value: &str, select: (u32, u32)) -> Step {
         match outcome {
             // A caret that came while this was composed was dropped: ask for it again.
-            Outcome::Ignore | Outcome::Commit { .. }
-                if self.window.is_none() && !self.is_composing() =>
-            {
+            // There is no paragraph yet that could have changed under it.
+            _ if self.window.is_none() && !self.is_composing() => {
                 let step = self.type_ahead(value);
                 Step {
                     intents: self.locate(),
@@ -1174,7 +1180,13 @@ impl RichDocument {
         self.join_tail = None;
         self.seek = 0;
         self.epoch = self.epoch.wrapping_add(1);
-        Step::render()
+        // Nothing asked of the old worker is answered.
+        self.presses = 0;
+        self.lookups = 0;
+        Step {
+            render: true,
+            ..self.no_place()
+        }
     }
 
     /// The worker is back with every acknowledged edit replayed. The caret returns

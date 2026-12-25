@@ -1522,9 +1522,12 @@ impl EngineHost {
     }
 
     /// Ask which logical position is under a point, in document pixels.
-    pub fn hit(&self, point: Point) {
+    /// False when there is no worker to ask.
+    pub fn hit(&self, point: Point) -> bool {
         let actions = self.with_supervisor(|supervisor| supervisor.hit(point));
+        let asked = !actions.is_empty();
         self.run(actions, None);
+        asked
     }
 
     /// Ask where a caret is. The answer arrives as an event.

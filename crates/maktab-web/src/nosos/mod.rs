@@ -89,6 +89,8 @@ mod wired {
         pub draft: RwSignal<Option<String>>,
         pub composing: RwSignal<bool>,
         pub busy: RwSignal<bool>,
+        /// Text waits for the first caret.
+        ahead: RwSignal<bool>,
         /// Last thing to tell the user, with a counter so a repeat is told again.
         pub notice: RwSignal<Option<(Notice, u32)>>,
         /// Bold, italic and underline of the selection, as marks: what the toolbar
@@ -113,10 +115,17 @@ mod wired {
                 draft: RwSignal::new(None),
                 composing: RwSignal::new(false),
                 busy: RwSignal::new(false),
+                ahead: RwSignal::new(false),
                 notice: RwSignal::new(None),
                 pressed: RwSignal::new(0),
                 said: RwSignal::new(String::new()),
             }
+        }
+
+        /// Something typed is not in the document: it waits for the first caret, or for
+        /// the user to insert or drop it.
+        pub fn has_loose_text(&self) -> bool {
+            self.ahead.get() || self.draft.with(Option::is_some)
         }
 
         /// What the toolbar shows follows the selection.
@@ -166,6 +175,10 @@ mod wired {
             }
             self.composing.set(self.doc.read_value().is_composing());
             self.busy.set(self.doc.read_value().is_busy());
+            let ahead = !self.doc.read_value().ahead().is_empty();
+            if self.ahead.get_untracked() != ahead {
+                self.ahead.set(ahead);
+            }
             self.refresh_pressed();
             step.handled
         }
@@ -256,6 +269,7 @@ mod wired {
             self.draft.set(None);
             self.composing.set(false);
             self.busy.set(false);
+            self.ahead.set(false);
             self.notice.set(None);
             self.pressed.set(0);
             self.said.set(String::new());
@@ -298,7 +312,8 @@ mod wired {
             self.by_pointer.set_value(true);
             self.focus();
             self.by_pointer.set_value(false);
-            self.host.get_value().hit(Point { x, y });
+            let asked = self.host.get_value().hit(Point { x, y });
+            self.doc.write_value().pressed(asked);
         }
 
         pub fn focus(&self) {

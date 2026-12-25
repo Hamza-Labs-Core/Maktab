@@ -361,6 +361,8 @@ pub fn AppShell() -> impl IntoView {
     // the file the engine writes after it, is on its way. It goes on when that is there.
     let save_waits = RwSignal::new(false);
     let save_waited = StoredValue::new(false);
+    // The text a document kept for review when that save was asked for.
+    let save_draft = StoredValue::new(None::<String>);
     // Saves that failed while a later one was still on its way. The user is told with it.
     let failed_before = StoredValue::new(Vec::<LocalFormat>::new());
     let engine_saved = RwSignal::new(true);
@@ -2902,6 +2904,7 @@ pub fn AppShell() -> impl IntoView {
                 .with_untracked(|g| sheet_formula.with_untracked(|f| g.has_unfinished_input(f))))
             || pdf_edit_pending.get_untracked()
             || is_composing.get_untracked()
+            || untrack(move || rich.has_loose_text())
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
     };
@@ -3091,6 +3094,7 @@ pub fn AppShell() -> impl IntoView {
             return;
         }
         if save_plan.get_untracked() == SavePlan::Unavailable {
+            save_draft.set_value(rich.draft.get_untracked());
             save_waits.set(true);
         } else if let Some(why) = untrack(save_reason) {
             announce_error(why);
@@ -3229,6 +3233,14 @@ pub fn AppShell() -> impl IntoView {
         if held || stopped {
             // The file would miss the last edits, or nothing can write it.
             return announce_save_failed();
+        }
+        let draft = rich.draft.get_untracked();
+        if draft.is_some() && draft != save_draft.get_value() {
+            // What was typed before the save found no place, and waits for review.
+            let why = strings.with_untracked(|s| format!("{} {}", s.ime_conflict, s.save_failed));
+            // After the notice about the text, which would take its place.
+            set_timeout(move || announce_error(why), std::time::Duration::ZERO);
+            return;
         }
         save_waited.set_value(true);
         spawn_local(async move { trigger_save_copy() });
@@ -3886,7 +3898,8 @@ pub fn AppShell() -> impl IntoView {
         is_sheet_document.get()
             && sheet_grid.with(|g| sheet_formula.with(|f| g.has_unfinished_input(f)))
     });
-    let would_lose = Memo::new(move |_| is_dirty.get() || sheet_unfinished.get());
+    let would_lose =
+        Memo::new(move |_| is_dirty.get() || sheet_unfinished.get() || rich.has_loose_text());
     // Register only while a local draft would be lost on navigation.
     Effect::new(move |_| {
         if would_lose.get() {
