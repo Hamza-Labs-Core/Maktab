@@ -29,7 +29,7 @@ use rosoom_core::edit::{DiagramPage, DiagramSession, Lettering, NodeKind, Port};
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Align, Anchor, Box2, Document, Item, SvgFonts, TextBox, Transform};
 use rosoom_render::{render_surface, FontRegistry, LocalText};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -61,8 +61,8 @@ pub struct RosoomSession {
     registered_epoch: u32,
     /// The label the last edit typed, while its undo step can still take more typing.
     typing: Option<Typing>,
-    /// The last label the engine kept in another way than it was asked to.
-    asked: Option<Asked>,
+    /// Labels the engine kept in another way than it was asked to.
+    asked: HashMap<SceneTarget, Asked>,
     /// The label the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
     clock: fn() -> u64,
@@ -358,7 +358,6 @@ struct Typing {
 /// A label the engine kept in another way than it was typed: the rows of a list are
 /// numbered anew. An edit sent before that was known goes on from the typed text.
 struct Asked {
-    target: SceneTarget,
     typed: String,
     kept: String,
 }
@@ -407,7 +406,7 @@ impl RosoomSession {
             svg_fonts_epoch: 0,
             registered_epoch: 0,
             typing: None,
-            asked: None,
+            asked: HashMap::new(),
             text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -622,11 +621,8 @@ impl RosoomSession {
                         };
                         let (now, rtl) =
                             label_of(session.pages(), target).ok_or(WebErrorCode::Conflict)?;
-                        let ahead = self.asked.as_ref().filter(|asked| {
-                            asked.target == target
-                                && asked.kept == now
-                                && text_sum(now) != edit.base
-                        });
+                        let ahead = (self.asked.get(&target))
+                            .filter(|asked| asked.kept == now && text_sum(now) != edit.base);
                         let next = edit.apply(ahead.map_or(now, |asked| asked.typed.as_str()))?;
                         let rtl = edit.rtl.or(rtl);
                         // Typing goes on in the undo step it started: that step is taken
@@ -647,13 +643,15 @@ impl RosoomSession {
                             place: edit.place,
                             step,
                         });
-                        self.asked = label_of(session.pages(), target)
-                            .filter(|(kept, _)| *kept != next)
-                            .map(|(kept, _)| Asked {
-                                target,
-                                kept: kept.to_owned(),
-                                typed: next,
-                            });
+                        match label_of(session.pages(), target) {
+                            Some((kept, _)) if kept != next => {
+                                let kept = kept.to_owned();
+                                self.asked.insert(target, Asked { kept, typed: next });
+                            }
+                            _ => {
+                                self.asked.remove(&target);
+                            }
+                        }
                         Some(target.semantic_id())
                     }
                     SceneOp::DeleteTarget { target } => match *target {
@@ -1311,7 +1309,7 @@ impl EngineSession for RosoomSession {
         self.left_out = false;
         self.svg_fonts_epoch = 0;
         self.typing = None;
-        self.asked = None;
+        self.asked.clear();
         self.text_open = None;
     }
 

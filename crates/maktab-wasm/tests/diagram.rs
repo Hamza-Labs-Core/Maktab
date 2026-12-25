@@ -1252,6 +1252,82 @@ fn typing_goes_on_while_the_engine_numbers_a_list_anew() {
     }
 }
 
+/// All of it is sent before the first answer: a row goes in one label, then another label
+/// is typed in, and then the first one again.
+#[test]
+fn every_label_keeps_what_was_typed_before_the_answer() {
+    let list = "<ol><li>One</li><li>Two</li><li>Three</li></ol>";
+    let (old, typed, kept) = (
+        "1. One\n2. Two\n3. Three",
+        "1. One\n3. Three",
+        "1. One\n2. Three",
+    );
+    let (mut h, node, edge) = labelled(list, list);
+    let cut = |target| SceneOp::Type(typed_in(target, old, (7, 14), "", TypeJoin::New));
+    let more = |target, now: &str| {
+        let end = (now.len(), now.len());
+        SceneOp::Type(typed_in(target, now, end, "!", TypeJoin::New))
+    };
+    state_after(h.apply(1, cut(node)));
+    state_after(h.apply(2, cut(edge)));
+    state_after(h.apply(3, more(node, typed)));
+    state_after(h.apply(4, more(edge, typed)));
+    let page = h.inspect().pages.remove(0);
+    assert_eq!(page.nodes[0].label, format!("{kept}!"));
+    assert_eq!(page.edges[0].label, format!("{kept}!"));
+    // The edit after that one knows it as well.
+    state_after(h.apply(5, more(node, &format!("{typed}!"))));
+    assert_eq!(h.inspect().pages[0].nodes[0].label, format!("{kept}!!"));
+}
+
+/// How long the fingerprint takes on a page full of labelled connectors: it is made after
+/// every edit. The number goes to the log of the check.
+#[test]
+fn the_fingerprint_of_thousands_of_labelled_connectors_is_measured() {
+    use maktab_wasm::dispatch::EngineSession;
+    use std::io::Write;
+    const EDGES: usize = 4_000;
+    let measure = |label: &str| {
+        let nodes = (0..200).map(|i| cell(i, "n"));
+        let edges = (0..EDGES).map(|i| edge(i, i % 200, (i + 1) % 200));
+        let cells: String = nodes.chain(edges).collect();
+        let cells = cells.replace(
+            " edge=\"1\"",
+            &format!(" value=\"{label}\" style=\"html=1;\" edge=\"1\""),
+        );
+        let xml = format!(
+            r#"<mxfile><diagram name="Big">{}</diagram></mxfile>"#,
+            model(&cells)
+        );
+        let mut session = RosoomSession::default();
+        session
+            .open(LocalFormat::Drawio, xml.as_bytes())
+            .expect("it opens");
+        let first = session.fingerprint();
+        let mut times: Vec<_> = (0..9)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                assert_eq!(session.fingerprint(), first);
+                start.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        let labels = match session.scene_inspect().expect("a summary") {
+            SceneReply::Diagram(summary) => summary.pages[0].edges[0].label.clone(),
+            other => panic!("expected a diagram, got {other:?}"),
+        };
+        (times[4], labels)
+    };
+    let (bare, none) = measure("");
+    let (labelled, some) = measure("&lt;b&gt;Step&lt;/b&gt; one");
+    assert_eq!((none.as_str(), some.as_str()), ("", "Step one"));
+    // Written past the test's own output, which is shown only when it fails.
+    let _ = writeln!(
+        std::io::stderr(),
+        "fingerprint of {EDGES} connectors: {bare:?} without labels, {labelled:?} with"
+    );
+}
+
 /// The same letters with another formatting are another state, also on a connector: a
 /// replay that ends there is noticed.
 #[test]
