@@ -2916,7 +2916,7 @@ pub fn AppShell() -> impl IntoView {
     // A document takes the press itself: the selection starts there. While a fitted page glides,
     // the picture of it goes out of view before the next one is there, and what is under the
     // finger is the stage. A page with room has the bar of the stage beside it.
-    let on_page = move |ev: &web_sys::Event| {
+    let takes_press = move |ev: &web_sys::Event| {
         let view = engine_view.get_untracked();
         view.rich
             && (view.fit.is_narrow()
@@ -4789,12 +4789,12 @@ pub fn AppShell() -> impl IntoView {
                                     }
                                 }
                                 on:mousedown=move |ev: ev::MouseEvent| {
-                                    if on_page(&ev) {
+                                    if takes_press(&ev) {
                                         rich.pointer(&ev);
                                     }
                                 }
                                 on:pointerdown=move |ev: ev::PointerEvent| {
-                                    if on_page(&ev) {
+                                    if takes_press(&ev) {
                                         rich.touch(&ev);
                                     }
                                     if is_in_scene_text(&ev) {
