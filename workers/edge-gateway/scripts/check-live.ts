@@ -38,9 +38,12 @@ export async function checkShell(dir: string, get: Get = getLive): Promise<strin
       const response = await get(`https://${CANONICAL_HOST}${path}`);
       const body = new Uint8Array(await response.arrayBuffer());
       expect("status", response.status, 200);
-      // The hash below covers any change to the page. This names the likely one.
-      if (path === "/" && new TextDecoder().decode(body).includes("cloudflareinsights.com")) {
-        problems.push("/: Cloudflare added its Web Analytics script to the page");
+      // The hash below covers any change to the page. This shows what was added, such as a script.
+      if (path === "/") {
+        const staged = new Set(readFileSync(join(dir, "index.html"), "utf8").split("\n"));
+        for (const line of new TextDecoder().decode(body).split("\n")) {
+          if (!staged.has(line)) problems.push(`/: not in the staged page: ${line.slice(0, 300)}`);
+        }
       }
       // The page and the manifest have no hash in the manifest: compare the staged files.
       expect("SHA-256", sha(body), entry.sha256 ?? sha(readFileSync(join(dir, path === "/" ? "index.html" : path))));

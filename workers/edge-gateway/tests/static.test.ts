@@ -382,14 +382,14 @@ it("checks the published preview against the staged files, and the website's own
     // browsers, so the live check has to look like a browser.
     assert.match(BROWSER_HEADERS["User-Agent"], /^Mozilla\/5\.0 .*Chrome\//);
     assert.match(BROWSER_HEADERS.Accept, /^text\/html,/);
+    const beacon = '<script src="https://static.cloudflareinsights.com/beacon.min.js"></script></body>';
     const added = await checkShell(dir, async url => {
       const good = await get(url);
       if (new URL(url).pathname !== "/") return good;
-      const beacon = '<script src="https://static.cloudflareinsights.com/beacon.min.js"></script></body>';
       return new Response((await good.text()).replace("</body>", beacon), good);
     });
     assert.equal(added.length, 2, added.join("\n"));
-    assert.match(added[0], /Web Analytics/);
+    assert.equal(added[0], "/: not in the staged page: " + beacon);
     assert.match(added[1], /^\/: SHA-256 is /);
 
     const offline = await checkShell(dir, async () => { throw Error("no such host"); });
