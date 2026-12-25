@@ -374,7 +374,7 @@
   "shapeOutline": "الإطار",
   "shapeNoOutline": "بلا إطار",
   "shapeSizeWrong": "اكتب حجمًا للنص من {from} إلى {to}.",
-  "shapeLine": "الخط الموصل",
+  "shapeLine": "خط الوصل",
   "shapeLineWidth": "سُمك الخط",
   "shapeLineWidthWrong": "اكتب سُمكًا للخط من {from} إلى {to}.",
   "shapeDashed": "متقطع",
