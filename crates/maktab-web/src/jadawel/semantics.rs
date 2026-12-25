@@ -211,6 +211,16 @@ pub fn announce_recalc_status(locale: Locale, status: RecalcStatus) -> String {
     }
 }
 
+/// Why a workbook could not be saved, in the user's language.
+pub fn sheet_save_refusal(s: &LocaleStrings, code: WebErrorCode) -> String {
+    match code {
+        WebErrorCode::UnsafeExport | WebErrorCode::Permission => s.sheet_export_refused.clone(),
+        // The engine writes a file with everything in it, or none.
+        WebErrorCode::Limit | WebErrorCode::Unsupported => s.sheet_save_refused.clone(),
+        _ => s.save_failed.clone(),
+    }
+}
+
 /// Why a sheet edit was refused, in the user's language.
 pub fn sheet_edit_refusal(s: &LocaleStrings, code: WebErrorCode) -> String {
     match code {

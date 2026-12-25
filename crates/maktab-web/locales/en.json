@@ -195,6 +195,7 @@
   "sheetCsvConfirmBody": "CSV exports only the active sheet, omits formatting and formulas, and escapes formula-leading cells for safety.",
   "sheetCsvConfirmBtn": "Export CSV copy",
   "sheetExportRefused": "Export refused · Truncated workbook cannot be rewritten safely",
+  "sheetSaveRefused": "The web can't save this workbook in full, or it's too large. Nothing was saved, and your original file is unchanged. Save it in the Jadawel app.",
   "sheetFillMergeRefused": "To do this, all the merged cells need to be the same size.",
   "sheetProtectedEditRefused": "This sheet is protected and cannot be edited",
   "sheetFinishFirst": "Finish the cell you're editing first: press Enter to enter it, or Esc to leave it.",

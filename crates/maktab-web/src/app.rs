@@ -22,7 +22,9 @@ use crate::icons;
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
 use crate::jadawel::queue::{SheetEffect, SheetInput};
-use crate::jadawel::semantics::{announce_active_cell, announce_recalc_status, sheet_edit_refusal};
+use crate::jadawel::semantics::{
+    announce_active_cell, announce_recalc_status, sheet_edit_refusal, sheet_save_refusal,
+};
 use crate::jadawel::views::{
     focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
 };
@@ -1128,11 +1130,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SheetHostEvent::ExportFailed(code) => {
-                if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
-                    say(|s| &s.sheet_export_refused);
-                } else {
-                    say(|s| &s.save_failed);
-                }
+                announce_error(strings.with_untracked(|s| sheet_save_refusal(s, code)));
             }
             SheetHostEvent::Conflict => {
                 sheet_grid.update(|g| g.recovery_conflict = true);

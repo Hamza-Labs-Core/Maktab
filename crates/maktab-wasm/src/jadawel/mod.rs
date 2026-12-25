@@ -16,7 +16,7 @@ use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
-use clock::{emit_clock_invalid, to_core_date, WorkerCalcClock};
+use clock::{emit_clock_invalid, to_core_date, EditClock, WorkerCalcClock};
 use grid::{
     all_sheet_summaries, build_layout, cell_detail_at, expand_to_merges, expand_viewport_selection,
     extend_selection, find_data_edge, hit_test_grid, project_grid_patch, recalc_status,
@@ -31,7 +31,7 @@ use jadawel_core::model::{CellValue, Color, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_
 use jadawel_core::parser::parse_bytes;
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::write::{write_delimited, write_xlsx, CsvExportOptions};
-use jadawel_render::{FontRegistry, RenderTheme, Renderer};
+use jadawel_render::{FontRegistry, PictureLimits, RenderTheme, Renderer};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
@@ -51,6 +51,13 @@ pub fn web_jadawel_limits() -> SecurityLimits {
         ..SecurityLimits::default()
     }
 }
+
+/// What pictures may take in the worker. A larger one is drawn as a frame, and a save keeps it.
+pub const WEB_PICTURE_LIMITS: PictureLimits = PictureLimits {
+    max_pixels: 16_000_000,
+    max_read_bytes: 64 * 1024 * 1024,
+    max_kept_bytes: 64 * 1024 * 1024,
+};
 
 /// Format hint passed to `parse_bytes` (never the real user filename).
 fn format_hint(format: LocalFormat) -> &'static str {
@@ -191,7 +198,7 @@ pub struct JadawelSession {
     last_font_epoch: u32,
     security_limits: SecurityLimits,
     eval_limits: EvalLimits,
-    calc_clock: Arc<dyn CalcClock>,
+    calc_clock: Arc<EditClock>,
     telemetry_clock: fn() -> u64,
     /// Last journaled civil date observed in this session (reused by legacy `Command::Sheet`).
     journaled_date: Option<CoreCivilDate>,
@@ -241,11 +248,11 @@ impl JadawelSession {
             },
             layout_cache: None,
             fingerprint_cache: None,
-            renderer: Renderer::new(),
+            renderer: Renderer::new().with_picture_limits(WEB_PICTURE_LIMITS),
             last_font_epoch: 0,
             security_limits: web_jadawel_limits(),
             eval_limits: EvalLimits::default(),
-            calc_clock,
+            calc_clock: EditClock::new(calc_clock),
             telemetry_clock: zero_clock,
             journaled_date: None,
         }
@@ -267,9 +274,9 @@ impl JadawelSession {
 
     /// Replace the injected calculation clock on an open or unopened session.
     pub fn set_calc_clock(&mut self, calc_clock: Arc<dyn CalcClock>) {
-        self.calc_clock = calc_clock.clone();
+        self.calc_clock = EditClock::new(calc_clock);
         if let Some(edit) = self.edit.as_mut() {
-            edit.set_clock(calc_clock);
+            edit.set_clock(self.calc_clock.clone());
         }
     }
 
@@ -482,7 +489,7 @@ impl EngineSession for JadawelSession {
         let rtl = wb.sheets.first().is_some_and(|s| s.right_to_left);
 
         let mut sess = EditSession::from_workbook(wb);
-        sess.set_clock(Arc::clone(&self.calc_clock));
+        sess.set_clock(self.calc_clock.clone());
         sess.set_eval_limits(self.eval_limits.clone());
         // Cache-first open: NEVER evaluate formulas automatically on open.
         let editable = sess.ensure_editable().is_ok();
@@ -535,7 +542,7 @@ impl EngineSession for JadawelSession {
     fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
         let started = (self.telemetry_clock)();
         let mut sess = EditSession::new_blank(rtl);
-        sess.set_clock(Arc::clone(&self.calc_clock));
+        sess.set_clock(self.calc_clock.clone());
         sess.set_eval_limits(self.eval_limits.clone());
         let sheet_ids = SheetIdMap::from_sheet_count(sess.workbook().sheets.len());
         let active_sheet = sheet_ids.first_id();
@@ -583,6 +590,7 @@ impl EngineSession for JadawelSession {
     }
 
     fn apply(&mut self, op: &Op, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        self.calc_clock.begin(&op.id);
         let (focus_node, patch_status) = match &op.command {
             Command::Sheet(edit) => {
                 let sheet_idx = edit.sheet as usize;

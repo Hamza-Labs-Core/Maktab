@@ -626,7 +626,8 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const [what, large] of [
       ["within the 128 MiB of before", { pictures: 2, side: 2800, level: 0, sheets: 2, filling: 30 * MIB }],
       ["close to the 256 MiB of now", { pictures: 4, side: 2800, level: 0, sheets: 4, filling: 30 * MIB }],
-      ["the largest picture that is drawn", { pictures: 1, side: 8000, level: 1, sheets: 1, filling: 0 }],
+      ["the largest picture that is drawn", { pictures: 1, side: 4000, level: 1, sheets: 1, filling: 0 }],
+      ["a picture with more pixels than the web draws", { pictures: 1, side: 8000, level: 1, sheets: 1, filling: 0 }],
     ] as const) {
       const { file, unpacked } = buildLargeXlsx(large);
       const { context, page, errors } = await openApp(browser, origin);
