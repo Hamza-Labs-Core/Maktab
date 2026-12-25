@@ -500,11 +500,57 @@ pub struct TypedText {
     pub text: String,
     /// A new direction, when the text was written anew. `None` keeps the old one.
     pub rtl: Option<bool>,
-    /// Part of the same typing as the edit before it: one Undo takes both back.
-    pub join: bool,
+    pub join: TypeJoin,
+    /// How many edits this one stands for: one, or more in a log that joined them.
+    pub steps: u32,
+}
+
+/// How a typed change belongs to the one before it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TypeJoin {
+    /// A new undo step.
+    New,
+    /// The same undo step, at another place in the text.
+    Step,
+    /// The same undo step, where the last change was made. What a run of such changes
+    /// does depends only on the text before it and the text after it, so that the run
+    /// can be kept as one change. See [`TypedText::then`].
+    Run,
+}
+
+impl TypeJoin {
+    const ALL: [Self; 3] = [Self::New, Self::Step, Self::Run];
 }
 
 impl TypedText {
+    /// This change and `next`, which goes on where it was made, as one change.
+    pub fn then(&self, next: &Self) -> Option<Self> {
+        if self.place != next.place || next.join != TypeJoin::Run {
+            return None;
+        }
+        let len = u32::try_from(self.text.len()).ok()?;
+        let typed_to = self.start.checked_add(len)?;
+        if next.start > next.end || next.start > typed_to || next.end < self.start {
+            return None;
+        }
+        let before = self
+            .text
+            .get(..next.start.saturating_sub(self.start) as usize)?;
+        let after = self
+            .text
+            .get((next.end.min(typed_to) - self.start) as usize..)?;
+        Some(Self {
+            place: self.place,
+            base: self.base,
+            start: self.start.min(next.start),
+            end: self.end.checked_add(next.end.saturating_sub(typed_to))?,
+            text: [before, next.text.as_str(), after].concat(),
+            rtl: next.rtl.or(self.rtl),
+            join: self.join,
+            steps: self.steps.checked_add(next.steps)?,
+        })
+    }
+
     /// The text after this change. A change made to any other text than `now` is
     /// refused, so it can never land in the wrong place.
     pub fn apply(&self, now: &str) -> Result<String, WebErrorCode> {
@@ -710,6 +756,14 @@ pub enum SceneOp {
 }
 
 impl SceneOp {
+    /// How many revisions this edit moves the document on.
+    pub const fn steps(&self) -> u32 {
+        match self {
+            Self::Type(edit) => edit.steps,
+            _ => 1,
+        }
+    }
+
     /// Heap allocation held by this operation for journal budget accounting.
     pub fn heap_bytes(&self) -> usize {
         match self {
@@ -898,7 +952,8 @@ impl SceneOp {
                 w.u32(edit.end);
                 w.str(&edit.text);
                 write_opt_bool(w, edit.rtl);
-                w.bool(edit.join);
+                w.u8(edit.join as u8);
+                w.u32(edit.steps);
             }
         }
     }
@@ -986,7 +1041,13 @@ impl SceneOp {
                     end: r.u32()?,
                     text: r.string(place.max_bytes())?,
                     rtl: read_opt_bool(r)?,
-                    join: r.bool()?,
+                    join: *TypeJoin::ALL
+                        .get(usize::from(r.u8()?))
+                        .ok_or(WebErrorCode::BadFrame)?,
+                    steps: match r.u32()? {
+                        0 => return Err(WebErrorCode::BadFrame),
+                        steps => steps,
+                    },
                 })
             }
             _ => return Err(WebErrorCode::BadFrame),
@@ -1970,6 +2031,61 @@ mod tests {
     }
 
     #[test]
+    fn a_run_of_typing_is_the_same_as_one_change() {
+        let place = TextPlace::On(SceneTarget::Node { page: 0, node: 1 });
+        let edit = |now: &str, start: u32, end: u32, text: &str, join| TypedText {
+            place,
+            base: text_sum(now),
+            start,
+            end,
+            text: text.into(),
+            rtl: None,
+            join,
+            steps: 1,
+        };
+        // Letters, Backspace in and before them, a word put in their middle, and Delete
+        // behind them.
+        let start = "The بداية plan";
+        let mut now = start.to_owned();
+        let mut all: Option<TypedText> = None;
+        for (at, to, text) in [
+            (4, 4, "x"),
+            (5, 5, "yz"),
+            (6, 7, ""),
+            (3, 5, ""),
+            (3, 4, "abc"),
+            (4, 5, "-"),
+            (6, 8, "q"),
+        ] {
+            let join = if all.is_some() {
+                TypeJoin::Run
+            } else {
+                TypeJoin::Step
+            };
+            let next = edit(&now, at, to, text, join);
+            now = next.apply(&now).unwrap();
+            all = Some(all.map_or(next.clone(), |old| old.then(&next).unwrap()));
+        }
+        let all = all.unwrap();
+        assert_eq!(all.apply(start).unwrap(), now);
+        assert_eq!((all.join, all.steps), (TypeJoin::Step, 7));
+
+        // A change with a gap to the last one, of another step or of another text.
+        let first = edit("long text", 0, 0, "a", TypeJoin::New);
+        for join in [TypeJoin::New, TypeJoin::Step] {
+            assert_eq!(first.then(&edit("along text", 1, 1, "b", join)), None);
+        }
+        assert_eq!(
+            first.then(&edit("along text", 5, 5, "b", TypeJoin::Run)),
+            None
+        );
+        let mut other = edit("along text", 1, 1, "b", TypeJoin::Run);
+        assert!(first.then(&other).is_some());
+        other.place = TextPlace::Notes(1);
+        assert_eq!(first.then(&other), None);
+    }
+
+    #[test]
     fn typed_text_changes_only_the_text_it_was_typed_in() {
         let edit = |start, end, text: &str| TypedText {
             place: TextPlace::On(SceneTarget::Node { page: 0, node: 1 }),
@@ -1978,7 +2094,8 @@ mod tests {
             end,
             text: text.into(),
             rtl: None,
-            join: true,
+            join: TypeJoin::Run,
+            steps: 1,
         };
         // "بداية" is ten bytes.
         assert_eq!(edit(10, 10, "!").apply("بداية A").unwrap(), "بداية! A");
@@ -2015,7 +2132,8 @@ mod tests {
                     end: 2,
                     text: "سطر\nline".into(),
                     rtl: Some(true),
-                    join: true,
+                    join: TypeJoin::Step,
+                    steps: 7,
                 })),
             });
             assert_eq!(roundtrip_request(request.clone()), request);

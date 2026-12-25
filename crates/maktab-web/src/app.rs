@@ -234,7 +234,6 @@ fn is_text_entry_target(ev: &KeyboardEvent) -> bool {
         })
 }
 
-/// Root Leptos 0.8 CSR component for the anonymous Maktab web shell.
 /// A value on the page that follows the state. The view code behind it is built once for
 /// every kind of value, not once for every place, which keeps the launcher small.
 type Live<T> = Box<dyn Fn() -> T + Send + Sync>;
@@ -243,6 +242,7 @@ fn live<T>(value: impl Fn() -> T + Send + Sync + 'static) -> Live<T> {
     Box::new(value)
 }
 
+/// Root Leptos 0.8 CSR component for the anonymous Maktab web shell.
 #[component]
 pub fn AppShell() -> impl IntoView {
     let browser_prefs = browser_languages();
@@ -1438,6 +1438,12 @@ pub fn AppShell() -> impl IntoView {
             announce_error(strings.get_untracked().scene_text_too_long);
             return false;
         }
+        if rosoom_state.with_untracked(RosoomEditorState::has_rejected_text)
+            || shara2e7_state.with_untracked(Shara2e7EditorState::has_rejected_text)
+        {
+            announce_error(strings.get_untracked().scene_text_refused);
+            return false;
+        }
         let edits = if is_rosoom_document.get_untracked() {
             rosoom_state.try_update(RosoomEditorState::take_text_edits)
         } else if is_shara2e7_document.get_untracked() {
@@ -1452,6 +1458,8 @@ pub fn AppShell() -> impl IntoView {
                 let s = strings.get_untracked();
                 announce_error(if code == WebErrorCode::Limit {
                     s.scene_text_too_long
+                } else if engine_view.with_untracked(|view| view.drafts) {
+                    s.scene_edits_held
                 } else {
                     s.save_failed
                 });
@@ -1472,12 +1480,35 @@ pub fn AppShell() -> impl IntoView {
             save_scene_text();
         }
     };
+    // A text the document refused after it was left: back to it, with what was typed.
+    let bring_text_back = move || {
+        if rosoom_state.with_untracked(RosoomEditorState::has_text_to_bring_back) {
+            rosoom_state.update(|st| {
+                st.bring_back();
+            });
+        }
+        if shara2e7_state.with_untracked(Shara2e7EditorState::has_text_to_bring_back)
+            && shara2e7_state.try_update(Shara2e7EditorState::bring_back) == Some(true)
+        {
+            sync_presenter_host_slides();
+        }
+        send_typed(false);
+    };
+    // Say why a save has to wait for edits that a fault held back.
+    let announce_save_failed = move || {
+        let s = strings.get_untracked();
+        announce_error(if engine_view.with_untracked(|view| view.drafts) {
+            s.scene_edits_held
+        } else {
+            s.save_failed
+        });
+    };
     engine_host
         .get_value()
         .set_scene_listener(move |event: SceneHostEvent| match event {
             SceneHostEvent::Diagram(summary) => {
                 rosoom_state.update(|st| st.on_summary(summary));
-                send_typed(false);
+                bring_text_back();
             }
             SceneHostEvent::Deck(summary) => {
                 shara2e7_state.update(|st| st.on_summary(summary));
@@ -1493,7 +1524,7 @@ pub fn AppShell() -> impl IntoView {
                     host.scene_slide_detail(sid);
                 }
                 sync_presenter_host_slides();
-                send_typed(false);
+                bring_text_back();
             }
             SceneHostEvent::TextStyle(style) => {
                 let set = |draft: &mut TextDraft| match style {
@@ -1508,6 +1539,7 @@ pub fn AppShell() -> impl IntoView {
             }
             SceneHostEvent::SlideDetail { rev, detail } => {
                 shara2e7_state.update(|st| st.on_slide_detail(detail, rev));
+                send_typed(false);
             }
             SceneHostEvent::SlideDetailFailed { slide, code } => {
                 let read_only = shara2e7_state
@@ -1520,9 +1552,9 @@ pub fn AppShell() -> impl IntoView {
             SceneHostEvent::InspectFailed(code) => {
                 // The document stays on screen. The editor says why it is read-only.
                 if is_rosoom_document.get_untracked() {
-                    rosoom_state.update(|st| st.inspect_failed = Some(code));
+                    rosoom_state.update(|st| st.on_inspect_failed(code));
                 } else {
-                    shara2e7_state.update(|st| st.inspect_failed = Some(code));
+                    shara2e7_state.update(|st| st.on_inspect_failed(code));
                 }
             }
             SceneHostEvent::Hit(target) => {
@@ -1551,10 +1583,33 @@ pub fn AppShell() -> impl IntoView {
                         .with_value(|f| f(PresentKeyAction::from_nav_intent(intent)));
                 }
             }
-            SceneHostEvent::EditRejected(_) => {
-                rosoom_state.update(RosoomEditorState::refused);
-                shara2e7_state.update(Shara2e7EditorState::refused);
-                announce_error(strings.get_untracked().save_failed);
+            SceneHostEvent::EditRejected(code) => {
+                let ops = engine_host.get_value().take_refused_scene_edits();
+                let typed = matches!(ops.first(), Some(SceneOp::Type(_)));
+                let again = if is_rosoom_document.get_untracked() {
+                    rosoom_state.try_update(|st| st.edits_refused(ops, code))
+                } else {
+                    shara2e7_state.try_update(|st| st.edits_refused(ops, code))
+                };
+                // Text typed elsewhere has nothing to do with the refused edit.
+                for op in again.unwrap_or_default() {
+                    if send_scene_op(op).is_err() {
+                        rosoom_state.update(RosoomEditorState::refused);
+                        shara2e7_state.update(Shara2e7EditorState::refused);
+                        break;
+                    }
+                }
+                send_typed(false);
+                let refused = rosoom_state
+                    .with_untracked(|st| st.has_rejected_text() || st.has_text_to_bring_back())
+                    || shara2e7_state
+                        .with_untracked(|st| st.has_rejected_text() || st.has_text_to_bring_back());
+                bring_text_back();
+                if refused {
+                    announce_error(strings.get_untracked().scene_text_refused);
+                } else if !typed || code == WebErrorCode::Conflict {
+                    announce_error(strings.get_untracked().save_failed);
+                }
             }
             SceneHostEvent::Exported { format, bytes } => {
                 let raw_name = supervisor
@@ -1584,15 +1639,16 @@ pub fn AppShell() -> impl IntoView {
                     announce_error(strings.get_untracked().save_failed);
                 }
             }
-            SceneHostEvent::ExportFailed(_) => {
-                announce_error(strings.get_untracked().save_failed);
-            }
-            SceneHostEvent::WorkerRestarted => {
-                rosoom_state.update(RosoomEditorState::on_worker_restarted);
+            SceneHostEvent::ExportFailed(_) => announce_save_failed(),
+            SceneHostEvent::WorkerRestarted { held } => {
+                rosoom_state.update(|st| st.on_worker_restarted(held));
                 let mut blanked = false;
                 shara2e7_state.update(|st| {
-                    blanked = st.on_worker_restarted(now_ms());
+                    blanked = st.on_worker_restarted(now_ms(), held);
                 });
+                if held {
+                    announce_error(strings.get_untracked().scene_edits_held);
+                }
                 if blanked {
                     engine_host
                         .get_value()
@@ -1604,13 +1660,20 @@ pub fn AppShell() -> impl IntoView {
         });
     let commit_scene_text = StoredValue::new_local(Box::new(send_typed) as Box<dyn Fn(bool)>);
     let apply_scene_op = StoredValue::new_local(Box::new(move |op: SceneOp| {
+        // The last thing to undo is a text the document does not have.
+        if matches!(op, SceneOp::Undo)
+            && (rosoom_state.try_update(RosoomEditorState::take_back_text) == Some(true)
+                || shara2e7_state.try_update(Shara2e7EditorState::take_back_text) == Some(true))
+        {
+            return bring_text_back();
+        }
         if save_scene_text() && send_scene_op(op).is_err() {
             announce_error(strings.get_untracked().save_failed);
         }
     }) as Box<dyn Fn(SceneOp)>);
     let export_scene = StoredValue::new_local(Box::new(move |format: LocalFormat| {
         if save_scene_text() && engine_host.get_value().export_when_idle(format).is_err() {
-            announce_error(strings.get_untracked().save_failed);
+            announce_save_failed();
         }
     }) as Box<dyn Fn(LocalFormat)>);
     let select_scene_target = StoredValue::new_local(Box::new(move |target: Option<SceneTarget>| {
@@ -1647,6 +1710,8 @@ pub fn AppShell() -> impl IntoView {
         deck: shara2e7_state,
         commit: commit_scene_text,
         tapped: StoredValue::new(false),
+        holds: StoredValue::new(None),
+        from_list: StoredValue::new(false),
     };
     let edit_scene_text = StoredValue::new_local(Box::new(move || {
         scene_surface.edit_text(false);
@@ -2849,9 +2914,15 @@ pub fn AppShell() -> impl IntoView {
     // Dropping pending edits puts the worker's text back into the editor, so the
     // shell and the preview agree again.
     let engine_discard = move || {
+        let held = move || engine_view.with_untracked(|view| view.drafts);
+        let had = held();
         if let Some(text) = engine_host.get_value().discard_edits() {
             surface_undoable.set_value(Some(text.clone()));
             commit_text(text);
+        }
+        if had && !held() {
+            rosoom_state.update(RosoomEditorState::edits_discarded);
+            shara2e7_state.update(Shara2e7EditorState::edits_discarded);
         }
     };
     let engine_checkpoint = move || engine_host.get_value().checkpoint();

@@ -176,7 +176,10 @@ pub enum SceneHostEvent {
         bytes: Vec<u8>,
     },
     ExportFailed(WebErrorCode),
-    WorkerRestarted,
+    /// `held`: edits wait to be recovered or discarded. Else they are sent again.
+    WorkerRestarted {
+        held: bool,
+    },
 }
 
 /// What the shell renders about the engine surface. It holds no document content.
@@ -800,6 +803,23 @@ impl EngineHost {
             .into_iter()
             .filter_map(|op| match op.command {
                 Command::Grid(edit) => Some(edit),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The slide or diagram edit the worker refused, then the ones that were not sent
+    /// because of that.
+    pub fn take_refused_scene_edits(&self) -> Vec<SceneOp> {
+        self.0
+            .borrow_mut()
+            .supervisor
+            .as_mut()
+            .map(WorkerSupervisor::take_refused)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|op| match op.command {
+                Command::SceneOp(op) => Some(op),
                 _ => None,
             })
             .collect()
@@ -1959,7 +1979,13 @@ impl EngineHost {
                         self.send_audience_event(AudienceEvent::Blank);
                         self.emit_pdf(PdfHostEvent::WorkerRestarted);
                         self.emit_sheet(SheetHostEvent::WorkerRestarted);
-                        self.emit_scene(SceneHostEvent::WorkerRestarted);
+                        let held = self
+                            .0
+                            .borrow()
+                            .supervisor
+                            .as_ref()
+                            .is_some_and(|supervisor| !supervisor.drafts().is_empty());
+                        self.emit_scene(SceneHostEvent::WorkerRestarted { held });
                     }
                 }
                 HostAction::SheetWorkbook(summary) => {

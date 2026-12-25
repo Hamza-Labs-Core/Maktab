@@ -9,7 +9,7 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::scene::{
     text_sum, DeckSummary, SceneDelta, SceneOp, SceneRect, SceneReply, SceneRequest, SceneTarget,
-    SlideLayout, SlideShapeKind, TextPlace, TextStyle, TypedText,
+    SlideLayout, SlideShapeKind, TextPlace, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -662,7 +662,7 @@ fn typing(
     now: &str,
     range: std::ops::Range<usize>,
     text: &str,
-    join: bool,
+    join: TypeJoin,
 ) -> SceneOp {
     SceneOp::Type(TypedText {
         place,
@@ -672,6 +672,7 @@ fn typing(
         text: text.into(),
         rtl: None,
         join,
+        steps: 1,
     })
 }
 
@@ -733,9 +734,9 @@ fn typing_on_a_slide_is_one_undo_step_and_refuses_a_stale_text() {
     let (mut h, slide, shape) = deck_with_text();
     let on = TextPlace::On(SceneTarget::Shape { slide, shape });
     for (id, op) in [
-        (2, typing(on, "Plan", 4..4, " A", false)),
-        (3, typing(on, "Plan A", 6..6, "\nTwo", true)),
-        (4, typing(on, "Plan A\nTwo", 0..4, "Idea", true)),
+        (2, typing(on, "Plan", 4..4, " A", TypeJoin::New)),
+        (3, typing(on, "Plan A", 6..6, "\nTwo", TypeJoin::Run)),
+        (4, typing(on, "Plan A\nTwo", 0..4, "Idea", TypeJoin::Step)),
     ] {
         assert!(matches!(h.apply(id, op), Reply::Applied { .. }));
     }
@@ -743,7 +744,7 @@ fn typing_on_a_slide_is_one_undo_step_and_refuses_a_stale_text() {
 
     // A change made to another text is refused, and changes nothing.
     assert!(matches!(
-        h.apply(5, typing(on, "Plan", 0..4, "Lost", true)),
+        h.apply(5, typing(on, "Plan", 0..4, "Lost", TypeJoin::Run)),
         Reply::Failed {
             code: WebErrorCode::Conflict,
             ..
@@ -756,8 +757,8 @@ fn typing_on_a_slide_is_one_undo_step_and_refuses_a_stale_text() {
 
     // Notes are typed in the same way, and are a step of their own.
     let notes = TextPlace::Notes(slide);
-    h.apply(7, typing(notes, "", 0..0, "Say", false));
-    h.apply(8, typing(notes, "Say", 3..3, " hello", true));
+    h.apply(7, typing(notes, "", 0..0, "Say", TypeJoin::New));
+    h.apply(8, typing(notes, "Say", 3..3, " hello", TypeJoin::Run));
     assert_eq!(h.slide_detail(slide).notes, "Say hello");
     h.apply(9, SceneOp::Undo);
     assert_eq!(h.slide_detail(slide).notes, "");
@@ -772,7 +773,7 @@ fn the_slide_is_drawn_without_the_text_the_caret_is_in() {
     let target = SceneTarget::Shape { slide, shape };
 
     // The same slide with the text deleted: the text is in both pictures.
-    let wipe = typing(TextPlace::On(target), "Plan", 0..4, "", false);
+    let wipe = typing(TextPlace::On(target), "Plan", 0..4, "", TypeJoin::New);
     assert!(matches!(h.apply(2, wipe), Reply::Applied { .. }));
     let bare = slide_pixels(&mut h, slide, false);
     assert!(bare != whole, "the slide shows its text");
@@ -828,4 +829,59 @@ fn the_worker_hands_over_only_the_fonts_it_draws_with() {
             ..
         }
     ));
+}
+
+/// The log joins the edits of a visit. A worker that is given the joined edit ends in the
+/// same state as the one that saw every letter, and Undo and Redo do the same there.
+#[test]
+fn a_visit_joined_in_the_log_replays_to_the_same_deck() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let (mut each, slide, shape) = deck_with_text();
+    let (mut joined, ..) = deck_with_text();
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    for (place, start, first) in [(on, "Plan", 10), (TextPlace::Notes(slide), "", 40)] {
+        let end = start.len();
+        let mut now = start.to_owned();
+        let mut visit: Option<TypedText> = None;
+        let mut last = [0; 32];
+        // Two paragraphs, a letter taken back, and a word put before what was typed.
+        for (i, (range, text)) in [
+            (end..end, "one"),
+            (end + 3..end + 3, "\ntwo"),
+            (end + 6..end + 7, ""),
+            (end..end, "a\nb "),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let join = if i == 0 { TypeJoin::New } else { TypeJoin::Run };
+            let op = typing(place, &now, range, text, join);
+            let SceneOp::Type(edit) = &op else {
+                unreachable!()
+            };
+            now = edit.apply(&now).unwrap();
+            visit = Some(match visit {
+                Some(visit) => visit.then(edit).expect("one run"),
+                None => edit.clone(),
+            });
+            last = fingerprint(each.apply(first + i as u8, op.clone()));
+        }
+        let visit = SceneOp::Type(visit.unwrap());
+        assert_eq!(fingerprint(joined.apply(first, visit)), last);
+        assert_eq!(joined.dispatcher.rev(), each.dispatcher.rev());
+        for (id, op) in [(first + 20, SceneOp::Undo), (first + 21, SceneOp::Redo)] {
+            let undone = matches!(op, SceneOp::Undo);
+            let state = fingerprint(each.apply(id, op.clone()));
+            assert_eq!(fingerprint(joined.apply(id, op)), state);
+            let detail = joined.slide_detail(slide);
+            let text = match place {
+                TextPlace::Notes(_) => detail.notes,
+                TextPlace::On(_) => detail.shapes.last().unwrap().text.clone(),
+            };
+            assert_eq!(text, if undone { start } else { now.as_str() });
+        }
+    }
 }

@@ -17,7 +17,7 @@ use crate::rosoom::tools::{
 };
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    field_span, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX,
+    field_box, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX,
 };
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
@@ -199,6 +199,26 @@ fn on_typing(
             commit.with_value(|f| f(false));
         });
     }
+}
+
+/// The entry of `list` that has the focus, as a selector by `keys`, its attributes.
+fn focused_entry(list: &Element, keys: &[&str]) -> Option<String> {
+    let entry = doc()?.active_element()?.closest("li").ok()??;
+    let named = |key: &&str| Some(format!("[{key}=\"{}\"]", entry.get_attribute(key)?));
+    let entry_name: Option<String> = keys.iter().map(named).collect();
+    entry_name.filter(|_| list.contains(Some(&entry)))
+}
+
+/// Give the entry of a list the focus. False when it cannot have it.
+fn focus_entry(list: &Element, entry: &str) -> bool {
+    let button = list
+        .query_selector(&format!("{entry} button"))
+        .ok()
+        .flatten();
+    if let Some(button) = button.as_ref().and_then(|b| b.dyn_ref::<HtmlElement>()) {
+        let _ = button.focus();
+    }
+    button.is_some() && button == doc().and_then(|d| d.active_element())
 }
 
 /// F2 on an entry of a list of shapes: select the shape, then type in it.
@@ -866,7 +886,7 @@ pub fn RosoomEditorView(
                 set_flag(&el, "disabled", !has_sel || locked);
             }
             if let Some(el) = by_id("rosoomUndo") {
-                set_flag(&el, "disabled", !can_undo);
+                set_flag(&el, "disabled", !can_undo && !st.has_rejected_text());
             }
             if let Some(el) = by_id("rosoomRedo") {
                 set_flag(&el, "disabled", !can_redo);
@@ -957,6 +977,7 @@ pub fn RosoomEditorView(
             if *outline_sig.borrow() != sig {
                 *outline_sig.borrow_mut() = sig;
                 if let Some(ul) = by_id("rosoomOutlineList") {
+                    let focused = focused_entry(&ul, &["data-target-kind", "data-target-id"]);
                     list_listeners.update_value(|bag| {
                         bag.clear();
                         ul.set_text_content(None);
@@ -995,6 +1016,9 @@ pub fn RosoomEditorView(
                             let _ = ul.append_child(&li);
                         }
                     });
+                    if let Some(entry) = focused {
+                        focus_entry(&ul, &entry);
+                    }
                 }
             }
         });
@@ -1514,7 +1538,7 @@ pub fn Shara2e7EditorView(
                 set_flag(&el, "disabled", !can_notes);
             }
             if let Some(el) = by_id("shara2e7Undo") {
-                set_flag(&el, "disabled", !can_undo);
+                set_flag(&el, "disabled", !can_undo && !st.has_rejected_text());
             }
             if let Some(el) = by_id("shara2e7Redo") {
                 set_flag(&el, "disabled", !can_redo);
@@ -1744,6 +1768,7 @@ pub fn Shara2e7EditorView(
             if *shapes_sig.borrow() != sh_sig {
                 *shapes_sig.borrow_mut() = sh_sig;
                 if let Some(ul) = by_id("shara2e7ShapeList") {
+                    let focused = focused_entry(&ul, &["data-shape-id"]);
                     shape_listeners.update_value(|bag| {
                         bag.clear();
                         ul.set_text_content(None);
@@ -1786,6 +1811,9 @@ pub fn Shara2e7EditorView(
                             let _ = ul.append_child(&li);
                         }
                     });
+                    if let Some(entry) = focused {
+                        focus_entry(&ul, &entry);
+                    }
                 }
             }
         });
@@ -2266,6 +2294,11 @@ pub struct SceneSurface {
     pub commit: LocalCb<bool>,
     /// The finger that is down is on the shape that was already selected.
     pub tapped: StoredValue<bool>,
+    /// The item whose text is in the field. An input method can finish a word after
+    /// another item was selected: that word is not for the other one.
+    pub holds: StoredValue<Option<SceneTarget>>,
+    /// The caret came from the entry in the list of shapes, and goes back there.
+    pub from_list: StoredValue<bool>,
 }
 
 /// The field over a shape or connector in which its text is typed.
@@ -2292,6 +2325,20 @@ impl SceneSurface {
         } else {
             self.deck.update(|st| change(&mut st.shape_text));
         }
+    }
+
+    fn selected(&self) -> Option<SceneTarget> {
+        if self.is_rosoom.get_untracked() {
+            self.rosoom.with_untracked(|st| st.selected)
+        } else {
+            self.deck.with_untracked(Shara2e7EditorState::selected)
+        }
+    }
+
+    /// The field has the text of the selected item, not of one selected before.
+    fn holds_selected(&self) -> bool {
+        let holds = self.holds.get_value();
+        holds.is_some() && holds == self.selected()
     }
 
     /// Put the caret in the text of the selected shape or connector, on the page. With
@@ -2325,6 +2372,12 @@ impl SceneSurface {
         if area.value() != text {
             area.set_value(&text);
         }
+        self.holds.set_value(self.selected());
+        let before = doc().and_then(|d| d.active_element());
+        if before.as_ref() != Some(area.as_ref()) {
+            let entry = before.and_then(|el| el.closest(".scene-outline-btn").ok().flatten());
+            self.from_list.set_value(entry.is_some());
+        }
         focus_in_place(&area);
         let end = text.encode_utf16().count() as u32;
         let _ = area.set_selection_range(if replace { 0 } else { end }, end);
@@ -2334,9 +2387,41 @@ impl SceneSurface {
     /// The caret left the text: what was typed is kept. When only the window lost the
     /// focus, the caret comes back with it.
     fn leave_text(&self) {
+        let Some(area) = text_area().filter(|_| self.holds_selected()) else {
+            return;
+        };
+        // A word still being composed ends here, whether or not the browser has said so.
+        let text = area.value();
+        self.change_text(&|draft| {
+            draft.composing = false;
+            draft.typed(text.clone());
+        });
         self.commit.with_value(|f| f(true));
         if doc().is_some_and(|d| d.has_focus().unwrap_or(true)) {
             self.change_text(&TextDraft::close);
+        }
+    }
+
+    /// Escape or Enter: the focus goes back to where the caret came from.
+    fn finish_text(&self) {
+        let entry = match self.selected().filter(|_| self.from_list.get_value()) {
+            Some(SceneTarget::Node { node, .. }) => {
+                format!("[data-target-kind=\"node\"][data-target-id=\"{node}\"]")
+            }
+            Some(SceneTarget::Edge { edge, .. }) => {
+                format!("[data-target-kind=\"edge\"][data-target-id=\"{edge}\"]")
+            }
+            Some(SceneTarget::Shape { shape, .. }) => format!("[data-shape-id=\"{shape}\"]"),
+            None => return focus_stage(),
+        };
+        let list = if self.is_rosoom.get_untracked() {
+            "rosoomOutlineList"
+        } else {
+            "shara2e7ShapeList"
+        };
+        let list = doc().and_then(|d| d.get_element_by_id(list));
+        if !list.is_some_and(|list| focus_entry(&list, &entry)) {
+            focus_stage();
         }
     }
 
@@ -2356,7 +2441,7 @@ impl SceneSurface {
                             .map(|edge| SceneTarget::Edge { page, edge })
                     })
             });
-            if hit.is_none() || !save_text() {
+            if hit.is_none() || !leave_for_another(&save_text) {
                 return;
             }
             self.rosoom.update(|st| st.select(hit));
@@ -2367,7 +2452,7 @@ impl SceneSurface {
                     .filter(|_| st.can_edit_slide_text())?;
                 hit_test_slide_shape(detail, point)
             });
-            if hit.is_none() || !save_text() {
+            if hit.is_none() || !leave_for_another(&save_text) {
                 return;
             }
             self.deck.update(|st| st.select_shape(hit));
@@ -2434,7 +2519,7 @@ impl SceneSurface {
             ev.prevent_default();
             let same = self.rosoom.with_untracked(|st| st.selected == Some(target));
             self.tapped.set_value(same && ev.pointer_type() == "touch");
-            if same || save_text() {
+            if same || leave_for_another(&save_text) {
                 self.rosoom.update(|st| {
                     let _ = st.begin_drag(target, point, id);
                 });
@@ -2452,7 +2537,7 @@ impl SceneSurface {
                 .deck
                 .with_untracked(|st| st.selected_shape == Some(shape));
             self.tapped.set_value(same && ev.pointer_type() == "touch");
-            if same || save_text() {
+            if same || leave_for_another(&save_text) {
                 self.deck.update(|st| {
                     let _ = st.begin_drag(slide, shape, point, id);
                 });
@@ -2558,6 +2643,13 @@ impl SceneSurface {
         self.deck.update(Shara2e7EditorState::cancel_drag);
         true
     }
+}
+
+/// Before another item is selected the caret leaves the text, while that text is still the
+/// one its last word belongs to. False when the text has to stay.
+fn leave_for_another(save_text: impl Fn() -> bool) -> bool {
+    focus_stage();
+    save_text()
 }
 
 /// Arrow keys move the selected shape once its page has the focus. The page must not
@@ -2946,6 +3038,9 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
         };
         if let Some(shown) = shown {
             set_flag(&frame, "hidden", false);
+            if shown.text.is_some() {
+                surface.holds.set_value(surface.selected());
+            }
             shown.show(&frame, &area);
         } else if !frame.has_attribute("hidden") {
             leave_copy(&frame, &area);
@@ -2965,7 +3060,11 @@ impl SceneSurface {
         on_typing(
             bag,
             area,
-            move |change| self.change_text(change),
+            move |change| {
+                if self.holds_selected() {
+                    self.change_text(change);
+                }
+            },
             self.commit,
         );
         bag.on(area, "blur", move |_| self.leave_text());
@@ -2986,7 +3085,7 @@ impl SceneSurface {
             };
             if done {
                 ev.prevent_default();
-                focus_stage();
+                self.finish_text();
             }
         });
         // A press beside the letters, but on the shape, keeps the caret in the text.
@@ -3083,16 +3182,16 @@ impl TextShown {
             (TextSide::Justify, _) => "justify",
         };
         let pick = |on: bool, value: &'static str| if on { value } else { "" };
-        let (left, width) = field_span(
-            rect.x(),
-            rect.w(),
+        let (left, top, width) = field_box(
+            rect,
+            style.angle.degrees(),
             style.inset.x() * k,
             style.size() * k,
-            canvas_size().0,
+            canvas_size(),
         );
         for (prop, value) in [
             ("left", format!("{left:.1}px")),
-            ("top", format!("{:.1}px", rect.y())),
+            ("top", format!("{top:.1}px")),
             ("width", format!("{width:.1}px")),
             ("height", format!("{:.1}px", rect.h())),
             (

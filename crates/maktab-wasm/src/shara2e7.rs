@@ -20,8 +20,8 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::scene::{
     DeckSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, SceneRect, SceneReply,
     SceneTarget, SlideDetail, SlideLayout, SlideShapeKind, SlideShapeSummary, SlideSummary,
-    TextPlace, TextSide, TextStyle, MAX_DECK_SLIDES, MAX_SCENE_NAME_BYTES, MAX_SLIDE_LONG_EDGE,
-    MAX_SLIDE_NOTES_BYTES, MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
+    TextPlace, TextSide, TextStyle, TypeJoin, MAX_DECK_SLIDES, MAX_SCENE_NAME_BYTES,
+    MAX_SLIDE_LONG_EDGE, MAX_SLIDE_NOTES_BYTES, MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use shara2e7_core::edit::{
@@ -64,7 +64,7 @@ pub struct Shara2e7Session {
     truncated: bool,
     registered_epoch: u32,
     /// The text the last edit typed, while its undo step can still take more typing.
-    typing: Option<TextPlace>,
+    typing: Option<Typing>,
     /// The text the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
     clock: fn() -> u64,
@@ -244,6 +244,16 @@ fn letterbox_pixmap(src: &[u8], sw: u32, sh: u32, dst_w: u32, dst_h: u32) -> Vec
     out
 }
 
+/// The text the last edit typed.
+struct Typing {
+    place: TextPlace,
+    /// It has an undo step, which more typing goes into.
+    step: bool,
+    /// The paragraphs before this run of typing, and the direction it gave them.
+    before: Vec<TextParagraph>,
+    rtl: Option<bool>,
+}
+
 impl Default for Shara2e7Session {
     fn default() -> Self {
         Self::new(no_clock)
@@ -332,6 +342,402 @@ impl Shara2e7Session {
             None => buf.push(0),
         }
         sha256(&buf)
+    }
+
+    /// Apply `op`. `typing` is what the edit before it typed.
+    fn edit(
+        &mut self,
+        op: &Op,
+        fonts: &FontStore,
+        typing: Option<&Typing>,
+    ) -> Result<Patch, WebErrorCode> {
+        let started = (self.clock)();
+        register_fonts(fonts, &mut self.registered_epoch);
+
+        // Handle explicit transition from Viewing to Editing (`BeginDeckEdit`).
+        if let Command::SceneOp(SceneOp::BeginDeckEdit) = &op.command {
+            let Some(doc) = self.doc.as_ref() else {
+                return Err(WebErrorCode::Conflict);
+            };
+            if let Shara2e7Doc::Viewing { deck, .. } = doc {
+                if self.truncated || deck.any_truncated() {
+                    return Err(WebErrorCode::UnsafeExport);
+                }
+                let cancel = Arc::clone(&self.cancel);
+                let (session, flattened) = DeckSession::import(deck, move |slide| {
+                    let pix = render_cancellable(slide, IMPORT_RASTER_EDGE, &|| {
+                        cancel.load(Ordering::Relaxed)
+                    })?;
+                    Ok(pix.encode_png()?)
+                })
+                .map_err(|e| map_shara2e7_err(&e))?;
+                let active_idx = self
+                    .slide_index_by_id(self.active_slide)
+                    .unwrap_or(0)
+                    .min(session.slide_count().saturating_sub(1));
+                self.active_slide = session.slide(active_idx).map_or(0, |s| s.id);
+                self.doc = Some(Shara2e7Doc::Editing { session, flattened });
+                self.rev = self.rev.saturating_add(1);
+                tracing::info!(
+                    name: "scene.commit",
+                    engine = WebEngine::Shara2e7.as_str(),
+                    action = "begin_edit",
+                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+                    fallback_reason = if flattened {
+                        SceneFallbackReason::Flattened.as_str()
+                    } else {
+                        SceneFallbackReason::None.as_str()
+                    },
+                    outcome = "ok",
+                    "deck edit session started"
+                );
+                return self.build_semantic_patch(Window {
+                    start: 0,
+                    len: MAX_PATCH_NODES as u32,
+                });
+            } else {
+                // Already in editing mode: idempotent no-op.
+                self.rev = self.rev.saturating_add(1);
+                return self.build_semantic_patch(Window {
+                    start: 0,
+                    len: MAX_PATCH_NODES as u32,
+                });
+            }
+        }
+
+        // For any mutation, require an active Editing session (never silently import).
+        let Some(Shara2e7Doc::Editing { session, .. }) = self.doc.as_mut() else {
+            return Err(WebErrorCode::Permission);
+        };
+
+        let resolve_slide = |session: &DeckSession, slide_id: u64| -> Result<usize, WebErrorCode> {
+            session
+                .slides()
+                .iter()
+                .position(|s| s.id == slide_id)
+                .ok_or(WebErrorCode::Conflict)
+        };
+
+        let (action_name, focus_id) = match &op.command {
+            Command::Scene(legacy) => {
+                let idx = session
+                    .slides()
+                    .iter()
+                    .position(|s| s.id == self.active_slide)
+                    .unwrap_or(0);
+                let target_el = session
+                    .slide(idx)
+                    .and_then(|s| s.element(legacy.node).or_else(|| s.elements.first()))
+                    .map(|el| el.id)
+                    .ok_or(WebErrorCode::Conflict)?;
+                session
+                    .move_element(idx, target_el, legacy.dx as f32, legacy.dy as f32)
+                    .map_err(|e| map_shara2e7_err(&e))?;
+                ("move", Some(target_el))
+            }
+            Command::SceneOp(scene_op) => {
+                let name = scene_op.action_name();
+                let focus = match scene_op {
+                    SceneOp::AddSlide {
+                        after_slide,
+                        layout,
+                        rtl,
+                    } => {
+                        let after_idx = match after_slide {
+                            Some(sid) => Some(resolve_slide(session, *sid)?),
+                            None => None,
+                        };
+                        let new_idx = session
+                            .add_slide(after_idx, to_layout(*layout), *rtl)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        let new_id = session.slide(new_idx).map_or(0, |s| s.id);
+                        self.active_slide = new_id;
+                        Some(new_id)
+                    }
+                    SceneOp::DuplicateSlide { slide } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        let new_idx = session
+                            .duplicate_slide(idx)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        let new_id = session.slide(new_idx).map_or(0, |s| s.id);
+                        self.active_slide = new_id;
+                        Some(new_id)
+                    }
+                    SceneOp::DeleteSlide { slide } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .delete_slide(idx)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        let next_idx = idx.min(session.slide_count().saturating_sub(1));
+                        let next_id = session.slide(next_idx).map_or(0, |s| s.id);
+                        if self.active_slide == *slide {
+                            self.active_slide = next_id;
+                        }
+                        Some(next_id)
+                    }
+                    SceneOp::MoveSlide { slide, to_index } => {
+                        let from = resolve_slide(session, *slide)?;
+                        let to = *to_index as usize;
+                        if to >= session.slide_count() {
+                            return Err(WebErrorCode::Conflict);
+                        }
+                        session
+                            .move_slide(from, to)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*slide)
+                    }
+                    SceneOp::SetSlideHidden { slide, hidden } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .set_slide_hidden(idx, *hidden)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*slide)
+                    }
+                    SceneOp::AddSlideShape {
+                        slide,
+                        kind,
+                        bounds,
+                        text,
+                        rtl,
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        let kind = ElementKind::Shape {
+                            shape: to_shape_kind(*kind),
+                            fill: if *kind == SlideShapeKind::TextBox {
+                                None
+                            } else {
+                                Some([218, 232, 252, 255])
+                            },
+                            stroke: if *kind == SlideShapeKind::TextBox {
+                                None
+                            } else {
+                                Some(([28, 32, 38, 255], 1.5))
+                            },
+                            paragraphs: vec![TextParagraph::plain(text.clone(), 20.0, *rtl)],
+                        };
+                        let id = session
+                            .add_element(
+                                idx,
+                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
+                                kind,
+                            )
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(id)
+                    }
+                    SceneOp::Move {
+                        target: SceneTarget::Shape { slide, shape },
+                        delta,
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .move_element(idx, *shape, delta.dx(), delta.dy())
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*shape)
+                    }
+                    SceneOp::Resize {
+                        target: SceneTarget::Shape { slide, shape },
+                        bounds,
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .resize_element(
+                                idx,
+                                *shape,
+                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
+                            )
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*shape)
+                    }
+                    SceneOp::Rotate {
+                        target: SceneTarget::Shape { slide, shape },
+                        angle,
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .rotate_element(idx, *shape, angle.degrees())
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*shape)
+                    }
+                    SceneOp::Label {
+                        target: SceneTarget::Shape { slide, shape },
+                        text,
+                        rtl,
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        let (existing, default_size, default_rtl) = {
+                            let el = session
+                                .slide(idx)
+                                .and_then(|s| s.element(*shape))
+                                .ok_or(WebErrorCode::Conflict)?;
+                            match &el.kind {
+                                ElementKind::Shape { paragraphs, .. } => {
+                                    let sz = paragraphs
+                                        .first()
+                                        .and_then(|p| p.runs.first())
+                                        .map_or(20.0, |r| r.font_size);
+                                    let r = rtl.unwrap_or_else(|| {
+                                        paragraphs
+                                            .first()
+                                            .map_or_else(|| text_is_rtl(text), |p| p.rtl)
+                                    });
+                                    (paragraphs.clone(), sz, r)
+                                }
+                                _ => return Err(WebErrorCode::Unsupported),
+                            }
+                        };
+                        let mut reconciled =
+                            TextParagraph::reconcile(&existing, text, default_size, default_rtl)
+                                .map_err(|e| map_shara2e7_err(&e))?;
+                        if let Some(force_rtl) = rtl {
+                            for p in &mut reconciled {
+                                p.rtl = *force_rtl;
+                            }
+                        }
+                        session
+                            .set_shape_paragraphs(idx, *shape, reconciled)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*shape)
+                    }
+                    SceneOp::Type(edit) => {
+                        // Typing goes on in the undo step it started: that step is taken
+                        // back first, so one Undo later brings the old text back whole.
+                        let typing = typing
+                            .filter(|now| edit.join != TypeJoin::New && now.place == edit.place);
+                        let joins = typing.is_some_and(|now| now.step);
+                        let mut run = Typing {
+                            place: edit.place,
+                            step: false,
+                            before: Vec::new(),
+                            rtl: edit.rtl,
+                        };
+                        let (step, id) = match edit.place {
+                            TextPlace::On(SceneTarget::Shape { slide, shape }) => {
+                                let idx = resolve_slide(session, slide)?;
+                                let now = shape_paragraphs(session, idx, shape)
+                                    .ok_or(WebErrorCode::Conflict)?;
+                                let text = edit.apply(&paragraphs_plain_text(now))?;
+                                // A run is always written into the text before it, so
+                                // that it ends the same however many edits it took.
+                                match typing.filter(|_| edit.join == TypeJoin::Run) {
+                                    Some(on) => {
+                                        run.before.clone_from(&on.before);
+                                        run.rtl = edit.rtl.or(on.rtl);
+                                    }
+                                    None => run.before = now.to_vec(),
+                                }
+                                let next = retype(&run.before, &text, run.rtl)?;
+                                let undone = joins && session.undo();
+                                let step = shape_paragraphs(session, idx, shape)
+                                    .is_none_or(|old| old != next.as_slice());
+                                if step {
+                                    if let Err(e) = session.set_shape_paragraphs(idx, shape, next) {
+                                        if undone {
+                                            session.redo();
+                                        }
+                                        return Err(map_shara2e7_err(&e));
+                                    }
+                                }
+                                (step, shape)
+                            }
+                            TextPlace::Notes(slide) => {
+                                let idx = resolve_slide(session, slide)?;
+                                let next = edit.apply(&session.slides()[idx].notes)?;
+                                let undone = joins && session.undo();
+                                let step = session.slides()[idx].notes != next;
+                                if let Err(e) = session.set_slide_notes(idx, next) {
+                                    if undone {
+                                        session.redo();
+                                    }
+                                    return Err(map_shara2e7_err(&e));
+                                }
+                                (step, slide)
+                            }
+                            TextPlace::On(_) => return Err(WebErrorCode::Unsupported),
+                        };
+                        self.typing = Some(Typing { step, ..run });
+                        Some(id)
+                    }
+                    SceneOp::DeleteTarget {
+                        target: SceneTarget::Shape { slide, shape },
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .delete_element(idx, *shape)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*slide)
+                    }
+                    SceneOp::BringToFront {
+                        target: SceneTarget::Shape { slide, shape },
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .bring_to_front(idx, *shape)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*shape)
+                    }
+                    SceneOp::SendToBack {
+                        target: SceneTarget::Shape { slide, shape },
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .send_to_back(idx, *shape)
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*shape)
+                    }
+                    SceneOp::Notes { slide, text } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        session
+                            .set_slide_notes(idx, text.clone())
+                            .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*slide)
+                    }
+                    SceneOp::Undo => {
+                        if !session.undo() {
+                            return Err(WebErrorCode::Conflict);
+                        }
+                        if session.slides().iter().all(|s| s.id != self.active_slide) {
+                            self.active_slide = session.slide(0).map_or(0, |s| s.id);
+                        }
+                        Some(self.active_slide)
+                    }
+                    SceneOp::Redo => {
+                        if !session.redo() {
+                            return Err(WebErrorCode::Conflict);
+                        }
+                        if session.slides().iter().all(|s| s.id != self.active_slide) {
+                            self.active_slide = session.slide(0).map_or(0, |s| s.id);
+                        }
+                        Some(self.active_slide)
+                    }
+                    _ => return Err(WebErrorCode::Unsupported),
+                };
+                (name, focus)
+            }
+            _ => return Err(WebErrorCode::Unsupported),
+        };
+
+        self.rev = self.rev.saturating_add(match &op.command {
+            Command::SceneOp(op) => op.steps(),
+            _ => 1,
+        });
+        self.dirty = match &self.doc {
+            Some(Shara2e7Doc::Editing { session, .. }) => session.is_dirty(),
+            _ => false,
+        };
+        tracing::info!(
+            name: "scene.commit",
+            engine = WebEngine::Shara2e7.as_str(),
+            action = action_name,
+            duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+            outcome = "ok",
+            "deck mutation committed"
+        );
+        let mut patch = self.build_semantic_patch(Window {
+            start: 0,
+            len: MAX_PATCH_NODES as u32,
+        })?;
+        patch.focus = focus_id;
+        Ok(patch)
     }
 
     fn slide_index_by_id(&self, slide_id: u64) -> Option<usize> {
@@ -781,376 +1187,13 @@ impl EngineSession for Shara2e7Session {
     }
 
     fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
-        let started = (self.clock)();
-        register_fonts(fonts, &mut self.registered_epoch);
-
-        // Handle explicit transition from Viewing to Editing (`BeginDeckEdit`).
-        if let Command::SceneOp(SceneOp::BeginDeckEdit) = &op.command {
-            let Some(doc) = self.doc.as_ref() else {
-                return Err(WebErrorCode::Conflict);
-            };
-            if let Shara2e7Doc::Viewing { deck, .. } = doc {
-                if self.truncated || deck.any_truncated() {
-                    return Err(WebErrorCode::UnsafeExport);
-                }
-                let cancel = Arc::clone(&self.cancel);
-                let (session, flattened) = DeckSession::import(deck, move |slide| {
-                    let pix = render_cancellable(slide, IMPORT_RASTER_EDGE, &|| {
-                        cancel.load(Ordering::Relaxed)
-                    })?;
-                    Ok(pix.encode_png()?)
-                })
-                .map_err(|e| map_shara2e7_err(&e))?;
-                let active_idx = self
-                    .slide_index_by_id(self.active_slide)
-                    .unwrap_or(0)
-                    .min(session.slide_count().saturating_sub(1));
-                self.active_slide = session.slide(active_idx).map_or(0, |s| s.id);
-                self.doc = Some(Shara2e7Doc::Editing { session, flattened });
-                self.rev = self.rev.saturating_add(1);
-                tracing::info!(
-                    name: "scene.commit",
-                    engine = WebEngine::Shara2e7.as_str(),
-                    action = "begin_edit",
-                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
-                    fallback_reason = if flattened {
-                        SceneFallbackReason::Flattened.as_str()
-                    } else {
-                        SceneFallbackReason::None.as_str()
-                    },
-                    outcome = "ok",
-                    "deck edit session started"
-                );
-                return self.build_semantic_patch(Window {
-                    start: 0,
-                    len: MAX_PATCH_NODES as u32,
-                });
-            } else {
-                // Already in editing mode: idempotent no-op.
-                self.rev = self.rev.saturating_add(1);
-                return self.build_semantic_patch(Window {
-                    start: 0,
-                    len: MAX_PATCH_NODES as u32,
-                });
-            }
-        }
-
-        // For any mutation, require an active Editing session (never silently import).
-        let Some(Shara2e7Doc::Editing { session, .. }) = self.doc.as_mut() else {
-            return Err(WebErrorCode::Permission);
-        };
-
-        let resolve_slide = |session: &DeckSession, slide_id: u64| -> Result<usize, WebErrorCode> {
-            session
-                .slides()
-                .iter()
-                .position(|s| s.id == slide_id)
-                .ok_or(WebErrorCode::Conflict)
-        };
-
         let typing = self.typing.take();
-        let (action_name, focus_id) = match &op.command {
-            Command::Scene(legacy) => {
-                let idx = session
-                    .slides()
-                    .iter()
-                    .position(|s| s.id == self.active_slide)
-                    .unwrap_or(0);
-                let target_el = session
-                    .slide(idx)
-                    .and_then(|s| s.element(legacy.node).or_else(|| s.elements.first()))
-                    .map(|el| el.id)
-                    .ok_or(WebErrorCode::Conflict)?;
-                session
-                    .move_element(idx, target_el, legacy.dx as f32, legacy.dy as f32)
-                    .map_err(|e| map_shara2e7_err(&e))?;
-                ("move", Some(target_el))
-            }
-            Command::SceneOp(scene_op) => {
-                let name = scene_op.action_name();
-                let focus = match scene_op {
-                    SceneOp::AddSlide {
-                        after_slide,
-                        layout,
-                        rtl,
-                    } => {
-                        let after_idx = match after_slide {
-                            Some(sid) => Some(resolve_slide(session, *sid)?),
-                            None => None,
-                        };
-                        let new_idx = session
-                            .add_slide(after_idx, to_layout(*layout), *rtl)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        let new_id = session.slide(new_idx).map_or(0, |s| s.id);
-                        self.active_slide = new_id;
-                        Some(new_id)
-                    }
-                    SceneOp::DuplicateSlide { slide } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        let new_idx = session
-                            .duplicate_slide(idx)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        let new_id = session.slide(new_idx).map_or(0, |s| s.id);
-                        self.active_slide = new_id;
-                        Some(new_id)
-                    }
-                    SceneOp::DeleteSlide { slide } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .delete_slide(idx)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        let next_idx = idx.min(session.slide_count().saturating_sub(1));
-                        let next_id = session.slide(next_idx).map_or(0, |s| s.id);
-                        if self.active_slide == *slide {
-                            self.active_slide = next_id;
-                        }
-                        Some(next_id)
-                    }
-                    SceneOp::MoveSlide { slide, to_index } => {
-                        let from = resolve_slide(session, *slide)?;
-                        let to = *to_index as usize;
-                        if to >= session.slide_count() {
-                            return Err(WebErrorCode::Conflict);
-                        }
-                        session
-                            .move_slide(from, to)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*slide)
-                    }
-                    SceneOp::SetSlideHidden { slide, hidden } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .set_slide_hidden(idx, *hidden)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*slide)
-                    }
-                    SceneOp::AddSlideShape {
-                        slide,
-                        kind,
-                        bounds,
-                        text,
-                        rtl,
-                    } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        let kind = ElementKind::Shape {
-                            shape: to_shape_kind(*kind),
-                            fill: if *kind == SlideShapeKind::TextBox {
-                                None
-                            } else {
-                                Some([218, 232, 252, 255])
-                            },
-                            stroke: if *kind == SlideShapeKind::TextBox {
-                                None
-                            } else {
-                                Some(([28, 32, 38, 255], 1.5))
-                            },
-                            paragraphs: vec![TextParagraph::plain(text.clone(), 20.0, *rtl)],
-                        };
-                        let id = session
-                            .add_element(
-                                idx,
-                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
-                                kind,
-                            )
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(id)
-                    }
-                    SceneOp::Move {
-                        target: SceneTarget::Shape { slide, shape },
-                        delta,
-                    } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .move_element(idx, *shape, delta.dx(), delta.dy())
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*shape)
-                    }
-                    SceneOp::Resize {
-                        target: SceneTarget::Shape { slide, shape },
-                        bounds,
-                    } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .resize_element(
-                                idx,
-                                *shape,
-                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
-                            )
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*shape)
-                    }
-                    SceneOp::Rotate {
-                        target: SceneTarget::Shape { slide, shape },
-                        angle,
-                    } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .rotate_element(idx, *shape, angle.degrees())
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*shape)
-                    }
-                    SceneOp::Label {
-                        target: SceneTarget::Shape { slide, shape },
-                        text,
-                        rtl,
-                    } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        let (existing, default_size, default_rtl) = {
-                            let el = session
-                                .slide(idx)
-                                .and_then(|s| s.element(*shape))
-                                .ok_or(WebErrorCode::Conflict)?;
-                            match &el.kind {
-                                ElementKind::Shape { paragraphs, .. } => {
-                                    let sz = paragraphs
-                                        .first()
-                                        .and_then(|p| p.runs.first())
-                                        .map_or(20.0, |r| r.font_size);
-                                    let r = rtl.unwrap_or_else(|| {
-                                        paragraphs
-                                            .first()
-                                            .map_or_else(|| text_is_rtl(text), |p| p.rtl)
-                                    });
-                                    (paragraphs.clone(), sz, r)
-                                }
-                                _ => return Err(WebErrorCode::Unsupported),
-                            }
-                        };
-                        let mut reconciled =
-                            TextParagraph::reconcile(&existing, text, default_size, default_rtl)
-                                .map_err(|e| map_shara2e7_err(&e))?;
-                        if let Some(force_rtl) = rtl {
-                            for p in &mut reconciled {
-                                p.rtl = *force_rtl;
-                            }
-                        }
-                        session
-                            .set_shape_paragraphs(idx, *shape, reconciled)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*shape)
-                    }
-                    SceneOp::Type(edit) => {
-                        // Typing goes on in the undo step it started: that step is taken
-                        // back first, so one Undo later brings the old text back whole.
-                        let joins = edit.join && typing == Some(edit.place);
-                        let (step, id) = match edit.place {
-                            TextPlace::On(SceneTarget::Shape { slide, shape }) => {
-                                let idx = resolve_slide(session, slide)?;
-                                let now = shape_paragraphs(session, idx, shape)
-                                    .ok_or(WebErrorCode::Conflict)?;
-                                let text = edit.apply(&paragraphs_plain_text(now))?;
-                                let next = retype(now, &text, edit.rtl)?;
-                                let undone = joins && session.undo();
-                                let step = shape_paragraphs(session, idx, shape)
-                                    .is_none_or(|old| old != next.as_slice());
-                                if step {
-                                    if let Err(e) = session.set_shape_paragraphs(idx, shape, next) {
-                                        if undone {
-                                            session.redo();
-                                        }
-                                        return Err(map_shara2e7_err(&e));
-                                    }
-                                }
-                                (step, shape)
-                            }
-                            TextPlace::Notes(slide) => {
-                                let idx = resolve_slide(session, slide)?;
-                                let next = edit.apply(&session.slides()[idx].notes)?;
-                                let undone = joins && session.undo();
-                                let step = session.slides()[idx].notes != next;
-                                if let Err(e) = session.set_slide_notes(idx, next) {
-                                    if undone {
-                                        session.redo();
-                                    }
-                                    return Err(map_shara2e7_err(&e));
-                                }
-                                (step, slide)
-                            }
-                            TextPlace::On(_) => return Err(WebErrorCode::Unsupported),
-                        };
-                        if step {
-                            self.typing = Some(edit.place);
-                        }
-                        Some(id)
-                    }
-                    SceneOp::DeleteTarget {
-                        target: SceneTarget::Shape { slide, shape },
-                    } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .delete_element(idx, *shape)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*slide)
-                    }
-                    SceneOp::BringToFront {
-                        target: SceneTarget::Shape { slide, shape },
-                    } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .bring_to_front(idx, *shape)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*shape)
-                    }
-                    SceneOp::SendToBack {
-                        target: SceneTarget::Shape { slide, shape },
-                    } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .send_to_back(idx, *shape)
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*shape)
-                    }
-                    SceneOp::Notes { slide, text } => {
-                        let idx = resolve_slide(session, *slide)?;
-                        session
-                            .set_slide_notes(idx, text.clone())
-                            .map_err(|e| map_shara2e7_err(&e))?;
-                        Some(*slide)
-                    }
-                    SceneOp::Undo => {
-                        if !session.undo() {
-                            return Err(WebErrorCode::Conflict);
-                        }
-                        if session.slides().iter().all(|s| s.id != self.active_slide) {
-                            self.active_slide = session.slide(0).map_or(0, |s| s.id);
-                        }
-                        Some(self.active_slide)
-                    }
-                    SceneOp::Redo => {
-                        if !session.redo() {
-                            return Err(WebErrorCode::Conflict);
-                        }
-                        if session.slides().iter().all(|s| s.id != self.active_slide) {
-                            self.active_slide = session.slide(0).map_or(0, |s| s.id);
-                        }
-                        Some(self.active_slide)
-                    }
-                    _ => return Err(WebErrorCode::Unsupported),
-                };
-                (name, focus)
-            }
-            _ => return Err(WebErrorCode::Unsupported),
-        };
-
-        self.rev = self.rev.saturating_add(1);
-        self.dirty = match &self.doc {
-            Some(Shara2e7Doc::Editing { session, .. }) => session.is_dirty(),
-            _ => false,
-        };
-        tracing::info!(
-            name: "scene.commit",
-            engine = WebEngine::Shara2e7.as_str(),
-            action = action_name,
-            duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
-            outcome = "ok",
-            "deck mutation committed"
-        );
-        let mut patch = self.build_semantic_patch(Window {
-            start: 0,
-            len: MAX_PATCH_NODES as u32,
-        })?;
-        patch.focus = focus_id;
-        Ok(patch)
+        let done = self.edit(op, fonts, typing.as_ref());
+        if done.is_err() {
+            // A refused edit changed nothing, so typing goes on as before it.
+            self.typing = typing;
+        }
+        done
     }
 
     fn paint(

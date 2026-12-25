@@ -677,7 +677,13 @@ impl<E: EngineSession> Dispatcher<E> {
         if head.rev != self.rev {
             return Err(WebErrorCode::Conflict);
         }
-        let next = self.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
+        // A change that stands for several edits moves on by all of them, so a log that
+        // joined them ends at the revision the shell knows.
+        let steps = match &op.command {
+            Command::SceneOp(op) => op.steps(),
+            _ => 1,
+        };
+        let next = self.rev.checked_add(steps).ok_or(WebErrorCode::Limit)?;
         let mut patch = {
             let _guard = Self::context(head, Some(&op.id)).span().entered();
             self.document.apply(op, &self.fonts)?

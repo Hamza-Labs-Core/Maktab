@@ -8,7 +8,8 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
-    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TypedText,
+    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TypeJoin,
+    TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -756,7 +757,8 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
             end: 5,
             text: String::new(),
             rtl: None,
-            join: false,
+            join: TypeJoin::New,
+            steps: 1,
         }),
     );
     assert_eq!(h.inspect().pages[0].nodes[0].label, "");
@@ -784,20 +786,21 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
             text: text.into(),
             rtl: None,
             join,
+            steps: 1,
         })
     };
-    h.apply(6, typing(node, "Start", " he", false));
-    h.apply(7, typing(node, "Start he", "re", true));
+    h.apply(6, typing(node, "Start", " he", TypeJoin::New));
+    h.apply(7, typing(node, "Start he", "re", TypeJoin::Run));
     assert_eq!(h.inspect().pages[0].nodes[0].label, "Start here");
     assert!(matches!(
-        h.apply(8, typing(node, "Start", "x", true)),
+        h.apply(8, typing(node, "Start", "x", TypeJoin::Run)),
         Reply::Failed {
             code: WebErrorCode::Conflict,
             ..
         }
     ));
     let unnamed = paint(&mut h);
-    h.apply(9, typing(edge, "", "yes", false));
+    h.apply(9, typing(edge, "", "yes", TypeJoin::New));
     assert_eq!(h.inspect().pages[0].edges[0].label, "yes");
     let named = paint(&mut h);
     assert!(named != unnamed, "the connector shows its label");
@@ -811,4 +814,70 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
     assert_eq!(page.nodes[0].label, "Start here", "a step of its own");
     h.apply(11, SceneOp::Undo);
     assert_eq!(h.inspect().pages[0].nodes[0].label, "Start");
+}
+
+/// The log joins the edits of a visit. A worker that is given the joined edit ends in the
+/// same state as the one that saw every letter, and Undo and Redo do the same there.
+#[test]
+fn a_visit_joined_in_the_log_replays_to_the_same_diagram() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let start = || {
+        let mut h = RosoomHarness::ready();
+        h.send(Request::New { rtl: false }, None);
+        h.apply(
+            1,
+            SceneOp::AddNode {
+                page: 0,
+                kind: DiagramNodeKind::Rectangle,
+                bounds: SceneRect::new(40.0, 60.0, 120.0, 60.0).unwrap(),
+                label: "Start".into(),
+                rtl: Some(false),
+            },
+        );
+        let node = h.inspect().pages[0].nodes[0].id;
+        (h, SceneTarget::Node { page: 0, node })
+    };
+    let (mut each, target) = start();
+    let (mut joined, same) = start();
+    assert_eq!(target, same);
+
+    let mut now = "Start".to_owned();
+    let mut visit: Option<TypedText> = None;
+    let mut last = [0; 32];
+    for (i, (from, to, text)) in [(5, 5, " h"), (7, 7, "er"), (8, 9, ""), (0, 8, "Go")]
+        .into_iter()
+        .enumerate()
+    {
+        let edit = TypedText {
+            place: TextPlace::On(target),
+            base: text_sum(&now),
+            start: from,
+            end: to,
+            text: text.into(),
+            rtl: None,
+            join: if i == 0 { TypeJoin::New } else { TypeJoin::Run },
+            steps: 1,
+        };
+        now = edit.apply(&now).unwrap();
+        last = fingerprint(each.apply(2 + i as u8, SceneOp::Type(edit.clone())));
+        visit = Some(match visit {
+            Some(visit) => visit.then(&edit).expect("one run"),
+            None => edit,
+        });
+    }
+    let visit = SceneOp::Type(visit.unwrap());
+    assert_eq!(fingerprint(joined.apply(2, visit)), last);
+    assert_eq!(joined.dispatcher.rev(), each.dispatcher.rev());
+    assert_eq!(joined.inspect().pages[0].nodes[0].label, now);
+    for (id, op, label) in [
+        (20, SceneOp::Undo, "Start"),
+        (21, SceneOp::Redo, now.as_str()),
+    ] {
+        let state = fingerprint(each.apply(id, op.clone()));
+        assert_eq!(fingerprint(joined.apply(id, op)), state);
+        assert_eq!(joined.inspect().pages[0].nodes[0].label, label);
+    }
 }

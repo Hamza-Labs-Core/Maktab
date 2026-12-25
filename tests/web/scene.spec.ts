@@ -27,7 +27,8 @@ import {
 import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver,
+  aWordFinishedLateStaysInItsText,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -656,6 +657,18 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#rosoomEditText").click();
     await page.locator("#sceneText:focus").waitFor();
 
+    // Opened from the list with F2, the caret goes back to the entry it came from.
+    await item(0).press("F2");
+    await page.locator("#sceneText:focus").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator('#rosoomOutlineList [data-target-kind="node"] button:focus').getByText("مرحبا").waitFor();
+    // Also when the list is made anew because the name has changed.
+    await item(0).press("F2");
+    await page.locator("#sceneText:focus").waitFor();
+    await page.keyboard.type("!");
+    await page.keyboard.press("Enter");
+    await page.locator('#rosoomOutlineList [data-target-kind="node"] button:focus').getByText("!").waitFor();
+
     // A connector is typed on its line, from the list with F2.
     await page.locator('#rosoomOutlineList [data-target-kind="edge"] button').first().press("F2");
     await page.locator("#sceneText:focus").waitFor();
@@ -681,6 +694,19 @@ for (const engine of [chromium, firefox, webkit]) {
     await slowTextIsSavedAfterStay(page, load, false);
     await page.keyboard.press("Escape");
     await slowTextIsSavedAfterStay(page, load, true);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a label whose worker breaks before it is confirmed is sent again and saved", async t => {
+    const { page, errors, load } = await openPorts(t);
+    await typedTextOutlivesAFault(page, load, '#rosoomOutlineList [data-target-kind="node"] button');
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a word composed in a label while another node is pressed stays in its own label", async t => {
+    const { page, errors } = await openPorts(t);
+    await aWordFinishedLateStaysInItsText(
+      page, '#rosoomOutlineList [data-target-kind="node"] button', "#rosoomSelectionOverlay");
     assert.deepEqual(errors, []);
   });
 

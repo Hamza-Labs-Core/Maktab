@@ -465,6 +465,8 @@ pub struct LocaleStrings {
     pub scene_edit_text: String,
     pub scene_text_too_long: String,
     pub scene_text_discarded: String,
+    pub scene_text_refused: String,
+    pub scene_edits_held: String,
     pub rosoom_zoom_in: String,
     pub rosoom_zoom_out: String,
     pub rosoom_fit_page: String,

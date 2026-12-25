@@ -31,8 +31,9 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver,
-  textStaysInSight, typeOver, waitNum,
+  aWordFinishedLateStaysInItsText,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -866,9 +867,15 @@ for (const engine of [chromium, firefox, webkit]) {
     await tap(page, box);
     await page.locator("#sceneText:focus").waitFor();
     await page.keyboard.press("Escape");
-    await shape.press("F2");
-    await page.locator("#sceneText:focus").waitFor();
-    await page.keyboard.press("Escape");
+    // From the list, the caret goes back to the entry it came from, also when the list is
+    // made anew because the text has changed.
+    for (const typed of ["", "!"]) {
+      await shape.press("F2");
+      await page.locator("#sceneText:focus").waitFor();
+      if (typed) await page.keyboard.type(typed);
+      await page.keyboard.press("Escape");
+      await page.locator("#shara2e7ShapeList button:focus").getByText(old + typed, { exact: true }).waitFor();
+    }
     await page.locator("#shara2e7EditText").click();
     await page.locator("#sceneText:focus").waitFor();
     await text.fill("مرحبا");
@@ -959,6 +966,89 @@ for (const engine of [chromium, firefox, webkit]) {
     await slowTextIsSavedAfterStay(page, load, false);
     await page.keyboard.press("Escape");
     await slowTextIsSavedAfterStay(page, load, true);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " text whose worker breaks before it is confirmed is sent again and saved with the deck", async t => {
+    const { page, errors, load } = await openNotes(t);
+    await typedTextOutlivesAFault(page, load, "#shara2e7ShapeList button");
+    assert.deepEqual(errors, []);
+  });
+
+  /** A second box on the first slide, below the title, so that both can be pressed. */
+  async function addSecondBox(page: Page) {
+    const box = "#shara2e7SelectionOverlay";
+    await page.locator("#shara2e7AddShape").click();
+    await page.locator("#shara2e7ShapeList button").nth(1).click();
+    await page.locator('#shara2e7ShapeList li:nth-child(2) button[aria-pressed="true"]').waitFor();
+    await page.locator(box).waitFor();
+    const canvas = await wholePage(page);
+    const at = (await page.locator(box).boundingBox())!;
+    const rev = await num(page, "#shara2e7Editor", "data-deck-rev");
+    await dragBy(page, box, 0, canvas.y + canvas.height * 0.7 - at.y - at.height / 2);
+    await page.waitForFunction(
+      was => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) > was, rev);
+  }
+
+  test(name + " a word composed in a shape while another one is pressed stays in its own text", async t => {
+    const { page, errors } = await openNotes(t);
+    await addSecondBox(page);
+    await aWordFinishedLateStaysInItsText(page, "#shara2e7ShapeList button", "#shara2e7SelectionOverlay");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " text the deck cannot take stays, with its shape, until it is shortened or dropped", async t => {
+    const { page, errors } = await openNotes(t);
+    await addSecondBox(page);
+    const shape = (i: number) => page.locator("#shara2e7ShapeList button").nth(i);
+    const chosen = (i: number) =>
+      page.locator(`#shara2e7ShapeList li:nth-child(${i + 1}) button[aria-pressed="true"]`).waitFor();
+    const text = page.locator("#sceneText");
+    const names = () => page.locator("#shara2e7ShapeList bdi").allTextContents();
+    const before = await names();
+    const long = Array.from({ length: 600 }, (_, i) => "line " + i).join("\n");
+
+    // Another shape is chosen before the deck has answered.
+    await shape(0).click();
+    await chosen(0);
+    await openText(page);
+    const release = await holdWorker(page);
+    await text.fill(long);
+    await shape(1).click();
+    await chosen(1);
+    await release();
+    await chosen(0);
+    await text.waitFor();
+    assert.equal(await text.inputValue(), long);
+    await page.getByText(/could not take this text/).first().waitFor({ state: "attached" });
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    // It stays chosen, and in sight, whatever is pressed.
+    await shape(1).click();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await chosen(0);
+    assert.equal(await text.inputValue(), long);
+    assert.ok(await text.isVisible());
+    assert.deepEqual(await names(), before, "nothing of it reached the deck");
+
+    // Undo drops it, and only it.
+    await page.locator("#shara2e7Undo:enabled").click();
+    await text.waitFor({ state: "hidden" });
+    await shape(1).click();
+    await chosen(1);
+    assert.deepEqual(await names(), before);
+
+    // Shortened, it is taken.
+    await shape(0).click();
+    await chosen(0);
+    await openText(page);
+    await text.fill(long);
+    await text.fill("short");
+    await shape(0).getByText("short", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await text.waitFor({ state: "hidden" });
+    await shape(1).click();
+    await chosen(1);
+    assert.deepEqual(await names(), ["short", before[1]]);
     assert.deepEqual(errors, []);
   });
 

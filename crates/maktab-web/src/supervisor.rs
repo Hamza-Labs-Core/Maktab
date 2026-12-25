@@ -881,6 +881,7 @@ impl WorkerSupervisor {
             });
         }
         self.invalidate(out);
+        self.drafts.extend(self.queued.drain(..));
         self.drop_waiting_export(out, WebErrorCode::Trap);
         self.stage = Stage::Failed;
         self.recovering = false;
@@ -889,6 +890,8 @@ impl WorkerSupervisor {
 
     /// Forget everything tied to the current generation. In-flight and queued edits
     /// become pending drafts, because their acknowledgement can no longer arrive.
+    /// Typing on a slide or diagram stays queued and is sent again by itself: each edit
+    /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
         for pending in std::mem::take(&mut self.pending).into_values() {
             if let Pending::Export(_) = pending {
@@ -897,9 +900,12 @@ impl WorkerSupervisor {
         }
         if let Some(edit) = self.in_flight.take() {
             self.journal.release(edit.reserved);
-            self.drafts.push(edit.op);
+            self.queued.push_front(edit.op);
         }
-        self.drafts.extend(self.queued.drain(..));
+        let typed = |op: &Op| matches!(op.command, Command::SceneOp(SceneOp::Type(_)));
+        if !self.queued.iter().all(typed) {
+            self.drafts.extend(self.queued.drain(..));
+        }
         self.ledger.abandon();
         self.tiles.clear();
         self.painting = false;
@@ -1020,6 +1026,7 @@ impl WorkerSupervisor {
             });
         }
         self.invalidate(&mut out);
+        self.queued.clear();
         self.export_waiting = None;
         self.stage = Stage::Idle;
         self.source = None;
@@ -1043,15 +1050,13 @@ impl WorkerSupervisor {
     /// copy taken while edits are not syncing would silently miss what the user sees.
     pub fn recovery_copy_with(&self, unsent: Option<TextEdit>) -> Option<Vec<u8>> {
         let source = self.source.as_ref()?;
-        let Some(edit) = unsent else {
-            return Some(recovery_bundle(source, &self.journal, &self.drafts));
-        };
         let mut pending = self.drafts.clone();
-        pending.push(Op {
-            // The identifier the edit would get if it were sent next.
+        pending.extend(self.queued.iter().cloned());
+        // The identifier the edit would get if it were sent next.
+        pending.extend(unsent.map(|edit| Op {
             id: self.op_id(self.next_op + 1),
             command: Command::Text(edit),
-        });
+        }));
         Some(recovery_bundle(source, &self.journal, &pending))
     }
 
@@ -1416,7 +1421,11 @@ impl WorkerSupervisor {
         &mut self,
         format: LocalFormat,
     ) -> Result<Vec<HostAction>, WebErrorCode> {
-        if self.stage == Stage::Ready && !self.is_idle() {
+        if !self.drafts.is_empty() {
+            // The file would miss the edits that a fault held back.
+            return Err(WebErrorCode::Conflict);
+        }
+        if (self.stage == Stage::Ready || self.recovering) && !self.is_idle() {
             self.export_waiting = Some(format);
             return Ok(Vec::new());
         }
@@ -1942,13 +1951,14 @@ impl WorkerSupervisor {
                     self.fail(&mut out, Fault::Decode);
                     return out;
                 }
-                self.journal.commit(
+                self.journal.record(
                     edit.reserved,
                     Entry {
                         op: edit.op,
                         next,
                         fingerprint: patch.fingerprint,
                     },
+                    self.fingerprint,
                 );
                 self.rev = next;
                 self.fingerprint = patch.fingerprint;

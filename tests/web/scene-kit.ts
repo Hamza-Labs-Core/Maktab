@@ -20,6 +20,13 @@ export async function waitNum(page: Page, selector: string, attr: string, value:
   });
 }
 
+/** Scroll until the drawn page is on the screen, and tell where it is. */
+export async function wholePage(page: Page) {
+  const canvas = page.locator("#engineCanvas");
+  await canvas.evaluate(el => el.scrollIntoView({ block: "center" }));
+  return (await canvas.boundingBox())!;
+}
+
 /** Drag from the middle of `selector` by CSS pixels, holding `keys`. */
 export async function dragBy(
   page: Page,
@@ -322,13 +329,21 @@ async function saveAndClose(page: Page, press: () => Promise<unknown>): Promise<
 }
 
 /** Hold every message to the worker, in order, until the returned function sends them. */
-async function holdWorker(page: Page): Promise<() => Promise<number>> {
+export async function holdWorker(page: Page): Promise<() => Promise<number>> {
   await page.evaluate(() => {
     const post = Worker.prototype.postMessage;
     const held: Array<() => void> = [];
+    let last: Worker | undefined;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      last = this;
       held.push(() => (post as (...a: unknown[]) => void).apply(this, args));
     } as typeof post;
+    // The worker breaks instead, with everything that was on its way to it.
+    (window as unknown as { __break: () => number }).__break = () => {
+      Worker.prototype.postMessage = post;
+      last?.dispatchEvent(new Event("error", { cancelable: true }));
+      return held.length;
+    };
     (window as unknown as { __release: () => number }).__release = () => {
       Worker.prototype.postMessage = post;
       held.forEach(send => send());
@@ -367,4 +382,72 @@ export async function slowTextIsSavedAfterStay(page: Page, load: (file?: Buffer)
   await load(file);
   await openText(page);
   assert.equal(await page.locator("#sceneText").inputValue(), before + words, "the file has the late text");
+}
+
+/**
+ * The worker breaks before the typed text is confirmed. The file is marked unsaved all the
+ * time, the text is sent again to the new worker, and the saved file has it.
+ */
+export async function typedTextOutlivesAFault(page: Page, load: (file?: Buffer) => Promise<void>, list: string) {
+  const words = " after the fault";
+  await openText(page);
+  const before = await page.locator("#sceneText").inputValue();
+  await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+  await holdWorker(page);
+  await page.keyboard.type(words);
+  await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+  const lost = await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+  assert.ok(lost > 0, "the text was on its way");
+  assert.equal(await page.locator("#modeChip.dirty").count(), 1, "still not saved");
+  await page.locator(list).first().getByText(words.trim()).waitFor();
+  assert.equal(await page.locator("#sceneText").inputValue(), before + words);
+  await load(await saveAndClose(page, () => page.locator("#btnSaveTop").click()));
+  await openText(page);
+  assert.equal(await page.locator("#sceneText").inputValue(), before + words, "the file has it");
+}
+
+/**
+ * A word is still being composed in the first entry of `list` when the second one is
+ * pressed on the page. The input method finishes it before the field has lost the focus,
+ * right after, or later. The word belongs to the first text and the second stays the same.
+ */
+export async function aWordFinishedLateStaysInItsText(page: Page, list: string, box: string) {
+  const entry = (i: number) => page.locator(list).nth(i);
+  const canvas = () => wholePage(page);
+  const chosen = (i: number) => page.waitForFunction(
+    ([sel, at]) => document.querySelectorAll(sel as string)[at as number]?.getAttribute("aria-pressed") === "true",
+    [list, i] as const,
+  );
+  await entry(1).click();
+  await chosen(1);
+  await page.locator(box).waitFor();
+  const from = await canvas();
+  const on = (await page.locator(box).boundingBox())!;
+  const [dx, dy] = [on.x + on.width / 2 - from.x, on.y + on.height / 2 - from.y];
+  const other = await (await openText(page)).inputValue();
+  await page.keyboard.press("Escape");
+
+  for (const [when, word] of [["before", "مرحبا"], ["after", "ルート"], ["later", "سلام"]] as const) {
+    await entry(0).click();
+    await chosen(0);
+    const text = await openText(page);
+    await text.evaluate((el, [when, word]) => {
+      const area = el as HTMLTextAreaElement;
+      const end = () => area.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: word }));
+      if (when === "later") area.addEventListener("blur", () => setTimeout(end, 0), { once: true });
+      else area.addEventListener("blur", end, { once: true, capture: when === "before" });
+      area.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+      area.value = word!;
+      area.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    }, [when, word] as const);
+    const at = await canvas();
+    await page.mouse.click(at.x + dx, at.y + dy);
+    await chosen(1);
+    await entry(0).getByText(word, { exact: true }).waitFor();
+    // What the second text holds here and in the document.
+    assert.equal(await (await openText(page)).inputValue(), other, `finished ${when} the blur`);
+    await page.keyboard.press("Escape");
+    await page.locator("#sceneText").waitFor({ state: "hidden" });
+    assert.equal(await entry(1).locator("bdi").textContent(), other, `finished ${when} the blur`);
+  }
 }
