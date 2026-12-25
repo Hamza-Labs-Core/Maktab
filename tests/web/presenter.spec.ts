@@ -935,8 +935,9 @@ for (const engine of [chromium, firefox, webkit]) {
     const shape = page.locator("#shara2e7ShapeList button").first();
     const text = page.locator("#sceneText");
     const old = (await shape.locator("bdi").textContent()) ?? "";
-    // No text is typed in the panel. The lists of colors are the only other fields there.
-    const fields = '#shara2e7ShapesPanel input:not([type="color"]), #shara2e7ShapesPanel textarea';
+    // No text is typed in the panel. The lists of colors and the width of an outline are the
+    // only other fields there.
+    const fields = '#shara2e7ShapesPanel input:not([type="color"], #shapeLineWidth), #shara2e7ShapesPanel textarea';
     assert.equal(await page.locator(fields).count(), 0);
     await page.locator(box).waitFor();
     const at = (await page.locator(box).boundingBox())!;
