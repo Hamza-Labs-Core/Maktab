@@ -4,6 +4,14 @@ on:
   pull_request:
   push:
     branches: [main]
+  # engines.yml starts these checks for a new engine version.
+  workflow_dispatch:
+
+# On the branches of engines.yml, the checks of a commit that was replaced stop. Everywhere
+# else each run has a group of its own and runs to its end.
+concurrency:
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/automation/engine-') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/automation/engine-') }}
 
 permissions:
   contents: read
@@ -136,6 +144,8 @@ jobs:
           done
       - name: Build the five independent engine workers
         run: node scripts/web/build-workers.mjs target/worker-bindgen
+      - name: Show which engines were built
+        run: python3 -B scripts/ci/engines.py built
       # The public Base pack is built from the fonts nosos-text ships, pinned by commit
       # in Cargo.toml and by SHA-256 in build-pack.ts, so web and native lay out with one set.
       - name: Fetch the pinned public document fonts
