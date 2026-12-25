@@ -32,8 +32,10 @@ maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }
 tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
-wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
+# Without `write-text`: the web only shows, orders and turns pages, so the engine needs no font
+# to write with. CI checks that it stays out.
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "f97f45b235cc7a7f78dccdd2f69bee2dc5ad0fe1", default-features = false, optional = true }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "f97f45b235cc7a7f78dccdd2f69bee2dc5ad0fe1", default-features = false, optional = true }
 # A line stays between the engines, so that two of them can move at the same time.
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "0ee37d1da02e76403c2f18bbf5cce1684baffc96", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
