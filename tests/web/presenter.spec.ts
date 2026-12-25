@@ -31,7 +31,7 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
   textStaysInSight, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -192,20 +192,25 @@ for (const engine of [chromium, firefox, webkit]) {
     const browser = await engine.launch();
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
-    await app.page.locator("#fileInput").setInputFiles({
-      name: "notes.pptx",
-      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-      buffer: notesPptx,
-    });
-    await app.page.locator("#shara2e7BeginEdit").click();
     const open = '#shara2e7Editor[data-deck-slides="3"][data-deck-editing="true"]';
-    await app.page.locator(open).waitFor();
-    // Only setup here: the keyboard opens the list wherever the summary is on screen.
-    await app.page.locator("#slideObjectsTitle").press("Enter");
-    await app.page.locator("#slideObjects[open]").waitFor();
-    await app.page.locator("#shara2e7ShapeList button").first().click();
-    await app.page.locator("#shara2e7EditText:enabled").waitFor();
-    return { ...app, open };
+    const load = async (buffer: Buffer = notesPptx) => {
+      await app.page.locator("#fileInput").setInputFiles({
+        name: "notes.pptx",
+        mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        buffer,
+      });
+      await app.page.locator("#shara2e7BeginEdit").click();
+      await app.page.locator(open).waitFor();
+      // Only setup here: the keyboard opens the list wherever the summary is on screen.
+      if (!(await app.page.locator("#slideObjects[open]").count())) {
+        await app.page.locator("#slideObjectsTitle").press("Enter");
+      }
+      await app.page.locator("#slideObjects[open]").waitFor();
+      await app.page.locator("#shara2e7ShapeList button").first().click();
+      await app.page.locator("#shara2e7EditText:enabled").waitFor();
+    };
+    await load();
+    return { ...app, open, load };
   }
 
   test(name + " Shara2e7 editor & presenter: notes privacy, PowerPoint keys, reconnect, popup-close, fullscreen denial, pointer parity, save/reopen and crash recovery", async t => {
@@ -890,6 +895,12 @@ for (const engine of [chromium, firefox, webkit]) {
     const [popup] = await Promise.all([context.waitForEvent("page"), page.locator("#shara2e7PresentBtn").click()]);
     await page.locator("#presenterNotes").getByText("said last").waitFor();
     await popup.close();
+  });
+
+  test(name + " a deck closed right after typing asks, and keeps or drops the text as told", async t => {
+    const { page, errors, load } = await openNotes(t);
+    await closingAsksAboutTypedText(page, load);
+    assert.deepEqual(errors, []);
   });
 
   test(name + " an edited deck asks before it is closed or replaced; a key on a selected shape types its text", async t => {

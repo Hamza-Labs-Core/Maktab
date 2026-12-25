@@ -27,7 +27,7 @@ import {
 import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
   textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -197,14 +197,17 @@ for (const engine of [chromium, firefox, webkit]) {
     const browser = await engine.launch();
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
-    await app.page.locator("#fileInput").setInputFiles({
-      name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
-    });
     const open = '#rosoomEditor[data-rosoom-nodes="2"]';
-    await app.page.locator(open).waitFor();
-    await app.page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
-    await app.page.locator("#rosoomEditText:enabled").waitFor();
-    return { ...app, open };
+    const load = async (buffer: Buffer = portsDrawio) => {
+      await app.page.locator("#fileInput").setInputFiles({
+        name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer,
+      });
+      await app.page.locator(open).waitFor();
+      await app.page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+      await app.page.locator("#rosoomEditText:enabled").waitFor();
+    };
+    await load();
+    return { ...app, open, load };
   }
 
   test(name + " Rosoom editor: ports.drawio edit/connect/Arabic IME/undo, save/reopen, SVG security, RTL and RGBA", async t => {
@@ -664,6 +667,12 @@ for (const engine of [chromium, firefox, webkit]) {
       page.locator("#btnSaveTop").click(),
     ]);
     assert.match((await readDownload(saved)).toString("utf8"), /on the line/);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a diagram closed right after typing asks, and keeps or drops the text as told", async t => {
+    const { page, errors, load } = await openPorts(t);
+    await closingAsksAboutTypedText(page, load);
     assert.deepEqual(errors, []);
   });
 

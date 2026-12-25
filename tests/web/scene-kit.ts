@@ -248,3 +248,55 @@ export async function titleKeepsItsStart(page: Page, name: string, extension: st
     await page.waitForFunction(was => document.documentElement.lang !== was, lang);
   }
 }
+
+/**
+ * Type in the selected shape and close at once: the question comes every time. Discard
+ * closes and drops the text, Stay keeps it, and once it is saved nothing is asked.
+ * `load` opens the given file, or the original one, and selects the same shape.
+ */
+export async function closingAsksAboutTypedText(page: Page, load: (file?: Buffer) => Promise<void>) {
+  const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
+  const text = page.locator("#sceneText");
+  const typeAndClose = async (words: string) => {
+    await openText(page);
+    await page.keyboard.type(words);
+    await page.locator("#btnCloseDoc").click();
+    await dialog.waitFor({ timeout: 2_000 });
+  };
+  const closed = () => page.locator("#btnOpenTop:focus").waitFor();
+  const shown = async () => {
+    await openText(page);
+    const now = await text.inputValue();
+    await page.keyboard.press("Escape");
+    await text.waitFor({ state: "hidden" });
+    return now;
+  };
+  const before = await shown();
+
+  await typeAndClose(" gone");
+  await dialog.getByText("Discard edits", { exact: true }).click();
+  await closed();
+  await load();
+  assert.equal(await shown(), before, "discarded text is gone");
+
+  await typeAndClose(" kept");
+  await dialog.getByRole("button", { name: "Stay on current file", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await shown(), before + " kept");
+
+  await typeAndClose(" too");
+  await dialog.getByRole("button", { name: "Stay on current file", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator("#btnSaveTop").click(),
+  ]);
+  const chunks: Buffer[] = [];
+  for await (const chunk of await download.createReadStream()) chunks.push(Buffer.from(chunk));
+  await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+  await page.locator("#btnCloseDoc").click();
+  await closed();
+  assert.equal(await dialog.count(), 0, "saved text is not asked about");
+  await load(Buffer.concat(chunks));
+  assert.equal(await shown(), before + " kept too", "the saved file has all that was typed");
+}

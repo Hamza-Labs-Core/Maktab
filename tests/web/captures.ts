@@ -92,8 +92,10 @@ async function closeIfOpen(page: Page) {
   const close = page.locator("#btnCloseDoc");
   if (await close.isVisible().catch(() => false)) {
     await close.click();
-    const discard = page.locator("#btnDiscardClose");
-    if (await discard.isVisible().catch(() => false)) await discard.click();
+    // A changed document asks first; any other closes at once.
+    const discard = '[role="alertdialog"][aria-labelledby="dirtyTitle"] .btn-primary';
+    await page.locator(`${discard}:visible, #btnOpenMain:visible`).first().waitFor({ timeout: 15_000 });
+    if (await page.locator(discard).count()) await page.locator(discard).click();
     await page.locator("#btnOpenMain").waitFor({ timeout: 15_000 });
   }
 }
