@@ -9,6 +9,7 @@
 //! no-op exports.
 
 mod look;
+mod name;
 
 use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
@@ -28,6 +29,7 @@ use maktab_protocol::web::scene::{
     MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use name::name_of;
 use shara2e7_core::edit::{
     Anchor, DeckSession, ElementKind, Fit, KeptKind, ShapeKind, SlideAspect, SlideElement,
     SlideLayoutKind, TextAlign, TextFrame, TextParagraph, TextRun, Turn,
@@ -1192,6 +1194,7 @@ impl Shara2e7Session {
                     };
                     shapes.push(SlideShapeSummary {
                         id: el.id,
+                        name: text.trim().is_empty().then(|| name_of(el)),
                         bounds: SceneRect::new(el.bounds.x, el.bounds.y, el.bounds.w, el.bounds.h)?,
                         angle: SceneAngle::new(el.rotation_deg)?,
                         text,

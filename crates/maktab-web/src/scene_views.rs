@@ -19,6 +19,7 @@ use crate::scene::{
     TextDraft, DRAG_THRESHOLD_PX,
 };
 use crate::scene_format::{self, Format, Objects};
+use crate::shara2e7::names::{list_names, size_and_place, PlaceWords};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
     add_shape_on_slide, add_slide_after, delete_slide_if_allowed, move_slide_earlier,
@@ -30,8 +31,8 @@ use crate::worker_host::CANVAS_ID;
 use leptos::html::Div;
 use leptos::prelude::*;
 use maktab_protocol::web::scene::{
-    DiagramNodeKind, PortRef, PresentState, SceneFallbackReason, SceneOp, ScenePoint, ScenePort,
-    SceneRect, SceneTarget, SlideLayout, SlideShapeKind, TextSide, TextStand, TextStyle,
+    DiagramNodeKind, ObjectName, PortRef, PresentState, SceneFallbackReason, SceneOp, ScenePoint,
+    ScenePort, SceneRect, SceneTarget, SlideLayout, SlideShapeKind, TextSide, TextStand, TextStyle,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::cell::RefCell;
@@ -56,7 +57,11 @@ type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 type OutlineSig = Vec<(u64, bool, bool, bool, String)>;
 type SlideEntrySig = (u64, bool, bool, String);
 type SlidesSig = (Locale, bool, Option<u64>, Vec<SlideEntrySig>);
-type ShapesSig = (Locale, Option<u64>, Vec<(u64, bool, String, SceneRect)>);
+type ShapesSig = (
+    Locale,
+    Option<u64>,
+    Vec<(u64, bool, String, Option<ObjectName>, SceneRect)>,
+);
 
 #[derive(Default)]
 pub(crate) struct Listeners {
@@ -1503,15 +1508,14 @@ pub fn Shara2e7EditorView(
             let editing = st.is_editing_mode();
             if let Some(el) = by_id("slideSelection") {
                 let info = st.selected_shape_summary().map(|sh| {
-                    let r = sh.bounds;
-                    format!(
-                        "{} × {}  ·  X {} Y {}  ·  {}°",
-                        r.w(),
-                        r.h(),
-                        r.x(),
-                        r.y(),
-                        sh.angle.degrees()
-                    )
+                    strings.with(|s| {
+                        let words = PlaceWords {
+                            width: &s.shape_width,
+                            height: &s.shape_height,
+                            angle: &s.shape_angle,
+                        };
+                        size_and_place(sh, words)
+                    })
                 });
                 set_text(
                     &el,
@@ -1851,7 +1855,7 @@ pub fn Shara2e7EditorView(
                 st.selected_shape,
                 shapes
                     .iter()
-                    .map(|sh| (sh.id, sh.rtl, sh.text.clone(), sh.bounds))
+                    .map(|sh| (sh.id, sh.rtl, sh.text.clone(), sh.name.clone(), sh.bounds))
                     .collect::<Vec<_>>(),
             );
             if *shapes_sig.borrow() != sh_sig {
@@ -1861,14 +1865,9 @@ pub fn Shara2e7EditorView(
                     shape_listeners.update_value(|bag| {
                         bag.clear();
                         ul.set_text_content(None);
-                        for sh in shapes {
+                        let names = list_names(&shapes, loc == Locale::Ar);
+                        for (sh, label) in shapes.iter().zip(names) {
                             let is_sel = st.selected_shape == Some(sh.id);
-                            let label = if sh.text.is_empty() {
-                                let r = sh.bounds;
-                                format!("{} × {}  ·  X {} Y {}", r.w(), r.h(), r.x(), r.y())
-                            } else {
-                                sh.text
-                            };
                             let li = mk(
                                 &d,
                                 "li",
@@ -1880,6 +1879,7 @@ pub fn Shara2e7EditorView(
                                 "",
                             );
                             attr(&li, "data-shape-id", &sh.id.to_string());
+                            set_flag(&li, "data-no-text", sh.name.is_some());
                             let sid = sh.id;
                             let b = mk_btn(
                                 &d,

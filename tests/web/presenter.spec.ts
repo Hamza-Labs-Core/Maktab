@@ -51,6 +51,12 @@ const macrosFieldsPptx = readFileSync(new URL("./fixtures/macros-fields.pptx", i
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 /** Six objects: a picture, a gradient, a pattern and a color as fill, a thin outline, and text in two sizes. */
 const fillsPptx = readFileSync(new URL("./fixtures/fills.pptx", import.meta.url));
+/**
+ * Six objects: a rectangle with the outline of its style, one with that of its layout, a group
+ * of a rounded rectangle with the outline of its style and an ellipse with its own, a connector,
+ * and a rectangle with text, a style and an outline of its own.
+ */
+const outlinesPptx = readFileSync(new URL("./fixtures/styled-outlines.pptx", import.meta.url));
 
 /** `count` shapes on one slide, each filled with another photo of 3000 by 2000 pixels. */
 function photosPptx(count: number): Buffer {
@@ -2032,8 +2038,9 @@ for (const engine of [chromium, firefox, webkit]) {
         await pick(i);
         await page.locator("#shapeFillState").getByText(say[key], { exact: true }).waitFor();
       }
-      await page.locator("#shapeOutlineState").getByText(say.shapeOutlineThin, { exact: true }).waitFor();
-      assert.ok(await page.locator("#shapeOutline").isDisabled(), "a thin outline is left as it is");
+      // The shape with a thin outline is selected.
+      assert.equal(await page.locator("#shapeOutlineState").innerText(), "");
+      assert.ok(await page.locator("#shapeOutline").isEnabled(), "a thin outline takes a color");
     }
 
     // A color takes the place of the gradient, nothing takes the place of the picture, and
@@ -2066,6 +2073,104 @@ for (const engine of [chromium, firefox, webkit]) {
     await shows(page, "shapeSize", "20+");
     await page.locator("#shapeSizeSmaller").click();
     await shows(page, "shapeSize", "18+");
+    assert.deepEqual(errors, []);
+  });
+
+  /** The outline of the object `named` in the first slide of the file a save writes. */
+  async function savedOutline(page: Page, named: string): Promise<string> {
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    const xml = unzip(await readDownload(file)).get("ppt/slides/slide1.xml")!.toString();
+    const at = xml.indexOf(`name="${named}"`);
+    assert.ok(at > 0, named);
+    return xml.slice(at, xml.indexOf("</p:sp>", at)).match(/<a:ln[ >][^]*?<\/a:ln>/)?.[0] ?? "";
+  }
+  const pickShape = async (page: Page, i: number) => {
+    await page.locator(SCENE.list).nth(i).click();
+    await page.locator(`#shara2e7ShapeList li:nth-child(${i + 1}) button[aria-pressed="true"]`).waitFor();
+  };
+  const inLanguage = async (page: Page, lang: "ar" | "en") => {
+    await page.evaluate(() => document.documentElement.lang) === lang
+      || await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+    await page.locator(`html[lang="${lang}"]`).waitFor();
+  };
+
+  test(name + " a new color of an outline keeps everything else of it in the saved file, in both languages", async t => {
+    const { page, errors } = await openNotes(t, fillsPptx);
+    const undone = async (id: string, rev: number, value: string) => {
+      await page.locator(`#${id}:enabled`).click();
+      await isRev(page, rev);
+      await shows(page, "shapeOutline", value);
+    };
+    for (const lang of ["ar", "en"] as const) {
+      await inLanguage(page, lang);
+      // [which, its name in the file, its width as saved]
+      for (const [i, named, width] of [[4, "None", "3175"], [3, "Plain", "38100"]] as const) {
+        await pickShape(page, i);
+        await shows(page, "shapeOutline", "#2563eb");
+        const was = await savedOutline(page, named);
+        assert.ok(was.includes(`w="${width}"`) && was.includes('schemeClr val="accent1"') && was.includes("prstDash"), was);
+        const wanted = was.replace('schemeClr val="accent1"', 'srgbClr val="C80028"');
+        const rev = await deckRev(page);
+        await page.locator("#shapeOutline").fill("#c80028");
+        await page.locator("#shapeOutline").dispatchEvent("change");
+        await isRev(page, rev + 1);
+        await shows(page, "shapeOutline", "#c80028");
+        assert.equal(await savedOutline(page, named), wanted);
+        await undone("shara2e7Undo", rev + 2, "#2563eb");
+        assert.equal(await savedOutline(page, named), was);
+        await undone("shara2e7Redo", rev + 3, "#c80028");
+        assert.equal(await savedOutline(page, named), wanted);
+        await undone("shara2e7Undo", rev + 4, "#2563eb");
+      }
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the size and the place of a shape are short, named and in order, and a shape without text has a name, in both languages", async t => {
+    const { page, errors } = await openNotes(t, outlinesPptx);
+    const plain = (text: string) => text.replace(/[\u2066-\u2069]/g, "").replace(/\u00a0/g, " ");
+    // Where each of `parts` is in the element, and on how many lines.
+    const places = (selector: string, parts: string[]) => page.locator(selector).evaluate((el, parts) => {
+      const text = el.firstChild as Text;
+      let from = 0;
+      return parts.map(part => {
+        const at = text.data.indexOf(part, from);
+        if (at < 0) throw new Error(`${part} is not in ${text.data}`);
+        from = at + part.length;
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, from);
+        const boxes = [...range.getClientRects()].filter(box => box.width > 0);
+        const top = Math.min(...boxes.map(box => box.top));
+        return { x: Math.min(...boxes.map(box => box.left)), lines: boxes.filter(box => box.top > top + 8).length + 1 };
+      });
+    }, parts);
+    for (const [lang, names, words] of [
+      ["ar", ["مستطيل 260 × 150", "مستطيل 260 × 150.3", "مستطيل مستدير الزوايا", "شكل بيضاوي", "Straight Connector 6", "Own"],
+        ["العرض", "الارتفاع", "الزاوية"]],
+      ["en", ["Rectangle 260 × 150", "Rectangle 260 × 150.3", "Rounded rectangle", "Ellipse", "Straight Connector 6", "Own"],
+        ["Width", "Height", "Angle"]],
+    ] as const) {
+      await inLanguage(page, lang);
+      await page.locator("#shara2e7ShapeList").getByText(names[2], { exact: true }).waitFor();
+      assert.deepEqual((await page.locator("#shara2e7ShapeList bdi").allTextContents()).map(plain), names);
+      await pickShape(page, 1);
+      const [width, height, angle] = words;
+      await page.waitForFunction(
+        want => document.getElementById("slideSelection")?.textContent?.replace(/[\u2066-\u2069]/g, "").replace(/\u00a0/g, " ") === want,
+        `${width} 260 · ${height} 150.3\nX 360 · Y 60\n${angle} 0°`);
+      // The width stands left of the height in the list, in both directions of the page.
+      const [w, h] = await places("#shara2e7ShapeList li:nth-child(2) bdi", ["260", "150.3"]);
+      assert.ok(w!.x < h!.x, `${lang}: ${w!.x} ${h!.x}`);
+      // A name and its value are on one line, and the name comes first in its direction.
+      const info = await page.locator("#slideSelection").evaluate(el => el.textContent!.match(/\u2068[^]*?\u2069\u2069/g)!);
+      assert.equal(info.length, 5);
+      for (const [n, at] of (await places("#slideSelection", info)).entries()) assert.equal(at.lines, 1, info[n]);
+      const [label, value] = await places("#slideSelection", [width, "260"]);
+      assert.ok(lang === "ar" ? label!.x > value!.x : label!.x < value!.x, `${lang}: ${label!.x} ${value!.x}`);
+      const [x, at] = await places("#slideSelection", ["X", "360"]);
+      assert.ok(x!.x < at!.x, `${lang}: ${x!.x} ${at!.x}`);
+    }
     assert.deepEqual(errors, []);
   });
 

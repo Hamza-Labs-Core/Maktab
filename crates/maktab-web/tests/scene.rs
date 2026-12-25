@@ -406,6 +406,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
             editable: true,
             line: None,
             look: None,
+            name: None,
         }],
     };
 
@@ -1641,6 +1642,7 @@ fn detail(id: u64, texts: [&str; 2], notes: &str) -> SlideDetail {
         editable: true,
         line: None,
         look: None,
+        name: None,
     };
     SlideDetail {
         id,

@@ -831,10 +831,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
         // A value that is being typed is left alone, also when an object without a look is
         // selected: its shape gets it when it is done.
         let typing = el.has_attribute(BEGUN);
-        let thin = look.is_some_and(|look| !look.outline_takes_color());
-        let off = look.is_none()
-            || (field == Field::Fill && is_line)
-            || (field == Field::Outline && thin);
+        let off = look.is_none() || (field == Field::Fill && is_line);
         set_flag(&el, "disabled", off && !typing);
         if field.is_list() && !typing {
             slide_fonts(d, &el, field == Field::ArabicFont, look, s);
@@ -850,13 +847,11 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
                     None => &s.shape_none,
                 },
                 (Field::Outline, Some(look)) if look.outline.is_none() => &s.shape_none,
-                (Field::Outline, Some(_)) if thin => &s.shape_outline_thin,
                 _ => "",
             };
             set_text(&state, words);
             // The colour a list of colours starts from is not one the shape has.
-            let unset = !words.is_empty() && !(field == Field::Outline && thin);
-            set_flag(&el, "data-unset", unset);
+            set_flag(&el, "data-unset", !words.is_empty());
         }
         if !typing {
             let value = look.map(|look| field.value(look));

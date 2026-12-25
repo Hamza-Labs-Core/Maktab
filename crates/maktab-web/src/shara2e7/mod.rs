@@ -3,6 +3,7 @@
 
 pub mod audience;
 pub mod format;
+pub mod names;
 pub mod picture;
 pub mod presenter;
 pub mod slides;

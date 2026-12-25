@@ -1349,6 +1349,27 @@ pub struct DiagramSummary {
     pub pages: Vec<DiagramPageSummary>,
 }
 
+/// What an object of a slide is, in the two languages of the page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObjectName {
+    pub en: String,
+    pub ar: String,
+}
+
+impl ObjectName {
+    fn write(&self, w: &mut Writer) {
+        w.str(&self.en);
+        w.str(&self.ar);
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(Self {
+            en: r.string(MAX_SCENE_NAME_BYTES)?,
+            ar: r.string(MAX_SCENE_NAME_BYTES)?,
+        })
+    }
+}
+
 /// Summary of one shape on a Shara2e7 slide.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SlideShapeSummary {
@@ -1363,6 +1384,8 @@ pub struct SlideShapeSummary {
     pub line: Option<bool>,
     /// How it looks, when that can be changed.
     pub look: Option<Look>,
+    /// What to call it, when it has no text that does.
+    pub name: Option<ObjectName>,
 }
 
 /// `point` is no further than `reach` from the line between `a` and `b`.
@@ -1558,6 +1581,7 @@ impl SceneReply {
                     w.bool(shape.editable);
                     write_opt_bool(w, shape.line);
                     write_option(w, shape.look.as_ref(), |w, look| look.write(w));
+                    write_option(w, shape.name.as_ref(), |w, name| name.write(w));
                 }
             }
         }
@@ -1744,6 +1768,7 @@ impl SceneReply {
                         editable: r.bool()?,
                         line: read_opt_bool(r)?,
                         look: read_option(r, Look::read)?,
+                        name: read_option(r, ObjectName::read)?,
                     });
                 }
                 Self::SlideDetail(SlideDetail {
@@ -2271,6 +2296,10 @@ mod tests {
             editable: true,
             line: None,
             look,
+            name: Some(ObjectName {
+                en: "Rectangle".into(),
+                ar: "مستطيل".into(),
+            }),
         };
         let reply = Reply::Scene(SceneReply::SlideDetail(SlideDetail {
             id: 1,
@@ -2279,7 +2308,14 @@ mod tests {
             title: String::new(),
             rtl: false,
             notes: String::new(),
-            shapes: vec![shape(Some(look)), shape(None), shape(Some(now))],
+            shapes: vec![
+                shape(Some(look)),
+                shape(None),
+                SlideShapeSummary {
+                    name: None,
+                    ..shape(Some(now))
+                },
+            ],
         }));
         assert_eq!(roundtrip_reply(reply.clone()), reply);
     }

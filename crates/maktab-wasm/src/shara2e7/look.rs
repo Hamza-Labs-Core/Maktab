@@ -415,13 +415,7 @@ pub(crate) fn format_shape(
             let fill = plain_fill(session, idx, el, *color, *fill)?;
             Some((fill, *stroke))
         }
-        LookChange::Outline(color) => {
-            let look = look_of(el, new_text_pt, &Fills::default());
-            if color.is_some() && !look.is_some_and(|look| look.outline_takes_color()) {
-                return Err(WebErrorCode::Unsupported);
-            }
-            Some((*fill, outlined(*color, *stroke)))
-        }
+        LookChange::Outline(color) => Some((*fill, outlined(*color, *stroke))),
         _ => None,
     };
     if let Some((fill, outline)) = paint {

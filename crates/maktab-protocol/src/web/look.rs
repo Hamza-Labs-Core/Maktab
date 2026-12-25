@@ -16,9 +16,6 @@ pub const MAX_FONT_NAME_BYTES: usize = 128;
 pub const TEXT_SIZES: RangeInclusive<u32> = 40..=4_000;
 /// What one step makes text larger or smaller by, in tenths of a point, as on the desktop.
 pub const SIZE_STEP: u32 = 20;
-/// The engine reads every outline at least this wide, in hundredths of a point, and writes
-/// that width along with a colour. So it cannot colour one that may be thinner in the file.
-pub const THIN_OUTLINE: u32 = 38;
 
 /// Widths of a line in a diagram, in hundredths of the unit draw.io shows.
 pub const LINE_WIDTHS: RangeInclusive<u32> = 10..=6_400;
@@ -516,11 +513,6 @@ impl Look {
     pub fn changes_with(&self, change: &LookChange) -> bool {
         // The smallest text may be at the end already while the rest is not.
         self.sizes && matches!(change, LookChange::SizeStep(_)) || self.with(change) != *self
-    }
-
-    /// The outline can get another colour and stay as wide as it is in the file.
-    pub fn outline_takes_color(&self) -> bool {
-        self.outline.is_none() || self.outline_width > THIN_OUTLINE
     }
 
     pub(crate) fn write(&self, w: &mut Writer) {
