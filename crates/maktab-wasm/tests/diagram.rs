@@ -10,8 +10,8 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
-    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TypeJoin,
-    TypedText,
+    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TextSide,
+    TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -968,4 +968,173 @@ fn a_visit_joined_in_the_log_replays_to_the_same_diagram() {
         assert_eq!(fingerprint(joined.apply(id, op)), state);
         assert_eq!(joined.inspect().pages[0].nodes[0].label, label);
     }
+}
+
+/// What a file of draw.io can have and the shell has no tools for: a formatted label, a
+/// placeholder, a shape nobody knows, a connector that starts anywhere, and a background.
+fn rich_diagram() -> RosoomHarness {
+    let cells = r#"
+        <mxCell id="a" value="&lt;b&gt;Bold&lt;/b&gt; plain" style="html=1;align=left;verticalAlign=top;spacingLeft=20;" vertex="1" parent="1"><mxGeometry x="40" y="40" width="160" height="60" as="geometry"/></mxCell>
+        <object id="b" label="By %owner%" placeholders="1" owner="Maha"><mxCell style="html=0;" vertex="1" parent="1"><mxGeometry x="40" y="160" width="160" height="60" as="geometry"/></mxCell></object>
+        <mxCell id="c" value="Known" style="shape=vendor.thing;" vertex="1" parent="1"><mxGeometry x="260" y="40" width="100" height="60" as="geometry"/></mxCell>
+        <mxCell id="d" value="Fixed" style="locked=1;" vertex="1" parent="1"><mxGeometry x="260" y="160" width="100" height="60" as="geometry"/></mxCell>
+        <mxCell id="e" value="" style="exitX=0.25;exitY=1;exitDx=0;exitDy=0;" edge="1" parent="1" source="a" target="b"><mxGeometry relative="1" as="geometry"/></mxCell>"#;
+    let model = model(cells).replacen("<mxGraphModel", "<mxGraphModel background=\"#FF0000\"", 1);
+    let xml = format!(r#"<mxfile><diagram name="Rich">{model}</diagram></mxfile>"#);
+    let mut h = RosoomHarness::ready();
+    let opened = open_bytes(&mut h, xml.as_bytes());
+    assert!(matches!(opened, Reply::Opened(_)), "{opened:?}");
+    h
+}
+
+fn page_pixels(h: &mut RosoomHarness) -> Vec<u8> {
+    let view = Viewport {
+        x: 0,
+        y: 0,
+        w: 400,
+        h: 260,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 1,
+    };
+    let (Reply::Frame(meta), Payload::Bytes(pixels)) = h.send(Request::Paint(view), None) else {
+        panic!("the page is not drawn");
+    };
+    h.release(meta.lease);
+    pixels
+}
+
+fn label_style(h: &mut RosoomHarness, target: Option<SceneTarget>) -> Option<TextStyle> {
+    let (reply, _) = h.send(Request::Scene(SceneRequest::EditText(target)), None);
+    match reply {
+        Reply::Scene(SceneReply::TextStyle(style)) => style,
+        other => panic!("expected a style, got {other:?}"),
+    }
+}
+
+#[test]
+fn what_the_shell_has_no_tools_for_is_shown_and_kept() {
+    let mut h = rich_diagram();
+    let page = h.inspect().pages.remove(0);
+    let labels: Vec<&str> = page.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(labels, ["Bold plain", "By %owner%", "Known", "Fixed"]);
+    let locked: Vec<bool> = page.nodes.iter().map(|n| n.locked).collect();
+    assert_eq!(locked, [false, false, false, true]);
+    let on = |i: usize| SceneTarget::Node {
+        page: 0,
+        node: page.nodes[i].id,
+    };
+    // The nearest port the shell knows stands for the place a quarter along the side.
+    assert_eq!(
+        page.edges[0].from,
+        Some((page.nodes[0].id, ScenePort::South))
+    );
+    let whole = page_pixels(&mut h);
+    assert_eq!(whole[..4], [255, 0, 0, 255], "the background of the page");
+
+    // The caret stands where the label is, and only that label is left out.
+    let style = label_style(&mut h, Some(on(0))).expect("a style");
+    assert_eq!(style.side, TextSide::Left);
+    assert!(!style.middle, "at the top");
+    assert!(style.bounds.x() + style.inset.x() >= 60.0, "{style:?}");
+    assert!(page_pixels(&mut h) != whole);
+    // Without a label, a shape nobody knows shows its name. Not under the caret.
+    let style = label_style(&mut h, Some(on(2))).expect("a style");
+    assert!(style.middle);
+    let open = page_pixels(&mut h);
+    label_style(&mut h, None);
+    assert!(page_pixels(&mut h) == whole, "it is back");
+    let wipe = |text: &str| SceneOp::Label {
+        target: on(2),
+        text: text.into(),
+        rtl: None,
+    };
+    h.apply(1, wipe(" "));
+    assert!(page_pixels(&mut h) == open, "nothing of it is left");
+    h.apply(2, SceneOp::Undo);
+    h.apply(3, wipe(""));
+    assert!(page_pixels(&mut h) != open, "its name");
+    h.apply(4, SceneOp::Undo);
+
+    // Typing keeps the formatting beside it, the values and the exact end.
+    let typed = |i: usize, now: &str, text: &str| {
+        SceneOp::Type(TypedText {
+            place: TextPlace::On(on(i)),
+            base: text_sum(now),
+            start: now.len() as u32,
+            end: now.len() as u32,
+            text: text.into(),
+            rtl: None,
+            join: TypeJoin::New,
+            steps: 1,
+        })
+    };
+    for (id, op) in [
+        (5, typed(0, "Bold plain", " text")),
+        (6, typed(1, "By %owner%", "!")),
+    ] {
+        let reply = h.apply(id, op);
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    }
+    let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Drawio), None) else {
+        panic!("the diagram is not saved");
+    };
+    let saved = String::from_utf8(saved).unwrap();
+    for kept in [
+        "&lt;b&gt;Bold&lt;/b&gt; plain text",
+        "By %owner%!",
+        "owner=\"Maha\"",
+        "exitX=0.25",
+        "shape=vendor.thing",
+        "spacingLeft=20",
+        "background=\"#FF0000\"",
+        "locked=1",
+    ] {
+        assert!(saved.contains(kept), "{kept} is not in {saved}");
+    }
+}
+
+/// The formatting of a label depends on every change of its text, so a visit joined in
+/// the log has to end with the same formatting as its letters did one by one.
+#[test]
+fn a_visit_in_a_formatted_label_replays_to_the_same_diagram() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let (mut each, mut joined) = (rich_diagram(), rich_diagram());
+    let target = SceneTarget::Node {
+        page: 0,
+        node: each.inspect().pages[0].nodes[0].id,
+    };
+    let mut now = "Bold plain".to_owned();
+    let mut visit: Option<TypedText> = None;
+    let mut last = [0; 32];
+    for (i, (start, end, text)) in [(4, 4, "er"), (0, 1, ""), (0, 0, "C"), (3, 8, "x\ny")]
+        .into_iter()
+        .enumerate()
+    {
+        let edit = TypedText {
+            place: TextPlace::On(target),
+            base: text_sum(&now),
+            start,
+            end,
+            text: text.into(),
+            rtl: None,
+            join: if i == 0 { TypeJoin::New } else { TypeJoin::Run },
+            steps: 1,
+        };
+        now = edit.apply(&now).unwrap();
+        last = fingerprint(each.apply(1 + i as u8, SceneOp::Type(edit.clone())));
+        visit = Some(match visit {
+            Some(visit) => visit.then(&edit).expect("one run"),
+            None => edit,
+        });
+    }
+    let visit = SceneOp::Type(visit.unwrap());
+    assert_eq!(fingerprint(joined.apply(1, visit)), last);
+    for (id, op) in [(20, SceneOp::Undo), (21, SceneOp::Redo)] {
+        let state = fingerprint(each.apply(id, op.clone()));
+        assert_eq!(fingerprint(joined.apply(id, op)), state);
+    }
+    assert_eq!(joined.inspect().pages[0].nodes[0].label, now);
 }
