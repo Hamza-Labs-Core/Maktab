@@ -2797,6 +2797,33 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 #shara2e7SlideRail { grid-area: 3 / 1 / 5 / 2; }
 #shara2e7ShapesPanel { grid-area: 3 / 3; }
 #shara2e7ShapesPanel .scene-label-form { flex-wrap: nowrap; }
+/* The look of the selected object. Its text controls are on the toolbar. */
+.shape-look { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-block: 10px; }
+.shape-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.shape-row label { flex: 1 0 74px; font-size: 13px; color: var(--ink-secondary); }
+.shape-field {
+  height: 32px;
+  min-width: 0;
+  padding-inline: 6px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.shape-field:disabled { opacity: .5; }
+.shape-field option, .shape-field optgroup { background: var(--bg-card); color: var(--ink-primary); }
+select.shape-field { flex: 1 1 110px; max-width: 100%; }
+#shapeSize { width: 52px; text-align: center; }
+.shape-field[type="color"] { width: 40px; padding: 3px; cursor: pointer; }
+.shape-field[data-unset] { border-style: dashed; }
+.shape-state:empty { display: none; }
+.shape-state, .shape-note { font-size: 12px; color: var(--ink-secondary); }
+.shape-note { margin: 0; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.shape-note[hidden] { display: none; }
+#shara2e7Editor .icon-btn[aria-pressed="true"] { border-color: var(--accent-shara2e7); background: color-mix(in srgb, var(--accent-shara2e7) 18%, transparent); }
+#shara2e7Editor .icon-btn[aria-pressed="mixed"] { border-style: dashed; border-color: var(--accent-shara2e7); }
 #shara2e7NotesSection {
   grid-area: 4 / 2 / 5 / -1;
   display: flex;

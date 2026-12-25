@@ -30,6 +30,8 @@ pub mod regions;
 pub mod rosoom;
 pub mod scene;
 #[cfg(target_arch = "wasm32")]
+mod scene_format;
+#[cfg(target_arch = "wasm32")]
 pub mod scene_views;
 pub mod selection;
 pub mod session;

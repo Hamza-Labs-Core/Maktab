@@ -42,7 +42,9 @@ const commands = {
   shara2e7: "shara2e7PresentBtn shara2e7AddSlide shara2e7DuplicateSlide shara2e7ToggleHideSlide " +
     "shara2e7DeleteSlide shara2e7AddShape shara2e7NudgeRight shara2e7ResizeLarger shara2e7Rotate15 " +
     "shara2e7DeleteShape shara2e7Undo shara2e7Redo btnSaveTop shara2e7EditText " +
-    "shara2e7NotesInput",
+    "shara2e7NotesInput shapeSizeSmaller shapeSize shapeSizeLarger shapeBold shapeItalic shapeUnderline " +
+    "shapeFont shapeArabicFont shapeTextColor shapeAlignLeft shapeAlignCenter shapeAlignRight shapeJustify " +
+    "shapeFill shapeNoFill shapeOutline shapeNoOutline",
   nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
@@ -251,6 +253,14 @@ async function main() {
         // A shape without text is listed by its size and place: take the first that has text.
         await page.locator("#shara2e7ShapeList button").filter({ hasNotText: /^[\d.]+ × / }).first().click();
         await page.locator("#shara2e7EditText:enabled").waitFor();
+        // The look of the selected shape, with a font this page does not draw.
+        const font = await page.locator("#shapeFont").inputValue();
+        await page.locator("#shapeFont").selectOption("Georgia");
+        await page.locator("#shapeFontNote:visible").waitFor();
+        await page.screenshot({ path: join(outDir, `web-shara2e7-look-${tag}.png`) });
+        await page.locator("#shara2e7Undo:enabled").click();
+        await page.waitForFunction(
+          was => document.querySelector<HTMLSelectElement>("#shapeFont")?.value === was, font);
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-shara2e7-typing-${tag}.png`);
         // The pictures after this one show the deck as it was opened.
         await page.locator("#shara2e7Undo:enabled").click();

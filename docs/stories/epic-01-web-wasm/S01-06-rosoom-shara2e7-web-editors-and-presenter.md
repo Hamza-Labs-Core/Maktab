@@ -19,7 +19,7 @@
 Proposed Maktab paths are relative to the workspace root. Brace lists enumerate individual files.
 
 - `crates/maktab-web/src/{app,scene,session}.rs`, `crates/maktab-web/src/rosoom/{mod,outline,tools}.rs`, `crates/maktab-web/src/shara2e7/{mod,slides,presenter,audience}.rs`, `crates/maktab-web/locales/{ar,en}.json` and `crates/maktab-web/style.css`.
-- `crates/maktab-protocol/src/{web.rs,web/scene.rs}`, `crates/maktab-wasm/{Cargo.toml,src/lib.rs,src/rosoom.rs,src/shara2e7.rs}`.
+- `crates/maktab-protocol/src/{web.rs,web/scene.rs}`, `crates/maktab-wasm/{Cargo.toml,src/lib.rs,src/rosoom.rs,src/shara2e7/mod.rs}`.
 - `crates/maktab-wasm/tests/{diagram,slides}.rs` and `tests/web/{scene.spec.ts,presenter.spec.ts,fixtures/ports.drawio,fixtures/notes.pptx,fixtures/flattened.pptx}`.
 - Read-only contracts at `Rosoom@affa254` in `rosoom-core/src/{edit,write}.rs`, `rosoom-render/src/lib.rs` and `Shara2e7@4fdc092` in `core/src/{lib,edit,write}.rs` and `render/src/lib.rs`. S00-01 must align Shara2e7's older renderer dependency before integration.
 

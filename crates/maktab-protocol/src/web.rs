@@ -9,6 +9,7 @@ use alloc::format;
 use serde::{Deserialize, Serialize};
 
 pub mod frame;
+pub mod look;
 pub mod pack;
 pub mod patch;
 pub mod pdf;
