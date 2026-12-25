@@ -1271,3 +1271,147 @@ export async function aRefusedTextMovesWithItsShape(page: Page, scene: SceneUnde
   await page.locator(`#${scene.app}Undo:enabled`).click();
   await back(start);
 }
+
+/** The picture of the page the engine drew, once it is the same five times in a row. */
+async function keepPicture(page: Page, name: string) {
+  await page.evaluate(() => { (window as any).samePicture = { last: "", times: 0 }; });
+  await page.waitForFunction(name => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const seen = (window as any).samePicture as { last: string; times: number };
+    const now = `${canvas.width}x${canvas.height} ${canvas.toDataURL()}`;
+    seen.times = now === seen.last ? seen.times + 1 : 1;
+    seen.last = now;
+    if (seen.times < 5) return false;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    ((window as any).pictures ??= {})[name] = { w: canvas.width, h: canvas.height, data };
+    return true;
+  }, name, { polling: 100 });
+}
+
+/** How the picture is now, next to the one kept as `name`. The part around `box`, in parts
+ * of the picture, is left out: that is where the text changed. */
+async function besideKept(page: Page, name: string, box?: number[]) {
+  return page.evaluate(([name, box]) => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const [w, h] = [canvas.width, canvas.height];
+    const old = (window as any).pictures[name as string] as { w: number; h: number; data: Uint8ClampedArray };
+    const seen = { size: [w, h], was: [old.w, old.h], other: 0, inText: 0, first: null as number[] | null, colours: 0 };
+    if (w !== old.w || h !== old.h) return seen;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, w, h);
+    const [left, top, right, bottom] = (box as number[] | undefined) ?? [2, 2, 2, 2];
+    const colours = new Set<number>();
+    for (let i = 0; i < data.length; i += 4) {
+      const [x, y] = [(i / 4) % w, Math.floor(i / 4 / w)];
+      const same = [0, 1, 2, 3].every(c => data[i + c] === old.data[i + c]);
+      if (x >= left! * w && x <= right! * w && y >= top! * h && y <= bottom! * h) {
+        if (!same) seen.inText += 1;
+        continue;
+      }
+      colours.add((data[i]! << 16) | (data[i + 1]! << 8) | data[i + 2]!);
+      if (same) continue;
+      seen.other += 1;
+      seen.first ??= [x, y];
+    }
+    seen.colours = colours.size;
+    return seen;
+  }, [name, box] as const);
+}
+
+/** However typing ends, the page is drawn again in the size and place it had: nothing but
+ * the text is different. `empty` is a place on the page with nothing on it, in parts of the
+ * page. `sized` says how many pixels the picture has to have now. */
+export async function thePictureKeepsItsSize(
+  page: Page,
+  scene: { list: string; box: string; app: string },
+  empty: [number, number],
+  sized: () => Promise<number[]>,
+  zoom?: () => Promise<unknown>,
+) {
+  const select = async () => {
+    const first = page.locator(scene.list).first();
+    if (await first.getAttribute("aria-pressed") !== "true") await first.click();
+    await page.locator(scene.box).waitFor();
+  };
+  const type = async (how: string, leave: () => Promise<unknown>, enter = () => openText(page) as Promise<unknown>) => {
+    await select();
+    await wholePage(page);
+    await keepPicture(page, how);
+    const room = await page.evaluate(sel => {
+      const on = document.querySelector("#engineCanvas")!.getBoundingClientRect();
+      const at = document.querySelector(sel)!.getBoundingClientRect();
+      return [
+        (at.left - on.left - 20) / on.width, (at.top - on.top - 40) / on.height,
+        (at.right - on.left + 20) / on.width, (at.bottom - on.top + 70) / on.height,
+      ];
+    }, scene.box);
+    await enter();
+    await page.locator("#sceneText:focus").waitFor();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" abc");
+    await leave();
+    await page.locator("#sceneText").waitFor({ state: "hidden" });
+    // The copy of the field goes away once the page has the text.
+    await page.locator(".scene-text-left").waitFor({ state: "detached" });
+    // At once, and also when nothing more is drawn.
+    for (const when of ["at once", "later"]) {
+      const seen = await besideKept(page, how, room);
+      const said = `${how}, ${when}: ${JSON.stringify(seen)}`;
+      assert.deepEqual(seen.size, await sized(), said);
+      assert.equal(seen.other, 0, said);
+      assert.ok(seen.inText > 20, "the typed letters are there: " + said);
+      assert.ok(seen.colours > 2, "there is more on the page than the text: " + said);
+      await keepPicture(page, how + " after");
+    }
+  };
+  const escape = () => page.keyboard.press("Escape");
+
+  await type("Escape", escape, async () => {
+    const at = (await page.locator(scene.box).boundingBox())!;
+    await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
+  });
+  await type("Save", () => Promise.all([
+    page.waitForEvent("download"), page.locator("#btnSaveTop").click(),
+  ]));
+  await type("a click elsewhere", async () => {
+    const on = (await page.locator("#engineCanvas").boundingBox())!;
+    await page.mouse.click(on.x + on.width * empty[0], on.y + on.height * empty[1]);
+  });
+
+  // A window of another size, and back again.
+  const before = page.viewportSize()!;
+  await select();
+  await wholePage(page);
+  await keepPicture(page, "the window");
+  const resize = async (size: { width: number; height: number }) => {
+    await page.setViewportSize(size);
+    await twoFrames(page);
+    const want = await sized();
+    await page.waitForFunction(([w, h]) => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      return canvas.width === w && canvas.height === h;
+    }, want);
+  };
+  await resize({ width: before.width - 160, height: before.height - 60 });
+  await type("Escape in a smaller window", escape);
+  await page.locator(`#${scene.app}Undo:enabled`).click();
+  await resize(before);
+  await wholePage(page);
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const old = (window as any).pictures["the window"] as { w: number; h: number; data: Uint8ClampedArray };
+    if (canvas.width !== old.w || canvas.height !== old.h) return false;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, old.w, old.h);
+    return data.every((v, i) => v === old.data[i]);
+  }).catch(async cause => {
+    throw new Error("back in the first window: " + JSON.stringify(await besideKept(page, "the window")), { cause });
+  });
+
+  if (zoom) {
+    await zoom();
+    await type("Escape at another zoom", escape);
+  }
+  // The browser's own zoom: fewer and larger CSS pixels.
+  await page.evaluate(() => Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.25 }));
+  await resize({ width: before.width / 1.25, height: before.height / 1.25 });
+  await type("Escape with the browser zoomed in", escape);
+}
