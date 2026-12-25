@@ -47,7 +47,7 @@ enum Shara2e7Doc {
         slide_ids: Vec<u64>,
     },
     Editing {
-        session: DeckSession,
+        session: Box<DeckSession>,
         flattened: bool,
     },
 }
@@ -445,7 +445,10 @@ impl Shara2e7Session {
                     .unwrap_or(0)
                     .min(session.slide_count().saturating_sub(1));
                 self.active_slide = session.slide(active_idx).map_or(0, |s| s.id);
-                self.doc = Some(Shara2e7Doc::Editing { session, flattened });
+                self.doc = Some(Shara2e7Doc::Editing {
+                    session: Box::new(session),
+                    flattened,
+                });
                 self.rev = self.rev.saturating_add(1);
                 tracing::info!(
                     name: "scene.commit",
@@ -1238,7 +1241,7 @@ impl EngineSession for Shara2e7Session {
         self.dirty = false;
         self.truncated = false;
         self.doc = Some(Shara2e7Doc::Editing {
-            session,
+            session: Box::new(session),
             flattened: false,
         });
         tracing::info!(
