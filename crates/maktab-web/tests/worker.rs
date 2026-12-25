@@ -2390,12 +2390,15 @@ fn a_sheet_keeps_its_bold_font_for_a_new_worker_or_its_edits() {
     );
     let actions = rig.sup.start(DocSource::Blank { rtl: false });
     rig.run(actions);
-    rig.edit(Command::Sheet(SheetEdit {
-        sheet: 0,
-        row: 0,
-        col: 0,
-        input: "1234567890".into(),
-    }));
+    let number = |row| {
+        Command::Sheet(SheetEdit {
+            sheet: 0,
+            row,
+            col: 0,
+            input: "1234567890".into(),
+        })
+    };
+    rig.edit(number(0));
     assert_eq!(rig.sup.rev(), 1);
 
     // The font is no longer there to load. The bytes from before are used.
@@ -2403,7 +2406,9 @@ fn a_sheet_keeps_its_bold_font_for_a_new_worker_or_its_edits() {
     rig.fault(Fault::WorkerError);
     assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 1));
 
-    // The new worker does not take them. That is said, and nothing is lost.
+    // The next worker does not take them. That is said, and nothing is lost. Without an edit
+    // in between, a second crash would stop the document whatever the font does.
+    rig.edit(number(1));
     rig.weights = weights;
     rig.refuse_weights = true;
     rig.fault(Fault::WorkerError);
@@ -2411,5 +2416,5 @@ fn a_sheet_keeps_its_bold_font_for_a_new_worker_or_its_edits() {
     rig.refuse_weights = false;
     let actions = rig.sup.retry();
     rig.run(actions);
-    assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 1));
+    assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 2));
 }
