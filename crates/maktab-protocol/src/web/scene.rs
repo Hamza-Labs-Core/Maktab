@@ -2422,8 +2422,8 @@ mod tests {
                 pages: vec![DiagramPageSummary {
                     index: 0,
                     name: "x".into(),
-                    width_bits: 0,
-                    height_bits: 0,
+                    width_bits: 960.0f32.to_bits(),
+                    height_bits: 540.0f32.to_bits(),
                     nodes: vec![node(1, looks[0]), node(2, looks[1])],
                     edges: vec![DiagramEdgeSummary {
                         id: 3,
