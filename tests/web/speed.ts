@@ -8,12 +8,15 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import * as playwright from "playwright";
 import { XLSX_MIME, openSheet, settled } from "./jadawel-kit.ts";
+import { at, docx, openFile, overlay, paragraph, rich, selectEnd } from "./nosos-kit.ts";
 import { buildKeyboardNavXlsx } from "./fixtures/generate-sparse.ts";
 
-const ROUNDS = 8;
+const ROUNDS = 20;
+const slowdown = Number(process.argv[3] ?? 1);
 const name = process.argv[2] as "chromium" | "firefox" | "webkit";
 const runs = readFileSync(new URL("./speed-runs.txt", import.meta.url), "utf8").trim().split("\n").map(line => line.split(" ")[0]!);
 const xlsx = buildKeyboardNavXlsx();
+const longText = docx(Array.from({ length: 400 }, (_, i) => paragraph(`Paragraph ${i} of a long document, with enough words to fill more than one line on the page when it is laid out.`)).join(""));
 const drawio = readFileSync(new URL("./fixtures/ports.drawio", import.meta.url));
 
 async function serve(run: string) {
@@ -51,16 +54,18 @@ const browser = await playwright[name].launch();
 const origins = new Map<string, string>();
 for (const run of runs) origins.set(run, await serve(run));
 
-async function measure(launcher: string) {
+async function start(launcher: string) {
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce" });
   const page = await context.newPage();
+  if (slowdown > 1) await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: slowdown });
   page.on("pageerror", error => console.log(launcher, "error:", error.message));
   page.on("requestfailed", request => console.log(launcher, "failed:", request.url(), request.failure()?.errorText));
   page.on("response", response => { if (response.status() >= 400) console.log(launcher, response.status(), response.url()); });
   page.on("console", message => { if (message.type() === "error") console.log(launcher, message.text()); });
   await page.addInitScript(() => {
-    const w = window as unknown as { usable: number; spent: number[]; watch: string };
+    const w = window as unknown as { usable: number; spent: number[]; frames: number[]; watch: string };
     w.spent = [];
+    w.frames = [];
     w.watch = "";
     const observer = new MutationObserver(() => {
       if (!document.querySelector("#btnOpenMain")) return;
@@ -76,16 +81,25 @@ async function measure(launcher: string) {
         const channel = new MessageChannel();
         channel.port1.onmessage = () => w.spent.push(performance.now() - start);
         channel.port2.postMessage(0);
+        requestAnimationFrame(() => {
+          const drawn = new MessageChannel();
+          drawn.port1.onmessage = () => w.frames.push(performance.now() - start);
+          drawn.port2.postMessage(0);
+        });
       }, { capture: true });
     }
   });
-  const watch = (type: string) => page.evaluate(type => { Object.assign(window, { watch: type, spent: [] }); }, type);
+  const watch = (type: string) => page.evaluate(type => { Object.assign(window, { watch: type, spent: [], frames: [] }); }, type);
   const spent = () => page.evaluate(() => (window as unknown as { spent: number[] }).spent);
   await page.goto(origins.get(launcher)!);
   await page.locator("#btnOpenMain").waitFor();
   await page.waitForFunction(() => (window as unknown as { usable?: number }).usable !== undefined);
   add("usable after opening the page", launcher, [await page.evaluate(() => (window as unknown as { usable: number }).usable)]);
+  return { context, page, watch, spent };
+}
 
+async function measure(launcher: string) {
+  const { context, page, watch, spent } = await start(launcher);
   await openSheet(page, "speed.xlsx", XLSX_MIME, xlsx);
   await page.locator("#jadawelGrid").focus();
   await watch("keydown");
@@ -111,6 +125,25 @@ async function measure(launcher: string) {
   }
   await page.locator("#btnCloseDoc").click();
 
+  await openFile(page, "speed.docx", longText);
+  await rich(page);
+  await overlay(page).focus();
+  await at(page, 0);
+  await selectEnd(page);
+  await watch("keydown");
+  await page.keyboard.type(" the quick brown fox jumps", { delay: 40 });
+  await page.waitForTimeout(100);
+  add("a letter in a long document, the page's own work", launcher, await spent());
+  add("a letter in a long document, until the next frame", launcher, await page.evaluate(() => (window as unknown as { frames: number[] }).frames));
+  await watch("");
+  await at(page, 0);
+  await context.close();
+  await shapes(launcher);
+}
+
+async function shapes(launcher: string) {
+  const { context, page, watch, spent } = await start(launcher);
+
   await page.locator("#fileInput").setInputFiles({ name: "speed.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: drawio });
   await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
   await page.locator(".scene-outline-btn").first().click();
@@ -133,7 +166,7 @@ for (let round = 0; round < ROUNDS; round++) {
   for (const launcher of round % 2 ? [...runs].reverse() : runs) await measure(launcher);
 }
 await browser.close();
-console.log(`| ${name}, milliseconds: median (95th percentile) | ${runs.join(" | ")} |\n|---|${runs.map(() => "---:|").join("")}`);
+console.log(`| ${name}${slowdown > 1 ? ` slowed ${slowdown} times` : ""}, milliseconds: median (95th percentile) | ${runs.join(" | ")} |\n|---|${runs.map(() => "---:|").join("")}`);
 for (const [what, all] of results) {
   console.log(`| ${what} | ${runs.map(run => `${median(all.get(run)!).toFixed(2)} (${high(all.get(run)!).toFixed(2)})`).join(" | ")} |`);
 }
