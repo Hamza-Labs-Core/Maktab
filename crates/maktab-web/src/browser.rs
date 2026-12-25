@@ -19,7 +19,6 @@ fn call(target: &JsValue, name: &str, args: &Array) -> Result<Promise, JsValue> 
     method.apply(target, args)?.dyn_into()
 }
 
-/// Invoke synchronously during transient user activation, before spawning a future.
 /// Whether the browser lets the page open a file picker now. It does so only for a moment
 /// after the user did something.
 pub fn may_open_picker() -> bool {
@@ -30,6 +29,7 @@ pub fn may_open_picker() -> bool {
         .unwrap_or(false)
 }
 
+/// Invoke synchronously during transient user activation, before spawning a future.
 pub fn picker(name: &str, suggested: Option<&str>) -> Option<Result<Promise, JsValue>> {
     let win = web_sys::window()?;
     if !win.is_secure_context() {
@@ -199,7 +199,7 @@ pub async fn save_to_handle(
     handle: JsValue,
     original: JsValue,
     composing: ReadSignal<bool>,
-) -> Result<(), SaveOutcome> {
+) -> Result<SaveOutcome, SaveOutcome> {
     permission(&handle).await?;
     let same = invoke(&handle, "isSameEntry", &Array::of1(&original))
         .await
@@ -230,11 +230,11 @@ pub async fn save_to_handle(
                 Ok(stamp) => SaveOutcome::Written(stamp),
                 Err(outcome) => outcome,
             };
-            sup.write_value().complete_save(ticket, outcome);
-            Ok(())
+            sup.write_value().complete_save(ticket, outcome.clone());
+            Ok(outcome)
         }
         // The supervisor already announced recovery and suspended normal saves.
-        PreparedSave::Outcome(SaveOutcome::Failed(WebErrorCode::Trap)) => Ok(()),
+        PreparedSave::Outcome(outcome @ SaveOutcome::Failed(WebErrorCode::Trap)) => Ok(outcome),
         PreparedSave::Outcome(outcome) => Err(outcome),
         PreparedSave::DownloadOffered { .. } => Err(SaveOutcome::Cancelled),
     }

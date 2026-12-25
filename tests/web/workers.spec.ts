@@ -549,6 +549,28 @@ for (const engine of [chromium, firefox, webkit]) {
     await commit(first.accepted + " again");
     await panel(page, { rev: String(filled + 1), sync: "true" }).waitFor();
 
+    // Discarding while a word is composed: the text under the word is another one now, so
+    // the word waits in the box. A save works meanwhile, and says it is not in the file.
+    await commit(first.refused);
+    await panel(page, { status: "ready", sync: "false", rev: String(filled + 1) }).waitFor();
+    await editor.evaluate((el: HTMLTextAreaElement) => {
+      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    });
+    await page.locator("#engineDiscard").dispatchEvent("click");
+    await panel(page, { status: "ready", sync: "true", rev: String(filled + 1) }).waitFor();
+    await editor.evaluate((el: HTMLTextAreaElement, value) => {
+      el.value = value;
+      el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "word" }));
+    }, first.refused + "word");
+    await page.locator("#draftReview").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#draftText").textContent(), "word");
+    const [note] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    assert.equal(readFileSync(await note.path(), "utf8"), first.accepted + " again");
+    await page.locator("#statusFile").getByText(
+      "Download offered. Your last entry, shown in the box, is not in the file.", { exact: true }).waitFor();
+    await page.locator("#draftDiscard").click();
+    await page.locator("#draftReview").waitFor({ state: "hidden" });
+
     // Checkpoint: the session reopens from the editor text, which nothing changes.
     await commit(first.refused);
     await panel(page, { status: "ready", sync: "false", rev: String(filled + 1) }).waitFor();
