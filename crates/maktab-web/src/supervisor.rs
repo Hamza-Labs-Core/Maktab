@@ -283,7 +283,16 @@ pub enum HostAction {
         thumbnail: bool,
         frame: FrameMeta,
     },
+    /// The slide on screen was drawn smaller than asked, as it was too much work. Call
+    /// [`WorkerSupervisor::sharpen_slide`] in `ms`, unless this is said again before that.
+    SharpenSlide {
+        ms: u32,
+    },
 }
+
+/// The worker tries a slide in its full size again once nobody changed it for 5 seconds. Its
+/// clock starts before the picture is here.
+const SHARPEN_MS: u32 = 5_200;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Pending {
@@ -458,6 +467,10 @@ pub struct WorkerSupervisor {
     /// The slide last asked for in full size, and its longer side in pixels. It is what
     /// the canvas shows, and the only picture that is drawn there.
     shown_slide: Option<(u64, u32)>,
+    /// The picture of it on screen is smaller than asked.
+    is_soft: bool,
+    /// The revision and the view that were asked for once more because of that.
+    sharpened: Option<(u32, u32)>,
     in_flight: Option<InFlight>,
     /// Edits the worker refused, and the ones queued behind them, which were not sent.
     refused: Vec<Op>,
@@ -528,6 +541,8 @@ impl WorkerSupervisor {
             sorter: VecDeque::new(),
             late: VecDeque::new(),
             shown_slide: None,
+            is_soft: false,
+            sharpened: None,
             in_flight: None,
             refused: Vec::new(),
             queued: VecDeque::new(),
@@ -678,6 +693,8 @@ impl WorkerSupervisor {
         self.pending.clear();
         self.sorter.clear();
         self.late.clear();
+        self.is_soft = false;
+        self.sharpened = None;
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
@@ -2007,6 +2024,26 @@ impl WorkerSupervisor {
         }
     }
 
+    /// The longer side `slide` was last asked for in, if it is the one on screen.
+    pub fn long_edge_of(&self, slide: u64) -> Option<u32> {
+        self.shown_slide
+            .filter(|(shown, _)| *shown == slide)
+            .map(|(_, long_edge)| long_edge)
+    }
+
+    /// Nobody changed the slide for a while. If it was drawn smaller than asked, it may fit in
+    /// its full size by now: ask for it once more, and only once until the next change.
+    pub fn sharpen_slide(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        // A picture that is on its way, or comes after an edit, says for itself how it is.
+        let rests = self.stage == Stage::Ready && self.visible && self.is_idle();
+        if self.is_soft && rests && !self.is_painting() && self.shown_slide.is_some() {
+            self.sharpened = Some((self.rev, self.view));
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
     /// Render a single Shara2e7 slide or thumbnail within the shared frame-credit budget.
     pub fn scene_render_slide(
         &mut self,
@@ -2467,6 +2504,10 @@ impl WorkerSupervisor {
                     if !render.thumbnail {
                         if current {
                             self.paint_dirty = false;
+                            self.is_soft = frame.w.max(frame.h) < render.long_edge;
+                            if self.is_soft && self.sharpened != Some((self.rev, self.view)) {
+                                out.push(HostAction::SharpenSlide { ms: SHARPEN_MS });
+                            }
                             self.text_is_drawn(&mut out);
                         } else {
                             self.schedule_paint(&mut out);

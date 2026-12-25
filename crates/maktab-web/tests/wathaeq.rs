@@ -241,6 +241,7 @@ impl PdfRig {
                     | HostAction::SceneLosses { .. }
                     | HostAction::SceneFace(_)
                     | HostAction::SceneBoldFace(_)
+                    | HostAction::SharpenSlide { .. }
                     | HostAction::DrawSlideFrame { .. } => {}
                 }
             }

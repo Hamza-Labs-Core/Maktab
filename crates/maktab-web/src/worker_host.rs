@@ -315,6 +315,11 @@ struct Inner {
     resize_scheduled: bool,
     /// Counts what may have changed the page of a slide, so that only the last one is told.
     room_changes: u32,
+    /// How often that was told, and whether a change waits for it now.
+    room_told: u32,
+    room_waits: bool,
+    /// Counts the pictures that came smaller than asked.
+    soft_slides: u32,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -520,6 +525,9 @@ impl EngineHost {
             canvas_observer: None,
             resize_scheduled: false,
             room_changes: 0,
+            room_told: 0,
+            room_waits: false,
+            soft_slides: 0,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -997,6 +1005,14 @@ impl EngineHost {
 
     /// Request a bounded raster render of a specific Shara2e7 slide (full or thumbnail).
     pub fn scene_render_slide(&self, slide: u64, long_edge: u32, thumbnail: bool) {
+        // An edit does not end the wait for a window that is being resized: the slide keeps
+        // its size until the new one is told.
+        let kept = {
+            let inner = self.0.borrow();
+            let shown = inner.supervisor.as_ref().filter(|_| inner.room_waits);
+            shown.and_then(|supervisor| supervisor.long_edge_of(slide))
+        };
+        let long_edge = kept.filter(|_| !thumbnail).unwrap_or(long_edge);
         let actions = self.with_supervisor(|supervisor| {
             supervisor.scene_render_slide(slide, long_edge, thumbnail)
         });
@@ -1009,25 +1025,63 @@ impl EngineHost {
         self.run(actions, None);
     }
 
-    /// Say once the size has stayed the same for a moment that the page of a slide has another one.
+    /// Say that the page of a slide has another size once it has stayed the same for a moment.
+    /// While a window is being resized for longer, say it about once a second.
     fn schedule_slide_room(&self) {
-        let change = {
+        let (change, told, first) = {
             let mut inner = self.0.borrow_mut();
             inner.room_changes = inner.room_changes.wrapping_add(1);
-            inner.room_changes
+            let first = !std::mem::replace(&mut inner.room_waits, true);
+            (inner.room_changes, inner.room_told, first)
+        };
+        self.tell_slide_room(150, told, Some(change));
+        if first {
+            self.tell_slide_room(1_000, told, None);
+        }
+    }
+
+    /// Say it in `ms`, unless it was said since, or something came after `change`.
+    fn tell_slide_room(&self, ms: u64, told: u32, change: Option<u32>) {
+        let weak = self.weak();
+        set_timeout(
+            move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                {
+                    let mut inner = inner.borrow_mut();
+                    if inner.room_told != told || change.is_some_and(|c| c != inner.room_changes) {
+                        return;
+                    }
+                    inner.room_told = told.wrapping_add(1);
+                    inner.room_waits = false;
+                }
+                EngineHost(inner).emit_scene(SceneHostEvent::SlideRoom);
+            },
+            Duration::from_millis(ms),
+        );
+    }
+
+    /// Ask for the slide once more in `ms`, unless another picture comes smaller than asked.
+    fn sharpen_slide_in(&self, ms: u32) {
+        let count = {
+            let mut inner = self.0.borrow_mut();
+            inner.soft_slides = inner.soft_slides.wrapping_add(1);
+            inner.soft_slides
         };
         let weak = self.weak();
         set_timeout(
             move || {
-                // A window that is still being resized is waited for.
                 if let Some(inner) = weak
                     .upgrade()
-                    .filter(|inner| inner.borrow().room_changes == change)
+                    .filter(|inner| inner.borrow().soft_slides == count)
                 {
-                    EngineHost(inner).emit_scene(SceneHostEvent::SlideRoom);
+                    let host = EngineHost(inner);
+                    let actions = host.with_supervisor(WorkerSupervisor::sharpen_slide);
+                    host.run(actions, None);
                 }
             },
-            Duration::from_millis(150),
+            Duration::from_millis(u64::from(ms)),
         );
     }
 
@@ -2009,6 +2063,7 @@ impl EngineHost {
                     self.emit_scene(SceneHostEvent::Losses { format, losses });
                 }
                 HostAction::SceneTextDrawn => self.emit_scene(SceneHostEvent::TextDrawn),
+                HostAction::SharpenSlide { ms } => self.sharpen_slide_in(ms),
                 action @ (HostAction::SceneFace(family) | HostAction::SceneBoldFace(family)) => {
                     let bold = matches!(action, HostAction::SceneBoldFace(_));
                     if let Some(file) = payload

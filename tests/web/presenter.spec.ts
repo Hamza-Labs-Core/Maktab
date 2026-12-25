@@ -1249,25 +1249,61 @@ for (const engine of [chromium, firefox, webkit]) {
     }
     assert.ok(sizes[0]! < sizes[1]! && sizes[1]! < sizes[2]!, sizes.join(", "));
     assert.equal(sizes[3], 2048, "the most the worker draws");
-    // While a window is being resized the slide waits, and is drawn once when that is over.
-    const { draws, breaks } = await page.evaluate(async () => {
-      let draws = 0, breaks = 0;
-      const watch = new MutationObserver(() => { draws += 1; });
-      watch.observe(document.querySelector("#engineCanvas")!, { attributes: true, attributeFilter: ["width"] });
+    // What is still on its way after the last letter and Escape is drawn first.
+    await page.locator(".scene-text:not([hidden])").waitFor({ state: "detached" });
+    /** Resize the window all the time for so long. Every slide drawn meanwhile and in the second
+     * after that: when, and how wide. */
+    const resizeFor = (ms: number, edit: boolean) => page.evaluate(async ([ms, edit]) => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
       const wait = (ms: number) => new Promise(done => setTimeout(done, ms));
-      for (let n = 0, last = performance.now(); n < 20; n += 1) {
-        Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.1 + n / 50 });
+      const draws: Array<{ at: number; width: number }> = [];
+      let start = performance.now();
+      const watch = new MutationObserver(() => {
+        draws.push({ at: Math.round(performance.now() - start), width: canvas.width });
+      });
+      watch.observe(canvas, { attributes: true, attributeFilter: ["width"] });
+      // Nothing was drawn for a while: all that was asked for before is there.
+      for (let seen = -1; seen !== draws.length;) {
+        seen = draws.length;
+        await wait(600);
+      }
+      draws.length = 0;
+      const before = canvas.width;
+      let breaks = 0, last = start = performance.now();
+      for (let n = 0; performance.now() - start < ms; n += 1) {
+        Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.1 + (n % 20) / 50 });
         window.dispatchEvent(new Event("resize"));
+        if (edit && n === 3) document.querySelector<HTMLButtonElement>("#shara2e7AddShape")!.click();
         await wait(40);
         // A slow computer can make a pause of its own, and the slide may use it.
         if (performance.now() - last >= 140) breaks += 1;
         last = performance.now();
       }
+      const took = Math.round(last - start);
       await wait(1_000);
       watch.disconnect();
-      return { draws, breaks };
-    });
-    assert.ok(draws >= 1 && draws <= 1 + breaks, `drawn ${draws} times, with ${breaks} breaks`);
+      return { draws, breaks, before, took };
+    }, [ms, edit] as const);
+    const tell = (seen: unknown) => JSON.stringify(seen);
+    // While a window is being resized the slide waits, and is drawn once when that is over.
+    const short = await resizeFor(600, false);
+    assert.ok(short.draws.length >= 1 && short.draws.length <= 1 + short.breaks,
+      `drawn ${short.draws.length} times, with ${short.breaks} breaks: ${tell(short)}`);
+    // An edit meanwhile is drawn, but in the size the slide has.
+    await dense(page, 2);
+    await drawn(page, "#engineCanvas", await slideOnScreen(page));
+    const edited = await resizeFor(600, true);
+    const resized = edited.draws.filter(draw => draw.width !== edited.before);
+    assert.ok(edited.draws.length > resized.length, "the edit is drawn: " + tell(edited));
+    assert.ok(resized.length >= 1 && resized.length <= 1 + edited.breaks, "one new size: " + tell(edited));
+    // Resized for longer, the slide follows about once a second.
+    await dense(page, 3);
+    await drawn(page, "#engineCanvas", await slideOnScreen(page));
+    const long = await resizeFor(2_500, false);
+    const during = long.draws.filter(draw => draw.at < long.took).length;
+    console.log(`${name}: slides drawn while resizing: ${tell(long)}`);
+    assert.ok(during >= 1 && during <= Math.floor(long.took / 1_000) + long.breaks, tell(long));
+    assert.ok(long.draws.length <= during + 1, tell(long));
     await dense(page, 1);
     const inEditor = await slideOnScreen(page);
     await drawn(page, "#engineCanvas", inEditor);
