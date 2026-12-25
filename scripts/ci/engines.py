@@ -2,7 +2,8 @@
 
     engines.py report   which engine version the web uses, and whether a newer one is released
     engines.py built    which engines the build in this folder contains, from Cargo.lock
-    engines.py update   a pull request for every app with a newer release
+    engines.py update   a pull request for every app with a newer release, moved once a day at most
+    engines.py update Nosos   the same for one app, at once
 
 The web uses the engines as git dependencies, pinned by commit in Cargo.toml. A release counts
 under the same rule as on the website: only once every part of it is there (scripts/site/downloads.py).
@@ -17,6 +18,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,12 +27,13 @@ from downloads import Problem, api, latest  # noqa: E402
 
 APPS = ["Nosos", "Jadawel", "Shara2e7", "Wathaeq", "Rosoom"]
 OWNER = "https://github.com/Hamza-Labs-Core/"
-WORKFLOWS = ".github/workflows"
 PIN = re.compile(r'(git = "' + re.escape(OWNER) + r'(\w+)"[^\n}]*?rev = ")([0-9a-f]{40})(")')
 # GitHub starts no workflow for what GITHUB_TOKEN pushes, except those that are asked for by
 # name. These are all that a pull request of a person starts.
 CHECKS = ["ci.yml", "web.yml", "edge.yml", "codeql.yml"]
 BOT = "41898282+github-actions[bot]@users.noreply.github.com"
+DAY = 24 * 60 * 60
+STOP = "DO NOT MERGE, release withdrawn: "
 SETTING = (
     "GitHub Actions may not open pull requests here. Switch on \"Allow GitHub Actions to create and approve "
     "pull requests\" under Settings > Actions > General, first of the organization and then of this repository"
@@ -61,19 +64,12 @@ def pins(texts: list[str] | None = None) -> dict[str, str]:
 
 
 def move(app: str, commit: str) -> None:
-    """Every file that names the commit, such as a script that fetches fonts of the engine. The
-    workflows stay: GitHub refuses a push of GITHUB_TOKEN that changes one, whatever its rights."""
+    """Every file that names the commit. No workflow does: GitHub refuses a push of GITHUB_TOKEN
+    that changes one, whatever its rights."""
     pinned = pins()[app]
-    for name in run("git", "grep", "-lF", pinned, "--", ".", f":!{WORKFLOWS}").splitlines():
+    for name in run("git", "grep", "-lF", pinned).splitlines():
         path = ROOT / name
         path.write_bytes(path.read_bytes().replace(pinned.encode(), commit.encode()))
-
-
-def left(app: str, commit: str, ref: str) -> list[str]:
-    """The lines of the workflows at `ref` that fetch something of this app at another commit."""
-    lines = run("git", "grep", "-nE", "-A1", f"repository: {OWNER[19:]}{app}$", ref, "--", WORKFLOWS, check=False)
-    found = re.findall(r"^\S+?:(\S+?)-(\d+)-\s+ref: ([0-9a-f]{40})$", lines, re.M)
-    return [f"{name} line {number}" for name, number, at in found if at != commit]
 
 
 def version_at(app: str, commit: str) -> str:
@@ -90,6 +86,15 @@ def version_at(app: str, commit: str) -> str:
     return "version not known"
 
 
+def way(app: str, base: str, head: str) -> tuple[str, int]:
+    """Whether `head` is "ahead" of `base`, "behind", "identical" or "diverged", and by how many commits."""
+    try:
+        answer = api(app, f"compare/{base}...{head}?per_page=1")
+        return answer["status"], answer["ahead_by"]
+    except (KeyError, TypeError) as e:
+        raise Problem(f"unexpected answer about {app} {base[:8]}...{head[:8]}: {e}") from e
+
+
 def released(app: str, pinned: str) -> tuple[str, str, int]:
     """Tag and commit of the released version, and how many commits it is ahead of ours. 0 when
     ours is the same or newer."""
@@ -100,10 +105,10 @@ def released(app: str, pinned: str) -> tuple[str, str, int]:
             raise Problem(f"{app} {tag} has no commit")
         if commit == pinned:
             return tag, commit, 0
-        way = api(app, f"compare/{pinned}...{commit}?per_page=1")
-        if way["status"] == "diverged":
+        state, distance = way(app, pinned, commit)
+        if state == "diverged":
             raise Problem(f"{app} {tag} does not contain the commit that the web uses")
-        return tag, commit, way["ahead_by"]
+        return tag, commit, distance
     except (KeyError, TypeError) as e:
         raise Problem(f"unexpected answer about {app} {tag}: {e}") from e
 
@@ -149,30 +154,77 @@ def built() -> None:
 
 
 def pull_requests(branch: str, state: str) -> list[dict]:
-    return json.loads(run("gh", "pr", "list", "--head", branch, "--state", state, "--json", "number,headRefOid"))
+    fields = "number,headRefOid,title,body,isDraft,isCrossRepository"
+    found = json.loads(run("gh", "pr", "list", "--head", branch, "--state", state, "--json", fields))
+    # A fork can have a branch of the same name. Its pull requests are not ours to touch.
+    return [pr for pr in found if not pr["isCrossRepository"]]
 
 
-def update(app: str) -> None:
+def now() -> float:
+    return time.time()
+
+
+def same(a: str, b: str) -> bool:
+    return a.replace("\r", "").strip() == b.replace("\r", "").strip()
+
+
+def withdrawn(app: str, branch: str, tag: str) -> None:
+    """The release that the branch moves to is gone. The branch stays as it is, for a person."""
+    print(f"::warning title={app} release withdrawn::Do not merge {branch}. {app} released {tag} instead.")
+    for pr in pull_requests(branch, "open"):
+        body = (
+            f"> [!CAUTION]\n> **Do not merge.** {app} has withdrawn the release that this moves to. The released version is "
+            f"{tag}. The next newer release replaces this. To move to {tag} now, start the workflow \"Engines of the web "
+            f"editors\" by hand for {app}.\n\n{pr['body']}"
+        )
+        if not pr["title"].startswith(STOP):
+            run("gh", "pr", "edit", str(pr["number"]), "--title", STOP + pr["title"], "--body", body)
+        # GitHub merges no draft.
+        if not pr["isDraft"]:
+            run("gh", "pr", "ready", str(pr["number"]), "--undo")
+
+
+def update(app: str, at_once: bool = False) -> None:
+    """`at_once` is for a person who asks for this app: it does not wait for the next day, and it
+    takes the released version even if the branch has one that was withdrawn."""
     pinned = pins()[app]
     tag, commit, ahead = released(app, pinned)
-    if not ahead:
-        print(f"{app}: the web has {tag}")
-        return
     branch, remote = f"automation/engine-{app.lower()}", f"origin/automation/engine-{app.lower()}"
     run("git", "fetch", "--prune", "origin", f"+refs/heads/{branch}*:refs/remotes/{remote}*")
     tip = run("git", "rev-parse", "--verify", "--quiet", remote, check=False)
-    start, is_new = "origin/main", True
+    there, people, moved, title = None, False, 0, f"Use the {app} {tag[1:]} engine on the web"
     if tip and all(pr["headRefOid"] != tip for pr in pull_requests(branch, "merged")):
-        there = [run("git", "show", f"{remote}:{path.relative_to(ROOT).as_posix()}", check=False) for path in manifests()]
-        is_new = pins(there)[app] != commit
+        texts = [run("git", "show", f"{remote}:{path.relative_to(ROOT).as_posix()}", check=False) for path in manifests()]
+        there = pins(texts)[app]
+        # An amended commit keeps its author, and only its committer is the person.
+        people = bool(set(run("git", "log", "--format=%ae%n%ce", f"origin/main..{remote}").splitlines()) - {BOT})
+    if there and there != commit and not at_once and way(app, there, commit)[0] != "ahead":
+        withdrawn(app, branch, tag)
+        return
+    if not ahead:
+        print(f"{app}: the web has {tag}")
+        return
+    if there:
+        last = run("git", "log", "-1", "--fixed-strings", f"--author={BOT}", "--format=%at %s", f"origin/main..{remote}")
+        if known := re.fullmatch(rf"(\d+) (Use the {app} (\S+) engine on the web)", last):
+            moved = int(known[1])
+            if there != commit and not at_once and now() - moved < DAY:
+                state, distance = way(app, pinned, there)
+                if state == "ahead":
+                    print(f"{app}: {tag} is released. The pull request moves once a day and stays at {known[3]} until then")
+                    tag, commit, ahead, title = "v" + known[3], there, distance, known[2]
+    # In conflict with main, it is made again. After a person worked on it, that is up to them.
+    stuck = bool(there) and not run("git", "merge-tree", "--write-tree", "origin/main", remote, check=False)
+    if stuck and people:
+        print(f"::warning title={app}::{branch} is in conflict with main. People have worked on it, so it is not made again")
+    if there != commit or (stuck and not people):
         # What a person added to adapt us to the engine stays. The new pin goes on top.
-        if set(run("git", "log", "--format=%ae", f"origin/main..{remote}").splitlines()) - {BOT}:
-            start = remote
-    title = f"Use the {app} {tag[1:]} engine on the web"
-    if is_new:
-        run("git", "checkout", "--quiet", "-B", branch, start)
+        run("git", "checkout", "--quiet", "-B", branch, remote if there and people else "origin/main")
         move(app, commit)
-        run("git", "-c", "user.name=github-actions[bot]", "-c", f"user.email={BOT}", "commit", "--quiet", "--all", "-m", title)
+        who = ("-c", "user.name=github-actions[bot]", "-c", f"user.email={BOT}")
+        # Made again for the same release, it keeps the time of the move.
+        when = moved if there == commit and moved else int(now())
+        run("git", *who, "commit", "--quiet", "--all", f"--date={when} +0000", "-m", title)
         # The lease refuses to replace a commit that came in since the fetch.
         run("git", "push", f"--force-with-lease=refs/heads/{branch}:{tip}", "origin", f"HEAD:refs/heads/{branch}")
         tip = run("git", "rev-parse", "HEAD")
@@ -181,29 +233,23 @@ def update(app: str) -> None:
     for check in CHECKS:
         if run("gh", "run", "list", "--workflow", check, "--commit", tip, "--limit", "1", "--json", "databaseId") == "[]":
             run("gh", "workflow", "run", check, "--ref", branch)
-    todo = left(app, commit, tip)
-    by_hand = (
-        f"**To do by hand first:** write `{commit}` in {' and '.join(todo)}. These lines fetch files of the engine "
-        "and must name the same commit, or the checks fail. GitHub does not let a workflow change workflows, so this "
-        "could not be done here.\n\n"
-        if todo
-        else ""
-    )
-    if todo:
-        print(f"::warning title={app} {tag} needs a change by hand::Write {commit} in {' and '.join(todo)} on {branch}")
-    body = by_hand + (
+    body = (
         f"{app} {tag} is released. This moves all crates of its engine from {pinned[:8]} to the commit of that release "
         f"({ahead} commits: {OWNER}{app}/compare/{pinned}...{commit}).\n\n"
         "Before you merge: read what changed in the engine's files, calculation, layout and limits, and compare the "
         "`web-captures` of the Web Shell run with those of main. If a check fails because the engine changed, add the fix "
         "to this branch. It stays when a newer release comes.\n\n"
-        "The checks were started by name for this commit. Nothing is merged automatically."
+        "A newer release moves this once a day at most. To move it now, start the workflow \"Engines of the web editors\" "
+        f"by hand for {app}. The checks were started by name for this commit. Nothing is merged automatically."
     )
     if open_ones := pull_requests(branch, "open"):
-        if is_new:
-            run("gh", "pr", "edit", str(open_ones[0]["number"]), "--title", title, "--body", body)
-        print(f"{app}: pull request {open_ones[0]['number']} has {tag}")
-    elif not any(pr["headRefOid"] == tip for pr in pull_requests(branch, "closed")):
+        pr = open_ones[0]
+        if pr["title"].startswith(STOP) and pr["isDraft"]:
+            run("gh", "pr", "ready", str(pr["number"]))
+        if not same(pr["title"], title) or not same(pr["body"], body):
+            run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", body)
+        print(f"{app}: pull request {pr['number']} has {tag}")
+    elif at_once or not any(pr["headRefOid"] == tip for pr in pull_requests(branch, "closed")):
         try:
             print(run("gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body))
         except Problem as e:
@@ -219,11 +265,11 @@ def main() -> None:
             report()
         case ["built"]:
             built()
-        case ["update"]:
+        case ["update", *named] if len(named) < 2 and set(named) <= set(APPS):
             failed = False
-            for app in APPS:
+            for app in named or APPS:
                 try:
-                    update(app)
+                    update(app, at_once=bool(named))
                 except Problem as e:
                     failed = True
                     print(f"::error title={app}::{e}")

@@ -7,6 +7,12 @@ on:
   # engines.yml starts these checks for a new engine version.
   workflow_dispatch:
 
+# On the branches of engines.yml, the checks of a commit that was replaced stop. Everywhere
+# else each run has a group of its own and runs to its end.
+concurrency:
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/automation/engine-') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/automation/engine-') }}
+
 permissions:
   contents: read
 

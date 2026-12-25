@@ -7,7 +7,15 @@ on:
   # Soon after an app publishes a release. The website follows releases the same way.
   schedule:
     - cron: '11 * * * *'
+  # For one app at once, when it is released together with its web editor. For all apps this
+  # does what every hour does.
   workflow_dispatch:
+    inputs:
+      app:
+        description: Move the pull request of this app now, even if it moved today
+        type: choice
+        default: all
+        options: [all, Nosos, Jadawel, Shara2e7, Wathaeq, Rosoom]
 
 permissions:
   contents: read
@@ -51,4 +59,10 @@ jobs:
       - name: Propose the released engines
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/ci/engines.py update
+          APP: ${{ inputs.app }}
+        run: |
+          if [ "${APP:-all}" = all ]; then
+            python3 -B scripts/ci/engines.py update
+          else
+            python3 -B scripts/ci/engines.py update "$APP"
+          fi
