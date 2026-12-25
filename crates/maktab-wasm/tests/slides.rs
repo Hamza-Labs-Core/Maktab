@@ -8,7 +8,7 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
-use maktab_protocol::web::look::{Look, LookChange};
+use maktab_protocol::web::look::{FillKind, Look, LookChange};
 use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::scene::{
     text_sum, DeckSummary, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneReply, SceneRequest,
@@ -23,7 +23,7 @@ use maktab_web::scene::TextDraft;
 use maktab_web::shara2e7::Shara2e7EditorState;
 use maktab_web::supervisor::{HostAction, WorkerSupervisor};
 use shell::{typed_text_outlives_its_worker, Editor, Shell};
-use support::drawn_base_pack;
+use support::{drawn_base_pack, unzip};
 
 struct Shara2e7Harness {
     dispatcher: Dispatcher<Shara2e7Session>,
@@ -775,16 +775,16 @@ fn every_choice_of_a_look_is_one_undo_step_and_is_saved() {
         (LookChange::Font("Arial".into()), false),
         (LookChange::ArabicFont("Amiri".into()), false),
         (LookChange::Size(355), true),
-        // There is no bold font in this test.
-        (LookChange::Bold(true), false),
+        // There is no bold font in this test, so letters that are bold and italic are drawn
+        // as the regular ones. That is why italic comes first.
         (LookChange::Italic(true), true),
+        (LookChange::Bold(true), false),
         (LookChange::Underline(true), true),
         (LookChange::Color([200, 0, 40]), true),
         (LookChange::Side(TextSide::Right), true),
         (LookChange::Fill(None), true),
         (LookChange::Fill(Some([240, 220, 10])), true),
         (LookChange::Outline(None), true),
-        (LookChange::OutlineWidth(300), true),
         (LookChange::Outline(Some([0, 90, 200])), true),
     ] {
         let before = slide_pixels(&mut h, slide, false);
@@ -819,6 +819,219 @@ fn every_choice_of_a_look_is_one_undo_step_and_is_saved() {
     again.apply(1, SceneOp::BeginDeckEdit);
     let slide = again.inspect().slides[0].id;
     assert_eq!(shape_look(&mut again, slide), look);
+}
+
+/// The slide of a saved deck with one slide.
+fn saved_slide(h: &mut Shara2e7Harness) -> String {
+    let (_, saved) = h.send(Request::Export(LocalFormat::Pptx), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected a saved deck");
+    };
+    let mut parts = unzip(&saved);
+    parts.retain(|name, _| name.starts_with("ppt/slides/slide"));
+    assert_eq!(parts.len(), 1);
+    String::from_utf8(parts.into_values().next().unwrap()).unwrap()
+}
+
+/// The object with the name `name` in the text of a slide.
+fn object<'a>(slide: &'a str, name: &str) -> &'a str {
+    let at = slide.find(&format!("name=\"{name}\"")).expect(name);
+    let rest = &slide[at..];
+    &rest[..rest.find("</p:sp>").unwrap()]
+}
+
+fn state_after(h: &mut Shara2e7Harness, id: u8, op: SceneOp) -> [u8; 32] {
+    match h.apply(id, op) {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    }
+}
+
+/// "Larger" and "Smaller" move every part of a text by the same step, so a heading stays a
+/// heading. The same edits done again after a fault end in the same deck.
+#[test]
+fn a_step_in_size_keeps_large_and_small_text_apart() {
+    let steps = |h: &mut Shara2e7Harness, slide| {
+        let shape = h.slide_detail(slide).shapes[3].id;
+        let look = |h: &mut Shara2e7Harness| {
+            let look = h.slide_detail(slide).shapes[3].look.clone().unwrap();
+            (look.size, look.sizes)
+        };
+        let mut states = Vec::new();
+        let step = |larger| format(slide, shape, LookChange::SizeStep(larger));
+        assert_eq!(look(h), (180, true));
+        states.push(state_after(h, 2, step(true)));
+        assert_eq!(look(h), (200, true));
+        let xml = saved_slide(h);
+        let plain = object(&xml, "Plain");
+        assert!(
+            plain.contains("sz=\"4200\"") && plain.contains("sz=\"2000\""),
+            "{plain}"
+        );
+        // Back in one step, and again.
+        states.push(state_after(h, 3, SceneOp::Undo));
+        assert_eq!(look(h), (180, true));
+        states.push(state_after(h, 4, SceneOp::Redo));
+        assert_eq!(states[0], states[2]);
+        // The small part stops at the smallest size, and the heading goes on.
+        for id in 5..15 {
+            states.push(state_after(h, id, step(false)));
+        }
+        assert_eq!(look(h), (40, true));
+        let xml = saved_slide(h);
+        assert!(object(&xml, "Plain").contains("sz=\"2200\""));
+        states
+    };
+    let (mut h, slide) = editing("fills.pptx");
+    let first = steps(&mut h, slide);
+    let (mut again, slide) = editing("fills.pptx");
+    assert_eq!(steps(&mut again, slide), first);
+}
+
+/// A picture, a gradient and a pattern are told apart from a colour and from nothing, and a
+/// person can put a colour or nothing in their place, whatever the engine reads them as.
+#[test]
+fn a_fill_that_is_no_colour_is_named_and_can_be_replaced() {
+    let (mut h, slide) = editing("fills.pptx");
+    let looks = |h: &mut Shara2e7Harness| -> Vec<(u64, Look)> {
+        let shapes = h.slide_detail(slide).shapes;
+        shapes
+            .into_iter()
+            .map(|s| (s.id, s.look.unwrap()))
+            .collect()
+    };
+    let start = looks(&mut h);
+    let kinds: Vec<_> = start
+        .iter()
+        .map(|(_, look)| (look.fill_kind, look.fill))
+        .collect();
+    let plain = Some([0xEE, 0xF2, 0xFF]);
+    assert_eq!(
+        kinds,
+        [
+            (Some(FillKind::Picture), None),
+            (Some(FillKind::Gradient), None),
+            (Some(FillKind::Other), None),
+            (None, plain),
+            (None, None),
+            (None, None),
+        ]
+    );
+    // [which, the colour, what is there after it]. The first colour of the gradient and of
+    // the pattern are what the engine reads for them.
+    let mut id = 1;
+    let mut apply = |h: &mut Shara2e7Harness, op| {
+        id += 1;
+        state_after(h, id, op)
+    };
+    for (n, color, wanted) in [
+        (0, Some([1, 2, 3]), Some([1, 2, 3])),
+        (0, None, None),
+        (1, Some([0x25, 0x63, 0xEB]), Some([0x25, 0x63, 0xEA])),
+        (1, Some([0x25, 0x63, 0xEC]), Some([0x25, 0x63, 0xEC])),
+        (1, None, None),
+        (2, Some([0xAA, 0, 0]), Some([0xAA, 0, 1])),
+        (2, None, None),
+        (3, None, None),
+        (4, Some([9, 9, 9]), Some([9, 9, 9])),
+    ] {
+        let was = slide_pixels(&mut h, slide, false);
+        apply(&mut h, format(slide, start[n].0, LookChange::Fill(color)));
+        let look = looks(&mut h)[n].1.clone();
+        assert_eq!((look.fill_kind, look.fill), (None, wanted), "{n} {color:?}");
+        let xml = saved_slide(&mut h);
+        let name = ["Picture", "Gradient", "Pattern", "Plain", "None"][n];
+        for left in ["blipFill", "gradFill", "pattFill"] {
+            assert!(!object(&xml, name).contains(left), "{name}: {left}");
+        }
+        // The other objects are as they were.
+        let others = [
+            ("Picture", "blipFill"),
+            ("Gradient", "gradFill"),
+            ("Pattern", "pattFill"),
+        ];
+        for (_, (name, kept)) in others.into_iter().enumerate().filter(|(i, _)| *i != n) {
+            assert!(object(&xml, name).contains(kept), "{name}: {kept}");
+        }
+        // A pattern is not drawn, so without a fill it looks the same.
+        if (n, color) != (2, None) {
+            assert_ne!(slide_pixels(&mut h, slide, false), was, "{n} {color:?}");
+        }
+        // One Undo brings the picture or the gradient back.
+        apply(&mut h, SceneOp::Undo);
+        assert_eq!(looks(&mut h), start);
+    }
+    // First a colour, then nothing: the picture does not come back.
+    let picture = start[0].0;
+    apply(
+        &mut h,
+        format(slide, picture, LookChange::Fill(Some([1, 2, 3]))),
+    );
+    let none = apply(&mut h, format(slide, picture, LookChange::Fill(None)));
+    assert_eq!(looks(&mut h)[0].1.fill_kind, None);
+    assert!(!object(&saved_slide(&mut h), "Picture").contains("blipFill"));
+    // Nothing twice is still nothing, and no step.
+    let again = apply(&mut h, format(slide, picture, LookChange::Fill(None)));
+    assert_eq!(again, none);
+}
+
+/// Another colour leaves the rest of an outline in the file: how wide it is, its dashes and
+/// its ends. One the engine would make wider is refused.
+#[test]
+fn a_new_outline_color_keeps_the_width_and_the_dashes() {
+    let (mut h, slide) = editing("fills.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    let color = LookChange::Outline(Some([200, 0, 40]));
+    state_after(&mut h, 2, format(slide, shapes[3].id, color.clone()));
+    let xml = saved_slide(&mut h);
+    let plain = object(&xml, "Plain");
+    for kept in [
+        "w=\"38100\"",
+        "cap=\"rnd\"",
+        "prstDash val=\"dash\"",
+        "type=\"oval\"",
+        "type=\"triangle\"",
+    ] {
+        assert!(plain.contains(kept), "{kept}: {plain}");
+    }
+    assert!(
+        plain.contains("C80028") && !plain.contains("accent1"),
+        "{plain}"
+    );
+
+    let thin = shapes[4].look.as_ref().unwrap();
+    assert!(thin.outline.is_some() && !thin.outline_takes_color());
+    assert!(matches!(
+        h.apply(3, format(slide, shapes[4].id, color)),
+        Reply::Failed {
+            code: WebErrorCode::Unsupported,
+            ..
+        }
+    ));
+    assert!(object(&saved_slide(&mut h), "None").contains("w=\"3175\""));
+}
+
+/// A font of its own can be taken away again: the file then names none, and the text goes
+/// by the theme.
+#[test]
+fn a_text_goes_back_to_the_font_of_its_theme() {
+    let (mut h, slide, shape) = deck_with_text();
+    let before = saved_slide(&mut h);
+    let theme = state_after(&mut h, 2, format(slide, shape, LookChange::Bold(true)));
+    for (id, name) in [(3, "Arial"), (5, "Georgia")] {
+        state_after(
+            &mut h,
+            id,
+            format(slide, shape, LookChange::Font(name.into())),
+        );
+        assert!(saved_slide(&mut h).contains(name));
+        let back = format(slide, shape, LookChange::Font(String::new()));
+        assert_eq!(state_after(&mut h, id + 1, back), theme);
+        assert_eq!(shape_look(&mut h, slide).font.as_deref(), Some(""));
+    }
+    let after = saved_slide(&mut h);
+    let fonts = |xml: &str| xml.matches("<a:latin").count();
+    assert_eq!(fonts(&after), fonts(&before));
 }
 
 /// Letters in a style of their own show as "not all the same", and one choice makes them

@@ -1176,6 +1176,7 @@ fn a_new_look_shows_at_once_and_ends_the_undo_step_of_the_typing() {
         color: Some([0; 3]),
         side: Some(TextSide::Left),
         fill: None,
+        fill_kind: None,
         outline: None,
         outline_width: 0,
     };
@@ -1233,6 +1234,20 @@ fn a_new_look_shows_at_once_and_ends_the_undo_step_of_the_typing() {
     let again = state.edits_refused(vec![bold], WebErrorCode::Unsupported);
     assert!(again.is_empty());
     assert_eq!(state.selected_look(), Some(&plain));
+
+    // The smallest text cannot get smaller, but the rest of a text in several sizes can.
+    let step = state.format_shape(target(1100), LookChange::SizeStep(true));
+    state.sent(step.expect("a change"));
+    let look = state.selected_look().expect("a look");
+    assert_eq!((look.size, look.sizes), (220, true));
+    for (size, sizes, changes) in [(40, true, true), (40, false, false), (60, false, true)] {
+        let look = Look {
+            size,
+            sizes,
+            ..plain.clone()
+        };
+        assert_eq!(look.changes_with(&LookChange::SizeStep(false)), changes);
+    }
 }
 
 #[test]

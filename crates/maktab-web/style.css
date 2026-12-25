@@ -2815,7 +2815,7 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 .shape-field:disabled { opacity: .5; }
 .shape-field option, .shape-field optgroup { background: var(--bg-card); color: var(--ink-primary); }
 select.shape-field { flex: 1 1 110px; max-width: 100%; }
-#shapeSize, #shapeOutlineWidth { width: 52px; text-align: center; }
+#shapeSize { width: 52px; text-align: center; }
 .shape-field[type="color"] { width: 40px; padding: 3px; cursor: pointer; }
 .shape-field[data-unset] { border-style: dashed; }
 .shape-state:empty { display: none; }

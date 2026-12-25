@@ -1,11 +1,13 @@
 //! How a shape on a slide looks, and how to change that for all of it.
 
-use maktab_protocol::web::look::{Look, LookChange, Rgb, MAX_FONT_NAME_BYTES, NEW_OUTLINE};
+use maktab_protocol::web::look::{stepped, FillKind, Look, LookChange, Rgb, MAX_FONT_NAME_BYTES};
 use maktab_protocol::web::scene::TextSide;
 use maktab_protocol::web::WebErrorCode;
 use shara2e7_core::edit::{
-    DeckSession, ElementKind, SlideElement, TextAlign, TextFont, TextParagraph, TextRun,
+    DeckSession, ElementKind, ShapeKind, SlideElement, TextAlign, TextFont, TextParagraph, TextRun,
 };
+use shara2e7_core::{Fill as Drawn, Item, Page};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Hundredths of a point in one slide pixel.
@@ -15,6 +17,15 @@ const NEW_WIDTH: f32 = 1.5;
 
 type Fill = Option<[u8; 4]>;
 type Outline = Option<([u8; 4], f32)>;
+
+/// What the fill of each shape is besides a colour. The engine tells no more than a colour,
+/// or none for a picture, and draws the fill of the file as long as that value stays. So
+/// this holds for a shape together with the value.
+#[derive(Default)]
+pub(crate) struct Fills(HashMap<(u64, Fill), Option<FillKind>>);
+
+/// More than a deck can show. A new start only takes time.
+const MAX_FILLS: usize = 16_384;
 
 /// The value all of `values` have.
 fn common<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
@@ -52,7 +63,7 @@ fn align_of(side: TextSide) -> TextAlign {
 
 /// How `el` looks. `None` for what has no look of its own to change: a picture, a table, a
 /// chart.
-pub(crate) fn look_of(el: &SlideElement, new_text_pt: f32) -> Option<Look> {
+pub(crate) fn look_of(el: &SlideElement, new_text_pt: f32, fills: &Fills) -> Option<Look> {
     let ElementKind::Shape {
         fill,
         stroke,
@@ -80,7 +91,10 @@ pub(crate) fn look_of(el: &SlideElement, new_text_pt: f32) -> Option<Look> {
         .filter(|name| name.len() <= MAX_FONT_NAME_BYTES)
         .map(str::to_owned)
     };
-    let sizes = || runs.iter().map(|run| (run.font_size * 10.0).round() as u32);
+    let sizes = || runs.iter().map(|run| tenths(run.font_size));
+    let fill_kind = fills.0.get(&(el.id, *fill)).copied().flatten();
+    // A gradient has no one colour, and one that is not seen at all is none.
+    let plain = fill.filter(|[.., a]| *a > 0 && fill_kind.is_none());
     let size = sizes().min().unwrap_or(0);
     Some(Look {
         font: font(|font| &font.latin),
@@ -92,27 +106,190 @@ pub(crate) fn look_of(el: &SlideElement, new_text_pt: f32) -> Option<Look> {
         underline: common(runs.iter().map(|run| run.underline)),
         color: common(runs.iter().map(|run| rgb(run.color))),
         side: common(paragraphs.iter().map(|p| side_of(p.align))),
-        fill: fill.map(rgb),
+        fill: plain.map(rgb),
+        fill_kind,
         outline: stroke.map(|(color, _)| rgb(color)),
         outline_width: stroke.map_or(0, |(_, width)| (width * HUNDREDTHS).round() as u32),
     })
 }
 
-/// The fill and the outline after `change`, or `None` for a change of the text.
-fn paint(change: &LookChange, fill: Fill, outline: Outline) -> Option<(Fill, Outline)> {
-    let old = outline.map(|(color, _)| color);
-    match change {
-        LookChange::Fill(color) => Some((color.map(|color| painted(color, fill)), outline)),
-        LookChange::Outline(color) => {
-            let width = outline.map_or(NEW_WIDTH, |(_, width)| width);
-            Some((fill, color.map(|color| (painted(color, old), width))))
+fn tenths(points: f32) -> u32 {
+    (points * 10.0).round() as u32
+}
+
+/// `outline` in another colour, or none.
+fn outlined(color: Option<Rgb>, outline: Outline) -> Outline {
+    let width = outline.map_or(NEW_WIDTH, |(_, width)| width);
+    color.map(|color| (painted(color, outline.map(|(old, _)| old)), width))
+}
+
+/// A fill the engine writes as the plain colour `color`, or as none. As long as the fill has
+/// the value the engine read, it keeps the picture or the gradient of the file. That is the
+/// first colour of a gradient and nothing for a picture, and a person can choose both. Then
+/// this takes the next shade of blue, or a colour that is not seen at all.
+fn plain_fill(
+    session: &DeckSession,
+    idx: usize,
+    el: &SlideElement,
+    color: Option<Rgb>,
+    now: Fill,
+) -> anyhow::Result<Fill> {
+    let next = color.map(|color| painted(color, now));
+    if fill_kind(session, idx, el, next)?.is_none() {
+        return Ok(next);
+    }
+    Ok(Some(match next {
+        Some([r, g, b, a]) => [r, g, b ^ 1, a],
+        None => [255, 255, 255, 0],
+    }))
+}
+
+/// Call `see` for everything `items` draws, also in groups.
+fn each_drawn<'a>(items: &'a [Item], see: &mut dyn FnMut(&'a Item)) {
+    for item in items {
+        match item {
+            Item::Group { items, .. } => each_drawn(items, see),
+            item => see(item),
         }
-        LookChange::OutlineWidth(width) => {
-            let color = old.unwrap_or_else(|| painted(NEW_OUTLINE, None));
-            Some((fill, Some((color, *width as f32 / HUNDREDTHS))))
-        }
+    }
+}
+
+/// What a drawn thing says about the fill of its shape.
+fn drawn_kind(item: &Item) -> Option<FillKind> {
+    match item {
+        // A picture that cannot be read is drawn as its name.
+        Item::Placeholder { .. } => Some(FillKind::Picture),
+        Item::Shape(shape) => match shape.fill.as_ref()? {
+            Drawn::Image { .. } => Some(FillKind::Picture),
+            Drawn::Linear { .. } | Drawn::Radial { .. } => Some(FillKind::Gradient),
+            Drawn::Hatch { .. } => Some(FillKind::Other),
+            Drawn::Solid(_) => None,
+        },
         _ => None,
     }
+}
+
+fn is_solid(item: &Item) -> bool {
+    matches!(item, Item::Shape(shape) if matches!(shape.fill, Some(Drawn::Solid(_))))
+}
+
+/// The page of a deck with one slide, as it is drawn.
+fn page_of(deck: &DeckSession) -> anyhow::Result<Page> {
+    let slide = deck.to_deck()?.slide(0);
+    slide
+        .map(|slide| slide.page.clone())
+        .ok_or_else(|| anyhow::anyhow!("not found"))
+}
+
+/// The engine draws nothing where the file has a fill it does not know.
+fn is_left_out(shape: &ShapeKind, fill: Fill) -> bool {
+    fill.is_some_and(|[.., a]| a > 0) && !shape.ready().is_some_and(|ready| ready.is_line())
+}
+
+/// What the fill of `el` is besides a colour once its value is `fill`: the shape is drawn
+/// alone, and compared with what is drawn without it.
+fn fill_kind(
+    session: &DeckSession,
+    idx: usize,
+    el: &SlideElement,
+    fill: Fill,
+) -> anyhow::Result<Option<FillKind>> {
+    let ElementKind::Shape { shape, .. } = &el.kind else {
+        return Ok(None);
+    };
+    let mut alone = session.only(idx, el.id)?;
+    alone.set_shape_paragraphs(0, el.id, Vec::new())?;
+    alone.set_shape_paint(0, el.id, fill, Some((MARK, 1.0)))?;
+    let with = page_of(&alone)?;
+    alone.delete_elements(0, &[el.id])?;
+    let mut behind = 0;
+    each_drawn(&page_of(&alone)?.items, &mut |_| behind += 1);
+    let (mut kind, mut solid, mut seen) = (None, false, 0);
+    each_drawn(&with.items, &mut |item| {
+        seen += 1;
+        if seen > behind {
+            kind = kind.or(drawn_kind(item));
+            solid |= is_solid(item);
+        }
+    });
+    let left_out = seen > behind && !solid && is_left_out(shape, fill);
+    Ok(kind.or(left_out.then_some(FillKind::Other)))
+}
+
+/// The outline a shape gets while its fill is looked up. The rest is its number.
+const MARK: [u8; 4] = [0, 0, 0, 255];
+
+impl Fills {
+    /// Look up the fills of the first `count` objects of slide `idx` that are not known yet.
+    /// One drawing of the slide settles most of them: every shape gets an outline in a
+    /// colour of its own there, which tells it apart. Only a shape with something else than
+    /// one colour near it is drawn alone.
+    pub fn look_up(
+        &mut self,
+        session: &DeckSession,
+        idx: usize,
+        count: usize,
+    ) -> anyhow::Result<()> {
+        let elements = session
+            .slide(idx)
+            .map_or(&[][..], |slide| slide.elements.as_slice());
+        let new: Vec<(&SlideElement, &ShapeKind, Fill)> = elements
+            .iter()
+            .take(count)
+            .filter_map(|el| match &el.kind {
+                ElementKind::Shape { shape, fill, .. } => Some((el, shape, *fill)),
+                _ => None,
+            })
+            .filter(|(el, _, fill)| !self.0.contains_key(&(el.id, *fill)))
+            .collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        if self.0.len() + new.len() > MAX_FILLS {
+            self.0.clear();
+        }
+        let mut marked = session.single_slide(idx)?;
+        marked.together(|deck| {
+            for (n, (el, _, fill)) in new.iter().enumerate() {
+                let [_, _, high, low] = (n as u32 + 1).to_be_bytes();
+                deck.set_shape_paragraphs(0, el.id, Vec::new())?;
+                deck.set_shape_paint(0, el.id, *fill, Some(([0, high, low, 255], 1.0)))?;
+            }
+            Ok(())
+        })?;
+        let page = page_of(&marked)?;
+        // One colour or none, for each shape that was drawn.
+        let mut plain: Vec<Option<bool>> = vec![None; new.len()];
+        // What was drawn since the last outline belongs to the next one, or to a picture.
+        let mut special = false;
+        each_drawn(&page.items, &mut |item| {
+            special |= drawn_kind(item).is_some();
+            let Item::Shape(drawn) = item else { return };
+            let Some([0, high, low, 255]) = drawn.stroke.as_ref().map(|line| line.color) else {
+                return;
+            };
+            let n = usize::from(high) << 8 | usize::from(low);
+            if let Some(known) = n.checked_sub(1).and_then(|n| plain.get_mut(n)) {
+                let (_, shape, fill) = &new[n - 1];
+                let one = is_solid(item) || known.is_some() || !is_left_out(shape, *fill);
+                *known = Some(one && !special && *known != Some(false));
+                special = false;
+            }
+        });
+        for ((el, _, fill), plain) in new.into_iter().zip(plain) {
+            let kind = match plain {
+                Some(true) => None,
+                _ => fill_kind(session, idx, el, fill)?,
+            };
+            self.0.insert((el.id, fill), kind);
+        }
+        Ok(())
+    }
+}
+
+/// Without a name the text has the font of its theme.
+fn font_named(name: &str) -> Option<Arc<str>> {
+    (!name.is_empty()).then(|| name.into())
 }
 
 fn restyle(paragraphs: &mut [TextParagraph], change: &LookChange) {
@@ -122,9 +299,16 @@ fn restyle(paragraphs: &mut [TextParagraph], change: &LookChange) {
         }
         for run in &mut p.runs {
             match change {
-                LookChange::Font(name) => run.font.latin = Some(name.as_str().into()),
-                LookChange::ArabicFont(name) => run.font.arabic = Some(name.as_str().into()),
+                LookChange::Font(name) => run.font.latin = font_named(name),
+                LookChange::ArabicFont(name) => run.font.arabic = font_named(name),
                 LookChange::Size(size) => run.font_size = *size as f32 / 10.0,
+                LookChange::SizeStep(larger) => {
+                    let size = tenths(run.font_size);
+                    let next = stepped(size, *larger);
+                    if next != size {
+                        run.font_size = next as f32 / 10.0;
+                    }
+                }
                 LookChange::Bold(on) => run.bold = *on,
                 LookChange::Italic(on) => run.italic = *on,
                 LookChange::Underline(on) => run.underline = *on,
@@ -161,7 +345,21 @@ pub(crate) fn format_shape(
     else {
         return Err(WebErrorCode::Unsupported);
     };
-    if let Some((fill, outline)) = paint(change, *fill, *stroke) {
+    let paint = match change {
+        LookChange::Fill(color) => {
+            let fill = plain_fill(session, idx, el, *color, *fill).map_err(|e| fault(&e))?;
+            Some((fill, *stroke))
+        }
+        LookChange::Outline(color) => {
+            let look = look_of(el, new_text_pt, &Fills::default());
+            if color.is_some() && !look.is_some_and(|look| look.outline_takes_color()) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            Some((*fill, outlined(*color, *stroke)))
+        }
+        _ => None,
+    };
+    if let Some((fill, outline)) = paint {
         return session
             .set_shape_paint(idx, id, fill, outline)
             .map_err(|e| fault(&e));

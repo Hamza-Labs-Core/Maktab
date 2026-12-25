@@ -2131,6 +2131,7 @@ mod tests {
             color: None,
             side: Some(TextSide::Justify),
             fill: Some([1, 2, 3]),
+            fill_kind: Some(crate::web::look::FillKind::Gradient),
             outline: None,
             outline_width: 0,
         };
@@ -2148,7 +2149,8 @@ mod tests {
             LookChange::Fill(Some([9, 8, 7])),
             LookChange::Outline(Some([4, 5, 6])),
             LookChange::Outline(None),
-            LookChange::OutlineWidth(25),
+            LookChange::Font(String::new()),
+            LookChange::Size(40),
         ] {
             assert!(change.is_valid());
             assert_eq!(
@@ -2160,18 +2162,16 @@ mod tests {
             assert_eq!(next.with(&change), next, "{change:?}");
             now = next;
         }
-        assert_eq!((now.size, now.sizes), (4_000, false));
-        assert!(
-            now.outline.is_some(),
-            "an outline with a width has a colour"
-        );
+        assert_eq!((now.size, now.sizes, now.fill_kind), (40, false, None));
+        for larger in [true, false] {
+            let step = LookChange::SizeStep(larger);
+            assert_eq!(roundtrip_request(request(step.clone())), request(step));
+        }
         for change in [
-            LookChange::Font(String::new()),
             LookChange::Font("a\nb".into()),
             LookChange::ArabicFont("x".repeat(129)),
             LookChange::Size(39),
             LookChange::Size(4_001),
-            LookChange::OutlineWidth(0),
         ] {
             let op = SceneOp::Format {
                 target,
@@ -2203,6 +2203,24 @@ mod tests {
             shapes: vec![shape(Some(look)), shape(None), shape(Some(now))],
         }));
         assert_eq!(roundtrip_reply(reply.clone()), reply);
+    }
+
+    #[test]
+    fn a_step_in_size_never_goes_the_other_way() {
+        use crate::web::look::stepped;
+        for (size, up, down) in [
+            (180, 200, 160),
+            (185, 205, 165),
+            (50, 70, 40),
+            (40, 60, 40),
+            (3_990, 4_000, 3_970),
+            (4_000, 4_000, 3_980),
+            // Sizes only a file can have.
+            (10, 40, 10),
+            (4_500, 4_500, 4_480),
+        ] {
+            assert_eq!((stepped(size, true), stepped(size, false)), (up, down));
+        }
     }
 
     #[test]

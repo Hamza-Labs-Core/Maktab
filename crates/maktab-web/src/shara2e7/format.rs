@@ -1,9 +1,14 @@
 //! What the buttons, lists and fields for the look of a shape hold, and what they mean.
 
-use maktab_protocol::web::look::{Look, LookChange, Rgb, NEW_OUTLINE, OUTLINE_WIDTHS, TEXT_SIZES};
+use maktab_protocol::web::look::{Look, LookChange, Rgb, NEW_OUTLINE, TEXT_SIZES};
 
 /// The value of a list or field when not all of the text has the same.
 pub const MIXED: &str = "-";
+/// What a list of colours starts from when there is no one colour. A browser tells nothing
+/// when a person chooses the colour that is there already, so these are not white and black,
+/// but a shade nobody looks for.
+const NO_FILL: Rgb = [254; 3];
+const NO_COLOR: Rgb = [1; 3];
 /// The font this page draws Latin letters with, whatever font the file names.
 pub const LATIN_SHOWN: &str = "Carlito";
 /// The font this page draws Arabic letters with.
@@ -29,11 +34,6 @@ const ARABIC_SAVED: [&str; 8] = [
     "Times New Roman",
     "Traditional Arabic",
 ];
-/// The sizes the two buttons step through, in points. Above them they step by 10.
-const SIZES: [u32; 20] = [
-    4, 6, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 48, 60, 72, 96,
-];
-
 /// A control that holds a value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field {
@@ -43,19 +43,22 @@ pub enum Field {
     Color,
     Fill,
     Outline,
-    OutlineWidth,
 }
 
 impl Field {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Size,
         Self::Font,
         Self::ArabicFont,
         Self::Color,
         Self::Fill,
         Self::Outline,
-        Self::OutlineWidth,
     ];
+
+    /// The control is a list of names.
+    pub fn is_list(self) -> bool {
+        matches!(self, Self::Font | Self::ArabicFont)
+    }
 
     /// The control on the page.
     pub fn id(self) -> &'static str {
@@ -66,7 +69,6 @@ impl Field {
             Self::Color => "shapeTextColor",
             Self::Fill => "shapeFill",
             Self::Outline => "shapeOutline",
-            Self::OutlineWidth => "shapeOutlineWidth",
         }
     }
 
@@ -78,11 +80,9 @@ impl Field {
             Self::Size => decimal(look.size, 1),
             Self::Font => font(&look.font),
             Self::ArabicFont => font(&look.arabic_font),
-            Self::Color => hex(look.color.unwrap_or_default()),
-            Self::Fill => hex(look.fill.unwrap_or([255; 3])),
+            Self::Color => hex(look.color.unwrap_or(NO_COLOR)),
+            Self::Fill => hex(look.fill.unwrap_or(NO_FILL)),
             Self::Outline => hex(look.outline.unwrap_or(NEW_OUTLINE)),
-            Self::OutlineWidth if look.outline.is_none() => String::new(),
-            Self::OutlineWidth => decimal(look.outline_width, 2),
         }
     }
 
@@ -90,7 +90,6 @@ impl Field {
     pub fn change(self, value: &str) -> Option<LookChange> {
         let change = match self {
             Self::Size => LookChange::Size(parse_decimal(value, 1)?),
-            Self::OutlineWidth => LookChange::OutlineWidth(parse_decimal(value, 2)?),
             Self::Font if value != MIXED => LookChange::Font(value.to_owned()),
             Self::ArabicFont if value != MIXED => LookChange::ArabicFont(value.to_owned()),
             Self::Font | Self::ArabicFont => return None,
@@ -118,21 +117,11 @@ pub fn fonts(arabic: bool, current: Option<&str>) -> (&'static str, Vec<&str>) {
     (shown, saved)
 }
 
-/// The next size up or down from the smallest of the text.
-pub fn next_size(look: &Look, larger: bool) -> LookChange {
-    let steps = || SIZES.iter().map(|size| size * 10);
-    let top = 960;
-    let size = look.size;
-    let next = if larger {
-        steps()
-            .find(|step| *step > size)
-            .unwrap_or((size / 100 + 1) * 100)
-    } else if size > top + 100 {
-        (size - 1) / 100 * 100
-    } else {
-        steps().rev().find(|step| *step < size).unwrap_or(size)
-    };
-    LookChange::Size(next.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end()))
+/// Ctrl with `key` is for a style of letters.
+pub fn is_letter_style(key: &str) -> bool {
+    ["b", "i", "u"]
+        .iter()
+        .any(|own| key.eq_ignore_ascii_case(own))
 }
 
 /// What Ctrl with `key` does to the letters of a shape: on, unless all of them have it.
@@ -196,18 +185,12 @@ fn parse_hex(text: &str) -> Option<Rgb> {
     Some([r, g, b])
 }
 
-/// The largest and the smallest value a number field takes, for the words that say so.
-pub fn limits(field: Field) -> (String, String) {
-    match field {
-        Field::OutlineWidth => (
-            decimal(*OUTLINE_WIDTHS.start(), 2),
-            decimal(*OUTLINE_WIDTHS.end(), 2),
-        ),
-        _ => (
-            decimal(*TEXT_SIZES.start(), 1),
-            decimal(*TEXT_SIZES.end(), 1),
-        ),
-    }
+/// The smallest and the largest text size, for the words that say so.
+pub fn size_limits() -> (String, String) {
+    (
+        decimal(*TEXT_SIZES.start(), 1),
+        decimal(*TEXT_SIZES.end(), 1),
+    )
 }
 
 #[cfg(test)]
@@ -226,6 +209,7 @@ mod tests {
             color: Some([1, 2, 255]),
             side: None,
             fill: None,
+            fill_kind: None,
             outline: Some([16, 0, 0]),
             outline_width: 113,
         }
@@ -237,26 +221,25 @@ mod tests {
         let values = Field::ALL.map(|field| field.value(&look));
         assert_eq!(
             values,
-            ["18.5", "", "Amiri", "#0102ff", "#ffffff", "#100000", "1.13"]
+            ["18.5", "", "Amiri", "#0102ff", "#fefefe", "#100000"]
         );
         for (field, value) in Field::ALL.into_iter().zip(&values) {
-            match field.change(value) {
-                Some(LookChange::Fill(Some(white))) => assert_eq!(white, [255; 3]),
-                Some(change) => assert_eq!(look.with(&change), look, "{field:?}"),
-                // The font of the theme is what is there without a choice.
-                None => assert_eq!(field, Field::Font),
+            match field.change(value).expect("a value of its own") {
+                LookChange::Fill(start) => assert_eq!(start, Some(NO_FILL)),
+                change => assert_eq!(look.with(&change), look, "{field:?}"),
             }
         }
         let mixed = Look {
             sizes: true,
             font: None,
-            outline: None,
+            color: None,
             ..look
         };
         assert_eq!(Field::Size.value(&mixed), "18.5+");
         assert_eq!(Field::Font.value(&mixed), MIXED);
-        assert_eq!(Field::OutlineWidth.value(&mixed), "");
-        for field in [Field::Size, Field::Font, Field::OutlineWidth] {
+        // Black can be chosen: it is not there already.
+        assert_ne!(Field::Color.value(&mixed), "#000000");
+        for field in [Field::Size, Field::Font] {
             assert_eq!(field.change(&field.value(&mixed)), None, "{field:?}");
         }
     }
@@ -287,12 +270,8 @@ mod tests {
         ] {
             assert_eq!(size(text), wanted, "{text:?}");
         }
-        let width = Field::OutlineWidth;
-        assert_eq!(width.change("0.25"), Some(LookChange::OutlineWidth(25)));
-        assert_eq!(width.change("0"), None);
         assert_eq!(Field::Color.change("#12345"), None);
-        assert_eq!(limits(width), ("0.01".into(), "100".into()));
-        assert_eq!(limits(Field::Size), ("4".into(), "400".into()));
+        assert_eq!(size_limits(), ("4".into(), "400".into()));
     }
 
     #[test]
@@ -309,32 +288,14 @@ mod tests {
     }
 
     #[test]
-    fn the_buttons_step_through_the_sizes_and_stop_at_both_ends() {
-        let step = |size, larger| match next_size(&Look { size, ..look() }, larger) {
-            LookChange::Size(size) => size,
-            _ => unreachable!(),
-        };
-        let mut size = 40;
-        let mut up = vec![size];
-        while step(size, true) != size {
-            size = step(size, true);
-            up.push(size);
-        }
-        assert_eq!(size, 4_000);
-        while step(size, false) != size {
-            assert_eq!(up.pop(), Some(size));
-            size = step(size, false);
-        }
-        assert_eq!((size, up), (40, vec![40]));
-        assert_eq!((step(185, true), step(185, false)), (200, 180));
-    }
-
-    #[test]
     fn a_letter_style_goes_on_unless_all_of_the_text_has_it() {
         let look = look();
         assert_eq!(letter_style(&look, "b"), Some(LookChange::Bold(true)));
         assert_eq!(letter_style(&look, "I"), Some(LookChange::Italic(true)));
         assert_eq!(letter_style(&look, "u"), Some(LookChange::Underline(false)));
         assert_eq!(letter_style(&look, "e"), None);
+        for key in ["b", "I", "u", "e", "z", ""] {
+            assert_eq!(is_letter_style(key), letter_style(&look, key).is_some());
+        }
     }
 }

@@ -261,6 +261,34 @@ pub fn symbols_pack() -> BuiltPack {
     )
 }
 
+/// The parts of a ZIP archive, stored or deflated, by its directory.
+pub fn unzip(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let short = |at: usize| usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()));
+    let long = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let end = bytes
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")
+        .unwrap();
+    let mut at = long(end + 16);
+    (0..short(end + 10))
+        .map(|_| {
+            assert_eq!(&bytes[at..at + 4], b"PK\x01\x02");
+            let (method, size, name_len) = (short(at + 10), long(at + 20), short(at + 28));
+            let name = String::from_utf8(bytes[at + 46..at + 46 + name_len].to_vec()).unwrap();
+            let local = long(at + 42);
+            at += 46 + name_len + short(at + 30) + short(at + 32);
+            let from = local + 30 + short(local + 26) + short(local + 28);
+            let raw = &bytes[from..from + size];
+            let data = match method {
+                0 => raw.to_vec(),
+                8 => miniz_oxide::inflate::decompress_to_vec(raw).unwrap(),
+                other => panic!("method {other}"),
+            };
+            (name, data)
+        })
+        .collect()
+}
+
 /// Drives one dispatcher the way the shell does, with correct routing by default.
 pub struct Harness {
     pub dispatcher: Dispatcher<TestAdapter>,

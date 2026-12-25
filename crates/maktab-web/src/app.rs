@@ -47,6 +47,7 @@ use crate::scene_views::{
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
+use crate::shara2e7::format::is_letter_style;
 use crate::shara2e7::presenter::{BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::nudge_shape;
 use crate::shara2e7::Shara2e7EditorState;
@@ -4291,10 +4292,27 @@ pub fn AppShell() -> impl IntoView {
                                     scene_surface.press(&ev, save_scene_text);
                                 }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
+                                    let key = ev.key();
+                                    // Bold, italic and underlined, as in PowerPoint, also while
+                                    // typing. The browser has something else on these keys.
+                                    if is_shara2e7_document.get_untracked()
+                                        && (ev.ctrl_key() || ev.meta_key())
+                                        && !ev.alt_key() && !ev.shift_key()
+                                        && is_letter_style(shortcut_key(&key, &ev.code()))
+                                    {
+                                        ev.prevent_default();
+                                        let op = shara2e7_state.with_untracked(|d| {
+                                            let shown = !ev.repeat() && !d.presenter.is_presenting();
+                                            d.style_letters(shortcut_key(&key, &ev.code())).filter(|_| shown)
+                                        });
+                                        if let Some(op) = op {
+                                            apply_scene_op.with_value(|f| f(op));
+                                        }
+                                        return;
+                                    }
                                     if ev.is_composing() || is_in_scene_text(&ev) {
                                         return;
                                     }
-                                    let key = ev.key();
                                     let types = key.chars().count() == 1
                                         || matches!(key.as_str(), "Process" | "Dead");
                                     let moves = arrow_nudge_delta(&key, ev.shift_key()).is_some();
@@ -4347,22 +4365,6 @@ pub fn AppShell() -> impl IntoView {
                                                 ev.prevent_default();
                                                 let _ = send_scene_op(op);
                                             }
-                                            return;
-                                        }
-                                    }
-                                    // Bold, italic and underlined, as in PowerPoint.
-                                    if is_shara2e7_document.get_untracked()
-                                        && (ev.ctrl_key() || ev.meta_key())
-                                        && !ev.alt_key() && !ev.shift_key()
-                                    {
-                                        let code = ev.code();
-                                        let op = shara2e7_state.with_untracked(|d| {
-                                            let shown = !d.presenter.is_presenting();
-                                            d.style_letters(shortcut_key(&key, &code)).filter(|_| shown)
-                                        });
-                                        if let Some(op) = op {
-                                            ev.prevent_default();
-                                            apply_scene_op.with_value(|f| f(op));
                                             return;
                                         }
                                     }

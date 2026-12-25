@@ -196,7 +196,7 @@ impl Shara2e7EditorState {
         let look = self
             .selected_look()
             .filter(|_| self.selected() == Some(target));
-        let same = look.is_some_and(|look| look.with(&change) == *look);
+        let same = look.is_some_and(|look| !look.changes_with(&change));
         (self.is_editing_mode() && change.is_valid() && !same)
             .then_some(SceneOp::Format { target, change })
     }

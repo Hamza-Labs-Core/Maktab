@@ -44,6 +44,8 @@ const flattenedPptx = readFileSync(new URL("./fixtures/flattened.pptx", import.m
 const macrosPptx = readFileSync(new URL("./fixtures/macros.pptx", import.meta.url));
 const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
+/** Six objects: a picture, a gradient, a pattern and a color as fill, a thin outline, and text in two sizes. */
+const fillsPptx = readFileSync(new URL("./fixtures/fills.pptx", import.meta.url));
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
 
@@ -1589,15 +1591,14 @@ for (const engine of [chromium, firefox, webkit]) {
       [() => page.locator("#shapeFont").selectOption("Arial"), "shapeFont", "value", "", "Arial"],
       [() => page.locator("#shapeArabicFont").selectOption("Amiri"), "shapeArabicFont", "value", "", "Amiri"],
       [() => type("shapeSize", "٤٠"), "shapeSize", "value", "32", "40"],
-      [() => press("shapeSizeLarger"), "shapeSize", "value", "40", "48"],
-      [() => press("shapeSizeSmaller"), "shapeSize", "value", "48", "40"],
+      [() => press("shapeSizeLarger"), "shapeSize", "value", "40", "42"],
+      [() => press("shapeSizeSmaller"), "shapeSize", "value", "42", "40"],
       [() => press("shapeBold"), "shapeBold", "aria-pressed", "false", "true"],
       [() => press("shapeItalic"), "shapeItalic", "aria-pressed", "false", "true"],
       [() => press("shapeUnderline"), "shapeUnderline", "aria-pressed", "false", "true"],
       [() => paint("shapeTextColor", "#a00020"), "shapeTextColor", "value", "", "#a00020"],
       [() => press("shapeAlignRight"), "shapeAlignRight", "aria-pressed", "false", "true"],
       [() => paint("shapeFill", "#fff0c0"), "shapeFill", "value", "#eef2ff", "#fff0c0"],
-      [() => type("shapeOutlineWidth", "3"), "shapeOutlineWidth", "value", "", "3"],
       [() => paint("shapeOutline", "#0050c0"), "shapeOutline", "value", "#1c2026", "#0050c0"],
     ];
     choices[8]![3] = await page.locator("#shapeTextColor").inputValue();
@@ -1648,8 +1649,9 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator("#shapeFontNote").getByText(note).waitFor();
       for (const [id, shown] of [["shapeFont", "Carlito"], ["shapeArabicFont", "Noto Naskh Arabic"]]) {
         const names = await page.locator(`#${id} option`).evaluateAll(all => all.map(el => el.textContent ?? ""));
-        assert.equal(names[0], shown);
-        assert.ok(names.length > 8 && names.slice(1).every(name => name.includes(only!)), names.join());
+        assert.ok(names[0]!.includes(shown) && names[0] !== shown, names[0]);
+        assert.equal(names[1], shown);
+        assert.ok(names.length > 9 && names.slice(2).every(name => name.includes(only!)), names.join());
       }
       const ids = (await auditIcons(page, lang)).map(icon => icon.id);
       for (const id of ["shapeBold", "shapeItalic", "shapeUnderline", "shapeAlignLeft", "shapeNoFill", "shapeSizeLarger"]) {
@@ -1682,8 +1684,185 @@ for (const engine of [chromium, firefox, webkit]) {
       ["shapeBold", "aria-pressed", "true"], ["shapeItalic", "aria-pressed", "true"],
       ["shapeUnderline", "aria-pressed", "false"], ["shapeTextColor", "value", "#a00020"],
       ["shapeAlignLeft", "aria-pressed", "true"], ["shapeFill", "value", "#fff0c0"],
-      ["shapeOutline", "value", "#0050c0"], ["shapeOutlineWidth", "value", "3"],
+      ["shapeOutline", "value", "#0050c0"],
     ] as const) await holds(id, attr, want);
+    assert.deepEqual(errors, []);
+  });
+
+  /** What a control of the selected shape holds, once it does. */
+  const shows = (page: Page, id: string, want: string) => page.waitForFunction(
+    ([id, want]) => (document.getElementById(id!) as HTMLInputElement | null)?.value === want, [id, want] as const);
+  const pressed = (page: Page, id: string, want: string) => page.waitForFunction(
+    ([id, want]) => document.getElementById(id!)?.getAttribute("aria-pressed") === want, [id, want] as const);
+  const deckRev = (page: Page) => num(page, "#shara2e7Editor", "data-deck-rev");
+  const isRev = (page: Page, rev: number) => page.waitForFunction(
+    rev => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) === rev, rev);
+
+  test(name + " text in two sizes, a picture, a gradient and a pattern are named and changed without harm, in both languages", async t => {
+    const { page, errors } = await openNotes(t, fillsPptx);
+    const pick = async (i: number) => {
+      await page.locator(SCENE.list).nth(i).click();
+      await page.locator(`#shara2e7ShapeList li:nth-child(${i + 1}) button[aria-pressed="true"]`).waitFor();
+    };
+    const words = JSON.parse(readFileSync("crates/maktab-web/locales/en.json", "utf8"));
+    const arabic = JSON.parse(readFileSync("crates/maktab-web/locales/ar.json", "utf8"));
+    for (const [lang, say] of [["ar", arabic], ["en", words]] as const) {
+      await page.evaluate(() => document.documentElement.lang) === lang
+        || await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+      await page.locator(`html[lang="${lang}"]`).waitFor();
+      for (const [i, key] of [[0, "shapeFillPicture"], [1, "shapeFillGradient"], [2, "shapeFillOther"], [4, "shapeNone"]] as const) {
+        await pick(i);
+        await page.locator("#shapeFillState").getByText(say[key], { exact: true }).waitFor();
+      }
+      await page.locator("#shapeOutlineState").getByText(say.shapeOutlineThin, { exact: true }).waitFor();
+      assert.ok(await page.locator("#shapeOutline").isDisabled(), "a thin outline is left as it is");
+    }
+
+    // A color takes the place of the gradient, nothing takes the place of the picture, and
+    // each is one undo step.
+    for (const [i, key, act] of [
+      [1, "shapeFillGradient", async () => {
+        await page.locator("#shapeFill").fill("#10b981");
+        await page.locator("#shapeFill").dispatchEvent("change");
+        await shows(page, "shapeFill", "#10b981");
+      }],
+      [0, "shapeFillPicture", async () => {
+        await page.locator("#shapeNoFill").click();
+        await page.locator("#shapeFillState").getByText(words.shapeNone, { exact: true }).waitFor();
+      }],
+    ] as const) {
+      await pick(i);
+      await page.locator("#shapeFillState").getByText(words[key], { exact: true }).waitFor();
+      const was = await deckRev(page);
+      await act();
+      await isRev(page, was + 1);
+      await page.locator("#shara2e7Undo:enabled").click();
+      await page.locator("#shapeFillState").getByText(words[key], { exact: true }).waitFor();
+      await isRev(page, was + 2);
+    }
+
+    // A heading of 40 with text of 18: both get larger, and the small one never takes over.
+    await pick(3);
+    await shows(page, "shapeSize", "18+");
+    await page.locator("#shapeSizeLarger").click();
+    await shows(page, "shapeSize", "20+");
+    await page.locator("#shapeSizeSmaller").click();
+    await shows(page, "shapeSize", "18+");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " looking through the fonts with the keys is one choice, and the font of the theme can come back", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    const was = await deckRev(page);
+    await shows(page, "shapeFont", "");
+    // Enter takes the font the keys stopped at, and so does leaving the list.
+    for (const [i, id, leave] of [
+      [0, "shapeFont", () => page.keyboard.press("Enter")],
+      [1, "shapeArabicFont", () => page.locator("#shapeSize").focus()],
+    ] as const) {
+      const font = page.locator("#" + id);
+      await font.focus();
+      for (let n = 0; n < 3; n += 1) await page.keyboard.press("ArrowDown");
+      const chosen = await font.inputValue();
+      assert.notEqual(chosen, "", id);
+      await leave();
+      await isRev(page, was + i * 3 + 1);
+      await shows(page, id, chosen);
+      await page.locator("#shara2e7Undo:enabled").click();
+      await isRev(page, was + i * 3 + 2);
+      await shows(page, id, "");
+      await page.locator("#shara2e7Redo:enabled").click();
+      await isRev(page, was + i * 3 + 3);
+      await shows(page, id, chosen);
+    }
+    // Escape leaves the font as it is.
+    const kept = await page.locator("#shapeFont").inputValue();
+    await page.locator("#shapeFont").focus();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Escape");
+    await shows(page, "shapeFont", kept);
+    await page.locator("#shapeFont").selectOption("");
+    await isRev(page, was + 7);
+    await shows(page, "shapeFont", "");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Ctrl+B, I and U change the shape while its text is typed or composed, and never reach the browser", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await page.evaluate(() => {
+      const seen = Object.assign(window as unknown as { __left: string[] }, { __left: [] }).__left;
+      window.addEventListener("keydown", ev => {
+        if (ev.ctrlKey && /^Key[BIU]$/.test(ev.code) && !ev.defaultPrevented) seen.push(ev.code);
+      });
+    });
+    const text = await openText(page);
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(" one");
+    for (const [key, id] of [["b", "shapeBold"], ["i", "shapeItalic"], ["u", "shapeUnderline"]] as const) {
+      await page.keyboard.press("Control+" + key);
+      await pressed(page, id, "true");
+      assert.ok(await text.evaluate(el => el === document.activeElement), "the caret stays in the text");
+    }
+    await page.keyboard.type(" two");
+
+    // In the middle of a word of an input method. The key comes with it, as in Firefox.
+    const compose = (kind: string, word: string) => text.evaluate((el, [kind, word]) => {
+      const area = el as HTMLTextAreaElement;
+      if (kind === "input") {
+        area.value += word;
+        area.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      } else area.dispatchEvent(new CompositionEvent(kind!, { bubbles: true, data: word }));
+    }, [kind, word]);
+    await compose("compositionstart", "");
+    await compose("input", " كلمة");
+    const own = await text.evaluate(el => !el.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "b", code: "KeyB", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true,
+    })));
+    assert.ok(own, "the browser does not get the key");
+    await pressed(page, "shapeBold", "false");
+    assert.equal(await text.inputValue(), "Contract one two كلمة", "the word is still there");
+    await compose("compositionend", " كلمة");
+    await page.keyboard.press("Escape");
+    await page.locator(SCENE.list).first().getByText("Contract one two كلمة").waitFor();
+    await pressed(page, "shapeBold", "false");
+    await pressed(page, "shapeItalic", "true");
+    assert.deepEqual(await page.evaluate(() => (window as unknown as { __left: string[] }).__left), []);
+
+    // The object can be moved right after.
+    const rev = await deckRev(page);
+    await dragBy(page, SCENE.box, 30, 20);
+    await isRev(page, rev + 1);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a size typed while the worker breaks never goes to another object, and the controls work after it", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    const later = (was: number) => page.waitForFunction(
+      was => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) > was, was);
+    const start = await deckRev(page);
+    await holdWorker(page);
+    // An edit is on its way, and a value is begun.
+    await page.locator("#shapeItalic").click();
+    await page.locator("#shapeSize").click();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type("44");
+    const lost = await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+    assert.ok(lost > 0, "an edit was on its way");
+    await later(start);
+    await page.locator(SCENE.list).nth(1).click();
+    await page.locator('#shara2e7ShapeList li:nth-child(2) button[aria-pressed="true"]').waitFor();
+    await shows(page, "shapeSize", "32");
+    await page.locator("#shapeSizeLarger:enabled").click();
+    await shows(page, "shapeSize", "34");
+    assert.equal(await page.locator("[data-begun]").count(), 0);
+    // The edit came back with the new worker, and the first shape has its own size or 44.
+    await page.locator(SCENE.list).nth(0).click();
+    await pressed(page, "shapeItalic", "true");
+    assert.ok(["32", "44"].includes(await page.locator("#shapeSize").inputValue()));
+    const rev = await deckRev(page);
+    await page.locator("#shapeUnderline").click();
+    await later(rev);
+    await pressed(page, "shapeUnderline", "true");
     assert.deepEqual(errors, []);
   });
 

@@ -6,11 +6,11 @@ use crate::locale::LocaleStrings;
 use crate::scene_views::{attr, dress, icon_btn, mk, set_flag, set_text, with_tip, Listeners};
 use crate::scene_views::{LocalCb, BTN_SEC};
 use crate::shara2e7::format::{
-    fonts, letter_style, limits, next_size, Field, ARABIC_SHOWN, LATIN_SHOWN, MIXED,
+    fonts, letter_style, size_limits, Field, ARABIC_SHOWN, LATIN_SHOWN, MIXED,
 };
 use crate::shara2e7::Shara2e7EditorState;
 use leptos::prelude::*;
-use maktab_protocol::web::look::{Look, LookChange};
+use maktab_protocol::web::look::{FillKind, Look, LookChange};
 use maktab_protocol::web::scene::{SceneOp, SceneTarget, TextSide};
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, HtmlInputElement, HtmlSelectElement, KeyboardEvent};
@@ -18,6 +18,9 @@ use web_sys::{Document, Element, HtmlInputElement, HtmlSelectElement, KeyboardEv
 /// The shape a value is being typed for. It stays with that shape when another one is
 /// selected before the value is done.
 const BEGUN: &str = "data-begun";
+/// The value of this list is being looked for with the keys. A closed list takes each entry
+/// an arrow goes past, and only the last one is a choice.
+const LOOKING: &str = "data-looking";
 
 const STYLES: [(&str, &str); 3] = [
     ("shapeBold", "b"),
@@ -50,6 +53,13 @@ fn value_of(el: &Element) -> String {
         Some(list) => list.value(),
         None => el.unchecked_ref::<HtmlInputElement>().value(),
     }
+}
+
+/// Show `value` in `el`, and forget what was begun there.
+fn put_back(el: &Element, value: Option<String>) {
+    let _ = el.remove_attribute(BEGUN);
+    let _ = el.remove_attribute(LOOKING);
+    set_value(el, &value.unwrap_or_default());
 }
 
 fn set_value(el: &Element, value: &str) {
@@ -87,12 +97,22 @@ impl Format {
         }));
     }
 
+    /// The value of `el` is for the shape that is selected now, unless it was begun before.
+    fn begin(self, el: &Element) {
+        let target = self.deck.with_untracked(Shara2e7EditorState::selected);
+        if let Some(SceneTarget::Shape { slide, shape }) =
+            target.filter(|_| !el.has_attribute(BEGUN))
+        {
+            attr(el, BEGUN, &format!("{slide} {shape}"));
+        }
+    }
+
     /// Show in `el` what the selected shape has.
     fn restore(self, el: &Element, field: Field) {
-        let _ = el.remove_attribute(BEGUN);
         self.deck.with_untracked(|st| {
-            let value = st.selected_look().map(|look| field.value(look));
-            set_value(el, &value.unwrap_or_default());
+            let look = st.selected_look();
+            put_back(el, look.map(|look| field.value(look)));
+            set_flag(el, "disabled", look.is_none());
         });
     }
 
@@ -102,12 +122,9 @@ impl Format {
             return;
         };
         let change = field.change(&value_of(el));
-        if change.is_none() {
-            let (from, to) = limits(field);
-            let words = self.strings.with_untracked(|s| match field {
-                Field::OutlineWidth => s.shape_width_wrong.clone(),
-                _ => s.shape_size_wrong.clone(),
-            });
+        if change.is_none() && field == Field::Size {
+            let (from, to) = size_limits();
+            let words = self.strings.with_untracked(|s| s.shape_size_wrong.clone());
             let words = words.replace("{from}", &from).replace("{to}", &to);
             self.on_error.with_value(|f| f(words));
         }
@@ -120,36 +137,51 @@ impl Format {
     }
 
     fn listen(self, bag: &mut Listeners, el: &Element, field: Field) {
-        for event in ["input", "change", "blur", "keydown"] {
+        for event in ["input", "change", "blur", "keydown", "pointerdown"] {
             let own = el.clone();
-            bag.on(el, event, move |ev| match event {
-                "input" => {
-                    let target = self.deck.with_untracked(Shara2e7EditorState::selected);
-                    if let Some(SceneTarget::Shape { slide, shape }) =
-                        target.filter(|_| !own.has_attribute(BEGUN))
-                    {
-                        attr(&own, BEGUN, &format!("{slide} {shape}"));
+            bag.on(el, event, move |ev| {
+                let begun = own.has_attribute(BEGUN);
+                match event {
+                    "input" => self.begin(&own),
+                    "change" => {
+                        // Not every browser tells of a list more than once.
+                        if field.is_list() {
+                            self.begin(&own);
+                        }
+                        if !own.has_attribute(LOOKING) {
+                            self.finish(&own, field);
+                        }
                     }
-                }
-                "change" => self.finish(&own, field),
-                "keydown" if own.has_attribute(BEGUN) => {
-                    let key = ev.dyn_ref::<KeyboardEvent>().map(KeyboardEvent::key);
-                    match key.as_deref() {
-                        Some("Enter") => self.finish(&own, field),
-                        Some("Escape") => self.restore(&own, field),
-                        _ => {}
+                    "keydown" => {
+                        let Some(key) = ev.dyn_ref::<KeyboardEvent>() else {
+                            return;
+                        };
+                        let (name, opens) = (key.key(), key.alt_key());
+                        // These open the list, or take what an open one shows.
+                        let takes = opens || matches!(name.as_str(), "Enter" | " " | "F4");
+                        set_flag(&own, LOOKING, field.is_list() && !takes);
+                        match name.as_str() {
+                            "Enter" if begun => {
+                                ev.prevent_default();
+                                self.finish(&own, field);
+                            }
+                            "Escape" if begun => self.restore(&own, field),
+                            _ => {}
+                        }
                     }
+                    "pointerdown" => set_flag(&own, LOOKING, false),
+                    // The entry the keys stopped at is the choice.
+                    _ if begun && own.has_attribute(LOOKING) => self.finish(&own, field),
+                    // A value that was not changed after all.
+                    _ if begun => self.restore(&own, field),
+                    _ => set_flag(&own, LOOKING, false),
                 }
-                "keydown" => {}
-                // A value that was not changed after all.
-                _ if own.has_attribute(BEGUN) => self.restore(&own, field),
-                _ => {}
             });
         }
     }
 
     fn field(self, d: &Document, bag: &mut Listeners, field: Field) -> Element {
-        let list = matches!(field, Field::Font | Field::ArabicFont);
+        let list = field.is_list();
         let el = mk(
             d,
             if list { "select" } else { "input" },
@@ -157,7 +189,7 @@ impl Format {
             field.id(),
         );
         match field {
-            Field::Size | Field::OutlineWidth => {
+            Field::Size => {
                 attr(&el, "type", "text");
                 attr(&el, "inputmode", "decimal");
                 attr(&el, "autocomplete", "off");
@@ -176,7 +208,7 @@ impl Format {
         attr(&group, "role", "group");
         let step = |bag: &mut Listeners, (id, larger): (&str, bool)| {
             icon_btn(d, bag, &group, BTN_SEC, id, move || {
-                self.press(|look| Some(next_size(look, larger)));
+                self.press(|_| Some(LookChange::SizeStep(larger)));
             });
         };
         step(bag, STEPS[0]);
@@ -210,9 +242,6 @@ impl Format {
         let _ = form.append_child(&sides);
         for (field, (id, change)) in [Field::Fill, Field::Outline].into_iter().zip(NONE) {
             let row = self.row(d, bag, field);
-            if field == Field::Outline {
-                with_tip(d, &row, &self.field(d, bag, Field::OutlineWidth));
-            }
             icon_btn(d, bag, &row, BTN_SEC, id, move || {
                 self.press(|_| Some(change.clone()));
             });
@@ -255,6 +284,7 @@ fn font_options(
         };
         name.as_deref()
     });
+    let (shown, saved) = fonts(arabic, current.flatten());
     let filled = format!("{} {current:?}", s.shape_font);
     if list.get_attribute("data-filled").as_deref() == Some(filled.as_str()) {
         return;
@@ -268,16 +298,12 @@ fn font_options(
         let _ = parent.append_child(&el);
         el
     };
-    // What is there without a choice is told, but cannot be chosen.
-    let told = match current {
-        Some(None) => Some((MIXED, &s.shape_mixed)),
-        Some(Some("")) => Some(("", &s.shape_font_theme)),
-        _ => None,
-    };
-    if let Some((value, words)) = told {
-        set_flag(&option(list, value, words), "disabled", true);
+    // Several fonts are told, but cannot be chosen.
+    if current == Some(None) {
+        set_flag(&option(list, MIXED, &s.shape_mixed), "disabled", true);
     }
-    let (shown, saved) = fonts(arabic, current.flatten());
+    // The way back from a font of its own.
+    option(list, "", &s.shape_font_theme.replace("{shown}", shown));
     let group = |words: &str| {
         let el = mk(d, "optgroup", "", "");
         attr(&el, "label", words);
@@ -295,11 +321,13 @@ fn font_options(
 fn font_note(look: &Look, arabic_text: bool, s: &LocaleStrings) -> String {
     let mut notes = Vec::new();
     for (name, shown) in [(&look.font, LATIN_SHOWN), (&look.arabic_font, ARABIC_SHOWN)] {
-        let name = name.as_deref().unwrap_or("");
-        if !name.is_empty() && name != shown {
-            let note = s.shape_font_note.replace("{font}", name);
-            notes.push(note.replace("{shown}", shown));
-        }
+        let note = match name.as_deref() {
+            // The list says what the font of the theme is shown in.
+            Some(name) if name.is_empty() || name == shown => continue,
+            Some(name) => s.shape_font_note.replace("{font}", name),
+            None => s.shape_font_mixed_note.clone(),
+        };
+        notes.push(note.replace("{shown}", shown));
     }
     if arabic_text && look.italic != Some(false) {
         notes.push(s.shape_italic_note.clone());
@@ -318,6 +346,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
     let look = st.selected_look();
     let shape = st.selected_shape_summary();
     let is_line = shape.is_some_and(|sh| sh.line.is_some());
+    let can_edit = st.can_edit_slide_text();
     for (id, words) in [
         ("shapeTextGroup", &s.shape_text),
         ("shapeLook", &s.shape_look),
@@ -337,31 +366,47 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             Field::Color => &s.shape_text_color,
             Field::Fill => &s.shape_fill,
             Field::Outline => &s.shape_outline,
-            Field::OutlineWidth => &s.shape_outline_width,
         };
         match by_id(&format!("{}Label", field.id())) {
             Some(label) => set_text(&label, words),
             None => dress(&el, "", words),
         }
-        let off = look.is_none() || (field == Field::Fill && is_line);
-        set_flag(&el, "disabled", off);
-        if matches!(field, Field::Font | Field::ArabicFont) {
+        if !can_edit {
+            // The document is away, as when its worker starts again. The value was for a
+            // shape of before, and there may be another one in its place.
+            put_back(&el, None);
+        }
+        // A value that is being typed is left alone, also when an object without a look is
+        // selected: its shape gets it when it is done.
+        let typing = el.has_attribute(BEGUN);
+        let thin = look.is_some_and(|look| !look.outline_takes_color());
+        let off = look.is_none()
+            || (field == Field::Fill && is_line)
+            || (field == Field::Outline && thin);
+        set_flag(&el, "disabled", off && !typing);
+        if field.is_list() && !typing {
             font_options(d, &el, field == Field::ArabicFont, look, s);
         }
         if let Some(state) = by_id(&format!("{}State", field.id())) {
             let words: &str = match (field, look) {
                 (_, None) => "",
                 (Field::Color, Some(look)) if look.color.is_none() => &s.shape_mixed,
-                (Field::Fill, Some(look)) if look.fill.is_none() => &s.shape_none,
+                (Field::Fill, Some(look)) if look.fill.is_none() => match look.fill_kind {
+                    Some(FillKind::Picture) => &s.shape_fill_picture,
+                    Some(FillKind::Gradient) => &s.shape_fill_gradient,
+                    Some(FillKind::Other) => &s.shape_fill_other,
+                    None => &s.shape_none,
+                },
                 (Field::Outline, Some(look)) if look.outline.is_none() => &s.shape_none,
+                (Field::Outline, Some(_)) if thin => &s.shape_outline_thin,
                 _ => "",
             };
             set_text(&state, words);
             // The colour a list of colours starts from is not one the shape has.
-            set_flag(&el, "data-unset", !words.is_empty());
+            let unset = !words.is_empty() && !(field == Field::Outline && thin);
+            set_flag(&el, "data-unset", unset);
         }
-        // A value that is being typed is left alone.
-        if !el.has_attribute(BEGUN) {
+        if !typing {
             let value = look.map(|look| field.value(look));
             set_value(&el, &value.unwrap_or_default());
         }
@@ -417,7 +462,8 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
         let on = look.is_some_and(|look| look.side == Some(side));
         button(id, icon, words, Some(state(Some(Some(on)))), off);
     }
-    let no_fill = look.is_none_or(|look| look.fill.is_none()) || is_line;
+    let no_fill =
+        look.is_none_or(|look| look.fill.is_none() && look.fill_kind.is_none()) || is_line;
     button(NONE[0].0, icons::NONE, &s.shape_no_fill, None, no_fill);
     let no_outline = look.is_none_or(|look| look.outline.is_none());
     button(
