@@ -1109,7 +1109,9 @@ fn a_visit_in_a_formatted_label_replays_to_the_same_diagram() {
     let mut now = "Bold plain".to_owned();
     let mut visit: Option<TypedText> = None;
     let mut last = [0; 32];
-    for (i, (start, end, text)) in [(4, 4, "er"), (0, 1, ""), (0, 0, "C"), (3, 8, "x\ny")]
+    // At the end of the bold word, back into it, and on into the plain one. Each change
+    // touches the one before it, as those of a run do.
+    for (i, (start, end, text)) in [(4, 4, "er"), (2, 6, ""), (2, 3, "x\ny"), (5, 7, "")]
         .into_iter()
         .enumerate()
     {
@@ -1132,9 +1134,30 @@ fn a_visit_in_a_formatted_label_replays_to_the_same_diagram() {
     }
     let visit = SceneOp::Type(visit.unwrap());
     assert_eq!(fingerprint(joined.apply(1, visit)), last);
-    for (id, op) in [(20, SceneOp::Undo), (21, SceneOp::Redo)] {
+    assert_eq!(now, "Box\nyain");
+
+    // A change somewhere else in the label is an entry of its own in the log, and still
+    // belongs to the undo step of the visit.
+    let step = TypedText {
+        place: TextPlace::On(target),
+        base: text_sum(&now),
+        start: 0,
+        end: 1,
+        text: "F".into(),
+        rtl: None,
+        join: TypeJoin::Step,
+        steps: 1,
+    };
+    now = step.apply(&now).unwrap();
+    let step = SceneOp::Type(step);
+    let state = fingerprint(each.apply(10, step.clone()));
+    assert_eq!(fingerprint(joined.apply(10, step)), state);
+    for (id, op, label) in [
+        (20, SceneOp::Undo, "Bold plain"),
+        (21, SceneOp::Redo, now.as_str()),
+    ] {
         let state = fingerprint(each.apply(id, op.clone()));
         assert_eq!(fingerprint(joined.apply(id, op)), state);
+        assert_eq!(joined.inspect().pages[0].nodes[0].label, label);
     }
-    assert_eq!(joined.inspect().pages[0].nodes[0].label, now);
 }
