@@ -451,7 +451,8 @@ mod wired {
             if fit.moved {
                 return;
             }
-            if self.follow.get_value() && self.caret_in_view().is_some() {
+            // It was not in view then: someone tapped since, or just before.
+            if self.caret_in_view().is_some() {
                 return self.zoom();
             }
             let rtl = view.map_or_else(

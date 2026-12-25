@@ -428,7 +428,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
   test(`${name} a tap after the button wins, and the button works while the engine starts again`, async t => {
     const { page, stage, scroll, seen } = await phone(t,
-      paragraph("كلمات كثيرة تقف هنا ".repeat(30), true) + paragraph("many words stand here ".repeat(30)).repeat(30));
+      paragraph("كلمات كثيرة تقف هنا ".repeat(75), true) + paragraph("many words stand here ".repeat(300)));
     const button = page.locator("#richZoom");
     const [fitted, zoomed] = ["fitted", "zoomed"].map(state => stage.and(page.locator(`[data-fits="${state}"]`)));
     await button.click();
