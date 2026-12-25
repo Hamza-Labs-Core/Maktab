@@ -12,9 +12,12 @@ type Seen = {
   boxes: string[];
   /** Pictures the worker sent, also those that were thrown away. */
   pictures: number;
-  /** Milliseconds in which the canvas was empty, and from the last Enter to the last picture. */
+  /**
+   * Milliseconds in which the canvas was empty, and from what was done last (Enter, a click on
+   * Undo, another window size) to the last picture.
+   */
   emptyFor: number;
-  enterToPicture: number;
+  doneToPicture: number;
   stop: boolean;
 };
 
@@ -24,8 +27,12 @@ export async function countPictures(page: Page) {
     const all = window as unknown as { pictures: number };
     all.pictures = 0;
     addEventListener("keydown", ({ key }) => {
-      if (key === "Enter") performance.mark("enter");
+      if (key === "Enter") performance.mark("done");
     }, true);
+    addEventListener("click", ({ target }) => {
+      if (target instanceof Element && target.closest("#sheetUndoBtn")) performance.mark("done");
+    }, true);
+    addEventListener("resize", () => performance.mark("done"));
     const Original = window.Worker;
     window.Worker = class extends Original {
       constructor(url: string | URL, options?: WorkerOptions) {
@@ -50,7 +57,7 @@ export async function watchFrames(page: Page, share = 0.5) {
   await page.evaluate((share) => {
     const all = window as unknown as { seen: Seen; pictures: number };
     const seen: Seen = { shown: false, frames: 0, empty: [], boxes: [], pictures: -(all.pictures ?? 0),
-      emptyFor: 0, enterToPicture: 0, stop: false };
+      emptyFor: 0, doneToPicture: 0, stop: false };
     all.seen = seen;
     const small = document.createElement("canvas");
     [small.width, small.height] = [64, 64];
@@ -107,7 +114,7 @@ export async function seenFrames(page: Page): Promise<Seen> {
     return {
       ...all.seen,
       pictures: all.seen.pictures + (all.pictures ?? 0),
-      enterToPicture: Math.round(at("picture") - at("enter")),
+      doneToPicture: Math.round(at("picture") - at("done")),
     };
   });
 }

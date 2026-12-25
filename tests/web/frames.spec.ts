@@ -191,6 +191,25 @@ for (const engine of [chromium, firefox, webkit]) {
       await drawn(page);
       await page.waitForTimeout(1000);
       await look("another file");
+
+      // The first edit on a phone, where a notice can take several lines.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await toFree();
+      const cached = page.locator("#sheetCacheOnlyBanner");
+      if (!await cached.isVisible()) wrong.push("390: no notice about saved results before the first edit");
+      const first = await drawn(page);
+      await watchFrames(page);
+      await page.keyboard.type("56");
+      await page.waitForTimeout(300);
+      await page.keyboard.press("Enter");
+      await shows("56");
+      await drawn(page, first);
+      await page.waitForTimeout(500);
+      await look("the first edit at 390", { pictures: 1, still: true });
+      if (await cached.isVisible()) wrong.push("390: the notice about saved results is still there");
+      // The Arabic file has a formula that cannot be calculated, and that notice takes the place.
+      const incomplete = await page.locator("#sheetIncompleteBanner").isVisible();
+      if (incomplete !== (lang === "ar")) wrong.push(`390: the notice about the calculation: ${incomplete}`);
       assert.deepEqual(wrong, []);
       assert.deepEqual(errors, []);
     });

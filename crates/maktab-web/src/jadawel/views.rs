@@ -367,6 +367,11 @@ pub fn JadawelWorkspaceView(
             "sheetIncompleteBanner",
             "status",
         );
+        // The first edit exchanges the one for the other. They lie on one place, which is as
+        // high as the higher of them from the start, so the sheet below does not move.
+        let values_notice = mk(&d, "div", "sheet-values-notice", "");
+        let _ = values_notice.append_child(&b_cache);
+        let _ = values_notice.append_child(&b_incomp);
         let (b_prot, s_prot) = mk_simple_banner("pdf-banner", "sheetProtectedBanner", "status");
         let (b_trunc, s_trunc) = mk_simple_banner(
             "pdf-banner pdf-banner-error",
@@ -1093,21 +1098,25 @@ pub fn JadawelWorkspaceView(
                     set_flag(&formula_input, "readonly", !editable);
                     set_text(&state_badge, cell_state_label(loc, active_state));
 
-                    // The first edit ends this notice. Its room stays, unless another notice
-                    // takes it, so the sheet does not move under the pointer.
+                    // The first edit ends this notice. Its room stays, unless a notice that
+                    // comes with an edit takes it, so the sheet does not move under the pointer.
                     let keeps_room = !cache_only
                         && g.patch.is_some()
-                        && b_cache.parent_element().is_some()
-                        && !(incomplete
-                            || protected
-                            || truncated
-                            || has_ext
-                            || g.recovery_conflict
-                            || g.refused_entry().is_some());
-                    let _ = b_cache.class_list().toggle_with_force("past", keeps_room);
+                        && values_notice.parent_element().is_some()
+                        && !(g.recovery_conflict || g.refused_entry().is_some());
                     let has_room = (cache_only || keeps_room) && !g.cache_banner_dismissed;
-                    sync_attached(&banners, &b_cache, has_room);
-                    sync_attached(&banners, &b_incomp, incomplete);
+                    set_flag(&b_cache, "hidden", g.cache_banner_dismissed);
+                    let _ = b_cache
+                        .class_list()
+                        .toggle_with_force("past", !cache_only || incomplete);
+                    let _ = b_incomp.class_list().toggle_with_force("past", !incomplete);
+                    // Always the first of the notices.
+                    if !(has_room || incomplete) {
+                        values_notice.remove();
+                    } else if values_notice.parent_element().is_none() {
+                        let _ =
+                            banners.insert_before(&values_notice, banners.first_child().as_ref());
+                    }
                     sync_attached(&banners, &b_prot, protected);
                     sync_attached(&banners, &b_trunc, truncated);
                     sync_attached(&banners, &b_ext, has_ext);
