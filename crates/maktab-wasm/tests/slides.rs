@@ -1093,6 +1093,253 @@ fn a_box_as_high_as_its_text_keeps_its_height_while_the_text_is_open() {
     assert!(style.middle);
 }
 
+/// The parts of a saved deck. A part that is missing or cut short ends the test.
+fn parts(file: &[u8]) -> std::collections::HashMap<String, String> {
+    let word = |at: usize| usize::from(u16::from_le_bytes([file[at], file[at + 1]]));
+    let long = |at: usize| word(at) + (word(at + 2) << 16);
+    let end = (0..=file.len() - 22)
+        .rev()
+        .find(|at| file[*at..].starts_with(b"PK\x05\x06"))
+        .expect("a ZIP file");
+    let mut at = long(end + 16);
+    (0..word(end + 10))
+        .map(|_| {
+            let (packed, name, local) = (long(at + 20), word(at + 28), long(at + 42));
+            let path = String::from_utf8(file[at + 46..at + 46 + name].to_vec()).expect("a name");
+            let data = local + 30 + word(local + 26) + word(local + 28);
+            let raw = &file[data..data + packed];
+            let bytes = match word(at + 10) {
+                0 => raw.to_vec(),
+                _ => miniz_oxide::inflate::decompress_to_vec(raw).expect("a whole part"),
+            };
+            at += 46 + name + word(at + 30) + word(at + 32);
+            (path, String::from_utf8_lossy(&bytes).into_owned())
+        })
+        .collect()
+}
+
+/// The value of `name` in every `tag` of `xml`, with the whole tag.
+fn attributes<'a>(xml: &'a str, tag: &str, name: &str) -> Vec<(&'a str, &'a str)> {
+    let name = format!(" {name}=\"");
+    xml.split(&format!("<{tag} "))
+        .skip(1)
+        .map(|rest| {
+            // The space in front of the first name belongs to it.
+            let start = rest.as_ptr() as usize - xml.as_ptr() as usize - 1;
+            let tag = xml[start..].split('>').next().unwrap();
+            let from = tag.find(&name).expect("the attribute") + name.len();
+            (tag, tag[from..].split('"').next().unwrap())
+        })
+        .collect()
+}
+
+/// A slide as the file has it, in the order the file shows them.
+#[derive(Debug)]
+struct SavedSlide {
+    part: String,
+    number: String,
+    hidden: bool,
+    texts: Vec<String>,
+    notes: Option<String>,
+}
+
+fn saved_slides(file: &[u8]) -> Vec<SavedSlide> {
+    let parts = parts(file);
+    let texts = |xml: &str| -> Vec<String> {
+        let texts = xml.split("<a:t>").skip(1);
+        texts
+            .map(|rest| rest.split("</a:t>").next().unwrap().to_owned())
+            .collect()
+    };
+    let rels = &parts["ppt/_rels/presentation.xml.rels"];
+    let list = &parts["ppt/presentation.xml"];
+    let numbers = attributes(list, "p:sldId", "id");
+    let links = attributes(list, "p:sldId", "r:id");
+    let slides: Vec<_> = numbers
+        .into_iter()
+        .zip(links)
+        .map(|((_, number), (_, link))| {
+            let targets = attributes(rels, "Relationship", "Target");
+            let ids = attributes(rels, "Relationship", "Id");
+            let place = ids.iter().position(|id| id.1 == link).expect("the slide");
+            let file = targets[place].1.rsplit('/').next().unwrap();
+            let part = format!("ppt/slides/{file}");
+            let xml = &parts[&part];
+            let root = &xml[xml.find("<p:sld ").expect("a slide")..];
+            let root = root.split('>').next().unwrap();
+            let own = &parts[&format!("ppt/slides/_rels/{file}.rels")];
+            let notes = attributes(own, "Relationship", "Target")
+                .into_iter()
+                .find(|(tag, _)| tag.contains("/relationships/notesSlide\""))
+                .map(|(_, target)| {
+                    let notes = target.rsplit('/').next().unwrap();
+                    // Notes and slide have to name each other.
+                    let back = &parts[&format!("ppt/notesSlides/_rels/{notes}.rels")];
+                    assert!(back.contains(&format!("slides/{file}\"")), "{part}: {back}");
+                    texts(&parts[&format!("ppt/notesSlides/{notes}")]).concat()
+                });
+            SavedSlide {
+                hidden: root.contains(" show=\"0\"") || root.contains(" show=\"false\""),
+                number: number.to_owned(),
+                texts: texts(xml),
+                part,
+                notes,
+            }
+        })
+        .collect();
+    // No slide is left in the file that nothing shows.
+    let mut there: Vec<_> = parts
+        .keys()
+        .filter(|name| name.starts_with("ppt/slides/slide"))
+        .collect();
+    let mut shown: Vec<_> = slides.iter().map(|slide| &slide.part).collect();
+    there.sort();
+    shown.sort();
+    assert_eq!(there, shown);
+    slides
+}
+
+#[test]
+fn saved_slides_keep_their_order_number_notes_and_hiding() {
+    let open = |bytes: &[u8]| {
+        let mut h = Shara2e7Harness::ready();
+        let open = Request::Open {
+            format: LocalFormat::Pptx,
+            len: bytes.len() as u32,
+        };
+        assert!(matches!(h.send(open, Some(bytes)).0, Reply::Opened(_)));
+        let begun = h.apply(1, SceneOp::BeginDeckEdit);
+        assert!(matches!(begun, Reply::Applied { .. }), "{begun:?}");
+        h
+    };
+    let save = |h: &mut Shara2e7Harness| {
+        let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Pptx), None) else {
+            panic!("the deck is not saved");
+        };
+        saved
+    };
+    // What the editor shows: the page number on the slide, whether it is hidden, its notes.
+    let shown = |h: &mut Shara2e7Harness| -> Vec<(String, bool, String)> {
+        let slides = h.inspect().slides;
+        let details = slides.iter().map(|slide| h.slide_detail(slide.id));
+        details
+            .map(|slide| {
+                let page = slide.shapes.into_iter().find(|s| s.text.ends_with(" / 06"));
+                let page = page.map_or("new".to_owned(), |shape| shape.text[..2].to_owned());
+                (page, slide.hidden, slide.notes)
+            })
+            .collect()
+    };
+    // The same, from the file.
+    let stored = |slides: &[SavedSlide]| -> Vec<(String, bool, String)> {
+        let slides = slides.iter();
+        slides
+            .map(|slide| {
+                let page = slide.texts.iter().find(|text| text.ends_with(" / 06"));
+                let page = page.map_or("new".to_owned(), |text| text[..2].to_owned());
+                (page, slide.hidden, slide.notes.clone().unwrap_or_default())
+            })
+            .collect()
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixtures");
+    let original = std::fs::read(root.join("desktop/Tideline.pptx")).expect("the fixture");
+    let first = saved_slides(&original);
+    assert_eq!(first.len(), 6);
+
+    // An edit alone leaves every slide where it was.
+    let mut h = open(&original);
+    let ids: Vec<u64> = h.inspect().slides.iter().map(|slide| slide.id).collect();
+    let mut step = 1;
+    let mut apply = |h: &mut Shara2e7Harness, op: SceneOp| {
+        step += 1;
+        let done = h.apply(step, op);
+        assert!(matches!(done, Reply::Applied { .. }), "{done:?}");
+    };
+    apply(
+        &mut h,
+        SceneOp::SetSlideHidden {
+            slide: ids[2],
+            hidden: true,
+        },
+    );
+    apply(
+        &mut h,
+        SceneOp::Notes {
+            slide: ids[3],
+            text: "Notes of the fourth".into(),
+        },
+    );
+    let edited = save(&mut h);
+    let second = saved_slides(&edited);
+    assert_eq!(stored(&second), shown(&mut h));
+    for (was, now) in first.iter().zip(&second) {
+        assert_eq!((&was.part, &was.number), (&now.part, &now.number));
+        assert_eq!(was.texts, now.texts);
+    }
+    assert!(second[2].hidden);
+    assert_eq!(second[3].notes.as_deref(), Some("Notes of the fourth"));
+    assert_eq!(second[0].notes, first[0].notes);
+    assert!(first[0]
+        .notes
+        .as_ref()
+        .is_some_and(|notes| !notes.is_empty()));
+
+    // From the saved file: copy, delete, move and add slides, then save again.
+    let mut h = open(&edited);
+    assert_eq!(shown(&mut h), stored(&second));
+    let ids: Vec<u64> = h.inspect().slides.iter().map(|slide| slide.id).collect();
+    apply(&mut h, SceneOp::DuplicateSlide { slide: ids[1] });
+    let copy = h.inspect().slides[2].id;
+    apply(
+        &mut h,
+        SceneOp::Notes {
+            slide: copy,
+            text: "Notes of the copy".into(),
+        },
+    );
+    apply(&mut h, SceneOp::DeleteSlide { slide: ids[4] });
+    apply(
+        &mut h,
+        SceneOp::MoveSlide {
+            slide: ids[5],
+            to_index: 0,
+        },
+    );
+    apply(
+        &mut h,
+        SceneOp::AddSlide {
+            after_slide: Some(ids[0]),
+            layout: SlideLayout::Title,
+            rtl: false,
+        },
+    );
+    let arranged = save(&mut h);
+    let third = saved_slides(&arranged);
+    let pages: Vec<String> = stored(&third).into_iter().map(|slide| slide.0).collect();
+    assert_eq!(pages, ["06", "01", "new", "02", "02", "03", "04"]);
+    assert_eq!(stored(&third), shown(&mut h));
+    // A slide of the file keeps its part and its number wherever it goes.
+    for (now, was) in [(0, 5), (1, 0), (3, 1), (5, 2), (6, 3)] {
+        let (now, was) = (&third[now], &second[was]);
+        assert_eq!((&now.part, &now.number), (&was.part, &was.number));
+        assert_eq!(now.texts, was.texts);
+        assert_eq!((now.hidden, &now.notes), (was.hidden, &was.notes));
+    }
+    // The added and the copied one take nobody's, not even those of the deleted one.
+    for new in [&third[2], &third[4]] {
+        assert!(second.iter().all(|was| was.part != new.part));
+        assert!(second.iter().all(|was| was.number != new.number));
+    }
+    assert_ne!(third[2].part, third[4].part);
+    assert_ne!(third[2].number, third[4].number);
+    assert_eq!(third[4].texts, second[1].texts);
+    assert_eq!(third[4].notes.as_deref(), Some("Notes of the copy"));
+
+    // Opened once more, the editor shows what it showed before saving.
+    let mut again = open(&arranged);
+    assert_eq!(shown(&mut again), shown(&mut h));
+}
+
 #[test]
 fn an_object_the_editor_has_no_tools_for_moves_and_is_saved() {
     let (mut h, slide) = editing("fitted.pptx");
