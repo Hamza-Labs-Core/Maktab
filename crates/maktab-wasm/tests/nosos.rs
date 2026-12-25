@@ -1420,33 +1420,38 @@ fn a_new_document_is_a_docx_from_its_first_keystroke() {
 }
 
 /// Caret stops of the mixed line: byte offset and x, in document pixels.
+///
+/// Since Nosos 0.1.64 the Arabic letters are drawn a little smaller here, at 0.915 of
+/// their size, so that they fit the line of the font the file asks for, as in Word. The
+/// Latin letters are as they were.
 const GOLDEN_CARETS: &[(u32, i32)] = &[
     (0, 744),
     (4, 737),
-    (8, 726),
-    (14, 719),
-    (18, 712),
-    (19, 682),
-    (20, 691),
-    (21, 700),
-    (22, 682),
-    (23, 656),
-    (25, 663),
-    (27, 670),
-    (28, 656),
-    (29, 652),
-    (33, 644),
+    (8, 728),
+    (14, 722),
+    (18, 715),
+    (19, 684),
+    (20, 694),
+    (21, 702),
+    (22, 684),
+    (23, 660),
+    (25, 666),
+    (27, 673),
+    (28, 660),
+    (29, 656),
+    (33, 648),
 ];
 /// Dark pixels of the mixed line at pixel ratio 1 and 2.
-const GOLDEN_INK: (usize, usize) = (128, 727);
+const GOLDEN_INK: (usize, usize) = (132, 682);
 
-/// Dark pixels inside `bounds` scaled by `scale`, and the first row that has one.
+/// Dark pixels inside `bounds` scaled by `scale`, the first row that has any ink, and the
+/// picture in characters, to see what is wrong when a check of it fails.
 fn ink(
     adapter: &mut NososAdapter,
     fonts: &FontStore,
     bounds: [i32; 4],
     scale: u32,
-) -> (usize, u32) {
+) -> (usize, u32, String) {
     let limits = Limits::for_engine(WebEngine::Nosos);
     let view = Viewport {
         x: 0,
@@ -1461,16 +1466,61 @@ fn ink(
     let pixels = surface.data.as_chunks::<4>().0;
     let scale = scale as i32;
     let (mut count, mut first) = (0, u32::MAX);
-    for y in bounds[1] * scale..(bounds[1] + bounds[3]) * scale {
+    let mut picture = String::new();
+    for y in (bounds[1] - 6) * scale..(bounds[1] + bounds[3] + 6) * scale {
         for x in bounds[0] * scale..(bounds[0] + bounds[2]) * scale {
             let px = pixels[(y as u32 * surface.w + x as u32) as usize];
-            if px[0] < 96 && px[1] < 96 && px[2] < 96 {
-                count += 1;
-                first = first.min(y as u32);
+            let dark = px[0] < 96 && px[1] < 96 && px[2] < 96;
+            picture.push(match px[0] {
+                _ if dark => '#',
+                0..160 => '+',
+                160..240 => '.',
+                _ => ' ',
+            });
+            if (bounds[1] * scale..(bounds[1] + bounds[3]) * scale).contains(&y) {
+                count += usize::from(dark);
+                // A thin mark over a letter can be only grey at one ratio.
+                if px[0] < 240 {
+                    first = first.min(y as u32);
+                }
             }
         }
+        picture.push('\n');
     }
-    (count, first)
+    (count, first, picture)
+}
+
+/// The desktop app shows the pages of `nosos-core` as `nosos-render` draws them. The web
+/// shows the same pages, pixel for pixel, at both pixel ratios.
+#[test]
+fn a_page_is_the_picture_the_engine_draws_by_itself() {
+    let bytes = two_pages();
+    let (mut adapter, fonts) = opened(&bytes);
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    for scale in [1, 2] {
+        let view = Viewport {
+            x: 0,
+            y: 0,
+            w: 816 * scale,
+            h: 1056 * scale,
+            scale: scale * Viewport::UNIT_SCALE,
+            font_epoch: 0,
+        };
+        let surface = adapter.paint(view, &limits, &fonts).unwrap();
+        let session = nosos_core::edit::EditSession::open(&bytes).unwrap();
+        let (pages, _) = nosos_core::layout_for_editing(session.document()).unwrap();
+        let drawn = nosos_render::render_checked(
+            &pages[0],
+            scale as f32 * 96.0 / 72.0,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            (drawn.pixmap.width(), drawn.pixmap.height()),
+            (surface.w, surface.h)
+        );
+        assert!(drawn.pixmap.data() == surface.data, "at scale {scale}");
+    }
 }
 
 #[test]
@@ -1520,17 +1570,21 @@ fn the_mixed_line_matches_its_golden_clusters_at_both_pixel_ratios() {
     // Twice the pixel ratio is the same line at twice the size: the ink starts on the
     // same row, several times as much of it (thin strokes that are only grey at one
     // ratio are solid at two), and carets do not move.
-    let (ink1, top1) = ink(&mut adapter, &fonts, line.bounds, 1);
-    let (ink2, top2) = ink(&mut adapter, &fonts, line.bounds, 2);
-    assert!(ink1 > 50, "{ink1}");
-    assert!(ink2 > ink1 * 3 && ink2 < ink1 * 8, "{ink1} {ink2}");
-    assert!(top2.abs_diff(top1 * 2) <= 3, "{top1} {top2}");
+    let (ink1, top1, small) = ink(&mut adapter, &fonts, line.bounds, 1);
+    let (ink2, top2, large) = ink(&mut adapter, &fonts, line.bounds, 2);
+    let seen = format!(
+        "ink {ink1} {ink2}, from {top1} {top2}, in {:?}, carets {carets:?}\n{small}\n{large}",
+        line.bounds
+    );
+    assert!(ink1 > 50, "{seen}");
+    assert!(ink2 > ink1 * 3 && ink2 < ink1 * 8, "{seen}");
+    assert!(top2.abs_diff(top1 * 2) <= 3, "{seen}");
     assert_eq!(caret_at(&adapter, &fonts, 0, 14).caret[0], x(14));
 
     assert_eq!(
         (carets.as_slice(), (ink1, ink2)),
         (GOLDEN_CARETS, GOLDEN_INK),
-        "caret stops and ink"
+        "caret stops and ink: {seen}"
     );
 }
 
