@@ -100,6 +100,8 @@ jobs:
             exit 1
           fi
           mv target/web-bindgen/maktab-web_bg.opt.wasm target/web-bindgen/maktab-web_bg.wasm
+      - name: Shorten the names the launcher and its script share
+        run: node scripts/web/shorten-imports.mjs target/web-bindgen
       - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
           for engine in nosos wathaeq jadawel rosoom shara2e7; do

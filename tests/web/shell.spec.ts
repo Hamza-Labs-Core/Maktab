@@ -8,6 +8,7 @@ import {
   evaluateColdDocumentBudget,
   evaluateLauncherBudget,
 } from "./measure-transfer.ts";
+import { shorten } from "../../scripts/web/shorten-imports.mjs";
 
 describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () => {
   it("matches golden RTL/LTR labels for `تَقْرِير Q4 ٢٠٢٦.docx` and exact locale key parity", () => {
@@ -258,4 +259,42 @@ it("draws controls and states as icons with one accessible tooltip pattern", () 
   const css = source("crates/maktab-web/style.css");
   assert.match(css, /\.tip\.open \{[^}]*visibility: visible/);
   assert.match(css, /html\[dir="rtl"\] \.icon-dir \{[^}]*scaleX\(-1\)/);
+});
+
+it("gives what the launcher takes from its script short names, and changes nothing else", () => {
+  const text = (value: string) => [value.length, ...Buffer.from(value)];
+  const part = (kind: number, ...bytes: number[]) => [kind, bytes.length, ...bytes];
+  const name = "__wbg_now_0123456789abcdef";
+  // It takes that function, a function of another name, a table and a memory. It calls the
+  // first one at its start.
+  const module = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...part(1, 1, 0x60, 0, 0),
+    ...part(2, 4, ...text("./m.js"), ...text(name), 0, 0, ...text("./m.js"), ...text("other"), 0, 0,
+      ...text("./m.js"), ...text("table"), 1, 0x70, 1, 1, 2, ...text("./m.js"), ...text("memory"), 2, 0, 1),
+    ...part(8, 0),
+    ...part(0, ...text("producers"), 1, 2, 3)]);
+  const script = `/** A note. */
+    const given = {
+        /**
+         * @returns {number}
+         */
+        ${name}: function() {
+            state.calls += "/* no note */".length;
+        },
+    };
+return given;
+`;
+  const [short, made] = shorten(script, module);
+  assert.ok(made.length < module.length - 30, `${made.length} of ${module.length}`);
+  assert.ok(!short.includes("0123456789abcdef") && !short.includes("@returns"), short);
+  const state = { calls: 0 };
+  const given = new Function("state", short)(state);
+  const table = new WebAssembly.Table({ element: "anyfunc", initial: 1, maximum: 2 });
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  new WebAssembly.Instance(new WebAssembly.Module(made), { "./m.js": { ...given, other() {}, table, memory } });
+  assert.equal(state.calls, "/* no note */".length);
+
+  // Names that do not fit stop the build.
+  assert.throws(() => shorten(script.replace(name, "__wbg_now_ffffffffffffffff"), module), /does not take/);
+  assert.throws(() => shorten("", module), /Not in the script/);
 });
