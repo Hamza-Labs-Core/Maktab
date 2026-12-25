@@ -30,7 +30,7 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::text::MAX_WINDOW_TEXT_BYTES;
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use nosos_core::edit::{
-    DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
+    typed_format, DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
 };
 use nosos_core::{Block, BodyLine, Document, Format, Page, Paragraph};
 use std::cell::{Ref, RefCell};
@@ -78,6 +78,12 @@ struct Open {
     /// The file as it was opened, returned by an export until something changes.
     original: Vec<u8>,
     editable: bool,
+    /// Why the document is only read, when its author or a signature is the reason.
+    held: Option<PatchStatus>,
+    /// The look chosen for the run that is being typed, as the desktop app keeps it.
+    /// The engine joins typed text to one undo step only while its look stays the
+    /// same, and typed text gets more of a look than was asked for, such as its author.
+    typing: Option<(FormatPatch, Format)>,
     layout: RefCell<Option<Laid>>,
     /// Rasters of the pages last in view, oldest first.
     rasters: RefCell<Vec<Raster>>,
@@ -161,25 +167,10 @@ fn mark_runs(paragraph: &Paragraph) -> Vec<MarkRun> {
     runs
 }
 
-/// The format text typed at `offset` takes: the format it would inherit, as the
-/// engine inherits it, with the switches set for the next typed text on top.
+/// The look of text typed at `offset`: the one the engine gives it there, with the
+/// switches set for the next typed text on top.
 fn typing_format(paragraph: &Paragraph, offset: usize, patch: FormatPatch) -> Format {
-    let mut start = 0;
-    let mut before = None;
-    let mut after = None;
-    for run in &paragraph.runs {
-        let end = start + run.text.len();
-        // A list marker is not text: what is typed after it does not look like it.
-        if !run.format.generated_marker {
-            if start < offset {
-                before = Some(&run.format);
-            } else if after.is_none() {
-                after = Some(&run.format);
-            }
-        }
-        start = end;
-    }
-    let mut format = before.or(after).unwrap_or(&paragraph.format).clone();
+    let mut format = typed_format(paragraph, offset);
     RunFormatPatch {
         bold: patch.bold,
         italic: patch.italic,
@@ -187,7 +178,6 @@ fn typing_format(paragraph: &Paragraph, offset: usize, patch: FormatPatch) -> Fo
         ..RunFormatPatch::default()
     }
     .apply_to(&mut format);
-    format.generated_marker = false;
     format
 }
 
@@ -451,8 +441,13 @@ impl Open {
         if !join {
             self.session.break_typing_coalesce();
         }
-        let explicit = match (format.is_empty(), self.doc().blocks.get(block)) {
-            (false, Some(Block::Paragraph(paragraph))) => {
+        let chosen = self
+            .typing
+            .take()
+            .filter(|(patch, _)| join && *patch == format);
+        let explicit = match (chosen, self.doc().blocks.get(block)) {
+            (Some((_, look)), _) => Some(look),
+            (None, Some(Block::Paragraph(paragraph))) if !format.is_empty() => {
                 Some(typing_format(paragraph, start, format))
             }
             _ => None,
@@ -476,6 +471,9 @@ impl Open {
             self.session.break_typing_coalesce();
             caret
         };
+        if typed {
+            self.typing = explicit.map(|look| (format, look));
+        }
 
         let doc = self.doc();
         let added = doc.blocks.len().saturating_sub(before);
@@ -518,6 +516,7 @@ impl Open {
         let before = self.session.block_count();
         let stop = |text: &str, at: u32| is_stop(text, at as usize);
         self.session.break_typing_coalesce();
+        self.typing = None;
         // First changed block, how many blocks to describe again, and the focus.
         let (from, count, focus) = match edit {
             DocEdit::Split { block, offset } => {
@@ -567,6 +566,19 @@ impl Open {
                 self.session
                     .apply_run_format(range, &patch)
                     .map_err(error_code)?;
+                (block, 1, Some(block))
+            }
+            DocEdit::Erase { block, start, end } => {
+                let text = self.paragraph(block as usize)?;
+                if start >= end || !stop(&text, start) || !stop(&text, end) {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let block = block as usize;
+                let range = DocRange::new(
+                    DocPos::new(block, start as usize),
+                    DocPos::new(block, end as usize),
+                );
+                self.session.delete_words(range).map_err(error_code)?;
                 (block, 1, Some(block))
             }
             DocEdit::Undo => {
@@ -790,9 +802,21 @@ impl NososAdapter {
             return Err(WebErrorCode::Limit);
         }
         let session = EditSession::open(bytes).map_err(error_code)?;
-        // Edit only what can be written back whole: no truncated import, no floating
-        // picture, and nothing the writer would have to drop, such as tracked changes.
+        // The rules of the desktop app. Word's "Restrict editing" lets a file be read, or
+        // only filled in or commented, which is not offered here. An edit would take a
+        // signature away, and that is not done without asking.
+        let held = if session.document().editing_restricted() {
+            Some(PatchStatus::Restricted)
+        } else if session.document().is_signed() {
+            Some(PatchStatus::Signed)
+        } else {
+            None
+        };
+        // Edit only a file that was read whole and that the writer takes as it is. What
+        // the page only shows, such as tracked changes, notes and floating pictures, is
+        // kept by the writer. It can still refuse an edited file, and `export` says so.
         let editable = format == LocalFormat::Docx
+            && held.is_none()
             && session.ensure_editable().is_ok()
             && nosos_core::write::write_docx(session.document()).is_ok();
         let open = Open {
@@ -800,6 +824,8 @@ impl NososAdapter {
             session,
             original: bytes.to_vec(),
             editable,
+            held,
+            typing: None,
             layout: RefCell::new(None),
             rasters: RefCell::new(Vec::new()),
         };
@@ -860,6 +886,8 @@ impl EngineSession for NososAdapter {
             session,
             original: Vec::new(),
             editable,
+            held: None,
+            typing: None,
             layout: RefCell::new(None),
             rasters: RefCell::new(Vec::new()),
         };
@@ -1099,7 +1127,10 @@ impl EngineSession for NososAdapter {
         // Content that is missing comes first. A document that is only read says so
         // for every window of it, also one that stops before the last block: the two
         // are different facts, and a window is not missing content.
-        let status = if clipped || doc.truncated {
+        // A reason to only read comes before all of it: it holds for the whole document.
+        let status = if let Some(held) = open.held {
+            held
+        } else if clipped || doc.truncated {
             PatchStatus::Partial
         } else if !open.editable {
             PatchStatus::ReadOnly

@@ -199,6 +199,8 @@ pub struct EngineView {
     pub mode: Option<PixelMode>,
     pub pack_source: Option<PackSource>,
     pub substituted: bool,
+    /// Why the document is only read: it is signed, or its author restricted editing.
+    pub held: Option<PatchStatus>,
     /// The frame on screen left part of a page out. The shell says so.
     pub partial: bool,
     pub in_sync: bool,
@@ -230,6 +232,7 @@ impl Default for EngineView {
             mode: None,
             pack_source: None,
             substituted: false,
+            held: None,
             partial: false,
             in_sync: true,
             unsynced: false,
@@ -279,6 +282,7 @@ struct Inner {
     rtl: bool,
     pack_source: Option<PackSource>,
     substituted: bool,
+    held: Option<PatchStatus>,
     partial: bool,
     /// Vertical scroll of the view, in document pixels.
     scroll: i32,
@@ -478,6 +482,7 @@ impl EngineHost {
             rtl: false,
             pack_source: None,
             substituted: false,
+            held: None,
             partial: false,
             scroll: 0,
             scene_view: None,
@@ -582,6 +587,7 @@ impl EngineHost {
                         mode: supervisor.caps().map(|caps| caps.pixel),
                         pack_source: inner.pack_source,
                         substituted: inner.substituted,
+                        held: inner.held,
                         partial: inner.partial,
                         in_sync,
                         unsynced,
@@ -682,6 +688,7 @@ impl EngineHost {
             inner.rtl = rtl;
             inner.pack_source = None;
             inner.substituted = false;
+            inner.held = None;
             inner.partial = false;
             inner.scroll = 0;
             inner.scene_view = None;
@@ -1301,6 +1308,7 @@ impl EngineHost {
             inner.base = Some(latest.clone());
             inner.shadow = Some(latest);
             inner.substituted = false;
+            inner.held = None;
             inner.partial = false;
             supervisor.start(source)
         };
@@ -1794,6 +1802,9 @@ impl EngineHost {
                 HostAction::Patch(patch) => {
                     if patch.status == PatchStatus::Substituted {
                         self.0.borrow_mut().substituted = true;
+                    }
+                    if matches!(patch.status, PatchStatus::Signed | PatchStatus::Restricted) {
+                        self.0.borrow_mut().held = Some(patch.status);
                     }
                     project(&patch);
                     self.emit_pdf(PdfHostEvent::Patch(patch));
