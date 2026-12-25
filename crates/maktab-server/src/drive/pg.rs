@@ -44,15 +44,49 @@ pub fn apply_drive_migration(client: &mut Client) -> Result<(), postgres::Error>
     Ok(())
 }
 
+/// Why the migrations stopped, and at which one.
+#[derive(Debug)]
+pub struct MigrationError {
+    /// `None` while the list of applied migrations itself was made ready.
+    pub migration: Option<&'static str>,
+    pub error: postgres::Error,
+}
+
+impl core::fmt::Display for MigrationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.migration {
+            Some(id) => write!(f, "migration {id} did not finish: {}", self.error)?,
+            None => write!(f, "could not prepare the migrations: {}", self.error)?,
+        }
+        // The driver keeps what the database said in the source.
+        match std::error::Error::source(&self.error) {
+            Some(source) => write!(f, ": {source}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for MigrationError {}
+
 /// Apply all regional migrations in the explicit [`crate::MIGRATIONS`] order (never lexical).
 ///
 /// Tracks applied migrations in `public.schema_migrations` (with forced RLS and no runtime
 /// grants) so rerunning `apply_all_migrations` on an already-migrated database verifies
 /// checksums and skips already-applied migrations safely without re-executing earlier DDL
 /// or re-opening grants revoked by later migrations.
-pub fn apply_all_migrations(client: &mut Client) -> Result<(), postgres::Error> {
-    client.batch_execute(
-        "CREATE TABLE IF NOT EXISTS public.schema_migrations ( \
+pub fn apply_all_migrations(client: &mut Client) -> Result<(), MigrationError> {
+    prepare_migration_record(client)?;
+    for migration in crate::MIGRATIONS {
+        apply_migration(client, migration)?;
+    }
+    Ok(())
+}
+
+/// Create `public.schema_migrations` if it is missing. Comes before [`apply_migration`].
+pub fn prepare_migration_record(client: &mut Client) -> Result<(), MigrationError> {
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS public.schema_migrations ( \
              id         text COLLATE \"C\" PRIMARY KEY, \
              sha256     text COLLATE \"C\" NOT NULL CHECK (octet_length(sha256) = 64), \
              applied_at timestamptz NOT NULL DEFAULT now() \
@@ -77,35 +111,77 @@ pub fn apply_all_migrations(client: &mut Client) -> Result<(), postgres::Error> 
                           WHERE oid = 'public.schema_migrations'::pg_catalog.regclass)); \
              END IF; \
          END $$;",
-    )?;
-    for migration in crate::MIGRATIONS {
-        let normalized = migration.sql.replace("\r\n", "\n");
-        let checksum = maktab_crypto::blob_grant::sha256_hex(normalized.as_bytes());
-        if let Some(row) = client.query_opt(
-            "SELECT sha256 FROM public.schema_migrations WHERE id = $1",
-            &[&migration.id],
-        )? {
-            let recorded: String = row.get(0);
-            if recorded != checksum {
-                client.execute(
-                    "DO $$ BEGIN \
-                         RAISE EXCEPTION 'migration checksum mismatch' USING ERRCODE = 'MK409'; \
-                     END $$",
-                    &[],
-                )?;
-            }
-            continue;
+        )
+        .map_err(|error| MigrationError {
+            migration: None,
+            error,
+        })
+}
+
+/// Apply `migration` and record it, or check its checksum if it is recorded already.
+///
+/// The migration and its record are committed together ([`with_record`]), so a cut leaves
+/// both or neither.
+pub fn apply_migration(
+    client: &mut Client,
+    migration: &crate::Migration,
+) -> Result<(), MigrationError> {
+    apply_and_record(client, migration).map_err(|error| MigrationError {
+        migration: Some(migration.id),
+        error,
+    })
+}
+
+fn apply_and_record(
+    client: &mut Client,
+    migration: &crate::Migration,
+) -> Result<(), postgres::Error> {
+    let normalized = migration.sql.replace("\r\n", "\n");
+    let checksum = maktab_crypto::blob_grant::sha256_hex(normalized.as_bytes());
+    if let Some(row) = client.query_opt(
+        "SELECT sha256 FROM public.schema_migrations WHERE id = $1",
+        &[&migration.id],
+    )? {
+        let recorded: String = row.get(0);
+        if recorded != checksum {
+            client.execute(
+                "DO $$ BEGIN \
+                     RAISE EXCEPTION 'migration checksum mismatch' USING ERRCODE = 'MK409'; \
+                 END $$",
+                &[],
+            )?;
         }
-        if let Err(err) = client.batch_execute(migration.sql) {
-            let _ = client.batch_execute("ROLLBACK;");
-            return Err(err);
-        }
-        client.execute(
-            "INSERT INTO public.schema_migrations (id, sha256) VALUES ($1, $2)",
-            &[&migration.id, &checksum],
-        )?;
+        return Ok(());
+    }
+    if let Err(err) = client.batch_execute(&with_record(migration.id, &normalized, &checksum)) {
+        let _ = client.batch_execute("ROLLBACK;");
+        return Err(err);
     }
     Ok(())
+}
+
+/// The migration file with its own record inside its last transaction.
+///
+/// Every file is one `BEGIN;` ... `COMMIT;`. `0604_share_audit_regions` also has a statement
+/// after its commit, on purpose: together they would hold a strong table lock for a whole
+/// table scan. There the record goes with that last statement, and a cut before it is
+/// harmless because the first transaction of that file can run twice.
+/// `scripts/db/migrate.sh` does the same.
+fn with_record(id: &str, sql: &str, checksum: &str) -> String {
+    let record =
+        format!("INSERT INTO public.schema_migrations (id, sha256) VALUES ('{id}', '{checksum}');");
+    let after_commit = sql.split_once("\nCOMMIT;\n").map_or("", |(_, rest)| rest);
+    if after_commit.lines().any(is_statement) {
+        let first = sql.replacen("\nCOMMIT;\n", &format!("\nCOMMIT; BEGIN; {record}\n"), 1);
+        format!("{first}\nCOMMIT;\n")
+    } else {
+        sql.replacen("\nBEGIN;\n", &format!("\nBEGIN; {record}\n"), 1)
+    }
+}
+
+fn is_statement(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && !line.starts_with("--")
 }
 
 /// Proof that a pooled PostgreSQL connection passed full startup verification:
@@ -1791,5 +1867,34 @@ impl DriveTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod migration_record_tests {
+    use super::{is_statement, with_record};
+
+    #[test]
+    fn every_migration_commits_together_with_its_record() {
+        for migration in crate::MIGRATIONS {
+            let id = migration.id;
+            let sql = migration.sql.replace("\r\n", "\n");
+            for mark in ["BEGIN;", "COMMIT;"] {
+                let found = sql.lines().filter(|line| *line == mark).count();
+                assert_eq!(found, 1, "{id} needs exactly one line {mark}");
+            }
+            let recorded = with_record(id, &sql, "checksum");
+            let record = "BEGIN; INSERT INTO public.schema_migrations (id, sha256) VALUES";
+            assert_eq!(recorded.matches(record).count(), 1, "{id}");
+            let (before, last) = recorded.split_once(record).unwrap();
+            // Before the last transaction: only 0604, whose first one can run twice.
+            assert_eq!(
+                before.lines().any(is_statement),
+                id == "0604_share_audit_regions",
+                "{id}"
+            );
+            let (_, rest) = last.split_once("\nCOMMIT;\n").unwrap();
+            assert!(!rest.lines().any(is_statement), "{id}");
+        }
     }
 }

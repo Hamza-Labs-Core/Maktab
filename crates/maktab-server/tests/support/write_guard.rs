@@ -379,6 +379,28 @@ pub fn rust_sql(source: &str) -> String {
     normalize(&sql_of(bytes, &classify(bytes)))
 }
 
+/// The part of a Rust file before its test module. The module must be the last thing in
+/// the file: code after it would be hidden from the guards.
+pub fn without_tests(text: &str) -> Result<&str, &'static str> {
+    let Some((code, tests)) = text.split_once("#[cfg(test)]\nmod ") else {
+        return Ok(text);
+    };
+    let (first, rest) = tests.split_once('\n').unwrap_or((tests, ""));
+    let name = first.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let after = match &first[name.len()..] {
+        // The whole module is on this line.
+        ";" | " {}" => Some(rest),
+        // It ends at the first `}` that starts a line.
+        " {" => tests.split_once("\n}").map(|(_, after)| after),
+        _ => None,
+    };
+    if after.is_some_and(|after| after.trim().is_empty()) {
+        Ok(code)
+    } else {
+        Err("the test module must be the last thing in the file, or the guards miss code")
+    }
+}
+
 /// Every function of `src`, without tests, whole.
 pub fn rust_functions() -> Vec<Body> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -394,7 +416,7 @@ pub fn rust_functions() -> Vec<Body> {
         let text = std::fs::read_to_string(&path)
             .expect("source file")
             .replace("\r\n", "\n");
-        let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+        let text = without_tests(&text).unwrap_or_else(|why| panic!("{file}: {why}"));
         let bytes = text.as_bytes();
         let kinds = classify(bytes);
         let code: String = bytes

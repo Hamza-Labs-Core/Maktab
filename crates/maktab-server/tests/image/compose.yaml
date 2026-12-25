@@ -1,0 +1,43 @@
+# A throwaway PostgreSQL 18 with the limits of a managed one such as Neon: the owner is
+# not a superuser, only TLS is accepted, the certificate is ECDSA P-384, and a PgBouncer
+# in transaction mode stands in front with the settings Neon publishes
+# (https://neon.com/docs/connect/connection-pooling). Every password here is a test value.
+services:
+  db:
+    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    # PostgreSQL only takes a private key that it owns.
+    entrypoint:
+      - bash
+      - -c
+      - >-
+        install -o postgres -g postgres -m 600 /certs/server.key /run/server.key
+        && exec docker-entrypoint.sh postgres -c ssl=on
+        -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/run/server.key
+        -c hba_file=/etc/pg_hba.test.conf
+    environment:
+      POSTGRES_PASSWORD: test-provider-password
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C.UTF-8
+    volumes:
+      - ${CERTS}:/certs:ro
+      - ./pg_hba.conf:/etc/pg_hba.test.conf:ro
+      - ./provider.sql:/docker-entrypoint-initdb.d/provider.sql:ro
+    networks:
+      default:
+        # A name that the certificate does not have.
+        aliases: [db-other-name]
+    healthcheck:
+      # Over TCP: during its first setup PostgreSQL answers on the socket only.
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  pooler:
+    image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
+    entrypoint: ["/usr/bin/pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]
+    volumes:
+      - ${CERTS}:/certs:ro
+      - ./pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    networks:
+      default:
+        aliases: [db-pooler]

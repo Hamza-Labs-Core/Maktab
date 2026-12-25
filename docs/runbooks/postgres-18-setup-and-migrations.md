@@ -29,6 +29,8 @@ Expected: `rolsuper = f`, `rolcreatedb = t`, `rolcreaterole = t`, `rolbypassrls 
 
 ## 1. Apply Migrations (and Verify Rerun Safety)
 
+> `maktab-server migrate` does this step and creates the server's four logins of step 2, without `psql` or this repository. Both ways keep the same record, so either can continue after the other. See the [server README](../../crates/maktab-server/README.md#the-server-program).
+
 Migrations **must** be applied in the explicit `MIGRATIONS` slice order in `crates/maktab-server/src/lib.rs` (never lexical filename order). Run the repository runner against the **direct** owner URL:
 
 ```bash
@@ -45,7 +47,11 @@ DATABASE_URL="$DIRECT_OWNER_DATABASE_URL" bash scripts/db/migrate.sh
 
 Expected: `applied=0 skipped=<total> total=<total>` with exit code `0`.
 
-**If a run is cut off** (for example, the connection drops): each migration commits first and is recorded in `public.schema_migrations` right after. A cut between the two leaves a migration applied but not recorded, and the next run stops with an "already exists" error on that file. Nothing is half-applied inside a migration's transaction, but do not insert the missing row by hand on a guess. On a new, empty database, recreate the database and run again. On a database with data, go back to the snapshot from step 0 and run again.
+**If a run is cut off** (for example, the connection drops): run it again. Each migration and its record in `public.schema_migrations` are committed in one transaction, so both are there or neither is. `0604_share_audit_regions` has a first part that commits earlier; it can run twice.
+
+If a run still stops with "already exists" on a migration, the database was changed in another way, or by a version of this repository from before December 2026, which wrote the record after the migration's commit. Do not insert the missing row by hand on a guess. On a new, empty database, recreate the database and run again. On a database with data, go back to the snapshot from step 0 and run again.
+
+The script and `maktab-server migrate` take the same lock. The one that comes second stops with "another migration is running".
 
 ## 2. Create Runtime Logins with Random Passwords
 
@@ -246,6 +252,6 @@ SQL
 Maktab migrations are **forward-only** once live traffic has written rows (earlier migrations drop or tighten privileges and audit/ledger invariants; running hand-written down-DDL risks re-opening revoked access or breaking audit chains).
 
 1. **Keep traffic closed** (for EU/US blob Workers, set `ROLLOUT_MODE = "deny_first"`).
-2. **Restore the pre-migration managed PostgreSQL snapshot / PITR** to a new branch/timeline (the cluster system identifier or WAL timeline change automatically fences `auth_restore_state` via `0610_identity_restore_fence`).
+2. **Restore the pre-migration managed PostgreSQL snapshot / PITR** to a new branch/timeline and **fence the identity store by hand before any server connects** (step 2 of [the restore runbook](r2-blob-gateway-dr-restore.md#mandatory-restore-sequence-before-re-opening-traffic)). Migration `0610_identity_restore_fence` also does it by itself when the cluster system identifier or the WAL timeline changed, but do not rely on that: it is not proven on Neon, where a restored branch may keep both values.
 3. **Run the mandatory revocation-ledger reconciliation** for both Drive and Identity before reopening traffic — follow [`docs/runbooks/r2-blob-gateway-dr-restore.md`](r2-blob-gateway-dr-restore.md) step by step.
 4. Rotate any runtime login passwords that may have been exposed during the incident using Step 2 above.
