@@ -38,7 +38,9 @@ use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
 use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
-use crate::scene::{arrow_nudge_delta, count_other_edits, TextDraft};
+use crate::scene::{
+    acts_on_selected, arrow_nudge_delta, count_other_edits, TextDraft, WaitingText,
+};
 use crate::scene_views::{
     drop_left_text, is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
     SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
@@ -1548,9 +1550,56 @@ pub fn AppShell() -> impl IntoView {
             send_typed(false);
         }
     });
-    let has_text_to_bring_back = move || {
-        rosoom_state.with_untracked(RosoomEditorState::has_text_to_bring_back)
-            || shara2e7_state.with_untracked(Shara2e7EditorState::has_text_to_bring_back)
+    // The texts that wait to be shown again, as they are named to the user.
+    let waiting_texts = move || {
+        let mut texts = rosoom_state.with_untracked(RosoomEditorState::waiting_texts);
+        texts.extend(shara2e7_state.with_untracked(Shara2e7EditorState::waiting_texts));
+        texts
+    };
+    // The names of `texts`, then what is to be said about them.
+    let about_texts = move |texts: &[WaitingText], picks: &[Pick]| {
+        let mut said = String::new();
+        for text in texts {
+            if !said.is_empty() {
+                said.push_str(" · ");
+            }
+            if !text.name.is_empty() {
+                // Kept apart, so that a name in the other script does not turn the line.
+                said.push_str(&format!("“\u{2068}{}\u{2069}”", text.name));
+            }
+            if let Some(slide) = text.slide {
+                let number = text_now(strings, |s| &s.scene_slide_number);
+                said.push_str(&format!(" ({})", number.replace("{n}", &slide.to_string())));
+            }
+        }
+        if !said.is_empty() {
+            said.push(':');
+        }
+        for pick in picks {
+            if !said.is_empty() {
+                said.push(' ');
+            }
+            said.push_str(&text_now(strings, *pick));
+        }
+        said
+    };
+    let hands_are_free = move || {
+        rosoom_state.with_untracked(RosoomEditorState::hands_are_free)
+            && shara2e7_state.with_untracked(Shara2e7EditorState::hands_are_free)
+    };
+    // What to say about the texts that wait while the user types in another one.
+    let about_waiting = move |mut texts: Vec<WaitingText>| {
+        let free = hands_are_free();
+        texts.retain(|text| !text.stuck);
+        let (refused, others): (Vec<_>, Vec<_>) = texts.into_iter().partition(|text| text.refused);
+        let waits: Pick = |s| &s.scene_text_waits;
+        if refused.is_empty() {
+            about_texts(&others, &[waits])
+        } else if free {
+            about_texts(&refused, &[|s| &s.scene_text_refused])
+        } else {
+            about_texts(&refused, &[|s| &s.scene_text_refused, waits])
+        }
     };
     engine_host
         .get_value()
@@ -1594,8 +1643,20 @@ pub fn AppShell() -> impl IntoView {
                 let read_only = shara2e7_state
                     .try_update(|st| st.on_slide_detail_failed(slide, code))
                     .unwrap_or(false);
+                let mut texts = waiting_texts();
+                texts.retain(|text| text.stuck);
+                let mut why = String::new();
                 if read_only {
-                    say(|s| &s.shara2e7_slide_too_large);
+                    why = text_now(strings, |s| &s.shara2e7_slide_too_large);
+                }
+                if !texts.is_empty() {
+                    if read_only {
+                        why.push(' ');
+                    }
+                    why.push_str(&about_texts(&texts, &[|s| &s.scene_text_stuck]));
+                }
+                if !why.is_empty() {
+                    announce_error(why);
                 }
             }
             SceneHostEvent::InspectFailed(code) => {
@@ -1653,12 +1714,19 @@ pub fn AppShell() -> impl IntoView {
                     }
                 }
                 send_typed(false);
-                let refused = has_text_to_bring_back()
-                    || rosoom_state.with_untracked(RosoomEditorState::has_rejected_text)
+                let here = rosoom_state.with_untracked(RosoomEditorState::has_rejected_text)
                     || shara2e7_state.with_untracked(Shara2e7EditorState::has_rejected_text);
+                // One that was only dropped with the refused edit, and can come back now, is
+                // sent again without a word.
+                let free = hands_are_free();
+                let mut waiting = waiting_texts();
+                waiting.retain(|text| !text.stuck && (text.refused || !free));
                 let mut why = String::new();
-                if refused {
+                if here {
                     why = text_now(strings, |s| &s.scene_text_refused);
+                } else if !waiting.is_empty() {
+                    // It is not the text the user is in: say which one.
+                    why = about_waiting(waiting);
                 } else if !typed || code == WebErrorCode::Conflict {
                     why = text_now(strings, |s| &s.save_failed);
                 }
@@ -1716,6 +1784,28 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
+    // A text that came back selected its item by itself, and one the document refused stays
+    // as it is until the user goes into it. Keys and tools leave both alone, and say why.
+    let selection_waits = StoredValue::new_local(Box::new(move || {
+        let (rejected, moved) = if is_rosoom_document.get_untracked() {
+            rosoom_state.with_untracked(|st| (st.has_rejected_text(), st.came_back()))
+        } else if is_shara2e7_document.get_untracked() {
+            shara2e7_state.with_untracked(|d| {
+                let shown = !d.presenter.is_presenting();
+                (shown && d.shape_text.is_rejected(), shown && d.came_back())
+            })
+        } else {
+            (false, false)
+        };
+        if rejected {
+            // Nothing is sent: it says what is wrong with the text.
+            return !save_scene_text();
+        }
+        if moved {
+            say(|s| &s.scene_text_came_back);
+        }
+        moved
+    }) as Box<dyn Fn() -> bool>);
     let apply_scene_op = StoredValue::new_local(Box::new(move |op: SceneOp| {
         // The last thing to undo is a text the document does not have.
         if matches!(op, SceneOp::Undo)
@@ -1723,6 +1813,9 @@ pub fn AppShell() -> impl IntoView {
                 || shara2e7_state.try_update(Shara2e7EditorState::take_back_text) == Some(true))
         {
             return send_typed(false);
+        }
+        if acts_on_selected(&op) && selection_waits.with_value(|waits| waits()) {
+            return;
         }
         if save_scene_text() && send_scene_op(op).is_err() {
             say(|s| &s.save_failed);
@@ -1732,10 +1825,23 @@ pub fn AppShell() -> impl IntoView {
         if !save_scene_text() {
             return;
         }
-        if has_text_to_bring_back() {
+        let waiting = waiting_texts();
+        if waiting.iter().any(|text| !text.stuck) {
             // The file would be without a text the user has typed.
-            say(|s| &s.scene_text_refused);
-        } else if engine_host.get_value().export_when_idle(format).is_err() {
+            return announce_error(about_waiting(waiting));
+        }
+        if !waiting.is_empty() {
+            // These cannot come back. Without a question, nothing could be saved any more.
+            let ask = about_texts(
+                &waiting,
+                &[|s| &s.scene_text_stuck, |s| &s.scene_text_drop_ask],
+            );
+            if web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok()) != Some(true) {
+                return;
+            }
+            shara2e7_state.update(Shara2e7EditorState::drop_stuck_texts);
+        }
+        if engine_host.get_value().export_when_idle(format).is_err() {
             announce_save_failed();
         }
     }) as Box<dyn Fn(LocalFormat)>);
@@ -4107,6 +4213,21 @@ pub fn AppShell() -> impl IntoView {
                                     if ev.is_composing() || is_in_scene_text(&ev) {
                                         return;
                                     }
+                                    let key = ev.key();
+                                    let types = key.chars().count() == 1
+                                        || matches!(key.as_str(), "Process" | "Dead");
+                                    let moves = arrow_nudge_delta(&key, ev.shift_key()).is_some();
+                                    if (types || moves)
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                        && selection_waits.with_value(|waits| waits())
+                                    {
+                                        // The page does not scroll away either. The space bar
+                                        // still presses the button that has the focus.
+                                        if key != " " {
+                                            ev.prevent_default();
+                                        }
+                                        return;
+                                    }
                                     if is_rosoom_document.get_untracked()
                                         && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
                                     {
@@ -4151,13 +4272,10 @@ pub fn AppShell() -> impl IntoView {
                                     // Typing with a shape selected replaces its text, as in
                                     // PowerPoint. The key itself, or the word an input method
                                     // starts with it, goes to the text that now has the focus.
-                                    let key = ev.key();
                                     if key == "F2" && scene_surface.edit_text(false) {
                                         ev.prevent_default();
                                         return;
                                     }
-                                    let types = key.chars().count() == 1
-                                        || matches!(key.as_str(), "Process" | "Dead");
                                     if types
                                         && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
                                         && scene_surface.edit_text(true)

@@ -7,7 +7,7 @@ pub mod slides;
 
 use crate::scene::{
     take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText, Refusal, ResizeHandle,
-    SentEdits, SnapGuide, TextDraft,
+    SentEdits, SnapGuide, TextDraft, WaitingText,
 };
 use maktab_protocol::web::scene::{
     DeckSummary, PresentState, SceneAngle, SceneOp, ScenePoint, SceneRect, SceneTarget,
@@ -52,6 +52,13 @@ pub struct Shara2e7EditorState {
     left: Vec<LeftText>,
     /// Texts the document refused after the caret had left them. They are shown again.
     back: Vec<LeftText>,
+    /// See [`Self::came_back`].
+    came_back: bool,
+    /// Slides that could not be loaded. A text of theirs cannot be shown.
+    failed: Vec<u64>,
+    /// An edit was refused while the open slide was known only as it was before the
+    /// edits the deck took. What is typed waits for the slide as it is now.
+    stale: bool,
     /// Revision after which edits were held back by a fault. They are not in the
     /// document, and count as unsaved until it moves on.
     lost: Option<u32>,
@@ -82,6 +89,9 @@ impl Default for Shara2e7EditorState {
             text_discarded: false,
             left: Vec::new(),
             back: Vec::new(),
+            came_back: false,
+            failed: Vec::new(),
+            stale: false,
             lost: None,
         }
     }
@@ -200,6 +210,10 @@ impl Shara2e7EditorState {
     pub fn edits_refused(&mut self, ops: Vec<SceneOp>, code: WebErrorCode) -> Vec<SceneOp> {
         self.sent.clear();
         self.active_detail = self.confirmed_detail.as_ref().map(|(_, d)| d.clone());
+        self.stale = self
+            .confirmed_detail
+            .as_ref()
+            .is_some_and(|(rev, _)| *rev < self.rev());
         self.text_sent_rev = None;
         if self.deck_text().is_none() {
             // The open slide is still loading. Its texts are looked after until then.
@@ -227,14 +241,32 @@ impl Shara2e7EditorState {
         if !self.can_bring_back() {
             return false;
         }
-        let slide = self.slide_to_bring_back().unwrap_or_default();
-        if self.active_slide != Some(slide) && !self.select_slide(slide) {
-            self.back.pop();
-            self.text_discarded = true;
+        let Some(next) = self.next_back() else {
             return false;
+        };
+        let slide = slide_of(self.back[next].place);
+        if self.active_slide != Some(slide) {
+            if !self.select_slide(slide) {
+                self.back.remove(next);
+                self.text_discarded = true;
+                return false;
+            }
+            self.came_back = true;
         }
         self.show_back();
         true
+    }
+
+    /// The selection moved by itself, to a text that came back. Whoever pressed something
+    /// else just before does not mean this shape or slide with the next key: until they
+    /// choose one, keys and tools leave it alone.
+    pub fn came_back(&self) -> bool {
+        self.came_back
+    }
+
+    /// The user went on with the shape or slide whose text came back.
+    pub fn chosen(&mut self) {
+        self.came_back = false;
     }
 
     /// Put a refused text back into its box, once its slide is here.
@@ -246,12 +278,7 @@ impl Shara2e7EditorState {
         let Some(detail) = self.active_detail.as_ref().filter(|d| Some(d.id) == slide) else {
             return;
         };
-        let here = |back: &LeftText| match back.place {
-            TextPlace::On(SceneTarget::Shape { slide: on, .. }) | TextPlace::Notes(on) => {
-                Some(on) == slide
-            }
-            TextPlace::On(_) => false,
-        };
+        let here = |back: &LeftText| Some(slide_of(back.place)) == slide;
         let Some(back) = self
             .back
             .iter()
@@ -269,22 +296,42 @@ impl Shara2e7EditorState {
             let now = now.text.clone();
             self.select_shape(Some(shape));
             self.shape_text.put_back(back.text, &now, back.refused);
+            self.came_back = true;
         } else {
             let now = detail.notes.clone();
             self.notes.put_back(back.text, &now, back.refused);
         }
     }
 
-    fn slide_to_bring_back(&self) -> Option<u64> {
-        self.back.last().map(|back| match back.place {
-            TextPlace::On(SceneTarget::Shape { slide, .. }) | TextPlace::Notes(slide) => slide,
-            TextPlace::On(_) => 0,
-        })
+    /// The next text to show again: the last one whose slide can be loaded.
+    fn next_back(&self) -> Option<usize> {
+        self.back
+            .iter()
+            .rposition(|back| !self.failed.contains(&slide_of(back.place)))
+    }
+
+    /// The texts that wait to be shown again.
+    pub fn waiting_texts(&self) -> Vec<WaitingText> {
+        let name = |text: &LeftText| {
+            let slide = slide_of(text.place);
+            let slides = self.summary.as_ref().map(|deck| deck.slides.iter());
+            let at = slides.and_then(|mut slides| slides.position(|s| s.id == slide));
+            let number = at.map(|at| at + 1);
+            WaitingText::new(text, number, self.failed.contains(&slide))
+        };
+        self.back.iter().map(name).collect()
+    }
+
+    /// Give up the texts that cannot be shown, because their slides cannot be loaded.
+    pub fn drop_stuck_texts(&mut self) {
+        let failed = &self.failed;
+        self.back
+            .retain(|back| !failed.contains(&slide_of(back.place)));
     }
 
     /// Nothing is taken from under the hands of the user: the caret is in no text, none
     /// is on its way out of its box, nothing is dragged and no show is on.
-    fn hands_are_free(&self) -> bool {
+    pub fn hands_are_free(&self) -> bool {
         !self.shape_text.open
             && !self.shape_text.is_busy()
             && !self.in_notes
@@ -295,9 +342,12 @@ impl Shara2e7EditorState {
 
     /// A refused text waits, and can be shown now. While its slide is loaded it waits on.
     pub fn can_bring_back(&self) -> bool {
-        let slide = self.slide_to_bring_back();
-        let loading = slide == self.active_slide && self.active_slide_detail().is_none();
-        slide.is_some() && !loading && self.hands_are_free()
+        let Some(next) = self.next_back() else {
+            return false;
+        };
+        let open = self.active_slide == Some(slide_of(self.back[next].place));
+        let loading = open && self.active_slide_detail().is_none();
+        !loading && !self.stale && self.hands_are_free()
     }
 
     /// A refused text waits to be shown again.
@@ -324,6 +374,8 @@ impl Shara2e7EditorState {
         self.active_detail = self.confirmed_detail.as_ref().map(|(_, d)| d.clone());
         self.left.clear();
         self.back.clear();
+        self.came_back = false;
+        self.stale = false;
         self.lost = None;
         self.text_sent_rev = None;
         if let Some((text, notes)) = self.deck_text() {
@@ -392,7 +444,9 @@ impl Shara2e7EditorState {
     /// Something typed is waiting and no edit is on its way: send it now. One edit at a
     /// time, so that fast typing is sent in as many edits as the deck can take.
     pub fn text_is_due(&self) -> bool {
-        self.sent.is_empty() && (self.shape_text.is_waiting() || self.notes.is_waiting())
+        self.sent.is_empty()
+            && !self.stale
+            && (self.shape_text.is_waiting() || self.notes.is_waiting())
     }
 
     /// A typed text is longer than a deck can hold.
@@ -447,6 +501,8 @@ impl Shara2e7EditorState {
             self.confirmed_detail = None;
             self.detail_limit_exceeded = false;
             self.selected_shape = None;
+            self.came_back = false;
+            self.stale = false;
             self.gesture = None;
             self.active_guides.clear();
             self.notes.load("");
@@ -457,6 +513,8 @@ impl Shara2e7EditorState {
                 self.text_sent_rev = None;
             }
         }
+        self.failed
+            .retain(|id| summary.slides.iter().any(|s| s.id == *id));
         self.inspect_failed = None;
         self.presenter.on_revision(summary.rev);
         self.summary = Some(summary);
@@ -486,6 +544,8 @@ impl Shara2e7EditorState {
             return;
         }
         self.confirmed_detail = Some((detail_rev, detail.clone()));
+        self.stale = false;
+        self.failed.retain(|id| *id != detail.id);
         let mut detail = detail;
         show_sent(&mut detail, &self.sent, detail_rev);
         self.detail_limit_exceeded = false;
@@ -531,9 +591,18 @@ impl Shara2e7EditorState {
     /// The detail of `slide` did not arrive. A late answer for a slide that is no
     /// longer open changes nothing. Returns true when the open slide is now read-only.
     pub fn on_slide_detail_failed(&mut self, slide: u64, code: WebErrorCode) -> bool {
-        let applies = code == WebErrorCode::Limit && self.active_slide == Some(slide);
+        let open = self.active_slide == Some(slide);
+        if open {
+            self.stale = false;
+            if !self.failed.contains(&slide) {
+                self.failed.push(slide);
+            }
+        }
+        let applies = code == WebErrorCode::Limit && open;
         if applies {
             self.detail_limit_exceeded = true;
+            // The notes are turned off, and a browser may not say that the caret left.
+            self.in_notes = false;
             self.lock_text();
         }
         applies
@@ -546,6 +615,7 @@ impl Shara2e7EditorState {
         if sum.slides.iter().all(|s| s.id != slide_id) {
             return false;
         }
+        self.came_back = false;
         if self.active_slide == Some(slide_id) {
             return true;
         }
@@ -569,6 +639,7 @@ impl Shara2e7EditorState {
     /// Select a shape. Its text box is loaded only when the selection changes, so
     /// taking hold of the shape being edited keeps the text being typed.
     pub fn select_shape(&mut self, shape_id: Option<u64>) {
+        self.came_back = false;
         self.gesture = None;
         self.active_guides.clear();
         if self.selected_shape == shape_id {
@@ -779,6 +850,14 @@ impl Shara2e7EditorState {
         } else {
             false
         }
+    }
+}
+
+/// The slide `place` is on. No slide has the number of a place in a diagram.
+fn slide_of(place: TextPlace) -> u64 {
+    match place {
+        TextPlace::On(SceneTarget::Shape { slide, .. }) | TextPlace::Notes(slide) => slide,
+        TextPlace::On(_) => 0,
     }
 }
 

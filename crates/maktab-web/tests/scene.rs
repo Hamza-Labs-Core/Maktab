@@ -17,9 +17,9 @@ use maktab_web::rosoom::tools::{
 };
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
-    arrow_nudge_delta, count_other_edits, hit_test_rotated_rect, in_field, snap_point,
-    snap_rect_to_objects_and_grid, snap_value, validate_page_bounds, DragInput, Gesture,
-    ResizeHandle, SceneTransform, SnapGuide, TextDraft, DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM,
+    acts_on_selected, arrow_nudge_delta, count_other_edits, hit_test_rotated_rect, in_field,
+    snap_point, snap_rect_to_objects_and_grid, snap_value, validate_page_bounds, DragInput,
+    Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft, DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM,
     MIN_SCENE_ZOOM,
 };
 use maktab_web::shara2e7::slides::{
@@ -1721,6 +1721,167 @@ fn a_refused_text_does_not_take_the_caret_out_of_another_text_on_a_slide() {
     assert!(!state.can_bring_back(), "the slide is on its way");
     state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
     assert!(!state.has_text_to_bring_back() && state.has_rejected_text());
+}
+
+#[test]
+fn a_selection_that_moved_by_itself_waits_until_the_user_chooses_something() {
+    // A node: refused as it is, and only dropped behind an Undo.
+    for undo in [false, true] {
+        let mut state = typing_in_a_node("too much");
+        let mut ops = send_typed!(state);
+        if undo {
+            state.sent(SceneOp::Undo);
+            ops.insert(0, SceneOp::DeleteTarget { target: OTHER_NODE });
+            ops.insert(1, SceneOp::Undo);
+        }
+        state.select(Some(OTHER_NODE));
+        state.edits_refused(ops, WebErrorCode::Limit);
+        assert!(!state.came_back(), "nothing has moved yet");
+        assert!(state.bring_back());
+        assert_eq!(state.selected, Some(NODE));
+        assert_eq!(state.has_rejected_text(), !undo);
+        assert!(state.came_back());
+        // What the document says does not end it. A choice does, also of the same node.
+        state.on_summary(sample_diagram(1, false));
+        assert!(state.came_back());
+        let mut pressed = state.clone();
+        pressed.begin_drag(NODE, pt(0.0, 0.0), None).unwrap();
+        assert!(!pressed.came_back());
+        let mut listed = state.clone();
+        listed.select(Some(NODE));
+        assert!(!listed.came_back());
+        state.chosen();
+        assert!(!state.came_back());
+        assert_eq!(state.label.text, "too much");
+    }
+
+    // A shape of the same slide.
+    let mut state = typing_in_a_shape("too much");
+    let ops = send_typed!(state);
+    state.select_shape(Some(1101));
+    state.edits_refused(ops, WebErrorCode::Limit);
+    assert!(!state.came_back());
+    assert!(state.bring_back() && state.came_back());
+    let mut pressed = state.clone();
+    pressed.select_shape(Some(1100));
+    assert!(!pressed.came_back());
+    state.select_slide(11);
+    assert!(!state.came_back());
+
+    // Another slide: from the jump on, and still when the slide has arrived.
+    let mut state = typing_in_a_shape("too much");
+    let ops = send_typed!(state);
+    assert!(state.select_slide(22));
+    state.on_slide_detail(detail(22, ["c", "d"], ""), 1);
+    state.edits_refused(ops, WebErrorCode::Limit);
+    assert!(state.bring_back() && state.came_back());
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
+    assert_eq!(state.selected_shape, Some(1100));
+    assert!(state.came_back());
+
+    // Notes come back without a change of what is selected.
+    let mut state = typing_in_a_shape("a");
+    state.notes.typed("too much".into());
+    let ops = send_typed!(state);
+    state.shape_text.close();
+    state.edits_refused(ops, WebErrorCode::Limit);
+    assert!(state.notes.is_rejected() && !state.came_back());
+}
+
+#[test]
+fn only_edits_of_what_is_there_wait_for_a_choice() {
+    let [add, shift, remove] = other_edits();
+    assert!(acts_on_selected(&shift) && acts_on_selected(&remove));
+    assert!(acts_on_selected(&SceneOp::DeleteTarget { target: NODE }));
+    for op in [add, SceneOp::Undo, SceneOp::Redo] {
+        assert!(!acts_on_selected(&op));
+    }
+}
+
+#[test]
+fn a_waiting_text_is_named_by_its_first_line_and_its_slide() {
+    let mut state = typing_in_a_shape("\n  first line \nsecond");
+    let ops = send_typed!(state);
+    state.select_shape(Some(1101));
+    state.shape_text.open(false);
+    assert!(state.waiting_texts().is_empty());
+    state.edits_refused(ops, WebErrorCode::Limit);
+    let texts = state.waiting_texts();
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].name, "first line");
+    assert_eq!(texts[0].slide, Some(1));
+    assert!(texts[0].refused && !texts[0].stuck);
+
+    // A long name is cut between letters.
+    let mut state = typing_in_a_node(&"ص".repeat(50));
+    let ops = send_typed!(state);
+    state.select(Some(OTHER_NODE));
+    state.edits_refused(ops, WebErrorCode::Limit);
+    let texts = state.waiting_texts();
+    assert_eq!(texts[0].name, "ص".repeat(40) + "…");
+    assert_eq!(texts[0].slide, None);
+}
+
+#[test]
+fn a_text_whose_slide_cannot_be_loaded_does_not_take_the_user_back_to_it() {
+    let mut state = typing_in_a_shape("too much");
+    let ops = send_typed!(state);
+    assert!(state.select_slide(22));
+    state.on_slide_detail(detail(22, ["c", "d"], ""), 1);
+    state.edits_refused(ops, WebErrorCode::Limit);
+    assert!(state.bring_back());
+    state.in_notes = true;
+    assert!(state.on_slide_detail_failed(11, WebErrorCode::Limit));
+    assert!(!state.in_notes, "the notes are turned off");
+    assert!(state.waiting_texts()[0].stuck);
+    assert!(!state.can_bring_back());
+    assert_eq!(state.unsaved(), "typed", "it is not forgotten");
+
+    // Another slide can be chosen, and stays.
+    assert!(state.select_slide(22));
+    state.on_slide_detail(detail(22, ["c", "d"], ""), 1);
+    assert!(!state.can_bring_back() && !state.bring_back());
+    assert_eq!(state.active_slide, Some(22));
+
+    // It is given up only when the user says so.
+    let mut dropped = state.clone();
+    dropped.drop_stuck_texts();
+    assert!(!dropped.has_text_to_bring_back() && !dropped.has_unsaved_work());
+
+    // Once the slide can be loaded, the text is there again.
+    assert!(state.select_slide(11));
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
+    assert_eq!(state.shape_text.text, "too much");
+    assert!(state.has_rejected_text() && !state.has_text_to_bring_back());
+
+    // A text that can come back is not given up.
+    let mut state = typing_in_a_shape("too much");
+    let ops = send_typed!(state);
+    state.select_shape(None);
+    state.edits_refused(ops, WebErrorCode::Limit);
+    state.drop_stuck_texts();
+    assert!(state.can_bring_back());
+}
+
+#[test]
+fn a_text_dropped_with_a_refused_one_waits_for_the_slide_as_it_is_now() {
+    let mut state = typing_in_a_shape("one");
+    send_typed!(state);
+    // The deck has "one", but the slide with it is still on its way.
+    state.on_summary(deck(2));
+    let mut ops = vec![SceneOp::DeleteSlide { slide: 22 }, SceneOp::Undo];
+    for op in &ops {
+        state.sent(op.clone());
+    }
+    state.shape_text.typed("one two".into());
+    ops.extend(send_typed!(state));
+    assert!(state.edits_refused(ops, WebErrorCode::Conflict).is_empty());
+    assert_eq!(state.shape_text.text, "one two");
+    assert!(!state.text_is_due(), "not against the old slide");
+    state.on_slide_detail(detail(11, ["one", "b"], "n"), 2);
+    assert!(state.text_is_due());
+    let ops = send_typed!(state);
+    assert_eq!(typed(&ops[0]).apply("one").unwrap(), "one two");
 }
 
 /// Another node, a move and a removal, as they are sent.

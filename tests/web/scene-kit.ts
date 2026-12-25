@@ -462,3 +462,106 @@ export async function aWordFinishedLateStaysInItsText(page: Page, list: string, 
     assert.equal(await entry(1).locator("bdi").textContent(), other, `finished ${when} the blur`);
   }
 }
+
+/**
+ * The document refuses the text of the first entry of `list` while the caret is in the
+ * second. The caret leaves, by a press on the third or by Escape, and the refused text is
+ * shown again. What is pressed next was meant for something else: it changes, moves and
+ * removes nothing. Only going into the text does. `tooMuch` is a text the document
+ * refuses, beginning with the given line; `at` are the attributes of `box` with the place
+ * of the selected item, and `remove` is the button that deletes it.
+ */
+export async function keysLeaveAReturnedTextAlone(
+  page: Page,
+  { list, box, at, remove, tooMuch }:
+    { list: string; box: string; at: [string, string]; remove: string; tooMuch: (first: string) => string },
+) {
+  const entry = (i: number) => page.locator(list).nth(i);
+  const text = page.locator("#sceneText");
+  const names = () => page.locator(list + " bdi").allTextContents();
+  const chosen = (i: number) => page.waitForFunction(
+    ([sel, at]) => document.querySelectorAll(sel as string)[at as number]?.getAttribute("aria-pressed") === "true",
+    [list, i] as const,
+  );
+  const choose = async (i: number) => {
+    await entry(i).click();
+    await chosen(i);
+    await page.locator(box).waitFor();
+  };
+  const place = async () => [await num(page, box, at[0]), await num(page, box, at[1])];
+  const frames = () => page.evaluate(() =>
+    new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await choose(2);
+  const from = await wholePage(page);
+  const on = (await page.locator(box).boundingBox())!;
+  const third = [on.x + on.width / 2 - from.x, on.y + on.height / 2 - from.y] as const;
+
+  for (const leave of ["press", "Escape"] as const) {
+    await choose(0);
+    const spot = await place();
+    const first = "refused after " + leave;
+    const long = tooMuch(first);
+    await openText(page);
+    const release = await holdWorker(page);
+    await text.fill(long);
+    await choose(1);
+    await openText(page);
+    await page.keyboard.type("b");
+    const typed = await text.inputValue();
+    await release();
+    // It is said which text was refused: the caret is in another one.
+    await page.getByText(new RegExp(`${first}.*could not take this text.*shown again`)).first().waitFor({ state: "attached" });
+    await page.locator("#sceneText:focus").waitFor();
+    assert.equal(await text.inputValue(), typed, "the caret stays where it is");
+    await page.waitForFunction(
+      ([sel, want]) => document.querySelectorAll(sel + " bdi")[1]?.textContent === want, [list, typed] as const);
+    const before = await names();
+
+    if (leave === "press") {
+      const canvas = await wholePage(page);
+      await page.mouse.click(canvas.x + third[0], canvas.y + third[1]);
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await chosen(0);
+    await text.waitFor();
+    assert.equal(await text.inputValue(), long);
+    await page.locator("#pdfViewport:focus").waitFor();
+    const same = async (after: string) => {
+      await frames();
+      await chosen(0);
+      assert.equal(await text.inputValue(), long, `${after} changed the text (${leave})`);
+      assert.deepEqual(await place(), spot, `${after} moved it (${leave})`);
+      assert.deepEqual(await names(), before, `${after} changed the document (${leave})`);
+      assert.equal(await page.locator("#sceneText:focus").count(), 0, `${after} went into the text (${leave})`);
+    };
+    await page.keyboard.type("hello");
+    await same("typing");
+    for (const key of ["ArrowRight", "ArrowDown", "Shift+ArrowLeft", "Delete", "Backspace", "Enter"]) {
+      await page.keyboard.press(key);
+      await same(key);
+    }
+    await page.locator(remove).click();
+    await same("the button that deletes");
+
+    // F2 goes into it, with the caret at its end and nothing selected.
+    await openText(page);
+    const caret = await text.evaluate(el => {
+      const area = el as HTMLTextAreaElement;
+      return [area.selectionStart, area.selectionEnd, area.value.length];
+    });
+    assert.deepEqual(caret, [long.length, long.length, long.length]);
+    await text.fill("short " + leave);
+    await entry(0).getByText("short " + leave, { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await text.waitFor({ state: "hidden" });
+    // Chosen by the user, the item takes the keys again.
+    await choose(0);
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(
+      ([sel, name, was]) => Number(document.querySelector(sel as string)?.getAttribute(name as string)) > (was as number),
+      [box, at[0], spot[0]!] as const);
+    assert.deepEqual((await names()).slice(1), before.slice(1));
+  }
+}

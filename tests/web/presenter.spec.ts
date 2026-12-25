@@ -32,7 +32,7 @@ import {
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 
@@ -1094,6 +1094,21 @@ for (const engine of [chromium, firefox, webkit]) {
     await shape(1).click();
     await chosen(1);
     assert.deepEqual(await names(), ["short", before[1]]);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a refused text that comes back to its shape is not changed by keys meant for another one", async t => {
+    const { page, errors } = await openNotes(t);
+    await addSecondBox(page);
+    await page.locator("#shara2e7AddShape").click();
+    await page.locator("#shara2e7ShapeList button").nth(2).waitFor();
+    await keysLeaveAReturnedTextAlone(page, {
+      list: "#shara2e7ShapeList button",
+      box: "#shara2e7SelectionOverlay",
+      at: ["data-shape-x", "data-shape-y"],
+      remove: "#shara2e7DeleteShape",
+      tooMuch: first => [first, ...Array.from({ length: 600 }, (_, i) => "line " + i)].join("\n"),
+    });
     assert.deepEqual(errors, []);
   });
 

@@ -340,6 +340,61 @@ pub fn typed_place(op: &SceneOp) -> Option<TextPlace> {
     }
 }
 
+/// How many letters of a text name it.
+const NAME_LETTERS: usize = 40;
+
+/// A text typed earlier that is to be shown again, as it is named to the user.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WaitingText {
+    /// The beginning of its first line with letters.
+    pub name: String,
+    /// Number of its slide in a deck, counted from 1.
+    pub slide: Option<usize>,
+    /// The document refused it as it is.
+    pub refused: bool,
+    /// It cannot be shown: its slide cannot be loaded.
+    pub stuck: bool,
+}
+
+impl WaitingText {
+    pub fn new(text: &LeftText, slide: Option<usize>, stuck: bool) -> Self {
+        let line = text
+            .text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty());
+        let mut letters = line.unwrap_or_default().chars();
+        let mut name: String = letters.by_ref().take(NAME_LETTERS).collect();
+        if letters.next().is_some() {
+            name.push('…');
+        }
+        Self {
+            name,
+            slide,
+            refused: text.refused,
+            stuck,
+        }
+    }
+}
+
+/// `op` changes or removes something that is there: from the keyboard and the toolbar,
+/// what is selected.
+pub fn acts_on_selected(op: &SceneOp) -> bool {
+    matches!(
+        op,
+        SceneOp::Move { .. }
+            | SceneOp::Resize { .. }
+            | SceneOp::Rotate { .. }
+            | SceneOp::Label { .. }
+            | SceneOp::DeleteTarget { .. }
+            | SceneOp::BringToFront { .. }
+            | SceneOp::SendToBack { .. }
+            | SceneOp::DuplicateSlide { .. }
+            | SceneOp::DeleteSlide { .. }
+            | SceneOp::SetSlideHidden { .. }
+    )
+}
+
 /// Edits the document did not take: a refused one, and the ones sent after it.
 #[derive(Clone, Debug, Default)]
 pub struct Refusal {

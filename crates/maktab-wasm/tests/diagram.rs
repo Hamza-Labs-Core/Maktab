@@ -823,8 +823,6 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
     assert_eq!(h.inspect().pages[0].nodes[0].label, "Start");
 }
 
-/// The log joins the edits of a visit. A worker that is given the joined edit ends in the
-/// same state as the one that saw every letter, and Undo and Redo do the same there.
 impl Editor for RosoomEditorState {
     fn news(&mut self, news: HostAction, _: &mut WorkerSupervisor) -> Vec<HostAction> {
         match news {
@@ -906,6 +904,8 @@ fn text_typed_in_a_diagram_outlives_its_worker() {
     });
 }
 
+/// The log joins the edits of a visit. A worker that is given the joined edit ends in the
+/// same state as the one that saw every letter, and Undo and Redo do the same there.
 #[test]
 fn a_visit_joined_in_the_log_replays_to_the_same_diagram() {
     let fingerprint = |reply: Reply| match reply {

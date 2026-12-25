@@ -5,7 +5,7 @@ pub mod tools;
 
 use crate::scene::{
     take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText, Refusal, ResizeHandle,
-    SceneTransform, SentEdits, SnapGuide, TextDraft,
+    SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
@@ -47,6 +47,8 @@ pub struct RosoomEditorState {
     left: Vec<LeftText>,
     /// Texts the document refused after the caret had left them. They are shown again.
     back: Vec<LeftText>,
+    /// See [`Self::came_back`].
+    came_back: bool,
     /// Revision after which edits were held back by a fault. They are not in the
     /// document, and count as unsaved until it moves on.
     lost: Option<u32>,
@@ -76,6 +78,7 @@ impl Default for RosoomEditorState {
             text_discarded: false,
             left: Vec::new(),
             back: Vec::new(),
+            came_back: false,
             lost: None,
         }
     }
@@ -186,13 +189,37 @@ impl RosoomEditorState {
         }
         self.select(Some(target));
         self.label.put_back(back.text, &now, back.refused);
+        self.came_back = true;
         true
     }
 
-    /// A refused label waits, and nothing is taken from under the hands of the user: the
-    /// caret is in no label, none is on its way out of the box, and nothing is dragged.
+    /// The selection moved by itself, to a text that came back. Whoever pressed something
+    /// else just before does not mean this item with the next key: until they choose one,
+    /// keys and tools leave it alone.
+    pub fn came_back(&self) -> bool {
+        self.came_back
+    }
+
+    /// The user went on with the item whose text came back.
+    pub fn chosen(&mut self) {
+        self.came_back = false;
+    }
+
+    /// Nothing is taken from under the hands of the user: the caret is in no label, none
+    /// is on its way out of the box, and nothing is dragged.
+    pub fn hands_are_free(&self) -> bool {
+        !self.label.open && !self.label.is_busy() && self.gesture.is_none()
+    }
+
+    /// A refused label waits, and can be shown now.
     pub fn can_bring_back(&self) -> bool {
-        !self.back.is_empty() && !self.label.open && !self.label.is_busy() && self.gesture.is_none()
+        !self.back.is_empty() && self.hands_are_free()
+    }
+
+    /// The labels that wait to be shown again.
+    pub fn waiting_texts(&self) -> Vec<WaitingText> {
+        let name = |text| WaitingText::new(text, None, false);
+        self.back.iter().map(name).collect()
     }
 
     /// A refused label waits to be shown again.
@@ -218,6 +245,7 @@ impl RosoomEditorState {
         self.summary = self.confirmed_summary.clone();
         self.left.clear();
         self.back.clear();
+        self.came_back = false;
         self.lost = None;
         self.text_sent_rev = None;
         let text = self
@@ -320,6 +348,7 @@ impl RosoomEditorState {
             if !exists {
                 self.text_discarded |= self.label.is_unsaved();
                 self.selected = None;
+                self.came_back = false;
                 self.gesture = None;
                 self.active_guides.clear();
                 self.label.load("");
@@ -360,6 +389,7 @@ impl RosoomEditorState {
     /// Select a node or connector. Its label is loaded only when the selection
     /// changes, so taking hold of the node being edited keeps the text being typed.
     pub fn select(&mut self, target: Option<SceneTarget>) {
+        self.came_back = false;
         self.gesture = None;
         self.active_guides.clear();
         if self.selected == target {

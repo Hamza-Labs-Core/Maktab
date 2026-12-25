@@ -1311,7 +1311,10 @@ pub fn Shara2e7EditorView(
                     on_commit_text,
                 );
                 bag.on(&nta, "focus", move |_| {
-                    deck.update(|st| st.in_notes = true);
+                    deck.update(|st| {
+                        st.in_notes = true;
+                        st.chosen();
+                    });
                 });
                 bag.on(&nta, "blur", move |_| {
                     on_commit_text.with_value(|f| f(true));
@@ -2335,6 +2338,16 @@ impl SceneSurface {
         }
     }
 
+    /// The user went to the text that is selected, so the keys are for it now.
+    fn chosen(&self) {
+        if self.rosoom.with_untracked(RosoomEditorState::came_back) {
+            self.rosoom.update(RosoomEditorState::chosen);
+        }
+        if self.deck.with_untracked(Shara2e7EditorState::came_back) {
+            self.deck.update(Shara2e7EditorState::chosen);
+        }
+    }
+
     fn selected(&self) -> Option<SceneTarget> {
         if self.is_rosoom.get_untracked() {
             self.rosoom.with_untracked(|st| st.selected)
@@ -2364,6 +2377,7 @@ impl SceneSurface {
         let Some(area) = text_area().filter(|_| can) else {
             return false;
         };
+        self.chosen();
         self.change_text(&|draft| {
             if !draft.open {
                 draft.open(replace);
@@ -3076,6 +3090,7 @@ impl SceneSurface {
             },
             self.commit,
         );
+        bag.on(area, "focus", move |_| self.chosen());
         bag.on(area, "blur", move |_| self.leave_text());
         bag.on(area, "keydown", move |ev| {
             let Some(k) = ev.dyn_ref::<KeyboardEvent>() else {

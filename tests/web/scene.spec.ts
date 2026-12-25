@@ -28,7 +28,7 @@ import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -73,6 +73,18 @@ function twoPageDrawio(): Buffer {
   const page = (name: string, ids: string[]) =>
     `<diagram id="${name}" name="${name}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${ids.map((id, i) => box(id, 40 + i * 120)).join("")}</root></mxGraphModel></diagram>`;
   return Buffer.from(`<mxfile>${page("Plan", ["a"])}${page("خطة", ["b", "c", "d"])}</mxfile>`, "utf8");
+}
+
+/** Three boxes on the first page. The second page has so much text that the diagram has
+ * little room left for more: it holds 128 KiB. */
+function nearlyFullDrawio(): Buffer {
+  const page = (name: string, texts: string[]) => {
+    const cells = texts.map((text, i) =>
+      `<mxCell id="${name}${i}" value="${text}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="${40 + (i % 5) * 160}" y="${60 + Math.floor(i / 5) * 90}" width="120" height="60" as="geometry"/></mxCell>`);
+    return `<diagram id="${name}" name="${name}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join("")}</root></mxGraphModel></diagram>`;
+  };
+  const texts = [...Array.from({ length: 31 }, () => "w".repeat(4096)), "w".repeat(2000)];
+  return Buffer.from(`<mxfile>${page("Plan", ["one", "two", "three"])}${page("Notes", texts)}</mxfile>`, "utf8");
 }
 
 /** One page with more boxes than the drawing tools read at once. */
@@ -707,6 +719,26 @@ for (const engine of [chromium, firefox, webkit]) {
     const { page, errors } = await openPorts(t);
     await aWordFinishedLateStaysInItsText(
       page, '#rosoomOutlineList [data-target-kind="node"] button', "#rosoomSelectionOverlay");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a refused label that comes back to its node is not changed by keys meant for another one", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "full.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: nearlyFullDrawio(),
+    });
+    const list = '#rosoomOutlineList [data-target-kind="node"] button';
+    await page.locator(list).nth(2).waitFor();
+    await keysLeaveAReturnedTextAlone(page, {
+      list,
+      box: "#rosoomSelectionOverlay",
+      at: ["data-node-x", "data-node-y"],
+      remove: "#rosoomDelete",
+      tooMuch: first => first + "\n" + "w".repeat(4000),
+    });
     assert.deepEqual(errors, []);
   });
 

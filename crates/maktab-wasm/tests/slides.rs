@@ -838,8 +838,6 @@ fn the_worker_hands_over_only_the_fonts_it_draws_with() {
     ));
 }
 
-/// The log joins the edits of a visit. A worker that is given the joined edit ends in the
-/// same state as the one that saw every letter, and Undo and Redo do the same there.
 impl Editor for Shara2e7EditorState {
     fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -925,6 +923,8 @@ fn text_typed_in_a_deck_outlives_its_worker() {
     });
 }
 
+/// The log joins the edits of a visit. A worker that is given the joined edit ends in the
+/// same state as the one that saw every letter, and Undo and Redo do the same there.
 #[test]
 fn a_visit_joined_in_the_log_replays_to_the_same_deck() {
     let fingerprint = |reply: Reply| match reply {
