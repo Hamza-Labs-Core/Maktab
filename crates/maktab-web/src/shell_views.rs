@@ -6,7 +6,7 @@
 use crate::commands::CommandId;
 use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
-use crate::nosos::semantics::Mode;
+use crate::nosos::semantics::{self, Mode};
 use crate::session::Route;
 use crate::suite::SUITE_APPS;
 use crate::supervisor::EngineStatus;
@@ -398,7 +398,7 @@ pub fn EngineBarView(
                 &mode_el,
                 match m {
                     Some(Mode::Editing) => &s.rich_mode_editing,
-                    Some(Mode::Reading) => &s.rich_mode_reading,
+                    Some(Mode::Reading) => semantics::reading_text(view.held, &s),
                     None => "",
                 },
             );

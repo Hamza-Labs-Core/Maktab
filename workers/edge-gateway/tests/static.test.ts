@@ -435,21 +435,22 @@ it("fails closed on ASSETS errors, HTML fallbacks and every HEAD error", async (
 });
 
 it("builds font pack containers with the exact layout the worker parses and verifies", () => {
-  const data = [Buffer.from("synthetic-face-one"), Buffer.from("face-two")];
+  const data = [Buffer.from("synthetic-face-one"), Buffer.from("face-two"), Buffer.from("signs")];
+  const tags = [1, 2, 9];
   const built = sealPack("base", 1, 7, BASE_FACES.map((input, index) => ({ input, data: data[index] })));
   const raw = built.raw;
   const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   // Head: magic, schema, pack, version, face count.
   assert.equal(raw.subarray(0, 4).toString("latin1"), "MKFP");
-  assert.deepEqual([raw.readUInt16LE(4), raw.readUInt8(6), raw.readUInt32LE(7), raw.readUInt8(11)], [1, 1, 7, 2]);
+  assert.deepEqual([raw.readUInt16LE(4), raw.readUInt8(6), raw.readUInt32LE(7), raw.readUInt8(11)], [1, 1, 7, 3]);
   // 48-byte records: family, weight, italic, index, offset, length, SHA-256.
-  let offset = 12 + 2 * 48;
+  let offset = 12 + 3 * 48;
   data.forEach((face, index) => {
     const at = 12 + index * 48;
     assert.deepEqual(
       [raw.readUInt8(at), raw.readUInt16LE(at + 1), raw.readUInt8(at + 3), raw.readUInt32LE(at + 4),
         raw.readUInt32LE(at + 8), raw.readUInt32LE(at + 12)],
-      [index + 1, 400, 0, 0, offset, face.length]);
+      [tags[index], 400, 0, 0, offset, face.length]);
     assert.equal(raw.subarray(at + 16, at + 48).toString("hex"), digest(face));
     assert.deepEqual(raw.subarray(offset, offset + face.length), face);
     offset += face.length;
@@ -459,9 +460,9 @@ it("builds font pack containers with the exact layout the worker parses and veri
   assert.deepEqual(brotliDecompressSync(built.compressed), raw);
   assert.deepEqual(built.descriptor, { id: "base", schema: 1, version: 7, brLen: built.compressed.length,
     rawLen: raw.length, brSha256: digest(built.compressed), rawSha256: digest(raw) });
-  // The Base pack is exactly the two regular faces office layout depends on.
+  // The Base pack is exactly the two regular faces office layout depends on, and the signs.
   assert.deepEqual(BASE_FACES.map(face => [face.family, face.weight, face.italic]),
-    [["Carlito", 400, false], ["Noto Naskh Arabic", 400, false]]);
+    [["Carlito", 400, false], ["Noto Naskh Arabic", 400, false], ["Nosos Symbols", 400, false]]);
   // Bold Arabic is in the Base pack: that font is variable.
   assert.deepEqual(WEIGHTS_FACES.map(face => [face.family, face.weight, face.italic]), [["Carlito", 700, false]]);
   for (const face of [...BASE_FACES, ...WEIGHTS_FACES]) assert.match(face.sha256, /^[0-9a-f]{64}$/);
