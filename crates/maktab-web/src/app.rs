@@ -3860,7 +3860,7 @@ pub fn AppShell() -> impl IntoView {
                 <nav class="toolbar-row" role="toolbar" aria-label=tr(|s| &s.toolbar_label)>
                     <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                        <span>{live(move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file })}</span>
+                        <span>{live(move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file.clone() })}</span>
                         <kbd class="kbd hide-sm">"Ctrl+O"</kbd>
                     </button>
 

@@ -681,9 +681,9 @@ pub fn RosoomEditorView(
                     let pct = ev
                         .target()
                         .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
-                        .and_then(|el| el.value().parse::<f32>().ok());
+                        .and_then(|el| el.value().parse::<u16>().ok());
                     if let Some(pct) = pct {
-                        zoom_to(pct / 100.0);
+                        zoom_to(f32::from(pct) / 100.0);
                     }
                 });
                 with_tip(&d, &zg, &sel);

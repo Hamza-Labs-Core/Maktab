@@ -2,7 +2,9 @@
 //! scroll normalization, zoom clamping, sheet tabs, fill and keyboard shortcuts.
 
 use crate::jadawel::queue::SheetQueue;
-use crate::jadawel::{normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump};
+use crate::jadawel::{
+    normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump, typed_number,
+};
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::sheet::{
     CellRef, CivilDate, ColId, GridEdge, GridEdit, GridFillDirection, GridHit, GridNavDirection,
@@ -192,7 +194,7 @@ impl JadawelGridState {
     pub fn set_zoom_percent_input(&mut self, raw: &str) -> bool {
         let norm = normalize_numeric_control(raw);
         let trimmed = norm.trim().trim_end_matches('%').trim();
-        let Ok(pct) = trimmed.parse::<f64>() else {
+        let Some(pct) = typed_number(trimmed) else {
             return false;
         };
         if !pct.is_finite() {
