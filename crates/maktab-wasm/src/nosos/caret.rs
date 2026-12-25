@@ -1175,6 +1175,12 @@ impl Open {
         // is gone, for which the shell looks for another place.
         let spot = drawn.stand(focus).ok_or(WebErrorCode::Limit)?;
         let caret = drawn.caret(spot).ok_or(WebErrorCode::Limit)?;
+        // Nor may it stand on the last line there is, when the text goes on to this place in
+        // lines that are not laid out: what is typed would not be seen.
+        let row = drawn.source(spot.row).ok_or(WebErrorCode::Limit)?;
+        if letters_between(&text, drawn.line(&row).line.range.end, focus.byte) {
+            return Err(WebErrorCode::Limit);
+        }
         let (from, to) = if anchor.key() <= focus.key() {
             (anchor, focus)
         } else {
@@ -1209,6 +1215,15 @@ impl Open {
             rects: drawn.rects(from, to, band),
         })
     }
+}
+
+/// Whether there are letters from the end of a line to a place behind it. Only a break, spaces
+/// or a picture that floats can be there when the line is the one the place belongs to.
+fn letters_between(text: &str, end: usize, place: usize) -> bool {
+    let between = text.get(end..place).unwrap_or_default();
+    between
+        .chars()
+        .any(|c| !c.is_whitespace() && !c.is_control() && c != '\u{fffc}')
 }
 
 /// The formatting that all of the selected text has.
@@ -1469,5 +1484,24 @@ impl Open {
                 page += 1;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::letters_between;
+
+    #[test]
+    fn a_line_is_the_one_of_a_place_when_no_letters_are_between() {
+        let text = "one \u{fffc}\u{c}two";
+        for (end, place, letters) in [
+            (3, 3, false),
+            (3, 8, false),
+            (3, 9, true),
+            (8, 11, true),
+            (11, 3, false),
+        ] {
+            assert_eq!(letters_between(text, end, place), letters, "{end} {place}");
+        }
     }
 }

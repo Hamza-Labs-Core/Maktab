@@ -3640,8 +3640,12 @@ fn a_very_long_paragraph_is_typed_in() {
         assert_eq!((view.caret.point.block, view.caret.point.byte), (1, end));
         assert_eq!(view.caret.text, long);
         page.apply(letter(1)).unwrap();
+        // The caret is seen where the text ends, many pages below its start.
+        page.show(None, (1, 0), (1, 0));
+        let top = page.at.caret.caret[1];
         page.show(None, (1, end + 1), (1, end + 1));
         assert_eq!(page.at.caret.text, format!("{long}x"));
+        assert!(page.at.caret.caret[1] > top + 5_000);
 
         let cell = CellAt {
             block: 2,
@@ -3656,8 +3660,11 @@ fn a_very_long_paragraph_is_typed_in() {
         })))
         .unwrap();
         page.apply(within(letter(1))).unwrap();
+        page.show(Some(cell), (1, 0), (1, 0));
+        let top = page.at.caret.caret[1];
         page.show(Some(cell), (1, end + 1), (1, end + 1));
         assert_eq!(page.at.caret.text, format!("{long}x"));
+        assert!(page.at.caret.caret[1] > top + 5_000);
     }
 }
 
@@ -3708,10 +3715,34 @@ fn a_paragraph_without_lines_is_not_taken_for_one_that_is_gone() {
             anchor: at(1, end),
             focus: at(1, end),
         };
-        for what in [CaretAsk::Changed(at(1, end)), CaretAsk::Show(here)] {
-            let answer = ask(&mut page.adapter, &page.fonts, cell, what);
-            assert_eq!(answer.err(), Some(WebErrorCode::Limit), "{cell:?}");
-        }
+        // The text that was put in ends behind the last word, which is drawn below the first.
+        let first = Selection {
+            anchor: at(0, 0),
+            focus: at(0, 0),
+        };
+        let top = ask(&mut page.adapter, &page.fonts, cell, CaretAsk::Show(first)).unwrap();
+        let what = CaretAsk::Changed(at(2, 5));
+        let last = ask(&mut page.adapter, &page.fonts, cell, what)
+            .unwrap()
+            .caret;
+        assert_eq!((last.point.block, last.point.byte), (2, 5));
+        assert!(last.text.starts_with("After") && last.caret[1] > top.caret.caret[1]);
+        // The paragraph between them has no line, also when it is what was put in last.
+        let answer = ask(&mut page.adapter, &page.fonts, cell, CaretAsk::Show(here));
+        assert_eq!(answer.err(), Some(WebErrorCode::Limit), "{cell:?}");
+        let edit = Command::Span(SpanEdit {
+            from: (2, 5),
+            to: (2, 5),
+            change: SpanChange::Replace(format!("\n{mixed}")),
+        });
+        page.apply(match cell {
+            Some(cell) => Command::Within(cell, Box::new(edit)),
+            None => edit,
+        })
+        .unwrap();
+        let what = CaretAsk::Changed(at(3, end));
+        let answer = ask(&mut page.adapter, &page.fonts, cell, what);
+        assert_eq!(answer.err(), Some(WebErrorCode::Limit), "{cell:?}");
         for (motion, block) in [
             (Motion::Up, 0),
             (Motion::WordBack, 0),
