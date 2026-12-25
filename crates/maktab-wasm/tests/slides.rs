@@ -474,30 +474,35 @@ fn notes_and_flattened_pptx_fixtures_verify_hidden_notes_and_flattening() {
     );
     assert!(!edit_sum.truncated);
 
-    // Flattened PPTX triggers flattened=true on BeginDeckEdit.
-    let flat_bytes = std::fs::read(root.join("flattened.pptx")).expect("read flattened.pptx");
-    let mut hf = Shara2e7Harness::ready();
-    assert!(matches!(
-        hf.send(
-            Request::Open {
-                format: LocalFormat::Pptx,
-                len: flat_bytes.len() as u32,
-            },
-            Some(&flat_bytes),
-        )
-        .0,
-        Reply::Opened(_)
-    ));
-    assert!(matches!(
-        hf.apply(1, SceneOp::BeginDeckEdit),
-        Reply::Applied { .. }
-    ));
-    let flat_sum = hf.inspect();
-    assert!(flat_sum.editing);
-    assert!(
-        flat_sum.flattened,
-        "flattened.pptx with gradient fill must set flattened=true"
-    );
+    // A gradient has no tools in the editor. The slide keeps it, and stays editable.
+    // `flattened.pptx` is the same deck without its list of content types: the engine
+    // cannot put that file together again, so its slide becomes a picture.
+    for (name, flattened) in [("gradient.pptx", false), ("flattened.pptx", true)] {
+        let (mut h, slide) = editing(name);
+        let sum = h.inspect();
+        assert!(sum.editing);
+        assert_eq!(sum.flattened, flattened, "{name}");
+        let shapes = h.slide_detail(slide).shapes;
+        assert_eq!(shapes.len(), 1, "{name}");
+        assert_eq!(shapes[0].editable, !flattened, "{name}");
+        assert_eq!(shapes[0].text == "Gradient Slide", !flattened, "{name}");
+    }
+}
+
+/// The fixture `name`, being edited, and its first slide.
+fn editing(name: &str) -> (Shara2e7Harness, u64) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixtures");
+    let bytes = std::fs::read(root.join(name)).expect("the fixture");
+    let mut h = Shara2e7Harness::ready();
+    let open = Request::Open {
+        format: LocalFormat::Pptx,
+        len: bytes.len() as u32,
+    };
+    assert!(matches!(h.send(open, Some(&bytes)).0, Reply::Opened(_)));
+    let begun = h.apply(1, SceneOp::BeginDeckEdit);
+    assert!(matches!(begun, Reply::Applied { .. }), "{name}: {begun:?}");
+    let slide = h.inspect().slides[0].id;
+    (h, slide)
 }
 
 #[test]
@@ -976,4 +981,144 @@ fn a_visit_joined_in_the_log_replays_to_the_same_deck() {
             assert_eq!(text, if undone { start } else { now.as_str() });
         }
     }
+}
+
+/// `fitted.pptx` has a box that is as high as its text, one whose text shrinks to fit, and
+/// a connector. A visit joined in the log changes the box and the size of the text as the
+/// letters did one by one, and Undo brings both back.
+#[test]
+fn boxes_that_fit_their_text_replay_to_the_same_deck() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let (mut each, slide) = editing("fitted.pptx");
+    let (mut joined, _) = editing("fitted.pptx");
+    let opened = each.slide_detail(slide).shapes;
+    assert_eq!(opened.len(), 3);
+    for (index, start, first) in [(0, "Grow", 10), (1, "Shrink", 60)] {
+        let shape = opened[index].id;
+        let target = SceneTarget::Shape { slide, shape };
+        let size = text_style(&mut each, Some(target)).expect("a style").size();
+        text_style(&mut each, None);
+        let mut now = start.to_owned();
+        let mut visit: Option<TypedText> = None;
+        let mut last = [0; 32];
+        for i in 0..9u8 {
+            let join = if i == 0 { TypeJoin::New } else { TypeJoin::Run };
+            // Lines are added, and the last of them is taken back.
+            let (range, text) = if i == 8 {
+                (now.len() - 5..now.len(), "")
+            } else {
+                (now.len()..now.len(), "\nline")
+            };
+            let op = typing(TextPlace::On(target), &now, range, text, join);
+            let SceneOp::Type(edit) = &op else {
+                unreachable!()
+            };
+            now = edit.apply(&now).unwrap();
+            visit = Some(match visit {
+                Some(visit) => visit.then(edit).expect("one run"),
+                None => edit.clone(),
+            });
+            last = fingerprint(each.apply(first + i, op.clone()));
+        }
+        let visit = SceneOp::Type(visit.unwrap());
+        assert_eq!(fingerprint(joined.apply(first, visit)), last);
+
+        let (was, is) = (
+            opened[index].bounds,
+            joined.slide_detail(slide).shapes[index].bounds,
+        );
+        let typed = text_style(&mut joined, Some(target))
+            .expect("a style")
+            .size();
+        text_style(&mut joined, None);
+        if index == 0 {
+            assert!(is.h() > was.h() + 100.0, "the box grows: {was:?} {is:?}");
+            assert_eq!(typed, size);
+        } else {
+            assert_eq!(is, was);
+            assert!(typed < size, "the text shrinks: {typed} of {size}");
+        }
+        for (now, before) in [(is.x(), was.x()), (is.y(), was.y()), (is.w(), was.w())] {
+            assert!(
+                (now - before).abs() < 0.01,
+                "only its height: {is:?} {was:?}"
+            );
+        }
+
+        for (id, op) in [(first + 20, SceneOp::Undo), (first + 21, SceneOp::Redo)] {
+            let undone = matches!(op, SceneOp::Undo);
+            let state = fingerprint(each.apply(id, op.clone()));
+            assert_eq!(fingerprint(joined.apply(id, op)), state);
+            let bounds = joined.slide_detail(slide).shapes[index].bounds;
+            assert_eq!(bounds, if undone { was } else { is });
+        }
+    }
+}
+
+#[test]
+fn a_box_as_high_as_its_text_keeps_its_height_while_the_text_is_open() {
+    let (mut h, slide) = editing("fitted.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    let grows = SceneTarget::Shape {
+        slide,
+        shape: shapes[0].id,
+    };
+    text_style(&mut h, Some(grows)).expect("a style");
+    let pixels = slide_pixels(&mut h, slide, false);
+    // Slides are 960 wide and drawn 640 wide.
+    let at = |x: usize, y: usize| {
+        let i = ((y * 2 / 3) * 640 + x * 2 / 3) * 4;
+        &pixels[i..i + 3]
+    };
+    for (x, y) in [(110, 106), (390, 106), (110, 153), (390, 153)] {
+        assert_eq!(at(x, y), [0xEE, 0xF2, 0xFF], "the box at {x},{y}");
+    }
+
+    // The caret goes where the engine puts the text: past the wide margin, in the middle.
+    let style = text_style(
+        &mut h,
+        Some(SceneTarget::Shape {
+            slide,
+            shape: shapes[1].id,
+        }),
+    )
+    .expect("a style");
+    let (left, right) = (40.0, 9.6);
+    assert!((style.inset.x() - right).abs() < 0.01);
+    assert!((style.bounds.x() + style.inset.x() - (500.0 + left)).abs() < 0.01);
+    assert!((style.bounds.x() + style.bounds.w() - 800.0).abs() < 0.01);
+    assert!(style.middle);
+}
+
+#[test]
+fn an_object_the_editor_has_no_tools_for_moves_and_is_saved() {
+    let (mut h, slide) = editing("fitted.pptx");
+    let link = h.slide_detail(slide).shapes.pop().expect("the connector");
+    assert_eq!((link.text.as_str(), link.editable), ("Link", false));
+    let target = SceneTarget::Shape {
+        slide,
+        shape: link.id,
+    };
+    let delta = SceneDelta::new(30.0, -20.0).unwrap();
+    let moved = h.apply(2, SceneOp::Move { target, delta });
+    assert!(matches!(moved, Reply::Applied { .. }), "{moved:?}");
+
+    let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Pptx), None) else {
+        panic!("the deck is not saved");
+    };
+    let deck = shara2e7_core::open(&saved).expect("a deck");
+    let (again, flattened) =
+        shara2e7_core::edit::DeckSession::import(&deck, |_| unreachable!("nothing is flattened"))
+            .expect("an editable deck");
+    assert!(!flattened);
+    let kept = again.slides()[0].elements.last().expect("the connector");
+    assert!(matches!(
+        &kept.kind,
+        shara2e7_core::edit::ElementKind::Kept { name, .. } if name == "Link"
+    ));
+    assert!((kept.bounds.x - link.bounds.x() - 30.0).abs() < 0.01);
+    assert!((kept.bounds.y - link.bounds.y() + 20.0).abs() < 0.01);
 }
