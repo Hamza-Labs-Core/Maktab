@@ -799,11 +799,16 @@ pub fn WathaeqViewerView(
                     // Sync banners (strict attach/detach so tests see exact presence).
                     banners.set_inner_html("");
                     if let Some(d) = doc() {
-                        if v.page_failed {
+                        if let Some(failed) = v.page_failed {
                             let b = mk(&d, "div", "pdf-banner", "pdfPageFailedBanner");
                             attr(&b, "role", "status");
                             let sp = mk(&d, "span", "", "");
-                            set_text(&sp, &s.pdf_page_unreadable);
+                            let text = if failed.partly {
+                                &s.pdf_page_partly_unreadable
+                            } else {
+                                &s.pdf_page_unreadable
+                            };
+                            set_text(&sp, text);
                             let _ = b.append_child(&sp);
                             let _ = banners.append_child(&b);
                         }

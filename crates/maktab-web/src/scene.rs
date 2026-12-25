@@ -427,6 +427,7 @@ pub fn acts_on_selected(op: &SceneOp) -> bool {
             | SceneOp::BringToFront { .. }
             | SceneOp::SendToBack { .. }
             | SceneOp::Format { .. }
+            | SceneOp::FormatAll { .. }
             | SceneOp::DuplicateSlide { .. }
             | SceneOp::DeleteSlide { .. }
             | SceneOp::SetSlideHidden { .. }
@@ -470,7 +471,8 @@ impl Refusal {
             | SceneOp::Rotate { .. }
             | SceneOp::BringToFront { .. }
             | SceneOp::SendToBack { .. }
-            | SceneOp::Format { .. } => true,
+            | SceneOp::Format { .. }
+            | SceneOp::FormatAll { .. } => true,
             _ => place.is_some(),
         };
         let known = !ops.is_empty();
@@ -987,6 +989,8 @@ pub struct Gesture {
     pub pointer_id: Option<i32>,
     /// False until the pointer has passed the threshold; nothing changes before that.
     pub started: bool,
+    /// Without a drag, the release takes the target to what is selected, or out of it.
+    pub toggles: bool,
     ghost: Option<SceneRect>,
     ghost_deg: Option<f32>,
 }
@@ -1007,6 +1011,7 @@ impl Gesture {
             base_rev,
             pointer_id,
             started: false,
+            toggles: false,
             ghost: None,
             ghost_deg: None,
         }
@@ -1479,6 +1484,11 @@ impl SentEdits {
     ) -> impl Iterator<Item = &LookChange> + '_ {
         self.0.iter().filter_map(move |(rev, op)| match op {
             SceneOp::Format { target: t, change } if *t == target && *rev > base_rev => {
+                Some(change)
+            }
+            SceneOp::FormatAll { targets, change }
+                if *rev > base_rev && targets.contains(&target) =>
+            {
                 Some(change)
             }
             _ => None,

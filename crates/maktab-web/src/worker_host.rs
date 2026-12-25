@@ -102,8 +102,11 @@ pub enum PdfHostEvent {
         tiles_drawn: u64,
     },
     TileDiscarded,
-    /// The page in view cannot be shown. The canvas is empty and has its size.
-    PageFailed,
+    /// The page in view cannot be shown, or parts of it cannot (`partly`). What is missing is
+    /// empty, and the canvas has the size of the page.
+    PageFailed {
+        partly: bool,
+    },
     Exported {
         format: LocalFormat,
         bytes: Vec<u8>,
@@ -2176,8 +2179,8 @@ impl EngineHost {
                     self.emit_pdf(PdfHostEvent::UnlockFailed(code));
                 }
                 HostAction::PdfPageFailed => {
-                    // Parts kept from before may be on the canvas: then the page is shown.
-                    let failed = {
+                    // Parts drawn now or kept from before may be on the canvas.
+                    let partly = {
                         let mut inner = self.0.borrow_mut();
                         if !inner.pdf_drawn {
                             if let Some(canvas) = canvas() {
@@ -2185,11 +2188,9 @@ impl EngineHost {
                             }
                             inner.pdf_shown = false;
                         }
-                        !inner.pdf_drawn
+                        inner.pdf_drawn
                     };
-                    if failed {
-                        self.emit_pdf(PdfHostEvent::PageFailed);
-                    }
+                    self.emit_pdf(PdfHostEvent::PageFailed { partly });
                 }
                 HostAction::PdfTileDiscarded => {
                     self.emit_pdf(PdfHostEvent::TileDiscarded);
