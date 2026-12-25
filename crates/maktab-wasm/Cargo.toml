@@ -34,6 +34,7 @@ tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
 wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
 wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
+# A line stays between the engines, so that two of them can move at the same time.
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "19958aff02d45ecde76d0b1c69d14271225b5ba1", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
 # engine already reads diagrams with.
@@ -43,6 +44,7 @@ base64 = { version = "0.22", optional = true }
 percent-encoding = { version = "2", optional = true }
 anyhow = { version = "1", optional = true }
 rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "19958aff02d45ecde76d0b1c69d14271225b5ba1", default-features = false, optional = true }
+# The slides engine.
 shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "047e3533dd9465ef1ef16c494f7e31ca8253b644", default-features = false, optional = true }
 shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "047e3533dd9465ef1ef16c494f7e31ca8253b644", default-features = false, optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
