@@ -189,6 +189,8 @@ pub enum HostAction {
     Caret(Caret),
     /// A caret could not be placed there. The shell leaves in-place editing.
     CaretFailed(WebErrorCode),
+    /// The engine found no text where a pointer landed.
+    HitFailed,
     /// The payload of the message being handled is the exported file.
     Exported {
         format: LocalFormat,
@@ -2491,7 +2493,8 @@ impl WorkerSupervisor {
             (Pending::Locate, Reply::Failed { code, .. }) => {
                 out.push(HostAction::CaretFailed(code));
             }
-            (Pending::Describe | Pending::Hit, Reply::Failed { .. }) => {}
+            (Pending::Hit, Reply::Failed { .. }) => out.push(HostAction::HitFailed),
+            (Pending::Describe, Reply::Failed { .. }) => {}
             (Pending::Export(format), Reply::Bytes { len }) => {
                 out.push(HostAction::Exported { format, len });
             }
