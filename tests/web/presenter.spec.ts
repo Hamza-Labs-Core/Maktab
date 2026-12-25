@@ -31,7 +31,7 @@ import {
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  breakWorker, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, pressRecoverWhileItGetsReady, recoveryButtons, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, theKeysUndoAndRedo, thePictureKeepsItsSize, pressStep, watchStepKeys, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 import { unzip, zip } from "./nosos-kit.ts";
@@ -2283,7 +2283,11 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#shara2e7ShapeList li:nth-child(2) button[aria-pressed="true"]').waitFor();
     await shows(page, "shapeSize", "32");
     await page.locator("#engineRecover").click();
-    await later(start);
+    await later(start).catch(async error => {
+      const status = await page.locator("#enginePanel").getAttribute("data-engine-status");
+      const there = await page.locator("#engineRecover").isVisible();
+      throw new Error(`${error.message}; the engine is ${status}, Recover edits is ${there ? "still there" : "gone"}`, { cause: error });
+    });
     await pressed(page, "shapeItalic", "false");
     await shows(page, "shapeSize", "32");
     await page.locator("#shapeSizeLarger:enabled").click();
@@ -2298,6 +2302,45 @@ for (const engine of [chromium, firefox, webkit]) {
     await later(rev);
     await pressed(page, "shapeUnderline", "true");
     assert.deepEqual(errors, []);
+  });
+
+  test(name + " Recover edits stays under the pointer while the worker gets ready", async t => {
+    for (const [lang, widths] of [["en", [1280, 700]], ["ar", [900, 390]]] as const) {
+      const words = JSON.parse(readFileSync(`crates/maktab-web/locales/${lang}.json`, "utf8")) as Record<string, string>;
+      const { page, errors } = await openNotes(t, boldPptx);
+      if (lang === "ar") await page.locator('#langToggle[data-lang="ar"]').click();
+      await page.locator(`html[lang="${lang}"]`).waitFor();
+      for (const [width, italic] of [[widths[0], "true"], [widths[1], "false"]] as const) {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        const start = await deckRev(page);
+        await holdWorker(page);
+        await page.locator("#shapeItalic").click();
+        await page.setViewportSize({ width, height: 720 });
+        const { go } = await breakWorker(page);
+        await page.locator("#engineStatus").getByText(words.engineRecovering!, { exact: true }).waitFor();
+        await pressRecoverWhileItGetsReady(page, go, words.engineReady!);
+        await isRev(page, start + 1);
+        await pressed(page, "shapeItalic", italic);
+      }
+      assert.deepEqual(errors, []);
+    }
+  });
+
+  test(name + " Recover edits keeps its place when the worker fails a second time", async t => {
+    for (const width of [1280, 390]) {
+      const { page, errors } = await openNotes(t, boldPptx);
+      await holdWorker(page);
+      await page.locator("#shapeItalic").click();
+      await page.setViewportSize({ width, height: 720 });
+      const { fail } = await breakWorker(page);
+      const where = await recoveryButtons(page);
+      assert.ok(where.recover && where.discard, "both buttons are there");
+      await fail();
+      await page.locator('#enginePanel[data-engine-status="stopped"]').waitFor();
+      await page.locator("#engineRetry").waitFor();
+      assert.deepEqual(await recoveryButtons(page), { ...where, discard: null }, "at " + width);
+      assert.deepEqual(errors, []);
+    }
   });
 
   test(name + " italic letters lean to the right on the slide, regular and bold", async t => {

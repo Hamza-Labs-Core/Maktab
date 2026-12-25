@@ -467,6 +467,22 @@ async function exerciseHandles(page: Page, log: string[]) {
       ...(failure === "write" ? [] : ["close"]), ...(failure ? ["abort"] : [])]);
     assert.equal(await page.locator("#modeChip.dirty").count(), failure ? 1 : 0);
   }
+  // Ctrl+S while a save is on its way starts no second one, and says so.
+  await editor.fill("gamma");
+  await page.locator("#modeChip.dirty").waitFor();
+  await page.evaluate(() => {
+    window.state.calls = [];
+    window.showSaveFilePicker = () => new Promise(done => { window.letGo = () => done(window.handle); });
+  });
+  await page.locator("#btnSaveTop").click();
+  await page.waitForFunction(() => window.letGo);
+  await page.keyboard.press("Control+s");
+  await page.locator("#toast.show").getByText("A file is still being opened or saved. Try again in a moment.", { exact: true }).waitFor();
+  await page.evaluate(() => window.letGo());
+  await page.waitForFunction(() => window.state.data === "gamma");
+  await page.locator("#modeChip:not(.dirty)").waitFor();
+  await page.locator("#statusFile").getByText("Saved a local copy", { exact: true }).waitFor();
+  assert.equal((await page.evaluate(() => window.state.calls)).filter(call => call === "write").length, 1);
 }
 
 async function exercisePickerErrors(page: Page, log: string[]) {

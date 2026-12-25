@@ -173,6 +173,54 @@ pub const fn is_command_enabled(cmd: CommandId, ctx: CommandContext) -> bool {
     }
 }
 
+/// Why nothing can be saved at this moment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveBlock {
+    /// A word is still being composed.
+    UnfinishedWord,
+    /// The text on screen could not be recorded.
+    Unrecorded,
+    /// The question about unsaved edits is open.
+    Question,
+    /// The session stopped. It is started again, or saved as a recovery copy.
+    Recovering,
+    /// A file is being opened or saved.
+    Busy,
+    /// The same, but a save asked for before waits already and goes on by itself.
+    Waiting,
+}
+
+/// Why a save that is asked for now cannot start, if so. The shell holds text it could not
+/// record back in the same way as a word being composed (`ctx.is_composing`). `word` says
+/// whether there really is one, and `waits` whether an earlier save waits already.
+pub const fn save_block(
+    ctx: CommandContext,
+    word: bool,
+    busy: bool,
+    waits: bool,
+) -> Option<SaveBlock> {
+    if ctx.is_composing {
+        return Some(if word {
+            SaveBlock::UnfinishedWord
+        } else {
+            SaveBlock::Unrecorded
+        });
+    }
+    if ctx.modal_open {
+        Some(SaveBlock::Question)
+    } else if ctx.is_recovering {
+        Some(SaveBlock::Recovering)
+    } else if busy || ctx.is_saving {
+        Some(if waits {
+            SaveBlock::Waiting
+        } else {
+            SaveBlock::Busy
+        })
+    } else {
+        None
+    }
+}
+
 /// Dispatch a keyboard event to an enabled shell command, or `None` when ignored.
 ///
 /// Strictly suppresses all command dispatch while `input.is_composing` or `ctx.is_composing`

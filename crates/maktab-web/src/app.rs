@@ -12,8 +12,8 @@ use crate::browser::{
     Candidate, Downloads, MAX_QUEUE,
 };
 use crate::commands::{
-    dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_key, shortcut_label,
-    step_key, CommandId, KeyEventInput,
+    dispatch_keyboard_shortcut, is_command_enabled, palette_matches, save_block, shortcut_key,
+    shortcut_label, step_key, CommandId, KeyEventInput, SaveBlock,
 };
 use crate::files::{sanitize_download_name, PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
@@ -3237,14 +3237,26 @@ pub fn AppShell() -> impl IntoView {
         save_kept.set_value(rich.draft.get_untracked());
         save_waits.set(true);
     };
+    let say_blocked = move |block: SaveBlock| {
+        say(match block {
+            SaveBlock::UnfinishedWord => |s| &s.save_finish_word,
+            SaveBlock::Unrecorded => |s| &s.save_failed,
+            SaveBlock::Question => |s| &s.save_answer_first,
+            SaveBlock::Recovering => |s| &s.recovery_hint,
+            SaveBlock::Busy => |s| &s.save_busy,
+            SaveBlock::Waiting => |s| &s.save_waits,
+        });
+    };
     // Saving is not possible now. Either it is in a moment, or the user is told why not.
     let save_later = move || {
-        if supervisor.read_value().active_source().is_none()
-            || busy.get_untracked()
-            || has_dirty_prompt.get_untracked()
-            || matches!(phase.get_untracked(), Phase::Saving | Phase::Recovering)
-        {
+        let ctx = supervisor.read_value().command_context(false);
+        if !ctx.has_document {
             return;
+        }
+        if let Some(block) =
+            save_block(ctx, false, busy.get_untracked(), save_waits.get_untracked())
+        {
+            return say_blocked(block);
         }
         if save_plan.get_untracked() == SavePlan::Unavailable {
             wait_to_save();
@@ -3977,21 +3989,15 @@ pub fn AppShell() -> impl IntoView {
                 if !ctx.has_document || ev.repeat() {
                     return;
                 }
-                if composing {
-                    // Text that could not be recorded counts as composed too, see
-                    // `commit_text`. There is no word to finish then.
-                    let word = ev.is_composing()
-                        || reconciler.read_value().is_composing()
-                        || rich.composing.get_untracked()
-                        || pdf_search.with_untracked(|s| s.is_composing);
-                    return say(if word {
-                        |s| &s.save_finish_word
-                    } else {
-                        |s| &s.save_failed
-                    });
-                }
-                if ctx.modal_open {
-                    return say(|s| &s.save_answer_first);
+                // Text that could not be recorded counts as composed too, see `commit_text`.
+                let word = ev.is_composing()
+                    || reconciler.read_value().is_composing()
+                    || rich.composing.get_untracked()
+                    || pdf_search.with_untracked(|s| s.is_composing);
+                if let Some(block) =
+                    save_block(ctx, word, busy.get_untracked(), save_waits.get_untracked())
+                {
+                    return say_blocked(block);
                 }
                 if palette {
                     close_palette();

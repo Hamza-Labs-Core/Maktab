@@ -1062,6 +1062,11 @@ html[dir="rtl"] .drop-title {
   color: var(--ink-muted);
 }
 
+.engine-actions,
+.engine-texts {
+  display: contents;
+}
+
 .engine-bar [hidden] {
   display: none;
 }
@@ -2694,13 +2699,31 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   background: var(--bg-card); border-block-start: 1px solid var(--border-card);
 }
 .document-status .engine-bar { padding: 0 12px; background: transparent; border: 0; }
+/* Room for the focus ring of a button, which a bar that scrolls would cut. */
+.document-status .engine-bar:has(.btn:not([hidden])) { padding-block: 4px; }
 .document-status .statusbar { border: 0; flex: 1; min-width: 0; }
 .document-status .editor-meta { margin-inline-start: 14px; font-weight: 600; }
 .document-status:has(#editorMeta) .statusbar { justify-content: end; flex: 0 1 auto; margin-inline-start: auto; }
 .document-status:has(#editorMeta) .status-group:last-child,
 .document-status:not(:has(#editorMeta)) .engine-bar { display: none; }
 .document-status:has(#editorMeta) #statusFile { display: block; }
-.document-status:has(#engineDiscard:not([hidden])) { flex-wrap: wrap; }
+/* While edits wait for a choice no text may move a button under the pointer. The buttons and
+   the texts have a box each, and only the texts scroll: a bar that scrolls as a whole moves
+   its buttons when a text gets shorter. The scrollbar has its place from the start, and the
+   file name and messages have a row of their own. */
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) { flex-wrap: wrap; }
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-bar {
+  flex: 1 1 0; flex-wrap: nowrap; gap: 0; min-width: 0; padding: 0; overflow: visible;
+}
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-bar > * {
+  display: flex; align-items: center; gap: 12px; padding: 4px 12px;
+}
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-actions { flex: none; }
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-texts {
+  flex: 1 1 0; min-width: 0; padding-inline-start: 0; overflow: scroll hidden; scrollbar-width: thin;
+}
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-status { flex: none; }
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .statusbar { flex: 1 0 100%; }
 .titlebar { --primary: var(--accent-nosos); --on-primary: white; }
 .titlebar[data-suite="rosoom"] { --primary: var(--accent-rosoom); --on-primary: #071f28; }
 .titlebar[data-suite="jadawel"] { --primary: var(--accent-jadawel); --on-primary: #071f18; }
@@ -2731,7 +2754,14 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 }
 @media (max-width: 850px) {
   .document-status .engine-bar { flex-wrap: nowrap; overflow: auto; min-width: 0; }
-  .document-status .engine-bar > * { flex: none; }
+  .document-status .engine-bar :is(.btn, .engine-status) { flex: none; }
+  /* Beside the buttons there is no room for the texts: they are below. */
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-bar {
+    flex-direction: column; align-items: stretch;
+  }
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-bar > * { gap: 8px; padding-inline: 8px; }
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-actions { overflow: auto hidden; scrollbar-width: none; }
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-texts { flex: none; }
   .document-status .statusbar { padding-inline: 5px; }
   .document-status:has(#editorMeta) .status-group { gap: 4px; }
   .document-status #statusFile { max-width: 32vw; }
