@@ -2863,6 +2863,11 @@ pub fn AppShell() -> impl IntoView {
     let held = Memo::new(move |_| engine_view.get().held);
     Effect::new(move |_| {
         if let Some(reason) = held.get() {
+            if rich.draft.with_untracked(Option::is_some) {
+                // It comes a message later than that the document is only read. By then it is
+                // said that what was typed is not in it, which has to stay. Why is on the page.
+                return;
+            }
             let text =
                 strings.with_untracked(|s| semantics::reading_text(Some(reason), s).to_owned());
             announce(
