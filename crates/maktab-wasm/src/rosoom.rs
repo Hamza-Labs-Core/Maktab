@@ -25,9 +25,9 @@ use maktab_protocol::web::patch::{
 };
 use maktab_protocol::web::scene::{
     text_sum, Arrow, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
-    DiagramSummary, KeyPress, Redraw, RedrawnArea, SceneAngle, SceneFallbackReason, SceneOp,
-    ScenePoint, ScenePort, SceneRect, SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide,
-    TextStand, TextStyle, TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES,
+    DiagramSummary, KeyPress, Redraw, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint,
+    ScenePort, SceneRect, SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide, TextStand,
+    TextStyle, TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES,
     MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -37,7 +37,7 @@ use rosoom_core::edit::{
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Align, Anchor, Box2, Document, Item, Page, SvgFonts, TextBox, Transform};
-use rosoom_render::{changed_places, render_surface, render_tile, FontRegistry, LocalText, Parts};
+use rosoom_render::{changed_places, render_surface, render_tile, FontRegistry, LocalText};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
