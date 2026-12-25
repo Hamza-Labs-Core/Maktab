@@ -313,7 +313,8 @@ jobs:
           persist-credentials: false
       - run: cargo clippy -p maktab-wasm --features nosos --all-targets -- -D warnings
       - name: Test the worker crate with the Nosos engine
-        run: cargo test -p maktab-wasm --features nosos
+        # Every test binary runs even after one failed, so one run shows all of it.
+        run: cargo test -p maktab-wasm --features nosos --no-fail-fast
         env:
           # Absolute: a test binary runs from its crate directory.
           MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts

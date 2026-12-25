@@ -43,6 +43,7 @@ fn fonts() -> FontStore {
         &[
             face(FaceFamily::Carlito, read("Carlito-Regular.ttf")),
             face(FaceFamily::NotoNaskhArabic, read("NotoNaskhArabic.ttf")),
+            face(FaceFamily::NososSymbols, read("NososSymbols.ttf")),
         ],
     );
     let mut store = FontStore::new();
@@ -280,6 +281,19 @@ fn a_two_page_docx_opens_editable_with_paragraph_semantics_in_reading_order() {
         .unwrap();
     assert_eq!(tail.upserts.len(), 2);
     assert_eq!(tail.status, PatchStatus::Complete);
+}
+
+/// A sign no other face has is drawn as itself. Without the face for signs every one
+/// of them is the same empty box.
+#[test]
+fn signs_outside_the_text_faces_are_drawn_from_the_face_for_signs() {
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    let painted = |text: &str| {
+        let (mut adapter, fonts) = opened(&docx(&paragraph(text, false)));
+        adapter.paint(view(0, 1), &limits, &fonts).unwrap()
+    };
+    assert_ne!(painted("\u{2208}"), painted("\u{2209}"));
+    assert_ne!(painted("\u{21D2}"), painted("\u{21D4}"));
 }
 
 #[test]
