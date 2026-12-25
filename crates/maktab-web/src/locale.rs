@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// Supported shell UI locales. Arabic is the platform default when no explicit
 /// or browser preference matches.
@@ -147,14 +148,14 @@ pub fn format_localized_count(_locale: Locale, value: usize) -> String {
     value.to_string()
 }
 
-/// Embedded raw JSON strings for both supported locales.
+/// The texts as people write them. The launcher has them without their keys, see `build.rs`.
 pub const AR_JSON: &str = include_str!("../locales/ar.json");
 pub const EN_JSON: &str = include_str!("../locales/en.json");
 
-/// Declares the catalog and the one list of its fields that loading, cloning and
-/// comparing walk. Derived code for each of these would handle every field on its own,
-/// which costs the launcher download several kilobytes.
-macro_rules! locale_strings {
+/// Declares the catalog and the one list of its fields that loading and printing walk.
+/// Derived code for each of these would handle every field on its own, which costs the
+/// launcher download several kilobytes.
+macro_rules! texts {
     ($(#[$meta:meta])* pub struct $name:ident {
         $($(#[serde(rename = $key:literal)])? pub $field:ident: String,)*
     }) => {
@@ -162,25 +163,25 @@ macro_rules! locale_strings {
         pub struct $name { $(pub $field: String,)* }
 
         impl $name {
-            /// Each field and its JSON key, empty when the key is the field in camelCase.
-            const FIELDS: &'static [(&'static str, &'static str)] =
-                &[$((stringify!($field), concat!("" $(, $key)?))),*];
+            #[cfg(not(target_arch = "wasm32"))]
+            const FIELDS: &'static [&'static str] = &[$(stringify!($field)),*];
 
-            fn slots(&self) -> [&String; Self::FIELDS.len()] {
-                [$(&self.$field),*]
+            #[cfg(not(target_arch = "wasm32"))]
+            fn slots(&self) -> Vec<&String> {
+                vec![$(&self.$field),*]
             }
 
-            fn slots_mut(&mut self) -> [&mut String; Self::FIELDS.len()] {
+            fn slots_mut(&mut self) -> [&mut String; [$(stringify!($field)),*].len()] {
                 [$(&mut self.$field),*]
             }
         }
     };
 }
 
-locale_strings! {
-/// Typed catalog of localized UI strings loaded from `locales/{ar,en}.json`.
-#[derive(Default, Eq)]
-pub struct LocaleStrings {
+texts! {
+/// The texts of one language, from `locales/{ar,en}.json`.
+#[derive(Default)]
+pub struct Texts {
     pub brand: String,
     pub skip_to_main: String,
     pub toolbar_label: String,
@@ -499,63 +500,54 @@ pub struct LocaleStrings {
 }
 }
 
+/// Typed catalog of localized UI strings. Each language is read once and then shared, so a
+/// copy costs nothing.
+#[derive(Clone)]
+pub struct LocaleStrings(&'static Texts);
+
+impl std::ops::Deref for LocaleStrings {
+    type Target = Texts;
+
+    fn deref(&self) -> &Texts {
+        self.0
+    }
+}
+
+impl PartialEq for LocaleStrings {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+impl Eq for LocaleStrings {}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for LocaleStrings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = f.debug_struct("LocaleStrings");
-        for ((field, _), value) in Self::FIELDS.iter().zip(self.slots()) {
+        for (field, value) in Texts::FIELDS.iter().zip(self.slots()) {
             s.field(field, value);
         }
         s.finish()
     }
 }
 
-impl Clone for LocaleStrings {
-    fn clone(&self) -> Self {
-        let mut copy = Self::default();
-        for (to, from) in copy.slots_mut().into_iter().zip(self.slots()) {
-            to.clone_from(from);
-        }
-        copy
-    }
-}
-
-impl PartialEq for LocaleStrings {
-    fn eq(&self, other: &Self) -> bool {
-        self.slots() == other.slots()
-    }
-}
-
-/// The JSON key of a field: `open_file` is `openFile`.
-fn camel_case(field: &str) -> String {
-    let mut key = String::with_capacity(field.len());
-    for part in field.split('_') {
-        let first = usize::from(!key.is_empty()).min(part.len());
-        key.push_str(&part[..first].to_ascii_uppercase());
-        key.push_str(&part[first..]);
-    }
-    key
-}
-
 impl LocaleStrings {
     /// Load the strongly-typed string catalog for the selected locale.
     pub fn load(locale: Locale) -> Self {
-        let raw = match locale {
-            Locale::Ar => AR_JSON,
-            Locale::En => EN_JSON,
+        static AR: OnceLock<Texts> = OnceLock::new();
+        static EN: OnceLock<Texts> = OnceLock::new();
+        let (texts, raw) = match locale {
+            Locale::Ar => (&AR, include_str!(concat!(env!("OUT_DIR"), "/ar.txt"))),
+            Locale::En => (&EN, include_str!(concat!(env!("OUT_DIR"), "/en.txt"))),
         };
-        let mut catalog: BTreeMap<String, String> =
-            serde_json::from_str(raw).expect("embedded locale JSON must be text by key");
-        let mut strings = Self::default();
-        for (slot, (field, renamed)) in strings.slots_mut().into_iter().zip(Self::FIELDS) {
-            let text = if renamed.is_empty() {
-                catalog.remove(&camel_case(field))
-            } else {
-                catalog.remove(*renamed)
-            };
-            *slot = text.unwrap_or_else(|| panic!("no text for {field} in the locale JSON"));
-        }
-        assert!(catalog.is_empty(), "the locale JSON has an unknown key");
-        strings
+        Self(texts.get_or_init(|| {
+            let mut texts = Texts::default();
+            for (slot, text) in texts.slots_mut().into_iter().zip(raw.split('\0')) {
+                text.clone_into(slot);
+            }
+            texts
+        }))
     }
 }
 
@@ -610,9 +602,23 @@ pub fn verify_locale_key_parity() -> Result<usize, String> {
         }
     }
 
-    // Also validate strict deserialization into `LocaleStrings`.
-    let _ = LocaleStrings::load(Locale::Ar);
-    let _ = LocaleStrings::load(Locale::En);
+    // Every text is in the field of its key, so what the build wrote fits to the fields.
+    #[cfg(not(target_arch = "wasm32"))]
+    for (locale, json) in [(Locale::Ar, &ar), (Locale::En, &en)] {
+        let strings = LocaleStrings::load(locale);
+        let slots = strings.slots();
+        if slots.len() != json.len() {
+            return Err(format!("{} texts, {} fields", json.len(), slots.len()));
+        }
+        let plain = |key: &str| key.replace('_', "").to_ascii_lowercase();
+        let by_key: BTreeMap<String, &String> =
+            json.iter().map(|(key, text)| (plain(key), text)).collect();
+        for (field, text) in Texts::FIELDS.iter().zip(slots) {
+            if by_key.get(&plain(field)) != Some(&text) {
+                return Err(format!("`{field}` has another text than its key"));
+            }
+        }
+    }
     Ok(ar.len())
 }
 

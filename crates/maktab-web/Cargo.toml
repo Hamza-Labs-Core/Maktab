@@ -18,6 +18,9 @@ unicode-segmentation = "1"
 uuid.workspace = true
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
+[build-dependencies]
+serde_json.workspace = true
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aes = "0.8"
 brotli = "8"
