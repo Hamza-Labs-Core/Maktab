@@ -17,7 +17,7 @@ use crate::scene::{
     field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft,
     DRAG_THRESHOLD_PX,
 };
-use crate::scene_format::{self, Format};
+use crate::scene_format::{self, Format, Objects};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
     add_shape_on_slide, add_slide_after, delete_slide_if_allowed, move_slide_earlier,
@@ -376,8 +376,15 @@ pub fn RosoomEditorView(
     on_select_page: LocalRetCb<u32, bool>,
     on_edit_text: LocalVoidCb,
     on_export: LocalCb<LocalFormat>,
+    on_error: LocalCb<String>,
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
+    let format = Format {
+        objects: Objects::Diagram(rosoom),
+        strings,
+        on_op,
+        on_error,
+    };
     let static_listeners = StoredValue::new_local(Listeners::default());
     let list_listeners = StoredValue::new_local(Listeners::default());
 
@@ -599,6 +606,7 @@ pub fn RosoomEditorView(
                 let _ = panel.append_child(&mk(&d, "h3", "panel-title", "propTitle"));
                 let _ = panel.append_child(&mk(&d, "div", "selection-info", "diagramBounds"));
                 let _ = panel.append_child(&form);
+                format.build_diagram(&d, bag, &panel);
                 let _ = body.append_child(&panel);
                 for id in ["rosoomBringFront", "rosoomSendBack"] {
                     if let Some(wrap) = g2
@@ -899,6 +907,7 @@ pub fn RosoomEditorView(
                     set_flag(&el, "disabled", !has_sel);
                 }
             }
+            strings.with(|s| scene_format::sync_diagram(&d, st, s));
             if let Some(el) = by_id("rosoomDelete") {
                 let locked = st.selected_node().is_some_and(|n| n.locked);
                 set_flag(&el, "disabled", !has_sel || locked);
@@ -1065,7 +1074,7 @@ pub fn Shara2e7EditorView(
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
     let format = Format {
-        deck,
+        objects: Objects::Deck(deck),
         strings,
         on_op,
         on_error,

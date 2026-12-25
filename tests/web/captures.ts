@@ -50,6 +50,7 @@ const commands = {
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
     "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +
     "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomEditText " +
+    "shapeTextColor shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth shapeDashed " +
     "rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
 };
 
@@ -309,7 +310,18 @@ async function main() {
             .every(([x,y]) => ctx.getImageData(x,y,1,1).data[3] === 0);
         });
         await page.screenshot({ path: join(outDir, `web-rosoom-${tag}.png`) });
+        // The look of a connector, then of a shape, also on a narrow screen.
+        await page.locator('#rosoomOutlineList [data-target-kind="edge"] button').first().click();
+        await page.locator("#shapeDashed:enabled").waitFor();
+        await page.screenshot({ path: join(outDir, `web-rosoom-line-${tag}.png`) });
         await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+        await page.locator("#shapeFill:enabled").waitFor();
+        await page.screenshot({ path: join(outDir, `web-rosoom-look-${tag}.png`) });
+        const wide = page.viewportSize()!;
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: join(outDir, `web-rosoom-look-390-${tag}.png`) });
+        await page.setViewportSize(wide);
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-rosoom-typing-${tag}.png`);
         await closeIfOpen(page);
 

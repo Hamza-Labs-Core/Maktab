@@ -13,7 +13,9 @@ use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
+use crate::rosoom_look;
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::look::DiagramLook;
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
@@ -117,7 +119,7 @@ fn to_node_kind(kind: DiagramNodeKind) -> NodeKind {
     }
 }
 
-fn from_node_kind(kind: NodeKind) -> DiagramNodeKind {
+pub(crate) fn from_node_kind(kind: NodeKind) -> DiagramNodeKind {
     match kind {
         NodeKind::Rectangle => DiagramNodeKind::Rectangle,
         NodeKind::RoundedRect => DiagramNodeKind::RoundedRect,
@@ -271,7 +273,7 @@ fn style_of(target: SceneTarget, text: &TextBox, at: Transform) -> Result<TextSt
     Ok(style)
 }
 
-fn map_rosoom_err(err: &impl core::fmt::Display) -> WebErrorCode {
+pub(crate) fn map_rosoom_err(err: &impl core::fmt::Display) -> WebErrorCode {
     let msg = err.to_string().to_ascii_lowercase();
     if msg.contains("limit")
         || msg.contains("exceed")
@@ -444,7 +446,7 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v3");
+        buf.extend_from_slice(b"rosoom-v4");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
@@ -474,6 +476,7 @@ impl RosoomSession {
                             Some(false) => 1,
                             Some(true) => 2,
                         });
+                        rosoom_look::hash_node(&mut buf, node);
                         // A move can put a node in a lane, and typing keeps the
                         // formatting inside a label.
                         hash_text(&mut buf, node.html_label.as_deref().unwrap_or_default());
@@ -506,6 +509,7 @@ impl RosoomSession {
                             Some(false) => 1,
                             Some(true) => 2,
                         });
+                        rosoom_look::hash_edge(&mut buf, edge);
                         // Typing keeps the formatting inside these labels too. The engine
                         // gives it out only as a part of all it knows about the connector.
                         if !(edge.label.is_empty() && edge.labels.is_empty()) {
@@ -687,6 +691,10 @@ impl RosoomSession {
                                 self.asked.remove(&target);
                             }
                         }
+                        Some(target.semantic_id())
+                    }
+                    SceneOp::Format { target, change } => {
+                        rosoom_look::format(session, *target, change)?;
                         Some(target.semantic_id())
                     }
                     SceneOp::DeleteTarget { target } => match *target {
@@ -1068,6 +1076,10 @@ fn build_editable_page_summary(
             label: node.label.clone(),
             rtl: node.rtl,
             locked: !open.contains(&node.id),
+            look: DiagramLook {
+                locked: !open.contains(&node.id),
+                ..rosoom_look::of_node(page, node)
+            },
         });
     }
     let mut edges = Vec::with_capacity(page.edges.len().min(MAX_SUMMARY_EDGES));
@@ -1089,6 +1101,7 @@ fn build_editable_page_summary(
             label: edge.label.clone(),
             rtl: edge.rtl,
             orthogonal: edge.orthogonal,
+            look: rosoom_look::of_edge(page, edge),
         });
     }
     Ok(DiagramPageSummary {

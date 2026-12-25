@@ -8,9 +8,10 @@ use crate::scene::{
     hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
     LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
+use maktab_protocol::web::look::{DiagramLook, LookChange};
 use maktab_protocol::web::scene::{
-    DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
-    ScenePoint, SceneRect, SceneTarget, TextPlace,
+    DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle,
+    SceneOp, ScenePoint, SceneRect, SceneTarget, TextPlace,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 
@@ -158,7 +159,20 @@ impl RosoomEditorState {
         self.sent.latest_rev().unwrap_or(self.rev()).max(self.rev())
     }
 
-    /// An edit left for the document. A move, resize or turn shows at once.
+    /// How the selected object looks, with the kind of a node.
+    pub fn selected_look(&self) -> Option<(Option<DiagramNodeKind>, DiagramLook)> {
+        look_of(self.summary.as_ref()?, self.selected?)
+    }
+
+    /// `change` for `target`, unless it looks like that already or cannot.
+    pub fn format_object(&self, target: SceneTarget, change: LookChange) -> Option<SceneOp> {
+        let (kind, look) = look_of(self.summary.as_ref()?, target)?;
+        let takes = self.can_edit() && change.is_valid() && look.takes(kind, &change);
+        (takes && look.with(&change) != look).then_some(SceneOp::Format { target, change })
+    }
+
+    /// An edit left for the document. A move, resize or turn shows at once, and so does a
+    /// new look in the buttons and fields.
     pub fn sent(&mut self, op: SceneOp) {
         let next_rev = self.expected_rev().saturating_add(1);
         if let Some(place) = typed_place(&op) {
@@ -168,6 +182,9 @@ impl RosoomEditorState {
             } else if let Some(left) = self.left.iter_mut().find(|left| left.place == place) {
                 left.rev = next_rev;
             }
+        }
+        if matches!(op, SceneOp::Format { .. }) {
+            self.label.end_step();
         }
         self.sent.push(next_rev, op);
         if let Some(summary) = self.summary.as_mut() {
@@ -738,7 +755,7 @@ impl RosoomEditorState {
     }
 }
 
-/// Show the moves, resizes and turns still on their way.
+/// Show the moves, resizes, turns and looks still on their way.
 fn show_sent(summary: &mut DiagramSummary, sent: &SentEdits) {
     if sent.is_empty() {
         return;
@@ -754,7 +771,38 @@ fn show_sent(summary: &mut DiagramSummary, sent: &SentEdits) {
             if let Ok(angle) = SceneAngle::new(deg) {
                 node.angle = angle;
             }
+            node.look = sent
+                .look_changes(0, target)
+                .fold(node.look, |look, change| look.with(change));
         }
+        for edge in &mut page.edges {
+            let target = SceneTarget::Edge {
+                page: page.index,
+                edge: edge.id,
+            };
+            edge.look = sent
+                .look_changes(0, target)
+                .fold(edge.look, |look, change| look.with(change));
+        }
+    }
+}
+
+/// How `target` looks in `summary`, with the kind of a node.
+fn look_of(
+    summary: &DiagramSummary,
+    target: SceneTarget,
+) -> Option<(Option<DiagramNodeKind>, DiagramLook)> {
+    let on = |index| summary.pages.iter().find(|p| p.index == index);
+    match target {
+        SceneTarget::Node { page, node } => {
+            let node = on(page)?.nodes.iter().find(|n| n.id == node)?;
+            Some((Some(node.kind), node.look))
+        }
+        SceneTarget::Edge { page, edge } => {
+            let edge = on(page)?.edges.iter().find(|e| e.id == edge)?;
+            Some((None, edge.look))
+        }
+        SceneTarget::Shape { .. } => None,
     }
 }
 

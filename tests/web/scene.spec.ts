@@ -666,7 +666,13 @@ for (const engine of [chromium, firefox, webkit]) {
       page.locator('#rosoomOutlineList [data-target-kind="node"]').nth(i).locator("button");
     const text = page.locator("#sceneText");
     const old = await item(0).innerText();
-    assert.equal(await page.locator("#rosoomEditor input:not([type=file]), #rosoomEditor textarea").count(), 0);
+    // The label has no field in the editor's bars and panels, neither now nor while it is
+    // typed: only the look of an object is chosen there, and a file.
+    const look = ["shapeTextColor", "shapeFill", "shapeOutline", "shapeLineWidth"];
+    const noFieldForTheLabel = async () => assert.deepEqual(await page.locator("#rosoomEditor").evaluate((editor, look) =>
+      [...editor.querySelectorAll('input:not([type=file]), textarea, [contenteditable], [role="textbox"]')]
+        .filter(el => !look.includes(el.id)).map(el => el.outerHTML), look), []);
+    await noFieldForTheLabel();
     await page.locator(box).waitFor();
 
     // A double-click puts the caret in the label, where the label is.
@@ -676,6 +682,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#sceneText:focus").waitFor();
     assert.equal(await text.inputValue(), old);
     await textIsOver(page, box);
+    await noFieldForTheLabel();
     assert.ok((await text.getAttribute("aria-label"))?.trim());
 
     // The document follows every letter, before anything is confirmed.
@@ -1497,4 +1504,269 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  const EDGE = '#rosoomOutlineList [data-target-kind="edge"] button';
+  const WORDS = Object.fromEntries((["en", "ar"] as const).map(lang =>
+    [lang, JSON.parse(readFileSync(`crates/maktab-web/locales/${lang}.json`, "utf8")) as Record<string, string>]));
+  const diagramRev = (page: Page) => num(page, "#rosoomEditor", "data-rosoom-rev");
+  const isDiagramRev = (page: Page, rev: number) => page.waitForFunction(
+    rev => Number(document.querySelector("#rosoomEditor")?.getAttribute("data-rosoom-rev")) === rev, rev);
+  /** The control or button `id` holds `want`. */
+  const holds = (page: Page, id: string, want: string) => page.waitForFunction(([id, want]) => {
+    const el = document.getElementById(id!) as HTMLInputElement | null;
+    return (el?.getAttribute("aria-pressed") ?? el?.value) === want;
+  }, [id, want] as const).catch(async (cause: Error) => {
+    const seen = await page.evaluate(() => [...document.querySelectorAll("#shapeLook [id]")].map(el =>
+      `${el.id}=${el.getAttribute("aria-pressed") ?? (el as HTMLInputElement).value ?? el.textContent}`));
+    throw new Error(`${id} is not ${want}: ${seen.join("; ")}`, { cause });
+  });
+  const paint = async (page: Page, id: string, color: string) => {
+    await page.locator("#" + id).fill(color);
+    await page.locator("#" + id).dispatchEvent("change");
+  };
+  const typeWidth = async (page: Page, width: string) => {
+    await page.locator("#shapeLineWidth").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(width);
+  };
+
+  test(name + " the look of a shape and a connector: each choice is one undo step and is saved, in both languages", async t => {
+    const { page, errors, load } = await openPorts(t);
+    // [the control, what is done, before, after]
+    type Choice = [string, () => Promise<unknown>, string, string];
+    const press = (id: string) => () => page.locator("#" + id).click();
+    const width = (text: string) => async () => { await typeWidth(page, text); await page.keyboard.press("Enter"); };
+    const all = async (choices: Choice[]) => {
+      for (const [id, choose, before, after] of choices) {
+        await holds(page, id, before);
+        const was = await diagramRev(page);
+        await choose();
+        await holds(page, id, after);
+        await isDiagramRev(page, was + 1);
+        await page.locator("#rosoomUndo:enabled").click();
+        await holds(page, id, before);
+        await isDiagramRev(page, was + 2);
+        await page.locator("#rosoomRedo:enabled").click();
+        await holds(page, id, after);
+        await isDiagramRev(page, was + 3);
+      }
+    };
+    const start = await page.locator("#shapeTextColor").inputValue();
+    // The file names no width. draw.io draws such a line 1 wide, and so does the engine.
+    await holds(page, "shapeLineWidth", "1");
+    await all([
+      ["shapeTextColor", () => paint(page, "shapeTextColor", "#a00020"), start, "#a00020"],
+      ["shapeFill", () => paint(page, "shapeFill", "#fff0c0"), "#dae8fc", "#fff0c0"],
+      ["shapeOutline", () => paint(page, "shapeOutline", "#0050c0"), "#6c8ebf", "#0050c0"],
+      ["shapeLineWidth", width("٤٫٢٥"), "1", "4.25"],
+    ]);
+    // Another colour leaves the width as it is.
+    await paint(page, "shapeOutline", "#0050c1");
+    await holds(page, "shapeOutline", "#0050c1");
+    await holds(page, "shapeLineWidth", "4.25");
+    await page.locator("#rosoomUndo:enabled").click();
+    await holds(page, "shapeOutline", "#0050c0");
+    // None, and a colour again.
+    for (const [none, id] of [["shapeNoFill", "shapeFill"], ["shapeNoOutline", "shapeOutline"]] as const) {
+      const had = await page.locator("#" + id).inputValue();
+      await page.locator("#" + none).click();
+      await page.locator(`#${id}State`).getByText(WORDS.en!.shapeNone!, { exact: true }).waitFor();
+      assert.ok(await page.locator("#" + none).isDisabled());
+      await page.locator("#rosoomUndo:enabled").click();
+      await holds(page, id, had);
+      await page.locator(`#${none}:enabled`).waitFor();
+    }
+    // A width that means nothing is refused in words, and changes nothing.
+    const was = await diagramRev(page);
+    await width("wide")();
+    await holds(page, "shapeLineWidth", "4.25");
+    await page.getByText("Type a line width from 0.1 to 64.").first().waitFor({ state: "attached" });
+    assert.equal(await diagramRev(page), was);
+
+    // A width begun for the shape stays with it when the connector is pressed.
+    await typeWidth(page, "2");
+    await page.locator(EDGE).first().click();
+    await holds(page, "shapeLineWidth", "1");
+    await page.locator(SCENE.list).first().click();
+    await holds(page, "shapeLineWidth", "2");
+
+    await page.locator(EDGE).first().click();
+    const line = await page.locator("#shapeOutline").inputValue();
+    await all([
+      ["shapeOutline", () => paint(page, "shapeOutline", "#108030"), line, "#108030"],
+      ["shapeLineWidth", width("3"), "1", "3"],
+      ["shapeDashed", press("shapeDashed"), "false", "true"],
+    ]);
+    for (const id of ["shapeTextColor", "shapeFill", "shapeNoFill", "shapeNoOutline"]) {
+      assert.ok(await page.locator("#" + id).isDisabled(), id);
+    }
+
+    // What cannot be changed says why, in both languages. Everything is inside its panel.
+    await page.locator("#rosoomAddText").click();
+    await page.locator('#rosoomEditor[data-rosoom-nodes="3"]').waitFor();
+    const note = page.locator("#shapeLookNote");
+    for (const lang of ["ar", "en"] as const) {
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      if (await page.evaluate(() => document.documentElement.lang) !== lang) {
+        await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+      }
+      await page.locator(`html[lang="${lang}"]`).waitFor();
+      const words = WORDS[lang]!;
+      for (const [entry, own] of [
+        [page.locator(EDGE).first(), "shapeNoteConnector"],
+        [page.locator(SCENE.list).nth(2), "shapeNoteTextBox"],
+        [page.locator(SCENE.list).first(), "shapeNoteDashes"],
+      ] as const) {
+        await entry.click();
+        await note.getByText(words[own]!).waitFor();
+        await note.getByText(words.shapeNoteLetters!).waitFor();
+        assert.equal(await page.locator("#shapeFill").isEnabled(), own === "shapeNoteDashes");
+      }
+      const ids = (await auditIcons(page, lang)).map(icon => icon.id);
+      for (const id of ["shapeNoFill", "shapeNoOutline", "shapeDashed"]) assert.ok(ids.includes(id), id);
+      for (const size of [{ width: 1440, height: 1000 }, { width: 390, height: 800 }]) {
+        await page.setViewportSize(size);
+        const outside = await page.locator("#shapeLook").evaluate(form => {
+          const box = form.getBoundingClientRect();
+          return [...form.querySelectorAll("input, button")].filter(el => {
+            const at = el.getBoundingClientRect();
+            return at.left < box.left - 1 || at.right > box.right + 1 || at.width < 20;
+          }).map(el => el.id);
+        });
+        assert.deepEqual(outside, [], `${lang} ${size.width}`);
+        assert.ok(await page.locator("#engineCanvas").evaluate(el => el.clientHeight) >= 150, "the diagram has room");
+      }
+      // It works on the narrow screen too.
+      await page.locator("#shapeNoFill").click();
+      await page.locator("#shapeFillState").getByText(words.shapeNone!, { exact: true }).waitFor();
+      await page.locator("#rosoomUndo:enabled").click();
+      await holds(page, "shapeFill", "#fff0c0");
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    // The text box goes again: a saved diagram is opened with the two shapes it had.
+    await page.locator(SCENE.list).nth(2).click();
+    await page.locator("#rosoomDelete:enabled").click();
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    const saved = await readDownload(file);
+    await closeDoc(page);
+    await load(saved);
+    for (const [id, want] of [["shapeTextColor", "#a00020"], ["shapeFill", "#fff0c0"], ["shapeOutline", "#0050c0"], ["shapeLineWidth", "2"]]) {
+      await holds(page, id!, want!);
+    }
+    await page.locator(SCENE.list).nth(1).click();
+    await holds(page, "shapeFill", "#d5e8d4");
+    await page.locator(EDGE).first().click();
+    for (const [id, want] of [["shapeOutline", "#108030"], ["shapeLineWidth", "3"], ["shapeDashed", "true"]]) {
+      await holds(page, id!, want!);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a shape of a diagram gets its look while its text is typed or composed, and is moved right after", async t => {
+    const { page, errors } = await openPorts(t);
+    await page.evaluate(() => {
+      const seen = Object.assign(window as unknown as { __left: string[] }, { __left: [] }).__left;
+      window.addEventListener("keydown", ev => {
+        if (ev.ctrlKey && /^Key[BIU]$/.test(ev.code) && !ev.defaultPrevented) seen.push(ev.code);
+      });
+    });
+    const text = await openText(page);
+    const old = await text.inputValue();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(" one");
+    // These keys do nothing in a diagram yet. They say so, and the browser does not get them.
+    for (const key of ["b", "i", "u"]) await page.keyboard.press("Control+" + key);
+    await page.getByText(WORDS.en!.shapeNoteLetters!).nth(1).waitFor({ state: "attached" });
+    assert.ok(await text.evaluate(el => el === document.activeElement), "the caret stays in the text");
+    await page.keyboard.type(" two");
+    const compose = (kind: string, data: string) => text.evaluate((el, [kind, data]) => {
+      const area = el as HTMLTextAreaElement;
+      if (kind === "input") area.setRangeText(data!, area.selectionStart, area.selectionEnd, "end");
+      el.dispatchEvent(kind === "input"
+        ? new InputEvent("input", { data, isComposing: true, bubbles: true, inputType: "insertCompositionText" })
+        : new CompositionEvent(kind!, { data, bubbles: true }));
+    }, [kind, data] as const);
+    await compose("compositionstart", "");
+    await compose("input", " كلمة");
+    assert.ok(await text.evaluate(el => !el.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "b", code: "KeyB", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true,
+    }))), "the browser does not get the key");
+    assert.equal(await text.inputValue(), old + " one two كلمة", "the word is still there");
+    await compose("compositionend", " كلمة");
+    assert.deepEqual(await page.evaluate(() => (window as unknown as { __left: string[] }).__left), []);
+
+    // A look is chosen with the text still open. All of the text is kept.
+    await paint(page, "shapeFill", "#fff0c0");
+    await holds(page, "shapeFill", "#fff0c0");
+    await page.locator(SCENE.list).first().getByText(old + " one two كلمة").waitFor();
+    // The object can be moved right after, and each of the three is an undo step of its own.
+    const x = await num(page, SCENE.box, SCENE.at + "x");
+    await dragBy(page, SCENE.box, 60, 20);
+    await page.waitForFunction(([box, at, x]) =>
+      Number(document.querySelector(box as string)?.getAttribute(at as string)) > (x as number) + 10, [SCENE.box, SCENE.at + "x", x] as const);
+    await page.locator("#rosoomUndo:enabled").click();
+    await waitNum(page, SCENE.box, SCENE.at + "x", x);
+    await holds(page, "shapeFill", "#fff0c0");
+    await page.locator("#rosoomUndo:enabled").click();
+    await holds(page, "shapeFill", "#dae8fc");
+    await page.locator(SCENE.list).first().getByText(old + " one two كلمة").waitFor();
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Ctrl+S saves a line width that is still typed, and Recover edits brings a lost look back", async t => {
+    const { page, errors } = await openPorts(t);
+    await typeWidth(page, "7");
+    const [file] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("ControlOrMeta+s")]);
+    assert.match((await readDownload(file)).toString(), /strokeWidth=7;/);
+    const start = await diagramRev(page);
+    await holdWorker(page);
+    await paint(page, "shapeFill", "#fff0c0");
+    const lost = await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+    assert.ok(lost > 0, "an edit was on its way");
+    // Only typed text goes on by itself. The document does not have the colour yet.
+    await page.locator("#engineRecover").waitFor();
+    await holds(page, "shapeFill", "#dae8fc");
+    await page.locator("#engineRecover").click();
+    await holds(page, "shapeFill", "#fff0c0");
+    await isDiagramRev(page, start + 1);
+    await holds(page, "shapeLineWidth", "7");
+    await page.locator("#shapeNoFill:enabled").click();
+    await isDiagramRev(page, start + 2);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the look of a locked shape and of a picture says in both languages why it stays", async t => {
+    const { page, errors } = await openPorts(t);
+    await closeDoc(page);
+    const note = page.locator("#shapeLookNote");
+    const says = async (key: string) => {
+      for (const lang of ["ar", "en"] as const) {
+        if (await page.evaluate(() => document.documentElement.lang) !== lang) {
+          await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+        }
+        await note.getByText(WORDS[lang]![key]!, { exact: true }).waitFor();
+      }
+      for (const id of ["shapeTextColor", "shapeFill", "shapeNoFill", "shapeOutline", "shapeNoOutline", "shapeLineWidth", "shapeDashed"]) {
+        assert.ok(await page.locator("#" + id).isDisabled(), id);
+      }
+    };
+    const layer = '<mxCell id="1" parent="0"/>';
+    const xml = portsDrawio.toString();
+    assert.ok(xml.includes(layer));
+    await page.locator("#fileInput").setInputFiles({
+      name: "locked.drawio", mimeType: "application/vnd.jgraph.mxfile",
+      buffer: Buffer.from(xml.replace(layer, '<mxCell id="1" parent="0" style="locked=1;"/>')),
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+    for (const list of [SCENE.list, EDGE]) {
+      await page.locator(list).first().click();
+      await says("shapeNoteLocked");
+    }
+    await closeDoc(page);
+    await page.locator("#fileInput").setInputFiles({ name: "remote.svg", mimeType: "image/svg+xml", buffer: INERT_REMOTE_SVG });
+    await page.locator("#rosoomReadOnlySvgBanner").waitFor();
+    await says("shapeNoteViewOnly");
+    assert.deepEqual(errors, []);
+  });
 }
