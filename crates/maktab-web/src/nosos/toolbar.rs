@@ -318,7 +318,10 @@ pub fn RichToolbar(
             }
             set_flag(&zoom, "hidden", !narrow);
             set_flag(&zoom, "disabled", !narrow);
-            keep_stop(&around);
+            // The buttons are back after the word that is composed, and so is their stop.
+            if !editor.composing.get_untracked() {
+                keep_stop(&around);
+            }
         });
         Effect::new(move |_| {
             let s = strings.get();
@@ -365,7 +368,9 @@ pub fn RichToolbar(
                 },
             );
             set_text(&announce, &editor.said.get());
-            keep_stop(&bar);
+            if !editor.composing.get() {
+                keep_stop(&bar);
+            }
         });
     });
 

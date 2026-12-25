@@ -274,6 +274,18 @@ async function main() {
         await page.mouse.move(0, 0);
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(outDir, `phone-nosos-larger-${tag}.png`) });
+        // With a caret it gets larger around that.
+        await page.locator("#richZoom").click();
+        await page.locator('#pdfViewport[data-fits="fitted"]').waitFor();
+        const paper = (await page.locator("#pdfViewport").boundingBox())!;
+        await page.mouse.click(paper.x + paper.width / 2, paper.y + paper.height / 2);
+        await page.locator("#caretOverlay:focus[data-block]").waitFor();
+        await page.waitForTimeout(700);
+        await page.locator("#richZoom").click();
+        await page.locator('#pdfViewport[data-fits="zoomed"]').waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: join(outDir, `phone-nosos-larger-caret-${tag}.png`) });
         await closeIfOpen(page);
         await page.evaluate(() => {
           window.matchMedia = (window as unknown as { media: typeof window.matchMedia }).media;
