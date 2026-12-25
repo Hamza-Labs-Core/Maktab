@@ -3069,8 +3069,10 @@ pub fn AppShell() -> impl IntoView {
                     let _ = t.pan_by(dx as f32 / t.zoom, dy as f32 / t.zoom);
                 }
             });
-            return;
         }
+    };
+    // Heard on the stage: the picture of a document can be on its way under the pointer.
+    let on_document_wheel = move |ev: ev::WheelEvent| {
         let view = engine_view.get_untracked();
         if view.rich {
             let delta = (ev.delta_y() / view.fit.zoom).clamp(-2000.0, 2000.0) as i32;
@@ -4788,6 +4790,7 @@ pub fn AppShell() -> impl IntoView {
                                         scene_surface.edit_at(&ev, save_scene_text);
                                     }
                                 }
+                                on:wheel=on_document_wheel
                                 on:mousedown=move |ev: ev::MouseEvent| {
                                     if takes_press(&ev) {
                                         rich.pointer(&ev);

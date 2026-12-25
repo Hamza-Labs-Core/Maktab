@@ -317,16 +317,26 @@ export async function caretBox(page: Page) {
   return box;
 }
 
-/** Nothing is on its way: neither an answer nor a picture. */
-export async function still(page: Page) {
+/**
+ * Nothing is on its way, for this many milliseconds: no answer, no picture, and the page does
+ * not move. The loop is in the page: `waitForFunction` takes the promise of an `async` function
+ * for a yes and does not wait for what it says.
+ */
+export async function still(page: Page, time = 250) {
   await page.locator('#caretOverlay[aria-busy="false"]').waitFor();
-  await page.waitForFunction(async () => {
-    const panel = document.querySelector("#enginePanel")!;
-    const seen = () => panel.getAttribute("data-engine-frames") + "/" + panel.getAttribute("data-engine-rev");
-    const before = seen();
-    await new Promise(done => setTimeout(done, 250));
-    return seen() === before && document.querySelector("#caretOverlay")?.getAttribute("aria-busy") === "false";
-  });
+  const moves = await page.evaluate(async time => {
+    const seen = () => ["frames", "rev", "scroll"].map(name =>
+      `${name} ${document.querySelector("#enginePanel")?.getAttribute("data-engine-" + name)}`)
+      .concat(`busy ${document.querySelector("#caretOverlay")?.getAttribute("aria-busy")}`).join(", ");
+    for (const end = performance.now() + 30_000; ;) {
+      const before = seen();
+      await new Promise(done => setTimeout(done, time));
+      const now = seen();
+      if (now === before && now.endsWith("busy false")) return "";
+      if (performance.now() > end) return `${before}; then ${now}`;
+    }
+  }, time);
+  assert.equal(moves, "", "it does not come to rest");
 }
 
 /**

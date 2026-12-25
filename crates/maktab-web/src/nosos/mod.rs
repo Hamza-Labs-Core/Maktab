@@ -205,6 +205,8 @@ mod wired {
         id: Option<i32>,
         /// Counts touches, so that a timer or a glide knows its own.
         turn: u32,
+        /// It may still rest long enough, or be a tap the browser makes no press of the mouse of.
+        waits: bool,
         start: (i32, i32),
         /// Up to where the page has followed it, and where it is.
         done: [f64; 2],
@@ -504,6 +506,7 @@ mod wired {
                 if touch.id.is_none() {
                     // The page does not glide on. A finger that rests there still selects.
                     touch.turn = touch.turn.wrapping_add(1);
+                    touch.waits = false;
                 }
             });
             let step = {
@@ -1073,10 +1076,15 @@ mod wired {
                 let host = self.host.get_value();
                 let (fit, top) = (host.fit(), f64::from(host.scroll()));
                 self.touch.update_value(|touch| {
-                    if touch.id.is_none() || touch.selects || !fit.is_narrow() {
+                    if touch.id.is_none() || touch.selects {
                         return;
                     }
-                    // The first one neither rests nor scrolls any more.
+                    // The first one does not rest any more.
+                    touch.waits = false;
+                    if !fit.is_narrow() {
+                        return;
+                    }
+                    // Nor does it scroll.
                     touch.turn = touch.turn.wrapping_add(1);
                     if browser_zooms() {
                         touch.id = None;
@@ -1097,6 +1105,7 @@ mod wired {
             self.touch.set_value(Touch {
                 id: Some(ev.pointer_id()),
                 turn,
+                waits: true,
                 start,
                 done: at,
                 at_now: at,
@@ -1107,29 +1116,37 @@ mod wired {
             set_timeout(
                 move || {
                     let now = editor.touch.try_get_value().unwrap_or_default();
-                    if now.turn != turn || now.moved {
-                        return;
-                    }
-                    let rests = now.id.is_some();
-                    editor.touch.update_value(|touch| touch.selects = rests);
-                    // Not every browser makes a press of the mouse of a slow tap. With one, or
-                    // with whatever else was done since, this is another turn.
-                    if editor.end_word() || !rests {
-                        // The keys of a phone stay up.
-                        editor.focus_pressed();
-                    }
-                    let unit = if rests { Unit::Word } else { Unit::Letter };
-                    editor.drag.update_value(|drag| {
-                        drag.unit = Some(unit);
-                        drag.at = start;
-                    });
-                    editor.press(unit, Reach::New);
-                    if !rests {
-                        editor.on_drop();
+                    if now.turn == turn {
+                        editor.rest(now);
                     }
                 },
                 REST,
             );
+        }
+
+        /// The finger rested, or it is up and its tap counts now. Not every browser makes a
+        /// press of the mouse of a slow tap. With one, or with whatever else was done since,
+        /// nothing waits here.
+        fn rest(&self, touch: Touch) {
+            if !touch.waits || touch.moved {
+                return;
+            }
+            let rests = touch.id.is_some();
+            self.touch
+                .update_value(|touch| (touch.waits, touch.selects) = (false, rests));
+            if self.end_word() || !rests {
+                // The keys of a phone stay up.
+                self.focus_pressed();
+            }
+            let unit = if rests { Unit::Word } else { Unit::Letter };
+            self.drag.update_value(|drag| {
+                drag.unit = Some(unit);
+                drag.at = touch.start;
+            });
+            self.press(unit, Reach::New);
+            if !rests {
+                self.on_drop();
+            }
         }
 
         /// One of two fingers moved.
@@ -1607,6 +1624,14 @@ mod wired {
                 "mouseup" => self.on_drop(),
                 "mousemove" => of(ev, |ev| self.on_drag(ev)),
                 "pointermove" => of(ev, |ev| self.on_touch_move(ev)),
+                // A tap before it counts first. Later it would take the keyboard from the
+                // button that is pressed now.
+                "pointerdown" => {
+                    let touch = self.touch.get_value();
+                    if touch.id.is_none() {
+                        self.rest(touch);
+                    }
+                }
                 // Else the browser takes the finger to pan the page across.
                 "touchmove" if self.touch.get_value().selects => ev.prevent_default(),
                 "pointerup" | "pointercancel" => of(ev, |ev| self.on_touch_end(ev)),
@@ -1704,6 +1729,7 @@ mod wired {
                     "selectionchange",
                     "mousemove",
                     "mouseup",
+                    "pointerdown",
                     "pointermove",
                     "pointerup",
                     "pointercancel",
