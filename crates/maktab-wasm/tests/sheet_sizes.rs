@@ -301,3 +301,55 @@ fn a_sheet_makes_room_as_on_the_desktop() {
         .expect("run this with the feature desktop-fonts first, it writes the file");
     assert_eq!(said, desktop);
 }
+
+/// The web measures Arial with Carlito, which is narrower. Its column shows the number on the
+/// web, but Excel needs more: https://github.com/Hamza-Labs-Core/Maktab/issues/163. Once that
+/// is done, both widths are the same.
+#[test]
+fn a_number_in_arial_gets_less_room_than_on_the_desktop() {
+    let path = from_env("MAKTAB_DESKTOP_SIZES").with_extension("arial.txt");
+    let mut book = Workbook::new("Arial", SourceFormat::Xlsx);
+    let mut style = CellStyle::default();
+    style.font.family = "Arial".into();
+    style.font.size_pt = 10.0;
+    let style_id = book.add_style(style);
+    let mut sheet = Sheet::new("Arial");
+    let cell = Cell {
+        style_id,
+        ..Cell::default()
+    };
+    sheet.set_cell(0, 0, cell);
+    book.sheets.push(sheet);
+    let bytes = write_xlsx(&book).unwrap();
+    let (row, col, text) = EDITS[0];
+
+    if cfg!(feature = "desktop-fonts") {
+        let book = parse_bytes(&bytes, Some("a.xlsx"), &SecurityLimits::default()).unwrap();
+        let mut session = EditSession::from_workbook(book);
+        session.set_text_measurer(Arc::new(NososShaper::new()));
+        let date = CoreCivilDate::new(2026, 12, 25).unwrap();
+        session.set_cell_input_on(0, row, col, text, date).unwrap();
+        let width = sizes(&write_xlsx(session.workbook()).unwrap()).0[0];
+        // Ten digits of Arial at 10 points are 74 pixels wide.
+        assert!(width > 74.0, "{width}");
+        std::fs::write(path, width.to_string()).unwrap();
+        return;
+    }
+    let desktop: f32 = std::fs::read_to_string(path)
+        .expect("run this with the feature desktop-fonts first, it writes the file")
+        .parse()
+        .unwrap();
+    let mut web = Web::open(&bytes, false);
+    web.edit(GridEdit::SetInput {
+        at: CellRef::new(1, row, col),
+        raw: text.into(),
+        date: CivilDate::new(2026, 12, 25).unwrap(),
+    });
+    let width = web.sizes().0[0];
+    // Ten digits of Carlito are 68 pixels wide, six or seven less.
+    assert!(width > 68.0, "{width}");
+    assert!(
+        (5.0..=8.0).contains(&(desktop - width)),
+        "{desktop} {width}"
+    );
+}

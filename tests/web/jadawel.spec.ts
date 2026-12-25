@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
-import { dir, drawn, openApp, openSheet, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
+import { dir, drawn, openApp, openSheet, pasteText, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
 import { buildLargeXlsx } from "./fixtures/generate-large.ts";
 import { buildRoomXlsx } from "./fixtures/generate-room.ts";
 import { unzip } from "./nosos-kit.ts";
@@ -725,6 +725,19 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(await save(), typed);
 
     for (const _ of edits) {
+      await page.locator("#sheetUndoBtn").click();
+      await settled(page);
+    }
+    assert.deepEqual(await save(), first);
+
+    // A number that is pasted gets the same room as one that is typed. The desktop does not do
+    // that yet: https://github.com/Hamza-Labs-Core/Jadawel/issues/299
+    await goTo(page, "A1");
+    await pasteText(page, "5\t1234567890\n12345678901\tText");
+    await page.waitForFunction(() => document.querySelector("#grid-cell-r1-c1")?.textContent === "Text");
+    await settled(page);
+    assert.deepEqual((await save()).widths, [d, 6, 0, 0]);
+    for (let cell = 0; cell < 4; cell += 1) {
       await page.locator("#sheetUndoBtn").click();
       await settled(page);
     }

@@ -336,13 +336,9 @@ jobs:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - name: Fetch the pinned public document fonts
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: Hamza-Labs-Core/Nosos
-          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
-          path: target/nosos-fonts
-          sparse-checkout: nosos-text/fonts
-          persist-credentials: false
+        run: |
+          python3 -B scripts/ci/test_nosos_fonts.py
+          python3 -B scripts/ci/nosos_fonts.py target/nosos-fonts
       - run: cargo clippy -p maktab-wasm --features jadawel --all-targets -- -D warnings
       # The desktop has its fonts built in, so it needs a build of its own.
       - name: Write down how the desktop makes room for what is typed

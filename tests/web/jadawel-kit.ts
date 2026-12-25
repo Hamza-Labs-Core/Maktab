@@ -146,4 +146,20 @@ export async function drawn(page: Page, after = 0): Promise<number> {
   return Number(await page.locator("#enginePanel").getAttribute("data-engine-frames"));
 }
 
+/** Paste where the focus is. */
+export function pasteText(page: Page, text: string): Promise<void> {
+  return page.evaluate((text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    const target = document.activeElement ?? document.body;
+    const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+    // Firefox has no `clipboardData` option and would send an empty paste.
+    if (paste.clipboardData?.getData("text/plain") !== text) {
+      Object.defineProperty(paste, "clipboardData", { value: data });
+    }
+    if (paste.clipboardData?.getData("text/plain") !== text) throw new Error("the paste carries no text");
+    target.dispatchEvent(paste);
+  }, text);
+}
+
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
