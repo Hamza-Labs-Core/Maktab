@@ -983,6 +983,17 @@ impl JadawelGridState {
         if let Some(GridEdit::SetInput { at, raw, .. }) = edits.next() {
             self.queue.refused.push_back((at, raw));
         }
+        let cancelled_export = self.cancel_saves();
+        let rest: Vec<GridEdit> = edits.collect();
+        for edit in rest.into_iter().rev() {
+            self.queue.steps.push_front(Step::Resend(edit));
+        }
+        cancelled_export
+    }
+
+    /// Take every save or export that waits out of the queue. Returns whether there was
+    /// one: then the user has to be told.
+    pub fn cancel_saves(&mut self) -> bool {
         let before = self.queue.steps.len();
         self.queue.steps.retain(|step| {
             !matches!(
@@ -990,12 +1001,7 @@ impl JadawelGridState {
                 Step::Input(SheetInput::Save(_) | SheetInput::ExportCsv(_))
             )
         });
-        let cancelled_export = self.queue.steps.len() != before;
-        let rest: Vec<GridEdit> = edits.collect();
-        for edit in rest.into_iter().rev() {
-            self.queue.steps.push_front(Step::Resend(edit));
-        }
-        cancelled_export
+        self.queue.steps.len() != before
     }
 
     /// The oldest refused entry: its cell and its text.

@@ -2203,6 +2203,41 @@ fn a_save_whose_question_is_not_answered_is_told() {
     }
 }
 
+/// Two saves that wait for the same edit are two files. When the edit is refused, or the
+/// document is closed before it is made, both are told to have failed.
+#[test]
+fn every_save_that_waits_for_an_edit_ends_in_a_file_or_a_message() {
+    const FORMATS: [LocalFormat; 2] = [LocalFormat::PlainText, LocalFormat::Docx];
+    let waiting = |edit: Command| {
+        let mut rig = Rig::ready();
+        rig.hold = true;
+        rig.edit(edit);
+        for format in FORMATS {
+            assert!(rig.sup.export_when_idle(format).unwrap().is_empty());
+        }
+        assert!(rig.sup.is_saving());
+        rig
+    };
+    let mut rig = waiting(insert(0, "both"));
+    rig.release();
+    assert_eq!(rig.exported, [b"both".to_vec()]);
+    // This engine writes text only, and says so.
+    assert_eq!(rig.export_failed, [WebErrorCode::UnsafeExport]);
+    assert!(!rig.sup.is_saving());
+
+    let mut rig = waiting(insert(99, "x"));
+    rig.release();
+    assert_eq!(rig.export_failed, [WebErrorCode::Conflict; 2]);
+    assert!(rig.exported.is_empty());
+
+    let mut rig = waiting(insert(0, "closed"));
+    let actions = rig.sup.close();
+    rig.run(actions);
+    assert_eq!(rig.export_failed, [WebErrorCode::Cancelled; 2]);
+    assert!(rig.exported.is_empty());
+    assert!(!rig.sup.is_saving());
+}
+
 /// Diagrams, slides and sheets wait for the bold font before they are laid out, other
 /// documents do not load it, and a missing one keeps nobody from opening a file.
 #[test]
