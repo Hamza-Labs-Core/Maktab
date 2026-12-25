@@ -274,6 +274,11 @@ fn announce(
 
 /// A value on the page that follows the state. The view code behind it is built once for
 /// every kind of value, not once for every place, which keeps the launcher small.
+///
+/// Use it for a single text or attribute, not for a closure that returns a whole `view!`.
+/// The launcher is built with `--cfg erase_components`: when such a closure runs again,
+/// Leptos removes all attributes of its elements and sets them anew, also those that did
+/// not change. An input in there can lose its text or its caret.
 type Live<T> = Box<dyn Fn() -> T + Send + Sync>;
 
 fn live<T>(value: impl Fn() -> T + Send + Sync + 'static) -> Live<T> {

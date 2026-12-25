@@ -32,8 +32,16 @@ tempfile = "3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
-leptos = { version = "0.8", features = ["csr"] }
-wasm-bindgen = "0.2"
+# Exact versions, because no Cargo.lock is committed. The launcher is built with
+# `--cfg erase_components`, where Leptos leaves out a check of its own, so a new version
+# comes in on purpose and is tested as such. Leptos itself pins `leptos_macro`, but not
+# the crates that hold its view and reactive code: they are listed here only for their version.
+leptos = { version = "=0.8.23", features = ["csr"] }
+leptos_dom = { version = "=0.8.8", default-features = false }
+reactive_graph = { version = "=0.2.16", default-features = false }
+tachys = { version = "=0.2.19", default-features = false }
+# js-sys, web-sys and wasm-bindgen-futures each ask for one exact wasm-bindgen, so this pins them too.
+wasm-bindgen = "=0.2.131"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "Blob",
