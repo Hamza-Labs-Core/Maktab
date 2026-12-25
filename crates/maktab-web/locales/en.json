@@ -280,6 +280,7 @@
   "sceneTextTooLong": "This text is too long to save. Shorten it, then try again.",
   "sceneTextDiscarded": "The item you were typing in was removed, so the text you typed for it was discarded.",
   "sceneTextRefused": "The document could not take this text, for example because it has too many lines. Shorten it, or choose Undo to drop it.",
+  "sceneLaterEditsLost": "Changes you made after it were not made either. Make them again.",
   "sceneEditsHeld": "A problem interrupted the last edits, so the last text you typed may be missing. Choose Recover edits before you save.",
   "sceneResize": "Resize",
   "sceneRotate": "Rotate",

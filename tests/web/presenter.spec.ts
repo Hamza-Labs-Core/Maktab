@@ -1005,8 +1005,53 @@ for (const engine of [chromium, firefox, webkit]) {
       page.locator(`#shara2e7ShapeList li:nth-child(${i + 1}) button[aria-pressed="true"]`).waitFor();
     const text = page.locator("#sceneText");
     const names = () => page.locator("#shara2e7ShapeList bdi").allTextContents();
-    const before = await names();
+    let before = await names();
     const long = Array.from({ length: 600 }, (_, i) => "line " + i).join("\n");
+    const refusal = page.getByText(/could not take this text/).first();
+    const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    let downloads = 0;
+    page.on("download", () => downloads++);
+
+    // The deck answers while text is typed in another shape. The refusal is said at once,
+    // but the caret stays, and every letter is in the text it was typed in.
+    await shape(0).click();
+    await chosen(0);
+    await openText(page);
+    const answer = await holdWorker(page);
+    await text.fill(long);
+    await shape(1).click();
+    await chosen(1);
+    await openText(page);
+    const other = await text.inputValue();
+    await page.keyboard.type("ab");
+    const answered = answer();
+    await page.keyboard.type("cdefgh");
+    await answered;
+    await refusal.waitFor({ state: "attached" });
+    await page.keyboard.type(" ijk");
+    await chosen(1);
+    assert.equal(await text.inputValue(), other + "abcdefgh ijk");
+    await page.locator("#sceneText:focus").waitFor();
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    await page.waitForFunction(
+      want => document.querySelectorAll("#shara2e7ShapeList bdi")[1]?.textContent === want, other + "abcdefgh ijk");
+    assert.equal((await names())[0], before[0], "nothing of the refused text reached the deck");
+    before = await names();
+    // No file is written without the refused text.
+    await page.keyboard.press("ControlOrMeta+s");
+    await frames();
+    assert.equal(await text.inputValue(), other + "abcdefgh ijk");
+    // The caret leaves, and the refused text is there again.
+    await page.keyboard.press("Escape");
+    await chosen(0);
+    await text.waitFor();
+    assert.equal(await text.inputValue(), long);
+    await page.locator("#btnSaveTop").click();
+    await frames();
+    assert.equal(downloads, 0, "saving waits for the refused text");
+    await page.locator("#shara2e7Undo:enabled").click();
+    await text.waitFor({ state: "hidden" });
+    assert.deepEqual(await names(), before);
 
     // Another shape is chosen before the deck has answered.
     await shape(0).click();
@@ -1020,11 +1065,11 @@ for (const engine of [chromium, firefox, webkit]) {
     await chosen(0);
     await text.waitFor();
     assert.equal(await text.inputValue(), long);
-    await page.getByText(/could not take this text/).first().waitFor({ state: "attached" });
+    await refusal.waitFor({ state: "attached" });
     await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
     // It stays chosen, and in sight, whatever is pressed.
     await shape(1).click();
-    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await frames();
     await chosen(0);
     assert.equal(await text.inputValue(), long);
     assert.ok(await text.isVisible());

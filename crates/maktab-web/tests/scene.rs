@@ -6,8 +6,8 @@
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
     DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect,
-    SceneTarget, SlideDetail, SlideShapeSummary, SlideSummary, TextPlace, TextStyle, TypeJoin,
-    TypedText,
+    SceneTarget, SlideDetail, SlideShapeKind, SlideShapeSummary, SlideSummary, TextPlace,
+    TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use maktab_web::rosoom::outline::{build_outline, nudge_node, resize_node_by, rotate_node_by};
@@ -17,9 +17,10 @@ use maktab_web::rosoom::tools::{
 };
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
-    arrow_nudge_delta, hit_test_rotated_rect, snap_point, snap_rect_to_objects_and_grid,
-    snap_value, validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide,
-    TextDraft, DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
+    arrow_nudge_delta, count_other_edits, hit_test_rotated_rect, in_field, snap_point,
+    snap_rect_to_objects_and_grid, snap_value, validate_page_bounds, DragInput, Gesture,
+    ResizeHandle, SceneTransform, SnapGuide, TextDraft, DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM,
+    MIN_SCENE_ZOOM,
 };
 use maktab_web::shara2e7::slides::{
     delete_slide_if_allowed, hit_test_slide_shape, move_slide_earlier, move_slide_later,
@@ -1567,8 +1568,22 @@ fn a_label_refused_after_it_was_left_comes_back_until_it_is_changed_or_dropped()
         state.sent(op);
     }
     assert_eq!(state.unsaved(), "typed");
-    assert!(state.has_text_to_bring_back());
-    assert!(state.bring_back());
+    // The caret is in the other text: it stays there, and so does what is typed next.
+    assert!(state.has_text_to_bring_back() && !state.can_bring_back());
+    assert!(!state.bring_back());
+    state.label.typed("Gateway 25".into());
+    assert_eq!(state.selected, Some(OTHER_NODE));
+    assert!(!state.bring_back());
+    state.label.typed("Gateway 2".into());
+    // It leaves, and the refused text comes back. Not while something is dragged.
+    state.label.close();
+    state
+        .begin_drag(OTHER_NODE, pt(0.0, 0.0), None)
+        .expect("a node can be dragged");
+    assert!(!state.can_bring_back());
+    state.gesture = None;
+    assert!(state.can_bring_back() && state.bring_back());
+    assert!(!state.can_bring_back(), "once");
     assert_eq!(state.selected, Some(NODE));
     assert_eq!(state.label.text, "too much");
     assert!(state.label.open, "it is in sight");
@@ -1667,6 +1682,184 @@ fn a_text_refused_after_its_shape_or_slide_was_left_comes_back() {
     state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
     assert_eq!(state.notes.text, "too much");
     assert!(state.has_rejected_text());
+}
+
+#[test]
+fn a_refused_text_does_not_take_the_caret_out_of_another_text_on_a_slide() {
+    let mut state = typing_in_a_shape("too much");
+    let ops = send_typed!(state);
+    state.select_shape(Some(1101));
+    state.shape_text.open(false);
+    assert!(state.edits_refused(ops, WebErrorCode::Limit).is_empty());
+    assert_eq!(state.unsaved(), "typed", "a save has to wait at once");
+    assert!(state.has_text_to_bring_back() && !state.can_bring_back());
+    assert!(!state.bring_back());
+    // Nor does the news of the slide move it.
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
+    assert_eq!(state.selected_shape, Some(1101));
+    assert!(state.shape_text.open);
+
+    // The same while the caret is in the notes, before anything is typed there.
+    state.shape_text.close();
+    state.in_notes = true;
+    assert!(!state.can_bring_back() && !state.bring_back());
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
+    assert_eq!(state.selected_shape, Some(1101));
+    state.in_notes = false;
+    assert!(state.can_bring_back() && state.bring_back());
+    assert_eq!(state.selected_shape, Some(1100));
+    assert_eq!(state.shape_text.text, "too much");
+    assert!(state.shape_text.open && state.has_rejected_text());
+
+    // A text of another slide waits, without asking again, until that slide is here.
+    let mut state = typing_in_a_shape("too much");
+    let ops = send_typed!(state);
+    assert!(state.select_slide(22));
+    state.on_slide_detail(detail(22, ["c", "d"], ""), 1);
+    state.edits_refused(ops, WebErrorCode::Limit);
+    assert!(state.can_bring_back() && state.bring_back());
+    assert!(!state.can_bring_back(), "the slide is on its way");
+    state.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
+    assert!(!state.has_text_to_bring_back() && state.has_rejected_text());
+}
+
+/// Another node, a move and a removal, as they are sent.
+fn other_edits() -> [SceneOp; 3] {
+    let bounds = SceneRect::new(10.0, 10.0, 80.0, 40.0).unwrap();
+    [
+        SceneOp::AddSlideShape {
+            slide: 11,
+            kind: SlideShapeKind::TextBox,
+            bounds,
+            text: String::new(),
+            rtl: false,
+        },
+        SceneOp::Move {
+            target: OTHER_NODE,
+            delta: SceneDelta::new(5.0, 0.0).unwrap(),
+        },
+        SceneOp::DeleteSlide { slide: 22 },
+    ]
+}
+
+#[test]
+fn what_was_done_after_a_refused_text_goes_on_without_it() {
+    // Refused text, other text, a new shape and more, then more of the other text.
+    let mut state = typing_in_a_node("too much");
+    let mut ops = send_typed!(state);
+    state.select(Some(OTHER_NODE));
+    state.label.open(false);
+    state.label.typed("one".into());
+    ops.extend(send_typed!(state));
+    for op in other_edits() {
+        state.sent(op.clone());
+        ops.push(op);
+    }
+    state.label.typed("one two".into());
+    ops.extend(send_typed!(state));
+    assert_eq!(ops.len(), 6);
+
+    let again = state.edits_refused(ops.clone(), WebErrorCode::Limit);
+    assert_eq!(again, ops[1..], "all of it, in order");
+    assert_eq!(count_other_edits(&again), 3);
+    for op in again {
+        state.sent(op);
+    }
+    assert_eq!(state.label.text, "one two");
+    assert!(!state.label.is_unsaved());
+    // The box follows the document only when all of that has arrived.
+    let mut next = sample_diagram(5, false);
+    next.pages[0].nodes[1].label = "one".into();
+    state.on_summary(next.clone());
+    assert_eq!(state.label.text, "one two");
+    next.rev = 6;
+    next.pages[0].nodes[1].label = "one two".into();
+    state.on_summary(next);
+    assert_eq!(state.label.text, "one two");
+    assert!(!state.label.is_unsaved() && !state.text_discarded);
+}
+
+#[test]
+fn no_text_goes_back_silently_when_only_a_part_of_it_can_go_on() {
+    // An edit that is not a text is refused, then typing, a new shape and more typing.
+    // After a refused text the same happens at an Undo.
+    let old = sample_page().nodes[1].label.clone();
+    let start = |refused: SceneOp, between: SceneOp| {
+        let mut state = RosoomEditorState::default();
+        state.on_summary(sample_diagram(1, false));
+        let mut ops = vec![refused.clone()];
+        state.sent(refused);
+        state.select(Some(OTHER_NODE));
+        state.label.open(false);
+        state.label.typed("one".into());
+        ops.extend(send_typed!(state));
+        state.sent(between.clone());
+        ops.push(between);
+        state.label.typed("one two".into());
+        ops.extend(send_typed!(state));
+        assert_eq!(ops.len(), 4);
+        (state, ops)
+    };
+    let mut typing = typing_in_a_node("too much");
+    let refused_text = send_typed!(typing).remove(0);
+    let [add, shift, _] = other_edits();
+    for (refused, between, code) in [
+        (shift, add, WebErrorCode::Conflict),
+        (refused_text, SceneOp::Undo, WebErrorCode::Limit),
+    ] {
+        // The caret is still in the text: all of it is there, and is sent anew.
+        let (mut state, ops) = start(refused.clone(), between.clone());
+        assert!(state.edits_refused(ops, code).is_empty());
+        assert_eq!(state.label.text, "one two");
+        assert!(state.text_is_due());
+        let ops = send_typed!(state);
+        assert_eq!(typed(&ops[0]).apply(&old).unwrap(), "one two");
+
+        // The caret has left it: it comes back, and is sent anew.
+        let (mut state, ops) = start(refused, between);
+        state.select(None);
+        assert!(state.edits_refused(ops, code).is_empty());
+        assert!(state.has_unsaved_work() && !state.text_discarded);
+        assert!(state.bring_back());
+        assert_eq!(state.selected, Some(OTHER_NODE));
+        assert_eq!(state.label.text, "one two");
+        assert!(!state.has_rejected_text() && state.text_is_due());
+        let ops = send_typed!(state);
+        assert_eq!(typed(&ops[0]).apply(&old).unwrap(), "one two");
+    }
+
+    // The same on a slide.
+    let mut state = typing_in_a_shape("one");
+    let mut ops = vec![SceneOp::DeleteSlide { slide: 22 }];
+    ops.extend(send_typed!(state));
+    ops.push(SceneOp::Undo);
+    state.shape_text.typed("one two".into());
+    ops.extend(send_typed!(state));
+    assert!(state.edits_refused(ops, WebErrorCode::Conflict).is_empty());
+    assert_eq!(state.shape_text.text, "one two");
+    assert!(state.text_is_due());
+}
+
+#[test]
+fn entering_and_leaving_a_text_keeps_the_line_breaks_of_its_file() {
+    // A text field turns every kind of line break into its own.
+    for (file, field) in [("a\rb", "a\nb"), ("a\r\nb\r", "a\nb\n")] {
+        assert_eq!(in_field(file), field);
+        let mut draft = TextDraft::default();
+        draft.load(file);
+        draft.open(false);
+        draft.typed(field.into());
+        assert!(!draft.is_unsaved() && !draft.is_waiting());
+        assert_eq!(draft.text, file);
+        assert!(sent_text(&mut draft, file, 1).is_none());
+        // What is typed is still an edit.
+        draft.typed(format!("{field}c"));
+        assert!(draft.is_unsaved());
+        assert_eq!(
+            sent_text(&mut draft, file, 1).as_deref(),
+            Some(format!("{field}c").as_str())
+        );
+    }
 }
 
 #[test]

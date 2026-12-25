@@ -17,7 +17,7 @@ use crate::rosoom::tools::{
 };
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    field_box, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX,
+    field_box, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX,
 };
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
@@ -1310,9 +1310,17 @@ pub fn Shara2e7EditorView(
                     move |change| deck.update(|st| change(&mut st.notes)),
                     on_commit_text,
                 );
+                bag.on(&nta, "focus", move |_| {
+                    deck.update(|st| st.in_notes = true);
+                });
                 bag.on(&nta, "blur", move |_| {
                     on_commit_text.with_value(|f| f(true));
-                    deck.update(|st| st.notes.close());
+                    // When only the window lost the focus, the caret comes back.
+                    let left = doc().is_some_and(|d| d.has_focus().unwrap_or(true));
+                    deck.update(|st| {
+                        st.notes.close();
+                        st.in_notes &= !left;
+                    });
                 });
                 let _ = nsec.append_child(&nlbl);
                 let _ = nsec.append_child(&nta);
@@ -1547,7 +1555,7 @@ pub fn Shara2e7EditorView(
             if let Some(ta) =
                 by_id("shara2e7NotesInput").and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok())
             {
-                if ta.value() != st.notes.text {
+                if ta.value() != in_field(&st.notes.text) {
                     ta.set_value(&st.notes.text);
                 }
             }
@@ -2369,6 +2377,7 @@ impl SceneSurface {
         if let Some(frame) = area.parent_element() {
             set_flag(&frame, "hidden", false);
         }
+        let text = in_field(&text);
         if area.value() != text {
             area.set_value(&text);
         }
@@ -3150,7 +3159,7 @@ impl TextShown {
     }
 
     fn show(self, frame: &Element, area: &HtmlTextAreaElement) {
-        if let Some(text) = self.text.filter(|text| area.value() != *text) {
+        if let Some(text) = self.text.filter(|text| area.value() != in_field(text)) {
             area.set_value(&text);
         }
         attr(area, "dir", if self.rtl { "rtl" } else { "ltr" });

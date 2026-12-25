@@ -1,5 +1,7 @@
 //! Rosoom worker integration tests (`--features rosoom`, S01-06).
 
+#[path = "support/shell.rs"]
+mod shell;
 mod support;
 
 use maktab_protocol::web::frame::{
@@ -14,6 +16,11 @@ use maktab_protocol::web::scene::{
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::rosoom::RosoomSession;
+use maktab_web::recovery::DocSource;
+use maktab_web::rosoom::RosoomEditorState;
+use maktab_web::scene::TextDraft;
+use maktab_web::supervisor::{HostAction, WorkerSupervisor};
+use shell::{typed_text_outlives_its_worker, Editor, Shell};
 use support::drawn_base_pack;
 
 struct RosoomHarness {
@@ -818,6 +825,87 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
 
 /// The log joins the edits of a visit. A worker that is given the joined edit ends in the
 /// same state as the one that saw every letter, and Undo and Redo do the same there.
+impl Editor for RosoomEditorState {
+    fn news(&mut self, news: HostAction, _: &mut WorkerSupervisor) -> Vec<HostAction> {
+        match news {
+            HostAction::SceneDiagram(summary) => self.on_summary(summary),
+            HostAction::SceneTextStyle(None) => self.label.close(),
+            HostAction::SceneTextStyle(style) => self.label.style = style,
+            HostAction::EditRejected(code) | HostAction::SceneInspectFailed(code) => {
+                panic!("the diagram refused: {code:?}")
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn restarted(&mut self, held: bool) {
+        assert!(!held, "typed text goes on by itself");
+        self.on_worker_restarted(held);
+    }
+
+    fn draft(&mut self) -> &mut TextDraft {
+        &mut self.label
+    }
+
+    fn target(&self) -> Option<SceneTarget> {
+        self.text_target()
+    }
+
+    fn is_due(&self) -> bool {
+        self.text_is_due()
+    }
+
+    fn take(&mut self) -> Vec<SceneOp> {
+        self.take_text_edits()
+    }
+
+    fn left(&mut self, op: SceneOp) {
+        self.sent(op);
+    }
+
+    fn unsaved_kind(&self) -> &'static str {
+        self.unsaved()
+    }
+
+    fn in_document(&self) -> String {
+        self.selected_node()
+            .map(|node| node.label.clone())
+            .expect("a selected node")
+    }
+}
+
+/// The diagram of the browser tests, with a node moved before its label is typed in.
+#[test]
+fn text_typed_in_a_diagram_outlives_its_worker() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures/ports.drawio");
+    let bytes: std::rc::Rc<[u8]> = std::fs::read(path).expect("the fixture").into();
+    typed_text_outlives_its_worker(|| {
+        let source = DocSource::Bytes {
+            format: LocalFormat::Drawio,
+            bytes: bytes.clone(),
+        };
+        let mut shell = Shell::<RosoomSession, _>::open(
+            WebEngine::Rosoom,
+            RosoomEditorState::default(),
+            source,
+        );
+        let page = shell.editor.active_page_summary().expect("the page");
+        let target = SceneTarget::Node {
+            page: page.index,
+            node: page.nodes[0].id,
+        };
+        shell.edit(SceneOp::Move {
+            target,
+            delta: SceneDelta::new(10.0, 0.0).unwrap(),
+        });
+        shell.editor.select(Some(target));
+        shell.enter_text();
+        shell
+    });
+}
+
 #[test]
 fn a_visit_joined_in_the_log_replays_to_the_same_diagram() {
     let fingerprint = |reply: Reply| match reply {

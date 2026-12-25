@@ -1587,6 +1587,23 @@ impl EngineHost {
                 queue.extend(more);
                 continue;
             };
+            // Whoever hears of these may send an edit at once. The worker takes requests
+            // only in the order of their numbers, so the ones already made go first.
+            let is_news = matches!(
+                action,
+                HostAction::EditRejected(_)
+                    | HostAction::SceneDiagram(_)
+                    | HostAction::SceneDeck(_)
+                    | HostAction::SceneSlideDetail { .. }
+            );
+            if is_news
+                && queue
+                    .iter()
+                    .any(|next| matches!(next, HostAction::Post { .. }))
+            {
+                queue.push_back(action);
+                continue;
+            }
             match action {
                 HostAction::Spawn { generation, path } => {
                     if !self.spawn(generation, &path) {
@@ -1769,8 +1786,12 @@ impl EngineHost {
                         .supervisor
                         .as_ref()
                         .map(WorkerSupervisor::engine);
-                    // A sheet says why itself, more exactly than the general message.
-                    if engine != Some(WebEngine::Jadawel) {
+                    // A sheet, a diagram and a deck say why themselves, more exactly than
+                    // the general message, which would take the place of theirs.
+                    if !matches!(
+                        engine,
+                        Some(WebEngine::Jadawel | WebEngine::Rosoom | WebEngine::Shara2e7)
+                    ) {
                         events.push(EngineEvent::Rejected(code));
                     }
                     match engine {

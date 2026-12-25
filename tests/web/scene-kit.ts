@@ -390,6 +390,8 @@ export async function slowTextIsSavedAfterStay(page: Page, load: (file?: Buffer)
  */
 export async function typedTextOutlivesAFault(page: Page, load: (file?: Buffer) => Promise<void>, list: string) {
   const words = " after the fault";
+  const log: string[] = [];
+  page.on("console", msg => log.push(msg.text()));
   await openText(page);
   const before = await page.locator("#sceneText").inputValue();
   await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
@@ -399,7 +401,16 @@ export async function typedTextOutlivesAFault(page: Page, load: (file?: Buffer) 
   const lost = await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
   assert.ok(lost > 0, "the text was on its way");
   assert.equal(await page.locator("#modeChip.dirty").count(), 1, "still not saved");
-  await page.locator(list).first().getByText(words.trim()).waitFor();
+  await page.locator(list).first().getByText(words.trim()).waitFor().catch(async (error: Error) => {
+    // Why it did not come back: what the engine, the list and the log say.
+    const seen = await page.evaluate(list => ({
+      engine: { ...document.querySelector<HTMLElement>("#enginePanel")?.dataset },
+      deck: { ...document.querySelector<HTMLElement>("#shara2e7Editor")?.dataset },
+      field: document.querySelector<HTMLTextAreaElement>("#sceneText")?.value,
+      list: [...document.querySelectorAll(list)].map(el => el.textContent),
+    }), list);
+    throw new Error(`${error.message}\n${JSON.stringify(seen)}\n${log.slice(-60).join("\n")}`);
+  });
   assert.equal(await page.locator("#sceneText").inputValue(), before + words);
   await load(await saveAndClose(page, () => page.locator("#btnSaveTop").click()));
   await openText(page);

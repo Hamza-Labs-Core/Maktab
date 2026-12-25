@@ -35,6 +35,8 @@ pub struct Shara2e7EditorState {
     pub snap_grid: f32,
     pub shape_text: TextDraft,
     pub notes: TextDraft,
+    /// The caret is in the notes.
+    pub in_notes: bool,
     /// Text edits on their way: the revision that has all of them.
     text_sent_rev: Option<u32>,
     pub simplified_copy_acknowledged: bool,
@@ -70,6 +72,7 @@ impl Default for Shara2e7EditorState {
             snap_grid: 10.0,
             shape_text: TextDraft::default(),
             notes: TextDraft::default(),
+            in_notes: false,
             text_sent_rev: None,
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
@@ -213,24 +216,18 @@ impl Shara2e7EditorState {
                 refusal.settle(&mut self.notes, TextPlace::Notes(slide), &notes);
             }
         }
-        self.text_discarded |= refusal.sort(&mut self.left, &mut self.back);
+        refusal.sort(&mut self.left, &mut self.back);
         refusal.again
     }
 
     /// Go back to the slide and the shape or notes whose text was refused after they
     /// were left, with that text in the box. A slide that is not loaded shows it when
-    /// its detail arrives. Waits while another text is not in the deck.
+    /// its detail arrives. See [`Self::can_bring_back`].
     pub fn bring_back(&mut self) -> bool {
-        if self.shape_text.is_busy() || self.notes.is_busy() {
+        if !self.can_bring_back() {
             return false;
         }
-        let Some(place) = self.back.last().map(|back| back.place) else {
-            return false;
-        };
-        let slide = match place {
-            TextPlace::On(SceneTarget::Shape { slide, .. }) | TextPlace::Notes(slide) => slide,
-            TextPlace::On(_) => 0,
-        };
+        let slide = self.slide_to_bring_back().unwrap_or_default();
         if self.active_slide != Some(slide) && !self.select_slide(slide) {
             self.back.pop();
             self.text_discarded = true;
@@ -243,7 +240,7 @@ impl Shara2e7EditorState {
     /// Put a refused text back into its box, once its slide is here.
     fn show_back(&mut self) {
         let slide = self.active_slide;
-        if self.shape_text.is_busy() || self.notes.is_busy() {
+        if !self.hands_are_free() {
             return;
         }
         let Some(detail) = self.active_detail.as_ref().filter(|d| Some(d.id) == slide) else {
@@ -276,6 +273,31 @@ impl Shara2e7EditorState {
             let now = detail.notes.clone();
             self.notes.put_back(back.text, &now, back.refused);
         }
+    }
+
+    fn slide_to_bring_back(&self) -> Option<u64> {
+        self.back.last().map(|back| match back.place {
+            TextPlace::On(SceneTarget::Shape { slide, .. }) | TextPlace::Notes(slide) => slide,
+            TextPlace::On(_) => 0,
+        })
+    }
+
+    /// Nothing is taken from under the hands of the user: the caret is in no text, none
+    /// is on its way out of its box, nothing is dragged and no show is on.
+    fn hands_are_free(&self) -> bool {
+        !self.shape_text.open
+            && !self.shape_text.is_busy()
+            && !self.in_notes
+            && !self.notes.is_busy()
+            && self.gesture.is_none()
+            && !self.presenter.is_presenting()
+    }
+
+    /// A refused text waits, and can be shown now. While its slide is loaded it waits on.
+    pub fn can_bring_back(&self) -> bool {
+        let slide = self.slide_to_bring_back();
+        let loading = slide == self.active_slide && self.active_slide_detail().is_none();
+        slide.is_some() && !loading && self.hands_are_free()
     }
 
     /// A refused text waits to be shown again.
@@ -313,6 +335,7 @@ impl Shara2e7EditorState {
     /// The editing tools could not load.
     pub fn on_inspect_failed(&mut self, code: WebErrorCode) {
         self.inspect_failed = Some(code);
+        self.in_notes = false;
         self.lock_text();
     }
 

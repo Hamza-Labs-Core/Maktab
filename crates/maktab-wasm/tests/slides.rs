@@ -1,5 +1,7 @@
 //! Shara2e7 worker integration tests (`--features shara2e7`, S01-06).
 
+#[path = "support/shell.rs"]
+mod shell;
 mod support;
 
 use maktab_protocol::web::frame::{
@@ -14,6 +16,11 @@ use maktab_protocol::web::scene::{
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::shara2e7::Shara2e7Session;
+use maktab_web::recovery::DocSource;
+use maktab_web::scene::TextDraft;
+use maktab_web::shara2e7::Shara2e7EditorState;
+use maktab_web::supervisor::{HostAction, WorkerSupervisor};
+use shell::{typed_text_outlives_its_worker, Editor, Shell};
 use support::drawn_base_pack;
 
 struct Shara2e7Harness {
@@ -833,6 +840,91 @@ fn the_worker_hands_over_only_the_fonts_it_draws_with() {
 
 /// The log joins the edits of a visit. A worker that is given the joined edit ends in the
 /// same state as the one that saw every letter, and Undo and Redo do the same there.
+impl Editor for Shara2e7EditorState {
+    fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        match news {
+            HostAction::SceneDeck(summary) => {
+                self.on_summary(summary);
+                if let Some(slide) = self.active_slide {
+                    out.extend(sup.scene_slide_detail(slide));
+                    out.extend(sup.scene_render_slide(slide, 320, false));
+                }
+            }
+            HostAction::SceneSlideDetail { rev, detail } => self.on_slide_detail(detail, rev),
+            HostAction::SceneTextStyle(None) => self.shape_text.close(),
+            HostAction::SceneTextStyle(style) => self.shape_text.style = style,
+            HostAction::EditRejected(code) | HostAction::SceneInspectFailed(code) => {
+                panic!("the deck refused: {code:?}")
+            }
+            HostAction::SceneSlideDetailFailed { code, .. } => panic!("no slide: {code:?}"),
+            _ => {}
+        }
+        out
+    }
+
+    fn restarted(&mut self, held: bool) {
+        assert!(!held, "typed text goes on by itself");
+        self.on_worker_restarted(0, held);
+    }
+
+    fn draft(&mut self) -> &mut TextDraft {
+        &mut self.shape_text
+    }
+
+    fn target(&self) -> Option<SceneTarget> {
+        self.text_target()
+    }
+
+    fn is_due(&self) -> bool {
+        self.text_is_due()
+    }
+
+    fn take(&mut self) -> Vec<SceneOp> {
+        self.take_text_edits()
+    }
+
+    fn left(&mut self, op: SceneOp) {
+        self.sent(op);
+    }
+
+    fn unsaved_kind(&self) -> &'static str {
+        self.unsaved()
+    }
+
+    fn in_document(&self) -> String {
+        self.selected_shape_summary()
+            .map(|shape| shape.text.clone())
+            .expect("a selected shape")
+    }
+}
+
+/// The deck of the browser tests, opened to view and then edited, as people do.
+#[test]
+fn text_typed_in_a_deck_outlives_its_worker() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures/notes.pptx");
+    let bytes: std::rc::Rc<[u8]> = std::fs::read(path).expect("the fixture").into();
+    typed_text_outlives_its_worker(|| {
+        let source = DocSource::Bytes {
+            format: LocalFormat::Pptx,
+            bytes: bytes.clone(),
+        };
+        let mut shell = Shell::<Shara2e7Session, _>::open(
+            WebEngine::Shara2e7,
+            Shara2e7EditorState::default(),
+            source,
+        );
+        shell.edit(SceneOp::BeginDeckEdit);
+        assert!(shell.editor.is_editing_mode());
+        let detail = shell.editor.active_slide_detail().expect("the slide");
+        let first = detail.shapes[0].id;
+        shell.editor.select_shape(Some(first));
+        shell.enter_text();
+        shell
+    });
+}
+
 #[test]
 fn a_visit_joined_in_the_log_replays_to_the_same_deck() {
     let fingerprint = |reply: Reply| match reply {

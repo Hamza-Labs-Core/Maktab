@@ -156,14 +156,14 @@ impl RosoomEditorState {
                 .unwrap_or_default();
             refusal.settle(&mut self.label, TextPlace::On(target), now);
         }
-        self.text_discarded |= refusal.sort(&mut self.left, &mut self.back);
+        refusal.sort(&mut self.left, &mut self.back);
         refusal.again
     }
 
     /// Select the node or connector whose label was refused after it was left, with
-    /// that label in the box. Waits while another label is not in the document.
+    /// that label in the box. See [`Self::can_bring_back`].
     pub fn bring_back(&mut self) -> bool {
-        if self.label.is_busy() {
+        if !self.can_bring_back() {
             return false;
         }
         let Some(back) = self.back.pop() else {
@@ -187,6 +187,12 @@ impl RosoomEditorState {
         self.select(Some(target));
         self.label.put_back(back.text, &now, back.refused);
         true
+    }
+
+    /// A refused label waits, and nothing is taken from under the hands of the user: the
+    /// caret is in no label, none is on its way out of the box, and nothing is dragged.
+    pub fn can_bring_back(&self) -> bool {
+        !self.back.is_empty() && !self.label.open && !self.label.is_busy() && self.gesture.is_none()
     }
 
     /// A refused label waits to be shown again.

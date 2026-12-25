@@ -2128,7 +2128,7 @@ fn a_day_of_typing_fits_in_the_journal_one_entry_for_each_visit() {
             log_typed(&mut journal, &edit, text, rev);
         }
     }
-    assert!(VISITS * LETTERS > 100_000);
+    const { assert!(VISITS * LETTERS > 100_000) };
     assert_eq!(journal.len(), VISITS);
     assert!(journal.used() < JOURNAL_CAP_BYTES / 8, "{}", journal.used());
     assert!(!journal.needs_checkpoint());
