@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { WEBSITE_URL, checkShell, checkWebsite } from "../scripts/check-live.ts";
+import { BROWSER_HEADERS, WEBSITE_URL, checkShell, checkWebsite } from "../scripts/check-live.ts";
 import { minifyCss, stageRelease } from "../scripts/stage-release.ts";
 import { BASE_FACES, sealPack } from "../scripts/build-pack.ts";
 import { brotliDecompressSync } from "node:zlib";
@@ -106,7 +106,7 @@ describe("maktab edge-gateway anonymous static host", () => {
     assert.equal(upstream, "/index.html");
     assert.equal((await handleRequest(new Request("https://" + CANONICAL_HOST + "/index.html"), env)).status, 404);
     assert.equal(rootRes.headers.get("Content-Type"), "text/html; charset=utf-8");
-    assert.equal(rootRes.headers.get("Cache-Control"), "no-cache");
+    assert.equal(rootRes.headers.get("Cache-Control"), "public, no-cache, no-transform");
     assert.equal(rootRes.headers.get("ETag"), '"html-v1"');
     assertSecurityHeaders(rootRes);
 
@@ -149,7 +149,7 @@ describe("maktab edge-gateway anonymous static host", () => {
       env,
     );
     assert.equal(notMod.status, 304);
-    assert.equal(notMod.headers.get("Cache-Control"), "no-cache");
+    assert.equal(notMod.headers.get("Cache-Control"), "public, no-cache, no-transform");
     assertSecurityHeaders(notMod);
   });
 
@@ -315,12 +315,15 @@ it("stages a fully pinned launcher, measures every byte source and keeps the pre
       const digest = hash(Buffer.from(await response.arrayBuffer()));
       assert.equal(digest, second.assets[path].sha256);
       assert.ok(path.includes(digest.slice(0, 12)));
-      if (second.launcher.includes(path) && /\/(style|launcher)\./.test(path)) assert.ok(html.includes(path));
+      if (second.launcher.includes(path) && /\/(style|launcher|icon)\./.test(path)) assert.ok(html.includes(path));
     }
-    for (const path of ["/", "/manifest.json"]) {
+    for (const [path, cache] of [["/", "public, no-cache, no-transform"], ["/manifest.json", "no-cache"]]) {
       const response = await handleRequest(new Request("https://" + CANONICAL_HOST + path), env);
-      assert.equal(response.headers.get("cache-control"), "no-cache");
+      assert.equal(response.headers.get("cache-control"), cache);
     }
+    const icon = second.launcher.find(path => path.includes("/icon."))!;
+    assert.equal(second.assets[icon].contentType, "image/svg+xml");
+    assert.ok(html.includes(`<link rel="icon" type="image/svg+xml" href="${icon}">`));
     const measured = stagedLauncher(dir);
     assert.deepEqual(measured.map(x => x.path), ["/", "/manifest.json", ...second.launcher]);
     for (const font of measured.filter(x => x.kind === "ui-font")) {
@@ -375,6 +378,20 @@ it("checks the published preview against the staged files, and the website's own
       assert.equal(reported.length, 1, reported.join("\n"));
       assert.ok(reported[0].startsWith(`${style}: ${found} is `), reported[0]);
     }
+    // A script added to the page on the way is reported. Cloudflare adds one only for
+    // browsers, so the live check has to look like a browser.
+    assert.match(BROWSER_HEADERS["User-Agent"], /^Mozilla\/5\.0 .*Chrome\//);
+    assert.match(BROWSER_HEADERS.Accept, /^text\/html,/);
+    const added = await checkShell(dir, async url => {
+      const good = await get(url);
+      if (new URL(url).pathname !== "/") return good;
+      const beacon = '<script src="https://static.cloudflareinsights.com/beacon.min.js"></script></body>';
+      return new Response((await good.text()).replace("</body>", beacon), good);
+    });
+    assert.equal(added.length, 2, added.join("\n"));
+    assert.match(added[0], /Web Analytics/);
+    assert.match(added[1], /^\/: SHA-256 is /);
+
     const offline = await checkShell(dir, async () => { throw Error("no such host"); });
     assert.equal(offline.length, Object.keys(manifest.assets).length);
 
