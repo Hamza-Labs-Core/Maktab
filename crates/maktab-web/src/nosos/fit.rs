@@ -37,6 +37,8 @@ pub struct Fit {
     pub moved: bool,
     /// Zoom and left edge of the fitted page.
     home: (f64, f64),
+    /// Where the text starts and ends.
+    text: [f64; 2],
     page: f64,
     width: f64,
 }
@@ -52,6 +54,7 @@ impl Default for Fit {
             left: 0.0,
             moved: false,
             home: (1.0, 0.0),
+            text: [0.0; 2],
             page: 0.0,
             width: 0.0,
         }
@@ -70,6 +73,7 @@ impl Fit {
         let zoom = READS.clamp(whole, text.max(whole));
         let mut fit = Self {
             zoom,
+            text: [start, end],
             page,
             width,
             ..Self::default()
@@ -88,7 +92,8 @@ impl Fit {
     /// stays fitted.
     pub fn refit(self, across: [u32; 4], width: f64) -> Self {
         let new = Self::new(across, width);
-        if (new.page, new.width, new.home) == (self.page, self.width, self.home) {
+        let same = new.text == self.text && new.home == self.home;
+        if same && (new.page, new.width) == (self.page, self.width) {
             return self;
         }
         if !self.moved || self.zoom <= new.zoom || !new.is_narrow() {
@@ -136,12 +141,44 @@ impl Fit {
         (larger.at(left), top)
     }
 
-    /// Larger without two fingers, around the middle: at the size of the paper, or more
-    /// where that is hardly larger.
-    pub fn larger(self, top: f64) -> (Self, f64) {
-        let zoom = (self.home.0 * 1.5).max(1.0);
-        let middle = [self.width / 2.0, 0.0];
-        self.pinch(zoom / self.zoom, middle, middle, top)
+    /// How large it gets without two fingers: the size of the paper, or more where that is
+    /// hardly larger.
+    fn next(self) -> f64 {
+        (self.home.0 * 1.5).max(1.0)
+    }
+
+    /// Larger without two fingers, around the caret that is `at` this place of the view.
+    pub fn larger(self, at: [f64; 2], top: f64) -> (Self, f64) {
+        self.pinch(self.next() / self.zoom, at, at, top)
+    }
+
+    /// The same without a caret: the side of the page is in view where its lines begin.
+    ///
+    /// `lines` is where those of the text in view start and end. The text of a narrower page
+    /// can start elsewhere than that of the widest. A title in the middle, or a line set in a
+    /// little, does not take the view away from where the others start.
+    pub fn larger_aside(self, rtl: bool, lines: Option<[f64; 2]>) -> Self {
+        let zoom = self.next();
+        let room = self.width / zoom;
+        let (side, inward) = if rtl {
+            (self.text[1], -1.0)
+        } else {
+            (self.text[0], 1.0)
+        };
+        let far = |x: f64| (x - side) * inward;
+        let other = |lines: &[f64; 2]| {
+            let [start, end] = lines.map(far);
+            start < 0.0 || start > room / 4.0 && end > room - PAD / zoom
+        };
+        let start = lines.filter(other).map_or(side, |lines| lines[0]);
+        let edge = start - inward * PAD / zoom;
+        let left = if rtl { edge - room } else { edge };
+        let larger = Self {
+            zoom,
+            moved: true,
+            ..self
+        };
+        larger.at(left)
     }
 
     /// Move across by pixels of the document. The fitted page stays where it is.

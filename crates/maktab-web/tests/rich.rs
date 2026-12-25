@@ -3553,11 +3553,33 @@ fn a_word_that_is_told_late_and_longer_is_kept_once_with_the_rest() {
     };
     assert_eq!(late(["word ", "word "]), "word ");
     assert_eq!(late(["word", "word "]), "word ");
+    // The plain word may be told last, and longer once more.
+    assert_eq!(late(["word ", "word"]), "word ");
+    assert_eq!(late(["word  ", "word "]), "word  ");
     let other = late(["ward", "ward"]);
     assert!(
         other.starts_with("word") && other.contains("ward"),
         "{other}"
     );
+}
+
+/// After the kept word was dropped, a space behind it is nothing to ask about. More text is.
+#[test]
+fn a_late_space_alone_does_not_bring_a_dropped_word_back() {
+    let mut doc = RichDocument::new();
+    doc.suspend();
+    doc.composition_start();
+    doc.blur("word", (4, 4));
+    doc.unopened();
+    doc.discard_draft();
+    for value in ["word", "word ", "word"] {
+        let end = value.len() as u32;
+        doc.composition_end(value, (end, end));
+        doc.input(value, (end, end));
+        assert_eq!(doc.draft(), None, "{value:?}");
+    }
+    doc.input("word more", (9, 9));
+    assert_eq!(doc.draft(), Some("more"));
 }
 
 /// Zooming with the browser is no keyboard, also with one that is there.
@@ -3652,9 +3674,60 @@ fn two_fingers_make_the_page_larger_around_them() {
     assert_eq!(larger.fitted(), fitted);
     // The fitted page does not go aside under a finger.
     assert_eq!(fitted.pan(40.0), fitted);
-    let (button, top) = fitted.larger(300.0);
-    assert_eq!((button.zoom, button.moved, top), (1.0, true, 300.0));
-    assert!(Fit::new(LETTER, 800.0).larger(0.0).0.zoom > 1.4);
+}
+
+/// The button enlarges around the caret. Without one the top line stays, and the side is in
+/// view where the lines begin.
+#[test]
+fn the_button_makes_the_page_larger_around_the_caret_or_where_lines_begin() {
+    let fitted = Fit::new(LETTER, 382.0);
+    for at in [[8.0, 0.0], [150.0, 200.0], [370.0, 500.0]] {
+        let (larger, top) = fitted.larger(at, 300.0);
+        assert_eq!((larger.zoom, larger.moved), (1.0, true));
+        let x = fitted.left + at[0] / fitted.zoom;
+        let y = 300.0 + at[1] / fitted.zoom;
+        let at = [(x - larger.left) * larger.zoom, at[1]];
+        assert!((x - fitted.left - at[0] / fitted.zoom).abs() < 1e-6);
+        assert!(((y - top) * larger.zoom - at[1]).abs() < 1e-6);
+        // And back around it: all is where it was.
+        let (back, top) = larger.pinch(0.0, at, at, top);
+        assert_eq!(back, fitted);
+        assert!((top - 300.0).abs() < 1e-6, "{top}");
+    }
+    for width in [353.0, 382.0, 600.0, 800.0] {
+        let fitted = Fit::new(LETTER, width);
+        for (rtl, start) in [(false, 96.0), (true, 720.0)] {
+            let larger = fitted.larger_aside(rtl, None);
+            assert!(larger.moved && larger.zoom >= 1.0 && larger.zoom > fitted.zoom * 1.4);
+            let edge = larger.seen()[usize::from(rtl)];
+            let room = (start - edge).abs() * larger.zoom;
+            assert!((room - 8.0).abs() < 1e-6, "{width} {rtl}: {larger:?}");
+            assert_eq!(larger.fitted(), fitted);
+            assert_eq!(larger.refit(LETTER, width), larger);
+        }
+    }
+}
+
+/// Pages of different width in one document: the text in view says where its lines begin.
+#[test]
+fn the_page_gets_larger_where_the_lines_of_its_own_text_begin() {
+    // The widest is Tabloid on its side. Arabic text on A4 ends at 698.
+    let fitted = Fit::new([1632, 96, 1536, 1632 * 1056], 390.0);
+    let edge = |rtl: bool, lines| fitted.larger_aside(rtl, Some(lines)).seen()[usize::from(rtl)];
+    assert_eq!(edge(true, [698.0, 96.0]), 706.0);
+    assert_eq!(edge(true, [1536.0, 96.0]), 1544.0);
+    assert_eq!(edge(false, [96.0, 698.0]), 88.0);
+    // On Letter most of the line would be out of view, though its start is not.
+    let fitted = Fit::new(LETTER, 382.0);
+    let edge = |rtl: bool, lines| fitted.larger_aside(rtl, Some(lines)).seen()[usize::from(rtl)];
+    assert_eq!(edge(true, [500.0, 96.0]), 508.0);
+    // Text before the others is not cut off.
+    assert_eq!(edge(false, [60.0, 720.0]), 52.0);
+    // A title in the middle that is in view, a first line set in, and an empty line.
+    for lines in [[300.0, 460.0], [144.0, 720.0], [96.0, 97.0]] {
+        assert_eq!(edge(false, lines), 88.0, "{lines:?}");
+    }
+    assert_eq!(edge(true, [516.0, 356.0]), 728.0);
 }
 
 #[test]
@@ -3664,7 +3737,7 @@ fn the_caret_comes_into_view_across_and_a_turned_phone_keeps_what_was_chosen() {
     for x in [96.0, 400.0, 720.0] {
         assert_eq!(fitted.show(x), fitted);
     }
-    let (larger, _) = fitted.larger(0.0);
+    let (larger, _) = fitted.larger([191.0, 0.0], 0.0);
     for x in [96.0, 720.0] {
         let shown = larger.show(x);
         let [left, right] = shown.seen();

@@ -1286,8 +1286,16 @@ for (const engine of [chromium, firefox, webkit]) {
         await setValue(page, text + " ");
         await drive(page, [{ kind: "end" }]);
         assert.equal(await page.locator("#draftText").textContent(), text + " ", what + ": only the space is new");
+        await setValue(page, text);
+        await drive(page, [{ kind: "input", value: text }]);
+        assert.equal(await page.locator("#draftText").textContent(), text + " ", what + ": the plain word is not new");
         await page.locator("#draftDiscard").click();
         await page.locator("#draftReview").waitFor({ state: "hidden" });
+        // One more space alone is nothing to ask about.
+        await setValue(page, text + "  ");
+        await drive(page, [{ kind: "end" }, { kind: "input", value: text + "  " }]);
+        await page.waitForTimeout(100);
+        assert.equal(await page.locator("#draftReview").isVisible(), false, what);
         await page.locator("#btnSaveTop:not([disabled])").waitFor();
         const [copy] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
         assert.deepEqual(readFileSync(await copy.path()), file, what);

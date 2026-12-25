@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { type Browser, chromium, firefox, type Page, webkit } from "playwright";
 import {
-  caretBox, closeDocument, docx, fingers, locales, nodeIs, open, openFile, overlay, paragraph, rev, rich, save, select, selection,
+  caretBox, closeDocument, docx, drive, fingers, locales, nodeIs, open, openFile, overlay, paragraph, rev, rich, save, select, selection,
   serve, setLang, still,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
@@ -323,6 +323,165 @@ for (const engine of [chromium, firefox, webkit]) {
     return { page, stage, finger, zoom, scroll, seen: (await stage.boundingBox())! };
   };
 
+  // The text decides, not the language of the page.
+  for (const lang of ["en", "ar"]) {
+    test(`${name} ${lang} the button enlarges around the caret, or where the lines in view begin`, async t => {
+      const lines = (text: string, rtl: boolean, count: number) => paragraph(text.repeat(30), rtl).repeat(count);
+      const { page, stage, finger, zoom, scroll, seen } = await phone(t,
+        lines("many words stand here ", false, 30) + lines("كلمات كثيرة تقف هنا ", true, 60), {}, page => setLang(page, lang));
+      const button = page.locator("#richZoom");
+      const left = async () => Number(await stage.getAttribute("data-left"));
+      const [x, y] = [seen.x + seen.width / 2, seen.y + 300];
+      const press = async (state: string) => {
+        await button.click();
+        await page.locator(`#pdfViewport[data-fits="${state}"]`).waitFor();
+        await still(page);
+      };
+      const fitted = await zoom();
+      const lefts: number[] = [];
+      for (const dir of ["ltr", "rtl"]) {
+        // First there is no caret at all, and then one far above the view.
+        const by = dir === "ltr" ? 60 : 5500 * fitted;
+        await finger(["down", 7, x, y], ["move", 7, x, y - 20], ["move", 7, x, y - by], ["up", 7, x, y - by]);
+        await still(page);
+        const top = await scroll();
+        assert.ok(Math.abs(top - (dir === "ltr" ? by / fitted : 5560 + 60 / fitted)) < 700, `${dir}: ${top}`);
+        await press("zoomed");
+        assert.equal(await zoom(), 1);
+        assert.equal(await scroll(), top, dir + ": the top line stays");
+        const at = await left();
+        lefts.push(at);
+        await page.touchscreen.tap(x, y);
+        await page.locator(`#caretOverlay:focus[dir="${dir}"]`).waitFor();
+        await still(page);
+        await key(page, "Home");
+        await still(page);
+        assert.equal(await left(), at, dir + ": the start of the line was in view");
+        const start = await caretBox(page);
+        const room = dir === "ltr" ? start.x - seen.x : seen.x + seen.width - start.x - start.width;
+        assert.ok(room > 0 && room < 16, `${dir}: ${room} beside the line`);
+
+        await press("fitted");
+        await page.touchscreen.tap(x - 50, y + 70);
+        await still(page);
+        const before = await caretBox(page);
+        await press("zoomed");
+        const after = await caretBox(page);
+        const middle = (box: typeof after) => [box.x + box.width / 2, box.y + box.height / 2];
+        const [was, is] = [middle(before), middle(after)];
+        assert.ok(Math.abs(was[0] - is[0]) < 3 && Math.abs(was[1] - is[1]) < 3, `${dir}: the caret went from ${was} to ${is}`);
+        await press("fitted");
+      }
+      assert.ok(lefts[1] - lefts[0] > 100, String(lefts));
+    });
+  }
+
+  test(`${name} larger and back ends where it began, and does not go to a caret far away`, async t => {
+    const { page, stage, finger, scroll, zoom, seen } = await phone(t, paragraph("many words stand here ".repeat(30)).repeat(60));
+    const press = async (state: string) => {
+      await page.locator("#richZoom").click();
+      await stage.and(page.locator(`[data-fits="${state}"]`)).waitFor();
+      await still(page);
+    };
+    const glide = async (by: number) => {
+      const [x, y] = [seen.x + seen.width / 2, seen.y + 300];
+      await finger(["down", 7, x, y], ["move", 7, x, y - 20], ["move", 7, x, y - by], ["up", 7, x, y - by]);
+      await still(page);
+    };
+    await glide(300);
+    await page.touchscreen.tap(seen.x + seen.width - 60, seen.y + 350);
+    await tapped(page);
+    await still(page);
+    const [top, was] = [await scroll(), await caretBox(page)];
+    assert.ok(top > 200, String(top));
+    for (const time of [1, 2, 3]) {
+      await press("zoomed");
+      await press("fitted");
+      const is = await caretBox(page);
+      assert.ok(Math.abs(await scroll() - top) <= 2, `${time}: from ${top} to ${await scroll()}`);
+      assert.ok(Math.abs(is.x - was.x) < 2 && Math.abs(is.y - was.y) < 2, `${time}: from ${was.x}, ${was.y} to ${is.x}, ${is.y}`);
+    }
+
+    // The caret stays pages above.
+    await glide(3000 * await zoom());
+    const far = await scroll();
+    assert.ok(far > top + 2000, `${top}, ${far}`);
+    await press("zoomed");
+    assert.equal(await scroll(), far, "larger");
+    await press("fitted");
+    assert.equal(await scroll(), far, "and fitted again");
+    // A key goes back to it.
+    await key(page, "ArrowRight");
+    await still(page);
+    assert.ok(await scroll() < top + 1000, String(await scroll()));
+  });
+
+  test(`${name} a narrow page beside a wide one gets larger where its own lines begin`, async t => {
+    const lines = (text: string, rtl: boolean) => paragraph(text.repeat(30), rtl).repeat(12);
+    const { page, stage, seen } = await phone(t, lines("كلمات كثيرة تقف هنا ", true) +
+      '<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr></w:p>' +
+      lines("many words stand here ", false) +
+      '<w:sectPr><w:pgSz w:w="24480" w:h="15840" w:orient="landscape"/></w:sectPr>');
+    await page.locator("#richZoom").click();
+    await stage.and(page.locator('[data-fits="zoomed"]')).waitFor();
+    await still(page);
+    const left = await stage.getAttribute("data-left");
+    await page.touchscreen.tap(seen.x + seen.width / 2, seen.y + 300);
+    await tapped(page);
+    await key(page, "Home");
+    await still(page);
+    assert.equal(await stage.getAttribute("data-left"), left, "the start of the line was in view");
+    const start = await caretBox(page);
+    const room = seen.x + seen.width - start.x - start.width;
+    assert.ok(room > 0 && room < 16, `${room} beside the line`);
+  });
+
+  test(`${name} a tap after the button wins, and the button works while the engine starts again`, async t => {
+    // The engine is asked a third of the way down, and the tap goes below the middle. The
+    // Arabic text ends between the two.
+    const { page, stage, scroll, seen } = await phone(t,
+      paragraph("كلمات كثيرة تقف هنا ".repeat(130), true) + paragraph("many words stand here ".repeat(300)));
+    const button = page.locator("#richZoom");
+    const [fitted, zoomed] = ["fitted", "zoomed"].map(state => stage.and(page.locator(`[data-fits="${state}"]`)));
+    await button.click();
+    await zoomed.waitFor();
+    await still(page);
+    const left = await stage.getAttribute("data-left");
+    assert.ok(Number(left) > 200, `the side of Arabic text: ${left}`);
+    await button.click();
+    await fitted.waitFor();
+    await still(page);
+
+    // The question is lost with the engine. The first paragraph says where lines begin.
+    await holdWorker(page);
+    await button.click();
+    await page.waitForTimeout(300);
+    assert.equal(await fitted.count(), 1, "it waits for the engine");
+    await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+    await zoomed.waitFor();
+    assert.equal(await stage.getAttribute("data-left"), left);
+    await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await still(page);
+    await button.click();
+    await fitted.waitFor();
+    await still(page);
+
+    // The end of an English line is out of view where such lines begin.
+    const release = await holdWorker(page);
+    await button.click();
+    await page.touchscreen.tap(seen.x + seen.width - 14, seen.y + 400);
+    await page.locator("#caretOverlay:focus").waitFor();
+    assert.equal(await fitted.count(), 1, "it still waits");
+    assert.ok(await release() > 1);
+    await zoomed.waitFor();
+    await tapped(page);
+    await still(page);
+    const caret = await caretBox(page);
+    assert.ok(caret.x >= seen.x && caret.x + caret.width <= seen.x + seen.width && caret.y >= seen.y &&
+      caret.y + caret.height <= seen.y + seen.height, `${JSON.stringify(caret)} in ${JSON.stringify(seen)}, ${await scroll()}`);
+    assert.ok(Number(await stage.getAttribute("data-left")) > 200, "it went along with the tap");
+  });
+
   for (const [paper, w, h] of [["Legal", 12240, 20160], ["A3", 16838, 23811]] as const) {
     test(`${name} a page of ${paper} is there at the largest size of a sharp phone`, async t => {
       const lines = paragraph("Many words stand on this page, from its one side to the other. ".repeat(3)).repeat(40);
@@ -414,6 +573,25 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#caretOverlay[data-block="0"]').waitFor();
     await page.locator("#richBold:not([disabled])").waitFor();
     assert.deepEqual(await stop(), ["richBold"]);
+  });
+
+  test(`${name} the tab stop of the toolbar comes through a composed word on a phone`, async t => {
+    const { page, seen } = await phone(t, paragraph("First"));
+    const stop = () => page.locator("#richToolbar button").evaluateAll(nodes =>
+      nodes.filter(node => (node as HTMLElement).tabIndex === 0).map(node => node.id));
+    await page.touchscreen.tap(seen.x + 60, seen.y + 60);
+    await page.locator('#caretOverlay:focus[data-block="0"]').waitFor();
+    await page.locator("#richItalic").click();
+    await still(page);
+    assert.deepEqual(await stop(), ["richItalic"]);
+    await overlay(page).focus();
+    await drive(page, [{ kind: "start" }, { kind: "input", value: "Firstab", composing: true }]);
+    await page.locator("#richItalic[disabled]").waitFor({ state: "attached" });
+    assert.deepEqual(await stop(), ["richItalic"]);
+    await drive(page, [{ kind: "end" }]);
+    await page.locator("#richItalic:not([disabled])").waitFor();
+    await still(page);
+    assert.deepEqual(await stop(), ["richItalic"]);
   });
 
   test(`${name} a quick finger lets a fitted page glide, and a tap lands where it stops`, async t => {

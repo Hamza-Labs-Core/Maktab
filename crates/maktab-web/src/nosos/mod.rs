@@ -32,7 +32,7 @@ mod wired {
     use leptos::ev;
     use leptos::html::{Div, Textarea};
     use leptos::prelude::*;
-    use maktab_protocol::web::frame::{CaretAsk, CaretRequest, Point, Unit};
+    use maktab_protocol::web::frame::{CaretAsk, CaretRequest, CaretView, Point, Unit};
     use maktab_protocol::web::patch::Selection;
     use maktab_protocol::web::WebErrorCode;
     use std::time::Duration;
@@ -50,6 +50,9 @@ mod wired {
 
     /// The same for text that goes to the clipboard as soon as it is there.
     const TAKE: u32 = COPY - 1;
+
+    /// The number of the question in which direction the text in view goes.
+    const ASIDE: u32 = TAKE - 1;
 
     /// Longest that the clipboard is waited for. What is typed waits meanwhile.
     const CLIPBOARD_WAIT: Duration = Duration::from_secs(3);
@@ -282,6 +285,8 @@ mod wired {
         room: StoredValue<f64>,
         /// Scroll position the drawn part of the selection is around.
         around: StoredValue<i32>,
+        /// The page gets larger once it is known in which direction its text goes.
+        aside: StoredValue<bool>,
         copied: StoredValue<Copied, LocalStorage>,
         drag: StoredValue<Drag>,
         touch: StoredValue<Touch>,
@@ -312,6 +317,7 @@ mod wired {
                 by_pointer: StoredValue::new(false),
                 follow: StoredValue::new(true),
                 around: StoredValue::new(0),
+                aside: StoredValue::new(false),
                 room: StoredValue::new(room()),
                 copied: StoredValue::new_local(Copied::default()),
                 drag: StoredValue::new(Drag::default()),
@@ -378,21 +384,105 @@ mod wired {
             semantics::seen_height(height, top, end)
         }
 
-        /// Fit the page to the width again, or make it larger where it is fitted.
+        /// Fit the page to the width again, or make it larger where it is fitted: around the
+        /// caret, or without one in view on the side where the lines begin. Both ways a caret
+        /// in view stays where it is, and the view does not go to one that is elsewhere.
         pub fn zoom(&self) {
             let host = self.host.get_value();
             let (fit, top) = (host.fit(), f64::from(host.scroll()));
-            let (fit, top) = if fit.moved {
-                (fit.fitted(), top)
-            } else {
-                fit.larger(top)
+            let caret = self.caret_in_view();
+            self.follow.set_value(caret.is_some());
+            let (fit, top) = match caret {
+                Some(at) if fit.moved => fit.pinch(0.0, at, at, top),
+                Some(at) => fit.larger(at, top),
+                None if fit.moved => (fit.fitted(), top),
+                None => return self.ask_aside(),
             };
             host.set_fit(fit, top, false);
-            if in_textbox() {
-                self.follow.set_value(true);
+            if caret.is_some() && in_textbox() {
                 self.bring();
                 self.show_across();
             }
+        }
+
+        /// Where in the view the caret is, in CSS pixels.
+        fn caret_in_view(&self) -> Option<[f64; 2]> {
+            let caret = self.doc.read_value().caret()?;
+            let (fit, scroll) = (self.fit(), self.host.get_value().scroll());
+            let ([left, right], x) = (fit.seen(), f64::from(caret[0]));
+            let seen = left <= x
+                && x <= right
+                && semantics::scroll_into_view(caret, scroll, self.seen_height()).is_none();
+            let y = f64::from(caret[1] - scroll) + f64::from(caret[3]) / 2.0;
+            seen.then_some([(x - left) * fit.zoom, y * fit.zoom])
+        }
+
+        /// Only the engine knows which text is in view. While it cannot be asked, the page
+        /// gets larger all the same.
+        fn ask_aside(&self) {
+            self.aside.set_value(true);
+            if !self.doc.read_value().answers() {
+                return self.larger_aside(None);
+            }
+            let host = self.host.get_value();
+            let (fit, scroll) = (host.fit(), host.scroll());
+            let [left, right] = fit.seen();
+            // In the part that stays in view.
+            let point = Point {
+                x: ((left + right) / 2.0) as i32,
+                y: scroll.saturating_add(self.seen_height() / 3),
+            };
+            let request = CaretRequest {
+                cell: None,
+                band: [scroll, scroll],
+                ask: CaretAsk::Hit {
+                    point,
+                    unit: Unit::Letter,
+                    base: None,
+                },
+            };
+            host.caret(request, ASIDE);
+        }
+
+        /// Make the page larger if that waits for the direction of its text. The top line
+        /// stays. What a person did since they asked is newer: the view goes along with that.
+        fn larger_aside(&self, view: Option<&CaretView>) {
+            if !self.aside.get_value() {
+                return;
+            }
+            self.aside.set_value(false);
+            let host = self.host.get_value();
+            let fit = host.fit();
+            if fit.moved {
+                return;
+            }
+            // It was not in view then: someone tapped since, or just before.
+            if self.caret_in_view().is_some() {
+                return self.zoom();
+            }
+            let rtl = view.map_or_else(
+                || {
+                    // The first paragraph is the best guess.
+                    let first = document().get_element_by_id("engine-node-0");
+                    first.and_then(|el| el.get_attribute("dir")).as_deref() == Some("rtl")
+                },
+                |view| view.caret.rtl,
+            );
+            let lines = view.map(|view| {
+                let [left, _, width, _] = view.caret.bounds.map(f64::from);
+                let (start, end) = if rtl {
+                    (left + width, left)
+                } else {
+                    (left, left + width)
+                };
+                // A cell in the middle of a table begins no line of the page.
+                [start, if view.cell.is_some() { start } else { end }]
+            });
+            host.set_fit(
+                fit.larger_aside(rtl, lines),
+                f64::from(host.scroll()),
+                false,
+            );
         }
 
         /// Ask the engine about the caret.
@@ -673,6 +763,7 @@ mod wired {
                 doc.suspend();
             }
             self.forget_copy();
+            self.aside.set_value(false);
             self.place_of(u32::MAX);
             self.drag.set_value(Drag::default());
             // A finger that rests, or a page that glides on, was in the document before.
@@ -737,6 +828,9 @@ mod wired {
                 }
             };
             self.apply(step);
+            if !self.doc.read_value().answers() {
+                self.larger_aside(None);
+            }
             false
         }
 
@@ -758,6 +852,14 @@ mod wired {
         pub fn event(&self, event: &EngineEvent) -> bool {
             let mut lost_one = false;
             let step = match event {
+                EngineEvent::View(ASIDE, view) => {
+                    self.larger_aside(Some(view.as_ref()));
+                    return false;
+                }
+                EngineEvent::ViewFailed(ASIDE, _) => {
+                    self.larger_aside(None);
+                    return false;
+                }
                 EngineEvent::View(ask, view) => {
                     // What the browser selected since is newer than this answer.
                     self.on_selection();

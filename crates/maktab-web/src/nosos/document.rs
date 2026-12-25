@@ -379,8 +379,8 @@ pub struct RichDocument {
     /// The input element with the word that ended as the focus left it.
     left: Option<String>,
     /// The same, once the word is kept beside a document that is not edited here. Some
-    /// browsers tell of its end later.
-    late: Option<String>,
+    /// browsers tell of its end later. With it is all that was kept of it so far.
+    late: Option<(String, String)>,
     /// Answers since the caret was asked for, while many edits are on their way.
     unshown: u32,
 }
@@ -520,6 +520,12 @@ impl RichDocument {
 
     pub fn is_composing(&self) -> bool {
         self.reconciler.is_composing()
+    }
+
+    /// The engine can be asked something else. A question ends the picture of a word that is
+    /// not finished.
+    pub fn answers(&self) -> bool {
+        !self.suspended && !self.is_composing()
     }
 
     /// True while edits are on their way or the paragraph is being looked up.
@@ -2175,12 +2181,20 @@ impl RichDocument {
         if self.window.is_some() || self.is_composing() {
             return false;
         }
-        let more = self.late.as_deref().filter(|word| !word.is_empty());
-        let Some(more) = more.and_then(|word| value.strip_prefix(word)) else {
+        let Some((word, kept)) = &mut self.late else {
             return false;
         };
-        self.keep(more);
-        self.late = Some(value.to_owned());
+        if kept.starts_with(value) && value.starts_with(word.as_str()) {
+            return true;
+        }
+        let Some(more) = value.strip_prefix(kept.as_str()) else {
+            return false;
+        };
+        value.clone_into(kept);
+        // A space alone is nothing to ask about, once the word was dropped.
+        if self.draft.is_some() || !more.trim().is_empty() {
+            self.keep(more);
+        }
         true
     }
 
@@ -2894,7 +2908,8 @@ impl RichDocument {
     /// The document that was opened is not edited here after all. What was typed for it is
     /// put where it is seen.
     pub fn unopened(&mut self) -> Step {
-        self.late = self.left.take();
+        let word = self.left.take().filter(|word| !word.is_empty());
+        self.late = word.map(|word| (word.clone(), word));
         Step {
             // Who asked for the document says what became of it.
             notice: None,
