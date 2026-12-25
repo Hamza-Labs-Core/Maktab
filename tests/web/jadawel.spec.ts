@@ -592,7 +592,8 @@ for (const engine of [chromium, firefox, webkit]) {
       await settled(page);
 
       // P2-4 multi-sheet tablist keyboard navigation (ArrowRight + Enter returns to grid).
-      await closeDoc(page);
+      // The entry in A4 is an edit, so closing asks.
+      await closeDoc(page, true);
       await openSheet(page, "rtl-frozen.xlsx", XLSX_MIME, rtlFrozenXlsx);
       await page.locator("#jadawelGrid").focus();
       await page.keyboard.press("Escape");
