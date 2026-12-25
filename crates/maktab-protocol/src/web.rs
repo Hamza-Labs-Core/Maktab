@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod caret;
 pub mod frame;
+pub mod look;
 pub mod pack;
 pub mod patch;
 pub mod pdf;

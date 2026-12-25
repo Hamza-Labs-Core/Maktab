@@ -20,7 +20,7 @@ use maktab_wasm::fonts::FontStore;
 use maktab_wasm::limits::Limits;
 use maktab_wasm::nosos::NososAdapter;
 use std::path::Path;
-use support::{face, pack};
+use support::{face, pack, unzip};
 
 const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 /// "Muhammadun ABC 123" with Arabic-Indic digits and an emoji, as the story types it.
@@ -593,34 +593,6 @@ fn tracked_changes_are_edited_around_and_never_flattened() {
     assert!(reopened.open(LocalFormat::Docx, &saved).unwrap().editable);
     assert_eq!(reopened.paragraph_text(0).unwrap(), "xFirst");
     assert_eq!(changes(&saved), before);
-}
-
-/// The parts of a ZIP archive, stored or deflated, by its directory.
-fn unzip(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
-    let short = |at: usize| usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()));
-    let long = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
-    let end = bytes
-        .windows(4)
-        .rposition(|window| window == b"PK\x05\x06")
-        .unwrap();
-    let mut at = long(end + 16);
-    (0..short(end + 10))
-        .map(|_| {
-            assert_eq!(&bytes[at..at + 4], b"PK\x01\x02");
-            let (method, size, name_len) = (short(at + 10), long(at + 20), short(at + 28));
-            let name = String::from_utf8(bytes[at + 46..at + 46 + name_len].to_vec()).unwrap();
-            let local = long(at + 42);
-            at += 46 + name_len + short(at + 30) + short(at + 32);
-            let from = local + 30 + short(local + 26) + short(local + 28);
-            let raw = &bytes[from..from + size];
-            let data = match method {
-                0 => raw.to_vec(),
-                8 => miniz_oxide::inflate::decompress_to_vec(raw).unwrap(),
-                other => panic!("method {other}"),
-            };
-            (name, data)
-        })
-        .collect()
 }
 
 /// A part a document refers to as `rId7`: its path, relationship and content type.
@@ -3704,4 +3676,57 @@ fn a_text_over_list_items_says_where_it_ends() {
     assert!(text.ends_with("Two") && text.len() > 3, "{text}");
     let caret = page.ask(CaretAsk::Changed(at(1, 3))).caret.point;
     assert_eq!((caret.block, caret.byte as usize), (1, text.len()));
+}
+
+/// A paragraph that is there but cannot be laid out answers so, and not that it is gone: for
+/// one that is gone the shell looks for another place, and types there. Keys lead out of it.
+#[test]
+fn a_paragraph_without_lines_is_not_taken_for_one_that_is_gone() {
+    // The script changes at every word, more often than a paragraph may.
+    let mixed = "\u{628} a ".repeat(100_000 / 5);
+    let end = mixed.len() as u32;
+    let cell = CellAt {
+        block: 1,
+        row: 0,
+        col: 0,
+    };
+    let body = [paragraph("River", false), table()].concat();
+    for cell in [None, Some(cell)] {
+        let mut page = Page::new(&body);
+        // Behind the first word of the body, or of the first cell.
+        let edit = Command::Span(SpanEdit {
+            from: (0, 5),
+            to: (0, 5),
+            change: SpanChange::Replace(format!("\n{mixed}\nAfter")),
+        });
+        page.apply(match cell {
+            Some(cell) => Command::Within(cell, Box::new(edit)),
+            None => edit,
+        })
+        .unwrap();
+        let here = Selection {
+            anchor: at(1, end),
+            focus: at(1, end),
+        };
+        for what in [CaretAsk::Changed(at(1, end)), CaretAsk::Show(here)] {
+            let answer = ask(&mut page.adapter, &page.fonts, cell, what);
+            assert_eq!(answer.err(), Some(WebErrorCode::Limit), "{cell:?}");
+        }
+        for (motion, block) in [
+            (Motion::Up, 0),
+            (Motion::WordBack, 0),
+            (Motion::Down, 2),
+            (Motion::WordOn, 2),
+        ] {
+            let what = CaretAsk::Move {
+                selection: here,
+                motion,
+                extend: false,
+                trail: Trail::default(),
+                page: 500,
+            };
+            let view = ask(&mut page.adapter, &page.fonts, cell, what).unwrap();
+            assert_eq!((view.cell, view.caret.point.block), (cell, block));
+        }
+    }
 }

@@ -720,6 +720,107 @@ for (const engine of [chromium, firefox, webkit]) {
     }
   });
 
+  test(name + " Jadawel: an entry in the formula bar is taken before the sheet has answered the move", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await openSheet(page, "room.xlsx", XLSX_MIME, buildRoomXlsx());
+    await settled(page);
+    // All in one task of the page, so no answer of the worker comes in between.
+    const enter = (address: string, text: string, then: string[] = []) => page.evaluate(([address, text, then]) => {
+      const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+      const type = (input: HTMLInputElement, value: string) => {
+        input.focus();
+        input.value = value;
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+      };
+      type(field("sheetNameBox"), address);
+      field("sheetNameBox").form!.requestSubmit();
+      type(field("sheetFormulaInput"), text);
+      field("sheetFormulaInput").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      for (const next of then) {
+        if (next === "undo") {
+          document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+        } else if (next === "save") {
+          document.getElementById("btnSaveTop")!.click();
+        } else {
+          type(field("sheetNameBox"), "B2");
+        }
+      }
+    }, [address, text, then] as const);
+    const cell = (id: string, text: string) =>
+      page.waitForFunction(([id, text]) => document.getElementById(id)?.textContent === text, [id, text] as const);
+
+    // Empty cells: the entry is made, also in the cell that is active already.
+    await enter("A1", "one");
+    await cell("grid-cell-r0-c0", "one");
+    await settled(page);
+    await enter("D3", "two");
+    await cell("grid-cell-r2-c3", "two");
+    await settled(page);
+    assert.equal(await page.locator("#jadawelWorkspace").getAttribute("data-sheet-active"), "D4");
+
+    // A cell that holds something: the whole text is shown first, and Enter enters it.
+    await enter("A1", "more");
+    await page.waitForFunction(() => {
+      const bar = document.activeElement as HTMLInputElement;
+      return bar.id === "sheetFormulaInput" && bar.value === "onemore";
+    });
+    assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "one");
+    await page.keyboard.press("Enter");
+    await cell("grid-cell-r0-c0", "onemore");
+    await settled(page);
+
+    // Undo and Save right after such an Enter: the entry is set aside and the user is told.
+    // Undo does not take back the edit before it, and nothing is saved without the entry.
+    const downloads: string[] = [];
+    page.on("download", (download) => downloads.push(download.suggestedFilename()));
+    await enter("A1", "!", ["undo", "save"]);
+    await page.locator("#sheetRefusedText").filter({ hasText: "onemore!" }).waitFor();
+    await page.waitForFunction(() => /Not saved: an entry in .?A1/.test(document.body.innerText));
+    const banner = await page.locator("#sheetRefusedBanner").innerText();
+    assert.match(banner, /already holds something: ?A1 · Room · onemore!/);
+    await settled(page);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "onemore");
+    assert.equal(await page.locator("#grid-cell-r2-c3").innerText(), "two");
+    assert.deepEqual(downloads, []);
+
+    // The user goes on in the name box while the answer is on its way, and stays there.
+    await enter("A1", "?", ["name"]);
+    await page.locator("#sheetRefusedCount").filter({ hasText: "2" }).waitFor();
+    await settled(page);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "sheetNameBox");
+    assert.equal(await page.locator("#sheetNameBox").inputValue(), "B2");
+    await page.keyboard.press("Enter");
+    await page.locator('#jadawelWorkspace[data-sheet-active="B2"]').waitFor();
+    assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "onemore");
+    // Both entries are kept, the older one first.
+    await page.locator("#sheetDismissRefused").click();
+    await page.locator("#sheetRefusedText").filter({ hasText: "onemore?" }).waitFor();
+    assert.equal(await page.locator("#sheetRefusedCount").innerText(), "");
+    await page.locator("#sheetDismissRefused").click();
+    await page.locator("#sheetRefusedBanner").waitFor({ state: "detached" });
+
+    // The browser asks before the page is left as long as such an entry waits, also when
+    // nothing in the file was changed.
+    const warns = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    await closeDoc(page, true);
+    await openSheet(page, "rtl-frozen.xlsx", XLSX_MIME, rtlFrozenXlsx);
+    await settled(page);
+    assert.equal(await warns(), false);
+    await enter("A2", "5", ["name"]);
+    // Still on its way to the worker.
+    assert.equal(await warns(), true);
+    await page.locator("#sheetRefusedText").filter({ hasText: "205" }).waitFor();
+    await settled(page);
+    assert.equal(await warns(), true);
+    await page.locator("#sheetDismissRefused").click();
+    await page.waitForFunction(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " Jadawel: columns and rows make room for what is typed, also after a crash, and undo takes it back", async (t) => {
     const { state, origin } = await serve(t);
     // Well after the edits and the first save. The test checks that it did not come sooner.

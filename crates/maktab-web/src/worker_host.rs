@@ -373,6 +373,16 @@ fn forget_outline(document: &web_sys::Document, node: &web_sys::Element) {
     }
 }
 
+/// Give `canvas` room for `w` by `h` pixels. Another size also clears it.
+fn fit_canvas(canvas: &HtmlCanvasElement, w: u32, h: u32) {
+    if canvas.width() != w {
+        canvas.set_width(w);
+    }
+    if canvas.height() != h {
+        canvas.set_height(h);
+    }
+}
+
 /// Project a bounded patch as text nodes. Nothing from a worker is parsed as markup.
 /// `whole` says that the patch describes the whole document: what it does not name is gone.
 fn project(patch: &Patch, whole: bool) {
@@ -1536,11 +1546,9 @@ impl EngineHost {
             }
             (w, h, ratio)
         };
-        if canvas.width() != w {
-            canvas.set_width(w);
-        }
-        if canvas.height() != h {
-            canvas.set_height(h);
+        // A slide is as large as its picture, and only that sets its canvas.
+        if engine != Some(WebEngine::Shara2e7) {
+            fit_canvas(&canvas, w, h);
         }
         let (scroll, scene) = {
             let inner = self.0.borrow();
@@ -1775,6 +1783,15 @@ impl EngineHost {
                         consumed = true;
                         match canvas() {
                             Some(canvas) => {
+                                // The canvas may have the size of another picture, and
+                                // this one would be drawn into a part of it.
+                                let view = {
+                                    let inner = self.0.borrow();
+                                    inner.supervisor.as_ref().and_then(|s| s.viewport())
+                                };
+                                if let Some(view) = view {
+                                    fit_canvas(&canvas, view.w, view.h);
+                                }
                                 // A frame whose pixels do not match its own header
                                 // came from a broken worker.
                                 let drawn = compositor::draw(&canvas, &frame, payload, dx, dy);

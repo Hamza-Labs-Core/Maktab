@@ -882,7 +882,9 @@ impl Drawn<'_> {
         page: u32,
     ) -> Option<Chosen> {
         let (anchor, focus) = selection;
-        let now = self.stand(&focus)?;
+        let Some(now) = self.stand(&focus) else {
+            return self.leave(&focus, motion);
+        };
         let chosen = anchor.key() != focus.key();
         let finish = |spot: Spot<Row>, trail: Trail| {
             let focus = self.place(spot)?;
@@ -1025,6 +1027,53 @@ impl Drawn<'_> {
         }
     }
 
+    /// From a paragraph that could not be laid out: to the start of the text after it, or
+    /// the end of the text before it.
+    fn leave(&self, from: &Place, motion: Motion) -> Option<Chosen> {
+        let paragraph = paragraph_at(self.doc, from.block, from.cell)?;
+        let rtl = paragraph_rtl(paragraph, &paragraph_text(paragraph));
+        let on = match motion {
+            Motion::Left | Motion::WordLeft | Motion::LineLeft => rtl,
+            Motion::Right | Motion::WordRight | Motion::LineRight => !rtl,
+            Motion::WordOn
+            | Motion::Down
+            | Motion::PageDown
+            | Motion::LineEnd
+            | Motion::End
+            | Motion::NextCell => true,
+            Motion::WordBack
+            | Motion::Up
+            | Motion::PageUp
+            | Motion::LineStart
+            | Motion::Start
+            | Motion::PreviousCell => false,
+        };
+        let here = (from.block, from.cell);
+        let beside = |on: bool| {
+            let pages = 0..self.layout.pages().len();
+            let rows = pages.flat_map(|page| {
+                let lines = self.layout.page_lines(page).iter().enumerate();
+                lines.map(move |(line, src)| (src, (page, line)))
+            });
+            let rows = rows
+                .filter(|(src, _)| self.within.takes(src))
+                .map(|(src, row)| {
+                    let start = self.line(src).line.range.start;
+                    ((src.block, in_cell(src)), start, row)
+                });
+            if on {
+                rows.filter(|(at, ..)| *at > here).min()
+            } else {
+                rows.filter(|(at, ..)| *at < here).max()
+            }
+        };
+        let (row, after) = match beside(on) {
+            Some((.., row)) => (row, on),
+            None => (beside(!on)?.2, !on),
+        };
+        Some(Chosen::at(self.place(self.edge(row, !after))?))
+    }
+
     /// The rules do not know where the mark of an item without text ends.
     fn after_mark(&self, spot: Spot<Row>) -> Spot<Row> {
         let mut letters = 0..self.letters(spot.row);
@@ -1122,8 +1171,10 @@ impl Open {
             // Too long to edit. It is still read and painted.
             return Err(WebErrorCode::Limit);
         }
-        let spot = drawn.stand(focus).ok_or(WebErrorCode::Conflict)?;
-        let caret = drawn.caret(spot).ok_or(WebErrorCode::Conflict)?;
+        // The paragraph is there, but could not be laid out. That is not the same as one that
+        // is gone, for which the shell looks for another place.
+        let spot = drawn.stand(focus).ok_or(WebErrorCode::Limit)?;
+        let caret = drawn.caret(spot).ok_or(WebErrorCode::Limit)?;
         let (from, to) = if anchor.key() <= focus.key() {
             (anchor, focus)
         } else {

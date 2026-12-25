@@ -216,6 +216,28 @@ fn a_trap_before_acknowledgement_keeps_the_edit_as_a_pending_draft() {
 }
 
 #[test]
+fn drafts_recovered_while_the_new_worker_starts_are_sent_once_it_is_ready() {
+    let mut rig = Rig::ready();
+    rig.hold = true;
+    rig.edit(insert(0, "draft"));
+    rig.hold = false;
+    rig.held.clear();
+
+    let restart = rig.sup.fault(rig.sup.generation(), Fault::WorkerError);
+    assert_ne!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.drafts().len(), 1);
+    // The user presses "Recover edits" at once.
+    let recover = rig.sup.retry_drafts();
+    assert!(rig.sup.drafts().is_empty());
+    rig.run(restart);
+    rig.run(recover);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.rev(), 1);
+    assert_eq!(rig.dispatcher().rev(), 1);
+    assert_eq!(rig.sup.journal().len(), 1);
+}
+
+#[test]
 fn an_ambiguous_acknowledgement_is_never_applied_twice() {
     let mut rig = Rig::ready();
     rig.drop_replies = true;
@@ -2467,4 +2489,10 @@ fn a_long_text_gives_the_worker_more_time_until_it_is_drawn() {
     rig.edit(insert(0, &"x".repeat(100 * 1024)));
     rig.edit(insert(0, "a"));
     assert_eq!(rig.watches.last().unwrap().2, EDIT_WATCHDOG_MS);
+    // An undo or redo may put all of the long text in again.
+    rig.edit(Command::Doc(maktab_protocol::web::frame::DocEdit::Redo));
+    assert_eq!(
+        rig.watches.last().unwrap().2,
+        EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB
+    );
 }

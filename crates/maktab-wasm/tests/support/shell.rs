@@ -54,6 +54,10 @@ pub struct Shell<E: EngineSession, S> {
     pub hold: bool,
     /// The pictures of slides that were shown: which slide, a small one or not, how wide.
     pub pictures: Vec<(u64, bool, u32)>,
+    /// How often a part of the window was drawn, in the size of the window.
+    pub windows: usize,
+    /// How many pictures there were each time a text that was left was called drawn.
+    pub text_drawn: Vec<usize>,
     /// What the shell was told a save would lose.
     pub losses: Vec<String>,
     /// Edits the worker of now was given, replayed ones too.
@@ -78,6 +82,8 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
             mail: VecDeque::new(),
             hold: false,
             pictures: Vec::new(),
+            windows: 0,
+            text_drawn: Vec::new(),
             losses: Vec::new(),
             applied: 0,
         };
@@ -134,6 +140,8 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                     thumbnail,
                     frame,
                 } => self.pictures.push((slide, thumbnail, frame.w)),
+                HostAction::Draw { .. } => self.windows += 1,
+                HostAction::SceneTextDrawn => self.text_drawn.push(self.pictures.len()),
                 HostAction::SceneLosses { losses, .. } => self.losses.push(losses),
                 HostAction::Status(EngineStatus::Recovering) => {
                     let held = !self.sup.drafts().is_empty();

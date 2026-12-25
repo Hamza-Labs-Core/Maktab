@@ -1645,7 +1645,7 @@ impl EngineSession for NososAdapter {
             };
             caret = Some([px(b.x + x), top + px(b.y), 1, px(b.h).max(1)]);
         }
-        let bounds = bounds.ok_or(WebErrorCode::Conflict)?;
+        let bounds = bounds.ok_or(WebErrorCode::Limit)?;
         let caret = caret.unwrap_or([bounds[0], bounds[1], 1, bounds[3]]);
         let narrow = |rect: [i64; 4]| rect.map(|v| v.clamp(0, i64::from(i32::MAX)) as i32);
         Ok(Caret {

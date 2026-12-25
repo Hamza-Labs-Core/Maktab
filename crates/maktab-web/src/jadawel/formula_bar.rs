@@ -35,7 +35,13 @@ pub enum EditBase {
     /// The cell's contents are not known yet. The draft goes after them, without their
     /// last `trim` characters. `stuck` is set by a key that cannot be applied to text that
     /// is not there: the draft then stays open until the user has seen the result.
-    Pending { trim: usize, stuck: bool },
+    /// `placed` says that it is stuck only because the caret was put somewhere in that text.
+    /// In an empty cell there is only one place, so the draft can be entered after all.
+    Pending {
+        trim: usize,
+        stuck: bool,
+        placed: bool,
+    },
 }
 
 /// A finished entry, for whichever cell is active when its turn comes.
@@ -44,6 +50,8 @@ pub struct Entry {
     text: String,
     /// Put the text after the cell's contents, without their last characters.
     after_contents: Option<usize>,
+    /// If the cell turns out to hold something, the user has to see the result first.
+    unseen: bool,
     untouched: bool,
     pub move_row: i32,
     pub move_col: i32,
@@ -57,6 +65,19 @@ impl Entry {
 
     pub fn needs_contents(&self) -> bool {
         self.after_contents.is_some() && !self.untouched
+    }
+
+    /// The whole text, if the user has to see it before it is entered in a cell that
+    /// holds `contents`.
+    pub fn to_show_first(&self, contents: &str) -> Option<String> {
+        (self.unseen && !self.untouched && !contents.is_empty()).then(|| self.after(contents))
+    }
+
+    fn after(&self, contents: &str) -> String {
+        let kept = self
+            .after_contents
+            .map_or("", |trim| trimmed(contents, trim));
+        format!("{kept}{}", self.text)
     }
 }
 
@@ -170,7 +191,11 @@ impl FormulaBarState {
         self.draft.clear();
         self.editing = true;
         self.inline_open = inline;
-        self.base = EditBase::Pending { trim: 0, stuck };
+        self.base = EditBase::Pending {
+            trim: 0,
+            stuck,
+            placed: stuck,
+        };
         self.untouched = true;
     }
 
@@ -195,6 +220,13 @@ impl FormulaBarState {
             || !self.untouched && matches!(self.base, EditBase::Pending { stuck: true, .. })
     }
 
+    /// `Enter` and `Tab` can take the draft now. If the cell turns out to hold something,
+    /// the draft is shown again and not entered.
+    pub fn can_enter(&self) -> bool {
+        !self.is_unfinishable()
+            || !self.composing && matches!(self.base, EditBase::Pending { placed: true, .. })
+    }
+
     /// Whether closing the editor now would lose something the user typed.
     pub fn is_changed(&self) -> bool {
         self.composing
@@ -208,7 +240,7 @@ impl FormulaBarState {
 
     /// Close the editor and take its entry.
     pub fn finish(&mut self, move_row: i32, move_col: i32) -> Option<Entry> {
-        if !self.editing || self.is_unfinishable() {
+        if !self.editing || !self.can_enter() {
             return None;
         }
         let entry = Entry {
@@ -216,6 +248,7 @@ impl FormulaBarState {
             // comparing against the pre-navigation cell's committed value; any no-op
             // equality skip runs in `take_entry` once the destination cell is resolved.
             untouched: self.untouched,
+            unseen: matches!(self.base, EditBase::Pending { placed: true, .. }),
             after_contents: match self.base {
                 EditBase::Pending { trim, .. } => Some(trim),
                 EditBase::Whole => None,
@@ -234,10 +267,7 @@ impl FormulaBarState {
         if entry.untouched {
             return None;
         }
-        let raw = match entry.after_contents {
-            Some(trim) => format!("{}{}", trimmed(&self.committed_raw, trim), entry.text),
-            None => entry.text,
-        };
+        let raw = entry.after(&self.committed_raw);
         if self.loaded && raw == self.committed_raw {
             return None;
         }
