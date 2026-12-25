@@ -243,6 +243,7 @@ impl JadawelSession {
                 sel_focus_row: 0,
                 sel_focus_col: 0,
                 dark: false,
+                arabic: false,
                 nav_epoch: 1,
                 nav_seq: 0,
             },
@@ -859,6 +860,7 @@ impl EngineSession for JadawelSession {
         // Match Jadawel's desktop selection without changing workbook styles.
         let dark = self.active_viewport.dark;
         let theme = RenderTheme {
+            arabic: self.active_viewport.arabic,
             header_selected_bg: if dark {
                 Color::rgb(23, 57, 49)
             } else {

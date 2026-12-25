@@ -215,7 +215,8 @@ pub fn announce_recalc_status(locale: Locale, status: RecalcStatus) -> String {
 pub fn sheet_save_refusal(s: &LocaleStrings, code: WebErrorCode) -> String {
     match code {
         WebErrorCode::UnsafeExport | WebErrorCode::Permission => s.sheet_export_refused.clone(),
-        // The engine writes a file with everything in it, or none.
+        // The engine refuses when it cannot keep the opened file whole. Macros in a file named
+        // .xlsx and a digital signature are left out without a word, see issue 149.
         WebErrorCode::Limit | WebErrorCode::Unsupported => s.sheet_save_refused.clone(),
         _ => s.save_failed.clone(),
     }

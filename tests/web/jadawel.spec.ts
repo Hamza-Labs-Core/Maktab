@@ -623,11 +623,14 @@ for (const engine of [chromium, firefox, webkit]) {
     state.memory = true;
     const browser = await engine.launch();
     t.after(() => browser.close());
-    for (const [what, large] of [
-      ["within the 128 MiB of before", { pictures: 2, side: 2800, level: 0, sheets: 2, filling: 30 * MIB }],
-      ["close to the 256 MiB of now", { pictures: 4, side: 2800, level: 0, sheets: 4, filling: 30 * MIB }],
-      ["the largest picture that is drawn", { pictures: 1, side: 4000, level: 1, sheets: 1, filling: 0 }],
-      ["a picture with more pixels than the web draws", { pictures: 1, side: 8000, level: 1, sheets: 1, filling: 0 }],
+    // The frame of a picture that is not drawn says why, in the language of the page.
+    const pixels = (page: Page) =>
+      page.evaluate(() => (document.querySelector("#engineCanvas") as HTMLCanvasElement).toDataURL());
+    for (const [what, large, inFrame] of [
+      ["within the 128 MiB of before", { pictures: 2, side: 2800, level: 0, sheets: 2, filling: 30 * MIB }, null],
+      ["close to the 256 MiB of now", { pictures: 4, side: 2800, level: 0, sheets: 4, filling: 30 * MIB }, null],
+      ["the largest picture that is drawn", { pictures: 1, side: 4000, level: 1, sheets: 1, filling: 0 }, false],
+      ["a picture with more pixels than the web draws", { pictures: 1, side: 8000, level: 1, sheets: 1, filling: 0 }, true],
     ] as const) {
       const { file, unpacked } = buildLargeXlsx(large);
       const { context, page, errors } = await openApp(browser, origin);
@@ -645,6 +648,12 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.keyboard.press("Enter");
       await settled(page);
       assert.equal(await page.locator("#grid-cell-r1-c0").innerText(), "7");
+      if (inFrame !== null) {
+        const english = await pixels(page);
+        await setLang(page, "ar");
+        await settled(page);
+        assert.equal((await pixels(page)) !== english, inFrame, `${what}: the text in the frame`);
+      }
       assert.deepEqual(errors, []);
       await context.close();
     }

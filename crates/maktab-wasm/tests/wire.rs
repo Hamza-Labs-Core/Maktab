@@ -1244,6 +1244,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
         sel_focus_row: 2,
         sel_focus_col: 1,
         dark: false,
+        arabic: true,
         nav_epoch: 2,
         nav_seq: 7,
     };
