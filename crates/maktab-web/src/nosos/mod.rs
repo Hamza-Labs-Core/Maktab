@@ -273,9 +273,21 @@ mod wired {
         }
     }
 
-    /// Binds one [`RichDocument`] to the engine host and the overlay element.
+    /// Binds one [`RichDocument`] to the engine host and the overlay element. It holds only
+    /// where its parts are: every closure that uses it has a copy of it, and the code that
+    /// makes the copy.
     #[derive(Clone, Copy)]
-    pub struct RichEditor {
+    pub struct RichEditor(&'static RichParts);
+
+    impl std::ops::Deref for RichEditor {
+        type Target = RichParts;
+
+        fn deref(&self) -> &RichParts {
+            self.0
+        }
+    }
+
+    pub struct RichParts {
         doc: StoredValue<RichDocument, LocalStorage>,
         host: StoredValue<EngineHost, LocalStorage>,
         area: NodeRef<Textarea>,
@@ -310,11 +322,12 @@ mod wired {
     }
 
     impl RichEditor {
+        /// The page has one, and keeps it for as long as it is open.
         pub fn new(host: StoredValue<EngineHost, LocalStorage>) -> Self {
             // Nothing is asked of the engine before its worker is ready.
             let mut doc = RichDocument::new();
             doc.suspend();
-            Self {
+            Self(Box::leak(Box::new(RichParts {
                 doc: StoredValue::new_local(doc),
                 host,
                 area: NodeRef::new(),
@@ -335,7 +348,7 @@ mod wired {
                 notice: RwSignal::new(None),
                 pressed: RwSignal::new(0),
                 said: RwSignal::new(String::new()),
-            }
+            })))
         }
 
         /// What the toolbar shows follows the selection.
