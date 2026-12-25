@@ -710,7 +710,7 @@ impl Moved {
         if let Some(part) = newer().find(|part| is_same(part.was, hold)) {
             return part.now.map(|now| (now, true));
         }
-        let last = newer().last();
+        let last = newer().next_back();
         let is_moved =
             last.is_some_and(|part| part.was.handle == hold.handle && part.now.is_some());
         Some((hold, is_moved))
