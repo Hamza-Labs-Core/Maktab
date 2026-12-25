@@ -4,8 +4,11 @@ use super::*;
 use maktab_protocol::web::line::{LineEnd, LinePart, LineParts, NEAR_PARTS};
 use maktab_web::rosoom::line::{LineHandle, LineKey};
 
+/// A name, the style in the file and the bends.
+type LineKind = (&'static str, &'static str, &'static [(i32, i32)]);
+
 /// Every way a connector can run, with bends made by hand and without.
-const LINES: [(&str, &str, &[(i32, i32)]); 9] = [
+const LINES: [LineKind; 9] = [
     ("straight", "html=1;", &[]),
     ("straight, bent", "html=1;", &[(120, 100), (170, 110)]),
     ("rounded", "rounded=1;html=1;", &[(120, 100), (170, 110)]),

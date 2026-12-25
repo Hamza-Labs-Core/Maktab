@@ -836,6 +836,7 @@ fn worker_sources_respect_the_platform_guardrails() {
         root.join("src").join("rosoom.rs"),
         root.join("src").join("rosoom_fit.rs"),
         root.join("src").join("rosoom_look.rs"),
+        root.join("src").join("rosoom_line.rs"),
     ];
     let shara2e7_dir = root.join("src").join("shara2e7");
     for (path, text) in &source_files {
