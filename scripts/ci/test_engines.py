@@ -216,11 +216,12 @@ class Updates(unittest.TestCase):
         self.assertEqual(len(self.prs), 1)
 
     def test_other_files_that_name_the_commit_move_along(self):
+        self.nosos_files()
         self.releases["Nosos"] = ("v0.1.2", NEW)
         self.update("Nosos")
         branch = "automation/engine-nosos"
         self.assertEqual(self.git(self.origin, "show", f"{branch}:fetch.sh"), f"nosos={NEW}")
-        self.assertEqual(self.git(self.origin, "diff", "--name-only", "main", branch).split(), ["Cargo.toml", "fetch.sh"])
+        self.assertEqual(self.git(self.origin, "diff", "--name-only", "main", branch).split(), ["Cargo.toml", "fetch.sh", PACK])
 
     def test_the_pull_request_of_a_fork_is_left_alone(self):
         for state in ("open", "closed", "merged"):
@@ -480,6 +481,12 @@ class Updates(unittest.TestCase):
         self.releases["Nosos"] = ("v0.1.2", NEW)
         self.on_main(PACK, lambda text: text.replace("sha256:", "checksum:"))
         self.refuses("names no fonts")
+
+    def test_one_font_whose_checksum_cannot_be_read_moves_nothing(self):
+        self.nosos_files()
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.on_main(PACK, lambda text: text.replace("sha256:", "checksum:", 1))
+        self.refuses("names a font without a checksum")
 
     def test_a_nosos_without_maktab_kit_moves_nothing_where_the_web_uses_it(self):
         self.nosos_files(kit="e" * 40)

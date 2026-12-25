@@ -119,6 +119,8 @@ def move(app: str, commit: str, sums: dict[str, str], kit: str) -> None:
         faces = [face[1] for face in FACE.findall(text.decode())]
         if not faces:
             raise Problem(f"{PACK} names no fonts, so their checksums cannot move")
+        if len(faces) != text.count(b'.ttf"'):
+            raise Problem(f"{PACK} names a font without a checksum that can move")
         if gone := [face for face in faces if face not in sums]:
             raise Problem(f"Nosos {commit[:8]} has no {', '.join(gone)}, which {PACK} asks for")
         texts[pack] = FACE.sub(lambda face: face[1] + sums[face[2]] + face[4], text.decode()).encode()
