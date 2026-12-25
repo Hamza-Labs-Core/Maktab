@@ -7,6 +7,7 @@ pub(crate) use maktab_protocol::web::frame::{
     MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 pub(crate) use maktab_protocol::web::pack::{hex, FaceFamily, PackId, PackRef};
+pub(crate) use maktab_protocol::web::scene::RedrawnArea;
 pub(crate) use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 pub(crate) use maktab_wasm::adapter::TestAdapter;
 pub(crate) use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -81,6 +82,8 @@ pub(crate) struct Rig {
     pub(crate) sharp: Vec<(FrameMeta, i32, i32, bool)>,
     /// The shell cannot draw them.
     pub(crate) fail_sharp: bool,
+    /// What was drawn into the sharp picture on screen.
+    pub(crate) patched: Vec<Vec<RedrawnArea>>,
     /// How often the shell was told to ask for a sharp picture in a while.
     pub(crate) rests: usize,
     pub(crate) discarded: usize,
@@ -142,6 +145,7 @@ impl Rig {
             drawn: Vec::new(),
             sharp: Vec::new(),
             fail_sharp: false,
+            patched: Vec::new(),
             rests: 0,
             discarded: 0,
             rejected: Vec::new(),
@@ -246,9 +250,17 @@ impl Rig {
                 } => {
                     assert!(payload.take().is_some(), "a frame is drawn exactly once");
                     if self.fail_sharp {
-                        self.sup.drop_sharp(true);
+                        queue.extend(self.sup.drop_sharp(true));
                     } else {
                         self.sharp.push((frame, dx, dy, last));
+                    }
+                }
+                HostAction::PatchSharp { areas, .. } => {
+                    assert!(payload.take().is_some(), "a frame is drawn exactly once");
+                    if self.fail_sharp {
+                        queue.extend(self.sup.drop_sharp(true));
+                    } else {
+                        self.patched.push(areas);
                     }
                 }
                 HostAction::Sharpen { .. } => self.rests += 1,
@@ -329,6 +341,7 @@ impl Rig {
             Request::Scene(
                 maktab_protocol::web::scene::SceneRequest::RenderSlide { .. }
                     | maktab_protocol::web::scene::SceneRequest::RenderTile { .. }
+                    | maktab_protocol::web::scene::SceneRequest::Redraw(_)
             )
         );
         if (paint || slide) && self.refuse_pictures {

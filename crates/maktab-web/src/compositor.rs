@@ -260,13 +260,14 @@ pub fn plan_tiles(view: Viewport, max_px: u32) -> Vec<Viewport> {
 #[cfg(target_arch = "wasm32")]
 pub use dom::{
     dispose, draw, draw_and_retain, draw_cached, draw_rgba_letterboxed, draw_sharp,
-    draw_to_canvases, resize_keeping, supports_bitmap, CachedTile,
+    draw_to_canvases, keep_sharp, patch_sharp, resize_keeping, supports_bitmap, CachedTile,
 };
 
 #[cfg(target_arch = "wasm32")]
 mod dom {
     use js_sys::{ArrayBuffer, Reflect, Uint8Array};
     use maktab_protocol::web::frame::{FrameMeta, PixelMode};
+    use maktab_protocol::web::scene::RedrawnArea;
     use maktab_protocol::web::WebErrorCode;
     use wasm_bindgen::{Clamped, JsCast, JsValue};
     use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, ImageData};
@@ -545,6 +546,79 @@ mod dom {
             }
         }
         draw(canvas, frame, payload, dx, dy)
+    }
+
+    /// Put `areas` of `payload` in the sharp picture, in one step. The others stay as they are.
+    pub fn patch_sharp(
+        canvas: &HtmlCanvasElement,
+        frame: &FrameMeta,
+        areas: &[RedrawnArea],
+        payload: &JsValue,
+    ) -> Result<(), WebErrorCode> {
+        let context = context_2d(canvas).ok_or(WebErrorCode::Unsupported);
+        let image = match frame.mode {
+            PixelMode::Bitmap => None,
+            PixelMode::StraightRgba8 => {
+                let buffer = payload.dyn_ref::<ArrayBuffer>();
+                let bytes = Uint8Array::new(buffer.ok_or(WebErrorCode::BadFrame)?).to_vec();
+                let bytes = Clamped(bytes.as_slice());
+                let image = ImageData::new_with_u8_clamped_array_and_sh(bytes, frame.w, frame.h);
+                Some(image.map_err(|_| WebErrorCode::BadFrame)?)
+            }
+        };
+        let patched = context.and_then(|context| {
+            for area in areas {
+                let [x, y, w, h] = [area.x, area.y, area.w, area.h].map(f64::from);
+                let (from_x, from_y) = (f64::from(area.from.0), f64::from(area.from.1));
+                let drawn = if let Some(image) = &image {
+                    context
+                        .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
+                            image,
+                            x - from_x,
+                            y - from_y,
+                            from_x,
+                            from_y,
+                            w,
+                            h,
+                        )
+                } else {
+                    let bitmap = payload.dyn_ref::<ImageBitmap>();
+                    let bitmap = bitmap.ok_or(WebErrorCode::BadFrame)?;
+                    // Pixel for pixel: a browser must not mix in what is beside the area.
+                    context.set_image_smoothing_enabled(false);
+                    context.clear_rect(x, y, w, h);
+                    context.draw_image_with_image_bitmap_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                        bitmap, from_x, from_y, w, h, x, y, w, h,
+                    )
+                };
+                drawn.map_err(|_| WebErrorCode::Unsupported)?;
+            }
+            Ok(())
+        });
+        dispose(payload);
+        patched
+    }
+
+    /// What the sharp picture shows goes on the usual canvas under it, a little softer.
+    pub fn keep_sharp(sharp: &HtmlCanvasElement, usual: &HtmlCanvasElement) {
+        let (from, to) = (
+            sharp.get_bounding_client_rect(),
+            usual.get_bounding_client_rect(),
+        );
+        let Some(context) = context_2d(usual).filter(|_| from.width() > 0.0 && to.width() > 0.0)
+        else {
+            return;
+        };
+        let (w, h) = (f64::from(usual.width()), f64::from(usual.height()));
+        let (across, down) = (w / to.width(), h / to.height());
+        context.clear_rect(0.0, 0.0, w, h);
+        let _ = context.draw_image_with_html_canvas_element_and_dw_and_dh(
+            sharp,
+            (from.left() - to.left()) * across,
+            (from.top() - to.top()) * down,
+            from.width() * across,
+            from.height() * down,
+        );
     }
 
     /// Draw a full slide or thumbnail frame to zero or more canvases, resizing each canvas

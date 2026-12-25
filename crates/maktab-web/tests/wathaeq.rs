@@ -255,6 +255,7 @@ impl PdfRig {
                     | HostAction::SceneBoldFace(_)
                     | HostAction::Sharpen { .. }
                     | HostAction::DrawSharp { .. }
+                    | HostAction::PatchSharp { .. }
                     | HostAction::DrawSlideFrame { .. } => {}
                 }
             }

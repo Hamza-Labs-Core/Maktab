@@ -3173,3 +3173,215 @@ fn a_sharp_picture_whose_canvas_is_given_back_is_drawn_anew() {
     sharpen(&mut rig);
     is_one_sharp_picture(&rig);
 }
+
+/// A diagram that rests, with its sharp picture on screen.
+fn sharp_diagram() -> Rig {
+    let mut rig = resting_diagram();
+    sharpen(&mut rig);
+    is_one_sharp_picture(&rig);
+    assert!(!rig.sup.usual_is_old());
+    rig
+}
+
+/// The sharp pictures that were asked for: on which each builds, its own number, and
+/// whether it is of a drag.
+fn redraws(rig: &Rig) -> Vec<(u32, u32, bool)> {
+    let asked = rig.posts.iter().filter_map(|(request, _)| match request {
+        Request::Scene(SceneRequest::Redraw(ask)) => {
+            Some((ask.base, ask.picture, ask.trial.is_some()))
+        }
+        _ => None,
+    });
+    asked.collect()
+}
+
+fn dragged_by(x: f32) -> Option<maktab_protocol::web::scene::SceneTrial> {
+    use maktab_protocol::web::scene::{SceneDelta, SceneTrial};
+    Some(SceneTrial::Edit(SceneOp::Move {
+        target: SceneTarget::Node { page: 0, node: 1 },
+        delta: SceneDelta::new(x, 10.0).unwrap(),
+    }))
+}
+
+/// Edits and drags are drawn into the sharp picture, one on top of the other. The usual one
+/// is not drawn for them, and there is no softer picture in between.
+#[test]
+fn what_changes_in_a_sharp_picture_is_drawn_into_it() {
+    let mut rig = sharp_diagram();
+    let (drawn, rests) = (rig.drawn.len(), rig.rests);
+    rig.edit(insert(0, "a"));
+    rig.edit(insert(1, "b"));
+    assert_eq!(redraws(&rig), [(1, 2, false), (2, 3, false)]);
+    for x in [20.0, 30.0] {
+        let actions = rig.sup.scene_try(dragged_by(x));
+        rig.run(actions);
+    }
+    let actions = rig.sup.scene_try(None);
+    rig.run(actions);
+    let asked = redraws(&rig);
+    assert_eq!(asked[2..], [(3, 4, true), (4, 5, true), (5, 6, false)]);
+    assert_eq!(rig.patched.len(), 5);
+    assert!(rig.patched.iter().all(|areas| areas.len() == 1));
+    assert!(rig.sup.usual_is_old());
+    assert_eq!((rig.drawn.len(), rig.rests), (drawn, rests));
+    // It is as sharp as it gets.
+    let posts = rig.posts.len();
+    sharpen(&mut rig);
+    assert_eq!((rig.posts.len(), rig.discarded), (posts, 0));
+}
+
+/// Of the steps of a drag only the newest waits. One that comes too late is not shown, and
+/// the next one builds on what is on screen.
+#[test]
+fn a_late_step_of_a_drag_is_left_out_of_a_sharp_picture() {
+    let mut rig = sharp_diagram();
+    rig.hold = true;
+    for x in [20.0, 30.0, 40.0] {
+        let actions = rig.sup.scene_try(dragged_by(x));
+        rig.run(actions);
+    }
+    assert_eq!(rig.held.len(), 1, "the others wait");
+    rig.release();
+    assert_eq!(redraws(&rig), [(1, 2, true), (2, 3, true)]);
+    let newest = rig
+        .posts
+        .iter()
+        .rev()
+        .find_map(|(request, _)| match request {
+            Request::Scene(SceneRequest::Redraw(ask)) => Some(ask.trial.as_deref().cloned()),
+            _ => None,
+        });
+    assert_eq!(newest, Some(dragged_by(40.0)));
+
+    // It is given up while a step is on its way.
+    rig.hold = true;
+    let actions = rig.sup.scene_try(dragged_by(50.0));
+    rig.run(actions);
+    let actions = rig.sup.scene_try(None);
+    rig.run(actions);
+    let discarded = rig.discarded;
+    rig.release();
+    assert_eq!(rig.discarded, discarded + 1);
+    assert_eq!(redraws(&rig)[2..], [(3, 4, true), (3, 5, false)]);
+    assert!(rig.sup.is_idle() && !rig.sup.is_painting());
+}
+
+/// The usual picture comes when the sharp one is not enough: the worker cannot draw into it,
+/// the shell cannot, it was given back or has another place. Then it gets sharp again.
+#[test]
+fn a_sharp_picture_that_cannot_be_kept_gives_way_to_the_usual_one() {
+    type Loss<'a> = &'a dyn Fn(&mut Rig);
+    let forgotten = |rig: &mut Rig| {
+        rig.hold = true;
+        rig.edit(insert(0, "b"));
+        // The edit is answered, and the picture after it is not.
+        let Some(HostAction::Post {
+            generation, header, ..
+        }) = rig.held.pop_front()
+        else {
+            panic!("an edit is sent");
+        };
+        rig.deliver(generation, &header, None);
+        let asked = rig.held.drain(..).find_map(|action| {
+            let HostAction::Post { header, .. } = action else {
+                return None;
+            };
+            let request = Envelope::<Request>::decode(&header).unwrap();
+            matches!(request.body, Request::Scene(SceneRequest::Redraw(_))).then_some(request)
+        });
+        rig.hold = false;
+        let none = Reply::Scene(maktab_protocol::web::scene::SceneReply::Redrawn(None));
+        let reply = asked.unwrap().head().with(none).encode().unwrap();
+        let actions = rig.sup.reply(generation, &reply, Arrived::None);
+        rig.run(actions);
+    };
+    let losses: [(&str, Loss<'_>); 5] = [
+        ("the worker knows it no more", &forgotten),
+        ("the worker refuses", &|rig| {
+            // Once: the usual one is not refused.
+            rig.hold = true;
+            let actions = rig.sup.scene_try(dragged_by(20.0));
+            rig.run(actions);
+            let actions = rig.sup.scene_try(None);
+            rig.run(actions);
+            rig.refuse_pictures = true;
+            let Some(HostAction::Post {
+                generation, header, ..
+            }) = rig.held.pop_front()
+            else {
+                panic!("a picture is asked for");
+            };
+            rig.deliver(generation, &header, None);
+            rig.refuse_pictures = false;
+            rig.release();
+        }),
+        ("the shell cannot draw", &|rig| {
+            rig.fail_sharp = true;
+            rig.edit(insert(0, "b"));
+            rig.fail_sharp = false;
+        }),
+        ("a hidden tab", &|rig| {
+            let actions = rig.sup.set_visible(false);
+            rig.run(actions);
+            let posts = rig.posts.len();
+            let actions = rig.sup.drop_sharp(false);
+            rig.run(actions);
+            assert_eq!(rig.posts.len(), posts, "nobody sees it");
+            let actions = rig.sup.set_visible(true);
+            rig.run(actions);
+        }),
+        ("another place on the screen", &|rig| {
+            let at = Viewport {
+                x: 1,
+                ..view(3000, 1500)
+            };
+            let actions = rig.sup.set_sharp(Some(at));
+            rig.run(actions);
+            // The usual one has the same place as before.
+            let actions = rig.sup.set_viewport(view(320, 96));
+            rig.run(actions);
+        }),
+    ];
+    for (what, lose) in losses {
+        let mut rig = sharp_diagram();
+        rig.edit(insert(0, "a"));
+        assert!(rig.sup.usual_is_old(), "{what}");
+        rig.sharp.clear();
+        let (drawn, rests) = (rig.drawn.len(), rig.rests);
+        lose(&mut rig);
+        assert_eq!(rig.drawn.len(), drawn + 1, "{what}");
+        assert!(!rig.sup.usual_is_old() && !rig.sup.is_painting(), "{what}");
+        assert!(rig.rests > rests, "{what}");
+        sharpen(&mut rig);
+        is_one_sharp_picture(&rig);
+        // The next change is drawn into the new one.
+        let patched = rig.patched.len();
+        rig.edit(insert(0, "c"));
+        assert_eq!(rig.patched.len(), patched + 1, "{what}");
+        assert_eq!(rig.sup.stage(), Stage::Ready, "{what}");
+    }
+}
+
+/// A worker that does not finish in time over a sharp picture is started again, as often as
+/// before, and the usual picture has everything.
+#[test]
+fn a_change_that_hangs_in_a_sharp_picture_does_not_stop_the_editor() {
+    let mut rig = sharp_diagram();
+    rig.hold = true;
+    let actions = rig.sup.scene_try(dragged_by(20.0));
+    rig.run(actions);
+    let (generation, request, _) = *rig.watches.last().unwrap();
+    rig.edit(insert(0, "a"));
+    rig.held.clear();
+    rig.hold = false;
+    let drawn = rig.drawn.len();
+    let actions = rig.sup.timed_out(SESSION, generation, request);
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert!(rig.sup.drafts().is_empty() && rig.sup.is_idle());
+    assert_eq!(rig.sup.rev(), 1);
+    assert!(rig.drawn.len() > drawn && !rig.sup.usual_is_old());
+    // The restart it has for something else is still there.
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+}

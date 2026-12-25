@@ -472,9 +472,20 @@ fn fit_canvas(canvas: &HtmlCanvasElement, w: u32, h: u32) {
     }
 }
 
+/// Give back the memory of the sharp picture. With `keep` the canvas under it gets what is
+/// on it first.
+fn give_back(sharp: &HtmlCanvasElement, keep: bool) {
+    if let Some(usual) = canvas().filter(|_| keep && !sharp.hidden()) {
+        compositor::keep_sharp(sharp, &usual);
+    }
+    sharp.set_hidden(true);
+    fit_canvas(sharp, 0, 0);
+}
+
 /// The canvas for a sharp picture has this size and place, or none.
 /// It gets them with the first part, as they take much memory.
-fn place_sharp(size: Option<SharpSize>) {
+/// With `keep` the canvas under it gets what was on it first.
+fn place_sharp(size: Option<SharpSize>, keep: bool) {
     let Some(sharp) = canvas_by_id(SHARP_ID) else {
         return;
     };
@@ -485,8 +496,7 @@ fn place_sharp(size: Option<SharpSize>) {
         inset: (0.0, 0.0),
     });
     if (sharp.width(), sharp.height()) != (w, h) {
-        sharp.set_hidden(true);
-        fit_canvas(&sharp, 0, 0);
+        give_back(&sharp, keep);
     }
     for (side, px) in [
         ("width", f64::from(w)),
@@ -706,11 +716,13 @@ impl EngineHost {
             let visible = web_sys::window()
                 .and_then(|window| window.document())
                 .is_none_or(|document| !document.hidden());
-            if !visible {
-                host.drop_sharp(false);
-            }
             let actions = host.with_supervisor(|supervisor| supervisor.set_visible(visible));
             host.run(actions, None);
+            if !visible {
+                // What is drawn again for it is drawn when somebody sees it.
+                let actions = host.drop_sharp(false);
+                host.run(actions, None);
+            }
         });
         host.listen("resize", false, EngineHost::measure);
         host.watch_screen();
@@ -963,7 +975,7 @@ impl EngineHost {
             }
             inner.resize_scheduled = false;
         }
-        place_sharp(None);
+        place_sharp(None, false);
         self.run(actions, None);
         if engine != WebEngine::Wathaeq {
             self.observe_canvas();
@@ -1620,7 +1632,7 @@ impl EngineHost {
             inner.resize_scheduled = false;
         }
         clear_surface();
-        place_sharp(None);
+        place_sharp(None, false);
         self.place_picture();
         self.publish();
     }
@@ -2006,7 +2018,7 @@ impl EngineHost {
                 ratio,
                 most,
             );
-            place_sharp(size);
+            place_sharp(size, self.usual_is_old());
             // From where the usual one starts, which is rounded to its larger pixels. Nothing
             // moves when it gets sharp.
             let sharp = size.map(|size| {
@@ -2023,37 +2035,55 @@ impl EngineHost {
         Some(usual)
     }
 
+    /// Whether only the sharp picture shows the last changes.
+    fn usual_is_old(&self) -> bool {
+        let inner = self.0.borrow();
+        inner
+            .supervisor
+            .as_ref()
+            .is_some_and(WorkerSupervisor::usual_is_old)
+    }
+
     /// Give back the memory of the sharp picture until there is another one.
-    fn drop_sharp(&self, failed: bool) {
+    #[must_use]
+    fn drop_sharp(&self, failed: bool) -> Vec<HostAction> {
         if let Some(sharp) = canvas_by_id(SHARP_ID) {
-            sharp.set_hidden(true);
-            fit_canvas(&sharp, 0, 0);
+            give_back(&sharp, self.usual_is_old());
         }
-        if let Some(supervisor) = self.0.borrow_mut().supervisor.as_mut() {
-            supervisor.drop_sharp(failed);
-        }
+        self.with_supervisor(|supervisor| supervisor.drop_sharp(failed))
     }
 
     /// Draw a part of the sharp picture, and show it once it has all of them.
-    fn draw_sharp(&self, frame: &FrameMeta, payload: &JsValue, at: (i32, i32), last: bool) {
+    /// What is to be done after it comes after what waits already.
+    fn draw_sharp(
+        &self,
+        frame: &FrameMeta,
+        payload: &JsValue,
+        at: (i32, i32),
+        last: bool,
+    ) -> Vec<HostAction> {
         let of = {
             let inner = self.0.borrow();
             inner.supervisor.as_ref().and_then(WorkerSupervisor::sharp)
         };
         let (Some(sharp), Some(of)) = (canvas_by_id(SHARP_ID), of) else {
-            return compositor::dispose(payload);
+            compositor::dispose(payload);
+            return Vec::new();
         };
         // The one before may still be there, and nobody sees two of them mixed.
         sharp.set_hidden(true);
         let size = (of.w, of.h);
         match compositor::draw_sharp(&sharp, size, frame, payload, at.0, at.1) {
-            Ok(()) => return sharp.set_hidden(!last),
+            Ok(()) => {
+                sharp.set_hidden(!last);
+                return Vec::new();
+            }
             // The picture there is stays, or a smaller one takes its place.
             Err(WebErrorCode::Limit) => fit_canvas(&sharp, 0, 0),
             // Once says nothing about the next one.
             Err(_) => return self.drop_sharp(true),
         }
-        self.with_supervisor(|supervisor| supervisor.set_sharp(None));
+        let actions = self.with_supervisor(|supervisor| supervisor.set_sharp(None));
         {
             let mut inner = self.0.borrow_mut();
             inner.most_sharp = if inner.most_sharp > compositor::SMALL_SHARP_PX {
@@ -2063,6 +2093,7 @@ impl EngineHost {
             };
         }
         self.schedule_measure();
+        actions
     }
 
     /// Attach a `ResizeObserver` to the engine canvas so container or window resizes
@@ -2329,7 +2360,18 @@ impl EngineHost {
                 } => {
                     if let Some(payload) = payload.filter(|_| !consumed) {
                         consumed = true;
-                        self.draw_sharp(&frame, payload, (dx, dy), last);
+                        queue.extend(self.draw_sharp(&frame, payload, (dx, dy), last));
+                    }
+                }
+                HostAction::PatchSharp { frame, areas } => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        let patched = canvas_by_id(SHARP_ID)
+                            .map(|sharp| compositor::patch_sharp(&sharp, &frame, &areas, payload));
+                        if patched != Some(Ok(())) {
+                            compositor::dispose(payload);
+                            queue.extend(self.drop_sharp(true));
+                        }
                     }
                 }
                 HostAction::DrawPdfTile {
