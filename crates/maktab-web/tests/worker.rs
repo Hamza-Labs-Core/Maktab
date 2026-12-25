@@ -3083,6 +3083,26 @@ fn a_sharp_picture_that_cannot_be_drawn_is_given_up() {
     is_one_sharp_picture(&rig);
 }
 
+/// Like [`Rig::run`], but as between a page and its worker: what is sent together arrives
+/// together, and only then is the first of it answered. Answered at once, the release of a
+/// picture would overtake the saves sent with it, and the worker refuses what comes late.
+fn run_in_order(rig: &mut Rig, actions: Vec<HostAction>) {
+    rig.hold = true;
+    rig.run(actions);
+    while let Some(sent) = rig.held.pop_front() {
+        let HostAction::Post {
+            generation,
+            header,
+            attachment,
+        } = sent
+        else {
+            panic!("only what is sent is held: {sent:?}");
+        };
+        rig.deliver(generation, &header, attachment.as_deref());
+    }
+    rig.hold = false;
+}
+
 /// The worker fails over a part of a sharp picture while saves wait behind it. They had no
 /// part in that: the next worker gets each of them once and in their order.
 #[test]
@@ -3102,7 +3122,6 @@ fn a_save_behind_a_sharp_picture_is_made_all_the_same() {
             rig.run(save.unwrap());
         }
         rig.held.clear();
-        rig.hold = false;
         let posts = rig.posts.len();
         let actions = if crash {
             rig.sup.fault(generation, Fault::WorkerError)
@@ -3110,13 +3129,13 @@ fn a_save_behind_a_sharp_picture_is_made_all_the_same() {
             rig.sup.timed_out(SESSION, generation, part)
         };
         assert!(rig.sup.is_saving());
-        rig.run(actions);
+        run_in_order(&mut rig, actions);
         assert_eq!(rig.sup.stage(), Stage::Ready);
         if asks {
             // The user is asked about one after the other, and wants both.
             for format in FORMATS {
                 let save = rig.sup.export_when_idle(format).unwrap();
-                rig.run(save);
+                run_in_order(&mut rig, save);
             }
         }
 
