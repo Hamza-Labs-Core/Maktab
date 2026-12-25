@@ -166,14 +166,23 @@ async function isOnTheScreen(page: Page) {
   assert.equal(seen.other, 0, `pixels of the screen that are not the ones of the canvas: ${JSON.stringify({ ...seen, ...spot })}`);
 }
 
-type Times = { parts: number[]; ends: number[]; edits: number[]; drawn: number[]; middle: number };
+type Times = { parts: number[]; ends: number[]; edits: number[]; drawn: number[]; patched: number[]; middle: number };
 
-/** Writes down how long an edit, each part and a whole sharp picture take, and an edit that
- * is made while the second part is drawn. */
+/** As when somebody goes to another tab and comes back: there is no sharp picture any more, and
+ * then there is a new one. */
+const comeBack = () => {
+  for (const hidden of [true, false]) {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+};
+
+/** Writes down how long an edit at rest, each part and a whole sharp picture take, and an edit
+ * that is made while the second part is drawn. */
 async function writeTimes(page: Page, t: TestContext, screen: string) {
   await page.evaluate(() => {
     const all = window as unknown as Times;
-    Object.assign(all, { parts: [], ends: [], edits: [], drawn: [], middle: 0 });
+    Object.assign(all, { parts: [], ends: [], edits: [], drawn: [], patched: [], middle: 0 });
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
       // As in `holdWorker`: 40 and 12 is a part of a sharp picture.
@@ -196,6 +205,7 @@ async function writeTimes(page: Page, t: TestContext, screen: string) {
         [way](this: CanvasRenderingContext2D, ...args: unknown[]) {
           draw.apply(this, args);
           if (this.canvas.id === "engineCanvas") all.drawn.push(performance.now());
+          if (this.canvas.id === "engineSharp") all.patched.push(performance.now());
         },
       });
     }
@@ -211,30 +221,50 @@ async function writeTimes(page: Page, t: TestContext, screen: string) {
       rev = now;
     }).observe(editor, { attributeFilter: ["data-rosoom-rev"] });
   });
-  const start = async (button: string, middle: number) => page.evaluate(([button, middle]) => {
-    Object.assign(window, { parts: [], ends: [], edits: [], drawn: [], middle });
-    const now = performance.now();
-    document.querySelector<HTMLElement>(button)!.click();
-    return now;
-  }, [button, middle] as const);
-  /** When the edit that was made at `from`, or in the middle, was taken, was on the usual
-   * canvas and was sharp. */
-  const read = async (from: number | null) => (await page.waitForFunction(from => {
-    const { parts, ends, edits, drawn, middle } = window as unknown as Times;
-    const made = from ?? middle;
-    if (made <= 0) return false;
-    const taken = edits.find(at => at >= made);
-    // The number may come before the picture or after it.
-    const usual = drawn.find(at => at >= made);
-    const sharp = taken && usual && ends.find(at => at >= Math.max(taken, usual));
-    return sharp ? { made, taken, usual, sharp, parts: parts.filter(at => at >= usual) } : false;
-  }, from)).evaluate(found => found as { made: number; taken: number; usual: number; sharp: number; parts: number[] });
+  const clear = (middle: number) => page.evaluate(middle => {
+    Object.assign(window, { parts: [], ends: [], edits: [], drawn: [], patched: [], middle });
+  }, middle);
   const ms = (from: number, to: number) => Math.round(to - from);
-  const { made, taken, usual, sharp, parts } = await read(await start("#rosoomAddRect", 0));
+
+  // It is drawn into the picture there is.
+  await clear(0);
+  const made = await page.evaluate(() => {
+    const now = performance.now();
+    document.querySelector<HTMLElement>("#rosoomAddRect")!.click();
+    return now;
+  });
+  const edit = await (await page.waitForFunction(() => {
+    const { edits, patched, drawn, ends } = window as unknown as Times;
+    return edits[0] && patched[0] ? { taken: edits[0], sharp: patched[0], others: drawn.length + ends.length } : false;
+  })).evaluate(found => found as { taken: number; sharp: number; others: number });
+  assert.equal(edit.others, 0, "there is no other picture for it");
+  t.diagnostic(`${screen}: an edit at rest is taken after ${ms(made, edit.taken)} ms and in the sharp picture after ${ms(made, edit.sharp)} ms`);
+
+  // All of it again.
+  await clear(0);
+  await page.evaluate(comeBack);
+  const { usual, sharp, parts } = await (await page.waitForFunction(() => {
+    const { parts, ends, drawn } = window as unknown as Times;
+    const sharp = parts[0] && ends.find(at => at >= parts[0]!);
+    // What the sharp picture had is kept on the usual canvas first.
+    const usual = parts[0] && drawn.findLast(at => at <= parts[0]!);
+    return sharp && usual ? { usual, sharp, parts } : false;
+  })).evaluate(found => found as { usual: number; sharp: number; parts: number[] });
   const each = parts.map((from, i) => ms(from, parts[i + 1] ?? sharp));
-  t.diagnostic(`${screen}: an edit at rest is taken after ${ms(made, taken)} ms and on the usual canvas after ${ms(made, usual)} ms; ${parts.length} parts in ${ms(parts[0]!, sharp)} ms, each ${each.join(" ")} ms; sharp ${ms(usual, sharp)} ms after the usual picture, with 150 ms of rest`);
-  await start("#rosoomUndo", -1);
-  const second = await read(null);
+  t.diagnostic(`${screen}: ${parts.length} parts in ${ms(parts[0]!, sharp)} ms, each ${each.join(" ")} ms; sharp ${ms(usual, sharp)} ms after the usual picture, with 150 ms of rest`);
+
+  // And an edit while its second part is drawn, with a sharp picture after it.
+  await clear(-1);
+  await page.evaluate(comeBack);
+  const second = await (await page.waitForFunction(() => {
+    const { ends, edits, drawn, middle } = window as unknown as Times;
+    if (middle <= 0) return false;
+    const taken = edits.find(at => at >= middle);
+    // The number may come before the picture or after it.
+    const usual = drawn.find(at => at >= middle);
+    const isSharp = taken && usual && ends.some(at => at >= Math.max(taken, usual));
+    return isSharp ? { made: middle, taken, usual } : false;
+  })).evaluate(found => found as { made: number; taken: number; usual: number });
   t.diagnostic(`${screen}: an edit while the second part is drawn is taken after ${ms(second.made, second.taken)} ms and on the usual canvas after ${ms(second.made, second.usual)} ms`);
 }
 
@@ -247,12 +277,25 @@ const watchSharp = (page: Page) => page.evaluate(() => {
     return String(new Uint32Array(data.buffer).reduce((sum, pixel) => (Math.imul(sum, 31) + pixel) | 0, 7));
   };
   all.shown = [all.nameSharp()];
-  new MutationObserver(() => {
+  const note = () => {
     if (canvas.hidden) return;
     const name = all.nameSharp();
     if (all.shown.at(-1) !== name) all.shown.push(name);
-  })
-    .observe(canvas, { attributeFilter: ["hidden"] });
+  };
+  new MutationObserver(note).observe(canvas, { attributeFilter: ["hidden"] });
+  // Changes are drawn into it, several areas in one step.
+  let waits = false;
+  for (const way of ["drawImage", "putImageData"] as const) {
+    const draw = CanvasRenderingContext2D.prototype[way] as unknown as (...a: unknown[]) => void;
+    Object.assign(CanvasRenderingContext2D.prototype, {
+      [way](this: CanvasRenderingContext2D, ...args: unknown[]) {
+        draw.apply(this, args);
+        if (this.canvas !== canvas || waits) return;
+        waits = true;
+        queueMicrotask(() => { waits = false; note(); });
+      },
+    });
+  }
 });
 
 const shown = (page: Page, count: number) => page.waitForFunction(count => {
