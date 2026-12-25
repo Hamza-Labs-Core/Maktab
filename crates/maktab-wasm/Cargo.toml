@@ -30,8 +30,8 @@ maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }
 tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
-wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "19958aff02d45ecde76d0b1c69d14271225b5ba1", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
 # engine already reads diagrams with.
