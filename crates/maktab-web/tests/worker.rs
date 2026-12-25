@@ -1865,6 +1865,40 @@ fn a_refused_scene_edit_requests_a_fresh_inspect() {
     }
 }
 
+/// What was dragged is refused in the end: the page is drawn as it really is.
+#[test]
+fn a_refused_drag_is_taken_off_the_page() {
+    use maktab_protocol::web::scene::{SceneDelta, SceneTrial};
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    let op = SceneOp::Move {
+        target: SceneTarget::Node { page: 0, node: 1 },
+        delta: SceneDelta::new(20.0, 10.0).unwrap(),
+    };
+    rig.hold = true;
+    let actions = rig.sup.scene_try(Some(SceneTrial::Edit(op.clone())));
+    rig.run(actions);
+    rig.edit(Command::SceneOp(op));
+    let actions = rig.sup.scene_try(None);
+    rig.run(actions);
+    let (posts, drawn) = (rig.posts.len(), rig.drawn.len());
+    assert_eq!(
+        rig.held.len(),
+        2,
+        "no page is asked for while it is unclear"
+    );
+    rig.release();
+    assert_eq!(rig.rejected.len(), 1);
+    let paints = rig.posts[posts..]
+        .iter()
+        .filter(|(request, _)| matches!(request, Request::Paint(_)));
+    assert_eq!(paints.count(), 1);
+    assert_eq!(rig.drawn.len(), drawn + 1);
+}
+
 #[test]
 fn switching_diagram_page_and_viewport_together_renders_once_without_discard() {
     let mut rig = Rig::new(WebEngine::Rosoom);

@@ -32,7 +32,7 @@ use maktab_protocol::web::pdf::{
 };
 use maktab_protocol::web::scene::{
     AudienceEvent, AudienceNavIntent, DeckSummary, DiagramSummary, SceneOp, ScenePoint,
-    SceneTarget, SlideDetail, TextStyle,
+    SceneTarget, SceneTrial, SlideDetail, TextStyle,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridPatch, GridViewport, SheetId,
@@ -1054,6 +1054,12 @@ impl EngineHost {
         self.run(actions, None);
     }
 
+    /// Draw the diagram as `trial` would leave it, or as it is.
+    pub fn scene_try(&self, trial: Option<SceneTrial>) {
+        let actions = self.with_supervisor(|supervisor| supervisor.scene_try(trial));
+        self.run(actions, None);
+    }
+
     /// Give the page a font the engine draws with, under a name of its own. The bytes
     /// are the worker's: nothing is fetched, and no other font of the device is used.
     fn add_face(&self, family: FaceFamily, bold: bool, file: &ArrayBuffer) {
@@ -1707,18 +1713,11 @@ impl EngineHost {
                 u64::from(compositor::MAX_SURFACE_PX),
             )
         } else {
-            let ratio = raw_ratio.clamp(1.0, 4.0);
-            let scaled = |css: i32| (f64::from(css.max(0)) * ratio).round() as u32;
-            let (mut w, mut h) = (
-                scaled(canvas.client_width()),
-                scaled(canvas.client_height()),
-            );
+            let css = |px: i32| px.max(0) as u32;
+            let size = (css(canvas.client_width()), css(canvas.client_height()));
+            let (mut w, mut h, ratio) = compositor::surface_size(size, raw_ratio);
             if w == 0 || h == 0 {
                 (w, h) = FALLBACK_SURFACE;
-            }
-            // Keep the visible surface a single tile.
-            while u64::from(w) * u64::from(h) > u64::from(compositor::MAX_SURFACE_PX) {
-                h /= 2;
             }
             (w, h, ratio)
         };
