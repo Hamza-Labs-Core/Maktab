@@ -76,7 +76,7 @@ impl Place {
         }
     }
 
-    fn point(&self) -> TextPoint {
+    pub(super) fn point(&self) -> TextPoint {
         TextPoint {
             block: self.cell.map_or(self.block, |cell| cell.2) as u32,
             byte: self.byte as u32,
@@ -84,7 +84,7 @@ impl Place {
         }
     }
 
-    fn cell_at(&self) -> Option<CellAt> {
+    pub(super) fn cell_at(&self) -> Option<CellAt> {
         self.cell.map(|(row, col, _)| CellAt {
             block: self.block as u32,
             row: row as u32,
