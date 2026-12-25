@@ -156,6 +156,13 @@ pub enum DocEdit {
         block: u32,
         level: Option<u8>,
     },
+    /// Delete text nobody selected, as Backspace and Ctrl+Backspace do. A picture or a
+    /// text box that stands in it stays.
+    Erase {
+        block: u32,
+        start: u32,
+        end: u32,
+    },
     /// Add a row under the last one of a table.
     AddRow {
         block: u32,
@@ -985,8 +992,14 @@ fn write_command(w: &mut Writer, command: &Command) {
                     w.u32(*block);
                     w.u8(level.unwrap_or(0xFF));
                 }
-                DocEdit::AddRow { block } => {
+                DocEdit::Erase { block, start, end } => {
                     w.u8(7);
+                    w.u32(*block);
+                    w.u32(*start);
+                    w.u32(*end);
+                }
+                DocEdit::AddRow { block } => {
+                    w.u8(8);
                     w.u32(*block);
                 }
             }
@@ -1082,7 +1095,15 @@ fn read_doc_edit(r: &mut Reader<'_>) -> Result<DocEdit, WebErrorCode> {
             };
             DocEdit::List { block, level }
         }
-        7 => DocEdit::AddRow { block: r.u32()? },
+        7 => {
+            let (block, start, end) = (r.u32()?, r.u32()?, r.u32()?);
+            // Nothing to delete is not an edit.
+            if end <= start {
+                return Err(WebErrorCode::BadFrame);
+            }
+            DocEdit::Erase { block, start, end }
+        }
+        8 => DocEdit::AddRow { block: r.u32()? },
         _ => return Err(WebErrorCode::BadFrame),
     })
 }

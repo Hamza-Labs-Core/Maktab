@@ -464,6 +464,136 @@ fn only_pinned_content_addressed_pack_paths_are_fetchable() {
 
 /// The worker links no embedded font, system font source, native log writer, thread
 /// pool or shared memory, and no engine other than the pinned Nosos and Wathaeq ones.
+/// Every job that uses the document fonts gets them through the script, which reads the
+/// commit from the pins of the Nosos crates. No other place may name one.
+fn font_source(manifest: &str, workflow: &str, script: &str) -> Result<(), String> {
+    const FETCH: &str = "python3 -B scripts/ci/nosos_fonts.py target/nosos-fonts";
+    let is_commit = |word: &str| word.len() == 40 && word.bytes().all(|b| b.is_ascii_hexdigit());
+    let has_commit = |text: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(is_commit)
+    };
+
+    let pins: Vec<&str> = manifest
+        .lines()
+        .filter(|line| line.starts_with("nosos-"))
+        .map(|line| {
+            let rev = line.split("rev = \"").nth(1).unwrap_or_default();
+            rev.split('"').next().unwrap_or_default()
+        })
+        .collect();
+    if pins.len() != 3 || !is_commit(pins[0]) || pins.iter().any(|pin| *pin != pins[0]) {
+        return Err(format!(
+            "not one full commit for the Nosos crates: {pins:?}"
+        ));
+    }
+
+    if !script.contains("NOSOS = \"https://github.com/Hamza-Labs-Core/Nosos\"")
+        || !script.contains("fetch(NOSOS, pinned(MANIFEST.read_text(")
+        || has_commit(script)
+    {
+        return Err("the script does not fetch Nosos at the pinned commit".into());
+    }
+
+    for line in workflow.lines().map(str::trim) {
+        // Actions are pinned by commit too.
+        let is_action = line.trim_start_matches("- ").starts_with("uses: ");
+        if !is_action && has_commit(line) {
+            return Err(format!("a commit in the workflow: {line}"));
+        }
+        if line.contains("Hamza-Labs-Core/Nosos") {
+            return Err(format!("another way to Nosos: {line}"));
+        }
+    }
+    let mut jobs = 0;
+    // A job starts at a name that is indented by two spaces.
+    let mut fetched = false;
+    for line in workflow.lines() {
+        if line.starts_with("  ") && !line.starts_with("   ") && !line.trim().starts_with('#') {
+            fetched = false;
+        }
+        if line.trim() == FETCH {
+            fetched = true;
+            jobs += 1;
+        } else if line.contains("nosos-fonts") && !fetched {
+            return Err(format!("fonts that were not fetched: {line}"));
+        }
+    }
+    if jobs == 0 {
+        return Err("no job fetches the fonts".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn fonts_from_any_other_commit_are_refused() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| {
+        let text = std::fs::read_to_string(repo.join(path)).unwrap();
+        text.replace("\r\n", "\n")
+    };
+    let manifest = read("crates/maktab-wasm/Cargo.toml");
+    let workflow = read(".github/workflows/web.yml");
+    let script = read("scripts/ci/nosos_fonts.py");
+    font_source(&manifest, &workflow, &script).unwrap();
+
+    let line = manifest.lines().find(|l| l.starts_with("nosos-text"));
+    let line = line.unwrap();
+    let pin = line.split("rev = \"").nth(1).unwrap()[..40].to_owned();
+    let other = "0123456789abcdef0123456789abcdef01234567";
+    for (why, bad) in [
+        (
+            "one crate at another commit",
+            manifest.replace(line, &line.replace(&pin, other)),
+        ),
+        ("short", manifest.replace(&pin, &pin[..12])),
+        (
+            "missing",
+            manifest.replace(&format!("rev = \"{pin}\", "), ""),
+        ),
+        ("a crate is missing", manifest.replace(line, "")),
+    ] {
+        assert_ne!(bad, manifest, "{why}");
+        assert!(font_source(&bad, &workflow, &script).is_err(), "{why}");
+    }
+
+    let fetch = "          python3 -B scripts/ci/nosos_fonts.py target/nosos-fonts\n";
+    let checkout = |commit: &str| {
+        format!("          repository: Hamza-Labs-Core/Nosos\n          ref: {commit}\n")
+    };
+    for (why, bad) in [
+        ("no fetch", workflow.replace(fetch, "")),
+        ("one job without", workflow.replacen(fetch, "", 1)),
+        ("another commit", workflow.replace(fetch, &checkout(other))),
+        ("a second copy", workflow.replace(fetch, &checkout(&pin))),
+        (
+            "a commit beside the script",
+            workflow.replace(fetch, &format!("{fetch}          git checkout {other}\n")),
+        ),
+        (
+            "a commit for the script",
+            workflow.replace(fetch, &format!("{} {other}\n", fetch.trim_end())),
+        ),
+    ] {
+        assert_ne!(bad, workflow, "{why}");
+        assert!(font_source(&manifest, &bad, &script).is_err(), "{why}");
+    }
+
+    for (why, bad) in [
+        ("another repository", script.replace("Labs-Core", "Labs")),
+        (
+            "a commit in the script",
+            script.replace(
+                "pinned(MANIFEST",
+                &format!("\"{other}\" or pinned(MANIFEST"),
+            ),
+        ),
+    ] {
+        assert_ne!(bad, script, "{why}");
+        assert!(font_source(&manifest, &workflow, &bad).is_err(), "{why}");
+    }
+}
+
 #[test]
 fn worker_sources_respect_the_platform_guardrails() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -478,6 +608,7 @@ fn worker_sources_respect_the_platform_guardrails() {
     let mut jadawel_crates = 0;
     let mut rosoom_crates = 0;
     let mut shara2e7_crates = 0;
+    let mut kit_crates = 0;
     for line in manifest.lines() {
         if line.starts_with("nosos-") {
             engine_crates.push(line.split([' ', '=']).next().unwrap_or_default());
@@ -500,7 +631,19 @@ fn worker_sources_respect_the_platform_guardrails() {
         } else if line.starts_with("nosos = [") {
             assert_eq!(
                 line,
-                "nosos = [\"dep:nosos-core\", \"dep:nosos-render\", \"dep:nosos-text\"]"
+                "nosos = [\"dep:nosos-core\", \"dep:nosos-render\", \"dep:nosos-text\", \"dep:maktab-kit\", \"dep:unicode-segmentation\"]"
+            );
+        } else if line.starts_with("maktab-kit") {
+            // The desktop apps' own rules for the caret, which need no toolkit and no
+            // other feature. The whole line is fixed but for the commit, which is the
+            // one the pinned Nosos names in its own manifest.
+            kit_crates += 1;
+            let rev = line
+                .strip_prefix("maktab-kit = { git = \"https://github.com/Hamza-Labs-Core/Maktab-Kit\", rev = \"")
+                .and_then(|tail| tail.strip_suffix("\", default-features = false, features = [\"caret\"], optional = true }"));
+            assert!(
+                rev.is_some_and(|rev| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{line}"
             );
         } else if line.starts_with("wathaeq-") {
             wathaeq_crates += 1;
@@ -603,19 +746,15 @@ fn worker_sources_respect_the_platform_guardrails() {
     assert_eq!(revs.len(), 3);
     assert!(revs.iter().all(|rev| *rev == revs[0]), "{revs:?}");
     // The document fonts the browser tests fetch come from that same commit.
-    let workflow = std::fs::read_to_string(root.join("../../.github/workflows/web.yml")).unwrap();
-    let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
-    let font_refs: Vec<&str> = lines
-        .windows(2)
-        .filter(|pair| pair[0] == "repository: Hamza-Labs-Core/Nosos")
-        .map(|pair| pair[1].strip_prefix("ref: ").unwrap_or(pair[1]))
-        .collect();
-    assert!(!font_refs.is_empty());
-    assert!(font_refs.iter().all(|at| *at == revs[0]), "{font_refs:?}");
+    let repo = root.join("../..");
+    let workflow = std::fs::read_to_string(repo.join(".github/workflows/web.yml")).unwrap();
+    let script = std::fs::read_to_string(repo.join("scripts/ci/nosos_fonts.py")).unwrap();
+    font_source(&manifest, &workflow, &script).unwrap();
     assert_eq!(wathaeq_crates, 2);
     assert_eq!(jadawel_crates, 2);
     assert_eq!(rosoom_crates, 2);
     assert_eq!(shara2e7_crates, 2);
+    assert_eq!(kit_crates, 1);
 
     let mut source_files = Vec::new();
     let mut stack = vec![root.join("src"), root.join("js")];
@@ -665,7 +804,11 @@ fn worker_sources_respect_the_platform_guardrails() {
     );
     let wathaeq_dir = root.join("src").join("wathaeq");
     let jadawel_dir = root.join("src").join("jadawel");
-    let nosos_file = root.join("src").join("nosos.rs");
+    // The Nosos worker's sources: the session, and the places of its caret.
+    let nosos_files = [
+        root.join("src").join("nosos.rs"),
+        root.join("src").join("nosos").join("caret.rs"),
+    ];
     // The Rosoom worker's sources: the session, and the reader that shows what fits
     // of a diagram too large to read whole. Both build only with the rosoom feature.
     let rosoom_files = [
@@ -712,7 +855,16 @@ fn worker_sources_respect_the_platform_guardrails() {
                 );
             }
         }
-        if path != &nosos_file && !path.starts_with(&jadawel_dir) {
+        if !nosos_files.contains(path) {
+            for shared in ["maktab-kit", "maktab_kit"] {
+                assert!(
+                    !text.contains(shared),
+                    "non-nosos worker source {} contains {shared}",
+                    path.display()
+                );
+            }
+        }
+        if !nosos_files.contains(path) && !path.starts_with(&jadawel_dir) {
             for engine_crate in [
                 "nosos-core",
                 "nosos_core",

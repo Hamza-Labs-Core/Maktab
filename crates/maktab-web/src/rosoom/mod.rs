@@ -3,9 +3,10 @@
 pub mod outline;
 pub mod tools;
 
+use crate::rosoom::tools::{hit_test_page_edge, hit_test_page_node};
 use crate::scene::{
-    take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText, Refusal, ResizeHandle,
-    SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
+    hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
+    LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
@@ -87,6 +88,43 @@ impl Default for RosoomEditorState {
 impl RosoomEditorState {
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// What a press at `point` takes: the topmost node there, else a connector within
+    /// `reach`. On the frame of the selection (`on_frame`), which is wider than the node,
+    /// the selected node is taken where nothing else is but what it lies on, such as a
+    /// card, and all along its own border while its text is open.
+    pub fn target_at(&self, point: ScenePoint, reach: f32, on_frame: bool) -> Option<SceneTarget> {
+        let list = self.active_page_summary().filter(|_| self.can_edit())?;
+        let page = list.index;
+        let own = self.selected_node().filter(|_| on_frame);
+        if self.label.open
+            && own.is_some_and(|n| hit_test_rotated_rect(point, n.bounds, n.angle.degrees()))
+        {
+            return self.selected;
+        }
+        // Of the two, the first in the list lies behind.
+        let carries_own = |hit: &u64| {
+            own.is_some_and(|own| {
+                let mut nodes = list.nodes.iter();
+                nodes
+                    .find(|n| n.id == own.id || n.id == *hit)
+                    .is_some_and(|n| {
+                        n.id != own.id
+                            && surrounds(
+                                (n.bounds, n.angle.degrees()),
+                                (own.bounds, own.angle.degrees()),
+                            )
+                    })
+            })
+        };
+        hit_test_page_node(list, point)
+            .filter(|hit| !carries_own(hit))
+            .map(|node| SceneTarget::Node { page, node })
+            .or_else(|| {
+                hit_test_page_edge(list, point, reach).map(|edge| SceneTarget::Edge { page, edge })
+            })
+            .or(self.selected.filter(|_| own.is_some()))
     }
 
     pub fn active_page_summary(&self) -> Option<&DiagramPageSummary> {
@@ -288,6 +326,7 @@ impl RosoomEditorState {
     /// selected.
     pub fn show_page(&mut self, index: u32) {
         self.pending_page = None;
+        self.came_back = false;
         if self.active_page == index {
             return;
         }
@@ -308,6 +347,7 @@ impl RosoomEditorState {
         }
         if self.active_page == index {
             self.pending_page = None;
+            self.came_back = false;
             return true;
         }
         if self.text_sent_rev.is_some() {
@@ -629,7 +669,21 @@ impl RosoomEditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
-        let rev = self.expected_rev();
+        if matches!(gesture.target, SceneTarget::Edge { .. }) {
+            // A connector goes where its shapes go.
+            return Ok(None);
+        }
+        let page = self.active_page_summary();
+        let node = page.and_then(|p| {
+            p.nodes
+                .iter()
+                .find(|n| gesture.target.semantic_id() == n.id)
+        });
+        let rev = if node.is_some_and(|n| gesture.finds(n.bounds, n.angle.degrees())) {
+            gesture.base_rev
+        } else {
+            self.expected_rev()
+        };
         if matches!(gesture.kind, crate::scene::GestureKind::Connect { .. }) {
             let latest = gesture.latest;
             if let Some(page) = self.active_page_summary() {

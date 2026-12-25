@@ -317,6 +317,33 @@ export async function still(page: Page) {
   });
 }
 
+/**
+ * Every message to the engine takes this many milliseconds from now on, one after the
+ * other and in order. 0 ends it.
+ */
+export function slowWorker(page: Page, delay: number) {
+  return page.evaluate(ms => {
+    const w = window as unknown as { __worker?: { delay: number } };
+    if (w.__worker) {
+      w.__worker.delay = ms;
+      return;
+    }
+    const state = { delay: ms };
+    w.__worker = state;
+    const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+    let last = Promise.resolve();
+    let waiting = 0;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      if (!state.delay && !waiting) return post.apply(this, args);
+      waiting++;
+      last = last.then(() => new Promise<void>(done => setTimeout(done, state.delay))).then(() => {
+        waiting--;
+        post.apply(this, args);
+      });
+    } as typeof Worker.prototype.postMessage;
+  }, delay);
+}
+
 /** What the page shows, as an image. */
 export const picture = (page: Page) =>
   page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) => el.toDataURL());

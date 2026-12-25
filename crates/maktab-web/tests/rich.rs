@@ -9,7 +9,7 @@ use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
     Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit,
 };
-use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
+use maktab_protocol::web::patch::{Affinity, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_web::commands::shortcut_key;
 use maktab_web::commands::{is_command_enabled, CommandId};
@@ -17,7 +17,7 @@ use maktab_web::files::{LocalSource, SaveDestination, SaveOutcome};
 use maktab_web::graphemes::{surface_change, typed_surface_change, MAX_TYPED_SURFACE_CHANGE};
 use maktab_web::locale::{Locale, LocaleStrings};
 use maktab_web::nosos::document::{
-    key_of, motion_of, Intent, Key, Notice, Reach, RichDocument, Step, RUN_PAUSE_MS,
+    key_of, motion_of, Intent, Key, Notice, Reach, RichDocument, Step, MAX_AHEAD, RUN_PAUSE_MS,
 };
 use maktab_web::nosos::semantics::{self, Mode};
 use maktab_web::session::{InMemorySessionPort, PreparedSave, SessionSupervisor};
@@ -128,6 +128,8 @@ fn locates(step: &Step) -> Vec<TextPoint> {
         .into_iter()
         .map(|ask| match ask {
             CaretAsk::Show(selection) => selection.focus,
+            // After undo and redo the engine says where the edit was.
+            CaretAsk::Changed(point) => point,
             other => panic!("not a caret: {other:?}"),
         })
         .collect()
@@ -140,6 +142,11 @@ fn text(block: u32, start: u32, end: u32, text: &str) -> Command {
         end,
         text: text.to_owned(),
     })
+}
+
+/// Text deleted that nobody selected.
+fn erase(block: u32, start: u32, end: u32) -> Command {
+    Command::Doc(DocEdit::Erase { block, start, end })
 }
 
 /// Acknowledge everything and answer the caret request that follows.
@@ -190,11 +197,12 @@ fn typing_is_one_edit_per_input_and_the_caret_is_asked_for_again_once_acknowledg
     assert_eq!(doc.surface().unwrap().select, (4, 4));
     assert!(!doc.is_busy());
 
-    // A deletion of a letter with its marks removes the whole cluster as one edit.
+    // A deletion of a letter with its marks removes the whole cluster as one edit. Nothing
+    // was selected, so it is one that leaves a picture there.
     let mut doc = placed(1, 0, 18, ARABIC);
     let shorter = format!("{}{}", &ARABIC[..14], &ARABIC[18..]);
     let step = doc.input(&shorter, (7, 7));
-    assert_eq!(edits(&step), [text(0, 14, 18, "")]);
+    assert_eq!(edits(&step), [erase(0, 14, 18)]);
     assert_eq!(doc.wanted(), Some(point(0, 14)));
 }
 
@@ -648,8 +656,18 @@ fn delete_at_the_end_joins_the_next_paragraph_and_words_are_taken_whole() {
     ));
     let word = chosen(point(1, 7), caret(1, 4, "one two"), 0);
     let step = doc.viewed(doc.asked(), word);
-    assert_eq!(edits(&step), [text(1, 4, 7, "")]);
+    // Nobody selected the word, so a picture that stands in it stays.
+    assert_eq!(edits(&step), [erase(1, 4, 7)]);
     assert_eq!(doc.surface().unwrap().text, "one ");
+    // With something selected it goes as a selection does.
+    let mut doc = placed(3, 1, 7, "one two");
+    assert_eq!(edits(&doc.erase(true, (4, 7))), [text(1, 4, 7, "")]);
+    // At the ends of a paragraph there is no word on that side: it joins the one beside it.
+    let mut doc = placed(3, 1, 0, "one two");
+    let join = |block| Command::Doc(DocEdit::MergePrevious { block });
+    assert_eq!(edits(&doc.erase(true, (0, 0))), [join(1)]);
+    let mut doc = placed(3, 1, 7, "one two");
+    assert_eq!(edits(&doc.erase(false, (7, 7))), [join(2)]);
 }
 
 #[test]
@@ -863,7 +881,10 @@ fn undo_and_redo_read_the_paragraph_again_and_a_refusal_restores_it() {
     // Typed while the document is unknown: not sent, and the surface is restored.
     let step = doc.input("abcX", (4, 4));
     assert!(step.intents.is_empty() && step.render);
-    settle(&mut doc, "ab");
+    // The caret goes to the edit that was taken back, which only the engine knows.
+    let step = doc.advanced(true);
+    assert_eq!(asks(&step), [CaretAsk::Changed(point(1, 3))]);
+    located(&mut doc, caret(1, 2, "ab"));
     let surface = doc.surface().unwrap();
     assert_eq!(
         (surface.text.as_str(), surface.select, surface.read_only),
@@ -1237,7 +1258,7 @@ fn a_typing_run_is_one_undo_step_until_a_pause_a_move_or_a_new_word() {
     // Typing somewhere else in the paragraph is not part of the run.
     assert_eq!(edits(&doc.input("xab cdef", (1, 1))), [text(0, 0, 0, "x")]);
     // A deletion, or a paste of several characters, is a step of its own and ends it.
-    assert_eq!(edits(&doc.input("ab cdef", (0, 0))), [text(0, 0, 1, "")]);
+    assert_eq!(edits(&doc.input("ab cdef", (0, 0))), [erase(0, 0, 1)]);
     assert_eq!(edits(&doc.input("yab cdef", (1, 1))), [text(0, 0, 0, "y")]);
     assert_eq!(
         edits(&doc.input("yzzab cdef", (3, 3))),
@@ -1724,4 +1745,253 @@ fn bold_switched_where_there_is_no_word_waits_for_the_text_typed_next() {
     // The marker stays the marker: the typed letter is text, and bold.
     assert_eq!(doc.marks((5, 5)), marks::BOLD);
     assert_eq!(doc.marks((4, 5)), marks::BOLD);
+}
+
+/// Backspace and Ctrl+Backspace delete what nobody selected, so a picture there stays. A
+/// selection goes with all that is in it.
+#[test]
+fn a_deletion_says_whether_something_was_selected() {
+    let mut doc = placed(3, 1, 8, "See the box");
+    doc.before_input(true);
+    assert_eq!(edits(&doc.input("See box", (4, 4))), [erase(1, 4, 8)]);
+    assert_eq!(doc.surface().unwrap().select, (4, 4));
+    settle(&mut doc, "See box");
+    // The same change with a selection.
+    doc.before_input(false);
+    assert_eq!(edits(&doc.input("box", (0, 0))), [text(1, 0, 4, "")]);
+    settle(&mut doc, "box");
+    // Text put in place of something is typing, whatever was announced.
+    doc.before_input(true);
+    assert_eq!(edits(&doc.input("fox", (1, 1))), [text(1, 0, 1, "f")]);
+    settle(&mut doc, "fox");
+    // One the browser announced nothing about: the last selection says it.
+    assert_eq!(edits(&doc.input("fo", (2, 2))), [erase(1, 2, 3)]);
+    let mut doc = placed(3, 1, 0, "See the box");
+    doc.selected((4, 8));
+    assert_eq!(edits(&doc.input("See box", (4, 4))), [text(1, 4, 8, "")]);
+}
+
+/// Some keyboards of phones tell of no deletion. They compose the word at the caret again,
+/// with a letter less, or with nothing left of it.
+#[test]
+fn a_deletion_that_comes_as_a_composition_is_one_too() {
+    for (word, left, end) in [
+        ("box", "bo", 2),
+        ("box", "", 0),
+        ("\u{628}\u{64A}\u{62A}", "\u{628}\u{64A}", 4),
+        ("\u{628}\u{64A}\u{62A}", "", 0),
+    ] {
+        let whole = format!("1 {word}");
+        let units = |text: &str| text.encode_utf16().count() as u32;
+        let mut doc = placed(3, 1, whole.len() as u32, &whole);
+        doc.composition_start();
+        let value = format!("1 {left}");
+        let at = (units(&value), units(&value));
+        let mut sent = edits(&doc.input(&value, at));
+        sent.extend(edits(&doc.composition_end(&value, at)));
+        assert_eq!(sent, [erase(1, 2 + end, whole.len() as u32)], "{word}");
+        assert_eq!(doc.surface().unwrap().text, value);
+        // Composed over a selection and given up, what was selected is gone as selected.
+        let mut doc = placed(3, 1, 0, &whole);
+        doc.selected((2, units(&whole)));
+        doc.composition_start();
+        let mut sent = edits(&doc.input("1 ", (2, 2)));
+        sent.extend(edits(&doc.composition_end("1 ", (2, 2))));
+        assert_eq!(sent, [text(1, 2, whole.len() as u32, "")], "{word}");
+    }
+}
+
+#[test]
+fn a_document_that_is_only_read_and_a_refused_save_say_why() {
+    for locale in [Locale::En, Locale::Ar] {
+        let s = LocaleStrings::load(locale);
+        let texts = [
+            semantics::reading_text(None, &s),
+            semantics::reading_text(Some(PatchStatus::Signed), &s),
+            semantics::reading_text(Some(PatchStatus::Restricted), &s),
+            semantics::refusal_text(WebErrorCode::UnsafeExport, &s),
+            semantics::refusal_text(WebErrorCode::Limit, &s),
+            semantics::refusal_text(WebErrorCode::BadFrame, &s),
+        ];
+        assert_eq!(texts[0], s.rich_mode_reading);
+        assert_eq!(texts[5], s.save_failed);
+        for (index, text) in texts.iter().enumerate() {
+            assert!(!text.is_empty());
+            assert!(!texts[..index].contains(text), "{text}");
+        }
+    }
+}
+
+/// The caret is taken to an edit in another paragraph, and what is typed next goes there.
+#[test]
+fn after_undo_the_next_letter_goes_in_where_the_edit_was() {
+    let mut doc = placed(4, 3, 5, "below");
+    doc.key(Key::Undo, (5, 5));
+    // Typed at once: it waits until it is known where.
+    let step = doc.text("x", (5, 5));
+    assert!(step.handled && step.intents.is_empty());
+    assert_eq!(asks(&doc.advanced(true)), [CaretAsk::Changed(point(3, 5))]);
+    let step = located(&mut doc, caret(1, 2, "ab"));
+    assert_eq!(edits(&step), [text(1, 2, 2, "x")]);
+    // Only once: the next question is about the caret again.
+    doc.advanced(true);
+    located(&mut doc, caret(1, 3, "abx"));
+    doc.key(Key::Redo, (3, 3));
+    // A lost worker is asked for the caret as it was.
+    doc.suspend();
+    let asked = asks(&doc.resume());
+    let [CaretAsk::Show(selection)] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!((selection.focus.block, selection.focus.byte), (1, 3));
+}
+
+/// However far the typing is ahead of the engine, no letter is refused, lost or moved.
+#[test]
+fn typing_far_ahead_of_the_engine_keeps_every_letter_in_its_place() {
+    for letters in [
+        "The quick brown fox jumps. ",
+        "\u{643}\u{62A}\u{627}\u{628} \u{648}\u{642}\u{644}\u{645} ",
+    ] {
+        let typed: String = letters.repeat(8);
+        let mut doc = placed(2, 1, 0, "end");
+        let mut engine = String::from("end");
+        let mut sent = std::collections::VecDeque::new();
+        let mut most = 0;
+        let take = |step: &Step, sent: &mut std::collections::VecDeque<Command>| {
+            sent.extend(edits(step));
+        };
+        let apply = |engine: &mut String, command: Command| {
+            let edit = match command {
+                Command::Text(edit) => edit,
+                Command::Type(typed) => typed.edit,
+                Command::Doc(DocEdit::Erase { start, end, .. }) => TextEdit {
+                    block: 1,
+                    start,
+                    end,
+                    text: String::new(),
+                },
+                other => panic!("{other:?}"),
+            };
+            engine.replace_range(edit.start as usize..edit.end as usize, &edit.text);
+        };
+        for (index, letter) in typed.chars().enumerate() {
+            let surface = doc.surface().unwrap();
+            let step = if doc.takes_text() {
+                let mut units: Vec<u16> = surface.text.encode_utf16().collect();
+                let at = surface.select.1 as usize;
+                let mut buffer = [0; 2];
+                let letter = letter.encode_utf16(&mut buffer);
+                units.splice(at..at, letter.iter().copied());
+                let at = (at + letter.len()) as u32;
+                doc.input(&String::from_utf16(&units).unwrap(), (at, at))
+            } else {
+                doc.text(&letter.to_string(), surface.select)
+            };
+            take(&step, &mut sent);
+            most = most.max(sent.len());
+            // Now and then a letter too many, taken away again before it is drawn.
+            if index % 9 == 8 {
+                let select = doc.surface().unwrap().select;
+                take(&doc.text("!", select), &mut sent);
+                let select = doc.surface().unwrap().select;
+                let step = doc.key(Key::Backspace, select);
+                if step.handled {
+                    take(&step, &mut sent);
+                } else {
+                    // The browser does it, and says that nothing was selected.
+                    let mut units: Vec<u16> = doc.surface().unwrap().text.encode_utf16().collect();
+                    let at = select.1 - 1;
+                    units.remove(at as usize);
+                    doc.before_input(true);
+                    let value = String::from_utf16(&units).unwrap();
+                    take(&doc.input(&value, (at, at)), &mut sent);
+                }
+            }
+            // The engine is five times slower than the typing.
+            if index % 5 == 4 {
+                if let Some(command) = sent.pop_front() {
+                    apply(&mut engine, command);
+                    let step = doc.advanced(sent.is_empty());
+                    take(&step, &mut sent);
+                    // A late answer about an older caret moves nothing.
+                    let old = doc.asked();
+                    doc.viewed(old, view(caret(1, 0, &engine)));
+                }
+            }
+        }
+        while let Some(command) = sent.pop_front() {
+            apply(&mut engine, command);
+            let step = doc.advanced(sent.is_empty());
+            take(&step, &mut sent);
+        }
+        let wanted = format!("{typed}end");
+        assert_eq!(engine, wanted);
+        assert_eq!(doc.surface().unwrap().text, wanted);
+        assert_eq!(doc.wanted().unwrap().byte as usize, typed.len());
+        assert!(most as u32 <= MAX_AHEAD + 1, "{most} at once");
+    }
+}
+
+/// An edit the shell cannot hand over is not built on. Those before it still count, and
+/// the caret stays where the last of them put it.
+#[test]
+fn an_edit_that_is_refused_behind_others_does_not_take_the_caret_back() {
+    let mut doc = placed(2, 1, 0, "");
+    doc.input("a", (1, 1));
+    doc.input("ab", (2, 2));
+    doc.input("abc", (3, 3));
+    let step = doc.refused(1, WebErrorCode::Limit);
+    assert_eq!(step.notice, Some(Notice::Rejected));
+    assert!(step.intents.is_empty() && doc.is_busy());
+    assert!(asks(&doc.advanced(false)).is_empty());
+    let step = doc.advanced(true);
+    assert_eq!(locates(&step), [typed_at(1, 2)]);
+    located(&mut doc, caret(1, 2, "ab"));
+    assert_eq!(edits(&doc.input("abd", (3, 3))), [text(1, 2, 2, "d")]);
+}
+
+/// A selection the browser makes while an arrow is on its way is the newer one.
+#[test]
+fn a_late_answer_does_not_take_a_newer_selection_away() {
+    let mut doc = placed(3, 1, 8, "Alpha beta");
+    doc.go(Motion::Right, false, (8, 8));
+    let old = doc.asked();
+    // Put at the end, by a screen reader or a script, and typed there.
+    let step = doc.text(" ", (10, 10));
+    assert_eq!(edits(&step), [text(1, 10, 10, " ")]);
+    assert_eq!(
+        doc.viewed(old, view(caret(1, 9, "Alpha beta"))),
+        Step::default()
+    );
+    assert_eq!(doc.surface().unwrap().text, "Alpha beta ");
+    assert_eq!(doc.surface().unwrap().select, (11, 11));
+    // The same when the browser says so by itself.
+    let mut doc = placed(3, 1, 8, "Alpha beta");
+    doc.go(Motion::Right, false, (8, 8));
+    let old = doc.asked();
+    assert_eq!(locates(&doc.selected((2, 2))), [point(1, 2)]);
+    assert_ne!(doc.asked(), old);
+    doc.viewed(old, view(caret(1, 9, "Alpha beta")));
+    assert_eq!(doc.wanted(), Some(point(1, 2)));
+}
+
+/// Backspace and Delete pressed ahead of the engine are not left to the browser, which is
+/// not asked any more by then.
+#[test]
+fn a_letter_is_taken_away_also_when_the_key_had_to_wait() {
+    for (key, range) in [(Key::Backspace, (1, 2)), (Key::Delete, (2, 3))] {
+        let mut doc = placed(3, 1, 0, "first");
+        doc.go(Motion::Down, false, (0, 0));
+        assert!(doc.key(key, (0, 0)).handled);
+        let step = doc.viewed(doc.asked(), view(caret(2, 2, "below")));
+        assert_eq!(
+            edits(&step),
+            [Command::Doc(DocEdit::Erase {
+                block: 2,
+                start: range.0,
+                end: range.1
+            })]
+        );
+    }
 }

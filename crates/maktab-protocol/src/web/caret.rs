@@ -138,6 +138,9 @@ pub enum CaretAsk {
     },
     /// The selected text, for the clipboard.
     Copy(Selection),
+    /// Where the edit is that was just taken back or done again. The point is where the
+    /// caret was: it stays there when that is where the look of the text changed.
+    Changed(TextPoint),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -296,6 +299,10 @@ impl CaretRequest {
                 w.u8(6);
                 selection.write(w);
             }
+            CaretAsk::Changed(point) => {
+                w.u8(7);
+                point.write(w);
+            }
         }
     }
 
@@ -344,6 +351,7 @@ impl CaretRequest {
                 }
             }
             6 => CaretAsk::Copy(Selection::read(r)?),
+            7 => CaretAsk::Changed(TextPoint::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         };
         Ok(Self { cell, band, ask })

@@ -51,7 +51,7 @@ const commands = {
 };
 
 /** The document while it is typed in, with a selection, in a table and while a word is composed. */
-async function captureTyping(page: Page, lang: "en" | "ar", tag: string) {
+async function captureNososTyping(page: Page, lang: "en" | "ar", tag: string) {
   const area = page.locator("#caretOverlay");
   const settled = async () => {
     await page.locator('#caretOverlay[aria-busy="false"]').waitFor();
@@ -246,7 +246,7 @@ async function main() {
         await page.mouse.move(0, 0);
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(outDir, `web-nosos-${tag}.png`) });
-        await captureTyping(page, lang, tag);
+        await captureNososTyping(page, lang, tag);
         await closeIfOpen(page);
 
         // 3. Jadawel XLSX

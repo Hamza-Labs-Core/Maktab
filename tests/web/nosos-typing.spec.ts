@@ -14,7 +14,7 @@ import { test, type TestContext } from "node:test";
 import { type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
 import {
   at, caretBox, documentXml, docx, drive, nodeIs, open, openFile, overlay, paragraph, paragraphs, picture, rev, revIs,
-  rich, save, select, selectEnd, selection, serve, setLang, still, table, twoPages,
+  rich, save, select, selectEnd, selection, serve, setLang, slowWorker, still, table, twoPages,
 } from "./nosos-kit.ts";
 
 const words = { en: "River", ar: "كتاب" };
@@ -247,10 +247,27 @@ for (const engine of [chromium, firefox, webkit]) {
       await press(page, endSide, lines[2]);
       await page.keyboard.up("Shift");
       await still(page);
+      // What the browser had on its clipboard, for the message if this fails.
+      await page.evaluate(() => {
+        const seen: string[] = [];
+        (window as unknown as { seen: string[] }).seen = seen;
+        for (const kind of ["copy", "paste"] as const) {
+          document.addEventListener(kind, ev =>
+            seen.push(`${kind} ${ev.defaultPrevented} ${JSON.stringify(ev.clipboardData?.getData("text/plain"))}`));
+        }
+      });
+      const clipboard = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+      count = await rev(page);
       await page.keyboard.press("Control+c");
+      const two = `${texts[1]}\n${texts[2]}`;
       await press(page, endSide, lines[3]);
+      assert.deepEqual([await block(page), ...await selection(page)], [3, texts[3].length, texts[3].length]);
       await page.keyboard.press("Control+v");
-      await nodeIs(page, 4, texts[2]);
+      await page.waitForFunction(() => (window as unknown as { seen: string[] }).seen.length > 1);
+      // Some systems end lines their own way.
+      const seen = (await clipboard()).map(line => line.replaceAll("\\r\\n", "\\n"));
+      assert.equal(seen[1], `paste true ${JSON.stringify(two)}`, seen.join("; "));
+      await revIs(page, ++count);
       await still(page);
       assert.deepEqual(await paragraphs(page), [texts[0], texts[1], texts[2], texts[3] + texts[1], texts[2]]);
       await key(page, "Control+z");
@@ -293,14 +310,16 @@ for (const engine of [chromium, firefox, webkit]) {
 
     test(`${name} ${lang} a cell of a table is typed in, and Tab goes through the table`, async t => {
       const rows: [string, boolean][][] = [[[`${word} Shed`, rtl], ["B1", false]], [["C1", false], ["D1", false]]];
-      // From the left, so that going down leads into the first column in both.
-      const body = paragraph(word) + table(rows) + paragraph("After");
+      // Latin text in both, so that it starts at the left and going down leads into the
+      // first column. An Arabic one starts at the right also where the file does not say
+      // so, here and in the desktop app, and the second column is under it.
+      const body = paragraph("Start") + table(rows) + paragraph("After");
       const { page } = await start(t, engine, body, lang);
       const cell = (value: string) => page.locator(`#caretOverlay[data-cell="${value}"][aria-busy="false"]`).waitFor();
       const holds = (value: string) => page.waitForFunction(
         wanted => (document.querySelector("#caretOverlay") as HTMLTextAreaElement).value === wanted, value);
       await overlay(page).focus();
-      await at(page, 0, word);
+      await at(page, 0, "Start");
       // Down goes line by line: into the table, through it and out of it again.
       await key(page, "ArrowDown");
       await holds(`${word} Shed`);
@@ -344,7 +363,140 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const text of [`${word} Sheds!`, "new", "C1", "D1", "After"]) {
         assert.ok(xml.replace(/<[^>]+>/g, "").includes(text), text);
       }
-      assert.deepEqual(await paragraphs(page), [word, "After"]);
+      // Paragraphs of cells are read too, each in its place, the new row before what
+      // follows the table. Tab goes to the start of a cell, so the "b" is before "B1".
+      assert.deepEqual(await paragraphs(page),
+        ["Start", `${word} Sheds!`, "bB1", "C1", "D1", "new", "", "After"]);
+    });
+
+    test(`${name} ${lang} undo and redo bring the caret to the change`, async t => {
+      const filler = Array.from({ length: 60 }, (_, index) => paragraph(`${word} ${index}`, rtl)).join("");
+      const { page, canvas } = await start(t, engine, paragraph(word, rtl) + filler, lang);
+      await overlay(page).focus();
+      await at(page, 0, word);
+      await key(page, "End");
+      await page.keyboard.type(other[lang]);
+      await nodeIs(page, 0, word + other[lang]);
+      await still(page);
+      const end = word.length + other[lang].length;
+      // Far away, on the next page, and typing without waiting for the caret.
+      await key(page, "Control+End");
+      await at(page, 60, `${word} 59`);
+      await page.keyboard.press("Control+z");
+      await page.keyboard.type("1");
+      await nodeIs(page, 0, word + "1");
+      await at(page, 0, word + "1");
+      await still(page);
+      assert.deepEqual(await selection(page), [word.length + 1, word.length + 1]);
+      const caret = await caretBox(page);
+      assert.ok(caret.y >= canvas.y && caret.y + caret.height <= canvas.y + canvas.height, "it is in view");
+      await key(page, "Control+z");
+      await still(page);
+      assert.equal((await paragraphs(page))[0], word);
+
+      // Done again: behind what is there again.
+      await key(page, "End");
+      await page.keyboard.type(other[lang]);
+      await nodeIs(page, 0, word + other[lang]);
+      await still(page);
+      await key(page, "Control+z");
+      await nodeIs(page, 0, word);
+      await still(page);
+      await key(page, "Control+End");
+      await at(page, 60);
+      await key(page, "Control+y");
+      await at(page, 0, word + other[lang]);
+      await still(page);
+      assert.deepEqual(await selection(page), [end, end]);
+      assert.equal((await paragraphs(page))[60], `${word} 59`, "nothing went in where the caret was");
+    });
+
+    test(`${name} ${lang} deleting a word leaves the text box that stands in it`, async t => {
+      const shape = '<w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:100pt;height:50pt">' +
+        "<v:textbox><w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></v:textbox>" +
+        "</v:shape></w:pict>";
+      const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+      const bidi = rtl ? "<w:pPr><w:bidi/></w:pPr>" : "";
+      const text = `${word}  ${other[lang]}`;
+      const { page } = await start(t, engine,
+        `<w:p>${bidi}${run(word + " ")}<w:r>${shape}</w:r>${run(" " + other[lang])}</w:p>`, lang);
+      await overlay(page).focus();
+      await at(page, 0, text);
+      await select(page, word.length + 2);
+      await still(page);
+      await key(page, "Control+Backspace");
+      await nodeIs(page, 0, other[lang]);
+      await still(page);
+      const xml = documentXml((await save(page)).bytes);
+      assert.ok(xml.includes(shape), xml);
+      assert.ok(!xml.includes(word), xml);
+      await key(page, "Control+z");
+      await nodeIs(page, 0, text);
+      await still(page);
+
+      // Keyboards of phones may tell of no deletion, only of a word composed anew.
+      await at(page, 0, text);
+      await select(page, word.length + 2);
+      await still(page);
+      await drive(page, [
+        { kind: "start" },
+        { kind: "input", value: other[lang], composing: true, inputType: "insertCompositionText" },
+        { kind: "end" },
+      ]);
+      await nodeIs(page, 0, other[lang]);
+      await still(page);
+      const composed = documentXml((await save(page)).bytes);
+      assert.ok(composed.includes(shape), composed);
+      assert.ok(!composed.includes(word), composed);
+    });
+
+    test(`${name} ${lang} typing far ahead of a slow engine keeps every key in its order`, async t => {
+      const { page } = await start(t, engine, paragraph("", rtl) + paragraph(word, rtl), lang);
+      await overlay(page).focus();
+      await at(page, 0, "");
+      // More keys than the engine takes at once, with letters taken away and paragraphs
+      // begun among them. What there has to be is counted along.
+      await slowWorker(page, 15);
+      const lines = [""];
+      const type = async (letters: string) => {
+        lines[lines.length - 1] += letters;
+        await page.keyboard.type(letters);
+      };
+      for (let line = 0; line < 4; line++) {
+        for (let part = 0; part < 4; part++) {
+          await type(`${other[lang]}${line}${part} `);
+          await type("xy");
+          for (let back = 0; back < 3; back++) {
+            lines[lines.length - 1] = lines[lines.length - 1].slice(0, -1);
+            await page.keyboard.press("Backspace");
+          }
+          await type(".");
+        }
+        if (line < 3) {
+          lines.push("");
+          await page.keyboard.press("Enter");
+        }
+      }
+      // To the start of the line and on typing there, still without waiting.
+      await page.keyboard.press("Home");
+      await page.keyboard.type("12-");
+      lines[lines.length - 1] = "12-" + lines[lines.length - 1];
+      await page.keyboard.press("End");
+      await type("!");
+      assert.equal(await overlay(page).getAttribute("aria-busy"), "true", "the engine is behind");
+      const last = lines.length - 1;
+      await page.waitForFunction(
+        ([id, wanted]) => document.querySelector(id)?.textContent === wanted ||
+          document.querySelector("#caretOverlay")?.getAttribute("aria-busy") === "false",
+        ["#engine-node-" + last, lines[last]] as const);
+      await still(page);
+      await slowWorker(page, 0);
+      await still(page);
+      assert.deepEqual(await paragraphs(page), [...lines, word]);
+      await at(page, last, lines[last]);
+      assert.deepEqual(await selection(page), [lines[last].length, lines[last].length]);
+      const saved = documentXml((await save(page)).bytes).replace(/<[^>]+>/g, "");
+      assert.ok(saved.includes(lines.join("")), saved);
     });
 
     test(`${name} ${lang} keys go by lines, words, pages and to the ends`, async t => {

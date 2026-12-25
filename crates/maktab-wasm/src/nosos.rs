@@ -35,6 +35,7 @@ use nosos_core::edit::{
 };
 use nosos_core::{Block, Cell as TableCell, Document, DocumentLayout, Format, Paragraph};
 use std::cell::{Cell, Ref, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
 mod caret;
@@ -99,11 +100,18 @@ struct Open {
     /// The file as it was opened, returned by an export until something changes.
     original: Vec<u8>,
     editable: bool,
+    /// Why the document is only read, when its author or a signature is the reason.
+    held: Option<PatchStatus>,
     /// The look chosen for the run that is being typed, as the desktop app keeps it.
     /// The engine joins typed text to one undo step only while its look stays the
     /// same, and typed text gets more of a look than was asked for, such as its author.
     typing: Option<(FormatPatch, Format)>,
     draft: Option<Draft>,
+    /// By revision, where the edit made from there was and where the one that led there.
+    left: HashMap<u64, Trace>,
+    reached: HashMap<u64, Trace>,
+    /// The last thing done was to take an edit back or do one again: where it was.
+    undone: Option<Trace>,
     layout: RefCell<Option<Laid>>,
     changed: Cell<Changed>,
     layouts: Cell<u64>,
@@ -431,6 +439,65 @@ struct Did {
     count: usize,
     /// The block the caret is in after it.
     focus: Option<usize>,
+    /// Where the caret goes once it is taken back, and once it is done again.
+    traces: Option<(Trace, Trace)>,
+}
+
+/// Where an edit was, for the caret after it is taken back or done again. The desktop
+/// app keeps its cursor for every state in the same way.
+#[derive(Clone, Copy)]
+struct Trace {
+    place: Place,
+    /// Only the look changed, from this paragraph on to the one of `place`. A caret in
+    /// between is at the change already and stays.
+    look: Option<usize>,
+    /// Bytes the number or bullet of the paragraph gets longer on the way here.
+    longer: isize,
+}
+
+impl Trace {
+    fn at(block: usize, byte: usize) -> Self {
+        Self {
+            place: Place {
+                block,
+                cell: None,
+                byte,
+                // Beside the letter before it, as after typing.
+                side: if byte > 0 {
+                    Affinity::Upstream
+                } else {
+                    Affinity::Downstream
+                },
+            },
+            look: None,
+            longer: 0,
+        }
+    }
+
+    fn look(from: usize, block: usize, byte: usize) -> Self {
+        Self {
+            look: Some(from),
+            ..Self::at(block, byte)
+        }
+    }
+
+    /// The same in the text of a cell, whose paragraphs were counted as blocks.
+    fn within(self, at: CellAt) -> Self {
+        let place = Place {
+            block: at.block as usize,
+            cell: Some((at.row as usize, at.col as usize, self.place.block)),
+            ..self.place
+        };
+        Self { place, ..self }
+    }
+}
+
+/// The bytes of the number or bullet of a paragraph.
+fn mark_of(session: &EditSession, block: usize) -> isize {
+    match session.document().blocks.get(block) {
+        Some(Block::Paragraph(paragraph)) => caret::mark_len(paragraph) as isize,
+        _ => 0,
+    }
 }
 
 fn text_of(session: &EditSession, block: usize) -> Result<String, WebErrorCode> {
@@ -526,6 +593,7 @@ fn replace(
         from: block,
         count: session.block_count().saturating_sub(before) + 1,
         focus: Some(caret.block),
+        traces: Some((Trace::at(block, end), Trace::at(caret.block, caret.offset))),
     })
 }
 
@@ -549,6 +617,8 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
     };
     let range = DocRange::new(place(edit.from)?, place(edit.to)?);
     let (from, to) = (edit.from.0 as usize, edit.to.0 as usize);
+    let end = edit.to.1 as usize;
+    let look = Trace::look(from, to, end);
     session.break_typing_coalesce();
     let did = match &edit.change {
         SpanChange::Replace(text) => {
@@ -573,6 +643,7 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
                 from,
                 count: caret.block.saturating_sub(from) + 1,
                 focus: Some(caret.block),
+                traces: Some((Trace::at(to, end), Trace::at(caret.block, caret.offset))),
             }
         }
         SpanChange::Format(patch) => {
@@ -589,14 +660,27 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
                 from,
                 count: to - from + 1,
                 focus: Some(to),
+                traces: Some((look, look)),
             }
         }
         SpanChange::Clear => {
+            let before = mark_of(session, to);
             session.clear_formatting(range).map_err(error_code)?;
+            let shorter = before - mark_of(session, to);
             Did {
                 from,
                 count: to - from + 1,
                 focus: Some(to),
+                traces: Some((
+                    Trace {
+                        longer: shorter,
+                        ..look
+                    },
+                    Trace {
+                        longer: -shorter,
+                        ..look
+                    },
+                )),
             }
         }
     };
@@ -608,6 +692,7 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
 fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebErrorCode> {
     let stop = |text: &str, at: u32| is_stop(text, at as usize);
     session.break_typing_coalesce();
+    let mut traces = None;
     let (from, count, focus) = match edit {
         DocEdit::Split { block, offset } => {
             let text = text_of(session, block as usize)?;
@@ -617,6 +702,10 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
             let caret = session
                 .split_paragraph(DocPos::new(block as usize, offset as usize))
                 .map_err(error_code)?;
+            traces = Some((
+                Trace::at(block as usize, offset as usize),
+                Trace::at(caret.block, caret.offset),
+            ));
             (block as usize, 2, Some(caret.block))
         }
         DocEdit::MergePrevious { block } => {
@@ -629,6 +718,7 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
                 text_of(session, block).map_err(|_| WebErrorCode::Conflict)?;
             }
             let caret = session.merge_with_previous(block).map_err(error_code)?;
+            traces = Some((Trace::at(block, 0), Trace::at(caret.block, caret.offset)));
             (caret.block, 1, Some(caret.block))
         }
         DocEdit::Format {
@@ -655,6 +745,25 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
             session
                 .apply_run_format(range, &patch)
                 .map_err(error_code)?;
+            let look = Trace::look(block, block, end as usize);
+            traces = Some((look, look));
+            (block, 1, Some(block))
+        }
+        DocEdit::Erase { block, start, end } => {
+            let text = text_of(session, block as usize)?;
+            if start >= end || !stop(&text, start) || !stop(&text, end) {
+                return Err(WebErrorCode::Conflict);
+            }
+            let block = block as usize;
+            let range = DocRange::new(
+                DocPos::new(block, start as usize),
+                DocPos::new(block, end as usize),
+            );
+            let caret = session.delete_words(range).map_err(error_code)?;
+            traces = Some((
+                Trace::at(block, end as usize),
+                Trace::at(caret.block, caret.offset),
+            ));
             (block, 1, Some(block))
         }
         DocEdit::Undo => {
@@ -672,14 +781,31 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
         }
         DocEdit::AddRow { block } => {
             let block = block as usize;
-            let rows = match session.document().blocks.get(block) {
-                Some(Block::Table(rows)) => rows.len(),
+            let (rows, last) = match session.document().blocks.get(block) {
+                Some(Block::Table(rows)) => {
+                    let row = rows.len().saturating_sub(1);
+                    let col = rows.last().map_or(0, |row| row.len().saturating_sub(1));
+                    let cell = rows.last().and_then(|row| row.last());
+                    let paragraphs = cell.map_or(0, |cell| cell.paragraphs.len());
+                    let last = (row as u32, col as u32, paragraphs.saturating_sub(1));
+                    (rows.len(), last)
+                }
                 Some(_) => return Err(WebErrorCode::Unsupported),
                 None => return Err(WebErrorCode::Conflict),
             };
             session
                 .insert_rows(block, rows.saturating_sub(1), 1, true)
                 .map_err(error_code)?;
+            let cell = |row, col| CellAt {
+                block: block as u32,
+                row,
+                col,
+            };
+            let (row, col, paragraph) = last;
+            traces = Some((
+                Trace::at(paragraph, usize::MAX).within(cell(row, col)),
+                Trace::at(0, 0).within(cell(rows as u32, 0)),
+            ));
             (block, 1, Some(block))
         }
         DocEdit::List { block, level } => {
@@ -704,9 +830,19 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
                 },
                 _ => return Err(WebErrorCode::Conflict),
             };
+            let before = mark_of(session, index);
             session
                 .apply_paragraph_format(index, index, &patch)
                 .map_err(error_code)?;
+            let longer = mark_of(session, index) - before;
+            let look = Trace::look(index, index, 0);
+            traces = Some((
+                Trace {
+                    longer: -longer,
+                    ..look
+                },
+                Trace { longer, ..look },
+            ));
             // The engine numbers the list again: every item of it may read
             // differently now, so all of them are described again.
             let holds = |p: &Paragraph| p.format.list == list;
@@ -730,7 +866,12 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
         }
     };
     session.break_typing_coalesce();
-    Ok(Did { from, count, focus })
+    Ok(Did {
+        from,
+        count,
+        focus,
+        traces,
+    })
 }
 
 impl Open {
@@ -783,8 +924,29 @@ impl Open {
         };
         if done {
             self.mark(self.session.last_change());
+            self.turned(back);
         }
         done
+    }
+
+    /// An edit was taken back or done again.
+    fn turned(&mut self, back: bool) {
+        let traces = if back { &self.left } else { &self.reached };
+        self.undone = traces.get(&self.session.revision()).copied();
+    }
+
+    /// Keep where an edit was, for as long as it can be taken back or done again.
+    fn trace(&mut self, before: u64, traces: Option<(Trace, Trace)>) {
+        self.undone = None;
+        let now = self.session.revision();
+        let Some((left, reached)) = traces.filter(|_| now != before) else {
+            return;
+        };
+        self.left.insert(before, left);
+        self.reached.insert(now, reached);
+        let kept: HashSet<u64> = self.session.checkpoint_revisions().chain([now]).collect();
+        self.left.retain(|revision, _| kept.contains(revision));
+        self.reached.retain(|revision, _| kept.contains(revision));
     }
 
     /// Apply one edit and describe what it changed.
@@ -793,9 +955,19 @@ impl Open {
         if let Command::Within(cell, command) = command {
             return self.change_cell(*cell, command);
         }
-        let before = self.session.block_count();
-        let Did { from, count, focus } = change(&mut self.session, command, &mut self.typing)?;
+        let (before, revision) = (self.session.block_count(), self.session.revision());
+        let Did {
+            from,
+            count,
+            focus,
+            traces,
+        } = change(&mut self.session, command, &mut self.typing)?;
         self.mark(self.session.last_change());
+        match command {
+            Command::Doc(DocEdit::Undo) => self.turned(true),
+            Command::Doc(DocEdit::Redo) => self.turned(false),
+            _ => self.trace(revision, traces),
+        }
 
         let doc = self.doc();
         let after = doc.blocks.len();
@@ -813,7 +985,11 @@ impl Open {
             .map(|index| index as u64)
             .collect();
         let moved = after != before
-            || matches!(command, Command::Doc(DocEdit::Undo | DocEdit::Redo))
+            || matches!(
+                command,
+                // The cells of a new row stand before what comes after the table.
+                Command::Doc(DocEdit::Undo | DocEdit::Redo | DocEdit::AddRow { .. })
+            )
             || count > MAX_PATCH_NODES;
         Ok(Patch {
             rev: 0,
@@ -844,6 +1020,7 @@ impl Open {
             }
         }
         let mut failed = None;
+        let revision = self.session.revision();
         let mut typing = self.typing.take();
         let did = self.session.edit_cell(block, (row, col), |cell| {
             change(cell, command, &mut typing).map_err(|code| {
@@ -862,11 +1039,17 @@ impl Open {
         if matches!(command, Command::Type(typed) if typed.join && is_typed(&typed.edit)) {
             self.session.join_steps();
         }
+        let traces = did.traces;
+        self.trace(
+            revision,
+            traces.map(|(left, reached)| (left.within(at), reached.within(at))),
+        );
 
         let mut clipped = false;
         let mut upserts = Vec::new();
         match self.doc().blocks.get(block) {
-            Some(Block::Table(rows)) if !matches!(command, Command::Doc(_)) => {
+            Some(Block::Table(rows)) if !matches!(command, Command::Doc(edit) if !matches!(edit, DocEdit::Erase { .. })) =>
+            {
                 let cell = rows.get(row).and_then(|row| row.get(col));
                 if let Some(cell) = cell {
                     upserts.push(cell_node((block, row, col), cell, &mut clipped));
@@ -1141,9 +1324,21 @@ impl NososAdapter {
             return Err(WebErrorCode::Limit);
         }
         let session = EditSession::open(bytes).map_err(error_code)?;
-        // Edit only what can be written back whole: no truncated import, no floating
-        // picture, and nothing the writer would have to drop, such as tracked changes.
+        // The rules of the desktop app. Word's "Restrict editing" lets a file be read, or
+        // only filled in or commented, which is not offered here. An edit would take a
+        // signature away, and that is not done without asking.
+        let held = if session.document().editing_restricted() {
+            Some(PatchStatus::Restricted)
+        } else if session.document().is_signed() {
+            Some(PatchStatus::Signed)
+        } else {
+            None
+        };
+        // Edit only a file that was read whole and that the writer takes as it is. What
+        // the page only shows, such as tracked changes, notes and floating pictures, is
+        // kept by the writer. It can still refuse an edited file, and `export` says so.
         let editable = format == LocalFormat::Docx
+            && held.is_none()
             && session.ensure_editable().is_ok()
             && nosos_core::write::write_docx(session.document()).is_ok();
         let open = Open {
@@ -1151,8 +1346,12 @@ impl NososAdapter {
             session,
             original: bytes.to_vec(),
             editable,
+            held,
             typing: None,
             draft: None,
+            left: HashMap::new(),
+            reached: HashMap::new(),
+            undone: None,
             layout: RefCell::new(None),
             changed: Cell::new(Changed::Nothing),
             layouts: Cell::new(0),
@@ -1216,8 +1415,12 @@ impl EngineSession for NososAdapter {
             session,
             original: Vec::new(),
             editable,
+            held: None,
             typing: None,
             draft: None,
+            left: HashMap::new(),
+            reached: HashMap::new(),
+            undone: None,
             layout: RefCell::new(None),
             changed: Cell::new(Changed::Nothing),
             layouts: Cell::new(0),
@@ -1452,7 +1655,10 @@ impl EngineSession for NososAdapter {
         // Content that is missing comes first. A document that is only read says so
         // for every window of it, also one that stops before the last block: the two
         // are different facts, and a window is not missing content.
-        let status = if clipped || doc.truncated {
+        // A reason to only read comes before all of it: it holds for the whole document.
+        let status = if let Some(held) = open.held {
+            held
+        } else if clipped || doc.truncated {
             PatchStatus::Partial
         } else if !open.editable {
             PatchStatus::ReadOnly
