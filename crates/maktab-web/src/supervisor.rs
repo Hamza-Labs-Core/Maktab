@@ -805,10 +805,12 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Diagrams and slides are laid out with the bold font from the start.
+    /// Diagrams, slides and sheets are laid out with the bold font from the start.
     fn wants_bold(&self) -> bool {
-        matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
-            && !self.regular_only
+        matches!(
+            self.engine,
+            WebEngine::Rosoom | WebEngine::Shara2e7 | WebEngine::Jadawel
+        ) && !self.regular_only
             && self.pack(PackId::Weights).is_some()
     }
 
@@ -1312,6 +1314,11 @@ impl WorkerSupervisor {
     /// No edit is in flight or queued. Pending drafts may still exist.
     pub fn is_idle(&self) -> bool {
         self.in_flight.is_none() && self.queued.is_empty()
+    }
+
+    /// A frame is on its way, or the one on screen is not the newest any more.
+    pub fn is_painting(&self) -> bool {
+        self.painting || self.paint_dirty || !self.tiles.is_empty()
     }
 
     /// No edit is in flight, queued or waiting as a draft.

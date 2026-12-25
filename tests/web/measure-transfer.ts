@@ -124,7 +124,7 @@ export const WORKER_ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e
 
 /**
  * The lazy assets one engine needs for a cold first document: its pinned module graph
- * and its font packs: Base for all, and the bold font for diagrams and slides. Throws when a worker reaches outside its own graph, when a
+ * and its font packs: Base for all, and the bold font for diagrams, slides and sheets. Throws when a worker reaches outside its own graph, when a
  * digest does not match or when a lazy asset is listed as part of the launcher.
  */
 export function stagedDocument(dir: string, engine: string): TransferAsset[] {
@@ -158,7 +158,7 @@ export function stagedDocument(dir: string, engine: string): TransferAsset[] {
   if (![...graph].some(path => path.endsWith(".wasm"))) throw Error("Worker has no WASM: " + engine);
   const code = [...graph].reduce((total, path) => total + gzipSizeOfFile(join(dir, path)), 0);
   const assets: TransferAsset[] = [{ path: entry, encodedBytes: code, kind: "engine" }];
-  const wanted = ["rosoom", "shara2e7"].includes(engine) ? ["base", "weights"] : ["base"];
+  const wanted = ["jadawel", "rosoom", "shara2e7"].includes(engine) ? ["base", "weights"] : ["base"];
   for (const pack of manifest.packs ?? []) {
     if (!wanted.includes(pack.id)) continue;
     const bytes = readFileSync(join(dir, pinned(pack.path)));
