@@ -13,6 +13,10 @@
 #
 # Always point DATABASE_URL at the DIRECT (non-pooled) PostgreSQL endpoint, never PgBouncer
 # transaction pooling.
+#
+# Each migration and its record are committed in one transaction, so a cut leaves both or
+# neither. Each transaction takes the lock that `maktab-server migrate` holds while it runs,
+# and this script stops with "another migration is running" when it cannot have it.
 
 set -euo pipefail
 
@@ -55,6 +59,31 @@ hash_file() {
   fi
 }
 
+# MIGRATE_LOCK in crates/maktab-server/src/bin/maktab-server/database.rs. Released at commit.
+# shellcheck disable=SC2016
+lock_sql='DO $$ BEGIN IF NOT pg_catalog.pg_try_advisory_xact_lock(120265182044514) THEN RAISE EXCEPTION '\''another migration is running'\''; END IF; END $$;'
+record_sql="INSERT INTO public.schema_migrations (id, sha256) VALUES (:'mig_id', :'mig_sha');"
+
+# The migration file with the lock and its own record inside its last transaction. The same
+# as `with_record` in crates/maktab-server/src/drive/pg.rs, which says why 0604 differs.
+# Every file has exactly one line `BEGIN;` and one line `COMMIT;` (tested there).
+with_record() {
+  local sql after_commit
+  sql="$(tr -d '\r' < "$1")"
+  after_commit="$(sed '1,/^COMMIT;$/d' <<<"$sql")"
+  if grep -qvE '^[[:space:]]*(--.*)?$' <<<"$after_commit"; then
+    awk -v lock="$lock_sql" -v record="$record_sql" '
+      $0 == "BEGIN;" { $0 = "BEGIN; " lock }
+      $0 == "COMMIT;" { $0 = "COMMIT; BEGIN; " lock " " record }
+      { print }
+      END { print "COMMIT;" }' <<<"$sql"
+  else
+    awk -v lock="$lock_sql" -v record="$record_sql" '
+      $0 == "BEGIN;" { $0 = "BEGIN; " lock " " record }
+      { print }' <<<"$sql"
+  fi
+}
+
 ids="$(sed -n '/^pub const MIGRATIONS/,/^];/s/.*id: "\([^"]*\)".*/\1/p' "$server_dir/src/lib.rs")"
 if [ -z "$ids" ]; then
   echo "failed to parse MIGRATIONS from $server_dir/src/lib.rs" >&2
@@ -68,7 +97,7 @@ if [ "$file_count" -ne "$expected_count" ]; then
   exit 1
 fi
 
-"${psql_base[@]}" -q <<'SQL'
+{ printf '%s\n' "$lock_sql"; cat <<'SQL'; } | "${psql_base[@]}" -q --single-transaction -f -
 CREATE TABLE IF NOT EXISTS public.schema_migrations (
     id         text COLLATE "C" PRIMARY KEY,
     sha256     text COLLATE "C" NOT NULL CHECK (octet_length(sha256) = 64),
@@ -124,9 +153,8 @@ for id in $ids; do
   fi
 
   echo "applying migrations/$id.sql"
-  "${psql_base[@]}" -q -f "$sql_path"
-  "${psql_base[@]}" -q -v mig_id="$id" -v mig_sha="$checksum" \
-    <<<"INSERT INTO public.schema_migrations (id, sha256) VALUES (:'mig_id', :'mig_sha');"
+  with_record "$sql_path" |
+    "${psql_base[@]}" -q -v mig_id="$id" -v mig_sha="$checksum" -f -
   applied=$((applied + 1))
 
   if [ "$with_sql_tests" -eq 1 ] && [ -f "$server_dir/tests/sql/${id}_test.sql" ]; then

@@ -43,7 +43,19 @@ To prevent revocation rollback:
 
 1. **Keep the regional blob Worker closed (`ROLLOUT_MODE = "deny_first"`).**
    Do not re-open blob traffic until reconciliation and epoch rotation complete.
-2. **Restore PostgreSQL** from the in-region snapshot/WAL archive. **Before any server connects to it**, fence the identity store if the restore went back into the same cluster on the same timeline (`BEGIN; SET LOCAL ROLE maktab_identity_restore; SELECT auth_restore_fence(); COMMIT;` using the `NOINHERIT` identity restore login). A restore into another cluster, or onto a new timeline, fences it by itself (see [Sign-outs, devices and memberships](#sign-outs-devices-and-memberships)).
+2. **Restore PostgreSQL** from the in-region snapshot/WAL archive. **Always fence the identity store by hand, before any server connects to it**, whatever kind of restore it was:
+
+   ```sql
+   BEGIN;
+   SET LOCAL ROLE maktab_identity_restore;
+   SELECT auth_restore_fence();
+   SELECT auth_restore_pending();  -- must be true
+   COMMIT;
+   ```
+
+   Use the `NOINHERIT` identity restore login (`maktab_login_identity_restore`). Do not go on until the last query says `true`.
+
+   > **Not proven on Neon.** The database can also fence itself (see [How a restore is noticed](#how-a-restore-is-noticed)), but only if the restore changed the system identifier or the timeline. Neon does not document either for a branch, an instant restore in place or a snapshot restore. If both stay the same, nothing is fenced and sessions that were signed out after the backup work again. So this step is never optional.
 3. **Reconcile from the external in-region WORM revocation ledger:**
    - Read all `RevocationLedgerEntry` records for the region from the object-locked ledger bucket/store.
    - Replay every entry into PostgreSQL via `DriveStore::reconcile_revocation_ledger_and_rotate_epoch`:
@@ -93,9 +105,9 @@ Sign-outs go ahead even when the ledger cannot be written, logged as `auth.ledge
 
 ### How a restore is noticed
 
-The database fences itself. Migration `0610_identity_restore_fence` records the cluster's system identifier and its timeline in `auth_restore_state`, and `auth_restore_pending()` is true when either no longer matches. So a restore into another cluster, or a point-in-time recovery onto a new timeline, is fenced before any server runs, whether or not anyone remembered to fence it. A failover or promotion of a replica also changes the timeline and fences the store: everyone signs in again, which is right, because a replica can lose the last commits.
+The database fences itself. Migration `0610_identity_restore_fence` records the cluster's system identifier and its timeline in `auth_restore_state`, and `auth_restore_pending()` is true when either no longer matches. So a restore into another cluster, or a point-in-time recovery onto a new timeline, is fenced before any server runs. This is a second safeguard, not a reason to skip the manual step. **It is not proven on Neon**, whose restores may change neither value ([step 9 of the trial](neon-trial-branch.md#9-does-a-new-child-branch-notice-that-it-is-a-copy) tests one kind of copy). A failover or promotion of a replica also changes the timeline and fences the store: everyone signs in again, which is right, because a replica can lose the last commits.
 
-A restore back into the same cluster on the same timeline (a filesystem snapshot put back in place) looks the same as before. That one must be fenced by hand, before any server connects: `BEGIN; SET LOCAL ROLE maktab_identity_restore; SELECT auth_restore_fence(); COMMIT;` using the `NOINHERIT` identity restore login (`IdentityRestore::mark_restored`).
+A restore back into the same cluster on the same timeline (a filesystem snapshot put back in place) looks the same as before, and so may a restore on Neon. Only the manual fence closes it, so set it after every restore, before any server connects: `BEGIN; SET LOCAL ROLE maktab_identity_restore; SELECT auth_restore_fence(); COMMIT;` using the `NOINHERIT` identity restore login (`IdentityRestore::mark_restored`).
 
 The restore work runs as its own role, `maktab_identity_restore`, through a login of its own (`PgIdentityRestore::open`). The app role cannot fence, lift or read the applied ids: only the reconcile lifts the fence, and only after it has made every ledgered entry.
 
@@ -107,7 +119,7 @@ The store keeps a checkpoint (`auth_restore_state.ledger_checkpoint`), an hour b
 
 ### After a restore
 
-1. Make sure the store is fenced before any server connects (see above). While it is fenced, nothing can sign in, and no session, refresh secret, sign-in transaction or socket ticket is honored.
+1. Fence the store by hand before any server connects, and check that `auth_restore_pending()` is `true` (step 2 of the [restore sequence](#mandatory-restore-sequence-before-re-opening-traffic)). While it is fenced, nothing can sign in, and no session, refresh secret, sign-in transaction or socket ticket is honored.
 2. Run the reconcile (`PgIdentityRestore::reconcile`, or `reconcile_region` over every store of the region). In one transaction it makes every entry the database lacks again, then signs out every session and native sign-in issued no later than the restore point or the newest ledger entry, whichever is later, ends every open sign-in transaction and socket ticket, records the cluster's system identifier, timeline and the new checkpoint, and lifts the fence. It is logged as `auth.restore_reconcile` with the counts. A failure rolls it all back and leaves the store fenced: run it again.
 3. **Everyone signs in again.** Devices stay enrolled, and memberships and bindings keep what the ledger says. This is the safe default for what no entry records, such as a refresh secret spent or a session rotated after the backup.
 

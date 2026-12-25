@@ -195,6 +195,22 @@ pub enum RolePostureError {
 }
 
 impl RolePosture {
+    /// The values of a [`RUNTIME_ROLE_POSTURE_SQL`] row.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_row(row: &postgres::Row) -> Self {
+        Self {
+            login_privileged: row.get(0),
+            login_inherits: row.get(1),
+            member_of: row.get(2),
+            disallowed_grants: row.get(3),
+            direct_grants: row.get(4),
+            login_owns: row.get(5),
+            service_privileged: row.get(6),
+            service_memberships: row.get(7),
+            service_owns: row.get(8),
+        }
+    }
+
     /// Accept only an unprivileged, NOINHERIT, non-owner login without direct grants whose
     /// single membership is `service_role` (granted `WITH INHERIT FALSE, SET TRUE`), where
     /// the service role is unprivileged, owns nothing and belongs to no other role.
