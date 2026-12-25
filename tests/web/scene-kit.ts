@@ -102,8 +102,11 @@ export async function fieldHasTheEngineFonts(page: Page) {
   assert.match(used, /^["']?Maktab Carlito["']?, ["']?Maktab Noto Naskh Arabic/);
 }
 
-/** End typing with `leave` and look at every frame until the page is drawn again: the text
- * over `box` is in its field, in the copy of the field, or on the page, never nowhere.
+/** End typing with `leave` and look until the page is drawn again: the text over `box` is
+ * in its field, in the copy of the field, or on the page, never nowhere. What the user sees
+ * changes only when the field, its copy or the drawing does, so it is looked at after each
+ * of these changes, and in every frame too. Frames alone can miss it: a busy machine may
+ * show none between leaving the text and the finished page.
  * `inset` keeps the outline of the shape out of the part that is looked at. */
 export async function textStaysInSight(page: Page, box: string, inset: number, leave: () => Promise<unknown>) {
   await page.evaluate(([sel, inset]) => {
@@ -126,37 +129,62 @@ export async function textStaysInSight(page: Page, box: string, inset: number, l
       }
       return false;
     };
-    const watch = { drawn, frames: 0, gone: 0, copies: [] as string[], on: true };
+    const watch = { drawn, frames: 0, looks: 0, gone: 0, copies: [] as string[], states: [] as string[], on: true };
     (window as any).textWatch = watch;
     const field = document.querySelector<HTMLElement>(".scene-text")!;
+    const look = () => {
+      if (!watch.on) return;
+      watch.looks += 1;
+      const typed = !field.hidden && field.style.opacity === "1";
+      const now = typed ? "field" : document.querySelector(".scene-text-left") ? "copy" : drawn() ? "page" : "nowhere";
+      if (now === "nowhere") watch.gone += 1;
+      if (watch.states.at(-1) !== now) watch.states.push(now);
+    };
     new MutationObserver(all => {
       for (const node of all.flatMap(m => [...m.addedNodes])) {
         if (node instanceof HTMLElement && node.matches(".scene-text-left")) {
           watch.copies.push(node.querySelector("textarea")!.value);
         }
       }
+      look();
     }).observe(field.parentElement!, { childList: true });
-    const look = () => {
+    new MutationObserver(look).observe(field, { attributes: true, attributeFilter: ["hidden", "style"] });
+    // Looked at once the whole picture is drawn, not after each part of it.
+    const context = canvas.getContext("2d")! as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of ["drawImage", "putImageData", "clearRect"]) {
+      const draw = context[name]!;
+      context[name] = (...args) => {
+        const drew = draw.apply(context, args);
+        queueMicrotask(look);
+        return drew;
+      };
+    }
+    look();
+    const frame = () => {
       watch.frames += 1;
-      const typed = !field.hidden && field.style.opacity === "1";
-      if (!typed && !document.querySelector(".scene-text-left") && !drawn()) watch.gone += 1;
-      if (watch.on) requestAnimationFrame(look);
+      look();
+      if (watch.on) requestAnimationFrame(frame);
     };
-    requestAnimationFrame(look);
+    requestAnimationFrame(frame);
   }, [box, inset] as const);
   // The page is drawn without the text while it is typed, or this would prove nothing.
-  await page.waitForFunction(() => !(window as any).textWatch.drawn());
+  // By then the watch has seen a frame with the text in its field.
+  await page.waitForFunction(() => !(window as any).textWatch.drawn() && (window as any).textWatch.frames > 0);
   const text = await page.locator("#sceneText").inputValue();
   await leave();
   await page.locator("#sceneText").waitFor({ state: "hidden" });
   await page.waitForFunction(() =>
     !document.querySelector(".scene-text-left") && (window as any).textWatch.drawn());
+  // The finished page has to stay in the frame that is shown, not only in this moment.
+  const last = await page.evaluate(() => (window as any).textWatch.frames as number);
+  await page.waitForFunction(last => (window as any).textWatch.frames > last, last);
   const seen = await page.evaluate(() => {
-    const { frames, gone, copies } = Object.assign((window as any).textWatch, { on: false });
-    return { frames, gone, copies };
+    const { frames, looks, gone, copies, states } = Object.assign((window as any).textWatch, { on: false });
+    return { frames, looks, gone, copies, states };
   });
   assert.ok(seen.frames > 1);
-  assert.equal(seen.gone, 0, `the text was gone in ${seen.gone} of ${seen.frames} frames`);
+  assert.equal(seen.gone, 0, `the text was gone in ${seen.gone} of ${seen.looks} looks: ${seen.states}`);
+  assert.deepEqual(seen.states, ["field", "copy", "page"], "each step from the field to the page was seen");
   assert.deepEqual(seen.copies, [text], "one copy stood in for the text");
 }
 
