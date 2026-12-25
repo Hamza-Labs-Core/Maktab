@@ -60,8 +60,13 @@ pub const MAX_AUTO_RESTARTS: u8 = 2;
 /// Maximum automatic retries when a PDF tile fails with transient `Conflict`.
 const MAX_PDF_TILE_CONFLICT_RETRIES: u8 = 4;
 
+/// How long a diagram or deck waits for its bold font before it opens in regular letters.
+pub const BOLD_WAIT_MS: u32 = 5_000;
+
 /// Watchdog key of the boot and handshake phase.
 const BOOT_REQUEST: u32 = 0;
+/// Watchdog key of the wait for the bold font.
+const BOLD_REQUEST: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stage {
@@ -472,6 +477,9 @@ pub struct WorkerSupervisor {
     /// The bold font could not be loaded. It is not asked for again: boxes that fit their
     /// text would get another size, and a replay would not end in the same document.
     regular_only: bool,
+    /// The bold font this document was laid out with. A worker that takes over gets the
+    /// same bytes, whatever the network and the storage of the browser do by then.
+    bold: Option<Rc<[u8]>>,
 }
 
 impl WorkerSupervisor {
@@ -532,6 +540,7 @@ impl WorkerSupervisor {
             auto_restarts: 0,
             waiting_pack: None,
             regular_only: false,
+            bold: None,
         }
     }
 
@@ -750,6 +759,9 @@ impl WorkerSupervisor {
             return out;
         };
         self.waiting_pack = None;
+        if id == PackId::Weights {
+            self.bold = Some(bytes.clone());
+        }
         let sent = self.send(
             &mut out,
             Request::Install(key),
@@ -779,6 +791,12 @@ impl WorkerSupervisor {
         if id.required() {
             self.stop(out, EngineStatus::FontsUnavailable);
         } else if id == PackId::Weights && self.stage == Stage::Installing {
+            if self.bold.is_some() && !self.journal.is_empty() {
+                // The edits were made to a document with bold letters. Done again without
+                // them, they would not end in what the user was shown.
+                return self.stop(out, EngineStatus::FontsUnavailable);
+            }
+            self.bold = None;
             self.regular_only = true;
             self.open_document(out);
         }
@@ -801,7 +819,17 @@ impl WorkerSupervisor {
             return;
         }
         self.waiting_pack = Some(id);
+        if let Some(bytes) = self.bold.clone().filter(|_| id == PackId::Weights) {
+            return out.extend(self.pack_loaded(id, bytes));
+        }
         out.push(HostAction::LoadPack(id));
+        if id == PackId::Weights {
+            out.push(HostAction::Watch {
+                generation: self.generation,
+                request: BOLD_REQUEST,
+                ms: BOLD_WAIT_MS,
+            });
+        }
         if id.required() && !self.recovering {
             self.set_status(out, EngineStatus::LoadingFonts);
         }
@@ -1034,6 +1062,10 @@ impl WorkerSupervisor {
             || matches!(self.stage, Stage::Idle | Stage::Failed)
         {
             return out;
+        }
+        if request == BOLD_REQUEST {
+            // The download goes on. When it arrives, the next document is opened with it.
+            return self.pack_failed(PackId::Weights, WebErrorCode::TimedOut);
         }
         let waiting = if request == BOOT_REQUEST {
             matches!(self.stage, Stage::Booting | Stage::Handshaking)

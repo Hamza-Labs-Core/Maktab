@@ -22,8 +22,8 @@ use maktab_wasm::fonts::{sha256, FontStore};
 use maktab_wasm::jadawel::JadawelSession;
 use maktab_wasm::limits::Limits;
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
-use support::{face, pack, FaceSpec};
+use std::path::PathBuf;
+use support::{face, pack, BuiltPack, FaceSpec};
 
 const TEXTS: [&str; 5] = [
     "Total revenue by region",
@@ -40,25 +40,31 @@ fn from_env(name: &str) -> PathBuf {
         .into()
 }
 
-/// The packs of a spreadsheet, as the worker installs them.
-fn packs() -> FontStore {
-    let dir = from_env("MAKTAB_BASE_FONTS_DIR");
-    let read = |name: &str| {
-        std::fs::read(Path::new(&dir).join(name)).unwrap_or_else(|_| panic!("missing {name}"))
-    };
-    let base = [
-        face(FaceFamily::Carlito, read("Carlito-Regular.ttf")),
-        face(FaceFamily::NotoNaskhArabic, read("NotoNaskhArabic.ttf")),
+fn font(name: &str) -> Vec<u8> {
+    let path = from_env("MAKTAB_BASE_FONTS_DIR").join(name);
+    std::fs::read(path).unwrap_or_else(|_| panic!("missing {name}"))
+}
+
+fn regular_pack() -> BuiltPack {
+    let faces = [
+        face(FaceFamily::Carlito, font("Carlito-Regular.ttf")),
+        face(FaceFamily::NotoNaskhArabic, font("NotoNaskhArabic.ttf")),
     ];
-    let bold = [FaceSpec {
+    pack(PackId::Base, 1, &faces)
+}
+
+fn bold_pack() -> BuiltPack {
+    let face = FaceSpec {
         weight: 700,
-        ..face(FaceFamily::Carlito, read("Carlito-Bold.ttf"))
-    }];
+        ..face(FaceFamily::Carlito, font("Carlito-Bold.ttf"))
+    };
+    pack(PackId::Weights, 1, &[face])
+}
+
+/// Packs as the worker installs them.
+fn store(packs: &[BuiltPack]) -> FontStore {
     let mut store = FontStore::new();
-    for built in [
-        pack(PackId::Base, 1, &base),
-        pack(PackId::Weights, 1, &bold),
-    ] {
+    for built in packs {
         store.install(&built.key, &built.compressed).unwrap();
     }
     store
@@ -139,23 +145,54 @@ fn width(shaper: &NososShaper, text: &str, size: f32, bold: bool) -> f32 {
     shaper.measure(text, &style, None).width
 }
 
-/// All that the fonts decide, one thing in a line.
-fn drawn(fonts: &FontStore) -> String {
-    let book = workbook();
-    let bytes = write_xlsx(&book).unwrap();
+/// The first sheet of a workbook, drawn by the session of the worker, which gives the engine
+/// its fonts first.
+fn painted(book: &Workbook, w: u32, h: u32, fonts: &FontStore) -> Vec<u8> {
+    let bytes = write_xlsx(book).unwrap();
     let mut session = JadawelSession::new();
     session.open(LocalFormat::Xlsx, &bytes).unwrap();
     let view = Viewport {
         x: 0,
         y: 0,
-        w: 1400,
-        h: 620,
+        w,
+        h,
         scale: Viewport::UNIT_SCALE,
         font_epoch: 0,
     };
-    // The session gives the engine its fonts before it draws.
     let limits = Limits::for_engine(WebEngine::Jadawel);
-    let frame = session.paint(view, &limits, fonts).unwrap();
+    session.paint(view, &limits, fonts).unwrap().data
+}
+
+/// A sheet with one text in a wide column.
+fn picture(text: &str, bold: bool, fonts: &FontStore) -> Vec<u8> {
+    let mut book = Workbook::new("Text", SourceFormat::Xlsx);
+    let mut style = CellStyle::default();
+    style.font.bold = bold;
+    let style_id = book.add_style(style);
+    let mut sheet = Sheet::new("Text");
+    let width_px = Some(400.0);
+    sheet.columns.insert(
+        1,
+        ColumnSpec {
+            width_px,
+            ..ColumnSpec::default()
+        },
+    );
+    let value = CellValue::text(text);
+    let cell = Cell {
+        value,
+        style_id,
+        ..Cell::default()
+    };
+    sheet.set_cell(2, 1, cell);
+    book.sheets.push(sheet);
+    painted(&book, 640, 160, fonts)
+}
+
+/// All that the fonts decide, one thing in a line.
+fn drawn(fonts: &FontStore) -> String {
+    let book = workbook();
+    let pixels = painted(&book, 1400, 620, fonts);
 
     let mut out = String::new();
     let shaper = NososShaper::new();
@@ -183,8 +220,8 @@ fn drawn(fonts: &FontStore) -> String {
             writeln!(out, "text {text:?} at {rect:?}, size {size}, bold: {bold}").unwrap();
         }
     }
-    let ink = frame.data.iter().filter(|&&part| part < 128).count();
-    writeln!(out, "pixels {:02x?}, {ink} dark", sha256(&frame.data)).unwrap();
+    let ink = pixels.iter().filter(|&&part| part < 128).count();
+    writeln!(out, "pixels {:02x?}, {ink} dark", sha256(&pixels)).unwrap();
     out
 }
 
@@ -197,19 +234,37 @@ fn a_sheet_looks_as_on_the_desktop() {
     }
     let desktop = std::fs::read_to_string(&file)
         .expect("run this with the feature desktop-fonts first, it writes the file");
-    let web = drawn(&packs());
+    let fonts = store(&[regular_pack(), bold_pack()]);
+    let web = drawn(&fonts);
     for (line, (web, desktop)) in web.lines().zip(desktop.lines()).enumerate() {
         assert_eq!(web, desktop, "line {line}");
     }
     assert_eq!(web.lines().count(), desktop.lines().count());
 
-    // Bold is a font of its own, not the regular one under another name.
+    // Bold is a font of its own, not the regular one under another name. Some characters are
+    // equally wide in both fonts, such as the digits and "#", but all have more ink in bold.
+    let (regular, bold) = (store(&[regular_pack()]), store(&[bold_pack()]));
+    let advance = |fonts: &FontStore, text: &str| -> u32 {
+        let glyphs = text.chars().map(|ch| fonts.glyph(ch).unwrap());
+        glyphs.map(|glyph| u32::from(glyph.advance)).sum()
+    };
     let shaper = NososShaper::new();
+    let empty = picture("", false, &fonts);
     for text in TEXTS {
-        let (regular, bold) = (
-            width(&shaper, text, 24.0, false),
-            width(&shaper, text, 24.0, true),
-        );
-        assert!(regular > 0.0 && bold != regular, "{text}: {regular} {bold}");
+        let widths = [false, true].map(|bold| width(&shaper, text, 24.0, bold));
+        assert!(widths[0] > 0.0, "{text}");
+        // The Arabic font is variable, and its letters depend on those beside them.
+        if text.is_ascii() && advance(&regular, text) != advance(&bold, text) {
+            assert_ne!(widths[0], widths[1], "{text}");
+        }
+        let [regular, bold] = [false, true].map(|bold| {
+            let drawn = picture(text, bold, &fonts);
+            let parts = drawn.iter().zip(&empty);
+            parts.map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>()
+        });
+        assert!(regular > 0, "{text}");
+        assert!(bold * 100 > regular * 112, "{text}: {regular} {bold}");
     }
+    assert_eq!(advance(&regular, "#"), advance(&bold, "#"));
+    assert_ne!(advance(&regular, TEXTS[0]), advance(&bold, TEXTS[0]));
 }

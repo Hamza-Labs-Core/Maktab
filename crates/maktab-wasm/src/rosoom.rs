@@ -77,12 +77,12 @@ fn register_fonts(fonts: &FontStore, registered_epoch: &mut u32) {
         return;
     }
     let registry = FontRegistry::default();
-    for (face, weight) in fonts.engine_faces() {
+    for face in fonts.engine_faces() {
         let _ = registry.register(
             face.family.name(),
-            weight,
+            face.weight,
             face.italic,
-            face.data(),
+            face.data,
             face.index,
         );
     }
