@@ -24,15 +24,15 @@ New paths are proposals. Check the current code before starting.
 
 ## Steps
 
-1. Do the shallow export spike in design section 5 before anything else. Its result decides what viewers receive.
+1. Use the result of the clean projection spike from phase 0. Build the owner's switch that lets commenters or viewers see the history of one document.
 2. List groups with filters for person, agent, time and kind.
 3. Show the document at any moment, read only.
 4. Compare two moments with the algorithm of S06-05.
 5. Restore as one new group, for everything or only styling, while others keep editing.
 6. Name a version.
-7. Save a copy without history, and the warning before sharing.
+7. Save a copy without history, and the warning before sharing. **This step is part of phase 2**, because invited editors see the whole history.
 
-Versions are positions in the log, so S06-05's four stored files per version are written only for named versions and signing.
+Versions are positions in the log. A named version keeps its checkpoint. Only signing and Stop sharing also write a file copy as a `versions` row.
 
 ## Tests to write first
 
@@ -45,7 +45,7 @@ Versions are positions in the log, so S06-05's four stored files per version are
 
 ## Done when
 
-- [ ] Any moment of a document can be opened, compared and restored.
+- [ ] Any moment of a document can be opened, compared and restored. PDFs show their whole versions in the same list.
 - [ ] Nobody without history rights receives deleted text.
 - [ ] S06-05's own acceptance list passes with versions as positions.
 - [ ] Every message exists in Arabic and English, and every new screen works right to left, by keyboard, with a screen reader, and in light and dark.

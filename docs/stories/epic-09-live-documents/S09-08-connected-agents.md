@@ -4,14 +4,14 @@
 |---|---|
 | Epic | 9 · Live documents, history and agents |
 | Status | Ready to build, not started |
-| Needs first | S09-01, S09-07 for the app, S09-10, S04-02 |
+| Needs first | S09-01, S09-04 and S09-07 for the app, S09-10, S04-02 |
 | Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), section 8 |
 
 ## User story
 
 **EN** — As a user, I want my own assistant to work in the documents I choose, under my control.
 
-**AR** — بصفتي مستخدمًا، أريد أن يعمل مساعدي الخاص في المستندات التي أختارها وتحت تحكمي.
+**AR** — بصفتي مستخدمًا، أريد أن يعمل مساعدي الخاص في المستندات التي أختارها وتحت سيطرتي.
 
 ## Where
 
@@ -28,7 +28,7 @@ New paths are proposals. Check the current code before starting.
 3. The typed operations, used by both MCP and REST.
 4. The approval page, in plain words: which documents, what it can do, until when.
 5. Show agents in the document with their own mark, and in the history.
-6. Undo everything one agent did in a document.
+6. Undo everything one agent did in a document. This is new work: today's undo covers 100 steps of one session and leaves agents out.
 7. A guide for users with two well-known assistants and one script.
 
 ## Tests to write first

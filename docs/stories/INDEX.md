@@ -1,4 +1,4 @@
-# Maktab Platform — Master Story Implementation Index (68 Stories)
+# Maktab Platform — Master Story Implementation Index (70 Stories)
 
 > Every story below has its own standalone, TDD-ready implementation plan file with affected crates/files, technical design, bilingual EN/AR requirements, tracing & file-logging rules, and acceptance criteria.
 
@@ -26,7 +26,7 @@
 
 ---
 
-## All 68 Standalone Story Implementation Plans
+## All 70 Standalone Story Implementation Plans
 
 ### Epic 0 — Wave 0 Foundations & Feasibility Gates (4 Stories)
 - [S00-01 — Cross-Repo Pin Convergence & Font Externalization](epic-00-wave0-foundations/S00-01-pin-convergence-and-font-packs.md)
@@ -100,7 +100,7 @@
 - [S08-06 — Templates, PowerForms, Jadawel Bulk Send & HMAC Webhooks](epic-08-maktab-sign/S08-06-templates-powerforms-jadawel-bulk-send-and-webhooks.md)
 - [S08-07 — WhatsApp Delivery, Gov IDV, Payments, Witness & Bareed Badges](epic-08-maktab-sign/S08-07-whatsapp-idv-payments-witness-and-bareed-badges.md)
 
-### Epic 9 — Live Documents, History and Agents (14 Stories)
+### Epic 9 — Live Documents, History and Agents (16 Stories)
 - [S09-01 — One ordered history for every change](epic-09-live-documents/S09-01-one-ordered-history.md)
 - [S09-02 — History packs, checkpoints and the write budget](epic-09-live-documents/S09-02-history-packs-and-write-budget.md)
 - [S09-03 — Timeline, compare, restore and copy without history](epic-09-live-documents/S09-03-timeline-compare-restore.md)
@@ -115,3 +115,5 @@
 - [S09-12 — Delete, 30 days in Trash, then gone](epic-09-live-documents/S09-12-delete-and-thirty-days.md)
 - [S09-13 — My documents, and safe public links](epic-09-live-documents/S09-13-my-documents-and-public-links.md)
 - [S09-14 — Office parity: what is true, and what we may say](epic-09-live-documents/S09-14-office-parity-and-claims.md)
+- [S09-15 — Nightly backups and a monthly restore test](epic-09-live-documents/S09-15-backups-and-restore-test.md)
+- [S09-16 — Closing an account, holds, and removal required by law](epic-09-live-documents/S09-16-accounts-holds-and-lawful-removal.md)

@@ -5,7 +5,7 @@
 | Epic | 9 · Live documents, history and agents |
 | Status | Ready to build, not started |
 | Needs first | None |
-| Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), spec 04 section 9 |
+| Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), and only section 9 of the spec matters here |
 
 ## User story
 

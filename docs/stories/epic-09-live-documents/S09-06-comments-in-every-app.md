@@ -4,7 +4,7 @@
 |---|---|
 | Epic | 9 · Live documents, history and agents |
 | Status | Ready to build, not started |
-| Needs first | S09-01, S06-04 |
+| Needs first | S09-01 and S06-04. S09-04 for the app on the web, S09-05 on the desktop. The desktop part for files needs nothing |
 | Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), section 3 |
 
 ## User story

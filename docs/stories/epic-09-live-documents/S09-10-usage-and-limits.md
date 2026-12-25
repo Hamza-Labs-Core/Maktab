@@ -24,11 +24,12 @@ New paths are proposals. Check the current code before starting.
 ## Steps
 
 1. Count per account and day. Numbers only.
-2. Separate queues for people and agents.
-3. The limits from the design, as server settings.
-4. Loop check, pause and resume.
-5. A monthly cost report from the counts and the current prices.
-6. Compare it with the real bills after one month and correct spec 04.
+2. Rooms, connections, message rates and sizes (#69). This story owns that issue.
+3. Separate queues for people and agents.
+4. The limits from the design, as server settings.
+5. Loop check, pause and resume.
+6. A monthly cost report from the counts and the current prices.
+7. Compare it with the real bills after one month and correct spec 04.
 
 ## Tests to write first
 

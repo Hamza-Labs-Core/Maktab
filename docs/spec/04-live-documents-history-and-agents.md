@@ -4,7 +4,7 @@
 
 - Design: [09 — Document history and agents](../system-design/09-document-history-and-agents-design.md)
 - Plan: [Live documents: execution plan](../plans/live-documents-plan.md)
-- Stories: [Epic 9](../stories/INDEX.md#epic-9--live-documents-history-and-agents-14-stories)
+- Stories: [Epic 9](../stories/INDEX.md#epic-9--live-documents-history-and-agents-16-stories)
 - Issues: #69, #70, #84, #132, #133, #134
 
 **Status: ready to build, not started.** Text marked *proposed* is a starting value, not an owner decision. It can change without changing this page's rules.
@@ -42,8 +42,9 @@
 - **Styling counts like text.** The history keeps the old and the new value, and a person can restore only the styling.
 - **Two people at once.** Different changes to the same words are both kept, such as bold and blue. If both set the same thing, everyone ends up with the same value and the other one stays in the history.
 - **Undo** affects only your own changes, never someone else's edit or comment. An edit undone before it was saved never enters the history. While online, saving takes moments, so nearly every undo is recorded.
-- **Restore** adds a new change on top. It can be undone too.
-- **Who can see it:** the owner and editors. Commenters and viewers don't, unless the owner allows it, and the server must not send them deleted text at all.
+- **Restore** adds a new change on top. It can be undone too. It never changes comments.
+- **PDFs and other content that can't be expressed as changes** keep whole versions instead: every one for a day, then hourly, daily and monthly. Named and signed ones are kept until the document is deleted. The timeline shows them in the same list.
+- **Who can see it:** the owner and editors. Commenters and viewers don't, unless the owner turns it on for that document, and the server must not send them deleted text at all.
 
 ### Deleted text stays in the history
 
@@ -112,7 +113,7 @@ Checked against the apps' guides on 2026-12-25. **No page or store text may say 
 
 | | Works today | Still missing |
 |---|---|---|
-| Editing together | The merge engine, the server's change log and the native SDK are written | A running server, app adapters, web and desktop connection |
+| Editing together | The merge engine, the server's change log and the native SDK are written | The server online, app adapters, web and desktop connection |
 | History | The server records each change and its author | Permanent storage, timeline, compare, restore |
 | Nosos review | Tracked changes in the open Word file with an author name, shows Word comments | Adding comments live, comparing versions, tracked changes in a new Word file |
 | Jadawel review | Keeps Excel comments in the file | Showing, adding and answering them |
@@ -124,7 +125,7 @@ Checked against the apps' guides on 2026-12-25. **No page or store text may say 
 Everyday editing gaps, each a story in its own app and independent of the server:
 
 - **Nosos:** merge and split table cells, column widths, crop and drag pictures, charts and SmartArt on the page, comparing two files.
-- **Jadawel:** fill series by dragging, edit or move charts, pivot tables, data validation, printed headers and pictures, saving `.ods`.
+- **Jadawel:** fill series by dragging, changing every kind of chart, pivot tables, printed headers and footers, inserting pictures, saving `.ods`. Check its current guide first, because it moves quickly.
 - **Shara2e7:** animations and transitions, merging table cells, editing charts, video and sound, saving `.odp`.
 - **All:** accessible PDF export, grammar checking.
 
@@ -140,16 +141,22 @@ Three rules keep it low:
 2. **Neon storage costs about 19 times more than R2.** Keep only recent changes there and move the rest into packs in R2.
 3. **Never re-read everything.** Sync asks "what changed since X?".
 
-| Case, per month | Estimate |
+| Case | Estimate per month |
 |---|---|
-| A stored 5 MB document with backup | $0.0001 |
+| A stored 5 MB document with backup | under $0.0002 |
 | 5 people typing in one document 4 hours every workday | $0.30 |
 | 100 people all typing nonstop in one document for 20 hours | $5 |
-| One agent editing nonstop, day and night | $1 |
-| The same agent if every save were a full copy every 5 seconds and all were kept | $30 in the first month, then $50 more each month |
-| A year of that agent's changes, left in Neon | $6.50 |
-| A year of that agent's changes, packed in R2 | $0.03 |
-| Shared base: server, database, backups | $30 |
+| One agent editing nonstop, with no limit | under $1 |
+| The same agent, if every save were a full 5 MB copy every 5 seconds and all were kept | $30 in the first month, then $50 more each month |
+| All changes of that agent's first year, left in Neon | $6.50 |
+| The same changes packed in R2 | $0.03 |
+| Shared base | $30 |
+
+What these assume, so that they can be checked:
+- Each person or agent makes one group of changes a second. A group takes about 600 bytes in Neon and 50 in a pack.
+- Each group is sent to everyone else in the document as about 200 bytes. The server's host charges $0.02 per GB for that.
+- The base is a small server ($7), the smallest Neon compute always awake ($19), and a few dollars for storage and backups.
+- With the limits proposed in design 09, one agent makes about 26,600 groups a day, not 86,400.
 
 ## 11. Not part of this
 

@@ -23,7 +23,7 @@ New paths are proposals. Check the current code before starting.
 
 ## Steps
 
-1. Measure bytes per entry first (design section 14) and set the pack sizes from it.
+1. Measure bytes per entry first (design section 14) and set the pack sizes from it. Compare the table's columns with the pack format in a test.
 2. Write and read pack format 1. Keep readers for every format forever, with sample files in the tests.
 3. Seal, verify, then remove rows in one transaction. Only then allow pruning again.
 4. Put snapshot, sidecar and manifest in one object.
@@ -35,7 +35,7 @@ New paths are proposals. Check the current code before starting.
 
 - Stop the server at every step of sealing and merging. Afterwards every entry exists exactly once.
 - Rebuild the document from packs alone and compare with the live one.
-- Change one byte in a pack, remove a pack, swap two packs: each is detected, and the document still opens from its checkpoint.
+- Merge packs and encrypt them again: the entry chain is unchanged. Change one byte in a pack, remove a pack, swap two packs: each is detected, and the document still opens from its checkpoint.
 - An hour of nonstop edits writes exactly the planned number of objects.
 - An unchanged document writes nothing.
 - 1 million changes: opening time and memory stay within a limit set from the first measurement.

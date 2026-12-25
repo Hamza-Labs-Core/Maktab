@@ -4,14 +4,14 @@
 |---|---|
 | Epic | 9 · Live documents, history and agents |
 | Status | Ready to build, not started |
-| Needs first | S06-02, S06-07, #132 |
-| Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), sections 10 and 13 |
+| Needs first | S09-12 and #132 for the list. S04-05, S06-02 and S06-07 for public links |
+| Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), sections 7, 10 and 13 |
 
 ## User story
 
 **EN** — As a user, I want one list of what I share and what is shared with me, and links I can post anywhere safely.
 
-**AR** — بصفتي مستخدمًا، أريد قائمة واحدة بما أشاركه وما يُشارك معي، وروابط يمكنني نشرها بأمان.
+**AR** — بصفتي مستخدمًا، أريد قائمة واحدة بما أشاركه وما يُشارك معي، وروابط يمكنني نشرها في أي مكان بأمان.
 
 ## Where
 

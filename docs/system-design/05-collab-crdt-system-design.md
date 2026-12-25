@@ -1,5 +1,7 @@
 # Epic 5 · Local-first collaboration and Office parity
 
+> **Changed 2026-12-25 — [design 09](09-document-history-and-agents-design.md), section 1.** Log rows are pruned only after they are in a verified pack, stored history is never cut, comments are log entries outside the engine, and viewers never receive a shallow export.
+
 **Status** Proposed implementation contract for `maktab-collab`. The [master specification](../spec/00-master-platform-spec.md), [residency rules](../spec/01-ksa-me-residency-compliance.md) and [parity specification, Part A](../spec/02-collab-and-docusign-parity.md) govern this plan. Header assignments, thresholds, conflict policies and module names below are proposed v1 decisions. No benchmark results or feature availability are assumed.
 
 ## 1. What a user can rely on
