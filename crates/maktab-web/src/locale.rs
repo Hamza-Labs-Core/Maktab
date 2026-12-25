@@ -545,6 +545,7 @@ pub struct Texts {
     pub shape_fill_picture: String,
     pub shape_fill_gradient: String,
     pub shape_fill_other: String,
+    pub shape_outline_styled: String,
     pub shape_width: String,
     pub shape_height: String,
     pub shape_angle: String,

@@ -353,6 +353,7 @@
   "shapeFillPicture": "A picture. A color takes its place.",
   "shapeFillGradient": "A gradient. A color takes its place.",
   "shapeFillOther": "A pattern or another special fill. A color takes its place.",
+  "shapeOutlineStyled": "This outline comes from the style or layout of the slide. Its line width can change once it has a color of its own.",
   "shapeWidth": "Width",
   "shapeHeight": "Height",
   "shapeAngle": "Angle",

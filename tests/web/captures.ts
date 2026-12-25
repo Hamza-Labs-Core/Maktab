@@ -44,7 +44,7 @@ const commands = {
     "shara2e7DeleteShape shara2e7Undo shara2e7Redo btnSaveTop shara2e7EditText " +
     "shara2e7NotesInput shapeSizeSmaller shapeSize shapeSizeLarger shapeBold shapeItalic shapeUnderline " +
     "shapeFont shapeArabicFont shapeTextColor shapeAlignLeft shapeAlignCenter shapeAlignRight shapeJustify " +
-    "shapeFill shapeNoFill shapeOutline shapeNoOutline",
+    "shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth",
   nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
