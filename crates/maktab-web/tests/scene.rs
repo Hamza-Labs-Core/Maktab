@@ -17,10 +17,10 @@ use maktab_web::rosoom::tools::{
 };
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
-    acts_on_selected, arrow_nudge_delta, count_other_edits, follow_in_field, hit_test_rotated_rect,
-    in_field, snap_point, snap_rect_to_objects_and_grid, snap_value, validate_page_bounds,
-    DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft, DRAG_THRESHOLD_PX,
-    MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
+    acts_on_selected, arrow_nudge_delta, count_other_edits, follow_in_field, hit_test_diagonal,
+    hit_test_rotated_rect, in_field, snap_point, snap_rect_to_objects_and_grid, snap_value,
+    validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft,
+    DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
 };
 use maktab_web::shara2e7::slides::{
     delete_slide_if_allowed, hit_test_slide_shape, move_slide_earlier, move_slide_later,
@@ -396,6 +396,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
             text: "عنوان".to_owned(),
             rtl: true,
             editable: true,
+            line: None,
         }],
     };
 
@@ -406,7 +407,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
     state.on_slide_detail(slide11_detail.clone(), 2);
     assert!(state.can_edit_slide_text());
     assert_eq!(
-        hit_test_slide_shape(&slide11_detail, ScenePoint::new(100.0, 80.0).unwrap()),
+        hit_test_slide_shape(&slide11_detail, pt(100.0, 80.0), 12.0),
         Some(201)
     );
 
@@ -638,14 +639,14 @@ fn the_frame_of_a_shape_gives_way_to_what_else_is_there() {
     state.on_summary(deck(1));
     state.on_slide_detail(slide, 1);
     state.select_shape(Some(1100));
-    let at = |state: &Shara2e7EditorState, x, y| state.target_at(pt(x, y), true);
+    let at = |state: &Shara2e7EditorState, x, y| state.target_at(pt(x, y), 12.0, true);
     assert_eq!(at(&state, 200.0, 97.0), Some((11, 1101)));
     assert_eq!(at(&state, 200.0, 103.0), Some((11, 1100)));
     assert_eq!(at(&state, 130.0, 157.0), Some((11, 1102)));
     assert_eq!(at(&state, 130.0, 163.0), Some((11, 1102)));
     assert_eq!(at(&state, 232.0, 95.0), Some((11, 1103)));
     assert_eq!(at(&state, 225.0, 130.0), Some((11, 1100)));
-    assert_eq!(state.target_at(pt(225.0, 130.0), false), None);
+    assert_eq!(state.target_at(pt(225.0, 130.0), 12.0, false), None);
     state.shape_text.open(false);
     assert_eq!(at(&state, 130.0, 157.0), Some((11, 1100)));
     assert_eq!(at(&state, 130.0, 163.0), Some((11, 1102)));
@@ -666,10 +667,80 @@ fn the_frame_of_a_shape_gives_way_to_what_else_is_there() {
         state.on_slide_detail(slide, 1);
         state.select_shape(Some(1100));
         assert_eq!(at(&state, 100.0, 145.0), Some((11, taken)));
-        assert_eq!(state.target_at(pt(100.0, 145.0), false), Some((11, 1105)));
+        assert_eq!(
+            state.target_at(pt(100.0, 145.0), 12.0, false),
+            Some((11, 1105))
+        );
         state.shape_text.open(false);
         assert_eq!(at(&state, 100.0, 145.0), Some((11, taken)));
     }
+}
+
+#[test]
+fn a_line_on_a_slide_is_taken_near_the_line_and_not_in_its_box() {
+    let bounds = SceneRect::new(100.0, 100.0, 200.0, 100.0).unwrap();
+    for (deg, rises, on, off) in [
+        (0.0, false, [(200.0, 150.0), (120.0, 112.0)], (120.0, 190.0)),
+        (0.0, true, [(200.0, 150.0), (120.0, 188.0)], (120.0, 110.0)),
+        // Turned by a quarter, the box is 100 wide and 200 high around (200, 150).
+        (90.0, false, [(200.0, 150.0), (240.0, 70.0)], (160.0, 70.0)),
+        (90.0, true, [(200.0, 150.0), (160.0, 70.0)], (240.0, 70.0)),
+    ] {
+        for (x, y) in on {
+            assert!(
+                hit_test_diagonal(pt(x, y), (bounds, deg), rises, 4.0),
+                "{deg} {rises} {x}"
+            );
+        }
+        let (x, y) = off;
+        assert!(
+            !hit_test_diagonal(pt(x, y), (bounds, deg), rises, 12.0),
+            "{deg} {rises} {x}"
+        );
+    }
+
+    // A line over a text: only the line itself is in the way of it.
+    let mut slide = detail(11, ["under", "line"], "n");
+    slide.shapes[0].bounds = SceneRect::new(220.0, 100.0, 80.0, 30.0).unwrap();
+    slide.shapes[1].bounds = bounds;
+    slide.shapes[1].line = Some(false);
+    let (under, line) = (slide.shapes[0].id, slide.shapes[1].id);
+    let at = |x, y| hit_test_slide_shape(&slide, pt(x, y), 12.0);
+    assert_eq!(at(280.0, 110.0), Some(under));
+    assert_eq!(at(180.0, 140.0), Some(line));
+    assert_eq!(at(120.0, 190.0), None, "in the box, far from the line");
+    // Beside the line it is still taken, but not from the edge of what it ends at.
+    assert_eq!(at(180.0, 150.0), Some(line));
+    slide.shapes[0].bounds = SceneRect::new(170.0, 146.0, 80.0, 30.0).unwrap();
+    assert_eq!(
+        hit_test_slide_shape(&slide, pt(180.0, 150.0), 12.0),
+        Some(under)
+    );
+}
+
+#[test]
+fn a_drag_finds_a_box_that_grew_with_its_text() {
+    let shape = SceneRect::new(100.0, 100.0, 200.0, 40.0).unwrap();
+    let grown = |y: f32| SceneRect::new(100.0, y, 200.0, 90.0).unwrap();
+    let start = pt(110.0, 101.0);
+    let shift = Gesture::begin_move(NODE, shape, start, 1, None);
+    let size = Gesture::begin_resize(NODE, (shape, 0.0), ResizeHandle::E, start, 1, None);
+    let turn = Gesture::begin_rotate(NODE, pt(200.0, 120.0), 0.0, start, 1, None);
+    for gesture in [&shift, &size, &turn] {
+        // The text stands at the top, in the middle or at the bottom of the box.
+        for y in [100.0, 75.0, 50.0] {
+            assert!(gesture.finds(grown(y), 0.0), "the side at {y} stayed");
+        }
+    }
+    // Somebody moved it, so the drag began somewhere else.
+    let moved = SceneRect::new(130.0, 110.0, 200.0, 40.0).unwrap();
+    assert!(!shift.finds(moved, 0.0) && !size.finds(moved, 0.0));
+    assert!(!size.finds(shape, 20.0) && !turn.finds(shape, 20.0));
+    // Turned, the side it stands at is what stays, not its corner before the turn.
+    // Its top is on the right now, at 220, and it grew by 50 to the left.
+    let to_the_left = SceneRect::new(75.0, 75.0, 200.0, 90.0).unwrap();
+    assert!(shift.finds(to_the_left, 90.0));
+    assert!(!shift.finds(to_the_left, 0.0));
 }
 
 /// Drag `handle` of a box at (100, 100) sized 200 x 100, turned by `angle`.
@@ -1188,6 +1259,7 @@ fn detail(id: u64, texts: [&str; 2], notes: &str) -> SlideDetail {
         text: texts[i].to_owned(),
         rtl: false,
         editable: true,
+        line: None,
     };
     SlideDetail {
         id,

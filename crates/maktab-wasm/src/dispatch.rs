@@ -173,6 +173,11 @@ pub trait EngineSession {
         Err(WebErrorCode::Unsupported)
     }
 
+    /// What the opened file has that a save as it is now leaves out, one a line.
+    fn scene_losses(&self, _rtl: bool) -> Result<String, WebErrorCode> {
+        Ok(String::new())
+    }
+
     /// Draw the page without the text of `target` from now on, and say how that text
     /// is drawn. `None` draws every text again.
     fn scene_edit_text(
@@ -976,6 +981,10 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .scene_edit_text(target)
                 .map(|style| (Reply::Scene(SceneReply::TextStyle(style)), Payload::None)),
+            SceneRequest::Losses { rtl } => self
+                .document
+                .scene_losses(rtl)
+                .map(|losses| (Reply::Scene(SceneReply::Losses(losses)), Payload::None)),
             SceneRequest::Face(family) => {
                 let face = self
                     .fonts

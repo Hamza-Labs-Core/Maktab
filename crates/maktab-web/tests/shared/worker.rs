@@ -252,6 +252,7 @@ impl Rig {
                 | HostAction::SceneSlideDetail { .. }
                 | HostAction::SceneHit(_)
                 | HostAction::SceneTextStyle(_)
+                | HostAction::SceneLosses { .. }
                 | HostAction::DrawSlideFrame { .. } => {}
             }
         }

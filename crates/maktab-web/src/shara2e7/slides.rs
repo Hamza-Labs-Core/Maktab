@@ -1,9 +1,9 @@
 //! Slide sorter, hidden-slide filtering, and keyboard/pointer shape manipulation for Shara2e7 (`S01-06`).
 
-use crate::scene::hit_test_rotated_rect;
+use crate::scene::{hit_test_diagonal, hit_test_rotated_rect};
 use maktab_protocol::web::scene::{
     DeckSummary, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget, SlideDetail,
-    SlideLayout, SlideShapeKind,
+    SlideLayout, SlideShapeKind, SlideShapeSummary,
 };
 use maktab_protocol::web::WebErrorCode;
 
@@ -62,14 +62,24 @@ pub fn add_slide_after(after_slide: Option<u64>, layout: SlideLayout, rtl: bool)
     }
 }
 
-/// Rotation-aware hit-test returning the topmost shape ID on `detail` at slide-space `point`.
-pub fn hit_test_slide_shape(detail: &SlideDetail, point: ScenePoint) -> Option<u64> {
-    detail
-        .shapes
-        .iter()
-        .rev()
-        .find(|sh| hit_test_rotated_rect(point, sh.bounds, sh.angle.degrees()))
-        .map(|sh| sh.id)
+/// The topmost shape on `detail` at `point`. A line, such as a connector, is taken close
+/// to it and not in the rest of its box. Where no shape is, a line within `reach` is.
+pub fn hit_test_slide_shape(detail: &SlideDetail, point: ScenePoint, reach: f32) -> Option<u64> {
+    let top = |hit: &dyn Fn(&SlideShapeSummary) -> bool| {
+        let mut shapes = detail.shapes.iter().rev();
+        shapes.find(|sh| hit(sh)).map(|sh| sh.id)
+    };
+    let on_line = |sh: &SlideShapeSummary, reach: f32| {
+        let rises = sh.line?;
+        let turned = (sh.bounds, sh.angle.degrees());
+        Some(hit_test_diagonal(point, turned, rises, reach))
+    };
+    top(&|sh| {
+        // Most lines end at a shape, which is not to lose its edge to them.
+        on_line(sh, reach / 3.0)
+            .unwrap_or_else(|| hit_test_rotated_rect(point, sh.bounds, sh.angle.degrees()))
+    })
+    .or_else(|| top(&|sh| on_line(sh, reach) == Some(true)))
 }
 
 pub fn add_shape_on_slide(

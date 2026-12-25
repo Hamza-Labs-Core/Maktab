@@ -2177,3 +2177,26 @@ fn the_journal_joins_only_what_replays_the_same() {
     back.start -= 1;
     assert_eq!(log(&mut journal, back), 4);
 }
+
+/// A deck is asked what its file would lose before it is saved. When the worker breaks or
+/// does not know, the user is told that nothing was saved.
+#[test]
+fn a_save_whose_question_is_not_answered_is_told() {
+    for breaks in [true, false] {
+        let mut rig = Rig::ready();
+        rig.hold = breaks;
+        let ask = rig.sup.losses_when_idle(LocalFormat::Pptx, false).unwrap();
+        rig.run(ask);
+        if breaks {
+            assert!(rig.export_failed.is_empty(), "still on its way");
+            rig.hold = false;
+            rig.fault(Fault::WorkerError);
+            assert_eq!(rig.export_failed, [WebErrorCode::Trap]);
+        } else {
+            // This engine has no decks.
+            assert_eq!(rig.export_failed.len(), 1);
+        }
+        assert!(rig.exported.is_empty());
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+    }
+}

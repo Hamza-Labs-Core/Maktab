@@ -48,6 +48,18 @@ export async function dragBy(
   for (const key of keys) await page.keyboard.up(key);
 }
 
+/** Wait until the presenter sees the next slide in the size made for that box, and not only
+ * the small picture of the list of slides. */
+export async function nextSlideIsShown(page: Page) {
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#presenterNextCanvas");
+    if (!canvas?.dataset.slide || canvas.hidden || canvas.hasAttribute("hidden") || canvas.width < 300) return false;
+    if (!document.querySelector("#presenterNextLoading")?.hasAttribute("hidden")) return false;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    return new Set(new Uint32Array(data.buffer)).size > 1;
+  });
+}
+
 /** The name of each handle and the tooltip it points to, for both to be compared. */
 export async function handleNames(page: Page, overlay: string) {
   return page.locator(overlay + " button").evaluateAll(buttons =>

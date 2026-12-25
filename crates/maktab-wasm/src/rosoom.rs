@@ -21,8 +21,8 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::scene::{
     text_sum, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
     DiagramSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect,
-    SceneReply, SceneTarget, TextPlace, TextSide, TextStyle, TypeJoin, MAX_DIAGRAM_PAGES,
-    MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
+    SceneReply, SceneTarget, TextPlace, TextSide, TextStand, TextStyle, TypeJoin,
+    MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{DiagramPage, DiagramSession, Lettering, NodeKind, Port};
@@ -252,7 +252,11 @@ fn style_of(target: SceneTarget, text: &TextBox, at: Transform) -> Result<TextSt
     style.bold = text.bold;
     style.italic = text.italic;
     style.underline = text.underline;
-    style.middle = text.anchor == Anchor::Middle;
+    style.stand = match text.anchor {
+        Anchor::Top => TextStand::Top,
+        Anchor::Middle => TextStand::Middle,
+        Anchor::Bottom => TextStand::Bottom,
+    };
     style.side = match text.align {
         Align::Left => TextSide::Left,
         Align::Center => TextSide::Center,

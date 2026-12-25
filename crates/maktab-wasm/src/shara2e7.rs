@@ -18,18 +18,20 @@ use maktab_protocol::web::patch::{
     MAX_PATCH_NODES,
 };
 use maktab_protocol::web::scene::{
-    DeckSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, SceneRect, SceneReply,
-    SceneTarget, SlideDetail, SlideLayout, SlideShapeKind, SlideShapeSummary, SlideSummary,
-    TextPlace, TextSide, TextStyle, TypeJoin, MAX_DECK_SLIDES, MAX_SCENE_NAME_BYTES,
-    MAX_SLIDE_LONG_EDGE, MAX_SLIDE_NOTES_BYTES, MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
+    is_near_line, DeckSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, SceneRect,
+    SceneReply, SceneTarget, SlideDetail, SlideLayout, SlideShapeKind, SlideShapeSummary,
+    SlideSummary, TextPlace, TextSide, TextStand, TextStyle, TypeJoin, MAX_DECK_SLIDES,
+    MAX_LOSSES_BYTES, MAX_SCENE_NAME_BYTES, MAX_SLIDE_LONG_EDGE, MAX_SLIDE_NOTES_BYTES,
+    MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use shara2e7_core::edit::{
-    Anchor, DeckSession, ElementKind, Fit, ShapeKind, SlideAspect, SlideElement, SlideLayoutKind,
-    TextAlign, TextFrame, TextParagraph, TextRun,
+    Anchor, DeckSession, ElementKind, Fit, KeptKind, ShapeKind, SlideAspect, SlideElement,
+    SlideLayoutKind, TextAlign, TextFrame, TextParagraph, TextRun, Turn,
 };
+use shara2e7_core::loss;
 use shara2e7_core::write::write_pptx_bytes;
-use shara2e7_core::{Box2, Deck};
+use shara2e7_core::{preset_geometry, Box2, Deck};
 use shara2e7_render::{render_cancellable, thumbnail, FontRegistry};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -176,21 +178,93 @@ fn shape_paragraphs(session: &DeckSession, idx: usize, shape: u64) -> Option<&[T
 
 /// Where `el` puts its text: the box for it, and the margins the box keeps on both sides.
 /// A shape with a larger margin on one side gets a smaller box, turned with the shape.
-fn text_box(el: &SlideElement) -> Result<(SceneRect, ScenePoint), WebErrorCode> {
+///
+/// Text that goes up or down lies in a box of its own, turned about the middle of the
+/// margins. Text of a shape that is upside down is upside down too, and is not mirrored.
+fn text_box(el: &SlideElement) -> Result<(SceneRect, ScenePoint, SceneAngle), WebErrorCode> {
     let [left, top, right, bottom] = el
         .text_frame
         .margins
         .map(|emu| (emu as f32 / EMU_PER_PIXEL).max(0.0));
-    let b = el.bounds;
-    let inset = ScenePoint::new(left.min(right), top.min(bottom))?;
-    let (w, h) = (b.w - (left - right).abs(), b.h - (top - bottom).abs());
-    if (w, h) == (b.w, b.h) || w <= 1.0 || h <= 1.0 {
-        return Ok((SceneRect::new(b.x, b.y, b.w, b.h)?, inset));
+    let turned = el.rotation_deg + if el.flip.down { 180.0 } else { 0.0 };
+    let (lies, angle) = match el.text_frame.turn {
+        Turn::Clockwise => (true, turned + 90.0),
+        Turn::Counter => (true, turned - 90.0),
+        Turn::None | Turn::Other => (false, turned),
+    };
+    let room = text_room(el);
+    let mut inset = (left.min(right), top.min(bottom));
+    let mut size = (room.w - (left - right).abs(), room.h - (top - bottom).abs());
+    let mut middle = room.center();
+    if size.0 <= 1.0 || size.1 <= 1.0 {
+        size = (room.w, room.h);
+    } else {
+        middle.0 += (left - right) / 2.0;
+        middle.1 += (top - bottom) / 2.0;
     }
-    let (cx, cy) = b.center();
-    let middle = (cx + (left - right) / 2.0, cy + (top - bottom) / 2.0);
-    let (cx, cy) = rotate_point(middle, (cx, cy), el.rotation_deg);
-    Ok((SceneRect::new(cx - w / 2.0, cy - h / 2.0, w, h)?, inset))
+    if lies {
+        size = (size.1, size.0);
+        inset = (inset.1, inset.0);
+    }
+    let bounds = if (room, size, middle) == (el.bounds, (room.w, room.h), room.center()) {
+        // As it is in the file, without the rounding of the way there and back.
+        room
+    } else {
+        let (x, y) = rotate_point(middle, el.bounds.center(), turned);
+        Box2::new(x - size.0 / 2.0, y - size.1 / 2.0, size.0, size.1)
+    };
+    let bounds = SceneRect::new(bounds.x, bounds.y, bounds.w, bounds.h)?;
+    Ok((
+        bounds,
+        ScenePoint::new(inset.0, inset.1)?,
+        SceneAngle::new(angle)?,
+    ))
+}
+
+/// The part of a shape that has room for text, before the shape is turned: a circle has
+/// less than its box. Where a handle of the shape was pulled, this is the usual part.
+fn text_room(el: &SlideElement) -> Box2 {
+    let b = el.bounds;
+    let ElementKind::Shape { shape, .. } = &el.kind else {
+        return b;
+    };
+    let Some(ready) = shape.ready().filter(|ready| !ready.is_line()) else {
+        return b;
+    };
+    if ready.id() == "rect" {
+        return b;
+    }
+    let mut room = preset_geometry(ready.id(), b, &[])
+        .map(|shape| shape.text_rect)
+        .ok()
+        .filter(|room| room.w >= 1.0 && room.h >= 1.0)
+        .unwrap_or(b);
+    if el.flip.across != el.flip.down {
+        // The text is not mirrored, but its room is.
+        room.x = 2.0 * b.center().0 - room.x - room.w;
+    }
+    room
+}
+
+/// How far from a line a press still means it, in page units.
+const LINE_REACH: f32 = 6.0;
+
+/// Set for an object drawn as a line between two corners of its box: `true` when it rises
+/// from left to right. The engine draws every connector that way, bent ones too.
+fn line_of(el: &SlideElement) -> Option<bool> {
+    let falls = match &el.kind {
+        ElementKind::Kept {
+            what: KeptKind::Connector,
+            ..
+        } => true,
+        ElementKind::Shape { shape, .. } => match shape.ready()?.id() {
+            "line" | "straightConnector1" => true,
+            "lineInv" => false,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(falls == (el.flip.across != el.flip.down))
 }
 
 /// How text stands in its box. Typing can change it: a text shrinks to fit.
@@ -302,6 +376,11 @@ impl Default for Shara2e7Session {
 }
 
 impl Shara2e7Session {
+    /// A save in this format writes the file as it was opened, because nothing was changed.
+    fn keeps_original(&self, format: LocalFormat) -> bool {
+        !self.dirty && format == self.format && !self.original_bytes.is_empty()
+    }
+
     pub fn new(clock: fn() -> u64) -> Self {
         Self {
             format: LocalFormat::Pptx,
@@ -611,6 +690,7 @@ impl Shara2e7Session {
                         bounds,
                     } => {
                         let idx = resolve_slide(session, *slide)?;
+                        let before = session.revision();
                         session
                             .resize_element(
                                 idx,
@@ -618,6 +698,19 @@ impl Shara2e7Session {
                                 Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
                             )
                             .map_err(|e| map_shara2e7_err(&e))?;
+                        if session.revision() == before {
+                            // A box as high as its text takes no other height, and the
+                            // engine made no step of it. Undo is for what was done last,
+                            // so it gets one: to the size it has.
+                            let now = session
+                                .slide(idx)
+                                .and_then(|s| s.element(*shape))
+                                .map(|el| el.bounds)
+                                .ok_or(WebErrorCode::Conflict)?;
+                            session
+                                .resize_element(idx, *shape, now)
+                                .map_err(|e| map_shara2e7_err(&e))?;
+                        }
                         Some(*shape)
                     }
                     SceneOp::Rotate {
@@ -1017,6 +1110,7 @@ impl Shara2e7Session {
                         text,
                         rtl,
                         editable,
+                        line: line_of(el),
                     });
                 }
                 Ok(SlideDetail {
@@ -1312,7 +1406,7 @@ impl EngineSession for Shara2e7Session {
         let started = (self.clock)();
         let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
         // Preserve unchanged original bytes byte-for-byte on no-op exports.
-        if !self.dirty && format == self.format && !self.original_bytes.is_empty() {
+        if self.keeps_original(format) {
             tracing::info!(
                 name: "scene.export",
                 engine = WebEngine::Shara2e7.as_str(),
@@ -1414,11 +1508,14 @@ impl EngineSession for Shara2e7Session {
             Fit::Overflow | Fit::Grow => 1.0,
         };
         let points = run.map_or(NEW_TEXT_PT, |run| run.font_size) * shrunk;
-        let (bounds, inset) = text_box(el)?;
-        let angle = SceneAngle::new(el.rotation_deg)?;
+        let (bounds, inset, angle) = text_box(el)?;
         let mut style = TextStyle::new(target, bounds, angle, points / 0.75)?;
         style.inset = inset;
-        style.middle = el.text_frame.anchor == Anchor::Middle;
+        style.stand = match el.text_frame.anchor {
+            Anchor::Top | Anchor::Spread => TextStand::Top,
+            Anchor::Middle => TextStand::Middle,
+            Anchor::Bottom => TextStand::Bottom,
+        };
         if let Some(run) = run {
             style.color = run.color;
             style.bold = run.bold;
@@ -1437,6 +1534,18 @@ impl EngineSession for Shara2e7Session {
         }
         self.text_open = Some(target);
         Ok(Some(style))
+    }
+
+    fn scene_losses(&self, rtl: bool) -> Result<String, WebErrorCode> {
+        let Some(Shara2e7Doc::Editing { session, .. }) = self.doc.as_ref() else {
+            // The file is saved as it was opened.
+            return Ok(String::new());
+        };
+        if self.keeps_original(LocalFormat::Pptx) {
+            return Ok(String::new());
+        }
+        let lost = loss::message(&session.losses(), session.slide_count(), rtl);
+        Ok(clip_utf8(&lost, MAX_LOSSES_BYTES))
     }
 
     fn scene_hit_test(
@@ -1461,7 +1570,18 @@ impl EngineSession for Shara2e7Session {
                 } else {
                     (point.x(), point.y())
                 };
-                el.bounds.contains(lx, ly)
+                let b = el.bounds;
+                line_of(el).map_or_else(
+                    || b.contains(lx, ly),
+                    |rises| {
+                        let (start, end) = if rises {
+                            (b.y + b.h, b.y)
+                        } else {
+                            (b.y, b.y + b.h)
+                        };
+                        is_near_line((lx, ly), (b.x, start), (b.x + b.w, end), LINE_REACH)
+                    },
+                )
             })
             .map(|el| SceneTarget::Shape {
                 slide: slide.id,

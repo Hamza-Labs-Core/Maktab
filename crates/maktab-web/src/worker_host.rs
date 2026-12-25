@@ -159,6 +159,11 @@ pub enum SceneHostEvent {
     Hit(Option<SceneTarget>),
     /// How the text the caret is in is drawn, or that it is not there any more.
     TextStyle(Option<TextStyle>),
+    /// What the file would lose if it was saved in `format` now, one a line.
+    Losses {
+        format: LocalFormat,
+        losses: String,
+    },
     /// The page on screen has the text the caret left.
     TextDrawn,
     /// The engine's fonts can be used for the text being typed.
@@ -1171,6 +1176,18 @@ impl EngineHost {
         Ok(())
     }
 
+    /// Ask what the file would lose, once the edits already sent are in the document.
+    /// The answer is [`SceneHostEvent::Losses`].
+    pub fn losses_when_idle(&self, format: LocalFormat, rtl: bool) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.losses_when_idle(format, rtl)?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
     /// End the session. The worker, the journal and every draft are dropped.
     pub fn close(&self) {
         let actions = self.with_supervisor(WorkerSupervisor::close);
@@ -1925,6 +1942,9 @@ impl EngineHost {
                 HostAction::SceneTextStyle(style) => {
                     self.emit_scene(SceneHostEvent::TextStyle(style));
                 }
+                HostAction::SceneLosses { format, losses } => {
+                    self.emit_scene(SceneHostEvent::Losses { format, losses });
+                }
                 HostAction::SceneTextDrawn => self.emit_scene(SceneHostEvent::TextDrawn),
                 HostAction::SceneFace(family) => {
                     if let Some(file) = payload
@@ -1942,6 +1962,7 @@ impl EngineHost {
                 } => {
                     if let Some(payload) = payload.filter(|_| !consumed) {
                         consumed = true;
+                        let mut next: Option<HtmlCanvasElement> = None;
                         let (targets, want_audience) = {
                             let inner = self.0.borrow();
                             let mut canvases = Vec::new();
@@ -1951,7 +1972,14 @@ impl EngineHost {
                                 }
                                 if inner.presenter_next_slide == Some(slide) {
                                     if let Some(c) = canvas_by_id("presenterNextCanvas") {
-                                        canvases.push(c);
+                                        // A small picture for the list of slides does
+                                        // not take the place of the one made for here.
+                                        let id = Some(slide.to_string());
+                                        let same = c.get_attribute("data-slide") == id;
+                                        if !same || frame.w >= c.width() {
+                                            next = Some(c.clone());
+                                            canvases.push(c);
+                                        }
                                     }
                                 }
                                 (canvases, false)
@@ -1982,6 +2010,10 @@ impl EngineHost {
                         {
                             Ok(rgba) => {
                                 self.0.borrow_mut().partial = frame.partial;
+                                if let Some(canvas) = next {
+                                    let _ = canvas.set_attribute("data-slide", &slide.to_string());
+                                    crate::scene_views::mark_next_slide(Some(slide));
+                                }
                                 if let Some(bytes) = rgba {
                                     self.forward_audience_frame(frame, bytes);
                                 }
