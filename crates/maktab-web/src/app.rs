@@ -773,6 +773,7 @@ pub fn AppShell() -> impl IntoView {
     };
     let sync_sheet_viewport = move || {
         let dark = theme.get_untracked() == Theme::Dark;
+        let arabic = locale.get_untracked() == Locale::Ar;
         let canvas_size = document()
             .get_element_by_id(CANVAS_ID)
             .map(|el| {
@@ -783,6 +784,7 @@ pub fn AppShell() -> impl IntoView {
         let (view, at, zoom) = sheet_grid
             .try_update(|g| {
                 g.dark = dark;
+                g.arabic = arabic;
                 if let Some((w, h)) = canvas_size {
                     g.viewport_w = w;
                     g.viewport_h = h;
@@ -806,8 +808,10 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     Effect::new(move |_| {
-        let dark = theme.get() == Theme::Dark;
-        if is_sheet_document.get_untracked() && sheet_grid.with_untracked(|g| g.dark != dark) {
+        let look = (theme.get() == Theme::Dark, locale.get() == Locale::Ar);
+        if is_sheet_document.get_untracked()
+            && sheet_grid.with_untracked(|g| (g.dark, g.arabic) != look)
+        {
             sync_sheet_viewport();
         }
     });

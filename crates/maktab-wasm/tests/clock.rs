@@ -564,6 +564,59 @@ fn edits_with_random_or_changing_formulas_replay_to_the_same_state() {
     }
 }
 
+/// Random numbers on two sheets, and an undo between the edits: what comes back is the state
+/// from before, and the edits after it have the same numbers again.
+#[test]
+fn random_numbers_on_two_sheets_replay_with_an_undo_between_them() {
+    let date = CivilDate::new(2026, 12, 25).unwrap();
+    let mut wb = Workbook::new("Two", SourceFormat::Xlsx);
+    wb.sheets.push(Sheet::new("One"));
+    wb.sheets.push(Sheet::new("Two"));
+    let bytes = write_xlsx(&wb).unwrap();
+    let set = |sheet: u32, row: u32, raw: &str| GridEdit::SetInput {
+        at: CellRef::new(sheet, row, 0),
+        raw: raw.into(),
+        date,
+    };
+    let edits = [
+        set(1, 0, "=RANDARRAY(3,2)"),
+        set(2, 0, "=RANDARRAY(2,2,1,1000,TRUE)"),
+        set(1, 6, "=SUM(Two!A1:B2)"),
+        GridEdit::Undo,
+        set(2, 6, "=SUM(One!A1:B3)"),
+        GridEdit::Recalculate { date },
+        GridEdit::Undo,
+        GridEdit::Undo,
+        GridEdit::Redo { date: Some(date) },
+        set(1, 8, "5"),
+    ];
+    let states = |start: f64| {
+        let host_date = CoreCivilDate::new(2027, 1, 1).unwrap();
+        let clock = FakeClock::new(vec![Ok(start)], host_date);
+        let mut worker = WorkerRig::new(clock, EvalLimits::default());
+        let open = Request::Open {
+            format: LocalFormat::Xlsx,
+            len: bytes.len() as u32,
+        };
+        assert!(matches!(worker.send(open, Some(&bytes)), Reply::Opened(_)));
+        let mut apply = |(index, edit): (usize, &GridEdit)| {
+            let op = Op {
+                id: [index as u8 + 1; 16],
+                command: Command::Grid(edit.clone()),
+            };
+            match worker.send(Request::Apply(op), None) {
+                Reply::Applied { patch, .. } => patch.fingerprint,
+                other => panic!("edit {index}: {other:?}"),
+            }
+        };
+        edits.iter().enumerate().map(&mut apply).collect::<Vec<_>>()
+    };
+    let first = states(1.0);
+    assert_eq!(first, states(9000.0));
+    // The numbers of both sheets are in the state.
+    assert!(first[0] != first[1] && first[1] != first[2], "{first:?}");
+}
+
 #[test]
 fn each_edit_has_random_numbers_of_its_own() {
     let clock = FakeClock::new(vec![Ok(1.0)], CoreCivilDate::new(2026, 12, 25).unwrap());

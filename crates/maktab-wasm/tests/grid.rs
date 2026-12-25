@@ -262,6 +262,7 @@ fn rtl_frozen_pane_hit_merged_anchor_and_hidden_row_projection() {
         sel_focus_row: 0,
         sel_focus_col: 0,
         dark: false,
+        arabic: false,
         nav_epoch: 1,
         nav_seq: 1,
     };
@@ -399,6 +400,7 @@ fn sparse_large_sheet_projects_bounded_viewport_and_enforces_truncation_read_onl
                 sel_focus_row: 499_999,
                 sel_focus_col: 10,
                 dark: false,
+                arabic: false,
                 nav_epoch: 1,
                 nav_seq: 2,
             })),
@@ -1199,6 +1201,7 @@ fn sync(
         sel_focus_row: focus.0,
         sel_focus_col: focus.1,
         dark: false,
+        arabic: false,
         nav_epoch: 1,
         nav_seq: 1,
     };
@@ -1376,6 +1379,7 @@ fn paint_uses_wire_scale_dpr_and_caches_fingerprint_by_revision() {
         sel_focus_row: 0,
         sel_focus_col: 0,
         dark: false,
+        arabic: false,
         nav_epoch: 1,
         nav_seq: 1,
     };
