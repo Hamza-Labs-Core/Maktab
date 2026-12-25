@@ -178,6 +178,9 @@ mod wired {
         /// Where the pointer is in the window.
         at: (i32, i32),
         timer: bool,
+        /// Presses the browser counts with the last one that were on other text: the page was
+        /// moved in between.
+        apart: i32,
     }
 
     /// The second finger on the page, and how the page was when it came.
@@ -1028,9 +1031,15 @@ mod wired {
                 self.touch.update_value(|touch| touch.selected = false);
                 return;
             }
+            // Two quick taps with a scroll between them are no double tap, wherever they are on
+            // the screen: each brings the caret.
+            let before = ev.detail() - 1;
+            if before < 1 || !self.follow.get_value() {
+                self.drag.update_value(|drag| drag.apart = before.max(0));
+            }
             self.end_word();
             self.focus_pressed();
-            let unit = match (ev.detail() - 1).rem_euclid(3) {
+            let unit = match (before - self.drag.get_value().apart).rem_euclid(3) {
                 0 => Unit::Letter,
                 1 => Unit::Word,
                 _ => Unit::Paragraph,
