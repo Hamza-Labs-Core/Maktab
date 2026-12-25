@@ -1782,6 +1782,56 @@ fn a_caret_says_how_its_paragraph_is_formatted() {
     assert!(arabic.runs.iter().all(|run| run.marks & marks::BOLD != 0));
 }
 
+/// Bold taken away is written where the style of the paragraph would bring it back, for
+/// Latin letters and for Arabic ones, and not where the text is plain by itself.
+#[test]
+fn bold_taken_away_stays_away_in_a_bold_style() {
+    let styles = format!(
+        "<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:styleId=\"Strong1\">\
+         <w:name w:val=\"Strong1\"/><w:rPr><w:b/><w:bCs/><w:i/><w:iCs/></w:rPr></w:style></w:styles>"
+    );
+    let styled =
+        "<w:p><w:pPr><w:pStyle w:val=\"Strong1\"/></w:pPr><w:r><w:t>Latin</w:t></w:r></w:p>";
+    let related: Related = (
+        "styles.xml",
+        "styles",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        styles.into_bytes(),
+    );
+    let body = format!("{styled}{}", paragraph("Plain", false));
+    let (mut adapter, fonts) = opened(&docx_related(&body, Some(&related)));
+    let both = marks::BOLD | marks::ITALIC;
+    assert_eq!(caret_at(&adapter, &fonts, 0, 0).runs[0].marks, both);
+    for block in [0, 1] {
+        let patch = FormatPatch {
+            bold: Some(false),
+            italic: Some(false),
+            underline: Some(false),
+        };
+        let edit = DocEdit::Format {
+            block,
+            start: 0,
+            end: 5,
+            patch,
+        };
+        adapter.apply(&doc(block as u8 + 1, edit), &fonts).unwrap();
+    }
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+    let (styled, plain) = xml.split_once("</w:p>").unwrap();
+    for off in ["b", "bCs", "i", "iCs"] {
+        assert!(styled.contains(&format!("<w:{off} w:val=\"0\"/>")), "{xml}");
+    }
+    assert!(
+        !plain.contains("<w:b ") && !plain.contains("<w:b/>"),
+        "{xml}"
+    );
+    let (adapter, fonts) = opened(&saved);
+    for block in [0, 1] {
+        assert_eq!(caret_at(&adapter, &fonts, block, 0).runs[0].marks, 0);
+    }
+}
+
 fn list_item(text: &str, level: u8) -> String {
     format!(
         "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>\

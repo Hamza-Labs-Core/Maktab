@@ -169,6 +169,11 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#richRedo").click();
     await revIs(page, ++count);
     await at(page, 1, text);
+    // Two words are bold. Only the first one is cleared.
+    await select(page, 27, 34);
+    await page.keyboard.press("Control+b");
+    await revIs(page, ++count);
+    await at(page, 1, text);
     await select(page, 0, 6);
     await page.locator("#richClear").click();
     await revIs(page, ++count);
@@ -193,12 +198,25 @@ for (const engine of [chromium, firefox, webkit]) {
     await nodeIs(again.page, 1, text);
     await nodeIs(again.page, 2, "Line " + "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ" + " 0");
     assert.equal(await again.page.locator("#engineSemantics > p").count(), 72);
-    // Clearing took bold from the first word, whether the engine says so or leaves it out,
-    // and nothing from the words beside it.
+    // Clearing took bold from the first word. The bold, italic and underlined words it was
+    // not asked about are so in the file, and bold is shown again when it is opened.
     xml = documentXml(saved.bytes);
-    assert.doesNotMatch(xml, /<w:b(?: w:val="(?:1|true|on)")?\/>/);
-    assert.match(xml, /<w:i\/>[^]*?>Second</);
-    assert.match(xml, /<w:u w:val="single"\/>[^]*?>paragraph</);
+    const looks = (tag: string) => [...xml.matchAll(/<w:r>[^]*?<\/w:r>/g)].map(run => run[0])
+      .filter(run => run.includes(tag)).map(run => />([^<>]*)<\/w:t>/.exec(run)?.[1]);
+    assert.deepEqual(looks("<w:b/>"), ["English"]);
+    assert.deepEqual(looks("<w:i/>"), ["Second"]);
+    assert.deepEqual(looks('<w:u w:val="single"/>'), ["paragraph"]);
+    await overlay(again.page).focus();
+    await at(again.page, 0, fixture.mixedLine);
+    await selectEnd(again.page);
+    await again.page.keyboard.press("ArrowDown");
+    await at(again.page, 1, text);
+    await select(again.page, 29);
+    await again.page.keyboard.press("ArrowRight");
+    await again.page.locator('#richBold[aria-pressed="true"]').waitFor();
+    await select(again.page, 2);
+    await again.page.keyboard.press("ArrowRight");
+    await again.page.locator('#richBold[aria-pressed="false"]').waitFor();
 
     // Nothing from the document reaches the console.
     assert.doesNotMatch(log.concat(again.log).join("\n"), secrets);
