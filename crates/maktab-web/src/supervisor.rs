@@ -784,10 +784,12 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Diagrams and slides are laid out with the bold font from the start.
+    /// Diagrams, slides and sheets are laid out with the bold font from the start.
     fn wants_bold(&self) -> bool {
-        matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
-            && !self.regular_only
+        matches!(
+            self.engine,
+            WebEngine::Rosoom | WebEngine::Shara2e7 | WebEngine::Jadawel
+        ) && !self.regular_only
             && self.pack(PackId::Weights).is_some()
     }
 

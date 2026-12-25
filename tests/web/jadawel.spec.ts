@@ -3,7 +3,7 @@
  * local JS `Date`) and formula bar across Chromium, Firefox and WebKit.
  *
  * Verifies:
- * - Transfer gates (<= 750 KiB launcher, <= 4 MiB cold Jadawel worker + Base fonts)
+ * - Transfer gates (<= 750 KiB launcher, <= 4 MiB cold Jadawel worker + its fonts)
  * - Cache-first XLSX/CSV load without automatic formula execution
  * - Explicit recalculation distinguishing Calculated vs Cached vs Unsupported (`لم تكتمل إعادة الحساب`)
  * - RTL sheet visual arrows, formula bar LTR isolation vs Arabic IME single commit (`مَبْلَغ ١٢٣`)
@@ -22,6 +22,7 @@ import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
 import { dir, openApp, openSheet, serve, settled, XLSX_MIME } from "./jadawel-kit.ts";
 import {
+  buildBoldXlsx,
   buildKeyboardNavXlsx,
   buildSparseWorkloadXlsx,
 } from "./fixtures/generate-sparse.ts";
@@ -38,6 +39,7 @@ const rtlFrozenXlsx = readFileSync(new URL("./fixtures/rtl-frozen.xlsx", import.
 const calendarXlsx = readFileSync(new URL("./fixtures/calendar.xlsx", import.meta.url));
 const sparse500kXlsx = buildSparseWorkloadXlsx(500_000);
 const keyboardNavXlsx = buildKeyboardNavXlsx();
+const boldXlsx = buildBoldXlsx();
 
 async function goTo(page: Page, addr: string) {
   await page.locator("#sheetNameBox").fill(addr);
@@ -615,4 +617,45 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.deepEqual(external, []);
     },
   );
+
+  test(name + " Jadawel: bold text has more ink than regular text, in Latin and Arabic", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin, false);
+    await openSheet(page, "bold.xlsx", XLSX_MIME, boldXlsx);
+    // The sheets differ only in the text of one cell, so the rest of the picture cancels out.
+    const inkOf = (isEmpty: boolean) =>
+      page.evaluate((isEmpty) => {
+        const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+        const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+        const kept = window as unknown as { emptySheet: Uint8ClampedArray };
+        if (isEmpty) kept.emptySheet = data;
+        if (data.length !== kept.emptySheet.length) throw Error("The picture has another size");
+        let sum = 0;
+        for (let p = 1; p < data.length; p += 4) sum += Math.abs(data[p]! - kept.emptySheet[p]!) / 255;
+        return sum;
+      }, isEmpty);
+    await settled(page);
+    await page.waitForTimeout(300);
+    const ink = [await inkOf(true)];
+    for (let sheet = 2; sheet <= 5; sheet += 1) {
+      const tab = `#sheetTabs .sheet-tab[data-sheet-tab="${sheet}"]`;
+      await page.locator(tab).click();
+      await page.locator(tab + '[aria-selected="true"]').waitFor();
+      await settled(page);
+      // The picture can come a little after the cells. It is there once it changed and stays.
+      let [before, now] = [ink.at(-1)!, await inkOf(false)];
+      for (let tries = 0; tries < 40 && (now === ink.at(-1) || now !== before); tries += 1) {
+        await page.waitForTimeout(100);
+        [before, now] = [now, await inkOf(false)];
+      }
+      ink.push(now);
+    }
+    const [, latin, latinBold, arabic, arabicBold] = ink as [number, number, number, number, number];
+    assert.ok(latin > 100 && arabic > 100, "both texts are drawn: " + ink);
+    assert.ok(latinBold > latin * 1.12, "bold Latin has more ink: " + ink);
+    assert.ok(arabicBold > arabic * 1.12, "bold Arabic has more ink: " + ink);
+    assert.deepEqual(errors, []);
+  });
 }

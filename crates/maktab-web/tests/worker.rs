@@ -2201,10 +2201,10 @@ fn a_save_whose_question_is_not_answered_is_told() {
     }
 }
 
-/// Diagrams and slides wait for the bold font before they are laid out, other documents
-/// do not load it, and a missing one keeps nobody from opening a file.
+/// Diagrams, slides and sheets wait for the bold font before they are laid out, other
+/// documents do not load it, and a missing one keeps nobody from opening a file.
 #[test]
-fn the_bold_font_comes_before_a_diagram_or_deck_is_opened() {
+fn the_bold_font_comes_before_a_diagram_deck_or_sheet_is_opened() {
     use maktab_protocol::web::scene::SceneTarget;
     let bold = support::pack(
         PackId::Weights,
@@ -2230,6 +2230,16 @@ fn the_bold_font_comes_before_a_diagram_or_deck_is_opened() {
         (WebEngine::Rosoom, true, vec![PackId::Base, PackId::Weights]),
         (
             WebEngine::Shara2e7,
+            false,
+            vec![PackId::Base, PackId::Weights],
+        ),
+        (
+            WebEngine::Jadawel,
+            true,
+            vec![PackId::Base, PackId::Weights],
+        ),
+        (
+            WebEngine::Jadawel,
             false,
             vec![PackId::Base, PackId::Weights],
         ),

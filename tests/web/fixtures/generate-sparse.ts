@@ -15,6 +15,7 @@ export interface XlsxCell {
   readonly value?: string | number;
   readonly formula?: string;
   readonly type?: "s" | "str" | "n" | "b" | "e";
+  readonly bold?: boolean;
 }
 
 export interface XlsxSheetSpec {
@@ -25,6 +26,8 @@ export interface XlsxSheetSpec {
   readonly protected?: boolean;
   readonly merges?: readonly string[];
   readonly hiddenRows?: readonly number[];
+  /** Width of the columns from B to D, in characters. */
+  readonly wide?: number;
   readonly cells: readonly XlsxCell[];
 }
 
@@ -145,18 +148,19 @@ function renderSheetXml(spec: XlsxSheetSpec): string {
       const hiddenAttr = hiddenSet.has(r) ? ` hidden="1"` : "";
       const cells = (rows.get(r) ?? [])
         .map((c) => {
+          const style = c.bold ? ` s="1"` : "";
           if (c.formula !== undefined) {
             const vXml = c.value !== undefined ? `<v>${xmlEscape(String(c.value))}</v>` : "";
             const tAttr = typeof c.value === "string" ? ` t="str"` : "";
-            return `<c r="${c.ref}"${tAttr}><f>${xmlEscape(c.formula)}</f>${vXml}</c>`;
+            return `<c r="${c.ref}"${style}${tAttr}><f>${xmlEscape(c.formula)}</f>${vXml}</c>`;
           }
           if (typeof c.value === "number") {
-            return `<c r="${c.ref}"><v>${c.value}</v></c>`;
+            return `<c r="${c.ref}"${style}><v>${c.value}</v></c>`;
           }
           if (typeof c.value === "string") {
-            return `<c r="${c.ref}" t="inlineStr"><is><t>${xmlEscape(c.value)}</t></is></c>`;
+            return `<c r="${c.ref}"${style} t="inlineStr"><is><t>${xmlEscape(c.value)}</t></is></c>`;
           }
-          return `<c r="${c.ref}"/>`;
+          return `<c r="${c.ref}"${style}/>`;
         })
         .join("");
       return `<row r="${r}"${hiddenAttr}>${cells}</row>`;
@@ -177,6 +181,7 @@ function renderSheetXml(spec: XlsxSheetSpec): string {
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
     sheetViews +
+    (spec.wide ? `<cols><col min="2" max="4" width="${spec.wide}" customWidth="1"/></cols>` : "") +
     `<sheetData>${rowXml}</sheetData>` +
     protectionXml +
     mergesXml +
@@ -236,11 +241,12 @@ export function buildXlsx(spec: XlsxWorkbookSpec): Buffer {
   const stylesXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-    `<fonts count="1"><font><sz val="11"/><name val="Carlito"/></font></fonts>` +
+    `<fonts count="2"><font><sz val="11"/><name val="Carlito"/></font><font><b/><sz val="11"/><name val="Carlito"/></font></fonts>` +
     `<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>` +
     `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>` +
     `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
-    `<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>` +
+    `<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+    `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>` +
     `</styleSheet>`;
 
   const entries: [string, Buffer][] = [
@@ -304,6 +310,20 @@ export function buildCalendarXlsx(date1904 = false): Buffer {
           { ref: "B1", value: "اليوم" },
         ],
       },
+    ],
+  });
+}
+
+/** An empty sheet, and four with the same words in one cell: Latin, Latin in bold, Arabic,
+ * Arabic in bold. */
+export function buildBoldXlsx(): Buffer {
+  const sheet = (name: string, value?: string, bold = false) =>
+    ({ name, wide: 40, cells: value ? [{ ref: "C3", value, bold }] : [] });
+  const [latin, arabic] = ["Total revenue by region", "إجمالي الإيرادات حسب المنطقة"];
+  return buildXlsx({
+    sheets: [
+      sheet("Empty"), sheet("Latin", latin), sheet("Latin bold", latin, true),
+      sheet("Arabic", arabic), sheet("Arabic bold", arabic, true),
     ],
   });
 }
