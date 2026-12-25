@@ -446,7 +446,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 self.focus.set_active(FocusTarget::EditorSurface);
 
                 let strings = LocaleStrings::load(self.state.locale);
-                self.announce(LivePoliteness::Polite, strings.toast_opened);
+                self.announce(LivePoliteness::Polite, strings.toast_opened.clone());
 
                 tracing::info!(
                     name: "file.pick",
@@ -693,7 +693,10 @@ impl<P: SessionPort> SessionSupervisor<P> {
             OverwriteGuard::Proceed => {}
             OverwriteGuard::RedirectToCopy => {
                 let strings = LocaleStrings::load(self.state.locale);
-                self.announce(LivePoliteness::Polite, strings.toast_redirected_copy);
+                self.announce(
+                    LivePoliteness::Polite,
+                    strings.toast_redirected_copy.clone(),
+                );
                 let ctx = self.next_web_context();
                 let _guard = ctx.span().entered();
                 tracing::warn!(
@@ -900,7 +903,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 {
                     source.stamp = stamp;
                 }
-                self.announce(LivePoliteness::Polite, strings.toast_saved);
+                self.announce(LivePoliteness::Polite, strings.toast_saved.clone());
                 tracing::info!(
                     name: "file.save",
                     engine,
@@ -913,7 +916,10 @@ impl<P: SessionPort> SessionSupervisor<P> {
             }
             SaveOutcome::DownloadOffered { .. } => {
                 // Retain unconfirmed dirty work: do not advance `self.state.saved`.
-                self.announce(LivePoliteness::Polite, strings.toast_download_offered);
+                self.announce(
+                    LivePoliteness::Polite,
+                    strings.toast_download_offered.clone(),
+                );
                 tracing::info!(
                     name: "file.save",
                     engine,
@@ -937,7 +943,10 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 );
             }
             SaveOutcome::RedirectedToCopy => {
-                self.announce(LivePoliteness::Polite, strings.toast_redirected_copy);
+                self.announce(
+                    LivePoliteness::Polite,
+                    strings.toast_redirected_copy.clone(),
+                );
                 tracing::warn!(
                     name: "file.save",
                     engine,
@@ -950,7 +959,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
                 );
             }
             SaveOutcome::Failed(code) => {
-                self.announce(LivePoliteness::Assertive, strings.save_failed);
+                self.announce(LivePoliteness::Assertive, strings.save_failed.clone());
                 tracing::warn!(
                     name: "file.save",
                     engine,
@@ -1016,7 +1025,9 @@ impl<P: SessionPort> SessionSupervisor<P> {
             self.focus.set_active(FocusTarget::RecoverySaveButton);
             self.announce(
                 LivePoliteness::Assertive,
-                LocaleStrings::load(self.state.locale).restart_failed,
+                LocaleStrings::load(self.state.locale)
+                    .restart_failed
+                    .clone(),
             );
         }
         result
@@ -1034,7 +1045,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.automatic_restarts_in_episode = 0;
         let _ = self.focus.exit_modal();
         let strings = LocaleStrings::load(self.state.locale);
-        self.announce(LivePoliteness::Polite, strings.status_recovered);
+        self.announce(LivePoliteness::Polite, strings.status_recovered.clone());
 
         let engine = self.engine_label();
         let locale = self.state.locale.as_str();
@@ -1085,7 +1096,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.focus.focus_recovery();
 
         let strings = LocaleStrings::load(self.state.locale);
-        self.announce(LivePoliteness::Assertive, strings.toast_recovering);
+        self.announce(LivePoliteness::Assertive, strings.toast_recovering.clone());
 
         let locale = self.state.locale.as_str();
         let ctx = self.next_web_context();

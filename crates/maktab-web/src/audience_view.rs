@@ -384,12 +384,12 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
         );
     }
 
-    let label = strings.audience_view_label;
-    let waiting = strings.audience_waiting;
-    let blanked = strings.audience_blanked;
-    let ended = strings.audience_ended;
-    let fullscreen_label = strings.audience_fullscreen;
-    let fullscreen_refused = strings.present_fullscreen_refused;
+    let label = strings.audience_view_label.clone();
+    let waiting = strings.audience_waiting.clone();
+    let blanked = strings.audience_blanked.clone();
+    let ended = strings.audience_ended.clone();
+    let fullscreen_label = strings.audience_fullscreen.clone();
+    let fullscreen_refused = strings.present_fullscreen_refused.clone();
     let host_ref = NodeRef::<Main>::new();
     #[derive(Clone)]
     struct AudienceDom {

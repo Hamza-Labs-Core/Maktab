@@ -106,6 +106,10 @@ jobs:
       - run: cargo check --workspace --target wasm32-unknown-unknown
         env:
           RUSTFLAGS: '--cfg getrandom_backend="wasm_js" -D warnings'
+      # The launcher as web.yml builds and ships it.
+      - run: cargo check -p maktab-web --target wasm32-unknown-unknown
+        env:
+          RUSTFLAGS: '-D warnings --cfg erase_components'
 
   cargo-deny:
     runs-on: ubuntu-latest
