@@ -2224,6 +2224,7 @@ mod tests {
             fill_kind: Some(crate::web::look::FillKind::Gradient),
             outline: None,
             outline_width: 0,
+            connector: false,
         };
         let mut now = look.clone();
         for change in [
@@ -2238,6 +2239,8 @@ mod tests {
             LookChange::Fill(None),
             LookChange::Fill(Some([9, 8, 7])),
             LookChange::Outline(Some([4, 5, 6])),
+            LookChange::LineWidth(10),
+            LookChange::LineWidth(6_400),
             LookChange::Outline(None),
             LookChange::Font(String::new()),
             LookChange::Size(40),
@@ -2253,17 +2256,32 @@ mod tests {
             now = next;
         }
         assert_eq!((now.size, now.sizes, now.fill_kind), (40, false, None));
-        for change in [
-            LookChange::LineWidth(10),
-            LookChange::LineWidth(6_400),
-            LookChange::Dashed(true),
-            LookChange::Dashed(false),
-        ] {
+        for change in [LookChange::Dashed(true), LookChange::Dashed(false)] {
             assert_eq!(
                 roundtrip_request(request(change.clone())),
                 request(change.clone())
             );
             assert_eq!(now.with(&change), now, "not on a slide");
+        }
+        // Without an outline there is no width to change.
+        let width = LookChange::LineWidth(300);
+        assert_eq!(now.with(&width), now);
+        // A connector has only the colour and the width of its line.
+        let line = Look::of_connector(Some(([4, 5, 6], 75)));
+        let ink = LookChange::Outline(Some([7, 5, 6]));
+        assert_eq!(
+            line.with(&width),
+            Look::of_connector(Some(([4, 5, 6], 300)))
+        );
+        assert_eq!(line.with(&ink), Look::of_connector(Some(([7, 5, 6], 75))));
+        for change in [
+            LookChange::Fill(Some([1, 2, 3])),
+            LookChange::Outline(None),
+            LookChange::Bold(true),
+            LookChange::Size(200),
+            LookChange::SizeStep(true),
+        ] {
+            assert!(!line.changes_with(&change), "{change:?}");
         }
         for larger in [true, false] {
             let step = LookChange::SizeStep(larger);
@@ -2313,7 +2331,7 @@ mod tests {
                 shape(None),
                 SlideShapeSummary {
                     name: None,
-                    ..shape(Some(now))
+                    ..shape(Some(line))
                 },
             ],
         }));

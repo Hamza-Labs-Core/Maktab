@@ -52,9 +52,10 @@ const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.met
 /** Six objects: a picture, a gradient, a pattern and a color as fill, a thin outline, and text in two sizes. */
 const fillsPptx = readFileSync(new URL("./fixtures/fills.pptx", import.meta.url));
 /**
- * Six objects: a rectangle with the outline of its style, one with that of its layout, a group
+ * Seven objects: a rectangle with the outline of its style, one with that of its layout, a group
  * of a rounded rectangle with the outline of its style and an ellipse with its own, a connector,
- * and a rectangle with text, a style and an outline of its own.
+ * a rectangle with text, a style and an outline of its own, and a connector with the line of its
+ * style. The lines of the theme are 0.75, 2 and 3 points wide.
  */
 const outlinesPptx = readFileSync(new URL("./fixtures/styled-outlines.pptx", import.meta.url));
 
@@ -934,8 +935,9 @@ for (const engine of [chromium, firefox, webkit]) {
     const shape = page.locator("#shara2e7ShapeList button").first();
     const text = page.locator("#sceneText");
     const old = (await shape.locator("bdi").textContent()) ?? "";
-    // No text is typed in the panel. The lists of colors are the only other fields there.
-    const fields = '#shara2e7ShapesPanel input:not([type="color"]), #shara2e7ShapesPanel textarea';
+    // No text is typed in the panel. The lists of colors and the width of an outline are the
+    // only other fields there.
+    const fields = '#shara2e7ShapesPanel input:not([type="color"], #shapeLineWidth), #shara2e7ShapesPanel textarea';
     assert.equal(await page.locator(fields).count(), 0);
     await page.locator(box).waitFor();
     const at = (await page.locator(box).boundingBox())!;
@@ -1905,6 +1907,7 @@ for (const engine of [chromium, firefox, webkit]) {
       [() => press("shapeAlignRight"), "shapeAlignRight", "aria-pressed", "false", "true"],
       [() => paint("shapeFill", "#fff0c0"), "shapeFill", "value", "#eef2ff", "#fff0c0"],
       [() => paint("shapeOutline", "#0050c0"), "shapeOutline", "value", "#1c2026", "#0050c0"],
+      [() => type("shapeLineWidth", "٢٫٢٥"), "shapeLineWidth", "value", "1.13", "2.25"],
     ];
     choices[8]![3] = await page.locator("#shapeTextColor").inputValue();
     for (const [choose, id, attr, before, after] of choices) {
@@ -1990,7 +1993,7 @@ for (const engine of [chromium, firefox, webkit]) {
       ["shapeBold", "aria-pressed", "true"], ["shapeItalic", "aria-pressed", "true"],
       ["shapeUnderline", "aria-pressed", "false"], ["shapeTextColor", "value", "#a00020"],
       ["shapeAlignLeft", "aria-pressed", "true"], ["shapeFill", "value", "#fff0c0"],
-      ["shapeOutline", "value", "#0050c0"],
+      ["shapeOutline", "value", "#0050c0"], ["shapeLineWidth", "value", "2.25"],
     ] as const) await holds(id, attr, want);
     assert.deepEqual(errors, []);
   });
@@ -2038,9 +2041,15 @@ for (const engine of [chromium, firefox, webkit]) {
         await pick(i);
         await page.locator("#shapeFillState").getByText(say[key], { exact: true }).waitFor();
       }
-      // The shape with a thin outline is selected.
+      // The shape with a thin outline is selected: both of its values can change.
       assert.equal(await page.locator("#shapeOutlineState").innerText(), "");
       assert.ok(await page.locator("#shapeOutline").isEnabled(), "a thin outline takes a color");
+      assert.ok(await page.locator("#shapeLineWidth").isEnabled(), "and a width");
+      await shows(page, "shapeLineWidth", "0.25");
+      // One without an outline has no width to change.
+      await pick(0);
+      await shows(page, "shapeLineWidth", "");
+      assert.ok(await page.locator("#shapeLineWidth").isDisabled());
     }
 
     // A color takes the place of the gradient, nothing takes the place of the picture, and
@@ -2082,7 +2091,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const xml = unzip(await readDownload(file)).get("ppt/slides/slide1.xml")!.toString();
     const at = xml.indexOf(`name="${named}"`);
     assert.ok(at > 0, named);
-    return xml.slice(at, xml.indexOf("</p:sp>", at)).match(/<a:ln[ >][^]*?<\/a:ln>/)?.[0] ?? "";
+    return xml.slice(at).split(/<\/p:(?:sp|cxnSp)>/)[0]!.match(/<a:ln(?: [^>]*?)?(?:\/>|>[^]*?<\/a:ln>)/)?.[0] ?? "";
   }
   const pickShape = async (page: Page, i: number) => {
     await page.locator(SCENE.list).nth(i).click();
@@ -2092,35 +2101,106 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.evaluate(() => document.documentElement.lang) === lang
       || await page.locator(`#langToggle[data-lang="${lang}"]`).click();
     await page.locator(`html[lang="${lang}"]`).waitFor();
+    return JSON.parse(readFileSync(`crates/maktab-web/locales/${lang}.json`, "utf8")) as Record<string, string>;
+  };
+  const typeWidth = async (page: Page, text: string) => {
+    await page.locator("#shapeLineWidth").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(text);
+    await page.keyboard.press("Enter");
+  };
+  const paintOutline = async (page: Page, color: string) => {
+    await page.locator("#shapeOutline").fill(color);
+    await page.locator("#shapeOutline").dispatchEvent("change");
   };
 
-  test(name + " a new color of an outline keeps everything else of it in the saved file, in both languages", async t => {
+  test(name + " a new width or a new color of an outline keeps everything else of it in the saved file, in both languages", async t => {
     const { page, errors } = await openNotes(t, fillsPptx);
-    const undone = async (id: string, rev: number, value: string) => {
-      await page.locator(`#${id}:enabled`).click();
-      await isRev(page, rev);
-      await shows(page, "shapeOutline", value);
-    };
-    for (const lang of ["ar", "en"] as const) {
-      await inLanguage(page, lang);
-      // [which, its name in the file, its width as saved]
-      for (const [i, named, width] of [[4, "None", "3175"], [3, "Plain", "38100"]] as const) {
+    for (const [lang, typed] of [["ar", "٤٫٥"], ["en", "4.5"]] as const) {
+      const say = await inLanguage(page, lang);
+      assert.equal(await page.locator("#shapeLineWidthLabel").innerText(), say.shapeLineWidth);
+      // [which, its name in the file, its width as shown and as saved]
+      for (const [i, named, shown, width] of [[4, "None", "0.25", "3175"], [3, "Plain", "3", "38100"]] as const) {
         await pickShape(page, i);
-        await shows(page, "shapeOutline", "#2563eb");
+        await shows(page, "shapeLineWidth", shown);
         const was = await savedOutline(page, named);
         assert.ok(was.includes(`w="${width}"`) && was.includes('schemeClr val="accent1"') && was.includes("prstDash"), was);
-        const wanted = was.replace('schemeClr val="accent1"', 'srgbClr val="C80028"');
-        const rev = await deckRev(page);
-        await page.locator("#shapeOutline").fill("#c80028");
-        await page.locator("#shapeOutline").dispatchEvent("change");
-        await isRev(page, rev + 1);
-        await shows(page, "shapeOutline", "#c80028");
-        assert.equal(await savedOutline(page, named), wanted);
-        await undone("shara2e7Undo", rev + 2, "#2563eb");
-        assert.equal(await savedOutline(page, named), was);
-        await undone("shara2e7Redo", rev + 3, "#c80028");
-        assert.equal(await savedOutline(page, named), wanted);
-        await undone("shara2e7Undo", rev + 4, "#2563eb");
+        for (const [change, id, before, after, wanted] of [
+          [() => typeWidth(page, typed), "shapeLineWidth", shown, "4.5", was.replace(`w="${width}"`, 'w="57150"')],
+          [() => paintOutline(page, "#c80028"), "shapeOutline", "#2563eb", "#c80028",
+            was.replace('schemeClr val="accent1"', 'srgbClr val="C80028"')],
+        ] as const) {
+          assert.notEqual(wanted, was);
+          await shows(page, id, before);
+          const rev = await deckRev(page);
+          await change();
+          await isRev(page, rev + 1);
+          await shows(page, id, after);
+          assert.equal(await savedOutline(page, named), wanted);
+          await page.locator("#shara2e7Undo:enabled").click();
+          await isRev(page, rev + 2);
+          await shows(page, id, before);
+          assert.equal(await savedOutline(page, named), was);
+          await page.locator("#shara2e7Redo:enabled").click();
+          await isRev(page, rev + 3);
+          await shows(page, id, after);
+          assert.equal(await savedOutline(page, named), wanted);
+          await page.locator("#shara2e7Undo:enabled").click();
+          await isRev(page, rev + 4);
+          await shows(page, id, before);
+        }
+      }
+      // A width that means nothing is refused in words.
+      const rev = await deckRev(page);
+      await typeWidth(page, "0");
+      const words = say.shapeLineWidthWrong!.replace("{from}", "0.1").replace("{to}", "64");
+      await page.getByText(words).first().waitFor({ state: "attached" });
+      await shows(page, "shapeLineWidth", "3");
+      assert.equal(await deckRev(page), rev);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a new width or color of an outline of the style or the layout, or of a connector, is written alone, in both languages", async t => {
+    const { page, errors } = await openNotes(t, outlinesPptx);
+    const red = '<a:solidFill><a:srgbClr val="C80028"/></a:solidFill>';
+    for (const lang of ["ar", "en"] as const) {
+      const say = await inLanguage(page, lang);
+      // [which, its name in the file, its width and its color as shown]
+      for (const [i, named, width, color] of [
+        [0, "Styled", "2", "#f97316"], [1, "Placeholder", "3", "#f97316"], [2, "Grouped", "2", "#f97316"],
+        [4, "Straight Connector 6", "2.25", "#2563eb"], [6, "Straight Connector 8", "0.75", "#2563eb"],
+      ] as const) {
+        await pickShape(page, i);
+        await shows(page, "shapeLineWidth", width);
+        await shows(page, "shapeOutline", color);
+        const connector = i === 4 || i === 6;
+        assert.equal(await page.locator("#shapeOutlineLabel").innerText(), connector ? say.shapeLine : say.shapeOutline);
+        // A connector has a line, and no fill or letters.
+        for (const id of ["shapeFill", "shapeTextColor", "shapeFont", "shapeArabicFont", "shapeSize", "shapeBold", "shapeSizeLarger", "shapeAlignLeft", "shapeNoOutline"]) {
+          assert.equal(await page.locator("#" + id).isDisabled(), connector, `${named}: ${id}`);
+        }
+        const was = await savedOutline(page, named);
+        const [wide, painted] = i === 4
+          ? [was.replace('w="28575"', 'w="57150"'), was.replace('schemeClr val="accent1"', 'srgbClr val="C80028"')]
+          : i === 6
+            ? [was.replace("<a:ln>", '<a:ln w="57150">'), was.replace("<a:ln>", "<a:ln>" + red)]
+            : ['<a:ln w="57150"/>', `<a:ln>${red}</a:ln>`];
+        for (const [change, id, before, after, wanted] of [
+          [() => typeWidth(page, "4.5"), "shapeLineWidth", width, "4.5", wide],
+          [() => paintOutline(page, "#c80028"), "shapeOutline", color, "#c80028", painted],
+        ] as const) {
+          assert.notEqual(wanted, was);
+          const rev = await deckRev(page);
+          await change();
+          await isRev(page, rev + 1);
+          await shows(page, id, after);
+          assert.equal(await savedOutline(page, named), wanted, named);
+          await page.locator("#shara2e7Undo:enabled").click();
+          await isRev(page, rev + 2);
+          await shows(page, id, before);
+          assert.equal(await savedOutline(page, named), was, named);
+        }
       }
     }
     assert.deepEqual(errors, []);
@@ -2146,9 +2226,9 @@ for (const engine of [chromium, firefox, webkit]) {
       });
     }, parts);
     for (const [lang, names, words] of [
-      ["ar", ["مستطيل 260 × 150", "مستطيل 260 × 150.3", "مستطيل مستدير الزوايا", "شكل بيضاوي", "Straight Connector 6", "Own"],
+      ["ar", ["مستطيل 260 × 150", "مستطيل 260 × 150.3", "مستطيل مستدير الزوايا", "شكل بيضاوي", "Straight Connector 6", "Own", "Straight Connector 8"],
         ["العرض", "الارتفاع", "الزاوية"]],
-      ["en", ["Rectangle 260 × 150", "Rectangle 260 × 150.3", "Rounded rectangle", "Ellipse", "Straight Connector 6", "Own"],
+      ["en", ["Rectangle 260 × 150", "Rectangle 260 × 150.3", "Rounded rectangle", "Ellipse", "Straight Connector 6", "Own", "Straight Connector 8"],
         ["Width", "Height", "Angle"]],
     ] as const) {
       await inLanguage(page, lang);

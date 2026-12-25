@@ -17,7 +17,8 @@ pub const TEXT_SIZES: RangeInclusive<u32> = 40..=4_000;
 /// What one step makes text larger or smaller by, in tenths of a point, as on the desktop.
 pub const SIZE_STEP: u32 = 20;
 
-/// Widths of a line in a diagram, in hundredths of the unit draw.io shows.
+/// Widths of an outline on a slide, in hundredths of a point, and of a line in a diagram, in
+/// hundredths of the unit draw.io shows.
 pub const LINE_WIDTHS: RangeInclusive<u32> = 10..=6_400;
 /// The width of a new outline or line in a diagram, as draw.io starts one.
 pub const NEW_LINE_WIDTH: u32 = 100;
@@ -65,6 +66,8 @@ pub struct Look {
     pub outline: Option<Rgb>,
     /// In hundredths of a point. 0 without an outline.
     pub outline_width: u32,
+    /// It is a connector: a line, which is its outline here, without a fill and letters.
+    pub connector: bool,
 }
 
 /// One thing a person chose for all of a shape, in one undo step.
@@ -85,7 +88,8 @@ pub enum LookChange {
     Outline(Option<Rgb>),
     /// Every part of the text one [`SIZE_STEP`] larger, or else smaller.
     SizeStep(bool),
-    /// The width of an outline or a connector, in hundredths of the unit of its diagram.
+    /// The width of an outline or a connector, in hundredths of a point on a slide and of the
+    /// unit of its diagram.
     LineWidth(u32),
     /// A connector in dashes, or in one piece.
     Dashed(bool),
@@ -389,6 +393,13 @@ impl LookChange {
         }
     }
 
+    /// A connector on a slide can have this: only another line. The engine could take the line
+    /// away too, but nothing would be left to see of the connector, and a diagram on the web does
+    /// not allow it either.
+    pub fn is_for_connector(&self) -> bool {
+        matches!(self, Self::Outline(Some(_)) | Self::LineWidth(_))
+    }
+
     pub(crate) fn heap_bytes(&self) -> usize {
         match self {
             Self::Font(name) | Self::ArabicFont(name) => name.capacity(),
@@ -481,9 +492,32 @@ impl LookChange {
 }
 
 impl Look {
+    /// The look of a connector with a line of this colour and width.
+    pub fn of_connector(line: Option<(Rgb, u32)>) -> Self {
+        Self {
+            font: None,
+            arabic_font: None,
+            size: 0,
+            sizes: false,
+            bold: None,
+            italic: None,
+            underline: None,
+            color: None,
+            side: None,
+            fill: None,
+            fill_kind: None,
+            outline: line.map(|(color, _)| color),
+            outline_width: line.map_or(0, |(_, width)| width),
+            connector: true,
+        }
+    }
+
     /// How it looks after `change`.
     pub fn with(&self, change: &LookChange) -> Self {
         let mut next = self.clone();
+        if self.connector && !change.is_for_connector() {
+            return next;
+        }
         match change {
             LookChange::Font(name) => next.font = Some(name.clone()),
             LookChange::ArabicFont(name) => next.arabic_font = Some(name.clone()),
@@ -503,8 +537,12 @@ impl Look {
                 };
             }
             LookChange::SizeStep(larger) => next.size = stepped(self.size, *larger),
+            LookChange::LineWidth(width) if self.outline.is_some() => {
+                next.outline_width = *width;
+            }
+            LookChange::LineWidth(_) => {}
             // Only in diagrams.
-            LookChange::LineWidth(_) | LookChange::Dashed(_) | LookChange::AutoColor => {}
+            LookChange::Dashed(_) | LookChange::AutoColor => {}
         }
         next
     }
@@ -530,6 +568,7 @@ impl Look {
         write_option(w, self.fill_kind, |w, kind| w.u8(kind as u8));
         write_option(w, self.outline, write_rgb);
         w.u32(self.outline_width);
+        w.bool(self.connector);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
@@ -549,6 +588,7 @@ impl Look {
             fill_kind: read_option(r, read_fill_kind)?,
             outline: read_option(r, read_rgb)?,
             outline_width: r.u32()?,
+            connector: r.bool()?,
         })
     }
 }

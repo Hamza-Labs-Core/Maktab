@@ -15,7 +15,7 @@ use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
-use look::{format_shape, hash_look, look_of, Fills};
+use look::{format_shape, hash_look, hash_outline, look_of, Fills};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -540,8 +540,14 @@ impl Shara2e7Session {
                                 buf.extend_from_slice(alt.as_bytes());
                                 buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
                             }
-                            ElementKind::Kept { what, name, hidden } => {
+                            ElementKind::Kept {
+                                what,
+                                name,
+                                hidden,
+                                stroke,
+                            } => {
                                 buf.push(4);
+                                hash_outline(&mut buf, *stroke);
                                 buf.push(*what as u8);
                                 buf.push(u8::from(*hidden));
                                 buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
