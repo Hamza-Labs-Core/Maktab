@@ -11,7 +11,8 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
-    CellRef, CellValueState, CivilDate, GridEdit, SheetId, SheetReply, SheetRequest,
+    CellRef, CellValueState, CivilDate, ColId, GridEdit, GridFillDirection, RowId, SheetId,
+    SheetReply, SheetRequest,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound};
@@ -486,4 +487,162 @@ fn replay_across_simulated_midnight_reproduces_fingerprint_and_detects_divergenc
         ),
         Reply::Applied { .. }
     ));
+}
+
+/// Two workers with clocks that agree in nothing, and the same recorded edits. After each edit
+/// every cell must be the same, or a crash would cost the edits.
+#[test]
+fn edits_with_random_or_changing_formulas_replay_to_the_same_state() {
+    let date = CivilDate::new(2026, 12, 25).unwrap();
+    let set = |row: u32, col: u32, raw: &str| GridEdit::SetInput {
+        at: CellRef::new(SheetId(1).0, row, col),
+        raw: raw.into(),
+        date,
+    };
+    for formula in [
+        "=RANDARRAY(3,2)",
+        "=RANDARRAY(2,2,1,1000,TRUE)",
+        "=SUM(RANDARRAY(5,5))",
+        "=RAND()",
+        "=RANDBETWEEN(1,1000000)",
+        "=NOW()",
+        "=TODAY()",
+        "=HIJRI.TODAY()",
+        "=INDIRECT(\"A1\")",
+        "=OFFSET(A1,1,0)",
+        "=INFO(\"directory\")",
+        "=CELL(\"address\")",
+    ] {
+        let edits = [
+            set(0, 3, formula),
+            set(5, 6, "=D1"),
+            GridEdit::Recalculate { date },
+            set(4, 5, "12"),
+            GridEdit::Undo,
+            GridEdit::Redo { date: Some(date) },
+            GridEdit::FillRange {
+                sheet: SheetId(1),
+                start_row: RowId(5),
+                start_col: ColId(6),
+                end_row: RowId(7),
+                end_col: ColId(6),
+                direction: GridFillDirection::Down,
+                date,
+            },
+            GridEdit::ClearRange {
+                sheet: SheetId(1),
+                start_row: RowId(4),
+                start_col: ColId(5),
+                end_row: RowId(4),
+                end_col: ColId(5),
+                date,
+            },
+        ];
+        let states = |start: f64, day: u8| {
+            let host_date = CoreCivilDate::new(2027, 1, day).unwrap();
+            let clock = FakeClock::new(vec![Ok(start)], host_date);
+            let mut worker = WorkerRig::new(clock, EvalLimits::default());
+            let bytes = calendar_xlsx(false);
+            let open = Request::Open {
+                format: LocalFormat::Xlsx,
+                len: bytes.len() as u32,
+            };
+            assert!(matches!(worker.send(open, Some(&bytes)), Reply::Opened(_)));
+            let mut apply = |(index, edit): (usize, &GridEdit)| {
+                let op = Op {
+                    id: [index as u8 + 1; 16],
+                    command: Command::Grid(edit.clone()),
+                };
+                match worker.send(Request::Apply(op), None) {
+                    Reply::Applied { patch, .. } => patch.fingerprint,
+                    other => panic!("{formula}, edit {index}: {other:?}"),
+                }
+            };
+            edits.iter().enumerate().map(&mut apply).collect::<Vec<_>>()
+        };
+        assert_eq!(states(1.0, 1), states(9000.0, 2), "{formula}");
+    }
+}
+
+/// Random numbers on two sheets, and an undo between the edits: what comes back is the state
+/// from before, and the edits after it have the same numbers again.
+#[test]
+fn random_numbers_on_two_sheets_replay_with_an_undo_between_them() {
+    let date = CivilDate::new(2026, 12, 25).unwrap();
+    let mut wb = Workbook::new("Two", SourceFormat::Xlsx);
+    wb.sheets.push(Sheet::new("One"));
+    wb.sheets.push(Sheet::new("Two"));
+    let bytes = write_xlsx(&wb).unwrap();
+    let set = |sheet: u32, row: u32, raw: &str| GridEdit::SetInput {
+        at: CellRef::new(sheet, row, 0),
+        raw: raw.into(),
+        date,
+    };
+    let edits = [
+        set(1, 0, "=RANDARRAY(3,2)"),
+        set(2, 0, "=RANDARRAY(2,2,1,1000,TRUE)"),
+        set(1, 6, "=SUM(Two!A1:B2)"),
+        GridEdit::Undo,
+        set(2, 6, "=SUM(One!A1:B3)"),
+        GridEdit::Recalculate { date },
+        GridEdit::Undo,
+        GridEdit::Undo,
+        GridEdit::Redo { date: Some(date) },
+        set(1, 8, "5"),
+    ];
+    let states = |start: f64| {
+        let host_date = CoreCivilDate::new(2027, 1, 1).unwrap();
+        let clock = FakeClock::new(vec![Ok(start)], host_date);
+        let mut worker = WorkerRig::new(clock, EvalLimits::default());
+        let open = Request::Open {
+            format: LocalFormat::Xlsx,
+            len: bytes.len() as u32,
+        };
+        assert!(matches!(worker.send(open, Some(&bytes)), Reply::Opened(_)));
+        let mut apply = |(index, edit): (usize, &GridEdit)| {
+            let op = Op {
+                id: [index as u8 + 1; 16],
+                command: Command::Grid(edit.clone()),
+            };
+            match worker.send(Request::Apply(op), None) {
+                Reply::Applied { patch, .. } => patch.fingerprint,
+                other => panic!("edit {index}: {other:?}"),
+            }
+        };
+        edits.iter().enumerate().map(&mut apply).collect::<Vec<_>>()
+    };
+    let first = states(1.0);
+    assert_eq!(first, states(9000.0));
+    // The numbers of both sheets are in the state.
+    assert!(first[0] != first[1] && first[1] != first[2], "{first:?}");
+}
+
+#[test]
+fn each_edit_has_random_numbers_of_its_own() {
+    let clock = FakeClock::new(vec![Ok(1.0)], CoreCivilDate::new(2026, 12, 25).unwrap());
+    let mut worker = WorkerRig::new(clock, EvalLimits::default());
+    let blank = worker.send(Request::New { rtl: false }, None);
+    assert!(matches!(blank, Reply::Opened(_)));
+    let date = CivilDate::new(2026, 12, 25).unwrap();
+    let mut state = |id: u8, edit: GridEdit| {
+        let op = Op {
+            id: [id; 16],
+            command: Command::Grid(edit),
+        };
+        match worker.send(Request::Apply(op), None) {
+            Reply::Applied { patch, .. } => patch.fingerprint,
+            other => panic!("{other:?}"),
+        }
+    };
+    let first = state(
+        1,
+        GridEdit::SetInput {
+            at: CellRef::new(SheetId(1).0, 0, 0),
+            raw: "=RANDARRAY(3,2)".into(),
+            date,
+        },
+    );
+    let second = state(2, GridEdit::Recalculate { date });
+    assert_ne!(first, second);
+    assert_ne!(second, state(3, GridEdit::Recalculate { date }));
 }

@@ -345,9 +345,26 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      - name: Fetch the pinned public document fonts
+        run: |
+          python3 -B scripts/ci/test_nosos_fonts.py
+          python3 -B scripts/ci/nosos_fonts.py target/nosos-fonts
       - run: cargo clippy -p maktab-wasm --features jadawel --all-targets -- -D warnings
+      # The desktop has its fonts built in, so it needs a build of its own.
+      - name: Write down how the desktop draws a sheet
+        run: cargo test -p maktab-wasm --features desktop-fonts --test sheet_fonts
+        env:
+          MAKTAB_DESKTOP_SHEET: ${{ github.workspace }}/target/desktop-sheet.txt
+      - name: Write down how the desktop makes room for what is typed
+        run: cargo test -p maktab-wasm --features desktop-fonts --test sheet_sizes
+        env:
+          MAKTAB_DESKTOP_SIZES: ${{ github.workspace }}/target/desktop-sizes.txt
       - name: Test the worker crate with the Jadawel engine
         run: cargo test -p maktab-wasm --features jadawel
+        env:
+          MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts
+          MAKTAB_DESKTOP_SHEET: ${{ github.workspace }}/target/desktop-sheet.txt
+          MAKTAB_DESKTOP_SIZES: ${{ github.workspace }}/target/desktop-sizes.txt
 
   # The Rosoom diagram engine behind the worker session, natively.
   rosoom-engine:

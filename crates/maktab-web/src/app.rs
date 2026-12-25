@@ -22,7 +22,9 @@ use crate::icons;
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
 use crate::jadawel::queue::{SheetEffect, SheetInput};
-use crate::jadawel::semantics::{announce_active_cell, announce_recalc_status, sheet_edit_refusal};
+use crate::jadawel::semantics::{
+    announce_active_cell, announce_recalc_status, sheet_edit_refusal, sheet_save_refusal,
+};
 use crate::jadawel::views::{
     focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
 };
@@ -773,6 +775,7 @@ pub fn AppShell() -> impl IntoView {
     };
     let sync_sheet_viewport = move || {
         let dark = theme.get_untracked() == Theme::Dark;
+        let arabic = locale.get_untracked() == Locale::Ar;
         let canvas_size = document()
             .get_element_by_id(CANVAS_ID)
             .map(|el| {
@@ -783,6 +786,7 @@ pub fn AppShell() -> impl IntoView {
         let (view, at, zoom) = sheet_grid
             .try_update(|g| {
                 g.dark = dark;
+                g.arabic = arabic;
                 if let Some((w, h)) = canvas_size {
                     g.viewport_w = w;
                     g.viewport_h = h;
@@ -806,8 +810,10 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     Effect::new(move |_| {
-        let dark = theme.get() == Theme::Dark;
-        if is_sheet_document.get_untracked() && sheet_grid.with_untracked(|g| g.dark != dark) {
+        let look = (theme.get() == Theme::Dark, locale.get() == Locale::Ar);
+        if is_sheet_document.get_untracked()
+            && sheet_grid.with_untracked(|g| (g.dark, g.arabic) != look)
+        {
             sync_sheet_viewport();
         }
     });
@@ -1130,11 +1136,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SheetHostEvent::ExportFailed(code) => {
-                if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
-                    say(|s| &s.sheet_export_refused);
-                } else {
-                    say(|s| &s.save_failed);
-                }
+                announce_error(strings.with_untracked(|s| sheet_save_refusal(s, code)));
             }
             SheetHostEvent::Conflict => {
                 sheet_grid.update(|g| g.recovery_conflict = true);
@@ -1745,6 +1747,23 @@ pub fn AppShell() -> impl IntoView {
                     announce_error(why);
                 }
             }
+            SceneHostEvent::Losses { format, losses } => {
+                let known = shara2e7_state.with_untracked(|st| st.accepted_losses == losses);
+                if !known {
+                    let ask = text_now(strings, |s| &s.shara2e7_save_loses);
+                    let ask = ask.replace("{list}", &losses);
+                    let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
+                    if yes != Some(true) {
+                        leaves_texts_out.set_value(Vec::new());
+                        return;
+                    }
+                    shara2e7_state.update(|st| st.accepted_losses = losses);
+                }
+                if engine_host.get_value().export_when_idle(format).is_err() {
+                    leaves_texts_out.set_value(Vec::new());
+                    announce_save_failed();
+                }
+            }
             SceneHostEvent::Exported { format, bytes } => {
                 let raw_name = supervisor
                     .read_value()
@@ -1854,7 +1873,14 @@ pub fn AppShell() -> impl IntoView {
             }
         }
         leaves_texts_out.set_value(shara2e7_state.with_untracked(Shara2e7EditorState::stuck_texts));
-        if engine_host.get_value().export_when_idle(format).is_err() {
+        let host = engine_host.get_value();
+        let sent = if is_shara2e7_document.get_untracked() {
+            // What the file would lose is said before it is written.
+            host.losses_when_idle(format, locale.get_untracked() == Locale::Ar)
+        } else {
+            host.export_when_idle(format)
+        };
+        if sent.is_err() {
             leaves_texts_out.set_value(Vec::new());
             announce_save_failed();
         }

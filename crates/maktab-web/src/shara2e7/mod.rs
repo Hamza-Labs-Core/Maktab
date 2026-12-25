@@ -40,6 +40,8 @@ pub struct Shara2e7EditorState {
     /// Text edits on their way: the revision that has all of them.
     text_sent_rev: Option<u32>,
     pub simplified_copy_acknowledged: bool,
+    /// What the user agreed to lose in the saved file, one a line. Asked once.
+    pub accepted_losses: String,
     pub worker_restarted_notice: bool,
     pub presenter: PresenterController,
     /// Edits on their way, already shown.
@@ -82,6 +84,7 @@ impl Default for Shara2e7EditorState {
             in_notes: false,
             text_sent_rev: None,
             simplified_copy_acknowledged: false,
+            accepted_losses: String::new(),
             worker_restarted_notice: false,
             presenter: PresenterController::default(),
             sent: SentEdits::default(),
@@ -124,8 +127,8 @@ impl Shara2e7EditorState {
     /// The shape a press at `point` takes, with its slide: the topmost one there. On the
     /// frame of the selection (`on_frame`), which is wider than the shape, the selected
     /// one is taken where no other is but what it lies on, such as a card, and all along its
-    /// own border while its text is open.
-    pub fn target_at(&self, point: ScenePoint, on_frame: bool) -> Option<(u64, u64)> {
+    /// own border while its text is open. A line is taken within `reach` of it.
+    pub fn target_at(&self, point: ScenePoint, reach: f32, on_frame: bool) -> Option<(u64, u64)> {
         let detail = self
             .active_slide_detail()
             .filter(|_| self.can_edit_slide_text())?;
@@ -141,6 +144,7 @@ impl Shara2e7EditorState {
                     .find(|sh| sh.id == own.id || sh.id == *hit)
                     .is_some_and(|sh| {
                         sh.id != own.id
+                            && sh.line.is_none()
                             && surrounds(
                                 (sh.bounds, sh.angle.degrees()),
                                 (own.bounds, own.angle.degrees()),
@@ -150,7 +154,9 @@ impl Shara2e7EditorState {
         };
         let shape = typing
             .map(|sh| sh.id)
-            .or_else(|| slides::hit_test_slide_shape(detail, point).filter(|hit| !carries_own(hit)))
+            .or_else(|| {
+                slides::hit_test_slide_shape(detail, point, reach).filter(|hit| !carries_own(hit))
+            })
             .or(own.map(|sh| sh.id))?;
         Some((detail.id, shape))
     }

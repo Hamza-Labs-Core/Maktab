@@ -80,93 +80,26 @@ pub fn to_core_viewport(vp: &GridViewport) -> CoreViewport {
             focus_row: vp.sel_focus_row,
             focus_col: vp.sel_focus_col,
         }),
-        find_matches: Vec::new(),
-        current_find_match: None,
+        ..CoreViewport::default()
     }
 }
 
-/// Format the raw formula-bar input for `(row, col)`:
-/// - formulas include their leading `=`;
-/// - literal text carries an Excel leading apostrophe `'` whenever `quotePrefix` is set
-///   on its style OR re-submitting the plain text without `'` would not round-trip as the
-///   exact same text (numbers, leading-zero numeric IDs, booleans, dates, errors, `=`, `'`).
+/// The text to edit for `(row, col)`, as Jadawel's own formula bar writes it:
+/// - formulas start with `=`; dates, times and percentages are written the way they are typed;
+/// - text starts with `'` when its style has `quotePrefix`, or when the engine would read it
+///   as something else if it were typed back without one.
 pub fn cell_raw_input(wb: &Workbook, sheet: &Sheet, row: u32, col: u32) -> String {
     let Some(cell) = sheet.get_cell(row, col) else {
         return String::new();
     };
-    if let Some(formula) = &cell.formula {
-        let mut out = String::with_capacity(formula.len() + 1);
-        out.push('=');
-        out.push_str(formula);
-        out
-    } else if let CellValue::Text(text) = &cell.value {
-        let has_qp = wb.style(cell.style_id).quote_prefix;
-        if has_qp || text_needs_quote_prefix(text) {
-            let mut out = String::with_capacity(text.len() + 1);
-            out.push('\'');
-            out.push_str(text);
-            out
-        } else {
-            text.to_string()
-        }
+    let text = wb.input_text(cell);
+    let is_text =
+        cell.formula.is_none() && matches!(cell.value, CellValue::Text(_) | CellValue::RichText(_));
+    if is_text && (wb.style(cell.style_id).quote_prefix || wb.text_needs_quote_prefix(&text)) {
+        format!("'{text}")
     } else {
-        cell.value.to_plain_string()
+        text
     }
-}
-
-fn text_needs_quote_prefix(text: &str) -> bool {
-    if text.starts_with('=') || text.starts_with('\'') {
-        return true;
-    }
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if trimmed.eq_ignore_ascii_case("TRUE") || trimmed.eq_ignore_ascii_case("FALSE") {
-        return true;
-    }
-    if CellError::from_code(trimmed).is_some() {
-        return true;
-    }
-    if trimmed.parse::<f64>().is_ok_and(f64::is_finite) {
-        return true;
-    }
-    looks_like_date_text(trimmed)
-}
-
-/// Detect common numeric date strings (`YYYY-MM-DD`, `M/D/YYYY`, `D/M/YYYY`, `M-D-YYYY`,
-/// `YYYY/MM/DD`) so quoted date literals keep their leading `'` when re-edited.
-fn looks_like_date_text(s: &str) -> bool {
-    for sep in ['/', '-'] {
-        let mut parts = s.split(sep);
-        let (Some(a), Some(b), Some(c), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        if a.is_empty() || b.is_empty() || c.is_empty() {
-            continue;
-        }
-        if !a.bytes().all(|x| x.is_ascii_digit())
-            || !b.bytes().all(|x| x.is_ascii_digit())
-            || !c.bytes().all(|x| x.is_ascii_digit())
-        {
-            continue;
-        }
-        let (Ok(na), Ok(nb), Ok(nc)) = (a.parse::<u32>(), b.parse::<u32>(), c.parse::<u32>())
-        else {
-            continue;
-        };
-        // YYYY-MM-DD / YYYY/MM/DD or M/D/YYYY / D/M/YYYY / M/D/YY
-        let ymd = a.len() == 4 && (1..=12).contains(&nb) && (1..=31).contains(&nc);
-        let mdy_or_dmy = (c.len() == 2 || c.len() == 4)
-            && ((1..=12).contains(&na) && (1..=31).contains(&nb)
-                || (1..=31).contains(&na) && (1..=12).contains(&nb));
-        if ymd || mdy_or_dmy {
-            return true;
-        }
-    }
-    false
 }
 
 /// Determine whether a cell's value is literal, freshly calculated, cached, unsupported,
@@ -212,13 +145,14 @@ pub fn cell_value_state(
     if recalc.evaluated_coords.contains(&coord) {
         return match cell.value {
             CellValue::Error(CellError::Limit) => CellValueState::Limit,
+            CellValue::Error(CellError::Unknown) => CellValueState::Unsupported,
             CellValue::Error(_) => CellValueState::Error,
             _ => CellValueState::Calculated,
         };
     }
     match cell.value {
         CellValue::Error(CellError::Limit) => CellValueState::Limit,
-        CellValue::Error(CellError::Name) => CellValueState::Unsupported,
+        CellValue::Error(CellError::Name | CellError::Unknown) => CellValueState::Unsupported,
         CellValue::Error(_) => CellValueState::Error,
         _ => CellValueState::Cached,
     }

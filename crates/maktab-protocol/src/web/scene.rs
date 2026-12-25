@@ -33,6 +33,8 @@ pub const MAX_SCENE_LABEL_BYTES: usize = 4_096;
 pub const MAX_SLIDE_TEXT_BYTES: usize = 65_536;
 /// Maximum UTF-8 bytes in one slide's speaker notes (matches shara2e7-core 64 KiB cap).
 pub const MAX_SLIDE_NOTES_BYTES: usize = 65_536;
+/// Maximum UTF-8 bytes in the list of what a save leaves out.
+pub const MAX_LOSSES_BYTES: usize = 16_384;
 /// Maximum UTF-8 bytes in a diagram page name or slide title summary.
 pub const MAX_SCENE_NAME_BYTES: usize = 256;
 /// Maximum canvas coordinate extent accepted across the wire.
@@ -590,11 +592,24 @@ impl TextSide {
     const ALL: [Self; 4] = [Self::Left, Self::Center, Self::Right, Self::Justify];
 }
 
+/// Where a text stands between the top and the bottom of its box.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TextStand {
+    Top,
+    Middle,
+    Bottom,
+}
+
+impl TextStand {
+    const ALL: [Self; 3] = [Self::Top, Self::Middle, Self::Bottom];
+}
+
 /// How the engine draws the text of a target, so that a caret can stand in its place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextStyle {
     pub target: SceneTarget,
-    /// The box the text is laid out in, before its turn.
+    /// The box the text is laid out in, before its turn. Text that goes up or down has
+    /// a box as wide as its lines are long, and the turn of its lines is in `angle` too.
     pub bounds: SceneRect,
     pub angle: SceneAngle,
     /// Space kept free at the sides, and at the top and bottom.
@@ -605,8 +620,7 @@ pub struct TextStyle {
     pub italic: bool,
     pub underline: bool,
     pub side: TextSide,
-    /// Centred between the top and the bottom instead of starting at the top.
-    pub middle: bool,
+    pub stand: TextStand,
     pub rtl: bool,
 }
 
@@ -632,7 +646,7 @@ impl TextStyle {
             italic: false,
             underline: false,
             side: TextSide::Center,
-            middle: true,
+            stand: TextStand::Middle,
             rtl: false,
         })
     }
@@ -652,7 +666,7 @@ impl TextStyle {
         w.bool(self.italic);
         w.bool(self.underline);
         w.u8(self.side as u8);
-        w.bool(self.middle);
+        w.u8(self.stand as u8);
         w.bool(self.rtl);
     }
 
@@ -670,7 +684,9 @@ impl TextStyle {
             side: *TextSide::ALL
                 .get(usize::from(r.u8()?))
                 .ok_or(WebErrorCode::BadFrame)?,
-            middle: r.bool()?,
+            stand: *TextStand::ALL
+                .get(usize::from(r.u8()?))
+                .ok_or(WebErrorCode::BadFrame)?,
             rtl: r.bool()?,
         })
     }
@@ -1087,6 +1103,12 @@ pub enum SceneRequest {
     /// The regular font of this family, as the engine draws with it. The shell shows
     /// text being typed in the same letters. Answered with the bytes of the font file.
     Face(FaceFamily),
+    /// The same, in bold.
+    BoldFace(FaceFamily),
+    /// What the opened file has that a save as it is now leaves out, in Arabic with `rtl`.
+    Losses {
+        rtl: bool,
+    },
 }
 
 impl SceneRequest {
@@ -1141,6 +1163,14 @@ impl SceneRequest {
                 w.u8(7);
                 w.u8(family.wire());
             }
+            Self::BoldFace(family) => {
+                w.u8(9);
+                w.u8(family.wire());
+            }
+            Self::Losses { rtl } => {
+                w.u8(8);
+                w.bool(*rtl);
+            }
         }
     }
 
@@ -1189,6 +1219,8 @@ impl SceneRequest {
             5 => Self::SlideDetail { slide: r.u64()? },
             6 => Self::EditText(read_opt_target(r)?),
             7 => Self::Face(FaceFamily::from_wire(r.u8()?)?),
+            8 => Self::Losses { rtl: r.bool()? },
+            9 => Self::BoldFace(FaceFamily::from_wire(r.u8()?)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1264,6 +1296,23 @@ pub struct SlideShapeSummary {
     pub text: String,
     pub rtl: bool,
     pub editable: bool,
+    /// Set for a line, which goes from one corner of its box to the other: `true` when
+    /// it rises, from the bottom left to the top right.
+    pub line: Option<bool>,
+}
+
+/// `point` is no further than `reach` from the line between `a` and `b`.
+pub fn is_near_line(point: (f32, f32), a: (f32, f32), b: (f32, f32), reach: f32) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (px, py) = (point.0 - a.0, point.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let along = if len2 > 0.0 {
+        ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (x, y) = (px - along * dx, py - along * dy);
+    x * x + y * y <= reach * reach
 }
 
 /// Lightweight metadata for one Shara2e7 slide carried in [`DeckSummary`].
@@ -1331,6 +1380,8 @@ pub enum SceneReply {
     SlideDetail(SlideDetail),
     /// Answer to [`SceneRequest::EditText`].
     TextStyle(Option<TextStyle>),
+    /// Answer to [`SceneRequest::Losses`]: one a line, and empty when nothing is lost.
+    Losses(String),
 }
 
 impl SceneReply {
@@ -1413,6 +1464,10 @@ impl SceneReply {
                     style.write(w);
                 }
             }
+            Self::Losses(losses) => {
+                w.u8(6);
+                w.str(losses);
+            }
             Self::SlideDetail(detail) => {
                 w.u8(4);
                 w.u64(detail.id);
@@ -1429,6 +1484,7 @@ impl SceneReply {
                     w.str(&shape.text);
                     w.bool(shape.rtl);
                     w.bool(shape.editable);
+                    write_opt_bool(w, shape.line);
                 }
             }
         }
@@ -1580,6 +1636,7 @@ impl SceneReply {
             } else {
                 None
             }),
+            6 => Self::Losses(r.string(MAX_LOSSES_BYTES)?),
             4 => {
                 let id = r.u64()?;
                 let index = r.u32()?;
@@ -1600,6 +1657,7 @@ impl SceneReply {
                         text: r.string(MAX_SLIDE_TEXT_BYTES)?,
                         rtl: r.bool()?,
                         editable: r.bool()?,
+                        line: read_opt_bool(r)?,
                     });
                 }
                 Self::SlideDetail(SlideDetail {
@@ -2143,20 +2201,27 @@ mod tests {
             assert_eq!(roundtrip_request(request.clone()), request);
         }
         for family in FaceFamily::ALL {
-            let request = Request::Scene(SceneRequest::Face(family));
-            assert_eq!(roundtrip_request(request.clone()), request);
+            for face in [SceneRequest::Face(family), SceneRequest::BoldFace(family)] {
+                let request = Request::Scene(face);
+                assert_eq!(roundtrip_request(request.clone()), request);
+            }
         }
         let bounds = SceneRect::new(10.0, 20.0, 300.0, 40.0).unwrap();
         let angle = SceneAngle::new(30.0).unwrap();
         let mut style = TextStyle::new(shape, bounds, angle, 24.0).unwrap();
         style.color = [1, 2, 3, 4];
         style.side = TextSide::Justify;
+        style.stand = TextStand::Bottom;
         style.underline = true;
         for style in [None, Some(style)] {
             let reply = Reply::Scene(SceneReply::TextStyle(style));
             assert_eq!(roundtrip_reply(reply.clone()), reply);
         }
         assert!(TextStyle::new(shape, bounds, angle, 0.0).is_err());
+        let request = Request::Scene(SceneRequest::Losses { rtl: true });
+        assert_eq!(roundtrip_request(request.clone()), request);
+        let reply = Reply::Scene(SceneReply::Losses("• وحدات الماكرو".into()));
+        assert_eq!(roundtrip_reply(reply.clone()), reply);
     }
 
     fn roundtrip_reply(body: Reply) -> Reply {

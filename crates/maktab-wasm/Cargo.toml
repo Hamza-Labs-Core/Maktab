@@ -13,13 +13,15 @@ workspace = true
 nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text"]
 wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
 jadawel = ["dep:jadawel-core", "dep:jadawel-render"]
+# For tests only: Jadawel with the fonts of the desktop, to compare the web with. No worker has it.
+desktop-fonts = ["jadawel", "jadawel-render/bundled-fonts"]
 rosoom = ["dep:rosoom-core", "dep:rosoom-render", "dep:roxmltree", "dep:flate2", "dep:base64", "dep:percent-encoding", "dep:anyhow"]
 shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 
 [dependencies]
 brotli-decompressor = "5"
-jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "97aa70e68bc6fab3a27c16584b64ba61d4633863", default-features = false, optional = true }
-jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "97aa70e68bc6fab3a27c16584b64ba61d4633863", default-features = false, optional = true }
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "1bc6f2edbb278ec300726c1b56e3a5413fc509e9", default-features = false, optional = true }
+jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "1bc6f2edbb278ec300726c1b56e3a5413fc509e9", default-features = false, optional = true }
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
 nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f275730b714c967a1f49fbcb234473aa5e472b83", default-features = false, optional = true }
@@ -86,6 +88,14 @@ required-features = ["wathaeq"]
 
 [[test]]
 name = "grid"
+required-features = ["jadawel"]
+
+[[test]]
+name = "sheet_fonts"
+required-features = ["jadawel"]
+
+[[test]]
+name = "sheet_sizes"
 required-features = ["jadawel"]
 
 [[test]]
