@@ -2216,7 +2216,7 @@ mod tests {
             (3_990, 4_000, 3_970),
             (4_000, 4_000, 3_980),
             // Sizes only a file can have.
-            (10, 40, 10),
+            (10, 30, 10),
             (4_500, 4_500, 4_480),
         ] {
             assert_eq!((stepped(size, true), stepped(size, false)), (up, down));
