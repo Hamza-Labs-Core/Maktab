@@ -33,6 +33,8 @@ PIN = re.compile(r'(git = "' + re.escape(OWNER) + r'(\w+)"[^\n}]*?rev = ")([0-9a
 CHECKS = ["ci.yml", "web.yml", "edge.yml", "codeql.yml"]
 BOT = "41898282+github-actions[bot]@users.noreply.github.com"
 DAY = 24 * 60 * 60
+# What stands between these in a pull request is ours. People can write around it.
+MARKS = ("<!-- engines.py writes this part -->", "<!-- end of what engines.py writes -->")
 STOP = "DO NOT MERGE, release withdrawn: "
 SETTING = (
     "GitHub Actions may not open pull requests here. Switch on \"Allow GitHub Actions to create and approve "
@@ -168,17 +170,32 @@ def same(a: str, b: str) -> bool:
     return a.replace("\r", "").strip() == b.replace("\r", "").strip()
 
 
+def written(body: str) -> str:
+    """Our part of the text of a pull request, or nothing."""
+    start, end = body.find(MARKS[0]), body.find(MARKS[1])
+    return body[start + len(MARKS[0]):end].strip() if 0 <= start < end else ""
+
+
+def with_part(body: str, part: str) -> str:
+    """`body` with this as our part. What people wrote before and after it stays."""
+    part = f"{MARKS[0]}\n{part}\n{MARKS[1]}"
+    start, end = body.find(MARKS[0]), body.find(MARKS[1])
+    if 0 <= start < end:
+        return body[:start] + part + body[end + len(MARKS[1]):]
+    return f"{part}\n\n{body.strip()}".strip()
+
+
 def withdrawn(app: str, branch: str, tag: str) -> None:
     """The release that the branch moves to is gone. The branch stays as it is, for a person."""
     print(f"::warning title={app} release withdrawn::Do not merge {branch}. {app} released {tag} instead.")
     for pr in pull_requests(branch, "open"):
-        body = (
+        text = (
             f"> [!CAUTION]\n> **Do not merge.** {app} has withdrawn the release that this moves to. The released version is "
             f"{tag}. The next newer release replaces this. To move to {tag} now, start the workflow \"Engines of the web "
-            f"editors\" by hand for {app}.\n\n{pr['body']}"
+            f"editors\" by hand for {app}.\n\n{written(pr['body'])}"
         )
         if not pr["title"].startswith(STOP):
-            run("gh", "pr", "edit", str(pr["number"]), "--title", STOP + pr["title"], "--body", body)
+            run("gh", "pr", "edit", str(pr["number"]), "--title", STOP + pr["title"], "--body", with_part(pr["body"], text))
         # GitHub merges no draft.
         if not pr["isDraft"]:
             run("gh", "pr", "ready", str(pr["number"]), "--undo")
@@ -198,6 +215,14 @@ def update(app: str, at_once: bool = False) -> None:
         there = pins(texts)[app]
         # An amended commit keeps its author, and only its committer is the person.
         people = bool(set(run("git", "log", "--format=%ae%n%ce", f"origin/main..{remote}").splitlines()) - {BOT})
+    if there and not ahead and (there == pinned or way(app, there, pinned)[0] == "ahead"):
+        # The branch stays, with all that people did on it.
+        for pr in pull_requests(branch, "open"):
+            note = f"The web already has the {app} engine of this pull request or a newer one ({pinned[:8]})."
+            run("gh", "pr", "close", str(pr["number"]), "--comment", note)
+            print(f"{app}: closed pull request {pr['number']}, the web has its engine or a newer one")
+        print(f"{app}: the web has the released engine or a newer one")
+        return
     if there and there != commit and not at_once and way(app, there, commit)[0] != "ahead":
         withdrawn(app, branch, tag)
         return
@@ -246,12 +271,13 @@ def update(app: str, at_once: bool = False) -> None:
         pr = open_ones[0]
         if pr["title"].startswith(STOP) and pr["isDraft"]:
             run("gh", "pr", "ready", str(pr["number"]))
-        if not same(pr["title"], title) or not same(pr["body"], body):
-            run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", body)
+        text = with_part(pr["body"], body)
+        if not same(pr["title"], title) or not same(pr["body"], text):
+            run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", text)
         print(f"{app}: pull request {pr['number']} has {tag}")
     elif at_once or not any(pr["headRefOid"] == tip for pr in pull_requests(branch, "closed")):
         try:
-            print(run("gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body))
+            print(run("gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", with_part("", body)))
         except Problem as e:
             if "not permitted to create" not in str(e):
                 raise

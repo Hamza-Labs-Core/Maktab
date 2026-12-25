@@ -89,6 +89,8 @@ class Updates(unittest.TestCase):
                                      body=value("--body")))
             case ("pr", "edit"):
                 self.prs[int(command[2]) - 1].update(title=value("--title"), body=value("--body"))
+            case ("pr", "close"):
+                self.prs[int(command[2]) - 1].update(state="closed", note=value("--comment"))
             case ("pr", "ready"):
                 self.prs[int(command[2]) - 1].update(isDraft="--undo" in command)
             case ("run", "list"):
@@ -278,6 +280,53 @@ class Updates(unittest.TestCase):
         self.update()
         self.assertEqual((self.prs[0]["title"], self.prs[0]["isDraft"]), ("Use the Jadawel 0.1.4 engine on the web", False))
 
+    def test_what_people_write_around_our_text_stays(self):
+        self.releases["Jadawel"] = ("v0.1.2", NEW)
+        self.update()
+        pr = self.prs[0]
+        pr["body"] = f"Look at the charts first.\r\n\r\n{pr['body']}\r\n\r\nThe captures are fine."
+        for release in [("v0.1.3", NEWER), ("v0.1.2", NEW), ("v0.1.4", NEWEST)]:
+            self.releases["Jadawel"] = release
+            self.update()
+            self.assertTrue(pr["body"].startswith("Look at the charts first."))
+            self.assertTrue(pr["body"].endswith("The captures are fine."))
+            # Withdrawn: the text of the release that is gone stays below the warning.
+            self.assertEqual("Do not merge" in pr["body"], release[1] == NEW)
+            self.assertEqual(pr["body"].count("is released. This moves"), 1)
+        self.assertIn("v0.1.4", pr["body"])
+        self.assertNotIn("v0.1.3 is released", pr["body"])
+        # Without our marks, all of it was written by a person.
+        pr["body"] = "Only this."
+        self.update()
+        self.assertIn("v0.1.4", pr["body"])
+        self.assertTrue(pr["body"].endswith("Only this."))
+
+    def main_has(self, commit: str) -> None:
+        text = manifest().replace(OLD, commit)
+        (self.origin / "Cargo.toml").write_text(text, encoding="utf-8")
+        self.commit(self.origin, "by hand", "person@example.com")
+        # Each run starts with a checkout of main.
+        self.git(self.root, "fetch", "--quiet", "origin")
+        self.git(self.root, "checkout", "--quiet", "--detach", "origin/main")
+
+    def test_a_pull_request_is_closed_once_main_has_its_engine_or_a_newer_one(self):
+        for main in (NEW, NEWER):
+            self.releases["Jadawel"] = ("v0.1.2", NEW)
+            self.update(at_once=True)
+            pr, tip = self.prs[-1], self.tip(self.BRANCH)
+            self.assertEqual(pr["state"], "open")
+            # Somebody moves main by hand.
+            self.releases["Jadawel"] = ("v0.1.3", main)
+            self.main_has(main)
+            self.assertIn("closed pull request", self.update())
+            self.assertEqual(pr["state"], "closed")
+            self.assertIn("already has", pr["note"])
+            self.assertEqual(self.tip(self.BRANCH), tip)
+            self.assertNotIn("closed", self.update())
+            self.assertEqual(sum(p["state"] == "open" for p in self.prs), 0)
+            self.main_has(OLD)
+            self.git(self.origin, "branch", "-D", self.BRANCH)
+
     def test_the_pull_requests_of_two_apps_do_not_conflict(self):
         for app in ("Jadawel", "Shara2e7"):  # Neighbours in the file.
             self.releases[app] = ("v0.1.2", NEW)
@@ -373,8 +422,23 @@ class Repository(unittest.TestCase):
         for name in CHECKS:
             text = (REPO / ".github/workflows" / name).read_text(encoding="utf-8")
             with self.subTest(name):
-                self.assertIn("\nconcurrency:\n  group: ${{ github.workflow }}-${{ " + ours + " && github.ref || github.run_id }}\n"
+                # See test_a_called_workflow_has_a_group_of_its_own.
+                own = "edge" if name == "edge.yml" else "${{ github.workflow }}"
+                self.assertIn(f"\nconcurrency:\n  group: {own}-${{{{ " + ours + " && github.ref || github.run_id }}\n"
                               "  cancel-in-progress: ${{ " + ours + " }}\n", text)
+
+    def test_a_called_workflow_has_a_group_of_its_own(self):
+        """`github.workflow` and `github.run_id` in a called workflow are those of its caller, and
+        GitHub stops a called workflow that asks for the same group."""
+        texts = {p.name: p.read_text(encoding="utf-8") for p in (REPO / ".github/workflows").glob("*.yml")}
+        groups = {name: re.findall(r"^ *group: *(.+?) *$", text, re.M) for name, text in texts.items()}
+        calls = [(caller, called) for caller, text in texts.items()
+                 for called in re.findall(r"uses: \./\.github/workflows/([\w.-]+)", text)]
+        self.assertIn(("web.yml", "edge.yml"), calls)
+        for caller, called in calls:
+            for group in groups[called]:
+                self.assertNotIn("github.workflow", group, f"{called} is called by {caller}")
+                self.assertNotIn(group, groups[caller], f"{called} is called by {caller}")
 
     def test_every_app_can_be_asked_for(self):
         text = (REPO / ".github/workflows/engines.yml").read_text(encoding="utf-8")
