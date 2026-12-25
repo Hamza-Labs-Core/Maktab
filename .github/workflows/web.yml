@@ -95,6 +95,9 @@ jobs:
             fi
             if [ "$engine" != wathaeq ]; then
               FORBIDDEN+=(wathaeq-core wathaeq-render)
+            else
+              # Only needed to write text into a page, which the web does not do.
+              FORBIDDEN+=(harfrust)
             fi
             if [ "$engine" != jadawel ]; then
               FORBIDDEN+=(jadawel-core jadawel-render)
@@ -122,6 +125,11 @@ jobs:
               fi
             done
           done
+          FEATURES="$(cargo tree -p maktab-wasm --features wathaeq --target wasm32-unknown-unknown -e features)"
+          if grep -F '"write-text"' <<< "$FEATURES"; then
+            echo "The wathaeq worker must be built without write-text" >&2
+            exit 1
+          fi
           for pair in nosos,jadawel rosoom,shara2e7; do
             if cargo check -p maktab-wasm --features "$pair" --target wasm32-unknown-unknown 2> target/union-features.log; then
               echo "A worker build with two engines ($pair) must be rejected" >&2
