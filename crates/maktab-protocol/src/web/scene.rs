@@ -9,7 +9,10 @@
 //! strings, or edit capabilities so private presenter state cannot cross the audience
 //! boundary by construction.
 
-use super::frame::{read_viewport, write_viewport, FrameMeta, PixelMode, Reader, Viewport, Writer};
+use super::frame::{
+    read_frame, read_viewport, write_frame, write_viewport, FrameMeta, PixelMode, Reader, Viewport,
+    Writer,
+};
 use super::line::{LineAct, LineAsk, LineEnd, LineMove, LinePart, LineRoute, LineView};
 use super::look::{read_option, write_option, DiagramLook, Look, LookChange, LookRun};
 use super::pack::FaceFamily;
@@ -1376,7 +1379,12 @@ pub enum SceneRequest {
     RenderTile {
         page: u32,
         view: Viewport,
+        /// The number of the picture that they make.
+        picture: u32,
     },
+    /// What is no longer the same in the picture they made. Answered with
+    /// [`SceneReply::Redrawn`].
+    Redraw(Box<Redraw>),
     /// Fetch full untruncated notes and shape text for a single slide (up to 64 KiB each).
     SlideDetail {
         slide: u64,
@@ -1395,6 +1403,91 @@ pub enum SceneRequest {
     },
     /// What can be taken hold of on this connector.
     Line(LineAsk),
+}
+
+/// The most areas of one [`Redrawn`].
+pub const MAX_REDRAWN_AREAS: usize = 64;
+
+/// Asks for what is not the same any more in a picture of a diagram page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Redraw {
+    pub page: u32,
+    /// The whole picture. It has more pixels than one frame may have.
+    pub view: Viewport,
+    /// The picture that is on screen.
+    pub base: u32,
+    /// The number it gets with this change.
+    pub picture: u32,
+    /// As for [`SceneRequest::RenderPage`].
+    pub trial: Option<Box<SceneTrial>>,
+}
+
+/// The changed areas of a picture, side by side in one frame, so that they are shown together.
+/// Without a frame nothing has changed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Redrawn {
+    pub frame: Option<FrameMeta>,
+    pub areas: Vec<RedrawnArea>,
+}
+
+/// An area of a picture, and where in the frame its pixels are.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RedrawnArea {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub from: (u32, u32),
+}
+
+impl RedrawnArea {
+    /// It lies in a picture of this size, and its pixels in a frame of that one.
+    pub fn fits(&self, picture: (u32, u32), frame: (u32, u32)) -> bool {
+        let inside = |at: u32, len: u32, of: u32| at.checked_add(len).is_some_and(|end| end <= of);
+        self.w > 0
+            && self.h > 0
+            && inside(self.x, self.w, picture.0)
+            && inside(self.y, self.h, picture.1)
+            && inside(self.from.0, self.w, frame.0)
+            && inside(self.from.1, self.h, frame.1)
+    }
+}
+
+impl Redrawn {
+    fn write(&self, w: &mut Writer) {
+        write_option(w, self.frame.as_ref(), write_frame);
+        w.u32(self.areas.len() as u32);
+        for area in &self.areas {
+            for part in [area.x, area.y, area.w, area.h, area.from.0, area.from.1] {
+                w.u32(part);
+            }
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let frame = read_option(r, read_frame)?;
+        let count = r.u32()? as usize;
+        if count > MAX_REDRAWN_AREAS || (count == 0) != frame.is_none() {
+            return Err(WebErrorCode::BadFrame);
+        }
+        let size = frame.map_or((0, 0), |frame| (frame.w, frame.h));
+        let mut areas = Vec::with_capacity(count);
+        for _ in 0..count {
+            let area = RedrawnArea {
+                x: r.u32()?,
+                y: r.u32()?,
+                w: r.u32()?,
+                h: r.u32()?,
+                from: (r.u32()?, r.u32()?),
+            };
+            // How large the picture is only the shell knows.
+            if !area.fits((u32::MAX, u32::MAX), size) {
+                return Err(WebErrorCode::BadFrame);
+            }
+            areas.push(area);
+        }
+        Ok(Self { frame, areas })
+    }
 }
 
 impl SceneRequest {
@@ -1441,10 +1534,23 @@ impl SceneRequest {
                     trial.write(w);
                 }
             }
-            Self::RenderTile { page, view } => {
+            Self::RenderTile {
+                page,
+                view,
+                picture,
+            } => {
                 w.u8(12);
                 w.u32(*page);
                 write_viewport(w, view);
+                w.u32(*picture);
+            }
+            Self::Redraw(ask) => {
+                w.u8(13);
+                w.u32(ask.page);
+                write_viewport(w, &ask.view);
+                w.u32(ask.base);
+                w.u32(ask.picture);
+                write_option(w, ask.trial.as_ref(), |w, trial| trial.write(w));
             }
             Self::SlideDetail { slide } => {
                 w.u8(5);
@@ -1528,7 +1634,15 @@ impl SceneRequest {
             12 => Self::RenderTile {
                 page: r.u32()?,
                 view: read_viewport(r)?,
+                picture: r.u32()?,
             },
+            13 => Self::Redraw(Box::new(Redraw {
+                page: r.u32()?,
+                view: read_viewport(r)?,
+                base: r.u32()?,
+                picture: r.u32()?,
+                trial: read_option(r, |r| SceneTrial::read(r).map(Box::new))?,
+            })),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1726,6 +1840,8 @@ pub enum SceneReply {
     Losses(String),
     /// Answer to [`SceneRequest::Line`]. `None` when it is not there, or is locked.
     Line(Option<Box<LineView>>),
+    /// Answer to [`SceneRequest::Redraw`]. `None`: the whole picture has to be drawn again.
+    Redrawn(Option<Redrawn>),
 }
 
 impl SceneReply {
@@ -1823,6 +1939,10 @@ impl SceneReply {
             Self::Line(view) => {
                 w.u8(7);
                 write_option(w, view.as_ref(), |w, view| view.write(w));
+            }
+            Self::Redrawn(redrawn) => {
+                w.u8(8);
+                write_option(w, redrawn.as_ref(), |w, redrawn| redrawn.write(w));
             }
             Self::SlideDetail(detail) => {
                 w.u8(4);
@@ -2008,6 +2128,7 @@ impl SceneReply {
             }),
             6 => Self::Losses(r.string(MAX_LOSSES_BYTES)?),
             7 => Self::Line(read_option(r, |r| LineView::read(r).map(Box::new))?),
+            8 => Self::Redrawn(read_option(r, Redrawn::read)?),
             4 => {
                 let id = r.u64()?;
                 let index = r.u32()?;
@@ -2402,7 +2523,7 @@ mod tests {
     use super::*;
     use crate::web::detect_local_format;
     use crate::web::frame::{
-        Command, Envelope, FrameMeta, Op, PixelMode, Reply, Request, PROTOCOL_VERSION,
+        Attachment, Command, Envelope, FrameMeta, Op, PixelMode, Reply, Request, PROTOCOL_VERSION,
     };
     use crate::web::look::{FontName, Letters};
     use crate::web::{LocalFormat, WebEngine, DEFAULT_SESSION_MEMORY_ALLOWANCE};
@@ -3129,10 +3250,87 @@ mod tests {
                     scale: 5 << 15,
                     font_epoch: 2,
                 },
+                picture: 4,
             }),
+            Request::Scene(SceneRequest::Redraw(Box::new(Redraw {
+                page: 3,
+                view: Viewport {
+                    x: -1920,
+                    y: 1080,
+                    w: 7680,
+                    h: 4320,
+                    scale: 5 << 15,
+                    font_epoch: 2,
+                },
+                base: 4,
+                picture: 5,
+                trial: Some(Box::new(SceneTrial::Edit(SceneOp::Move {
+                    target: SceneTarget::Node { page: 3, node: 7 },
+                    delta: SceneDelta::new(4.5, -8.0).unwrap(),
+                }))),
+            }))),
         ];
         for req in scene_reqs {
             assert_eq!(roundtrip_request(req.clone()), req);
+        }
+    }
+
+    #[test]
+    fn what_was_redrawn_lies_in_its_frame() {
+        let area = |x, w, from| RedrawnArea {
+            x,
+            y: 40,
+            w,
+            h: 64,
+            from: (from, 0),
+        };
+        let redrawn = |areas: Vec<RedrawnArea>| {
+            Reply::Scene(SceneReply::Redrawn(Some(Redrawn {
+                frame: Some(FrameMeta {
+                    lease: 9,
+                    x: 0,
+                    y: 0,
+                    w: 192,
+                    h: 64,
+                    stride: 192 * 4,
+                    partial: false,
+                    mode: PixelMode::StraightRgba8,
+                }),
+                areas,
+            })))
+        };
+        let good = redrawn(vec![area(7000, 128, 0), area(20, 64, 128)]);
+        assert_eq!(roundtrip_reply(good.clone()), good);
+        assert_eq!(good.expected_attachment(), Attachment::Bytes(192 * 4 * 64));
+        for reply in [
+            None,
+            Some(Redrawn {
+                frame: None,
+                areas: Vec::new(),
+            }),
+        ] {
+            let reply = Reply::Scene(SceneReply::Redrawn(reply));
+            assert_eq!(roundtrip_reply(reply.clone()), reply);
+            assert_eq!(reply.expected_attachment(), Attachment::None);
+        }
+        for bad in [
+            redrawn(Vec::new()),
+            redrawn(vec![area(0, 128, 65)]),
+            redrawn(vec![area(0, 0, 0)]),
+            redrawn(vec![area(u32::MAX, 64, 0)]),
+            redrawn(vec![area(0, 1, 0); MAX_REDRAWN_AREAS + 1]),
+        ] {
+            let env = Envelope {
+                v: PROTOCOL_VERSION,
+                session: [7u8; 16],
+                generation: 1,
+                request: 2,
+                rev: 3,
+                view: 4,
+                body: bad,
+            };
+            let refused = env.encode().map(|bytes| Envelope::<Reply>::decode(&bytes));
+            assert!(!matches!(refused, Ok(Ok(_))));
         }
     }
 

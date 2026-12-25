@@ -20,7 +20,8 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, UnlockInput,
 };
 use maktab_protocol::web::scene::{
-    ScenePoint, SceneReply, SceneRequest, SceneTarget, SceneTrial, TextStyle,
+    Redraw, Redrawn, RedrawnArea, ScenePoint, SceneReply, SceneRequest, SceneTarget, SceneTrial,
+    TextStyle,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
@@ -31,6 +32,9 @@ use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
 use std::collections::VecDeque;
 use uuid::Uuid;
+
+/// Areas of a picture that changed, and their pixels if there are any.
+pub type Changed = (Vec<RedrawnArea>, Option<Surface>);
 
 /// One engine document behind the dispatcher.
 ///
@@ -244,10 +248,22 @@ pub trait EngineSession {
         &mut self,
         _page: u32,
         _view: Viewport,
+        _picture: u32,
         _limits: &Limits,
         _fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
+    }
+
+    /// The areas of such a picture that are not the same any more, side by side in one
+    /// surface, which is there if there are any. `None`: all of it has to be drawn again.
+    fn scene_redraw(
+        &mut self,
+        _ask: &Redraw,
+        _limits: &Limits,
+        _fonts: &FontStore,
+    ) -> Result<Option<Changed>, WebErrorCode> {
+        Ok(None)
     }
 }
 
@@ -1155,10 +1171,32 @@ impl<E: EngineSession> Dispatcher<E> {
                     document.scene_render_page(page, view, trial.as_deref(), limits, fonts)
                 })
             }
-            SceneRequest::RenderTile { page, view } => {
-                self.page_frame(head, started, view, |document, limits, fonts| {
-                    document.scene_render_tile(page, view, limits, fonts)
-                })
+            SceneRequest::RenderTile {
+                page,
+                view,
+                picture,
+            } => self.page_frame(head, started, view, |document, limits, fonts| {
+                document.scene_render_tile(page, view, picture, limits, fonts)
+            }),
+            SceneRequest::Redraw(ask) => {
+                if ask.trial.is_some() && head.rev != self.rev {
+                    return Err(WebErrorCode::Conflict);
+                }
+                // It is not known yet how large the frame gets.
+                self.has_room_for(self.limits.max_surface_px as usize * 4)?;
+                let redrawn = self
+                    .document
+                    .scene_redraw(&ask, &self.limits, &self.fonts)?;
+                let (redrawn, payload) = match redrawn {
+                    None => (None, Payload::None),
+                    Some((areas, None)) => (Some(Redrawn { frame: None, areas }), Payload::None),
+                    Some((areas, Some(surface))) => {
+                        let (frame, payload) = self.lease_frame(head, started, (0, 0), &surface)?;
+                        let frame = Some(frame);
+                        (Some(Redrawn { frame, areas }), payload)
+                    }
+                };
+                Ok((Reply::Scene(SceneReply::Redrawn(redrawn)), payload))
             }
         }
     }
@@ -1176,16 +1214,35 @@ impl<E: EngineSession> Dispatcher<E> {
             return Ok((Reply::NeedPack(PackId::Base), Payload::None));
         }
         let len = pixels::checked_len(w, h, self.limits.max_surface_px)?;
-        if self.leases.len() >= usize::from(self.limits.frame_credits)
-            || self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes
-        {
-            return Err(WebErrorCode::Conflict);
-        }
+        self.has_room_for(len)?;
         let surface = render(&mut self.document, &self.limits, &self.fonts)?;
         if surface.w != w || surface.h != h {
             return Err(WebErrorCode::BadFrame);
         }
-        let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+        let (frame, payload) = self.lease_frame(head, started, (x, y), &surface)?;
+        Ok((Reply::Frame(frame), payload))
+    }
+
+    /// The shell may hold one more frame, of `len` bytes.
+    fn has_room_for(&self, len: usize) -> Result<(), WebErrorCode> {
+        let full = self.leases.len() >= usize::from(self.limits.frame_credits)
+            || self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes;
+        if full {
+            Err(WebErrorCode::Conflict)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn lease_frame(
+        &mut self,
+        head: &EnvelopeHead,
+        started: u64,
+        (x, y): (i32, i32),
+        surface: &Surface,
+    ) -> Result<(FrameMeta, Payload), WebErrorCode> {
+        let (w, h) = (surface.w, surface.h);
+        let rgba = pixels::to_straight_rgba8(surface, self.limits.max_surface_px)?;
         let lease = self.next_lease;
         self.next_lease = self.next_lease.wrapping_add(1).max(1);
         self.leases.push((lease, rgba.len()));
@@ -1217,7 +1274,7 @@ impl<E: EngineSession> Dispatcher<E> {
             PixelMode::Bitmap => Payload::Pixels { rgba, w, h },
             PixelMode::StraightRgba8 => Payload::Bytes(rgba),
         };
-        Ok((Reply::Frame(frame), payload))
+        Ok((frame, payload))
     }
 
     /// A live bitmap transfer failed in this realm. Switch the session to the copied

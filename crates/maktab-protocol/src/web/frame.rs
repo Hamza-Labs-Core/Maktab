@@ -14,6 +14,7 @@ pub use super::caret::{
 use super::pack::{PackId, PackRef};
 use super::patch::{Patch, Selection, TextPoint};
 pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
+use super::scene::Redrawn;
 pub use super::scene::{SceneOp, SceneReply, SceneRequest};
 pub use super::sheet::{GridEdit, SheetReply, SheetRequest};
 use super::{LocalFormat, WebEngine, WebErrorCode};
@@ -591,7 +592,10 @@ impl Reply {
     /// Attachment this reply must carry.
     pub fn expected_attachment(&self) -> Attachment {
         match self {
-            Self::Frame(frame) => match frame.mode {
+            Self::Frame(frame)
+            | Self::Scene(SceneReply::Redrawn(Some(Redrawn {
+                frame: Some(frame), ..
+            }))) => match frame.mode {
                 PixelMode::Bitmap => Attachment::Bitmap,
                 PixelMode::StraightRgba8 => Attachment::Bytes(frame.stride.saturating_mul(frame.h)),
             },
@@ -1248,6 +1252,37 @@ fn read_command(r: &mut Reader<'_>, tag: u8) -> Result<Command, WebErrorCode> {
     })
 }
 
+pub(crate) fn write_frame(w: &mut Writer, frame: &FrameMeta) {
+    w.u32(frame.lease);
+    w.i32(frame.x);
+    w.i32(frame.y);
+    w.u32(frame.w);
+    w.u32(frame.h);
+    w.u32(frame.stride);
+    w.bool(frame.partial);
+    w.u8(pixel_tag(frame.mode));
+}
+
+pub(crate) fn read_frame(r: &mut Reader<'_>) -> Result<FrameMeta, WebErrorCode> {
+    let frame = FrameMeta {
+        lease: r.u32()?,
+        x: r.i32()?,
+        y: r.i32()?,
+        w: r.u32()?,
+        h: r.u32()?,
+        stride: r.u32()?,
+        partial: r.bool()?,
+        mode: pixel_from(r.u8()?)?,
+    };
+    // Frames are always tight: a stride that disagrees with the width
+    // would let a consumer read outside the transferred buffer.
+    let tight = checked_rgba_len(frame.w, frame.h)? / frame.h;
+    if frame.stride != tight {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(frame)
+}
+
 pub(crate) fn write_viewport(w: &mut Writer, view: &Viewport) {
     w.i32(view.x);
     w.i32(view.y);
@@ -1437,14 +1472,7 @@ impl WireBody for Reply {
             }
             Self::Frame(frame) => {
                 w.u8(6);
-                w.u32(frame.lease);
-                w.i32(frame.x);
-                w.i32(frame.y);
-                w.u32(frame.w);
-                w.u32(frame.h);
-                w.u32(frame.stride);
-                w.bool(frame.partial);
-                w.u8(pixel_tag(frame.mode));
+                write_frame(w, frame);
             }
             Self::Selection(selection) => {
                 w.u8(7);
@@ -1517,25 +1545,7 @@ impl WireBody for Reply {
                 next: r.u32()?,
                 patch: Patch::read(r)?,
             },
-            6 => {
-                let frame = FrameMeta {
-                    lease: r.u32()?,
-                    x: r.i32()?,
-                    y: r.i32()?,
-                    w: r.u32()?,
-                    h: r.u32()?,
-                    stride: r.u32()?,
-                    partial: r.bool()?,
-                    mode: pixel_from(r.u8()?)?,
-                };
-                // Frames are always tight: a stride that disagrees with the width
-                // would let a consumer read outside the transferred buffer.
-                let tight = checked_rgba_len(frame.w, frame.h)? / frame.h;
-                if frame.stride != tight {
-                    return Err(WebErrorCode::BadFrame);
-                }
-                Self::Frame(frame)
-            }
+            6 => Self::Frame(read_frame(r)?),
             7 => Self::Selection(Selection::read(r)?),
             8 => Self::Semantics(Patch::read(r)?),
             9 => Self::Bytes { len: r.u32()? },

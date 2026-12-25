@@ -9,13 +9,13 @@
 //! flagging `import_simplified` before `write_drawio`, and offering `write_svg` only as
 //! an explicit single-page export.
 
-use crate::dispatch::EngineSession;
+use crate::dispatch::{Changed, EngineSession};
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use crate::rosoom_hold::{Hand, Moved};
 use crate::rosoom_line::LineParts;
-use crate::{rosoom_line, rosoom_look};
+use crate::{rosoom_line, rosoom_look, rosoom_sharp};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
 use maktab_protocol::web::line::{LineAct, LineAsk, LineHold, LineMove, LineView, NEAR_PARTS};
 use maktab_protocol::web::look::LookChange;
@@ -25,10 +25,10 @@ use maktab_protocol::web::patch::{
 };
 use maktab_protocol::web::scene::{
     text_sum, Arrow, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
-    DiagramSummary, KeyPress, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort,
-    SceneRect, SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide, TextStand, TextStyle,
-    TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES,
-    MAX_SUMMARY_NODES,
+    DiagramSummary, KeyPress, Redraw, RedrawnArea, SceneAngle, SceneFallbackReason, SceneOp,
+    ScenePoint, ScenePort, SceneRect, SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide,
+    TextStand, TextStyle, TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES,
+    MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{
@@ -37,7 +37,7 @@ use rosoom_core::edit::{
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Align, Anchor, Box2, Document, Item, Page, SvgFonts, TextBox, Transform};
-use rosoom_render::{render_surface, render_tile, FontRegistry, LocalText};
+use rosoom_render::{changed_places, render_surface, render_tile, FontRegistry, LocalText, Parts};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -47,6 +47,10 @@ const DEFAULT_WIDTH: f32 = 1200.0;
 const DEFAULT_HEIGHT: f32 = 800.0;
 /// A label that is laid out only to see where the engine puts it.
 const PROBE: &str = "x";
+/// Areas of a sharp picture are drawn for so long during a drag. One that is begun is finished.
+const MAX_DRAG_STEP_MS: u64 = 150;
+/// The same after an edit, which nobody waits for with the next move.
+const MAX_REDRAW_MS: u64 = 500;
 
 enum RosoomDoc {
     Editable(Box<DiagramSession>),
@@ -55,6 +59,15 @@ enum RosoomDoc {
 
 /// The revision, the page, the text that is left out and the fonts.
 type PageState = (u32, usize, Option<SceneTarget>, u32);
+
+/// The page that a sharp picture shows. What changes next is found by comparing with it.
+struct Picture {
+    number: u32,
+    page: Page,
+    /// What it was made of. With a drag it is no page of the document.
+    state: PageState,
+    is_trial: bool,
+}
 
 /// Stateful Rosoom diagram session inside the dedicated `rosoom` worker.
 pub struct RosoomSession {
@@ -89,9 +102,11 @@ pub struct RosoomSession {
     moved: Moved,
     /// The label the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
-    /// The page as the parts of a sharp picture are drawn from it, and what it was made of.
-    /// Any other picture and any edit take it away.
-    prepared: Option<(PageState, Page)>,
+    /// The sharp picture on screen.
+    shown: Option<Picture>,
+    /// The sharp picture that was drawn after it. The shell says with its next question
+    /// whether it is on screen now.
+    newer: Option<Picture>,
     clock: fn() -> u64,
     cancel: Arc<AtomicBool>,
 }
@@ -523,6 +538,16 @@ fn tried(
     Ok(copy)
 }
 
+/// The pixels to a unit of the page.
+fn scale_of(view: Viewport) -> Result<f32, WebErrorCode> {
+    let scale = (f64::from(view.scale) / f64::from(Viewport::UNIT_SCALE)) as f32;
+    if scale.is_finite() && scale > 0.0 && scale <= 64.0 {
+        Ok(scale)
+    } else {
+        Err(WebErrorCode::BadFrame)
+    }
+}
+
 fn looks_like_drawio(bytes: &[u8]) -> bool {
     let Ok(s) = core::str::from_utf8(bytes) else {
         return false;
@@ -598,7 +623,8 @@ impl RosoomSession {
             saved_plain: HashSet::new(),
             look: None,
             line: None,
-            prepared: None,
+            shown: None,
+            newer: None,
             moved: Moved::default(),
             text_open: None,
             clock,
@@ -1131,16 +1157,91 @@ impl RosoomSession {
         }
     }
 
-    fn render_page_internal(
+    /// Do something with the document as it would be after `trial`, or with the one there is. An
+    /// error leaves it as it was, too.
+    fn as_tried<T>(
         &mut self,
-        page_idx: usize,
-        view: Viewport,
-        // Others are shown beside it.
-        is_tile: bool,
+        trial: Option<&SceneTrial>,
+        act: impl FnOnce(&mut Self, bool) -> Result<T, WebErrorCode>,
+    ) -> Result<T, WebErrorCode> {
+        let line = match trial {
+            Some(SceneTrial::Edit(SceneOp::Line(op))) => self.line_edit(op)?,
+            _ => None,
+        };
+        let line = line.map(|(op, _)| SceneTrial::Edit(op));
+        let trial = match trial {
+            // It changes nothing, and is drawn as it is.
+            Some(SceneTrial::Edit(SceneOp::Line(_))) => line.as_ref(),
+            trial => trial,
+        };
+        let Some(trial) = trial else {
+            return act(self, false);
+        };
+        let Some(RosoomDoc::Editable(session)) = &self.doc else {
+            return Err(WebErrorCode::Permission);
+        };
+        let copy = RosoomDoc::Editable(Box::new(tried(session, trial, self.look.as_ref())?));
+        let partial = self.last_partial;
+        let document = self.doc.replace(copy);
+        let done = act(self, true);
+        self.doc = document;
+        self.last_partial = partial;
+        done
+    }
+
+    /// What `page` has in the picture `ask.view` that the one on screen has not. `None` when
+    /// that is about all, or takes too long.
+    fn redrawn(
+        &self,
+        page: &Page,
+        ask: &Redraw,
         limits: &Limits,
-        fonts: &FontStore,
-    ) -> Result<Surface, WebErrorCode> {
-        let _ = checked_len(view.w, view.h, limits.max_surface_px)?;
+    ) -> Result<Option<Changed>, WebErrorCode> {
+        let scale = scale_of(ask.view)?;
+        let most = limits.max_surface_px;
+        let places = self.shown.as_ref();
+        let places = places.and_then(|shown| changed_places(&shown.page, page));
+        let areas = places.and_then(|at| rosoom_sharp::areas(&at, ask.view, scale, most));
+        let Some(areas) = areas else {
+            return Ok(None);
+        };
+        if areas.is_empty() {
+            return Ok(Some((Vec::new(), None)));
+        }
+        let Some((areas, size)) = rosoom_sharp::side_by_side(areas, most) else {
+            return Ok(None);
+        };
+        // A hand that drags sees the usual picture sooner then.
+        let time = if ask.trial.is_some() {
+            MAX_DRAG_STEP_MS
+        } else {
+            MAX_REDRAW_MS
+        };
+        let started = (self.clock)();
+        let go_on = || {
+            (self.clock)().saturating_sub(started) <= time && !self.cancel.load(Ordering::Relaxed)
+        };
+        let drawn = rosoom_sharp::draw(page, ask.view, scale, &areas, size, go_on);
+        Ok(drawn.map(|data| {
+            let surface = Surface {
+                w: size.0,
+                h: size.1,
+                stride: size.0 * 4,
+                premultiplied: true,
+                partial: false,
+                data,
+            };
+            (areas, Some(surface))
+        }))
+    }
+
+    fn forget_pictures(&mut self) {
+        self.shown = None;
+        self.newer = None;
+    }
+
+    /// What the page is made of now.
+    fn page_state(&mut self, page_idx: usize, fonts: &FontStore) -> PageState {
         register_fonts(fonts, &mut self.registered_epoch);
 
         // If standalone SVG was opened before Base fonts finished installing, reparse with SvgFonts.
@@ -1152,14 +1253,14 @@ impl RosoomSession {
                 }
             }
         }
+        (self.rev, page_idx, self.text_open, fonts.epoch())
+    }
 
-        let state = (self.rev, page_idx, self.text_open, fonts.epoch());
-        let prepared = self.prepared.take();
-        let prepared = prepared.filter(|(of, _)| is_tile && *of == state);
+    /// The page as it is drawn.
+    fn lowered_page(&self, page_idx: usize) -> Result<Page, WebErrorCode> {
         let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
-        let mut lowered_page = match (prepared, doc) {
-            (Some((_, page)), _) => page,
-            (None, RosoomDoc::Editable(session)) => {
+        let mut lowered_page = match doc {
+            RosoomDoc::Editable(session) => {
                 let shown = if page_idx < session.pages().len() {
                     page_idx
                 } else {
@@ -1188,7 +1289,7 @@ impl RosoomSession {
                 }
                 page.lower().map_err(|e| map_rosoom_err(&e))?
             }
-            (None, RosoomDoc::ReadOnly(doc)) => doc
+            RosoomDoc::ReadOnly(doc) => doc
                 .pages
                 .get(page_idx)
                 .or_else(|| doc.pages.first())
@@ -1200,13 +1301,32 @@ impl RosoomSession {
         // only inside the page, unless the diagram has a background of its own.
         // This temporary display list is never used for saving or SVG export.
         lowered_page.background.get_or_insert([255; 4]);
+        Ok(lowered_page)
+    }
 
-        let scale = f32::from_bits(
-            ((f64::from(view.scale) / f64::from(Viewport::UNIT_SCALE)) as f32).to_bits(),
-        );
-        if !scale.is_finite() || scale <= 0.0 || scale > 64.0 {
-            return Err(WebErrorCode::BadFrame);
-        }
+    fn render_page_internal(
+        &mut self,
+        page_idx: usize,
+        view: Viewport,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        let _ = checked_len(view.w, view.h, limits.max_surface_px)?;
+        // It takes the place of a sharp picture.
+        self.forget_pictures();
+        self.page_state(page_idx, fonts);
+        let page = self.lowered_page(page_idx)?;
+        self.render_lowered(&page, view, false)
+    }
+
+    fn render_lowered(
+        &mut self,
+        page: &Page,
+        view: Viewport,
+        // Others are shown beside it.
+        is_tile: bool,
+    ) -> Result<Surface, WebErrorCode> {
+        let scale = scale_of(view)?;
         let tr = Transform::from_row(scale, 0.0, 0.0, scale, -(view.x as f32), -(view.y as f32));
         if !tr.is_valid() {
             return Err(WebErrorCode::BadFrame);
@@ -1215,7 +1335,7 @@ impl RosoomSession {
         let cancel = Arc::clone(&self.cancel);
         let render = if is_tile { render_tile } else { render_surface };
         let preview = render(
-            &lowered_page,
+            page,
             view.w,
             view.h,
             tr,
@@ -1225,9 +1345,6 @@ impl RosoomSession {
         )
         .map_err(|e| map_rosoom_err(&e))?;
 
-        if is_tile {
-            self.prepared = Some((state, lowered_page));
-        }
         self.last_partial = preview.partial;
         if preview.partial {
             tracing::warn!(
@@ -1407,7 +1524,7 @@ impl EngineSession for RosoomSession {
         self.source_digest = sha256(bytes);
         self.active_page = 0;
         self.rev = 0;
-        self.prepared = None;
+        self.forget_pictures();
         self.line = None;
         self.moved.forget();
         self.dirty = false;
@@ -1488,7 +1605,7 @@ impl EngineSession for RosoomSession {
         self.doc = Some(RosoomDoc::Editable(Box::new(session)));
         self.active_page = 0;
         self.rev = 0;
-        self.prepared = None;
+        self.forget_pictures();
         self.line = None;
         self.moved.forget();
         self.dirty = false;
@@ -1510,7 +1627,6 @@ impl EngineSession for RosoomSession {
     }
 
     fn apply(&mut self, op: &Op, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
-        self.prepared = None;
         let typing = self.typing.take();
         let done = match &op.command {
             Command::SceneOp(SceneOp::Press { key, moves }) => {
@@ -1537,7 +1653,7 @@ impl EngineSession for RosoomSession {
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
         let page = self.active_page;
-        self.render_page_internal(page, view, false, limits, fonts)
+        self.render_page_internal(page, view, limits, fonts)
     }
 
     fn describe(&self, window: Window, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
@@ -1642,7 +1758,7 @@ impl EngineSession for RosoomSession {
         self.source_digest = [0; 32];
         self.active_page = 0;
         self.rev = 0;
-        self.prepared = None;
+        self.forget_pictures();
         self.line = None;
         self.moved.forget();
         self.dirty = false;
@@ -1763,43 +1879,78 @@ impl EngineSession for RosoomSession {
         limits: &Limits,
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
-        let line = match trial {
-            Some(SceneTrial::Edit(SceneOp::Line(op))) => self.line_edit(op)?,
-            _ => None,
-        };
-        let line = line.map(|(op, _)| SceneTrial::Edit(op));
-        let trial = match trial {
-            // It changes nothing, and is drawn as it is.
-            Some(SceneTrial::Edit(SceneOp::Line(_))) => line.as_ref(),
-            trial => trial,
-        };
-        let Some(trial) = trial else {
-            self.active_page = page as usize;
-            return self.render_page_internal(page as usize, view, false, limits, fonts);
-        };
-        let Some(RosoomDoc::Editable(session)) = &self.doc else {
-            return Err(WebErrorCode::Permission);
-        };
-        let copy = RosoomDoc::Editable(Box::new(tried(session, trial, self.look.as_ref())?));
-        let partial = self.last_partial;
-        let document = self.doc.replace(copy);
-        let surface = self.render_page_internal(page as usize, view, false, limits, fonts);
-        self.doc = document;
-        self.last_partial = partial;
-        surface
+        self.as_tried(trial, |session, is_trial| {
+            if !is_trial {
+                session.active_page = page as usize;
+            }
+            session.render_page_internal(page as usize, view, limits, fonts)
+        })
     }
 
     fn scene_render_tile(
         &mut self,
         page: u32,
         view: Viewport,
+        picture: u32,
         limits: &Limits,
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
+        let _ = checked_len(view.w, view.h, limits.max_surface_px)?;
+        // All parts have the same page, so it is prepared once.
+        self.shown = None;
+        let state = self.page_state(page as usize, fonts);
+        let is_same = |kept: &Picture| kept.state == state && !kept.is_trial;
+        let kept = match self.newer.take().filter(is_same) {
+            Some(kept) => kept.page,
+            None => self.lowered_page(page as usize)?,
+        };
         // Whether something is missing is said of the picture that shows all of it.
         let partial = self.last_partial;
-        let surface = self.render_page_internal(page as usize, view, true, limits, fonts);
+        let surface = self.render_lowered(&kept, view, true);
         self.last_partial = partial;
+        self.newer = Some(Picture {
+            number: picture,
+            page: kept,
+            state,
+            is_trial: false,
+        });
         surface
+    }
+
+    fn scene_redraw(
+        &mut self,
+        ask: &Redraw,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Option<Changed>, WebErrorCode> {
+        // A picture that did not get on screen is forgotten: what it had changed is changed
+        // again now, or back.
+        if let Some(newer) = self.newer.take().filter(|newer| newer.number == ask.base) {
+            self.shown = Some(newer);
+        }
+        let state = self.page_state(ask.page as usize, fonts);
+        let is_base = |shown: &Picture| {
+            // Other fonts change letters everywhere.
+            shown.number == ask.base && (shown.state.1, shown.state.3) == (state.1, state.3)
+        };
+        if !self.shown.as_ref().is_some_and(is_base) {
+            self.forget_pictures();
+            return Ok(None);
+        }
+        let (page, is_trial) = self.as_tried(ask.trial.as_deref(), |session, is_trial| {
+            Ok((session.lowered_page(ask.page as usize)?, is_trial))
+        })?;
+        let redrawn = self.redrawn(&page, ask, limits)?;
+        if redrawn.is_some() {
+            self.newer = Some(Picture {
+                number: ask.picture,
+                page,
+                state,
+                is_trial,
+            });
+        } else {
+            self.forget_pictures();
+        }
+        Ok(redrawn)
     }
 }

@@ -13,9 +13,9 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::line::LineRoute;
 use maktab_protocol::web::look::{DiagramLook, Letters, LookChange};
 use maktab_protocol::web::scene::{
-    text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
-    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, SceneTrial, TextPlace,
-    TextSide, TextStand, TextStyle, TypeJoin, TypedText,
+    text_sum, DiagramNodeKind, DiagramSummary, PortRef, Redraw, Redrawn, SceneAngle, SceneDelta,
+    SceneOp, ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, SceneTrial,
+    TextPlace, TextSide, TextStand, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -2962,7 +2962,11 @@ fn the_last_place_of_a_drag_is_always_drawn_and_nothing_jumps_back() {
 fn the_parts_of_a_sharp_picture_meet_without_a_step() {
     let mut h = open_to_edit(&wired_diagram());
     let mut part = |view: Viewport| {
-        let request = SceneRequest::RenderTile { page: 0, view };
+        let request = SceneRequest::RenderTile {
+            page: 0,
+            view,
+            picture: 1,
+        };
         match h.send(Request::Scene(request), None) {
             (Reply::Frame(meta), Payload::Bytes(pixels)) => {
                 h.release(meta.lease);
@@ -3062,7 +3066,11 @@ fn the_parts_of_a_sharp_picture_are_of_the_page_as_it_is() {
             scale: 2 * Viewport::UNIT_SCALE,
             font_epoch: 1,
         };
-        let request = SceneRequest::RenderTile { page: 0, view };
+        let request = SceneRequest::RenderTile {
+            page: 0,
+            view,
+            picture: 1,
+        };
         match h.send(Request::Scene(request), None) {
             (Reply::Frame(meta), Payload::Bytes(pixels)) => {
                 h.release(meta.lease);
@@ -3094,4 +3102,163 @@ fn the_parts_of_a_sharp_picture_are_of_the_page_as_it_is() {
     assert!(part(&mut h) == moved);
     h.apply(2, SceneOp::Undo);
     assert!(part(&mut h) == first);
+}
+
+/// A picture with every pixel of a large screen gets only what changes: edits, their undo and
+/// the steps of a drag. After each it is the one that is drawn anew, to the last pixel, also
+/// when some of them never got on screen.
+#[test]
+fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
+    const VIEW: Viewport = Viewport {
+        x: -40,
+        y: -30,
+        w: 1500,
+        h: 1000,
+        scale: 5 * Viewport::UNIT_SCALE,
+        font_epoch: 1,
+    };
+    fn anew(h: &mut RosoomHarness, picture: u32) -> Vec<u8> {
+        let request = SceneRequest::RenderTile {
+            page: 0,
+            view: VIEW,
+            picture,
+        };
+        match h.send(Request::Scene(request), None) {
+            (Reply::Frame(meta), Payload::Bytes(pixels)) => {
+                h.release(meta.lease);
+                pixels
+            }
+            (reply, _) => panic!("no picture: {reply:?}"),
+        }
+    }
+    // One is drawn into, and the other makes a new picture of the same each time.
+    let mut h = open_to_edit(&wired_diagram());
+    let mut other = open_to_edit(&wired_diagram());
+    let ids: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+    let mut screen = anew(&mut h, 1);
+    assert!(anew(&mut other, 1) == screen);
+    let (mut base, mut number, mut id) = (1, 1, 0);
+    let (mut drawn_into, mut left_out, mut fewest) = (0, 0, u32::MAX);
+    let mut seed = 0x2545_f491_u32;
+    let mut any = |below: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % below
+    };
+    let mut undoable = 0;
+    for step in 0..60 {
+        let target = SceneTarget::Node {
+            page: 0,
+            node: ids[any(3) as usize],
+        };
+        let mut by = || any(41) as f32 - 20.0;
+        let (x, y) = (by(), by());
+        let op = match any(6) {
+            0 | 1 if undoable > 0 => SceneOp::Undo,
+            2 => SceneOp::Rotate {
+                target,
+                angle: SceneAngle::new(any(90) as f32).unwrap(),
+            },
+            3 => SceneOp::Resize {
+                target,
+                bounds: SceneRect::new(60.0 + x, 60.0 + y, 90.0 + x, 50.0 + y).unwrap(),
+            },
+            _ => SceneOp::Move {
+                target,
+                delta: SceneDelta::new(x, y).unwrap(),
+            },
+        };
+        let is_undo = op == SceneOp::Undo;
+        let is_trial = !is_undo && any(2) == 0;
+        let mut apply = |h: &mut RosoomHarness, op: SceneOp| {
+            id += 1;
+            matches!(h.apply(id, op), Reply::Applied { .. })
+        };
+        // An edit that changes nothing is refused in both.
+        let made = apply(&mut other, op.clone());
+        if !is_trial {
+            assert_eq!(apply(&mut h, op.clone()), made, "{step}: {op:?}");
+        }
+        if !made {
+            continue;
+        }
+        number += 1;
+        let expected = anew(&mut other, number);
+        if is_trial {
+            assert!(apply(&mut other, SceneOp::Undo));
+        } else if is_undo {
+            undoable -= 1;
+        } else {
+            undoable += 1;
+        }
+        let ask = Redraw {
+            page: 0,
+            view: VIEW,
+            base,
+            picture: number,
+            trial: is_trial.then(|| Box::new(SceneTrial::Edit(op.clone()))),
+        };
+        let answer = h.send(Request::Scene(SceneRequest::Redraw(Box::new(ask))), None);
+        let Reply::Scene(SceneReply::Redrawn(redrawn)) = answer.0 else {
+            panic!("{step}: {:?}", answer.0);
+        };
+        let lease = redrawn.as_ref().and_then(|of| of.frame.as_ref());
+        if let Some(lease) = lease.map(|frame| frame.lease) {
+            h.release(lease);
+        }
+        let Some(Redrawn { frame, areas }) = redrawn else {
+            // Nearly all of it has changed.
+            screen = anew(&mut h, number);
+            base = number;
+            assert!(is_trial || screen == expected, "{step}: {op:?}");
+            continue;
+        };
+        // The page was too late for some of them.
+        if any(4) == 0 {
+            left_out += 1;
+            continue;
+        }
+        if let (Some(frame), Payload::Bytes(pixels)) = (frame, &answer.1) {
+            assert!(!frame.partial);
+            for area in &areas {
+                assert!(area.fits((VIEW.w, VIEW.h), (frame.w, frame.h)));
+                for row in 0..area.h {
+                    let at = |wide: u32, x: u32, y: u32| {
+                        let start = ((y + row) * wide + x) as usize * 4;
+                        start..start + area.w as usize * 4
+                    };
+                    screen[at(VIEW.w, area.x, area.y)]
+                        .copy_from_slice(&pixels[at(frame.w, area.from.0, area.from.1)]);
+                }
+            }
+            fewest = fewest.min(areas.iter().map(|area| area.w * area.h).sum());
+        }
+        base = number;
+        drawn_into += 1;
+        assert!(screen == expected, "{step}: {op:?} in {areas:?}");
+    }
+    assert!(drawn_into > 25 && left_out > 3, "{drawn_into} {left_out}");
+    assert!(fewest < VIEW.w * VIEW.h / 4, "{fewest}");
+
+    // A picture it does not know is drawn anew, and so is one with another page before it.
+    let ask = |base| {
+        Request::Scene(SceneRequest::Redraw(Box::new(Redraw {
+            page: 0,
+            view: VIEW,
+            base,
+            picture: number + 1,
+            trial: None,
+        })))
+    };
+    assert_eq!(
+        h.send(ask(number + 7), None).0,
+        Reply::Scene(SceneReply::Redrawn(None))
+    );
+    anew(&mut h, number);
+    page_pixels(&mut h);
+    assert_eq!(
+        h.send(ask(number), None).0,
+        Reply::Scene(SceneReply::Redrawn(None))
+    );
 }

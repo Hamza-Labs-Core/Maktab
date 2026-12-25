@@ -6,7 +6,7 @@
 //! no engine crate, embeds no font and has no clock, randomness or I/O, so a replay of
 //! the same operations always reproduces the same fingerprint and the same pixels.
 
-use crate::dispatch::EngineSession;
+use crate::dispatch::{Changed, EngineSession};
 use crate::fonts::{sha256, FontStore};
 use crate::limits::Limits;
 use crate::pixels::{checked_len, Surface};
@@ -14,6 +14,7 @@ use maktab_protocol::web::frame::{Command, Meta, Op, PdfEdit, Point, Typed, View
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
+use maktab_protocol::web::scene::{Redraw, RedrawnArea};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::collections::BTreeMap;
 
@@ -45,6 +46,8 @@ pub struct TestAdapter {
     engine: WebEngine,
     max_input_bytes: usize,
     document: Option<Document>,
+    /// The numbers of the sharp pictures it still knows: the one on screen and a newer one.
+    pictures: [u32; 2],
 }
 
 struct Rect {
@@ -168,6 +171,7 @@ impl TestAdapter {
             engine,
             max_input_bytes: Limits::for_engine(engine).max_input_bytes as usize,
             document: None,
+            pictures: [0; 2],
         }
     }
 
@@ -420,10 +424,36 @@ impl EngineSession for TestAdapter {
         &mut self,
         _page: u32,
         view: Viewport,
+        picture: u32,
         limits: &Limits,
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
+        self.pictures = [picture; 2];
         self.paint(view, limits, fonts)
+    }
+
+    /// One area at the left top is always another one.
+    fn scene_redraw(
+        &mut self,
+        ask: &Redraw,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Option<Changed>, WebErrorCode> {
+        if !self.pictures.contains(&ask.base) {
+            return Ok(None);
+        }
+        self.pictures = [ask.base, ask.picture];
+        let (w, h) = (ask.view.w.min(64), ask.view.h.min(32));
+        let area = RedrawnArea {
+            x: 0,
+            y: 0,
+            w,
+            h,
+            from: (0, 0),
+        };
+        let view = Viewport { w, h, ..ask.view };
+        let surface = self.paint(view, limits, fonts)?;
+        Ok(Some((vec![area], Some(surface))))
     }
 
     fn paint(
