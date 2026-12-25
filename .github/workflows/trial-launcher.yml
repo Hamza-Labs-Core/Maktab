@@ -1,0 +1,87 @@
+# TEMPORARY, to be removed before this is merged: compares settings for the size of the launcher.
+name: trial-launcher
+on:
+  pull_request:
+    paths: [".github/workflows/trial-launcher.yml"]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: z, level: z, flags: "" }
+          - { name: code-of-main, level: z, flags: "", code: 462b978728b56d2817ea17d2c1b733fc4e31f075 }
+          - { name: only-rich-editor, level: z, flags: "", code: 1a60e7a718c0940fa42b19a6c58389fb4220b069 }
+          - { name: s, level: s, flags: "" }
+          - { name: z-inline-0, level: z, flags: "-Cllvm-args=-inline-threshold=0" }
+          - { name: z-inline-20, level: z, flags: "-Cllvm-args=-inline-threshold=20" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Build
+        run: |
+          VERSION_OF() { sed -n "s/^  $1: *\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" .github/workflows/web.yml | head -1; }
+          TOOLCHAIN="$(VERSION_OF STABLE_RUST)"
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          export RUSTFLAGS="$(VERSION_OF LAUNCHER_RUSTFLAGS) -Csymbol-mangling-version=v0 $FLAGS"
+          export CARGO_PROFILE_WASM_RELEASE_STRIP=none
+          sed -i "s/^opt-level = \"z\"/opt-level = \"$LEVEL\"/" Cargo.toml
+          if [ -n "$CODE" ]; then git checkout "$CODE" -- crates; fi
+          cargo "+$TOOLCHAIN" build -p maktab-web --profile wasm-release --target wasm32-unknown-unknown
+          VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
+          cargo install wasm-bindgen-cli --locked --version "=$VERSION"
+          wasm-bindgen --target web --out-dir target/web-bindgen --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
+          node scripts/web/drop-unused.mjs classes target/web-bindgen
+        env:
+          LEVEL: ${{ matrix.level }}
+          FLAGS: ${{ matrix.flags }}
+          CODE: ${{ matrix.code }}
+      - name: Compare
+        run: |
+          TAG=version_134.a
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${TAG}/binaryen-${TAG}-x86_64-linux.tar.gz" -o target/binaryen.tar.gz
+          echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  target/binaryen.tar.gz" | sha256sum -c -
+          mkdir -p target/binaryen && tar -xzf target/binaryen.tar.gz --strip-components=1 -C target/binaryen
+          cat > target/tries.txt <<'TRIES'
+          -Oz --converge
+          -Os --converge
+          -O3 -Oz --converge
+          --low-memory-unused -Oz --converge
+          --gufa -Oz --converge
+          --generate-global-effects -Oz --converge
+          --merge-similar-functions -Oz --converge
+          -Oz --converge --const-hoisting
+          --dae-optimizing -Oz --converge
+          --monomorphize -Oz --converge
+          -Oz --converge --always-inline-max-function-size=0
+          -Oz --converge --one-caller-inline-max-function-size=0
+          -Oz --converge --one-caller-inline-max-function-size=40
+          -Oz --converge --coalesce-locals-learning --reorder-locals
+          -Oz --converge --local-cse --coalesce-locals --reorder-locals --vacuum
+          -Oz --converge --outlining
+          TRIES
+          sed -i 's/^ *//' target/tries.txt
+          cat > target/try.sh <<'TRY'
+          dir="$(mktemp -d)"
+          cp target/web-bindgen/maktab-web.js "$dir"
+          FEATURES="--enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue"
+          if ! target/binaryen/bin/wasm-opt $FEATURES $1 --reorder-functions-by-name target/web-bindgen/maktab-web_bg.wasm -o "$dir/maktab-web_bg.wasm" 2> "$dir/err"; then
+            echo "failed: $1: $(head -c 200 "$dir/err")"; exit 0
+          fi
+          { node scripts/web/drop-unused.mjs imports "$dir" && node scripts/web/shorten-imports.mjs "$dir"; } || exit 0
+          echo "$(node scripts/web/sort-functions.mjs "$dir/maktab-web_bg.wasm") | plain $(stat -c %s "$dir/maktab-web_bg.wasm") | $1"
+          TRY
+          xargs -P 4 -d '\n' -I{} bash target/try.sh {} < target/tries.txt | sort -t' ' -k5n
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trial-${{ matrix.name }}
+          path: target/web-bindgen/maktab-web_bg.wasm
+          retention-days: 2
