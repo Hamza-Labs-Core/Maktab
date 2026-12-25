@@ -2699,6 +2699,9 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 .document-status:not(:has(#editorMeta)) .engine-bar { display: none; }
 .document-status:has(#editorMeta) #statusFile { display: block; }
 .document-status:has(#engineDiscard:not([hidden])) { flex-wrap: wrap; }
+/* No text here may move the buttons to another row while someone presses one. */
+.document-status:has(#engineDiscard:not([hidden])) .engine-bar { flex: 1 1 0; min-width: 0; }
+.document-status:has(#engineDiscard:not([hidden])) .statusbar { flex: 1 0 100%; }
 .titlebar { --primary: var(--accent-nosos); --on-primary: white; }
 .titlebar[data-suite="rosoom"] { --primary: var(--accent-rosoom); --on-primary: #071f28; }
 .titlebar[data-suite="jadawel"] { --primary: var(--accent-jadawel); --on-primary: #071f18; }

@@ -2297,6 +2297,48 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  test(name + " Recover edits stays under the pointer while the worker gets ready", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    for (const [width, italic] of [[1280, "true"], [700, "false"]] as const) {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      const start = await deckRev(page);
+      await holdWorker(page);
+      await page.locator("#shapeItalic").click();
+      await page.setViewportSize({ width, height: 720 });
+      // The worker breaks, and the new one gets nothing yet, so it is not ready.
+      await page.evaluate(() => {
+        const state = window as unknown as { __break: () => number; __go: () => void };
+        state.__break();
+        const post = Worker.prototype.postMessage;
+        const held: Array<() => void> = [];
+        Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+          held.push(() => (post as (...a: unknown[]) => void).apply(this, args));
+        } as typeof post;
+        state.__go = () => {
+          Worker.prototype.postMessage = post;
+          held.forEach(send => send());
+        };
+      });
+      const recover = page.locator("#engineRecover");
+      await recover.waitFor();
+      const words = await page.locator("#engineStatus").innerText();
+      const before = (await recover.boundingBox())!;
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+      await page.mouse.down();
+      // It gets ready in the middle of the press, and the text beside the button is another one.
+      await page.evaluate(() => (window as unknown as { __go: () => void }).__go());
+      await page.locator('#enginePanel[data-engine-status="ready"]').waitFor();
+      await page.waitForFunction(
+        words => (document.querySelector("#engineStatus") as HTMLElement).innerText !== words, words);
+      assert.deepEqual(await recover.boundingBox(), before, "the button did not move at " + width);
+      assert.equal(await deckRev(page), start);
+      await page.mouse.up();
+      await isRev(page, start + 1);
+      await pressed(page, "shapeItalic", italic);
+    }
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " italic letters lean to the right on the slide, regular and bold", async t => {
     const { page, errors } = await openNotes(t, boldPptx);
     await inkOfFour(page, SCENE.list, SCENE.box);

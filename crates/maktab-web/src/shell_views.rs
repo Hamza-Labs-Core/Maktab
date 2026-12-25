@@ -355,17 +355,19 @@ pub fn EngineBarView(
             actions.checkpoint.with_value(|f| f());
         });
 
+        // The buttons come first. The texts change by themselves, also while someone presses:
+        // a button behind them would move away, and another one could take its place.
         for child in [
+            &recover,
+            &discard,
+            &retry,
+            &cp_btn,
             &status,
             &mode_el,
             &substituted,
             &partial,
-            &retry,
-            &recover,
             &unsynced,
-            &discard,
             &cp_note,
-            &cp_btn,
         ] {
             let _ = bar.append_child(child);
         }
