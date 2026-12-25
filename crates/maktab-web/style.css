@@ -2687,8 +2687,9 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 /* On a phone the page is fitted to its view. The fingers move it, not the browser. */
 .engine-panel .engine-stage.rich[data-fits] { overflow: hidden; overflow: clip; background: var(--doc-paper); }
 .engine-panel .engine-stage.rich[data-fits] :is(.engine-canvas, .engine-overlay) { min-width: 0; transform-origin: 0 0; }
-.engine-stage.rich[data-fits] .engine-canvas { touch-action: none; }
-.engine-stage.rich[data-fits][data-browser-zooms] .engine-canvas { touch-action: pinch-zoom; }
+/* The stage too: it is under the finger while the picture is on its way. */
+.engine-stage.rich[data-fits], .engine-stage.rich[data-fits] .engine-canvas { touch-action: none; }
+.engine-stage.rich[data-fits][data-browser-zooms], .engine-stage.rich[data-fits][data-browser-zooms] .engine-canvas { touch-action: pinch-zoom; }
 /* As large as the view, before it is enlarged. In a page from right to left, what sticks out
    on the left could be scrolled to. */
 .engine-stage.rich[data-fits] .engine-overlay {
