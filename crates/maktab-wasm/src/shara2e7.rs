@@ -20,12 +20,13 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::scene::{
     DeckSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, SceneRect, SceneReply,
     SceneTarget, SlideDetail, SlideLayout, SlideShapeKind, SlideShapeSummary, SlideSummary,
-    MAX_DECK_SLIDES, MAX_SCENE_NAME_BYTES, MAX_SLIDE_LONG_EDGE, MAX_SLIDE_NOTES_BYTES,
-    MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
+    TextPlace, TextSide, TextStyle, MAX_DECK_SLIDES, MAX_SCENE_NAME_BYTES, MAX_SLIDE_LONG_EDGE,
+    MAX_SLIDE_NOTES_BYTES, MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use shara2e7_core::edit::{
-    DeckSession, ElementKind, ShapeKind, SlideAspect, SlideLayoutKind, TextParagraph,
+    DeckSession, ElementKind, ShapeKind, SlideAspect, SlideLayoutKind, TextAlign, TextParagraph,
+    TextRun,
 };
 use shara2e7_core::write::write_pptx_bytes;
 use shara2e7_core::{Box2, Deck};
@@ -35,6 +36,10 @@ use std::sync::Arc;
 
 const DEFAULT_THUMB_EDGE: u32 = 192;
 const IMPORT_RASTER_EDGE: u32 = 1280;
+/// Free space the engine keeps around the text of a shape, in slide pixels.
+const TEXT_INSET: (f32, f32) = (9.6, 4.8);
+/// Points of the size a new text gets.
+const NEW_TEXT_PT: f32 = 20.0;
 
 enum Shara2e7Doc {
     Viewing {
@@ -58,6 +63,10 @@ pub struct Shara2e7Session {
     dirty: bool,
     truncated: bool,
     registered_epoch: u32,
+    /// The text the last edit typed, while its undo step can still take more typing.
+    typing: Option<TextPlace>,
+    /// The text the shell shows itself, because the caret is in it.
+    text_open: Option<SceneTarget>,
     clock: fn() -> u64,
     cancel: Arc<AtomicBool>,
 }
@@ -157,6 +166,46 @@ fn paragraphs_plain_text(paragraphs: &[TextParagraph]) -> String {
     out
 }
 
+/// The paragraphs of shape `shape` on slide `idx`.
+fn shape_paragraphs(session: &DeckSession, idx: usize, shape: u64) -> Option<&[TextParagraph]> {
+    match &session.slide(idx)?.element(shape)?.kind {
+        ElementKind::Shape { paragraphs, .. } => Some(paragraphs),
+        _ => None,
+    }
+}
+
+/// `now` with its text typed into `text`. Every letter that stays keeps its style, and
+/// every paragraph its alignment. A new direction turns the alignment with it.
+fn retype(
+    now: &[TextParagraph],
+    text: &str,
+    rtl: Option<bool>,
+) -> Result<Vec<TextParagraph>, WebErrorCode> {
+    let mut style: Option<TextRun> = now.iter().find_map(|p| p.runs.first()).cloned();
+    let size = style.as_ref().map_or(NEW_TEXT_PT, |run| run.font_size);
+    let base = rtl.unwrap_or_else(|| now.first().map_or_else(|| text_is_rtl(text), |p| p.rtl));
+    let mut next =
+        TextParagraph::reconcile(now, text, size, base).map_err(|e| map_shara2e7_err(&e))?;
+    for p in &mut next {
+        if rtl.is_some_and(|rtl| rtl != p.rtl) {
+            p.rtl = !p.rtl;
+            p.align = match p.align {
+                TextAlign::Left => TextAlign::Right,
+                TextAlign::Right => TextAlign::Left,
+                other => other,
+            };
+        }
+        // A line without letters keeps the style its first letter will have.
+        if let Some(run) = p.runs.last() {
+            style = Some(run.clone());
+        } else if let Some(mut run) = style.clone() {
+            run.text.clear();
+            p.runs.push(run);
+        }
+    }
+    Ok(next)
+}
+
 fn rotate_point(pt: (f32, f32), center: (f32, f32), deg: f32) -> (f32, f32) {
     let rad = deg.to_radians();
     let (s, c) = rad.sin_cos();
@@ -213,6 +262,8 @@ impl Shara2e7Session {
             dirty: false,
             truncated: false,
             registered_epoch: 0,
+            typing: None,
+            text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -536,9 +587,15 @@ impl Shara2e7Session {
                 }
             }
             Shara2e7Doc::Editing { session, .. } => {
-                let single = session
+                let mut single = session
                     .single_slide(idx)
                     .map_err(|e| map_shara2e7_err(&e))?;
+                if let Some(SceneTarget::Shape { slide, shape }) = self.text_open {
+                    if !is_thumb && slide == slide_id {
+                        // The shell shows this text. A shape that is gone has none.
+                        let _ = single.set_shape_paragraphs(0, shape, Vec::new());
+                    }
+                }
                 let deck = single.to_deck().map_err(|e| map_shara2e7_err(&e))?;
                 let slide = deck.slide(0).ok_or(WebErrorCode::Conflict)?;
                 if is_thumb && edge <= DEFAULT_THUMB_EDGE {
@@ -791,6 +848,7 @@ impl EngineSession for Shara2e7Session {
                 .ok_or(WebErrorCode::Conflict)
         };
 
+        let typing = self.typing.take();
         let (action_name, focus_id) = match &op.command {
             Command::Scene(legacy) => {
                 let idx = session
@@ -970,6 +1028,50 @@ impl EngineSession for Shara2e7Session {
                             .set_shape_paragraphs(idx, *shape, reconciled)
                             .map_err(|e| map_shara2e7_err(&e))?;
                         Some(*shape)
+                    }
+                    SceneOp::Type(edit) => {
+                        // Typing goes on in the undo step it started: that step is taken
+                        // back first, so one Undo later brings the old text back whole.
+                        let joins = edit.join && typing == Some(edit.place);
+                        let (step, id) = match edit.place {
+                            TextPlace::On(SceneTarget::Shape { slide, shape }) => {
+                                let idx = resolve_slide(session, slide)?;
+                                let now = shape_paragraphs(session, idx, shape)
+                                    .ok_or(WebErrorCode::Conflict)?;
+                                let text = edit.apply(&paragraphs_plain_text(now))?;
+                                let next = retype(now, &text, edit.rtl)?;
+                                let undone = joins && session.undo();
+                                let step = shape_paragraphs(session, idx, shape)
+                                    .is_none_or(|old| old != next.as_slice());
+                                if step {
+                                    if let Err(e) = session.set_shape_paragraphs(idx, shape, next) {
+                                        if undone {
+                                            session.redo();
+                                        }
+                                        return Err(map_shara2e7_err(&e));
+                                    }
+                                }
+                                (step, shape)
+                            }
+                            TextPlace::Notes(slide) => {
+                                let idx = resolve_slide(session, slide)?;
+                                let next = edit.apply(&session.slides()[idx].notes)?;
+                                let undone = joins && session.undo();
+                                let step = session.slides()[idx].notes != next;
+                                if let Err(e) = session.set_slide_notes(idx, next) {
+                                    if undone {
+                                        session.redo();
+                                    }
+                                    return Err(map_shara2e7_err(&e));
+                                }
+                                (step, slide)
+                            }
+                            TextPlace::On(_) => return Err(WebErrorCode::Unsupported),
+                        };
+                        if step {
+                            self.typing = Some(edit.place);
+                        }
+                        Some(id)
                     }
                     SceneOp::DeleteTarget {
                         target: SceneTarget::Shape { slide, shape },
@@ -1159,6 +1261,8 @@ impl EngineSession for Shara2e7Session {
         self.rev = 0;
         self.dirty = false;
         self.truncated = false;
+        self.typing = None;
+        self.text_open = None;
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {
@@ -1167,6 +1271,58 @@ impl EngineSession for Shara2e7Session {
 
     fn scene_slide_detail(&self, slide: u64) -> Result<SlideDetail, WebErrorCode> {
         self.slide_detail(slide)
+    }
+
+    fn scene_edit_text(
+        &mut self,
+        target: Option<SceneTarget>,
+    ) -> Result<Option<TextStyle>, WebErrorCode> {
+        self.text_open = None;
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let (SceneTarget::Shape { slide, shape }, Some(Shara2e7Doc::Editing { session, .. })) =
+            (target, self.doc.as_ref())
+        else {
+            return Err(WebErrorCode::Unsupported);
+        };
+        let el = session
+            .slides()
+            .iter()
+            .find(|s| s.id == slide)
+            .and_then(|s| s.element(shape))
+            .ok_or(WebErrorCode::Conflict)?;
+        let ElementKind::Shape { paragraphs, .. } = &el.kind else {
+            return Err(WebErrorCode::Unsupported);
+        };
+        let run = paragraphs.iter().find_map(|p| p.runs.first());
+        let points = run.map_or(NEW_TEXT_PT, |run| run.font_size);
+        let mut style = TextStyle::new(
+            target,
+            SceneRect::new(el.bounds.x, el.bounds.y, el.bounds.w, el.bounds.h)?,
+            SceneAngle::new(el.rotation_deg)?,
+            points / 0.75,
+        )?;
+        style.inset = ScenePoint::new(TEXT_INSET.0, TEXT_INSET.1)?;
+        style.middle = false;
+        if let Some(run) = run {
+            style.color = run.color;
+            style.bold = run.bold;
+            style.italic = run.italic;
+            style.underline = run.underline;
+        }
+        style.side = TextSide::Left;
+        if let Some(p) = paragraphs.first() {
+            style.rtl = p.rtl;
+            style.side = match p.align {
+                TextAlign::Left => TextSide::Left,
+                TextAlign::Center => TextSide::Center,
+                TextAlign::Right => TextSide::Right,
+                TextAlign::Justify => TextSide::Justify,
+            };
+        }
+        self.text_open = Some(target);
+        Ok(Some(style))
     }
 
     fn scene_hit_test(

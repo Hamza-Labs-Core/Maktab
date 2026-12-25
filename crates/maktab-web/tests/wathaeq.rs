@@ -236,6 +236,7 @@ impl PdfRig {
                     | HostAction::SceneSlideDetailFailed { .. }
                     | HostAction::SceneInspectFailed(_)
                     | HostAction::SceneHit(_)
+                    | HostAction::SceneTextStyle(_)
                     | HostAction::DrawSlideFrame { .. } => {}
                 }
             }

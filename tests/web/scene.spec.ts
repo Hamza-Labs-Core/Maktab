@@ -26,7 +26,9 @@ import {
 } from "./measure-transfer.ts";
 import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
-import { digitsKeepTheFile, dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
+import {
+  digitsKeepTheFile, dragBy, handleNames, num, openText, tap, textIsOver, typeOver, waitNum,
+} from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -200,7 +202,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const open = '#rosoomEditor[data-rosoom-nodes="2"]';
     await app.page.locator(open).waitFor();
     await app.page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
-    await app.page.locator("#rosoomLabelInput:enabled").waitFor();
+    await app.page.locator("#rosoomEditText:enabled").waitFor();
     return { ...app, open };
   }
 
@@ -306,8 +308,9 @@ for (const engine of [chromium, firefox, webkit]) {
 
     // Compose Arabic + Latin + arrow + Arabic-Indic numeral label and commit as 1 undo step.
     const arabicLabel = "مُدْخَل A → ٢";
-    await page.locator("#rosoomLabelInput").fill(arabicLabel);
-    await page.locator("#rosoomLabelApply").click();
+    await typeOver(page, arabicLabel);
+    assert.equal(await page.locator("#sceneText").getAttribute("dir"), "rtl");
+    await page.keyboard.press("Enter");
     await page.locator("#rosoomOutlineList").getByText(arabicLabel, { exact: true }).waitFor();
 
     // One-step undo reverts the label, redo restores it.
@@ -480,20 +483,18 @@ for (const engine of [chromium, firefox, webkit]) {
     await waitNum(page, box, "data-node-x", x);
     assert.deepEqual(await at(), [x, y, w, h]);
 
-    // A label typed and left without pressing the check is saved, and Undo shows it gone.
-    const before = await page.locator("#rosoomLabelInput").inputValue();
-    await page.locator("#rosoomLabelInput").fill("typed and left");
+    // A label typed and left is saved, and Undo shows it gone.
+    const before = await item(0).innerText();
+    await typeOver(page, "typed and left");
     await item(1).click();
     await page.locator("#rosoomOutlineList").getByText("typed and left").waitFor();
     await item(0).click();
-    assert.equal(await page.locator("#rosoomLabelInput").inputValue(), "typed and left");
+    assert.equal(await (await openText(page)).inputValue(), "typed and left");
     await page.locator("#rosoomUndo:enabled").click();
-    await page.waitForFunction(
-      old => (document.querySelector("#rosoomLabelInput") as HTMLInputElement | null)?.value === old,
-      before,
-    );
+    await item(0).filter({ hasNotText: "typed and left" }).waitFor();
+    assert.equal(await item(0).innerText(), before);
     // Typed and saved at once: the file has it.
-    await page.locator("#rosoomLabelInput").fill("in the file");
+    await typeOver(page, "in the file");
     const [saved] = await Promise.all([
       page.waitForEvent("download"),
       page.locator("#btnSaveTop").click(),
@@ -519,7 +520,7 @@ for (const engine of [chromium, firefox, webkit]) {
     }
     // The diagram itself is on screen, and nothing offers to edit it.
     await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
-    for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomDelete", "rosoomLabelInput"]) {
+    for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomDelete", "rosoomEditText"]) {
       assert.ok(await page.locator("#" + id).isDisabled(), id + " must be off");
     }
     const [copy] = await Promise.all([
@@ -536,10 +537,11 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
     assert.deepEqual(errors, []);
   });
-  test(name + " digits 1 to 5 typed in the label box keep the open diagram", async t => {
+  test(name + " digits 1 to 5 typed in a label keep the open diagram", async t => {
     const { page, open } = await openPorts(t);
-    await digitsKeepTheFile(page, "#rosoomLabelInput", "ports.drawio", open);
-    assert.match(await page.locator("#rosoomLabelInput").inputValue(), /12345/);
+    await openText(page);
+    await digitsKeepTheFile(page, "#sceneText", "ports.drawio", open);
+    assert.match(await page.locator("#sceneText").inputValue(), /12345/);
   });
 
   test(name + " digits 1 to 5 pressed on the diagram, its list and its buttons keep it open", async t => {
@@ -549,15 +551,105 @@ for (const engine of [chromium, firefox, webkit]) {
     }
   });
 
+  test(name + " a label is typed on the diagram itself: live, one undo step, by mouse, keys, touch and input method", async t => {
+    const { page, errors } = await openPorts(t);
+    const box = "#rosoomSelectionOverlay";
+    const item = (i: number) =>
+      page.locator('#rosoomOutlineList [data-target-kind="node"]').nth(i).locator("button");
+    const text = page.locator("#sceneText");
+    const old = await item(0).innerText();
+    assert.equal(await page.locator("#rosoomEditor input:not([type=file]), #rosoomEditor textarea").count(), 0);
+    await page.locator(box).waitFor();
+
+    // A double-click puts the caret in the label, where the label is.
+    const at = (await page.locator(box).boundingBox())!;
+    const middle = [at.x + at.width / 2, at.y + at.height / 2] as const;
+    await page.mouse.dblclick(...middle);
+    await page.locator("#sceneText:focus").waitFor();
+    assert.equal(await text.inputValue(), old);
+    await textIsOver(page, box);
+    assert.ok((await text.getAttribute("aria-label"))?.trim());
+
+    // The document follows every letter, before anything is confirmed.
+    await page.keyboard.press("End");
+    await page.keyboard.type(" live");
+    await item(0).getByText("live").waitFor();
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    assert.ok(await text.evaluate(el => el === document.activeElement), "typing goes on");
+    // Shift+Enter starts a line, Enter finishes and leaves the shape selected.
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("two");
+    assert.match(await text.inputValue(), /live\ntwo$/);
+    await page.keyboard.press("Enter");
+    await text.waitFor({ state: "hidden" });
+    await page.locator("#pdfViewport:focus").waitFor();
+    await page.locator(box).waitFor();
+    await item(0).getByText("two").waitFor();
+    // All of it is one step.
+    await page.locator("#rosoomUndo:enabled").click();
+    await item(0).filter({ hasNotText: "live" }).waitFor();
+    assert.equal(await item(0).innerText(), old);
+
+    // Escape keeps what was typed.
+    await openText(page);
+    await page.keyboard.type("+");
+    await page.keyboard.press("Escape");
+    await text.waitFor({ state: "hidden" });
+    await item(0).getByText("+").waitFor();
+
+    // A composed word reaches the document once it is finished.
+    await openText(page);
+    const compose = (type: string, value: string) => text.evaluate((el, [kind, now]) => {
+      (el as HTMLTextAreaElement).value = now!;
+      el.dispatchEvent(kind === "input"
+        ? new InputEvent("input", { bubbles: true, isComposing: true })
+        : new CompositionEvent(kind!, { bubbles: true, data: now }));
+    }, [type, value]);
+    await compose("compositionstart", "");
+    await compose("input", "مرح");
+    await page.waitForTimeout(300);
+    assert.equal(await text.inputValue(), "مرح", "the shell leaves the word alone");
+    assert.doesNotMatch(await item(0).innerText(), /مرح/);
+    await compose("compositionend", "مرحبا");
+    await item(0).getByText("مرحبا").waitFor();
+    assert.equal(await text.getAttribute("dir"), "rtl");
+    // A click on the empty page finishes too.
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    await page.mouse.click(canvas.x + canvas.width - 8, canvas.y + canvas.height - 8);
+    await text.waitFor({ state: "hidden" });
+
+    // A tap on the selected shape opens its text; the button does the same.
+    await item(0).click();
+    await page.locator(box).waitFor();
+    await tap(page, box);
+    await page.locator("#sceneText:focus").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#rosoomEditText").click();
+    await page.locator("#sceneText:focus").waitFor();
+
+    // A connector is typed on its line, from the list with F2.
+    await page.locator('#rosoomOutlineList [data-target-kind="edge"] button').first().press("F2");
+    await page.locator("#sceneText:focus").waitFor();
+    await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+    await text.fill("on the line");
+    // Saved while the caret is still in it.
+    const [saved] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#btnSaveTop").click(),
+    ]);
+    assert.match((await readDownload(saved)).toString("utf8"), /on the line/);
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " an edited diagram asks before it is closed or replaced; a key on a selected node types its label", async t => {
     const { page, open } = await openPorts(t);
     const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
     const stay = dialog.getByRole("button", { name: "Stay on current file", exact: true });
-    const label = page.locator("#rosoomLabelInput");
+    const label = page.locator("#sceneText");
     // A key pressed on the canvas with a node selected starts its label, as in PowerPoint.
     await page.locator("#pdfViewport").focus();
     await page.keyboard.press("7");
-    await page.locator("#rosoomLabelInput:focus").waitFor();
+    await page.locator("#sceneText:focus").waitFor();
     assert.equal(await label.inputValue(), "7");
     await page.keyboard.type("ب");
     assert.equal(await label.inputValue(), "7ب");

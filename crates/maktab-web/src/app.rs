@@ -36,10 +36,10 @@ use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
 use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
-use crate::scene::arrow_nudge_delta;
+use crate::scene::{arrow_nudge_delta, TextDraft};
 use crate::scene_views::{
-    InlineAudienceView, PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface,
-    Shara2e7EditorView,
+    is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
+    SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
@@ -1402,8 +1402,6 @@ pub fn AppShell() -> impl IntoView {
             on_present_key.forget();
         }
     }
-    // Text typed in a side box goes into the document whenever the user leaves it, as
-    // PowerPoint does. False means it could not be sent: the box then stays open.
     // Every slide or diagram edit goes through here. The editor shows it at once and
     // counts it, so a second drag made before the first is confirmed builds on it.
     let send_scene_op = move |op: SceneOp| -> Result<(), WebErrorCode> {
@@ -1415,7 +1413,21 @@ pub fn AppShell() -> impl IntoView {
         }
         Ok(())
     };
+    // Text being typed goes into the document: while it is typed, and before anything
+    // else happens to the document. False means it could not be sent: it is then kept
+    // where it is typed.
     let save_scene_text = move || -> bool {
+        let too_long = if is_rosoom_document.get_untracked() {
+            rosoom_state.try_update(RosoomEditorState::hold_long_text)
+        } else if is_shara2e7_document.get_untracked() {
+            shara2e7_state.try_update(Shara2e7EditorState::hold_long_text)
+        } else {
+            None
+        };
+        if too_long == Some(true) {
+            announce_error(strings.get_untracked().scene_text_too_long);
+            return false;
+        }
         let edits = if is_rosoom_document.get_untracked() {
             rosoom_state.try_update(RosoomEditorState::take_text_edits)
         } else if is_shara2e7_document.get_untracked() {
@@ -1438,11 +1450,24 @@ pub fn AppShell() -> impl IntoView {
         }
         true
     };
+    // `now`: the user leaves the text. Else what was typed waits for the edit before it.
+    let send_typed = move |now: bool| {
+        let due = now
+            || if is_rosoom_document.get_untracked() {
+                rosoom_state.with_untracked(RosoomEditorState::text_is_due)
+            } else {
+                shara2e7_state.with_untracked(Shara2e7EditorState::text_is_due)
+            };
+        if due {
+            save_scene_text();
+        }
+    };
     engine_host
         .get_value()
         .set_scene_listener(move |event: SceneHostEvent| match event {
             SceneHostEvent::Diagram(summary) => {
                 rosoom_state.update(|st| st.on_summary(summary));
+                send_typed(false);
             }
             SceneHostEvent::Deck(summary) => {
                 shara2e7_state.update(|st| st.on_summary(summary));
@@ -1458,6 +1483,18 @@ pub fn AppShell() -> impl IntoView {
                     host.scene_slide_detail(sid);
                 }
                 sync_presenter_host_slides();
+                send_typed(false);
+            }
+            SceneHostEvent::TextStyle(style) => {
+                let set = |draft: &mut TextDraft| match style {
+                    Some(_) => draft.style = style,
+                    None => draft.close(),
+                };
+                if is_rosoom_document.get_untracked() {
+                    rosoom_state.update(|st| set(&mut st.label));
+                } else {
+                    shara2e7_state.update(|st| set(&mut st.shape_text));
+                }
             }
             SceneHostEvent::SlideDetail { rev, detail } => {
                 shara2e7_state.update(|st| st.on_slide_detail(detail, rev));
@@ -1543,9 +1580,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
-    let commit_scene_text = StoredValue::new_local(Box::new(move || {
-        save_scene_text();
-    }) as Box<dyn Fn()>);
+    let commit_scene_text = StoredValue::new_local(Box::new(send_typed) as Box<dyn Fn(bool)>);
     let apply_scene_op = StoredValue::new_local(Box::new(move |op: SceneOp| {
         if save_scene_text() && send_scene_op(op).is_err() {
             announce_error(strings.get_untracked().save_failed);
@@ -1588,7 +1623,23 @@ pub fn AppShell() -> impl IntoView {
         is_shara2e7: is_shara2e7_document,
         rosoom: rosoom_state,
         deck: shara2e7_state,
+        commit: commit_scene_text,
+        tapped: StoredValue::new(false),
     };
+    let edit_scene_text = StoredValue::new_local(Box::new(move || {
+        scene_surface.edit_text(false);
+    }) as Box<dyn Fn()>);
+    // The engine draws the page without the text the caret is in.
+    Effect::new(move |_| {
+        let target = if is_rosoom_document.get() {
+            rosoom_state.with(|st| st.text_target().filter(|_| st.label.open))
+        } else if is_shara2e7_document.get() {
+            shara2e7_state.with(|d| d.text_target().filter(|_| d.shape_text.open))
+        } else {
+            None
+        };
+        engine_host.get_value().scene_edit_text(target);
+    });
     let schedule_present_tick = move || {
         fn tick(
             shara2e7_state: RwSignal<Shara2e7EditorState>,
@@ -1656,6 +1707,10 @@ pub fn AppShell() -> impl IntoView {
         if !save_scene_text() {
             return;
         }
+        shara2e7_state.update(|d| {
+            d.shape_text.close();
+            d.notes.close();
+        });
         let started = shara2e7_state
             .try_update(|d| {
                 let sum = d.summary.clone()?;
@@ -3207,36 +3262,6 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
-    // A printable key pressed on the canvas with a shape selected starts that shape's
-    // text box with the key, which replaces the old text as in PowerPoint.
-    let type_into_selected = move |key: &str| -> bool {
-        let field = if is_rosoom_document.get_untracked()
-            && rosoom_state.with_untracked(|st| st.can_edit() && st.selected.is_some())
-        {
-            rosoom_state.update(|st| st.label.text = key.to_owned());
-            "rosoomLabelInput"
-        } else if is_shara2e7_document.get_untracked()
-            && shara2e7_state
-                .with_untracked(|d| !d.presenter.is_presenting() && d.can_edit_shape_text())
-        {
-            shara2e7_state.update(|d| d.shape_text.text = key.to_owned());
-            "shara2e7ShapeText"
-        } else {
-            return false;
-        };
-        if let Some(input) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.get_element_by_id(field))
-            .and_then(|el| el.dyn_into::<web_sys::HtmlInputElement>().ok())
-        {
-            input.set_value(key);
-            let _ = input.focus();
-            let end = key.encode_utf16().count() as u32;
-            let _ = input.set_selection_range(end, end);
-        }
-        true
-    };
-
     let is_editor_open = move || filename.get().is_some();
     let current_app = move || match route.get() {
         Route::Local(WebEngine::Jadawel) => SuiteApp::Jadawel,
@@ -3809,7 +3834,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_op=apply_scene_op
                                 on_select=select_scene_target
                                 on_select_page=select_diagram_page
-                                on_commit_text=commit_scene_text
+                                on_edit_text=edit_scene_text
                                 on_export=export_scene
                             />
                         </Show>
@@ -3822,6 +3847,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_previews=StoredValue::new_local(Box::new(move |ids| engine_host.get_value().sorter_previews(ids)) as Box<dyn Fn(Vec<u64>)>)
                                 on_select_slide=select_shara2e7_slide
                                 on_select_shape=select_slide_shape
+                                on_edit_text=edit_scene_text
                                 on_commit_text=commit_scene_text
                                 on_save=StoredValue::new_local(Box::new(trigger_save_copy) as Box<dyn Fn()>)
                                 can_save=Signal::derive(save_enabled)
@@ -3895,7 +3921,15 @@ pub fn AppShell() -> impl IntoView {
                                 class:pdf-zoomed=move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON)
                                 dir="ltr"
                                 tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
+                                on:dblclick=move |ev: ev::MouseEvent| {
+                                    if !is_in_scene_text(&ev) {
+                                        scene_surface.edit_at(&ev, save_scene_text);
+                                    }
+                                }
                                 on:pointerdown=move |ev: ev::PointerEvent| {
+                                    if is_in_scene_text(&ev) {
+                                        return;
+                                    }
                                     if pinch_down(&ev) {
                                         // The second finger turns a drag into a pinch.
                                         scene_surface.cancel(None);
@@ -3904,7 +3938,7 @@ pub fn AppShell() -> impl IntoView {
                                     scene_surface.press(&ev, save_scene_text);
                                 }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
-                                    if ev.is_composing() {
+                                    if ev.is_composing() || is_in_scene_text(&ev) {
                                         return;
                                     }
                                     if is_rosoom_document.get_untracked()
@@ -3948,14 +3982,20 @@ pub fn AppShell() -> impl IntoView {
                                             return;
                                         }
                                     }
-                                    // Typing with a shape selected types into it, as in
-                                    // PowerPoint: the key starts its text box.
+                                    // Typing with a shape selected replaces its text, as in
+                                    // PowerPoint. The key itself, or the word an input method
+                                    // starts with it, goes to the text that now has the focus.
                                     let key = ev.key();
-                                    if key.chars().count() == 1
-                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
-                                        && type_into_selected(&key)
-                                    {
+                                    if key == "F2" && scene_surface.edit_text(false) {
                                         ev.prevent_default();
+                                        return;
+                                    }
+                                    let types = key.chars().count() == 1
+                                        || matches!(key.as_str(), "Process" | "Dead");
+                                    if types
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                        && scene_surface.edit_text(true)
+                                    {
                                         return;
                                     }
                                     if !is_pdf_document.get_untracked() {

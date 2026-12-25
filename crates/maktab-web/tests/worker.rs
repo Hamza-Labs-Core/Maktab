@@ -1848,3 +1848,36 @@ fn slide_detail_host_action_preserves_worker_envelope_revision() {
     let out = rig.sup.reply(generation, &reply_header, Arrived::None);
     assert_eq!(out, [HostAction::SceneSlideDetail { rev: 7, detail }]);
 }
+
+#[test]
+fn a_restarted_worker_is_told_again_which_text_the_caret_is_in() {
+    use maktab_protocol::web::scene::SceneTarget;
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let asked = |rig: &Rig| -> Vec<Option<SceneTarget>> {
+        rig.posts
+            .iter()
+            .filter_map(|(req, _)| match req {
+                Request::Scene(SceneRequest::EditText(target)) => Some(*target),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(asked(&rig).is_empty());
+    let target = Some(SceneTarget::Node { page: 0, node: 1 });
+    let actions = rig.sup.scene_edit_text(target);
+    rig.run(actions);
+    assert_eq!(asked(&rig), [target]);
+    assert!(
+        rig.sup.scene_edit_text(target).is_empty(),
+        "the same text is told once"
+    );
+
+    rig.fault(Fault::WorkerError);
+    assert_eq!(asked(&rig), [target, target]);
+
+    let actions = rig.sup.scene_edit_text(None);
+    rig.run(actions);
+    assert_eq!(asked(&rig), [target, target, None]);
+}

@@ -7,8 +7,8 @@ use maktab_protocol::web::frame::{
     WEB_RELEASE,
 };
 use maktab_protocol::web::scene::{
-    DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint,
-    ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget,
+    text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
+    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -659,4 +659,107 @@ fn readonly_diagram_over_page_cap_reports_partial_and_create_clears_too_large_fl
     assert!(fresh.editable);
     assert!(!fresh.too_large);
     assert!(!fresh.partial);
+}
+
+#[test]
+fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
+    let mut h = RosoomHarness::ready();
+    h.send(Request::New { rtl: false }, None);
+    for (id, x) in [(1, 40.0), (2, 260.0)] {
+        h.apply(
+            id,
+            SceneOp::AddNode {
+                page: 0,
+                kind: DiagramNodeKind::Rectangle,
+                bounds: SceneRect::new(x, 60.0, 120.0, 60.0).unwrap(),
+                label: "Start".into(),
+                rtl: Some(false),
+            },
+        );
+    }
+    let nodes: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+    let port = |node, port| PortRef {
+        page: 0,
+        node,
+        port,
+    };
+    h.apply(
+        3,
+        SceneOp::Connect {
+            from: port(nodes[0], ScenePort::East),
+            to: port(nodes[1], ScenePort::West),
+            orthogonal: false,
+            label: String::new(),
+        },
+    );
+    let node = SceneTarget::Node {
+        page: 0,
+        node: nodes[0],
+    };
+    let edge = SceneTarget::Edge {
+        page: 0,
+        edge: h.inspect().pages[0].edges[0].id,
+    };
+    let paint = |h: &mut RosoomHarness| {
+        let view = Viewport {
+            x: 0,
+            y: 0,
+            w: 400,
+            h: 200,
+            scale: Viewport::UNIT_SCALE,
+            font_epoch: 1,
+        };
+        let (reply, payload) = h.send(Request::Paint(view), None);
+        let Reply::Frame(meta) = reply else {
+            panic!("expected a frame, got {reply:?}");
+        };
+        h.send(Request::Release(meta.lease), None);
+        match payload {
+            Payload::Bytes(bytes) => bytes,
+            _ => panic!("expected pixels"),
+        }
+    };
+    let whole = paint(&mut h);
+    for target in [node, edge] {
+        let (reply, _) = h.send(Request::Scene(SceneRequest::EditText(Some(target))), None);
+        let Reply::Scene(SceneReply::TextStyle(Some(style))) = reply else {
+            panic!("expected a style, got {reply:?}");
+        };
+        assert_eq!(style.target, target);
+        assert!(style.middle && style.size() > 0.0);
+        // Only the text the caret is in is left out; the connector had none.
+        assert_eq!(paint(&mut h) == whole, target == edge);
+    }
+    h.send(Request::Scene(SceneRequest::EditText(None)), None);
+    assert_eq!(paint(&mut h), whole);
+
+    let typing = |target, now: &str, text: &str, join| {
+        SceneOp::Type(TypedText {
+            place: TextPlace::On(target),
+            base: text_sum(now),
+            start: now.len() as u32,
+            end: now.len() as u32,
+            text: text.into(),
+            rtl: None,
+            join,
+        })
+    };
+    h.apply(4, typing(node, "Start", " he", false));
+    h.apply(5, typing(node, "Start he", "re", true));
+    assert_eq!(h.inspect().pages[0].nodes[0].label, "Start here");
+    assert!(matches!(
+        h.apply(6, typing(node, "Start", "x", true)),
+        Reply::Failed {
+            code: WebErrorCode::Conflict,
+            ..
+        }
+    ));
+    h.apply(7, typing(edge, "", "yes", false));
+    assert_eq!(h.inspect().pages[0].edges[0].label, "yes");
+    h.apply(8, SceneOp::Undo);
+    let page = &h.inspect().pages[0];
+    assert_eq!(page.edges[0].label, "");
+    assert_eq!(page.nodes[0].label, "Start here", "a step of its own");
+    h.apply(9, SceneOp::Undo);
+    assert_eq!(h.inspect().pages[0].nodes[0].label, "Start");
 }

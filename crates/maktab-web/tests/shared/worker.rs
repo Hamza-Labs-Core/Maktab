@@ -241,6 +241,7 @@ impl Rig {
                 | HostAction::SceneDeck(_)
                 | HostAction::SceneSlideDetail { .. }
                 | HostAction::SceneHit(_)
+                | HostAction::SceneTextStyle(_)
                 | HostAction::DrawSlideFrame { .. } => {}
             }
         }

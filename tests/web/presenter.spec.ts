@@ -30,7 +30,9 @@ import {
   stagedLauncher,
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
-import { digitsKeepTheFile, dragBy, handleNames, num, waitNum } from "./scene-kit.ts";
+import {
+  digitsKeepTheFile, dragBy, handleNames, num, openText, tap, textIsOver, typeOver, waitNum,
+} from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -201,7 +203,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await app.page.locator("#slideObjectsTitle").press("Enter");
     await app.page.locator("#slideObjects[open]").waitFor();
     await app.page.locator("#shara2e7ShapeList button").first().click();
-    await app.page.locator("#shara2e7ShapeText:enabled").waitFor();
+    await app.page.locator("#shara2e7EditText:enabled").waitFor();
     return { ...app, open };
   }
 
@@ -464,8 +466,8 @@ for (const engine of [chromium, firefox, webkit]) {
 
     // 3. Edit shape text with mixed Arabic/Latin, add slide, save .pptx and reopen.
     const mixedTitle = "مُدْخَل A → ٢";
-    await page.locator("#shara2e7ShapeText").fill(mixedTitle);
-    await page.locator("#shara2e7ShapeApply").click();
+    await typeOver(page, mixedTitle);
+    await page.locator("#shara2e7ShapeList").getByText(mixedTitle, { exact: true }).waitFor();
     await page.locator("#shara2e7AddSlide").click();
     await page.locator('#shara2e7Editor[data-deck-slides="4"]').waitFor();
 
@@ -638,7 +640,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
-  test(name + " slides: text is saved on leaving, Undo fills the box, handles follow PowerPoint, icons in both languages", async t => {
+  test(name + " slides: text is saved on leaving, Undo takes it back, handles follow PowerPoint, icons in both languages", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
     t.after(() => browser.close());
@@ -659,7 +661,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const box = "#shara2e7SelectionOverlay";
     await clickObjectsOpen(page);
     await shape(0).waitFor();
-    assert.ok(await page.locator("#shara2e7ShapeText").isDisabled());
+    assert.ok(await page.locator("#shara2e7EditText").isDisabled());
     await shape(0).click();
     await page.locator(box).waitFor();
 
@@ -681,27 +683,29 @@ for (const engine of [chromium, firefox, webkit]) {
     }
 
     // Text and notes typed and left for another slide are there on the way back.
-    await page.locator("#shara2e7ShapeText").fill("typed and left");
+    const textOf = (i: number, want: string) => shape(i).getByText(want, { exact: true }).waitFor();
+    await typeOver(page, "typed and left");
     await page.locator("#shara2e7NotesInput").fill("said and left");
     await slide(2).click();
     await page.waitForFunction(() =>
       (document.getElementById("shara2e7NotesInput") as HTMLTextAreaElement | null)?.value !== "said and left");
     await slide(0).click();
     await shape(0).click();
-    await value("shara2e7ShapeText", "typed and left");
+    await textOf(0, "typed and left");
     await value("shara2e7NotesInput", "said and left");
 
-    // The same when another shape is selected. Undo shows the older text in the box.
+    // The same when another shape is selected. Undo shows the older text.
     await page.locator("#shara2e7AddShape").click();
     await shape(1).waitFor();
     await shape(0).click();
-    await value("shara2e7ShapeText", "typed and left");
-    await page.locator("#shara2e7ShapeText").fill("second text");
+    await textOf(0, "typed and left");
+    await typeOver(page, "second text");
     await shape(1).click();
     await shape(0).click();
-    await value("shara2e7ShapeText", "second text");
+    await textOf(0, "second text");
+    assert.equal(await (await openText(page)).inputValue(), "second text");
     await page.locator("#shara2e7Undo:enabled").click();
-    await value("shara2e7ShapeText", "typed and left");
+    await textOf(0, "typed and left");
 
     // The top edge moves, the bottom edge stays.
     const at = async () => [
@@ -789,9 +793,10 @@ for (const engine of [chromium, firefox, webkit]) {
     }
   });
 
-  test(name + " digits 1 to 5 typed in the text box, the notes and the show keep the open deck", async t => {
+  test(name + " digits 1 to 5 typed on a shape, the notes and the show keep the open deck", async t => {
     const { context, page, open } = await openNotes(t);
-    for (const box of ["#shara2e7ShapeText", "#shara2e7NotesInput"]) {
+    await openText(page);
+    for (const box of ["#sceneText", "#shara2e7NotesInput"]) {
       await digitsKeepTheFile(page, box, "notes.pptx", open);
       assert.match(await page.locator(box).inputValue(), /12345/);
     }
@@ -813,15 +818,82 @@ for (const engine of [chromium, firefox, webkit]) {
     }
   });
 
+  test(name + " text is typed on the slide itself, and notes too: live, one undo step, kept when the show starts", async t => {
+    const { context, page } = await openNotes(t);
+    const box = "#shara2e7SelectionOverlay";
+    const shape = page.locator("#shara2e7ShapeList button").first();
+    const text = page.locator("#sceneText");
+    const old = (await shape.locator("bdi").textContent()) ?? "";
+    assert.equal(await page.locator("#shara2e7ShapesPanel input, #shara2e7ShapesPanel textarea").count(), 0);
+    await page.locator(box).waitFor();
+    const at = (await page.locator(box).boundingBox())!;
+    await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
+    await page.locator("#sceneText:focus").waitFor();
+    await textIsOver(page, box);
+    // Letters are as large as the engine draws them.
+    assert.ok(await text.evaluate(el => parseFloat(getComputedStyle(el).fontSize)) > 8);
+    const before = await text.inputValue();
+
+    // Enter starts a paragraph, and the document follows without being asked.
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" live");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("two");
+    assert.equal(await text.inputValue(), before + " live\ntwo");
+    await shape.getByText("two").waitFor();
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    assert.ok(await text.evaluate(el => el === document.activeElement), "typing goes on");
+    await page.keyboard.press("Escape");
+    await text.waitFor({ state: "hidden" });
+    await page.locator("#pdfViewport:focus").waitFor();
+    await page.locator("#shara2e7Undo:enabled").click();
+    await page.waitForFunction(
+      want => document.querySelector("#shara2e7ShapeList bdi")?.textContent === want, old);
+
+    // A tap on the selected shape, F2 in the list and the button open the text.
+    await tap(page, box);
+    await page.locator("#sceneText:focus").waitFor();
+    await page.keyboard.press("Escape");
+    await shape.press("F2");
+    await page.locator("#sceneText:focus").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#shara2e7EditText").click();
+    await page.locator("#sceneText:focus").waitFor();
+    await text.fill("مرحبا");
+    assert.equal(await text.getAttribute("dir"), "rtl");
+    await shape.getByText("مرحبا").waitFor();
+
+    // Notes are in the document as they are typed: one step, taken back as one.
+    const rev = () => num(page, "#shara2e7Editor", "data-deck-rev");
+    const notes = page.locator("#shara2e7NotesInput");
+    await notes.focus();
+    const start = await rev();
+    const said = await notes.inputValue();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" and more");
+    await page.waitForFunction(
+      was => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) > was, start);
+    assert.ok(await notes.evaluate(el => el === document.activeElement));
+    await page.locator("#shara2e7Undo:enabled").click();
+    await page.waitForFunction(
+      want => (document.querySelector("#shara2e7NotesInput") as HTMLTextAreaElement).value === want, said);
+
+    // The show starts with what is still being typed.
+    await notes.fill("said last");
+    const [popup] = await Promise.all([context.waitForEvent("page"), page.locator("#shara2e7PresentBtn").click()]);
+    await page.locator("#presenterNotes").getByText("said last").waitFor();
+    await popup.close();
+  });
+
   test(name + " an edited deck asks before it is closed or replaced; a key on a selected shape types its text", async t => {
     const { page, open } = await openNotes(t);
     const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
     const stay = dialog.getByRole("button", { name: "Stay on current file", exact: true });
-    const text = page.locator("#shara2e7ShapeText");
+    const text = page.locator("#sceneText");
     // A key pressed on the slide with a shape selected starts its text, as in PowerPoint.
     await page.locator("#pdfViewport").focus();
     await page.keyboard.press("7");
-    await page.locator("#shara2e7ShapeText:focus").waitFor();
+    await page.locator("#sceneText:focus").waitFor();
     assert.equal(await text.inputValue(), "7");
     await page.keyboard.type("ب");
     assert.equal(await text.inputValue(), "7ب");

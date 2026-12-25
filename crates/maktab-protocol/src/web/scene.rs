@@ -466,6 +466,169 @@ impl PortRef {
     }
 }
 
+/// A text that is typed live.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TextPlace {
+    /// The text of a shape, a diagram node or a connector.
+    On(SceneTarget),
+    /// The speaker notes of a slide.
+    Notes(u64),
+}
+
+impl TextPlace {
+    /// The longest text that fits here.
+    pub const fn max_bytes(self) -> usize {
+        match self {
+            Self::On(SceneTarget::Shape { .. }) => MAX_SLIDE_TEXT_BYTES,
+            Self::On(_) => MAX_SCENE_LABEL_BYTES,
+            Self::Notes(_) => MAX_SLIDE_NOTES_BYTES,
+        }
+    }
+}
+
+/// One change made while typing. It carries only what changed, so a long text typed
+/// letter by letter does not fill the journal with copies of itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedText {
+    pub place: TextPlace,
+    /// [`text_sum`] of the text this change was made to.
+    pub base: u32,
+    /// Bytes `start..end` of that text are replaced by `text`.
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+    /// A new direction, when the text was written anew. `None` keeps the old one.
+    pub rtl: Option<bool>,
+    /// Part of the same typing as the edit before it: one Undo takes both back.
+    pub join: bool,
+}
+
+impl TypedText {
+    /// The text after this change. A change made to any other text than `now` is
+    /// refused, so it can never land in the wrong place.
+    pub fn apply(&self, now: &str) -> Result<String, WebErrorCode> {
+        let (start, end) = (self.start as usize, self.end as usize);
+        if text_sum(now) != self.base
+            || start > end
+            || !now.is_char_boundary(start)
+            || !now.is_char_boundary(end)
+        {
+            return Err(WebErrorCode::Conflict);
+        }
+        let next = [&now[..start], self.text.as_str(), &now[end..]].concat();
+        if next.len() > self.place.max_bytes() {
+            return Err(WebErrorCode::Limit);
+        }
+        Ok(next)
+    }
+}
+
+/// Short checksum (FNV-1a) that tells two versions of a text apart.
+pub fn text_sum(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5, |sum, byte| {
+        (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Horizontal alignment of a text as it is drawn.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TextSide {
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+impl TextSide {
+    const ALL: [Self; 4] = [Self::Left, Self::Center, Self::Right, Self::Justify];
+}
+
+/// How the engine draws the text of a target, so that a caret can stand in its place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextStyle {
+    pub target: SceneTarget,
+    /// The box the text is laid out in, before its turn.
+    pub bounds: SceneRect,
+    pub angle: SceneAngle,
+    /// Space kept free at the sides, and at the top and bottom.
+    pub inset: ScenePoint,
+    size_bits: u32,
+    pub color: [u8; 4],
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub side: TextSide,
+    /// Centred between the top and the bottom instead of starting at the top.
+    pub middle: bool,
+    pub rtl: bool,
+}
+
+impl TextStyle {
+    /// A plain style of `size` page units, centred in `bounds`.
+    pub fn new(
+        target: SceneTarget,
+        bounds: SceneRect,
+        angle: SceneAngle,
+        size: f32,
+    ) -> Result<Self, WebErrorCode> {
+        if !size.is_finite() || size <= 0.0 || size > MAX_SCENE_COORD {
+            return Err(WebErrorCode::BadFrame);
+        }
+        Ok(Self {
+            target,
+            bounds,
+            angle,
+            inset: ScenePoint::new(0.0, 0.0)?,
+            size_bits: size.to_bits(),
+            color: [0, 0, 0, 255],
+            bold: false,
+            italic: false,
+            underline: false,
+            side: TextSide::Center,
+            middle: true,
+            rtl: false,
+        })
+    }
+
+    pub fn size(&self) -> f32 {
+        f32::from_bits(self.size_bits)
+    }
+
+    fn write(&self, w: &mut Writer) {
+        self.target.write(w);
+        self.bounds.write(w);
+        self.angle.write(w);
+        self.inset.write(w);
+        w.u32(self.size_bits);
+        w.u32(u32::from_le_bytes(self.color));
+        w.bool(self.bold);
+        w.bool(self.italic);
+        w.bool(self.underline);
+        w.u8(self.side as u8);
+        w.bool(self.middle);
+        w.bool(self.rtl);
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(Self {
+            target: SceneTarget::read(r)?,
+            bounds: SceneRect::read(r)?,
+            angle: SceneAngle::read(r)?,
+            inset: ScenePoint::read(r)?,
+            size_bits: read_positive_dim_bits(r)?,
+            color: r.u32()?.to_le_bytes(),
+            bold: r.bool()?,
+            italic: r.bool()?,
+            underline: r.bool()?,
+            side: *TextSide::ALL
+                .get(usize::from(r.u8()?))
+                .ok_or(WebErrorCode::BadFrame)?,
+            middle: r.bool()?,
+            rtl: r.bool()?,
+        })
+    }
+}
+
 /// Revision-bound scene mutations for Rosoom diagrams and Shara2e7 decks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SceneOp {
@@ -541,6 +704,8 @@ pub enum SceneOp {
     BeginDeckEdit,
     Undo,
     Redo,
+    /// Text typed in place, sent while the caret is still in it.
+    Type(TypedText),
 }
 
 impl SceneOp {
@@ -549,7 +714,8 @@ impl SceneOp {
         match self {
             Self::Label { text, .. }
             | Self::AddSlideShape { text, .. }
-            | Self::Notes { text, .. } => text.capacity(),
+            | Self::Notes { text, .. }
+            | Self::Type(TypedText { text, .. }) => text.capacity(),
             Self::AddNode { label, .. } | Self::Connect { label, .. } => label.capacity(),
             _ => 0,
         }
@@ -571,6 +737,7 @@ impl SceneOp {
             }
             Self::AddSlideShape { text, .. } => text.len() <= MAX_SLIDE_TEXT_BYTES,
             Self::Notes { text, .. } => text.len() <= MAX_SLIDE_NOTES_BYTES,
+            Self::Type(edit) => edit.text.len() <= edit.place.max_bytes(),
             _ => true,
         }
     }
@@ -595,6 +762,10 @@ impl SceneOp {
             Self::BeginDeckEdit => "begin_edit",
             Self::Undo => "undo",
             Self::Redo => "redo",
+            Self::Type(edit) => match edit.place {
+                TextPlace::On(_) => "label",
+                TextPlace::Notes(_) => "notes",
+            },
         }
     }
 
@@ -709,6 +880,25 @@ impl SceneOp {
             Self::BeginDeckEdit => w.u8(17),
             Self::Undo => w.u8(18),
             Self::Redo => w.u8(19),
+            Self::Type(edit) => {
+                w.u8(20);
+                match edit.place {
+                    TextPlace::On(target) => {
+                        w.u8(1);
+                        target.write(w);
+                    }
+                    TextPlace::Notes(slide) => {
+                        w.u8(2);
+                        w.u64(slide);
+                    }
+                }
+                w.u32(edit.base);
+                w.u32(edit.start);
+                w.u32(edit.end);
+                w.str(&edit.text);
+                write_opt_bool(w, edit.rtl);
+                w.bool(edit.join);
+            }
         }
     }
 
@@ -782,6 +972,22 @@ impl SceneOp {
             17 => Self::BeginDeckEdit,
             18 => Self::Undo,
             19 => Self::Redo,
+            20 => {
+                let place = match r.u8()? {
+                    1 => TextPlace::On(SceneTarget::read(r)?),
+                    2 => TextPlace::Notes(r.u64()?),
+                    _ => return Err(WebErrorCode::BadFrame),
+                };
+                Self::Type(TypedText {
+                    place,
+                    base: r.u32()?,
+                    start: r.u32()?,
+                    end: r.u32()?,
+                    text: r.string(place.max_bytes())?,
+                    rtl: read_opt_bool(r)?,
+                    join: r.bool()?,
+                })
+            }
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -813,6 +1019,9 @@ pub enum SceneRequest {
     SlideDetail {
         slide: u64,
     },
+    /// The caret is in the text of this target, or in none. The page is then drawn
+    /// without that text, which the shell shows itself, and the answer says how.
+    EditText(Option<SceneTarget>),
 }
 
 impl SceneRequest {
@@ -858,6 +1067,10 @@ impl SceneRequest {
             Self::SlideDetail { slide } => {
                 w.u8(5);
                 w.u64(*slide);
+            }
+            Self::EditText(target) => {
+                w.u8(6);
+                write_opt_target(w, *target);
             }
         }
     }
@@ -905,6 +1118,7 @@ impl SceneRequest {
                 }
             }
             5 => Self::SlideDetail { slide: r.u64()? },
+            6 => Self::EditText(read_opt_target(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1045,6 +1259,8 @@ pub enum SceneReply {
     Deck(DeckSummary),
     Hit(Option<SceneTarget>),
     SlideDetail(SlideDetail),
+    /// Answer to [`SceneRequest::EditText`].
+    TextStyle(Option<TextStyle>),
 }
 
 impl SceneReply {
@@ -1118,12 +1334,13 @@ impl SceneReply {
             }
             Self::Hit(target) => {
                 w.u8(3);
-                match target {
-                    None => w.u8(0),
-                    Some(t) => {
-                        w.u8(1);
-                        t.write(w);
-                    }
+                write_opt_target(w, *target);
+            }
+            Self::TextStyle(style) => {
+                w.u8(5);
+                w.bool(style.is_some());
+                if let Some(style) = style {
+                    style.write(w);
                 }
             }
             Self::SlideDetail(detail) => {
@@ -1287,11 +1504,12 @@ impl SceneReply {
                     slides,
                 })
             }
-            3 => match r.u8()? {
-                0 => Self::Hit(None),
-                1 => Self::Hit(Some(SceneTarget::read(r)?)),
-                _ => return Err(WebErrorCode::BadFrame),
-            },
+            3 => Self::Hit(read_opt_target(r)?),
+            5 => Self::TextStyle(if r.bool()? {
+                Some(TextStyle::read(r)?)
+            } else {
+                None
+            }),
             4 => {
                 let id = r.u64()?;
                 let index = r.u32()?;
@@ -1604,6 +1822,24 @@ fn read_opt_bool(r: &mut Reader<'_>) -> Result<Option<bool>, WebErrorCode> {
     }
 }
 
+fn write_opt_target(w: &mut Writer, v: Option<SceneTarget>) {
+    match v {
+        None => w.u8(0),
+        Some(target) => {
+            w.u8(1);
+            target.write(w);
+        }
+    }
+}
+
+fn read_opt_target(r: &mut Reader<'_>) -> Result<Option<SceneTarget>, WebErrorCode> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(SceneTarget::read(r)?)),
+        _ => Err(WebErrorCode::BadFrame),
+    }
+}
+
 fn write_opt_u64(w: &mut Writer, v: Option<u64>) {
     match v {
         None => w.u8(0),
@@ -1722,6 +1958,74 @@ mod tests {
             assert_eq!(roundtrip_request(request(fits.clone())), request(fits));
         }
         assert!(SceneOp::Undo.is_within_limits());
+    }
+
+    #[test]
+    fn typed_text_changes_only_the_text_it_was_typed_in() {
+        let edit = |start, end, text: &str| TypedText {
+            place: TextPlace::On(SceneTarget::Node { page: 0, node: 1 }),
+            base: text_sum("بداية A"),
+            start,
+            end,
+            text: text.into(),
+            rtl: None,
+            join: true,
+        };
+        // "بداية" is ten bytes.
+        assert_eq!(edit(10, 10, "!").apply("بداية A").unwrap(), "بداية! A");
+        assert_eq!(edit(0, 12, "").apply("بداية A").unwrap(), "");
+        // Another text, half a letter, a place past the end and a text that grows too long.
+        assert_eq!(
+            edit(0, 0, "x").apply("بداية B"),
+            Err(WebErrorCode::Conflict)
+        );
+        for (start, end) in [(1, 2), (12, 10), (12, 40)] {
+            assert_eq!(
+                edit(start, end, "x").apply("بداية A"),
+                Err(WebErrorCode::Conflict)
+            );
+        }
+        let long = "x".repeat(MAX_SCENE_LABEL_BYTES);
+        assert_eq!(edit(0, 0, &long).apply("بداية A"), Err(WebErrorCode::Limit));
+    }
+
+    #[test]
+    fn typed_text_and_its_style_roundtrip() {
+        let shape = SceneTarget::Shape { slide: 7, shape: 9 };
+        for place in [
+            TextPlace::On(shape),
+            TextPlace::On(SceneTarget::Edge { page: 1, edge: 3 }),
+            TextPlace::Notes(7),
+        ] {
+            let request = Request::Apply(Op {
+                id: [4; 16],
+                command: Command::SceneOp(SceneOp::Type(TypedText {
+                    place,
+                    base: 5,
+                    start: 1,
+                    end: 2,
+                    text: "سطر\nline".into(),
+                    rtl: Some(true),
+                    join: true,
+                })),
+            });
+            assert_eq!(roundtrip_request(request.clone()), request);
+        }
+        for target in [None, Some(shape)] {
+            let request = Request::Scene(SceneRequest::EditText(target));
+            assert_eq!(roundtrip_request(request.clone()), request);
+        }
+        let bounds = SceneRect::new(10.0, 20.0, 300.0, 40.0).unwrap();
+        let angle = SceneAngle::new(30.0).unwrap();
+        let mut style = TextStyle::new(shape, bounds, angle, 24.0).unwrap();
+        style.color = [1, 2, 3, 4];
+        style.side = TextSide::Justify;
+        style.underline = true;
+        for style in [None, Some(style)] {
+            let reply = Reply::Scene(SceneReply::TextStyle(style));
+            assert_eq!(roundtrip_reply(reply.clone()), reply);
+        }
+        assert!(TextStyle::new(shape, bounds, angle, 0.0).is_err());
     }
 
     fn roundtrip_reply(body: Reply) -> Reply {

@@ -51,6 +51,46 @@ export async function handleNames(page: Page, overlay: string) {
     })));
 }
 
+/** Put the caret in the text of the selected shape on the page, as F2 does. */
+export async function openText(page: Page) {
+  await page.locator("#pdfViewport").focus();
+  await page.keyboard.press("F2");
+  await page.locator("#sceneText:focus").waitFor();
+  return page.locator("#sceneText");
+}
+
+/** Replace the text of the selected shape, on the page. */
+export async function typeOver(page: Page, text: string) {
+  await (await openText(page)).fill(text);
+}
+
+/** Wait until the text being typed lies over `box`, ready to be seen. */
+export async function textIsOver(page: Page, box: string) {
+  await page.waitForFunction(sel => {
+    const frame = document.querySelector<HTMLElement>(".scene-text:not([hidden])");
+    const on = document.querySelector(sel)?.getBoundingClientRect();
+    if (!frame || !on || frame.style.opacity !== "1") return false;
+    const at = frame.getBoundingClientRect();
+    return Math.abs(at.x + at.width / 2 - on.x - on.width / 2) < 4
+      && Math.abs(at.y + at.height / 2 - on.y - on.height / 2) < 4
+      && Math.abs(at.width - on.width) < 6;
+  }, box);
+}
+
+/** A tap of one finger in the middle of `box`, as a phone sends them. */
+export async function tap(page: Page, box: string) {
+  await page.locator(box).evaluate(el => {
+    const on = el.getBoundingClientRect();
+    const canvas = document.querySelector("#engineCanvas")!;
+    for (const type of ["pointerdown", "pointerup"]) {
+      canvas.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 5, pointerType: "touch", isPrimary: true, button: 0,
+        clientX: on.x + on.width / 2, clientY: on.y + on.height / 2,
+      }));
+    }
+  });
+}
+
 /** Type 1 to 5 where `focus` is. The shell opens apps with these keys on the launcher;
  * over an open document they must leave it alone. */
 export async function digitsKeepTheFile(page: Page, focus: string, name: string, editor: string) {

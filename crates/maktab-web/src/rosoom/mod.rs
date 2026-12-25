@@ -3,13 +3,12 @@
 pub mod outline;
 pub mod tools;
 
-use crate::overlay::is_rtl_text;
 use crate::scene::{
     DragInput, Gesture, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft,
 };
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
-    ScenePoint, SceneRect, SceneTarget,
+    ScenePoint, SceneRect, SceneTarget, TextPlace,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 
@@ -247,19 +246,34 @@ impl RosoomEditorState {
         self.label.load(text);
     }
 
-    /// Take a label typed but not yet in the document, as an edit to send. Leaving a
-    /// node or connector saves its label.
+    /// The selected node or connector, when its label can be typed.
+    pub fn text_target(&self) -> Option<SceneTarget> {
+        self.selected.filter(|_| self.can_edit())
+    }
+
+    /// Something typed is waiting and no edit is on its way: send it now. One edit at a
+    /// time, so that fast typing is sent in as many edits as the diagram can take.
+    pub fn text_is_due(&self) -> bool {
+        self.sent.is_empty() && self.label.is_waiting()
+    }
+
+    /// The typed label is longer than a diagram can hold.
+    pub fn hold_long_text(&mut self) -> bool {
+        self.text_target()
+            .is_some_and(|target| self.label.hold_if_long(TextPlace::On(target)))
+    }
+
+    /// Take a label typed but not yet in the document, as an edit to send.
     pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
         let rev = self.expected_rev() + 1;
-        let Some(target) = self.selected.filter(|_| self.can_edit()) else {
+        let Some(target) = self.text_target() else {
             return Vec::new();
         };
-        let Some(text) = self.label.commit(rev) else {
+        let Some(op) = self.label.commit(TextPlace::On(target), rev) else {
             return Vec::new();
         };
         self.text_sent_rev = Some(rev);
-        let rtl = Some(is_rtl_text(&text));
-        vec![SceneOp::Label { target, text, rtl }]
+        vec![op]
     }
 
     /// The label edit was refused. The box keeps what was typed, still unsaved.

@@ -4,15 +4,15 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use maktab_protocol::web::scene::{
-    DeckSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef,
-    SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect, SceneTarget, SlideDetail,
-    SlideShapeSummary, SlideSummary,
+    DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
+    DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect,
+    SceneTarget, SlideDetail, SlideShapeSummary, SlideSummary, TextPlace, TextStyle, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use maktab_web::rosoom::outline::{build_outline, nudge_node, resize_node_by, rotate_node_by};
 use maktab_web::rosoom::tools::{
-    build_connect_op, can_export_single_page_svg, hit_test_page_node, nearest_port,
-    resolve_port_anchor,
+    build_connect_op, can_export_single_page_svg, hit_test_page_edge, hit_test_page_node,
+    nearest_port, resolve_port_anchor,
 };
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
@@ -663,17 +663,35 @@ fn a_locked_node_can_be_selected_but_not_changed() {
     assert!(state.gesture.is_none() && !state.can_move_selected());
 }
 
+/// The change `op` carries.
+fn typed(op: &SceneOp) -> &TypedText {
+    match op {
+        SceneOp::Type(edit) => edit,
+        other => panic!("expected typed text, got {other:?}"),
+    }
+}
+
+/// Send what is waiting in `draft` as text of [`NODE`]: what the engine makes of `now`.
+fn sent_text(draft: &mut TextDraft, now: &str, rev: u32) -> Option<String> {
+    let op = draft.commit(TextPlace::On(NODE), rev)?;
+    Some(typed(&op).apply(now).unwrap())
+}
+
 #[test]
 fn a_text_box_keeps_typing_and_follows_undo() {
     let mut draft = TextDraft::default();
     draft.load("one");
-    assert_eq!(draft.commit(2), None, "nothing typed, nothing sent");
+    assert_eq!(
+        sent_text(&mut draft, "one", 2),
+        None,
+        "nothing typed, nothing sent"
+    );
     draft.text = "two".into();
     // A reply about another edit does not touch what is being typed.
     draft.sync("one", 1);
     assert_eq!(draft.text, "two");
-    assert_eq!(draft.commit(2).as_deref(), Some("two"));
-    assert_eq!(draft.commit(2), None, "sent once");
+    assert_eq!(sent_text(&mut draft, "one", 2).as_deref(), Some("two"));
+    assert_eq!(sent_text(&mut draft, "two", 2), None, "sent once");
     // A reply from before the edit still has the old text; the edit's own has the new.
     draft.sync("one", 1);
     assert_eq!(draft.text, "two");
@@ -684,10 +702,146 @@ fn a_text_box_keeps_typing_and_follows_undo() {
     assert!(!draft.is_unsaved());
 
     draft.text = "three".into();
-    draft.commit(4);
+    assert!(sent_text(&mut draft, "one", 4).is_some());
     draft.refused("one");
     assert!(draft.is_unsaved(), "a refused edit stays in the box");
     assert_eq!(draft.text, "three");
+}
+
+#[test]
+fn one_visit_to_a_text_is_one_undo_step_that_carries_only_what_changed() {
+    let mut draft = TextDraft::default();
+    draft.load("The plan");
+    let send = |draft: &mut TextDraft, rev| {
+        let op = draft.commit(TextPlace::On(NODE), rev).unwrap();
+        typed(&op).clone()
+    };
+    draft.open(false);
+    draft.typed("The plan!".into());
+    let first = send(&mut draft, 2);
+    assert_eq!((first.start, first.end, first.text.as_str()), (8, 8, "!"));
+    assert!(!first.join, "the first letter starts an undo step");
+    assert_eq!(first.rtl, None, "an old text keeps its direction");
+    draft.typed("The plan!?".into());
+    let second = send(&mut draft, 3);
+    assert_eq!(second.text, "?");
+    assert!(second.join, "the next one belongs to it");
+
+    // Coming back later is a new step.
+    draft.close();
+    draft.open(false);
+    draft.typed("The plan".into());
+    assert!(!send(&mut draft, 4).join);
+}
+
+#[test]
+fn a_text_written_anew_takes_the_direction_of_its_letters() {
+    let style = |rtl| TextStyle {
+        rtl,
+        ..TextStyle::new(
+            NODE,
+            SceneRect::new(0.0, 0.0, 100.0, 40.0).unwrap(),
+            SceneAngle::new(0.0).unwrap(),
+            12.0,
+        )
+        .unwrap()
+    };
+    let mut draft = TextDraft::default();
+    draft.load("Start");
+    draft.open(false);
+    draft.style = Some(style(false));
+    // Arabic added to an English text leaves it where it is.
+    draft.typed("Start البداية".into());
+    assert!(!draft.is_rtl());
+    // All of it selected and typed over: it is an Arabic text now.
+    draft.typed("ب".into());
+    assert!(draft.is_rtl());
+    let op = draft.commit(TextPlace::On(NODE), 2).unwrap();
+    assert_eq!(typed(&op).rtl, Some(true));
+
+    // The same with the first key pressed on a selected shape.
+    draft.load("البداية");
+    draft.open(true);
+    draft.style = Some(style(true));
+    draft.typed("S".into());
+    assert!(!draft.is_rtl());
+    // Digits alone say nothing about the direction.
+    draft.typed("7".into());
+    assert!(draft.is_rtl());
+}
+
+#[test]
+fn a_word_being_composed_and_a_refused_text_wait() {
+    let mut draft = TextDraft::default();
+    draft.load("");
+    draft.open(false);
+    draft.composing = true;
+    draft.typed("مر".into());
+    assert!(draft.is_unsaved(), "it counts as a change at once");
+    assert!(!draft.is_waiting(), "but it is not sent half written");
+    draft.composing = false;
+    draft.typed("مرحبا".into());
+    assert!(draft.is_waiting());
+
+    assert!(draft.commit(TextPlace::On(NODE), 2).is_some());
+    draft.refused("");
+    assert_eq!(draft.text, "مرحبا");
+    assert!(!draft.is_waiting(), "the same text is not sent again");
+    draft.typed("مرح".into());
+    assert!(draft.is_waiting(), "a changed one is");
+
+    let place = TextPlace::On(NODE);
+    draft.typed("x".repeat(place.max_bytes() + 1));
+    assert!(draft.hold_if_long(place));
+    assert!(draft.is_unsaved() && !draft.is_waiting());
+    draft.typed("short".into());
+    assert!(!draft.hold_if_long(place));
+}
+
+#[test]
+fn typing_is_sent_one_edit_at_a_time() {
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(1, false));
+    state.select(Some(NODE));
+    let old = state.label.text.clone();
+    state.label.open(false);
+    state.label.typed(format!("{old}1"));
+    assert!(state.text_is_due() && state.has_unsaved_work());
+    for op in state.take_text_edits() {
+        state.sent(op);
+    }
+    state.label.typed(format!("{old}12"));
+    state.label.typed(format!("{old}123"));
+    assert!(!state.text_is_due(), "the first edit is still on its way");
+    let mut next = sample_diagram(2, false);
+    next.pages[0].nodes[0].label = format!("{old}1");
+    state.on_summary(next);
+    assert_eq!(state.label.text, format!("{old}123"), "typing goes on");
+    assert!(state.label.open && state.text_is_due());
+    let ops = state.take_text_edits();
+    assert_eq!(ops.len(), 1, "everything typed meanwhile is one edit");
+    assert_eq!(
+        typed(&ops[0]).apply(&format!("{old}1")).unwrap(),
+        format!("{old}123")
+    );
+}
+
+#[test]
+fn a_connector_is_found_near_its_line() {
+    let mut page = sample_page();
+    page.edges.push(DiagramEdgeSummary {
+        id: 7,
+        from: None,
+        to: None,
+        points: vec![pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 80.0)],
+        label: String::new(),
+        rtl: None,
+        orthogonal: true,
+    });
+    assert_eq!(hit_test_page_edge(&page, pt(50.0, 9.0), 12.0), Some(7));
+    assert_eq!(hit_test_page_edge(&page, pt(110.0, 60.0), 12.0), Some(7));
+    assert_eq!(hit_test_page_edge(&page, pt(50.0, 30.0), 12.0), None);
+    assert_eq!(hit_test_page_edge(&page, pt(-20.0, 0.0), 12.0), None);
 }
 
 #[test]
@@ -699,14 +853,9 @@ fn leaving_a_diagram_item_saves_its_label() {
     state.label.text = "خطوة".into();
     // A press on the canvas sends the typed label first, then takes hold of the node.
     let label = state.take_text_edits();
-    assert_eq!(
-        label,
-        [SceneOp::Label {
-            target: NODE,
-            text: "خطوة".into(),
-            rtl: Some(true),
-        }]
-    );
+    assert_eq!(label.len(), 1);
+    assert_eq!(typed(&label[0]).place, TextPlace::On(NODE));
+    assert_eq!(typed(&label[0]).apply("مُدْخَل A").unwrap(), "خطوة");
     for op in label {
         state.sent(op);
     }
@@ -783,23 +932,16 @@ fn leaving_a_slide_or_a_shape_saves_its_text_and_notes() {
     assert_eq!(state.selected_shape, Some(1100));
     state.shape_text.text = "typed".into();
     state.notes.text = "said".into();
-    assert_eq!(
-        state.take_text_edits(),
-        [
-            SceneOp::Label {
-                target: SceneTarget::Shape {
-                    slide: 11,
-                    shape: 1100
-                },
-                text: "typed".into(),
-                rtl: Some(false),
-            },
-            SceneOp::Notes {
-                slide: 11,
-                text: "said".into(),
-            },
-        ]
-    );
+    let ops = state.take_text_edits();
+    assert_eq!(ops.len(), 2);
+    let shape = SceneTarget::Shape {
+        slide: 11,
+        shape: 1100,
+    };
+    assert_eq!(typed(&ops[0]).place, TextPlace::On(shape));
+    assert_eq!(typed(&ops[0]).apply("a").unwrap(), "typed");
+    assert_eq!(typed(&ops[1]).place, TextPlace::Notes(11));
+    assert_eq!(typed(&ops[1]).apply("n").unwrap(), "said");
     assert!(state.take_text_edits().is_empty(), "sent once");
     state.select_shape(Some(1101));
     assert_eq!(state.shape_text.text, "b");

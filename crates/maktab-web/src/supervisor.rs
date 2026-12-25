@@ -30,7 +30,7 @@ use maktab_protocol::web::pdf::{
 };
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget,
-    SlideDetail,
+    SlideDetail, TextStyle,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
@@ -258,6 +258,8 @@ pub enum HostAction {
     SceneInspectFailed(WebErrorCode),
     /// Scene hit-test target.
     SceneHit(Option<SceneTarget>),
+    /// How the text the caret is in is drawn. `None`: there is no such text.
+    SceneTextStyle(Option<TextStyle>),
     /// Rendered Shara2e7 slide or thumbnail frame (bounded within the shared 32 MiB lease cache).
     DrawSlideFrame {
         slide: u64,
@@ -292,6 +294,7 @@ enum Pending {
     SceneInspect,
     SceneSlideDetail(u64),
     SceneHit,
+    SceneText(Option<SceneTarget>),
     SceneRenderSlide { slide: u64, thumbnail: bool },
 }
 
@@ -394,6 +397,9 @@ pub struct WorkerSupervisor {
     viewport: Option<Viewport>,
     /// Diagram page the canvas shows.
     scene_page: u32,
+    /// The text the caret is in, which the page is drawn without. A fresh worker is
+    /// told again.
+    scene_text: Option<SceneTarget>,
     /// Diagram page the worker has open. A fresh worker starts on the first one.
     worker_page: u32,
     font_epoch: u32,
@@ -453,6 +459,7 @@ impl WorkerSupervisor {
             view: 0,
             viewport: None,
             scene_page: 0,
+            scene_text: None,
             worker_page: 0,
             font_epoch: 0,
             pending: BTreeMap::new(),
@@ -842,6 +849,9 @@ impl WorkerSupervisor {
                 None,
                 Some((Pending::SheetInspect, OPEN_WATCHDOG_MS)),
             );
+        }
+        if self.scene_text.is_some() {
+            self.ask_text_style(out);
         }
         self.schedule_paint(out);
         self.pump_edits(out);
@@ -1735,6 +1745,29 @@ impl WorkerSupervisor {
         out
     }
 
+    /// The caret went into the text of `target`, or left it. The page is drawn again
+    /// without that text, or with it.
+    pub fn scene_edit_text(&mut self, target: Option<SceneTarget>) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.scene_text != target {
+            self.scene_text = target;
+            if self.stage == Stage::Ready {
+                self.ask_text_style(&mut out);
+                self.schedule_paint(&mut out);
+            }
+        }
+        out
+    }
+
+    fn ask_text_style(&mut self, out: &mut Vec<HostAction>) {
+        let _ = self.send(
+            out,
+            Request::Scene(SceneRequest::EditText(self.scene_text)),
+            None,
+            Some((Pending::SceneText(self.scene_text), EDIT_WATCHDOG_MS)),
+        );
+    }
+
     /// Run a rotation-aware hit-test inside the active Rosoom or Shara2e7 worker.
     pub fn scene_hit_test(&mut self, page_or_slide: u64, point: ScenePoint) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -2092,6 +2125,17 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneHit(target));
             }
             (Pending::SceneHit, Reply::Failed { .. }) => {}
+            // An answer for a text the caret has left says nothing about the one it is in.
+            (Pending::SceneText(asked), Reply::Scene(SceneReply::TextStyle(style))) => {
+                if asked.is_some() && asked == self.scene_text {
+                    out.push(HostAction::SceneTextStyle(style));
+                }
+            }
+            (Pending::SceneText(asked), Reply::Failed { .. }) => {
+                if asked.is_some() && asked == self.scene_text {
+                    out.push(HostAction::SceneTextStyle(None));
+                }
+            }
             (Pending::SceneRenderSlide { slide, thumbnail }, Reply::Frame(frame)) => {
                 if self.ledger.admit(&frame).is_err() {
                     out.push(HostAction::Discard);

@@ -5,11 +5,10 @@ pub mod audience;
 pub mod presenter;
 pub mod slides;
 
-use crate::overlay::is_rtl_text;
 use crate::scene::{DragInput, Gesture, ResizeHandle, SentEdits, SnapGuide, TextDraft};
 use maktab_protocol::web::scene::{
     DeckSummary, PresentState, SceneAngle, SceneOp, ScenePoint, SceneRect, SceneTarget,
-    SlideDetail, SlideShapeSummary, SlideSummary,
+    SlideDetail, SlideShapeSummary, SlideSummary, TextPlace,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use presenter::PresenterController;
@@ -167,26 +166,42 @@ impl Shara2e7EditorState {
         edited || !self.sent.is_empty() || typed
     }
 
-    /// Take every text typed but not yet in the document, as edits to send. Leaving a
-    /// slide or a shape saves its text, as PowerPoint does.
+    /// The selected shape, when its text can be typed into.
+    pub fn text_target(&self) -> Option<SceneTarget> {
+        let slide = self.active_slide?;
+        let shape = self.selected_shape.filter(|_| self.can_edit_shape_text())?;
+        Some(SceneTarget::Shape { slide, shape })
+    }
+
+    /// Something typed is waiting and no edit is on its way: send it now. One edit at a
+    /// time, so that fast typing is sent in as many edits as the deck can take.
+    pub fn text_is_due(&self) -> bool {
+        self.sent.is_empty() && (self.shape_text.is_waiting() || self.notes.is_waiting())
+    }
+
+    /// A typed text is longer than a deck can hold.
+    pub fn hold_long_text(&mut self) -> bool {
+        let shape = self
+            .text_target()
+            .is_some_and(|target| self.shape_text.hold_if_long(TextPlace::On(target)));
+        let notes = self
+            .active_slide
+            .is_some_and(|slide| self.notes.hold_if_long(TextPlace::Notes(slide)));
+        shape || notes
+    }
+
+    /// Take every text typed but not yet in the document, as edits to send.
     pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
         let mut ops = Vec::new();
         let Some(slide) = self.active_slide.filter(|_| self.can_edit_slide_text()) else {
             return ops;
         };
         let rev = self.expected_rev();
-        if let Some(shape) = self.selected_shape.filter(|_| self.can_edit_shape_text()) {
-            if let Some(text) = self.shape_text.commit(rev + 1) {
-                ops.push(SceneOp::Label {
-                    target: SceneTarget::Shape { slide, shape },
-                    rtl: Some(is_rtl_text(&text)),
-                    text,
-                });
-            }
+        if let Some(target) = self.text_target() {
+            ops.extend(self.shape_text.commit(TextPlace::On(target), rev + 1));
         }
-        if let Some(text) = self.notes.commit(rev + 1 + ops.len() as u32) {
-            ops.push(SceneOp::Notes { slide, text });
-        }
+        let rev_notes = rev + 1 + ops.len() as u32;
+        ops.extend(self.notes.commit(TextPlace::Notes(slide), rev_notes));
         if !ops.is_empty() {
             self.text_sent_rev = Some(rev + ops.len() as u32);
         }

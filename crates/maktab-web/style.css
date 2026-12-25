@@ -1672,18 +1672,6 @@ html[dir="rtl"] .icon-dir {
   flex-wrap: wrap;
 }
 
-.scene-text-input {
-  flex: 1 1 220px;
-  height: 32px;
-  padding-inline: 10px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-control);
-  background: var(--bg-card);
-  color: var(--ink-primary);
-  font-family: inherit;
-  font-size: 13px;
-}
-
 .scene-inspector-col {
   display: flex;
   flex-direction: column;
@@ -1770,6 +1758,45 @@ html[dir="rtl"] .icon-dir {
   border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
   border-radius: 6px;
   padding: 2px 4px;
+}
+
+/* Text is typed over the shape it belongs to; the page is drawn without it meanwhile. */
+.scene-text {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  line-height: 1.2;
+  font-family: Carlito, Calibri, "Noto Naskh Arabic", var(--font-ui, sans-serif);
+  outline: 1px dashed var(--accent-rosoom);
+}
+
+.slide-stage .scene-text {
+  outline-color: var(--accent-shara2e7);
+}
+
+.scene-text[hidden] {
+  display: none;
+}
+
+.scene-text textarea {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: inherit;
+  caret-color: currentColor;
+  font: inherit;
+  letter-spacing: normal;
+  overflow: hidden;
+  resize: none;
+  transition: none;
 }
 
 /* A slide keeps its own proportions, so what is drawn and the handles on it line up. */
@@ -2556,7 +2583,7 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 .selection-info { font-size: 13px; line-height: 1.8; color: var(--ink-secondary); white-space: pre-line; }
 #diagramBounds { min-height: 65px; }
 #rosoomLabelForm { flex-wrap: wrap; padding: 0; }
-#rosoomLabelApply { background: var(--accent-rosoom); color: #052530; }
+#rosoomEditText { background: var(--accent-rosoom); color: #052530; }
 #shapeTiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 #shapeTiles .icon-btn { height: 48px; width: 100%; }
 #shapeTiles svg { width: 28px; height: 28px; }
@@ -2576,7 +2603,6 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
     background: var(--bg-stage) radial-gradient(circle, #73879555 1px, transparent 1.2px) 0 0 / 18px 18px;
   }
 }
-#rosoomLabelInput { min-width: 0; }
 #rosoomPageBar { grid-area: 4 / 2; padding-inline: 10px; }
 .editor-view:has(#rosoomEditor) .engine-panel { grid-area: 3 / 2; min-width: 0; }
 .editor-view:has(#rosoomEditor) .editor-footer-bar { grid-area: 5 / 1 / 6 / -1; }
@@ -2689,7 +2715,6 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 #shara2e7SlideRail { grid-area: 3 / 1 / 5 / 2; }
 #shara2e7ShapesPanel { grid-area: 3 / 3; }
 #shara2e7ShapesPanel .scene-label-form { flex-wrap: nowrap; }
-#shara2e7ShapeText { min-width: 0; }
 #shara2e7NotesSection {
   grid-area: 4 / 2 / 5 / -1;
   display: flex;

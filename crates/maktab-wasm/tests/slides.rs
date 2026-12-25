@@ -7,8 +7,8 @@ use maktab_protocol::web::frame::{
     WEB_RELEASE,
 };
 use maktab_protocol::web::scene::{
-    DeckSummary, SceneDelta, SceneOp, SceneRect, SceneReply, SceneRequest, SceneTarget,
-    SlideLayout, SlideShapeKind,
+    text_sum, DeckSummary, SceneDelta, SceneOp, SceneRect, SceneReply, SceneRequest, SceneTarget,
+    SlideLayout, SlideShapeKind, TextPlace, TextStyle, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -635,4 +635,133 @@ fn large_deck_over_256k_notes_and_64k_single_slide_do_not_overflow_or_clip() {
     ));
     // Prior 40 KiB notes are still completely intact.
     assert_eq!(h_view.slide_detail(s0).notes, note_40k);
+}
+
+/// Replace `range` of `now` with `text`, as the shell does while the user types.
+fn typing(
+    place: TextPlace,
+    now: &str,
+    range: std::ops::Range<usize>,
+    text: &str,
+    join: bool,
+) -> SceneOp {
+    SceneOp::Type(TypedText {
+        place,
+        base: text_sum(now),
+        start: range.start as u32,
+        end: range.end as u32,
+        text: text.into(),
+        rtl: None,
+        join,
+    })
+}
+
+fn slide_pixels(h: &mut Shara2e7Harness, slide: u64, thumbnail: bool) -> Vec<u8> {
+    let (reply, payload) = h.send(
+        Request::Scene(SceneRequest::RenderSlide {
+            slide,
+            long_edge: if thumbnail { 192 } else { 640 },
+            thumbnail,
+        }),
+        None,
+    );
+    let Reply::Frame(meta) = reply else {
+        panic!("expected slide frame, got {reply:?}");
+    };
+    h.send(Request::Release(meta.lease), None);
+    match payload {
+        Payload::Bytes(bytes) => bytes,
+        _ => panic!("expected pixels"),
+    }
+}
+
+fn text_style(h: &mut Shara2e7Harness, target: Option<SceneTarget>) -> Option<TextStyle> {
+    match h
+        .send(Request::Scene(SceneRequest::EditText(target)), None)
+        .0
+    {
+        Reply::Scene(SceneReply::TextStyle(style)) => style,
+        other => panic!("expected TextStyle, got {other:?}"),
+    }
+}
+
+/// A new deck with a box that reads "Plan": the deck, its slide and the box.
+fn deck_with_text() -> (Shara2e7Harness, u64, u64) {
+    let mut h = Shara2e7Harness::ready();
+    h.send(Request::New { rtl: false }, None);
+    let slide = h.inspect().slides[0].id;
+    let added = h.apply(
+        1,
+        SceneOp::AddSlideShape {
+            slide,
+            kind: SlideShapeKind::RoundRect,
+            bounds: SceneRect::new(120.0, 120.0, 400.0, 160.0).unwrap(),
+            text: "Plan".into(),
+            rtl: false,
+        },
+    );
+    assert!(matches!(added, Reply::Applied { .. }));
+    let shape = h.slide_detail(slide).shapes.last().unwrap().id;
+    (h, slide, shape)
+}
+
+fn shape_text(h: &mut Shara2e7Harness, slide: u64) -> String {
+    h.slide_detail(slide).shapes.last().unwrap().text.clone()
+}
+
+#[test]
+fn typing_on_a_slide_is_one_undo_step_and_refuses_a_stale_text() {
+    let (mut h, slide, shape) = deck_with_text();
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    for (id, op) in [
+        (2, typing(on, "Plan", 4..4, " A", false)),
+        (3, typing(on, "Plan A", 6..6, "\nTwo", true)),
+        (4, typing(on, "Plan A\nTwo", 0..4, "Idea", true)),
+    ] {
+        assert!(matches!(h.apply(id, op), Reply::Applied { .. }));
+    }
+    assert_eq!(shape_text(&mut h, slide), "Idea A\nTwo");
+
+    // A change made to another text is refused, and changes nothing.
+    assert!(matches!(
+        h.apply(5, typing(on, "Plan", 0..4, "Lost", true)),
+        Reply::Failed {
+            code: WebErrorCode::Conflict,
+            ..
+        }
+    ));
+    assert_eq!(shape_text(&mut h, slide), "Idea A\nTwo");
+
+    assert!(matches!(h.apply(6, SceneOp::Undo), Reply::Applied { .. }));
+    assert_eq!(shape_text(&mut h, slide), "Plan", "one Undo, one visit");
+
+    // Notes are typed in the same way, and are a step of their own.
+    let notes = TextPlace::Notes(slide);
+    h.apply(7, typing(notes, "", 0..0, "Say", false));
+    h.apply(8, typing(notes, "Say", 3..3, " hello", true));
+    assert_eq!(h.slide_detail(slide).notes, "Say hello");
+    h.apply(9, SceneOp::Undo);
+    assert_eq!(h.slide_detail(slide).notes, "");
+    assert_eq!(shape_text(&mut h, slide), "Plan");
+}
+
+#[test]
+fn the_slide_is_drawn_without_the_text_the_caret_is_in() {
+    let (mut h, slide, shape) = deck_with_text();
+    let whole = slide_pixels(&mut h, slide, false);
+    let small = slide_pixels(&mut h, slide, true);
+    let target = SceneTarget::Shape { slide, shape };
+    let style = text_style(&mut h, Some(target)).expect("a style");
+    assert_eq!(style.target, target);
+    assert_eq!(
+        style.bounds,
+        SceneRect::new(120.0, 120.0, 400.0, 160.0).unwrap()
+    );
+    assert!(style.size() > 0.0 && !style.rtl);
+    assert_ne!(slide_pixels(&mut h, slide, false), whole);
+    assert_eq!(slide_pixels(&mut h, slide, true), small, "previews keep it");
+    assert_eq!(shape_text(&mut h, slide), "Plan", "it is only not drawn");
+
+    assert_eq!(text_style(&mut h, None), None);
+    assert_eq!(slide_pixels(&mut h, slide, false), whole);
 }

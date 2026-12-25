@@ -5,8 +5,11 @@
 //! No engine crates are linked here: this module operates purely on finite protocol
 //! coordinates and emits one revision-bound [`SceneOp`] on pointer release.
 
+use crate::graphemes::diff_edit;
+use crate::overlay::is_rtl_text;
 use maktab_protocol::web::scene::{
-    PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget,
+    text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget,
+    TextPlace, TextStyle, TypedText,
 };
 use maktab_protocol::web::WebErrorCode;
 
@@ -291,14 +294,26 @@ pub fn validate_page_bounds(rect: SceneRect, page_w: f32, page_h: f32) -> Result
     Ok(())
 }
 
-/// Text being typed in a side box, next to the text the document holds.
+/// Text being typed, next to the text the document holds.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TextDraft {
-    /// What the box shows.
+    /// What the user sees where they type.
     pub text: String,
     saved: String,
     /// Replies older than this revision still carry the text from before the commit.
     sent_rev: Option<u32>,
+    /// The caret is in the text, on the page.
+    pub open: bool,
+    /// How the engine draws the text. It is asked when the caret goes in.
+    pub style: Option<TextStyle>,
+    /// A word is being composed with an input method.
+    pub composing: bool,
+    /// All of the old text was replaced, so the direction follows the new one.
+    anew: bool,
+    /// The next edit belongs to the same typing as the last one.
+    joins: bool,
+    /// The document refused the text as it is.
+    held: bool,
 }
 
 impl TextDraft {
@@ -307,12 +322,63 @@ impl TextDraft {
         *self = Self {
             text: text.to_owned(),
             saved: text.to_owned(),
-            sent_rev: None,
+            ..Self::default()
         };
     }
 
     pub fn is_unsaved(&self) -> bool {
         self.text != self.saved
+    }
+
+    /// Put the caret in the text. `anew` when the first key replaces all of it.
+    pub fn open(&mut self, anew: bool) {
+        self.open = true;
+        self.joins = false;
+        self.anew = anew || !has_letters(&self.text);
+    }
+
+    /// The caret left the text. What is typed next is a new undo step.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.composing = false;
+        self.joins = false;
+    }
+
+    /// The text now reads `text`.
+    pub fn typed(&mut self, text: String) {
+        // Nothing of the old text is left: it is written anew.
+        self.anew |= !has_letters(&text)
+            || diff_edit(&self.text, &text, 0)
+                .is_some_and(|edit| edit.start == 0 && edit.end as usize == self.text.len());
+        self.held = false;
+        self.text = text;
+    }
+
+    /// Something typed is waiting to be sent, and may be sent without being asked to:
+    /// a word still being composed and a text that was refused stay here.
+    pub fn is_waiting(&self) -> bool {
+        self.is_unsaved() && !self.composing && !self.held
+    }
+
+    /// The document has no room for the text. It stays here until it is shortened.
+    pub fn hold_if_long(&mut self, place: TextPlace) -> bool {
+        let long = self.is_unsaved() && self.text.len() > place.max_bytes();
+        if long {
+            self.held = true;
+        }
+        long
+    }
+
+    /// The direction of a text written anew. An old text keeps its own.
+    fn new_rtl(&self) -> Option<bool> {
+        (self.anew && has_letters(&self.text)).then(|| is_rtl_text(&self.text))
+    }
+
+    /// The direction the text will have on the page.
+    pub fn is_rtl(&self) -> bool {
+        self.new_rtl()
+            .or(self.style.map(|style| style.rtl))
+            .unwrap_or_else(|| is_rtl_text(&self.text))
     }
 
     /// The document at `rev` holds `text` for the item that is still selected. The box
@@ -330,21 +396,34 @@ impl TextDraft {
         }
     }
 
-    /// Take the typed text to send it. `rev` is the revision the edit will produce.
-    pub fn commit(&mut self, rev: u32) -> Option<String> {
-        if !self.is_unsaved() {
-            return None;
-        }
+    /// Take what was typed to send it: only what changed since the last time. `rev` is
+    /// the revision the edit will produce.
+    pub fn commit(&mut self, place: TextPlace, rev: u32) -> Option<SceneOp> {
+        let edit = diff_edit(&self.saved, &self.text, 0)?;
+        let op = SceneOp::Type(TypedText {
+            place,
+            base: text_sum(&self.saved),
+            start: edit.start,
+            end: edit.end,
+            text: edit.text,
+            rtl: self.new_rtl(),
+            join: std::mem::replace(&mut self.joins, true),
+        });
         self.saved.clone_from(&self.text);
         self.sent_rev = Some(rev);
-        Some(self.text.clone())
+        Some(op)
     }
 
     /// The edit was refused: the box keeps the typed text, still unsaved.
     pub fn refused(&mut self, document_text: &str) {
         self.saved = document_text.to_owned();
         self.sent_rev = None;
+        self.held = self.is_unsaved();
     }
+}
+
+fn has_letters(text: &str) -> bool {
+    text.chars().any(char::is_alphabetic)
 }
 
 /// Distance in CSS pixels a pointer travels before a press becomes a drag, so a

@@ -12,10 +12,11 @@ use crate::rosoom::outline::{
     KEYBOARD_RESIZE_PX, KEYBOARD_ROTATE_DEG,
 };
 use crate::rosoom::tools::{
-    build_connect_op, can_export_single_page_svg, create_node_op, hit_test_page_node,
+    build_connect_op, can_export_single_page_svg, create_node_op, hit_test_page_edge,
+    hit_test_page_node,
 };
 use crate::rosoom::RosoomEditorState;
-use crate::scene::{DragInput, Gesture, ResizeHandle, SnapGuide, DRAG_THRESHOLD_PX};
+use crate::scene::{DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
     add_shape_on_slide, add_slide_after, delete_slide_if_allowed, hit_test_slide_shape,
@@ -28,7 +29,7 @@ use leptos::html::Div;
 use leptos::prelude::*;
 use maktab_protocol::web::scene::{
     DiagramNodeKind, PortRef, PresentState, SceneFallbackReason, SceneOp, ScenePoint, ScenePort,
-    SceneRect, SceneTarget, SlideLayout, SlideShapeKind,
+    SceneRect, SceneTarget, SlideLayout, SlideShapeKind, TextSide, TextStyle,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::cell::RefCell;
@@ -36,8 +37,8 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{
-    Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlElement, HtmlInputElement,
-    HtmlTextAreaElement, PointerEvent,
+    Document, Element, Event, EventTarget, HtmlCanvasElement, HtmlElement, HtmlTextAreaElement,
+    KeyboardEvent, MouseEvent, PointerEvent,
 };
 
 /// Local UI callback wrapper safe inside Leptos `<Show>` closures.
@@ -166,6 +167,48 @@ pub(crate) fn dress(anchor: &Element, icon: &str, name: &str) {
     }
 }
 
+/// Report what is typed into `area`. A word still being composed is part of the text,
+/// but it is not sent before it is finished.
+fn on_typing(
+    bag: &mut Listeners,
+    area: &Element,
+    change: impl Fn(&dyn Fn(&mut TextDraft)) + Copy + 'static,
+    commit: LocalCb<bool>,
+) {
+    for name in ["compositionstart", "compositionend", "input"] {
+        bag.on(area, name, move |ev| {
+            let Some(area) = ev
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlTextAreaElement>().ok())
+            else {
+                return;
+            };
+            let text = area.value();
+            change(&|draft| {
+                if name != "input" {
+                    draft.composing = name == "compositionstart";
+                }
+                draft.typed(text.clone());
+            });
+            commit.with_value(|f| f(false));
+        });
+    }
+}
+
+/// F2 on an entry of a list of shapes: select the shape, then type in it.
+fn on_f2(bag: &mut Listeners, entry: &Element, edit: impl Fn() + 'static) {
+    attr(entry, "aria-keyshortcuts", "F2");
+    bag.on(entry, "keydown", move |ev| {
+        if ev
+            .dyn_ref::<KeyboardEvent>()
+            .is_some_and(|k| k.key() == "F2")
+        {
+            ev.prevent_default();
+            edit();
+        }
+    });
+}
+
 fn dress_all(d: &Document, items: &[(&str, &str, &str)]) {
     for (id, icon, name) in items {
         if let Some(el) = d.get_element_by_id(id) {
@@ -285,7 +328,7 @@ fn mk_banner(d: &Document, class: &str, id: &str, role: &str) -> (Element, Eleme
     (wrap, span)
 }
 
-/// Rosoom diagram editor toolbar, warnings, Arabic IME label editor, and focusable outline.
+/// Rosoom diagram editor toolbar, warnings, and focusable outline.
 #[component]
 pub fn RosoomEditorView(
     rosoom: RwSignal<RosoomEditorState>,
@@ -294,13 +337,12 @@ pub fn RosoomEditorView(
     on_op: LocalCb<SceneOp>,
     on_select: LocalCb<Option<SceneTarget>>,
     on_select_page: LocalRetCb<u32, bool>,
-    on_commit_text: LocalVoidCb,
+    on_edit_text: LocalVoidCb,
     on_export: LocalCb<LocalFormat>,
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
     let static_listeners = StoredValue::new_local(Listeners::default());
     let list_listeners = StoredValue::new_local(Listeners::default());
-    let label_composing = RwSignal::new(false);
 
     on_cleanup(move || {
         static_listeners.update_value(Listeners::clear);
@@ -324,7 +366,6 @@ pub fn RosoomEditorView(
             emit_op(op);
         }
     };
-    let apply_label = move || on_commit_text.with_value(|f| f());
     let nudge = move |dx: f32, dy: f32| {
         let op = rosoom.with_untracked(|st| {
             let page = st.active_page_summary()?;
@@ -506,42 +547,10 @@ pub fn RosoomEditorView(
                 let _ = aside.append_child(&olist);
                 let _ = body.append_child(&aside);
 
-                let form = mk(&d, "form", "scene-label-form", "rosoomLabelForm");
-                bag.on(&form, "submit", move |ev| {
-                    ev.prevent_default();
-                    if !label_composing.get_untracked() {
-                        apply_label();
-                    }
+                let form = mk(&d, "div", "scene-label-form", "rosoomLabelForm");
+                icon_btn(&d, bag, &form, BTN_PRI, "rosoomEditText", move || {
+                    on_edit_text.with_value(|f| f())
                 });
-                let inp = mk(&d, "input", "scene-text-input", "rosoomLabelInput");
-                attr(&inp, "type", "text");
-                attr(&inp, "dir", "auto");
-                attr(&inp, "autocomplete", "off");
-                attr(&inp, "spellcheck", "false");
-                bag.on(&inp, "compositionstart", move |_| label_composing.set(true));
-                bag.on(&inp, "compositionend", move |ev| {
-                    label_composing.set(false);
-                    if let Some(el) = ev
-                        .target()
-                        .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
-                    {
-                        let val = el.value();
-                        rosoom.update(|st| st.label.text = val);
-                    }
-                });
-                bag.on(&inp, "input", move |ev| {
-                    if let Some(el) = ev
-                        .target()
-                        .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
-                    {
-                        let val = el.value();
-                        rosoom.update(|st| st.label.text = val);
-                    }
-                });
-                let _ = form.append_child(&inp);
-                // A submit button already sends the form; its own click does nothing more.
-                let b_apply = icon_btn(&d, bag, &form, BTN_PRI, "rosoomLabelApply", || {});
-                attr(&b_apply, "type", "submit");
                 let panel = mk(&d, "aside", "inspector", "diagramProperties");
                 attr(&panel, "aria-labelledby", "propTitle");
                 let _ = panel.append_child(&mk(&d, "h3", "panel-title", "propTitle"));
@@ -664,10 +673,6 @@ pub fn RosoomEditorView(
             if let Some(el) = by_id("rosoomOutlineTitle") {
                 set_text(&el, &s.rosoom_outline_label);
             }
-            if let Some(el) = by_id("rosoomLabelInput") {
-                attr(&el, "placeholder", &s.rosoom_label_placeholder);
-                attr(&el, "aria-label", &s.rosoom_label_placeholder);
-            }
             dress_all(
                 &d,
                 &[
@@ -697,7 +702,7 @@ pub fn RosoomEditorView(
                     ("rosoomUndo", icons::UNDO, &s.pdf_undo),
                     ("rosoomRedo", icons::REDO, &s.pdf_redo),
                     ("rosoomExportSvg", icons::PICTURE, &s.rosoom_export_svg),
-                    ("rosoomLabelApply", icons::CHECK, &s.rosoom_label_apply),
+                    ("rosoomEditText", icons::EDIT, &s.scene_edit_text),
                     ("rosoomZoomIn", icons::ZOOM_IN, &s.rosoom_zoom_in),
                     ("rosoomZoomOut", icons::ZOOM_OUT, &s.rosoom_zoom_out),
                     ("rosoomFitPage", icons::FIT_PAGE, &s.rosoom_fit_page),
@@ -834,12 +839,7 @@ pub fn RosoomEditorView(
                     set_flag(&el, "disabled", !has_node);
                 }
             }
-            for id in [
-                "rosoomBringFront",
-                "rosoomSendBack",
-                "rosoomLabelInput",
-                "rosoomLabelApply",
-            ] {
+            for id in ["rosoomBringFront", "rosoomSendBack", "rosoomEditText"] {
                 if let Some(el) = by_id(id) {
                     set_flag(&el, "disabled", !has_sel);
                 }
@@ -857,14 +857,6 @@ pub fn RosoomEditorView(
             if let Some(el) = by_id("rosoomExportSvg") {
                 set_flag(&el, "disabled", !can_svg);
             }
-            if let Some(inp) =
-                by_id("rosoomLabelInput").and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
-            {
-                if inp.value() != st.label.text {
-                    inp.set_value(&st.label.text);
-                }
-            }
-
             let mut items = st
                 .active_page_summary()
                 .map(build_outline)
@@ -976,6 +968,10 @@ pub fn RosoomEditorView(
                                     on_select.with_value(|f| f(Some(target)));
                                 },
                             );
+                            on_f2(bag, &b, move || {
+                                on_select.with_value(|f| f(Some(target)));
+                                on_edit_text.with_value(|f| f());
+                            });
                             attr(&b, "aria-pressed", &is_sel.to_string());
                             let bdi = mk(&d, "bdi", "", "");
                             attr(&bdi, "dir", dir);
@@ -994,7 +990,7 @@ pub fn RosoomEditorView(
 }
 
 /// Shara2e7 presentation editor: view/edit mode toggle, slide sorter with thumbnails,
-/// shape controls, Arabic IME shape text, private speaker notes, and Present button.
+/// shape controls, private speaker notes, and Present button.
 #[component]
 pub fn Shara2e7EditorView(
     deck: RwSignal<Shara2e7EditorState>,
@@ -1004,7 +1000,8 @@ pub fn Shara2e7EditorView(
     on_previews: LocalCb<Vec<u64>>,
     on_select_slide: LocalCb<u64>,
     on_select_shape: LocalCb<u64>,
-    on_commit_text: LocalVoidCb,
+    on_edit_text: LocalVoidCb,
+    on_commit_text: LocalCb<bool>,
     on_save: LocalVoidCb,
     can_save: Signal<bool>,
     on_start_present: LocalVoidCb,
@@ -1014,8 +1011,6 @@ pub fn Shara2e7EditorView(
     let dragging = StoredValue::new_local(None::<u64>);
     let slide_listeners = StoredValue::new_local(Listeners::default());
     let shape_listeners = StoredValue::new_local(Listeners::default());
-    let shape_composing = RwSignal::new(false);
-    let notes_composing = RwSignal::new(false);
 
     on_cleanup(move || {
         static_listeners.update_value(Listeners::clear);
@@ -1248,46 +1243,9 @@ pub fn Shara2e7EditorView(
                 let sh_list = mk(&d, "ul", "pdf-organizer-list", "shara2e7ShapeList");
                 attr(&sh_list, "role", "list");
                 let sh_form = mk(&d, "div", "scene-label-form", "");
-                let sh_inp = mk(&d, "input", "scene-text-input", "shara2e7ShapeText");
-                attr(&sh_inp, "type", "text");
-                attr(&sh_inp, "dir", "auto");
-                attr(&sh_inp, "autocomplete", "off");
-                attr(&sh_inp, "spellcheck", "false");
-                bag.on(&sh_inp, "compositionstart", move |_| {
-                    shape_composing.set(true)
+                icon_btn(&d, bag, &sh_form, BTN_PRI, "shara2e7EditText", move || {
+                    on_edit_text.with_value(|f| f())
                 });
-                bag.on(&sh_inp, "compositionend", move |ev| {
-                    shape_composing.set(false);
-                    if let Some(el) = ev
-                        .target()
-                        .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
-                    {
-                        let val = el.value();
-                        deck.update(|st| st.shape_text.text = val);
-                    }
-                });
-                bag.on(&sh_inp, "input", move |ev| {
-                    if let Some(el) = ev
-                        .target()
-                        .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
-                    {
-                        let val = el.value();
-                        deck.update(|st| st.shape_text.text = val);
-                    }
-                });
-                let _ = sh_form.append_child(&sh_inp);
-                icon_btn(
-                    &d,
-                    bag,
-                    &sh_form,
-                    BTN_PRI,
-                    "shara2e7ShapeApply",
-                    move || {
-                        if !shape_composing.get_untracked() {
-                            on_commit_text.with_value(|f| f());
-                        }
-                    },
-                );
                 let _ = shp.append_child(&sh_title);
                 let _ = shp.append_child(&mk(&d, "div", "selection-info", "slideSelection"));
                 let _ = shp.append_child(&sh_form);
@@ -1308,33 +1266,18 @@ pub fn Shara2e7EditorView(
                 let nta = mk(&d, "textarea", "scene-notes-textarea", "shara2e7NotesInput");
                 attr(&nta, "dir", "auto");
                 attr(&nta, "rows", "3");
-                bag.on(&nta, "compositionstart", move |_| notes_composing.set(true));
-                bag.on(&nta, "compositionend", move |ev| {
-                    notes_composing.set(false);
-                    if let Some(el) = ev
-                        .target()
-                        .and_then(|t| t.dyn_into::<HtmlTextAreaElement>().ok())
-                    {
-                        let val = el.value();
-                        deck.update(|st| st.notes.text = val);
-                    }
-                });
-                bag.on(&nta, "input", move |ev| {
-                    if let Some(el) = ev
-                        .target()
-                        .and_then(|t| t.dyn_into::<HtmlTextAreaElement>().ok())
-                    {
-                        let val = el.value();
-                        deck.update(|st| st.notes.text = val);
-                    }
+                on_typing(
+                    bag,
+                    &nta,
+                    move |change| deck.update(|st| change(&mut st.notes)),
+                    on_commit_text,
+                );
+                bag.on(&nta, "blur", move |_| {
+                    on_commit_text.with_value(|f| f(true));
+                    deck.update(|st| st.notes.close());
                 });
                 let _ = nsec.append_child(&nlbl);
                 let _ = nsec.append_child(&nta);
-                icon_btn(&d, bag, &nsec, BTN_SEC, "shara2e7NotesApply", move || {
-                    if !notes_composing.get_untracked() {
-                        on_commit_text.with_value(|f| f());
-                    }
-                });
                 let _ = col.append_child(&nsec);
                 let _ = grid.append_child(&col);
                 let _ = sec.append_child(&grid);
@@ -1369,10 +1312,6 @@ pub fn Shara2e7EditorView(
             }
             if let Some(el) = by_id("slideObjectsTitle") {
                 set_text(&el, &s.shara2e7_shapes_label);
-            }
-            if let Some(el) = by_id("shara2e7ShapeText") {
-                attr(&el, "aria-label", &s.shara2e7_shape_text_label);
-                attr(&el, "placeholder", &s.shara2e7_shape_text_placeholder);
             }
             if let Some(el) = by_id("shara2e7NotesLabel") {
                 set_text(&el, &s.presenter_notes);
@@ -1432,8 +1371,7 @@ pub fn Shara2e7EditorView(
                     ("shara2e7DeleteShape", icons::DELETE, &s.rosoom_delete),
                     ("shara2e7Undo", icons::UNDO, &s.pdf_undo),
                     ("shara2e7Redo", icons::REDO, &s.pdf_redo),
-                    ("shara2e7ShapeApply", icons::CHECK, &s.shara2e7_shape_apply),
-                    ("shara2e7NotesApply", icons::CHECK, &s.rosoom_label_apply),
+                    ("shara2e7EditText", icons::EDIT, &s.scene_edit_text),
                 ],
             );
         });
@@ -1555,15 +1493,11 @@ pub fn Shara2e7EditorView(
                     set_flag(&el, "disabled", !has_shape);
                 }
             }
-            for id in ["shara2e7ShapeText", "shara2e7ShapeApply"] {
-                if let Some(el) = by_id(id) {
-                    set_flag(&el, "disabled", !can_text);
-                }
+            if let Some(el) = by_id("shara2e7EditText") {
+                set_flag(&el, "disabled", !can_text);
             }
-            for id in ["shara2e7NotesInput", "shara2e7NotesApply"] {
-                if let Some(el) = by_id(id) {
-                    set_flag(&el, "disabled", !can_notes);
-                }
+            if let Some(el) = by_id("shara2e7NotesInput") {
+                set_flag(&el, "disabled", !can_notes);
             }
             if let Some(el) = by_id("shara2e7Undo") {
                 set_flag(&el, "disabled", !can_undo);
@@ -1572,13 +1506,6 @@ pub fn Shara2e7EditorView(
                 set_flag(&el, "disabled", !can_redo);
             }
 
-            if let Some(inp) =
-                by_id("shara2e7ShapeText").and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
-            {
-                if inp.value() != st.shape_text.text {
-                    inp.set_value(&st.shape_text.text);
-                }
-            }
             if let Some(ta) =
                 by_id("shara2e7NotesInput").and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok())
             {
@@ -1836,6 +1763,10 @@ pub fn Shara2e7EditorView(
                                     on_select_shape.with_value(|f| f(sid));
                                 },
                             );
+                            on_f2(bag, &b, move || {
+                                on_select_shape.with_value(|f| f(sid));
+                                on_edit_text.with_value(|f| f());
+                            });
                             attr(&b, "aria-pressed", &is_sel.to_string());
                             let bdi = mk(&d, "bdi", "", "");
                             attr(&bdi, "dir", dir);
@@ -2321,11 +2252,124 @@ pub struct SceneSurface {
     pub is_shara2e7: RwSignal<bool>,
     pub rosoom: RwSignal<RosoomEditorState>,
     pub deck: RwSignal<Shara2e7EditorState>,
+    /// Send what was typed: `true` now, `false` when it is its turn.
+    pub commit: LocalCb<bool>,
+    /// The finger that is down is on the shape that was already selected.
+    pub tapped: StoredValue<bool>,
+}
+
+/// The field over a shape or connector in which its text is typed.
+const TEXT_ID: &str = "sceneText";
+/// How far from the line of a connector a double-click still means it, in CSS pixels.
+const EDGE_REACH_PX: f32 = 12.0;
+
+fn text_area() -> Option<HtmlTextAreaElement> {
+    doc()?.get_element_by_id(TEXT_ID)?.dyn_into().ok()
+}
+
+/// The event happened in the text being typed, which looks after itself.
+pub fn is_in_scene_text(ev: &Event) -> bool {
+    ev.target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .and_then(|el| el.closest(".scene-text").ok().flatten())
+        .is_some()
 }
 
 impl SceneSurface {
+    fn change_text(&self, change: &dyn Fn(&mut TextDraft)) {
+        if self.is_rosoom.get_untracked() {
+            self.rosoom.update(|st| change(&mut st.label));
+        } else {
+            self.deck.update(|st| change(&mut st.shape_text));
+        }
+    }
+
+    /// Put the caret in the text of the selected shape or connector, on the page. With
+    /// `replace` the next key takes the place of the old text. The focus moves before
+    /// this returns, so the key that asked for it is typed here too.
+    pub fn edit_text(&self, replace: bool) -> bool {
+        let can = if self.is_rosoom.get_untracked() {
+            self.rosoom.with_untracked(|st| st.text_target().is_some())
+        } else {
+            self.is_shara2e7.get_untracked()
+                && self.deck.with_untracked(|st| {
+                    !st.presenter.is_presenting() && st.text_target().is_some()
+                })
+        };
+        let Some(area) = text_area().filter(|_| can) else {
+            return false;
+        };
+        self.change_text(&|draft| {
+            if !draft.open {
+                draft.open(replace);
+            }
+        });
+        let text = if self.is_rosoom.get_untracked() {
+            self.rosoom.with_untracked(|st| st.label.text.clone())
+        } else {
+            self.deck.with_untracked(|st| st.shape_text.text.clone())
+        };
+        if let Some(frame) = area.parent_element() {
+            set_flag(&frame, "hidden", false);
+        }
+        if area.value() != text {
+            area.set_value(&text);
+        }
+        focus_in_place(&area);
+        let end = text.encode_utf16().count() as u32;
+        let _ = area.set_selection_range(if replace { 0 } else { end }, end);
+        true
+    }
+
+    /// The caret left the text: what was typed is kept. When only the window lost the
+    /// focus, the caret comes back with it.
+    fn leave_text(&self) {
+        self.commit.with_value(|f| f(true));
+        if doc().is_some_and(|d| d.has_focus().unwrap_or(true)) {
+            self.change_text(&TextDraft::close);
+        }
+    }
+
+    /// Double-click: type in the shape or connector under the pointer.
+    pub fn edit_at(&self, ev: &MouseEvent, save_text: impl Fn() -> bool) {
+        let Some((point, scale)) = self.locate(ev) else {
+            return;
+        };
+        if self.is_rosoom.get_untracked() {
+            let hit = self.rosoom.with_untracked(|st| {
+                let list = st.active_page_summary().filter(|_| st.can_edit())?;
+                let page = list.index;
+                hit_test_page_node(list, point)
+                    .map(|node| SceneTarget::Node { page, node })
+                    .or_else(|| {
+                        hit_test_page_edge(list, point, EDGE_REACH_PX * scale)
+                            .map(|edge| SceneTarget::Edge { page, edge })
+                    })
+            });
+            if hit.is_none() || !save_text() {
+                return;
+            }
+            self.rosoom.update(|st| st.select(hit));
+        } else if self.is_shara2e7.get_untracked() {
+            let hit = self.deck.with_untracked(|st| {
+                let detail = st
+                    .active_slide_detail()
+                    .filter(|_| st.can_edit_slide_text())?;
+                hit_test_slide_shape(detail, point)
+            });
+            if hit.is_none() || !save_text() {
+                return;
+            }
+            self.deck.update(|st| st.select_shape(hit));
+        } else {
+            return;
+        }
+        ev.prevent_default();
+        self.edit_text(false);
+    }
+
     /// Where `ev` is on the page, and how many page units one CSS pixel covers.
-    fn locate(&self, ev: &PointerEvent) -> Option<(ScenePoint, f32)> {
+    fn locate(&self, ev: &MouseEvent) -> Option<(ScenePoint, f32)> {
         let rect = scene_canvas()?.get_bounding_client_rect();
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return None;
@@ -2379,6 +2423,7 @@ impl SceneSurface {
             let Some(target) = hit else { return };
             ev.prevent_default();
             let same = self.rosoom.with_untracked(|st| st.selected == Some(target));
+            self.tapped.set_value(same && ev.pointer_type() == "touch");
             if same || save_text() {
                 self.rosoom.update(|st| {
                     let _ = st.begin_drag(target, point, id);
@@ -2396,6 +2441,7 @@ impl SceneSurface {
             let same = self
                 .deck
                 .with_untracked(|st| st.selected_shape == Some(shape));
+            self.tapped.set_value(same && ev.pointer_type() == "touch");
             if same || save_text() {
                 self.deck.update(|st| {
                     let _ = st.begin_drag(slide, shape, point, id);
@@ -2472,16 +2518,20 @@ impl SceneSurface {
         }
     }
 
-    /// The pointer that started the drag was released: the edit to send, if any.
+    /// The pointer that started the drag was released: the edit to send, if any. A tap
+    /// on the selected shape opens its text, as there is no F2 on a phone.
     pub fn release(&self, ev: &PointerEvent) -> Option<SceneOp> {
-        if !self.gesture().is_some_and(|g| g.follows(ev.pointer_id())) {
-            return None;
-        }
+        let gesture = self.gesture().filter(|g| g.follows(ev.pointer_id()))?;
+        let tapped = self.tapped.get_value() && !gesture.started;
+        self.tapped.set_value(false);
         let op = if self.is_rosoom.get_untracked() {
             self.rosoom.try_update(RosoomEditorState::finish_drag)
         } else {
             self.deck.try_update(Shara2e7EditorState::finish_drag)
         };
+        if tapped {
+            self.edit_text(false);
+        }
         op.and_then(Result::ok).flatten()
     }
 
@@ -2503,16 +2553,20 @@ impl SceneSurface {
 /// Arrow keys move the selected shape once its page has the focus. The page must not
 /// scroll away under the pointer.
 fn focus_stage() {
-    let Some(stage) = doc().and_then(|d| d.get_element_by_id("pdfViewport")) else {
-        return;
-    };
+    if let Some(stage) = doc().and_then(|d| d.get_element_by_id("pdfViewport")) {
+        focus_in_place(&stage);
+    }
+}
+
+/// Give `el` the focus without scrolling the page to it.
+fn focus_in_place(el: &Element) {
     let options = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&options, &"preventScroll".into(), &true.into());
-    if let Some(focus) = js_sys::Reflect::get(&stage, &"focus".into())
+    if let Some(focus) = js_sys::Reflect::get(el, &"focus".into())
         .ok()
         .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
     {
-        let _ = focus.call1(&stage, &options);
+        let _ = focus.call1(el, &options);
     }
 }
 
@@ -2823,7 +2877,192 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
         sync_attached(&host_el, &ghost_ov, delta.is_some());
     });
 
+    // The text being typed, over the shape or connector it belongs to.
+    let resized = RwSignal::new(());
+    let resize = window_event_listener(leptos::ev::resize, move |_| resized.set(()));
+    on_cleanup(move || resize.remove());
+    Effect::new(move |_| {
+        let Some(host) = host_ref.get() else { return };
+        let area = text_area().unwrap_or_else(|| {
+            let d = doc().expect("document");
+            let frame = mk(&d, "div", "scene-text", "");
+            set_flag(&frame, "hidden", true);
+            let area = mk(&d, "textarea", "", TEXT_ID);
+            for (name, value) in [
+                ("rows", "1"),
+                ("autocomplete", "off"),
+                ("spellcheck", "false"),
+            ] {
+                attr(&area, name, value);
+            }
+            let _ = frame.append_child(&area);
+            listeners.update_value(|bag| surface.listen(bag, &frame, &area));
+            let _ = host.append_child(&frame);
+            area.unchecked_into()
+        });
+        resized.track();
+        let is_rosoom = surface.is_rosoom.get();
+        strings.with(|s| {
+            attr(
+                &area,
+                "aria-label",
+                if is_rosoom {
+                    &s.rosoom_label_placeholder
+                } else {
+                    &s.shara2e7_shape_text_label
+                },
+            );
+        });
+        // Read first, change the page after: hiding a field makes it lose the focus,
+        // and that changes the text state again.
+        let shown = if is_rosoom {
+            surface.rosoom.with(|st| {
+                TextShown::new(&st.label, |rect| {
+                    Some((st.transform.rect_to_screen(rect).ok()?, st.transform.zoom))
+                })
+            })
+        } else {
+            surface.deck.with(|st| {
+                TextShown::new(&st.shape_text, |rect| {
+                    let k = canvas_size().0 / slide_size(st).0;
+                    let rect =
+                        SceneRect::new(rect.x() * k, rect.y() * k, rect.w() * k, rect.h() * k);
+                    Some((rect.ok()?, k))
+                })
+            })
+        };
+        let Some(frame) = area.parent_element() else {
+            return;
+        };
+        set_flag(&frame, "hidden", shown.is_none());
+        if let Some(shown) = shown {
+            shown.show(&frame, &area);
+        }
+    });
+
     view! { <div class="scene-canvas-overlays" node_ref=host_ref></div> }
+}
+
+impl SceneSurface {
+    /// Keys, clicks and typing in the text on the page.
+    fn listen(self, bag: &mut Listeners, frame: &Element, area: &Element) {
+        on_typing(
+            bag,
+            area,
+            move |change| self.change_text(change),
+            self.commit,
+        );
+        bag.on(area, "blur", move |_| self.leave_text());
+        bag.on(area, "keydown", move |ev| {
+            let Some(k) = ev.dyn_ref::<KeyboardEvent>() else {
+                return;
+            };
+            // Keys of an input method belong to the word being composed.
+            if k.is_composing() || k.key_code() == 229 {
+                return;
+            }
+            // A label is finished with Enter, and Shift+Enter starts a line in it. On a
+            // slide Enter starts a paragraph.
+            let done = match k.key().as_str() {
+                "Escape" => true,
+                "Enter" => self.is_rosoom.get_untracked() && !k.shift_key(),
+                _ => false,
+            };
+            if done {
+                ev.prevent_default();
+                focus_stage();
+            }
+        });
+        // A press beside the letters, but on the shape, keeps the caret in the text.
+        bag.on(frame, "mousedown", |ev| {
+            let on_text = ev
+                .target()
+                .is_some_and(|t| t.dyn_ref::<HtmlTextAreaElement>().is_some());
+            if !on_text {
+                ev.prevent_default();
+            }
+        });
+    }
+}
+
+/// The text being typed as the page shows it.
+struct TextShown {
+    /// `None` while a word is composed: the input method owns the field then.
+    text: Option<String>,
+    rtl: bool,
+    /// Style, box on the screen, and screen pixels per page unit, once they are known.
+    placed: Option<(TextStyle, SceneRect, f32)>,
+}
+
+impl TextShown {
+    fn new(
+        draft: &TextDraft,
+        to_screen: impl Fn(SceneRect) -> Option<(SceneRect, f32)>,
+    ) -> Option<Self> {
+        draft.open.then(|| Self {
+            text: (!draft.composing).then(|| draft.text.clone()),
+            rtl: draft.is_rtl(),
+            placed: draft.style.and_then(|style| {
+                let (rect, k) = to_screen(style.bounds)?;
+                Some((style, rect, k))
+            }),
+        })
+    }
+
+    fn show(self, frame: &Element, area: &HtmlTextAreaElement) {
+        if let Some(text) = self.text.filter(|text| area.value() != *text) {
+            area.set_value(&text);
+        }
+        attr(area, "dir", if self.rtl { "rtl" } else { "ltr" });
+        // Until the engine says how the text looks, the page still shows it.
+        set_css(
+            frame,
+            "opacity",
+            if self.placed.is_some() { "1" } else { "0" },
+        );
+        let Some((style, rect, k)) = self.placed else {
+            return;
+        };
+        let [r, g, b, a] = style.color;
+        // Text written in the other direction starts at the other side.
+        let side = match (style.side, self.rtl != style.rtl) {
+            (TextSide::Left, false) | (TextSide::Right, true) => "left",
+            (TextSide::Right, false) | (TextSide::Left, true) => "right",
+            (TextSide::Center, _) => "center",
+            (TextSide::Justify, _) => "justify",
+        };
+        let pick = |on: bool, value: &'static str| if on { value } else { "" };
+        for (prop, value) in [
+            ("left", format!("{:.1}px", rect.x())),
+            ("top", format!("{:.1}px", rect.y())),
+            ("width", format!("{:.1}px", rect.w())),
+            ("height", format!("{:.1}px", rect.h())),
+            (
+                "transform",
+                format!("rotate({:.2}deg)", style.angle.degrees()),
+            ),
+            (
+                "padding",
+                format!("{:.1}px {:.1}px", style.inset.y() * k, style.inset.x() * k),
+            ),
+            ("font-size", format!("{:.2}px", style.size() * k)),
+            (
+                "color",
+                format!("rgba({r},{g},{b},{:.2})", f32::from(a) / 255.0),
+            ),
+            ("align-items", pick(style.middle, "center").to_owned()),
+            ("line-height", pick(style.middle, "1.3").to_owned()),
+            ("font-weight", pick(style.bold, "700").to_owned()),
+            ("font-style", pick(style.italic, "italic").to_owned()),
+        ] {
+            set_css(frame, prop, &value);
+        }
+        set_css(area, "text-align", side);
+        set_css(area, "text-decoration", pick(style.underline, "underline"));
+        // As tall as its lines.
+        set_css(area, "height", "0");
+        set_css(area, "height", &format!("{}px", area.scroll_height()));
+    }
 }
 
 fn ghost_rect(gesture: Option<Gesture>) -> Option<SceneRect> {

@@ -31,7 +31,7 @@ use maktab_protocol::web::pdf::{
 };
 use maktab_protocol::web::scene::{
     AudienceEvent, AudienceNavIntent, DeckSummary, DiagramSummary, SceneOp, ScenePoint,
-    SceneTarget, SlideDetail,
+    SceneTarget, SlideDetail, TextStyle,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridPatch, GridViewport, SheetId,
@@ -156,6 +156,8 @@ pub enum SceneHostEvent {
     /// The document opened, but the editing tools could not load for it.
     InspectFailed(WebErrorCode),
     Hit(Option<SceneTarget>),
+    /// How the text the caret is in is drawn, or that it is not there any more.
+    TextStyle(Option<TextStyle>),
     SlideFrame {
         slide: u64,
         thumbnail: bool,
@@ -876,6 +878,12 @@ impl EngineHost {
     /// Fetch full untruncated notes and shape text for a single Shara2e7 slide.
     pub fn scene_slide_detail(&self, slide: u64) {
         let actions = self.with_supervisor(|supervisor| supervisor.scene_slide_detail(slide));
+        self.run(actions, None);
+    }
+
+    /// Tell the worker which text the caret is in.
+    pub fn scene_edit_text(&self, target: Option<SceneTarget>) {
+        let actions = self.with_supervisor(|supervisor| supervisor.scene_edit_text(target));
         self.run(actions, None);
     }
 
@@ -1827,6 +1835,9 @@ impl EngineHost {
                 }
                 HostAction::SceneHit(target) => {
                     self.emit_scene(SceneHostEvent::Hit(target));
+                }
+                HostAction::SceneTextStyle(style) => {
+                    self.emit_scene(SceneHostEvent::TextStyle(style));
                 }
                 HostAction::DrawSlideFrame {
                     slide,

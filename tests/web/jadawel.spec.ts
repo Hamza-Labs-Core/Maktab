@@ -537,6 +537,14 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.waitForFunction(() => document.querySelector("#grid-cell-r2-c0")?.textContent === "saved last");
       assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "3");
 
+      // Typing shows in the cell itself, and a click elsewhere keeps it, without Enter.
+      await goTo(page, "A4");
+      await page.keyboard.type("clicked away");
+      await page.locator("#sheetInlineEditorWrap.open").waitFor();
+      assert.equal(await page.locator("#sheetInlineEditor").inputValue(), "clicked away");
+      await page.locator("#engineCanvas").click({ position: { x: 420, y: 240 } });
+      await page.waitForFunction(() => document.querySelector("#grid-cell-r3-c0")?.textContent === "clicked away");
+
       // P2-4: Grid never traps keyboard focus (Tab/Shift+Tab at A1, Escape exit, sheet tab arrows).
       await goTo(page, "A1");
       await page.keyboard.press("Tab");

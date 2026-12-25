@@ -18,7 +18,7 @@ use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, UnlockInput,
 };
-use maktab_protocol::web::scene::{ScenePoint, SceneReply, SceneRequest, SceneTarget};
+use maktab_protocol::web::scene::{ScenePoint, SceneReply, SceneRequest, SceneTarget, TextStyle};
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
     RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
@@ -170,6 +170,15 @@ pub trait EngineSession {
         _page_or_slide: u64,
         _point: ScenePoint,
     ) -> Result<Option<SceneTarget>, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    /// Draw the page without the text of `target` from now on, and say how that text
+    /// is drawn. `None` draws every text again.
+    fn scene_edit_text(
+        &mut self,
+        _target: Option<SceneTarget>,
+    ) -> Result<Option<TextStyle>, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 
@@ -957,6 +966,10 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .scene_slide_detail(slide)
                 .map(|detail| (Reply::Scene(SceneReply::SlideDetail(detail)), Payload::None)),
+            SceneRequest::EditText(target) => self
+                .document
+                .scene_edit_text(target)
+                .map(|style| (Reply::Scene(SceneReply::TextStyle(style)), Payload::None)),
             SceneRequest::HitTest {
                 page_or_slide,
                 point,

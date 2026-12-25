@@ -48,6 +48,26 @@ pub fn nearest_port(node: &DiagramNodeSummary, point: ScenePoint) -> ScenePort {
     best
 }
 
+/// The topmost connector on `page` whose line passes within `reach` of `point`.
+pub fn hit_test_page_edge(page: &DiagramPageSummary, point: ScenePoint, reach: f32) -> Option<u64> {
+    let near = |a: ScenePoint, b: ScenePoint| {
+        let (dx, dy) = (b.x() - a.x(), b.y() - a.y());
+        let (px, py) = (point.x() - a.x(), point.y() - a.y());
+        let len2 = dx * dx + dy * dy;
+        let along = if len2 > 0.0 {
+            ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (px - along * dx).hypot(py - along * dy) <= reach
+    };
+    page.edges
+        .iter()
+        .rev()
+        .find(|e| e.points.windows(2).any(|line| near(line[0], line[1])))
+        .map(|e| e.id)
+}
+
 /// Hit-test the topmost node on `page` at page-space `point` (rotation-aware).
 pub fn hit_test_page_node(page: &DiagramPageSummary, point: ScenePoint) -> Option<u64> {
     page.nodes

@@ -40,14 +40,14 @@ const commands = {
     "sheetRedoBtn sheetFillDownBtn btnSaveTop sheetExportCsv sheetFormulaInput sheetGridMode",
   shara2e7: "shara2e7PresentBtn shara2e7AddSlide shara2e7DuplicateSlide shara2e7ToggleHideSlide " +
     "shara2e7DeleteSlide shara2e7AddShape shara2e7NudgeRight shara2e7ResizeLarger shara2e7Rotate15 " +
-    "shara2e7DeleteShape shara2e7Undo shara2e7Redo btnSaveTop shara2e7ShapeText " +
-    "shara2e7ShapeApply shara2e7NotesInput shara2e7NotesApply",
+    "shara2e7DeleteShape shara2e7Undo shara2e7Redo btnSaveTop shara2e7EditText " +
+    "shara2e7NotesInput",
   nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
     "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +
-    "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomLabelInput " +
-    "rosoomLabelApply rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
+    "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomEditText " +
+    "rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
 };
 
 async function checkCommands(page: Page, app: keyof typeof commands) {
@@ -58,6 +58,20 @@ async function checkCommands(page: Page, app: keyof typeof commands) {
   }
   assert.equal(await page.locator(".region-item, .region-list").count(), 0);
   if (app !== "shell") assert.equal(await page.locator(".app-grid").isVisible(), false);
+}
+
+/** Type at the end of the selected shape's text and capture it with the caret in it. */
+async function captureTyping(page: Page, words: string, name: string) {
+  await page.locator("#pdfViewport").focus();
+  await page.keyboard.press("F2");
+  await page.locator("#sceneText:focus").waitFor();
+  await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+  await page.keyboard.type(" " + words);
+  await page.waitForTimeout(700);
+  // The caret does not blink out of the picture.
+  await page.screenshot({ path: join(outDir, name), caret: "initial" });
+  await page.keyboard.press("Escape");
+  await page.locator("#sceneText").waitFor({ state: "hidden" });
 }
 
 async function setLang(page: Page, lang: "ar" | "en") {
@@ -227,6 +241,13 @@ async function main() {
         await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-shara2e7-${tag}.png`) });
 
+        await page.locator("#slideObjectsTitle").press("Enter");
+        await page.locator("#shara2e7ShapeList button:has(bdi:not(:empty))").first().click();
+        await page.locator("#shara2e7EditText:enabled").waitFor();
+        await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-shara2e7-typing-${tag}.png`);
+        // The pictures after this one show the deck as it was opened.
+        await page.locator("#shara2e7Undo:enabled").click();
+
         const popupPromise = context.waitForEvent("page", { timeout: 10_000 }).catch(() => null);
         await page.locator("#shara2e7PresentBtn").click();
         await page.locator("#presenterConsole").waitFor({ timeout: 15_000 });
@@ -270,6 +291,8 @@ async function main() {
             .every(([x,y]) => ctx.getImageData(x,y,1,1).data[3] === 0);
         });
         await page.screenshot({ path: join(outDir, `web-rosoom-${tag}.png`) });
+        await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+        await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-rosoom-typing-${tag}.png`);
         await closeIfOpen(page);
 
         // 6. Wathaeq PDF
