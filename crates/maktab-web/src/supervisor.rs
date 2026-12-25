@@ -22,6 +22,7 @@ use maktab_protocol::web::frame::{
     CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit,
     Typed, Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
+use maktab_protocol::web::line::{LineAsk, LineView};
 use maktab_protocol::web::pack::{FaceFamily, PackId, PackRef};
 use maktab_protocol::web::patch::{Patch, PatchStatus, MAX_PATCH_NODES};
 use maktab_protocol::web::pdf::{
@@ -212,6 +213,11 @@ pub enum HostAction {
     ExportFailed(WebErrorCode),
     /// An edit was refused and left the document unchanged.
     EditRejected(WebErrorCode),
+    /// The edit that would have made revision `rev` changes nothing, so it was not made. The
+    /// ones behind it go on, each with a number that is one less.
+    EditUnchanged {
+        rev: u32,
+    },
     Status(EngineStatus),
     /// Wathaeq PDF document metadata, security report and slot summaries.
     PdfDocument(PdfDocumentSummary),
@@ -282,6 +288,13 @@ pub enum HostAction {
     SceneHit(Option<SceneTarget>),
     /// How the text the caret is in is drawn. `None`: there is no such text.
     SceneTextStyle(Option<TextStyle>),
+    /// The handles of the selected connector at this revision, or that it is not there any
+    /// more. `is_last`: nothing else was asked about it since.
+    SceneLine {
+        rev: u32,
+        view: Option<Box<LineView>>,
+        is_last: bool,
+    },
     /// What the file would lose if it was saved in `format` now. See
     /// [`WorkerSupervisor::losses_when_idle`].
     SceneLosses {
@@ -354,6 +367,7 @@ enum Pending {
     SceneSlideDetail(u64),
     SceneHit,
     SceneText(Option<SceneTarget>),
+    SceneLine(LineAsk),
     SceneFace(FaceFamily),
     SceneBoldFace(FaceFamily),
     SceneRenderSlide(SlideRender),
@@ -476,6 +490,11 @@ pub struct WorkerSupervisor {
     /// The text the caret is in, which the page is drawn without. A fresh worker is
     /// told again.
     scene_text: Option<SceneTarget>,
+    /// The connector that has handles, and what is held of it. Every edit can change where
+    /// they are.
+    scene_line: Option<LineAsk>,
+    /// The worker is still to be asked about it.
+    line_due: bool,
     /// The caret moved to another text or out of all: the page still has to be drawn
     /// with this last edit in it, if one was waiting.
     text_left: Option<Option<[u8; 16]>>,
@@ -521,6 +540,8 @@ pub struct WorkerSupervisor {
     painting: bool,
     /// The diagram is drawn as this drag would leave it. The document knows nothing of it.
     trial: Option<SceneTrial>,
+    /// A picture of this drag was refused, and is asked for once more.
+    trial_again: bool,
     /// A drag has ended while its edit was on the way. What was drawn last stays until
     /// the document has the edit, or the shape would jump back for a moment.
     landing: bool,
@@ -583,6 +604,8 @@ impl WorkerSupervisor {
             viewport: None,
             scene_page: 0,
             scene_text: None,
+            scene_line: None,
+            line_due: false,
             text_left: None,
             owed: 0,
             long_texts: 0,
@@ -606,6 +629,7 @@ impl WorkerSupervisor {
             tiles: VecDeque::new(),
             painting: false,
             trial: None,
+            trial_again: false,
             landing: false,
             sheet_behind: false,
             paint_dirty: false,
@@ -1064,6 +1088,7 @@ impl WorkerSupervisor {
         if self.scene_text.is_some() {
             self.ask_text_style(out);
         }
+        self.ask_line(out);
         self.schedule_paint(out);
         self.pump_edits(out);
         self.send_waiting_export(out);
@@ -2229,9 +2254,17 @@ impl WorkerSupervisor {
         if self.engine != WebEngine::Rosoom || self.trial == trial {
             return out;
         }
-        self.trial = trial;
+        let before = std::mem::replace(&mut self.trial, trial);
+        self.trial_again = false;
         if self.trial.is_none() {
-            self.landing = !self.is_idle();
+            // Only its own edit ends a drag where it was seen last. Another one that is on
+            // its way says nothing about a drag that was given up.
+            let newest = self.queued.back();
+            let newest = newest.or(self.in_flight.as_ref().map(|edit| &edit.op));
+            self.landing = matches!(
+                (before, newest.map(|op| &op.command)),
+                (Some(SceneTrial::Edit(tried)), Some(Command::SceneOp(sent))) if tried == *sent
+            );
             if !self.landing {
                 // Nothing comes of it. A picture still on its way is not shown any more.
                 self.view = self.view.wrapping_add(1);
@@ -2239,6 +2272,52 @@ impl WorkerSupervisor {
         }
         self.schedule_paint(&mut out);
         out
+    }
+
+    /// A connector is selected and shows its handles, this is held of it, or none is.
+    pub fn scene_line(&mut self, line: Option<LineAsk>) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.engine == WebEngine::Rosoom && self.scene_line != line {
+            self.scene_line = line;
+            if self.stage == Stage::Ready {
+                self.ask_line(&mut out);
+            }
+        }
+        out
+    }
+
+    fn ask_line(&mut self, out: &mut Vec<HostAction>) {
+        self.line_due = true;
+        self.send_line(out);
+    }
+
+    fn line_is_asked(&self) -> bool {
+        let mut pending = self.pending.values();
+        pending.any(|pending| matches!(pending, Pending::SceneLine(_)))
+    }
+
+    /// One question at a time, so the newest is never far behind the pointer. It waits for
+    /// edits that are not sent yet, or what was let go would jump back.
+    fn send_line(&mut self, out: &mut Vec<HostAction>) {
+        if !self.line_due || !self.queued.is_empty() || self.line_is_asked() {
+            return;
+        }
+        self.line_due = false;
+        if let Some(line) = self.scene_line {
+            let _ = self.send(
+                out,
+                Request::Scene(SceneRequest::Line(line)),
+                None,
+                Some((Pending::SceneLine(line), EDIT_WATCHDOG_MS)),
+            );
+        }
+    }
+
+    /// An edit was answered. A question that is still open was sent after it.
+    fn line_after_edit(&mut self, out: &mut Vec<HostAction>) {
+        if !self.line_is_asked() {
+            self.ask_line(out);
+        }
     }
 
     fn ask_text_style(&mut self, out: &mut Vec<HostAction>) {
@@ -2479,8 +2558,15 @@ impl WorkerSupervisor {
                     return out;
                 };
                 let reshaped = match &edit.op.command {
+                    Command::SceneOp(SceneOp::Press { .. }) => true,
                     Command::SceneOp(
-                        SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
+                        SceneOp::Move { .. }
+                        | SceneOp::Resize { .. }
+                        | SceneOp::Rotate { .. }
+                        | SceneOp::Bend { .. }
+                        | SceneOp::RemoveBend { .. }
+                        | SceneOp::SetEnd { .. }
+                        | SceneOp::Line(_),
                     ) => true,
                     // The open text has the colour of its shape, also after Undo.
                     Command::SceneOp(
@@ -2546,6 +2632,7 @@ impl WorkerSupervisor {
                     );
                 }
                 self.pump_edits(&mut out);
+                self.line_after_edit(&mut out);
                 self.send_waiting_export(&mut out);
                 if self.redescribe && self.in_flight.is_none() && self.queued.is_empty() {
                     self.redescribe = false;
@@ -2555,6 +2642,35 @@ impl WorkerSupervisor {
                     self.undrawn += 1;
                 } else {
                     self.undrawn = 0;
+                    self.schedule_paint(&mut out);
+                }
+            }
+            (
+                Pending::Edit,
+                Reply::Failed {
+                    code: WebErrorCode::Unchanged,
+                    ..
+                },
+            ) => {
+                if let Some(edit) = self.in_flight.take() {
+                    self.journal.release(edit.reserved);
+                }
+                out.push(HostAction::EditUnchanged {
+                    rev: self.rev.saturating_add(1),
+                });
+                self.pump_edits(&mut out);
+                self.line_after_edit(&mut out);
+                self.send_waiting_export(&mut out);
+                if self.redescribe && self.in_flight.is_none() && self.queued.is_empty() {
+                    self.redescribe = false;
+                    self.describe(&mut out);
+                }
+                // What was tried last may still be on the page.
+                if self.text_left.is_some()
+                    || self.landing
+                    || self.trial.is_some()
+                    || std::mem::take(&mut self.undrawn) > 0
+                {
                     self.schedule_paint(&mut out);
                 }
             }
@@ -2569,6 +2685,7 @@ impl WorkerSupervisor {
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
+                self.line_after_edit(&mut out);
                 if self.engine == WebEngine::Jadawel {
                     self.sheet_behind = true;
                     self.sheet_answered(&mut out, false);
@@ -2595,7 +2712,9 @@ impl WorkerSupervisor {
             (Pending::Paint(_), Reply::Failed { .. }) => {
                 self.painting = false;
                 self.tiles.clear();
-                if std::mem::take(&mut self.paint_dirty) {
+                // The hand may rest now: without another move nothing would ask for it.
+                let again = self.trial.is_some() && !std::mem::replace(&mut self.trial_again, true);
+                if std::mem::take(&mut self.paint_dirty) || again {
                     self.schedule_paint(&mut out);
                 } else {
                     self.text_is_not_drawn(&mut out);
@@ -2759,6 +2878,26 @@ impl WorkerSupervisor {
                 if asked.is_some() && asked == self.scene_text {
                     out.push(HostAction::SceneTextStyle(None));
                 }
+            }
+            (Pending::SceneLine(asked), reply) => {
+                let view = match reply {
+                    Reply::Scene(SceneReply::Line(view)) => view,
+                    Reply::Failed { .. } => None,
+                    _ => {
+                        self.fail(&mut out, Fault::Decode);
+                        return out;
+                    }
+                };
+                // Of another connector that was selected before, nothing is told.
+                let now = self.scene_line;
+                if now.is_some_and(|now| (now.page, now.edge) == (asked.page, asked.edge)) {
+                    out.push(HostAction::SceneLine {
+                        rev: envelope.rev,
+                        view,
+                        is_last: now == Some(asked),
+                    });
+                }
+                self.send_line(&mut out);
             }
             (Pending::SceneFace(family), Reply::Bytes { .. }) => {
                 self.has_faces = true;

@@ -8,7 +8,9 @@ import {
   evaluateColdDocumentBudget,
   evaluateLauncherBudget,
 } from "./measure-transfer.ts";
-import { shorten } from "../../scripts/web/shorten-imports.mjs";
+import { dropClasses, dropImports } from "../../scripts/web/drop-unused.mjs";
+import { shorten, sized, toLeb } from "../../scripts/web/shorten-imports.mjs";
+import { crateOf, functionSizes, sizeList } from "../../scripts/web/wasm-sizes.mjs";
 
 describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () => {
   it("matches golden RTL/LTR labels for `تَقْرِير Q4 ٢٠٢٦.docx` and exact locale key parity", () => {
@@ -144,6 +146,85 @@ describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () 
 });
 
 const source = (path: string) => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
+
+/** A module with one part for each kind and content. */
+const moduleOf = (...parts: Array<[number, Buffer]>) => Buffer.concat([
+  Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]),
+  ...parts.flatMap(([kind, content]) => [Buffer.from([kind]), sized(content)]),
+]);
+const listOf = (...entries: Buffer[]) => Buffer.concat([toLeb(entries.length), ...entries]);
+const named = (name: string, ...rest: number[]) => Buffer.concat([sized(Buffer.from(name)), Buffer.from(rest)]);
+const noArguments = listOf(Buffer.from([0x60, 0, 0]));
+
+it("leaves the classes that nothing uses out of the launcher, and only them", () => {
+  const classes = ["IntoUnderlyingByteSource", "IntoUnderlyingSink", "IntoUnderlyingSource"];
+  const given = ["memory_grow", ...classes.flatMap(name => {
+    const low = name.toLowerCase();
+    return [`__wbg_${low}_free`, `${low}_cancel`];
+  }), "main"];
+  const module = moduleOf([1, noArguments], [3, listOf(Buffer.from([0]))],
+    [7, listOf(...given.map(name => named(name, 0, 0)))], [10, listOf(sized(Buffer.from([0, 0x0b])))]);
+  const script = `/* first */
+${classes.map((name, at) => `${at ? "" : "/**\n * A stream.\n */\n"}export class ${name} {
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_${name.toLowerCase()}_free(ptr, 0);
+    }
+}
+if (Symbol.dispose) ${name}.prototype[Symbol.dispose] = ${name}.prototype.free;
+`).join("\n")}
+/** Kept. */
+export class Other {
+}
+${classes.map(name => `const ${name}Finalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_${name.toLowerCase()}_free(ptr, 1));
+`).join("")}last();
+`;
+  const [text, made] = dropClasses(script, module);
+  assert.equal(text.replace(/\n+/g, "\n"), "/* first */\n/** Kept. */\nexport class Other {\n}\nlast();\n");
+  assert.deepEqual(WebAssembly.Module.exports(new WebAssembly.Module(made)).map(({ name }) => name), ["memory_grow", "main"]);
+  // Something that uses one of them stops the build, and so does one that is not there.
+  assert.throws(() => dropClasses(script + "new IntoUnderlyingSink();\n", module), /Still used: new IntoUnderlyingSink/);
+  assert.throws(() => dropClasses(text, module), /0 times in the script: class IntoUnderlyingByteSource/);
+  assert.throws(() => dropClasses(script, made), /Not in the module: IntoUnderlyingByteSource/);
+});
+
+it("leaves out what the launcher does not take from its script any more", () => {
+  const module = moduleOf([1, noArguments], [2, listOf(
+    ...["__wbg_a_1", "__wbg_c_3"].map(name => Buffer.concat([named("./m.js"), named(name, 0, 0)])))]);
+  const entry = (name: string) => `        ${name}: function(arg0) {
+            if (arg0) {
+                ${name}();
+            }
+        },
+`;
+  const caught = `        __wbg_d_4: function() { return handleError(function (arg0) {
+            arg0.d();
+        }, arguments); },
+`;
+  const script = (...entries: string[]) => `    const import0 = {
+        __proto__: null,
+${entries.join("")}    };
+    return import0;
+`;
+  const [a, b, c] = ["__wbg_a_1", "__wbg_b_2", "__wbg_c_3"].map(entry);
+  assert.equal(dropImports(script(a!, b!, caught, c!), module), script(a!, c!));
+  assert.equal(dropImports(script(a!, c!), module), script(a!, c!));
+  assert.throws(() => dropImports("        __wbg_b_2: function() {\n", module), /without an end/);
+});
+
+it("lists what the launcher consists of", () => {
+  const body = (nothing: number) => sized(Buffer.from([0, ...Array(nothing).fill(1), 0x0b]));
+  const names = ["taken", "maktab_web[1f]::app::run", "<core[2e]::option::Option<leptos[3d]::View>>::map"];
+  const module = moduleOf([1, noArguments], [2, listOf(Buffer.concat([named("./m.js"), named("x", 0, 0)]))],
+    [3, listOf(Buffer.from([0]), Buffer.from([0]))], [10, listOf(body(3), body(200))],
+    [0, Buffer.concat([named("name"), Buffer.from([1]),
+      sized(listOf(...names.map((name, at) => Buffer.concat([toLeb(at), named(name)]))))])]);
+  assert.deepEqual(functionSizes(module), [[names[2], 202], [names[1], 5]]);
+  assert.deepEqual(names.map(crateOf), ["other", "maktab_web", "leptos"]);
+  assert.match(sizeList(module), /^Crates\n +202  leptos\n +5  maktab_web\n\nFunctions\n +202  <core/);
+});
 
 it("keeps region acronyms identical across Serde and both deployed catalogs", () => {
   const schema = source("crates/maktab-web/src/locale.rs");

@@ -1,19 +1,21 @@
 //! Rosoom diagram web editor state, outline, and connector tools (`S01-06`).
 
+pub mod keys;
+pub mod line;
 pub mod outline;
 pub mod tools;
 
 use crate::rosoom::tools::{hit_test_page_edge, hit_test_page_node};
 use crate::scene::{
-    hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
-    GestureKind, LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, Steps,
-    TextDraft, WaitingText,
+    hit_test_rotated_rect, one_less, surrounds, take_left, typed_place, unsaved_kind, DragInput,
+    Gesture, GestureKind, LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide,
+    Steps, TextDraft, WaitingText,
 };
 use crate::shara2e7::format::{is_arabic, letter_style, letters_for, ObjectLook};
 use maktab_protocol::web::look::LookChange;
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
-    ScenePoint, SceneRect, SceneTarget, SceneTrial, TextPlace, MAX_FORMAT_TARGETS,
+    ScenePoint, ScenePort, SceneRect, SceneTarget, SceneTrial, TextPlace, MAX_FORMAT_TARGETS,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 
@@ -59,6 +61,8 @@ pub struct RosoomEditorState {
     back: Vec<LeftText>,
     /// See [`Self::came_back`].
     came_back: bool,
+    /// The handles of the selected connector.
+    line: line::LineState,
     /// Revision after which edits were held back by a fault. They are not in the
     /// document, and count as unsaved until it moves on.
     lost: Option<u32>,
@@ -91,6 +95,7 @@ impl Default for RosoomEditorState {
             left: Vec::new(),
             back: Vec::new(),
             came_back: false,
+            line: line::LineState::default(),
             lost: None,
         }
     }
@@ -118,6 +123,10 @@ impl RosoomEditorState {
         if self.label.open
             && own.is_some_and(|n| hit_test_rotated_rect(point, n.bounds, n.angle.degrees()))
         {
+            return self.selected;
+        }
+        // The line that has handles is taken hold of over the shapes below it too.
+        if self.line_is_at(point) {
             return self.selected;
         }
         // Of the two, the first in the list lies behind.
@@ -261,6 +270,7 @@ impl RosoomEditorState {
         if !matches!(op, SceneOp::Type(_)) {
             self.label.can_look_otherwise();
         }
+        self.line_sent(&op);
         self.sent.push(next_rev, op);
         if let Some(summary) = self.summary.as_mut() {
             show_sent(summary, &self.sent.newest());
@@ -271,6 +281,25 @@ impl RosoomEditorState {
     /// Restores the last worker-confirmed geometry immediately.
     pub fn refused(&mut self) {
         self.edits_refused(Vec::new(), WebErrorCode::Conflict);
+    }
+
+    /// The edit that would have made revision `rev` changes nothing: the document is as saved
+    /// or unsaved as before, and there is nothing to undo.
+    pub fn edit_unchanged(&mut self, rev: u32) {
+        self.sent.skips(rev);
+        // It was shown as if it were made.
+        self.summary = self.confirmed_summary.clone();
+        if let Some(summary) = self.summary.as_mut() {
+            show_sent(summary, &self.sent);
+        }
+        self.text_sent_rev = self.text_sent_rev.map(|sent| one_less(sent, rev));
+        self.label.skips(rev);
+        for left in &mut self.left {
+            left.rev = one_less(left.rev, rev);
+        }
+        if let Some(gesture) = &mut self.gesture {
+            gesture.base_rev = one_less(gesture.base_rev, rev);
+        }
     }
 
     /// Like [`Self::refused`], with the edits in question. Returns the ones to send
@@ -537,6 +566,7 @@ impl RosoomEditorState {
         if self.selected == target {
             return;
         }
+        self.forget_line();
         self.pending_page = None;
         if let Some(old) = self.selected {
             self.left
@@ -648,8 +678,15 @@ impl RosoomEditorState {
         if !self.can_edit() {
             return Err(WebErrorCode::Permission);
         }
+        // Only the connector that was selected before the press has handles.
+        let was_selected = self
+            .line_target()
+            .is_some_and(|(page, edge)| target == SceneTarget::Edge { page, edge });
         let gesture = self.move_of(target, start_page, pointer_id);
         self.select(Some(target));
+        if was_selected {
+            return self.begin_line(None, start_page, pointer_id);
+        }
         if self.selected_node().is_some_and(|n| n.locked) {
             // A locked node can be selected, not moved.
             return Err(WebErrorCode::Permission);
@@ -833,6 +870,9 @@ impl RosoomEditorState {
 
     /// What `gesture` does to the diagram when it ends as it is now.
     fn op_of(&self, gesture: Gesture) -> Result<Option<SceneOp>, WebErrorCode> {
+        if let GestureKind::Line { .. } = gesture.kind {
+            return Ok(self.line_drag(gesture).map(SceneOp::Line));
+        }
         if matches!(gesture.target, SceneTarget::Edge { .. }) {
             // A connector goes where its shapes go.
             return Ok(None);
@@ -848,41 +888,23 @@ impl RosoomEditorState {
         } else {
             self.expected_rev()
         };
-        if matches!(gesture.kind, GestureKind::Connect { .. }) {
-            let latest = gesture.latest;
-            if let Some(page) = self.active_page_summary() {
-                if let Some(target_node_id) = tools::hit_test_page_node(page, latest) {
-                    if let Some(node) = page.nodes.iter().find(|n| n.id == target_node_id) {
-                        let port = tools::nearest_port(node, latest);
-                        return gesture.finish_connect(
-                            rev,
-                            PortRef {
-                                page: page.index,
-                                node: target_node_id,
-                                port,
-                            },
-                            true,
-                        );
-                    }
-                }
-            }
-            return Ok(None);
+        if let GestureKind::Connect { from } = gesture.kind {
+            // Which shape is there and which of its points, the document finds out: it knows
+            // more of them, and shows the same during the drag.
+            let port = ScenePort::Near {
+                at: gesture.latest,
+                reach: self.grab(),
+            };
+            return gesture.finish_connect(rev, PortRef { port, ..from });
         }
         gesture.finish(rev)
     }
 
     /// What the diagram is drawn with while something is dragged: the edit that letting go
-    /// here would make, or a new connector that has only reached the pointer.
+    /// here would make.
     pub fn trial(&self) -> Option<SceneTrial> {
         let gesture = self.gesture.filter(|g| g.started && !g.toggles)?;
-        match (self.op_of(gesture), gesture.kind) {
-            (Ok(Some(op)), _) => Some(SceneTrial::Edit(op)),
-            (_, GestureKind::Connect { from }) => Some(SceneTrial::Line {
-                from,
-                to: gesture.latest,
-            }),
-            _ => None,
-        }
+        self.op_of(gesture).ok().flatten().map(SceneTrial::Edit)
     }
 
     /// Drop transient drag ghosts on worker restart while keeping pending text draft and stable selection.

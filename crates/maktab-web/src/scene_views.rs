@@ -5,9 +5,14 @@
 //! `web_sys` + `Effect::new` so the anonymous launcher WASM stays well under the 750 KiB
 //! budget without duplicating dozens of `tachys` button/banner monomorphizations.
 
+mod line;
+
+pub use line::focus_line_handle;
+
 use crate::commands::StepKey;
 use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
+use crate::rosoom::keys::HeldKey;
 use crate::rosoom::outline::{
     build_outline, nudge_node, resize_node_by, rotate_node_by, KEYBOARD_NUDGE_PX,
     KEYBOARD_RESIZE_PX, KEYBOARD_ROTATE_DEG,
@@ -53,7 +58,7 @@ pub(crate) const BTN_SEC: &str = "icon-btn";
 const BTN_PRI: &str = "icon-btn icon-btn-primary";
 const BTN_PREV: &str = "icon-btn icon-flip";
 
-type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
+type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>, bool);
 type OutlineSig = Vec<(u64, bool, bool, bool, String)>;
 type SlideEntrySig = (u64, bool, bool, String);
 type SlidesSig = (Locale, bool, Option<u64>, Vec<SlideEntrySig>);
@@ -70,19 +75,39 @@ pub(crate) struct Listeners {
 
 impl Listeners {
     pub(crate) fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
-        self.add(el, ev, Closure::new(f));
+        self.add(el.clone().into(), ev, Closure::new(f), false);
+    }
+
+    /// On the window. `first`: before any listener of what is in it.
+    fn on_window(&mut self, ev: &'static str, first: bool, f: impl FnMut(Event) + 'static) {
+        if let Some(window) = web_sys::window() {
+            self.add(window.into(), ev, Closure::new(f), first);
+        }
     }
 
     /// The part that is the same for every listener, built once.
-    fn add(&mut self, el: &Element, ev: &'static str, cb: Closure<dyn FnMut(Event)>) {
-        let target: EventTarget = el.clone().into();
-        let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
-        self.entries.push((target, ev, cb));
+    fn add(
+        &mut self,
+        target: EventTarget,
+        ev: &'static str,
+        cb: Closure<dyn FnMut(Event)>,
+        capture: bool,
+    ) {
+        let _ = target.add_event_listener_with_callback_and_bool(
+            ev,
+            cb.as_ref().unchecked_ref(),
+            capture,
+        );
+        self.entries.push((target, ev, cb, capture));
     }
 
     fn clear(&mut self) {
-        for (target, ev, cb) in self.entries.drain(..) {
-            let _ = target.remove_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+        for (target, ev, cb, capture) in self.entries.drain(..) {
+            let _ = target.remove_event_listener_with_callback_and_bool(
+                ev,
+                cb.as_ref().unchecked_ref(),
+                capture,
+            );
         }
     }
 }
@@ -522,17 +547,16 @@ pub fn RosoomEditorView(
                             let to = PortRef {
                                 page,
                                 node,
-                                port: ScenePort::West,
+                                port: ScenePort::Floating,
                             };
                             if let Some(p) = st.active_page_summary() {
-                                pending_op =
-                                    build_connect_op(p, from, to, true, String::new()).ok();
+                                pending_op = build_connect_op(p, from, to, String::new()).ok();
                             }
                         } else {
                             st.connect_from = Some(PortRef {
                                 page,
                                 node,
-                                port: ScenePort::East,
+                                port: ScenePort::Floating,
                             });
                         }
                     });
@@ -2413,6 +2437,20 @@ pub struct SceneSurface {
     pub holds: StoredValue<Option<SceneTarget>>,
     /// The caret came from the entry in the list of shapes, and goes back there.
     pub from_list: StoredValue<bool>,
+    /// The fingers on a diagram and where they are. Two of them pinch: they zoom the page
+    /// and move it.
+    pub fingers: StoredValue<Vec<(i32, f32, f32)>>,
+    /// The arrow key that is held down on a diagram.
+    pub held: StoredValue<HeldKey>,
+}
+
+/// Where a finger is on the canvas.
+pub fn finger_place(ev: &PointerEvent) -> Option<(f32, f32)> {
+    let rect = scene_canvas()?.get_bounding_client_rect();
+    Some((
+        ev.client_x() as f32 - rect.left() as f32,
+        ev.client_y() as f32 - rect.top() as f32,
+    ))
 }
 
 /// The field over a shape or connector in which its text is typed.
@@ -2445,6 +2483,31 @@ fn is_on_frame(ev: &Event) -> bool {
 }
 
 impl SceneSurface {
+    /// The edit `moves` of the arrow key in `ev`, as a part of what it did before if it is
+    /// still held.
+    pub fn arrow(&self, ev: &KeyboardEvent, moves: SceneOp) -> SceneOp {
+        let mut held = self.held.get_value();
+        let op = held.press(&ev.key(), ev.repeat(), ev.time_stamp(), moves);
+        self.held.set_value(held);
+        op
+    }
+
+    /// Hear of all that ends what a held arrow key does. Handles keep their events to
+    /// themselves, so the window hears of them first.
+    fn watch_held_key(self, bag: &mut Listeners) {
+        let let_go = move |_: Event| self.held.update_value(HeldKey::let_go);
+        bag.on_window("pointerdown", true, let_go);
+        // Here only the window itself: what is in it tells nobody that it has lost the focus.
+        bag.on_window("blur", false, let_go);
+        bag.on_window("visibilitychange", false, let_go);
+        bag.on_window("keydown", true, move |ev| {
+            // A browser that fills in a field sends one without a key.
+            if let Some(ev) = ev.dyn_ref::<KeyboardEvent>() {
+                self.held.update_value(|held| held.hear(&ev.key()));
+            }
+        });
+    }
+
     fn change_text(&self, change: &dyn Fn(&mut TextDraft)) {
         if self.is_rosoom.get_untracked() {
             self.rosoom.update(|st| change(&mut st.label));
@@ -2658,6 +2721,27 @@ impl SceneSurface {
             .or_else(|| self.deck.with_untracked(|st| st.gesture))
     }
 
+    /// A finger comes down, also on a handle. True for the second one, which turns a drag
+    /// into a pinch: nothing comes of the drag.
+    pub fn finger(&self, ev: &PointerEvent) -> bool {
+        if ev.pointer_type() != "touch" || !self.is_rosoom.get_untracked() {
+            return false;
+        }
+        let Some((x, y)) = finger_place(ev) else {
+            return false;
+        };
+        let count = self.fingers.try_update_value(|fingers| {
+            fingers.retain(|(id, _, _)| *id != ev.pointer_id());
+            fingers.push((ev.pointer_id(), x, y));
+            fingers.len()
+        });
+        let pinches = count.is_some_and(|count| count >= 2);
+        if pinches {
+            self.cancel(None);
+        }
+        pinches
+    }
+
     /// A press that may start a drag: the main button of the first pointer, while no
     /// other pointer is dragging. A new press of the same pointer replaces a drag whose
     /// release never arrived.
@@ -2752,7 +2836,7 @@ impl SceneSurface {
     fn press_handle(&self, ev: &PointerEvent, handle: Handle) {
         ev.prevent_default();
         ev.stop_propagation();
-        if !self.may_start(ev) {
+        if self.finger(ev) || !self.may_start(ev) {
             return;
         }
         let Some((point, _)) = self.locate(ev) else {
@@ -2938,7 +3022,7 @@ impl Handle {
                     ScenePort::South => (0, 1),
                     ScenePort::East => (1, 0),
                     ScenePort::West => (-1, 0),
-                    ScenePort::Center => (0, 0),
+                    _ => (0, 0),
                 };
                 format!("{}: {}", s.scene_connect_from, side(x, y))
             }
@@ -2956,7 +3040,11 @@ const PORTS: [(ScenePort, &str); 4] = [
 /// Interactive Rosoom/Shara2e7 selection handles, snap guides, and drag ghost overlays
 /// rendered inside `#pdfViewport` via a single lightweight `web_sys` host.
 #[component]
-pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) -> impl IntoView {
+pub fn SceneCanvasOverlays(
+    surface: SceneSurface,
+    strings: Memo<LocaleStrings>,
+    on_op: LocalCb<SceneOp>,
+) -> impl IntoView {
     #[derive(Clone)]
     struct OverlayDom {
         /// One selection box with handles per editor: diagram, then slides.
@@ -3269,6 +3357,9 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
         }
         sync_attached(&host_el, &ghost_ov, delta.is_some());
     });
+
+    listeners.update_value(|bag| surface.watch_held_key(bag));
+    line::show_line(surface, strings, host_ref, on_op);
 
     // The text being typed, over the shape or connector it belongs to.
     let resized = RwSignal::new(());

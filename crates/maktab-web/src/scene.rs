@@ -8,6 +8,7 @@
 use crate::commands::{StepKey, StepLine};
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
+use maktab_protocol::web::line::{LineHold, LineRoute};
 use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
     is_near_line, text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect,
@@ -305,6 +306,11 @@ pub fn arrow_nudge_delta(key: &str, shift: bool) -> Option<(f32, f32)> {
     } else {
         ARROW_NUDGE_PX
     };
+    arrow_delta(key, step)
+}
+
+/// The way an arrow key moves something, `step` far.
+pub fn arrow_delta(key: &str, step: f32) -> Option<(f32, f32)> {
     match key {
         "ArrowUp" => Some((0.0, -step)),
         "ArrowDown" => Some((0.0, step)),
@@ -358,6 +364,16 @@ pub struct TextDraft {
     held: bool,
     /// The document cannot take the text as it is, so sending it again is no use.
     rejected: bool,
+}
+
+/// The number of the edit `sent`, once the one with the number `rev` turned out to change
+/// nothing and was not made.
+pub fn one_less(sent: u32, rev: u32) -> u32 {
+    if sent >= rev {
+        sent.saturating_sub(1)
+    } else {
+        sent
+    }
 }
 
 /// A text the caret has left while the document did not have it yet.
@@ -420,7 +436,7 @@ impl WaitingText {
 /// what is selected.
 pub fn acts_on_selected(op: &SceneOp) -> bool {
     matches!(
-        op,
+        op.deed(),
         SceneOp::Move { .. }
             | SceneOp::Resize { .. }
             | SceneOp::Rotate { .. }
@@ -431,6 +447,10 @@ pub fn acts_on_selected(op: &SceneOp) -> bool {
             | SceneOp::SendToBack { .. }
             | SceneOp::Format { .. }
             | SceneOp::FormatAll { .. }
+            | SceneOp::Bend { .. }
+            | SceneOp::RemoveBend { .. }
+            | SceneOp::SetEnd { .. }
+            | SceneOp::Line(_)
             | SceneOp::DuplicateSlide { .. }
             | SceneOp::DeleteSlide { .. }
             | SceneOp::SetSlideHidden { .. }
@@ -466,7 +486,7 @@ impl Refusal {
             .iter()
             .skip(1)
             .any(|op| place.is_some() && typed_place(op) == place);
-        let goes_on = |op: &SceneOp| match op {
+        let goes_on = |op: &SceneOp| match op.deed() {
             SceneOp::Undo | SceneOp::Redo => false,
             SceneOp::Type(_)
             | SceneOp::Move { .. }
@@ -725,6 +745,11 @@ impl TextDraft {
     /// The edits on their way were sent anew, the last of them as revision `rev`.
     pub fn sent_as(&mut self, rev: u32) {
         self.sent_rev = Some(rev);
+    }
+
+    /// See [`one_less`].
+    pub fn skips(&mut self, rev: u32) {
+        self.sent_rev = self.sent_rev.map(|sent| one_less(sent, rev));
     }
 
     /// The document, which holds `now`, did not take `text`. When it refused the text
@@ -993,6 +1018,11 @@ pub enum GestureKind {
     Connect {
         from: PortRef,
     },
+    /// A part of a connector is held, with the keys of the last move.
+    Line {
+        hold: LineHold,
+        input: DragInput,
+    },
 }
 
 /// Active reversible local drag/resize/rotate/connect ghost held on the main thread
@@ -1105,6 +1135,18 @@ impl Gesture {
         Self::with_kind(target, kind, start, base_rev, pointer_id)
     }
 
+    pub fn begin_line(
+        target: SceneTarget,
+        hold: LineHold,
+        start: ScenePoint,
+        base_rev: u32,
+        pointer_id: Option<i32>,
+    ) -> Self {
+        let input = DragInput::default();
+        let kind = GestureKind::Line { hold, input };
+        Self::with_kind(target, kind, start, base_rev, pointer_id)
+    }
+
     /// True when an event of pointer `id` belongs to this gesture.
     pub fn follows(&self, id: i32) -> bool {
         self.pointer_id.is_none_or(|own| own == id)
@@ -1136,7 +1178,7 @@ impl Gesture {
             // It turns about its middle, wherever that is now.
             GestureKind::Rotate { initial_deg, .. } => near(initial_deg, deg),
             // It holds on to a node, wherever that is.
-            GestureKind::Connect { .. } => true,
+            GestureKind::Connect { .. } | GestureKind::Line { .. } => true,
         }
     }
 
@@ -1237,6 +1279,11 @@ impl Gesture {
                 self.latest = latest;
                 Ok(Vec::new())
             }
+            GestureKind::Line { hold, .. } => {
+                self.kind = GestureKind::Line { hold, input };
+                self.latest = latest;
+                Ok(Vec::new())
+            }
         }
     }
 
@@ -1305,7 +1352,7 @@ impl Gesture {
                     angle: SceneAngle::new(next_deg)?,
                 }))
             }
-            GestureKind::Connect { .. } => Ok(None),
+            GestureKind::Connect { .. } | GestureKind::Line { .. } => Ok(None),
         }
     }
 
@@ -1314,7 +1361,6 @@ impl Gesture {
         self,
         current_rev: u32,
         to: PortRef,
-        orthogonal: bool,
     ) -> Result<Option<SceneOp>, WebErrorCode> {
         if !self.started {
             return Ok(None);
@@ -1331,7 +1377,8 @@ impl Gesture {
         Ok(Some(SceneOp::Connect {
             from,
             to,
-            orthogonal,
+            // Back at its own shape it goes around that: the document sees to it.
+            route: LineRoute::Curved,
             label: String::new(),
         }))
     }
@@ -1455,6 +1502,15 @@ impl SentEdits {
         self.ops.retain(|(target_rev, _)| *target_rev > rev);
     }
 
+    /// The edit with the number `rev` changes nothing and was not made. Those after it go on.
+    pub fn skips(&mut self, rev: u32) {
+        self.ops.retain(|(sent, _)| *sent != rev);
+        for (sent, _) in &mut self.ops {
+            *sent = one_less(*sent, rev);
+        }
+        self.answered = one_less(self.answered, rev);
+    }
+
     /// An edit was refused. The ones sent after it were dropped with it.
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -1547,7 +1603,7 @@ impl SentEdits {
     ) -> (SceneRect, f32) {
         self.ops.iter().filter(|(rev, _)| *rev > base_rev).fold(
             (rect, deg),
-            |(rect, deg), (_, op)| match *op {
+            |(rect, deg), (_, op)| match *op.deed() {
                 SceneOp::Move { target: t, delta } if t == target => (
                     SceneRect::new(
                         rect.x() + delta.dx(),

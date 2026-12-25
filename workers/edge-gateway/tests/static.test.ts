@@ -321,6 +321,16 @@ it("stages a fully pinned launcher, measures every byte source and keeps the pre
       const response = await handleRequest(new Request("https://" + CANONICAL_HOST + path), env);
       assert.equal(response.headers.get("cache-control"), cache);
     }
+    // The license of the font is not loaded with the page, but the style says where it is.
+    const style = readFileSync(join(dir, second.launcher.find(path => path.includes("/style."))!), "utf8");
+    const [, holder, terms] = /^\/\* Alexandria: (Copyright .+) SIL Open Font License 1\.1, (\/assets\/\S+) \*\/\n/.exec(style)!;
+    assert.ok(!second.launcher.includes(terms!));
+    const license = await handleRequest(new Request("https://" + CANONICAL_HOST + terms), env);
+    assert.equal(license.status, 200);
+    assert.match(license.headers.get("content-type")!, /^text\/plain/);
+    const said = await license.text();
+    assert.equal(said, readFileSync(new URL("../../../crates/maktab-web/fonts/alexandria-OFL.txt", import.meta.url), "utf8"));
+    assert.ok(said.startsWith(holder!) && said.includes("SIL OPEN FONT LICENSE Version 1.1"));
     const icon = second.launcher.find(path => path.includes("/icon."))!;
     assert.equal(second.assets[icon].contentType, "image/svg+xml");
     assert.ok(html.includes(`<link rel="icon" type="image/svg+xml" href="${icon}">`));

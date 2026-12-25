@@ -10,6 +10,7 @@
 //! boundary by construction.
 
 use super::frame::{FrameMeta, PixelMode, Reader, Writer};
+use super::line::{LineAct, LineAsk, LineEnd, LineMove, LinePart, LineRoute, LineView};
 use super::look::{read_option, write_option, DiagramLook, Look, LookChange, LookRun};
 use super::pack::FaceFamily;
 use super::{LocalFormat, WebErrorCode};
@@ -93,9 +94,19 @@ pub enum ScenePort {
     East,
     West,
     Center,
+    /// Wherever the line meets the node.
+    Floating,
+    /// What is found at this place, for a connector that is let go there: the point of the
+    /// shape within `reach`, else the shape itself. `reach` counts in parts of a unit, see
+    /// [`NEAR_PARTS`](super::line::NEAR_PARTS). The node is the one the page has there.
+    Near {
+        at: ScenePoint,
+        reach: u32,
+    },
 }
 
 impl ScenePort {
+    /// The ports with a place of their own.
     pub const ALL: [Self; 5] = [
         Self::North,
         Self::South,
@@ -111,16 +122,31 @@ impl ScenePort {
             Self::East => 3,
             Self::West => 4,
             Self::Center => 5,
+            Self::Floating => 6,
+            Self::Near { .. } => 7,
         }
     }
 
-    pub fn from_wire(tag: u8) -> Result<Self, WebErrorCode> {
-        match tag {
+    fn write(self, w: &mut Writer) {
+        w.u8(self.wire());
+        if let Self::Near { at, reach } = self {
+            at.write(w);
+            w.u32(reach);
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        match r.u8()? {
             1 => Ok(Self::North),
             2 => Ok(Self::South),
             3 => Ok(Self::East),
             4 => Ok(Self::West),
             5 => Ok(Self::Center),
+            6 => Ok(Self::Floating),
+            7 => Ok(Self::Near {
+                at: ScenePoint::read(r)?,
+                reach: r.u32()?,
+            }),
             _ => Err(WebErrorCode::BadFrame),
         }
     }
@@ -348,7 +374,7 @@ impl SceneRect {
     }
 }
 
-fn canonical_f32_bits(v: f32) -> u32 {
+pub(super) fn canonical_f32_bits(v: f32) -> u32 {
     if v == 0.0 {
         0.0f32.to_bits()
     } else {
@@ -461,14 +487,14 @@ impl PortRef {
     pub(crate) fn write(&self, w: &mut Writer) {
         w.u32(self.page);
         w.u64(self.node);
-        w.u8(self.port.wire());
+        self.port.write(w);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
         Ok(Self {
             page: r.u32()?,
             node: r.u64()?,
-            port: ScenePort::from_wire(r.u8()?)?,
+            port: ScenePort::read(r)?,
         })
     }
 }
@@ -696,6 +722,29 @@ impl TextStyle {
     }
 }
 
+/// An arrow key.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Arrow {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Arrow {
+    pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Up, Self::Down];
+}
+
+/// An arrow key goes down, or repeats because it is held down.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct KeyPress {
+    pub arrow: Arrow,
+    /// The key was not let go since its last move, and nothing else was done.
+    pub repeats: bool,
+    /// When, in milliseconds on the clock of the page.
+    pub at: u64,
+}
+
 /// Revision-bound scene mutations for Rosoom diagrams and Shara2e7 decks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SceneOp {
@@ -729,7 +778,7 @@ pub enum SceneOp {
     Connect {
         from: PortRef,
         to: PortRef,
-        orthogonal: bool,
+        route: LineRoute,
         label: String,
     },
     BringToFront {
@@ -783,9 +832,47 @@ pub enum SceneOp {
         targets: Vec<SceneTarget>,
         change: LookChange,
     },
+    /// Drag one part of a connector to a place.
+    Bend {
+        target: SceneTarget,
+        part: LinePart,
+        to: ScenePoint,
+        /// How far the corners beside it pull it into line, in parts of a page unit: see
+        /// [`super::line::NEAR_PARTS`].
+        near: u32,
+        /// Keep the line before it level or upright.
+        level: bool,
+    },
+    /// Take a bend out of a connector, or a part of a right-angled one.
+    RemoveBend {
+        target: SceneTarget,
+        part: LinePart,
+    },
+    /// Attach the start or the end of a connector to something else, or to nothing.
+    SetEnd {
+        target: SceneTarget,
+        start: bool,
+        to: LineEnd,
+    },
+    /// What a pointer or a key does to a connector: one of those above, or a move.
+    Line(LineMove),
+    /// What an arrow key moves in a diagram. All of it is one undo step while the key is held.
+    Press {
+        key: KeyPress,
+        /// A [`SceneOp::Move`], or a [`SceneOp::Line`] that moves something.
+        moves: Box<SceneOp>,
+    },
 }
 
 impl SceneOp {
+    /// What is done to the document, whatever key does it.
+    pub fn deed(&self) -> &Self {
+        match self {
+            Self::Press { moves, .. } => moves,
+            _ => self,
+        }
+    }
+
     /// How many revisions this edit moves the document on.
     pub const fn steps(&self) -> u32 {
         match self {
@@ -806,6 +893,7 @@ impl SceneOp {
             Self::FormatAll { targets, change } => {
                 targets.capacity() * core::mem::size_of::<SceneTarget>() + change.heap_bytes()
             }
+            Self::Press { .. } => core::mem::size_of::<Self>(),
             _ => 0,
         }
     }
@@ -837,7 +925,7 @@ impl SceneOp {
 
     pub const fn action_name(&self) -> &'static str {
         match self {
-            Self::Move { .. } => "move",
+            Self::Move { .. } | Self::Press { .. } => "move",
             Self::Resize { .. } => "resize",
             Self::Rotate { .. } => "rotate",
             Self::Label { .. } => "label",
@@ -860,6 +948,8 @@ impl SceneOp {
                 TextPlace::Notes(_) => "notes",
             },
             Self::Format { .. } | Self::FormatAll { .. } => "format",
+            Self::Bend { .. } | Self::RemoveBend { .. } | Self::Line(_) => "bend",
+            Self::SetEnd { .. } => "reconnect",
         }
     }
 
@@ -907,13 +997,13 @@ impl SceneOp {
             Self::Connect {
                 from,
                 to,
-                orthogonal,
+                route,
                 label,
             } => {
                 w.u8(7);
                 from.write(w);
                 to.write(w);
-                w.bool(*orthogonal);
+                w.u8(*route as u8);
                 w.str(label);
             }
             Self::BringToFront { target } => {
@@ -1007,6 +1097,42 @@ impl SceneOp {
                 }
                 change.write(w);
             }
+            Self::Bend {
+                target,
+                part,
+                to,
+                near,
+                level,
+            } => {
+                w.u8(23);
+                target.write(w);
+                part.write(w);
+                to.write(w);
+                w.u32(*near);
+                w.bool(*level);
+            }
+            Self::RemoveBend { target, part } => {
+                w.u8(24);
+                target.write(w);
+                part.write(w);
+            }
+            Self::SetEnd { target, start, to } => {
+                w.u8(25);
+                target.write(w);
+                w.bool(*start);
+                to.write(w);
+            }
+            Self::Line(line) => {
+                w.u8(26);
+                line.write(w);
+            }
+            Self::Press { key, moves } => {
+                w.u8(27);
+                w.u8(key.arrow as u8);
+                w.bool(key.repeats);
+                w.u64(key.at);
+                moves.write(w);
+            }
         }
     }
 
@@ -1042,7 +1168,7 @@ impl SceneOp {
             7 => Self::Connect {
                 from: PortRef::read(r)?,
                 to: PortRef::read(r)?,
-                orthogonal: r.bool()?,
+                route: LineRoute::read(r)?,
                 label: r.string(MAX_SCENE_LABEL_BYTES)?,
             },
             8 => Self::BringToFront {
@@ -1120,6 +1246,44 @@ impl SceneOp {
                     change: LookChange::read(r)?,
                 }
             }
+            23 => Self::Bend {
+                target: SceneTarget::read(r)?,
+                part: LinePart::read(r)?,
+                to: ScenePoint::read(r)?,
+                near: r.u32()?,
+                level: r.bool()?,
+            },
+            24 => Self::RemoveBend {
+                target: SceneTarget::read(r)?,
+                part: LinePart::read(r)?,
+            },
+            25 => Self::SetEnd {
+                target: SceneTarget::read(r)?,
+                start: r.bool()?,
+                to: LineEnd::read(r)?,
+            },
+            26 => Self::Line(LineMove::read(r)?),
+            27 => Self::Press {
+                key: KeyPress {
+                    arrow: *Arrow::ALL
+                        .get(usize::from(r.u8()?))
+                        .ok_or(WebErrorCode::BadFrame)?,
+                    repeats: r.bool()?,
+                    at: r.u64()?,
+                },
+                // Nothing else, and so no key within a key either.
+                moves: Box::new(match r.u8()? {
+                    1 => Self::Move {
+                        target: SceneTarget::read(r)?,
+                        delta: SceneDelta::read(r)?,
+                    },
+                    26 => Some(LineMove::read(r)?)
+                        .filter(|line| matches!(line.act, LineAct::Move(_)))
+                        .map(Self::Line)
+                        .ok_or(WebErrorCode::BadFrame)?,
+                    _ => return Err(WebErrorCode::BadFrame),
+                }),
+            },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1129,7 +1293,7 @@ impl SceneOp {
 /// the document stays as it is.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SceneTrial {
-    /// A move, a resize, a turn or a new connector.
+    /// A move, a resize, a turn, a new connector, or a change to one.
     Edit(SceneOp),
     /// A new connector that has no second shape yet. It ends at the pointer.
     Line { from: PortRef, to: ScenePoint },
@@ -1144,6 +1308,12 @@ impl SceneTrial {
                 | SceneOp::Resize { .. }
                 | SceneOp::Rotate { .. }
                 | SceneOp::Connect { .. }
+                | SceneOp::Bend { .. }
+                | SceneOp::SetEnd { .. }
+                | SceneOp::Line(LineMove {
+                    act: LineAct::Drag { .. },
+                    ..
+                })
         )
     }
 
@@ -1217,6 +1387,8 @@ pub enum SceneRequest {
     Losses {
         rtl: bool,
     },
+    /// What can be taken hold of on this connector.
+    Line(LineAsk),
 }
 
 impl SceneRequest {
@@ -1283,6 +1455,10 @@ impl SceneRequest {
                 w.u8(8);
                 w.bool(*rtl);
             }
+            Self::Line(ask) => {
+                w.u8(11);
+                ask.write(w);
+            }
         }
     }
 
@@ -1337,6 +1513,7 @@ impl SceneRequest {
             7 => Self::Face(FaceFamily::from_wire(r.u8()?)?),
             8 => Self::Losses { rtl: r.bool()? },
             9 => Self::BoldFace(FaceFamily::from_wire(r.u8()?)?),
+            11 => Self::Line(LineAsk::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1532,6 +1709,8 @@ pub enum SceneReply {
     TextStyle(Option<TextStyle>),
     /// Answer to [`SceneRequest::Losses`]: one a line, and empty when nothing is lost.
     Losses(String),
+    /// Answer to [`SceneRequest::Line`]. `None` when it is not there, or is locked.
+    Line(Option<Box<LineView>>),
 }
 
 impl SceneReply {
@@ -1625,6 +1804,10 @@ impl SceneReply {
             Self::Losses(losses) => {
                 w.u8(6);
                 w.str(losses);
+            }
+            Self::Line(view) => {
+                w.u8(7);
+                write_option(w, view.as_ref(), |w, view| view.write(w));
             }
             Self::SlideDetail(detail) => {
                 w.u8(4);
@@ -1809,6 +1992,7 @@ impl SceneReply {
                 None
             }),
             6 => Self::Losses(r.string(MAX_LOSSES_BYTES)?),
+            7 => Self::Line(read_option(r, |r| LineView::read(r).map(Box::new))?),
             4 => {
                 let id = r.u64()?;
                 let index = r.u32()?;
@@ -2167,7 +2351,7 @@ fn write_opt_port(w: &mut Writer, v: Option<(u64, ScenePort)>) {
         Some((node, port)) => {
             w.u8(1);
             w.u64(node);
-            w.u8(port.wire());
+            port.write(w);
         }
     }
 }
@@ -2175,7 +2359,7 @@ fn write_opt_port(w: &mut Writer, v: Option<(u64, ScenePort)>) {
 fn read_opt_port(r: &mut Reader<'_>) -> Result<Option<(u64, ScenePort)>, WebErrorCode> {
     match r.u8()? {
         0 => Ok(None),
-        1 => Ok(Some((r.u64()?, ScenePort::from_wire(r.u8()?)?))),
+        1 => Ok(Some((r.u64()?, ScenePort::read(r)?))),
         _ => Err(WebErrorCode::BadFrame),
     }
 }
@@ -2762,6 +2946,68 @@ mod tests {
         }
     }
 
+    /// An arrow key arrives with what it moves, and it moves nothing else.
+    #[test]
+    fn an_arrow_key_brings_what_it_moves() {
+        use super::super::line::LineHold;
+        let step = SceneDelta::new(10.0, 0.0).unwrap();
+        let line = |act| {
+            SceneOp::Line(LineMove {
+                page: 0,
+                edge: 9,
+                hold: LineHold {
+                    handle: None,
+                    at: ScenePoint::new(5.0, 6.0).unwrap(),
+                    rev: 7,
+                },
+                pixel: 65_536,
+                act,
+            })
+        };
+        let moved = |target| SceneOp::Move {
+            target,
+            delta: step,
+        };
+        let key = |arrow, repeats, moves| SceneOp::Press {
+            key: KeyPress {
+                arrow,
+                repeats,
+                at: u64::from(u32::MAX) + 5,
+            },
+            moves: Box::new(moves),
+        };
+        let node = moved(SceneTarget::Node { page: 0, node: 1 });
+        let edge = moved(SceneTarget::Edge { page: 0, edge: 9 });
+        for arrow in Arrow::ALL {
+            for repeats in [false, true] {
+                for moves in [node.clone(), edge.clone(), line(LineAct::Move(step))] {
+                    let op = key(arrow, repeats, moves.clone());
+                    assert_eq!(op.deed(), &moves);
+                    assert_eq!((op.steps(), op.heap_bytes() > 0), (1, true));
+                    let request = Request::Apply(Op {
+                        id: [3; 16],
+                        command: Command::SceneOp(op),
+                    });
+                    assert_eq!(roundtrip_request(request.clone()), request);
+                }
+            }
+        }
+        let bytes = |op: &SceneOp| {
+            let mut w = Writer::new();
+            op.write(&mut w);
+            w.into_bytes()
+        };
+        let within = key(Arrow::Up, false, node.clone());
+        for moves in [SceneOp::Undo, line(LineAct::Remove), within] {
+            let bytes = bytes(&key(Arrow::Up, true, moves));
+            assert!(SceneOp::read(&mut Reader::new(&bytes)).is_err());
+        }
+        let mut other = bytes(&key(Arrow::Down, true, node));
+        assert!(SceneOp::read(&mut Reader::new(&other)).is_ok());
+        other[1] = 4;
+        assert!(SceneOp::read(&mut Reader::new(&other)).is_err());
+    }
+
     fn roundtrip_reply(body: Reply) -> Reply {
         let env = Envelope {
             v: PROTOCOL_VERSION,
@@ -2814,7 +3060,7 @@ mod tests {
                     node: 3,
                     port: ScenePort::West,
                 },
-                orthogonal: true,
+                route: LineRoute::RightAngled,
                 label: "تدفق".into(),
             },
             SceneOp::MoveSlide {
@@ -2900,7 +3146,19 @@ mod tests {
             SceneTrial::Edit(SceneOp::Connect {
                 from: port(7, ScenePort::East),
                 to: port(8, ScenePort::North),
-                orthogonal: true,
+                route: LineRoute::Curved,
+                label: String::new(),
+            }),
+            SceneTrial::Edit(SceneOp::Connect {
+                from: port(7, ScenePort::Floating),
+                to: port(
+                    8,
+                    ScenePort::Near {
+                        at: ScenePoint::new(-4.5, 80.25).unwrap(),
+                        reach: 640,
+                    },
+                ),
+                route: LineRoute::Straight,
                 label: String::new(),
             }),
             SceneTrial::Line {

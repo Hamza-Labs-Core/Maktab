@@ -114,7 +114,12 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
     const font = readFileSync(join(web, "fonts", file + ".woff2"));
     if (font.subarray(0, 4).toString() !== "wOF2") throw Error("Invalid UI font");
     const path = emit(stem, "woff2", "font/woff2", font);
-    css += `/* ${readFileSync(join(web, "fonts", file + "-OFL.txt"), "utf8")} */\n`;
+    // The license goes with the font as a text file, which it allows, and the style says where.
+    const license = readFileSync(join(web, "fonts", file + "-OFL.txt"), "utf8");
+    const notice = license.match(/^Copyright .*$/m)?.[0];
+    if (!notice || notice.includes("*/")) throw Error("No copyright notice for " + family);
+    const terms = emitLazy(file + "-license", "txt", "text/plain; charset=utf-8", license);
+    css += `/* ${family}: ${notice} SIL Open Font License 1.1, ${terms} */\n`;
     css += `@font-face{font-family:'${family}';font-weight:${weights};font-display:swap;src:url('${path}') format('woff2')}\n`;
   }
   const style = emit("style", "css", "text/css; charset=utf-8", css + minifyCss(readFileSync(join(web, "style.css"), "utf8")));

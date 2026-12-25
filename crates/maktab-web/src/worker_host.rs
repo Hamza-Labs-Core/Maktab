@@ -25,6 +25,7 @@ use maktab_protocol::web::frame::{
     CaretRequest, CaretView, Command, FrameMeta, Op, PdfEdit, PixelMode, Viewport,
     MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
+use maktab_protocol::web::line::{LineAsk, LineView};
 use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::patch::{Patch, PatchStatus};
 use maktab_protocol::web::pdf::{
@@ -165,6 +166,12 @@ pub enum SceneHostEvent {
     Hit(Option<SceneTarget>),
     /// How the text the caret is in is drawn, or that it is not there any more.
     TextStyle(Option<TextStyle>),
+    /// What can be taken hold of on the selected connector.
+    Line {
+        rev: u32,
+        view: Option<Box<LineView>>,
+        is_last: bool,
+    },
     /// What the file would lose if it was saved in `format` now, one a line.
     Losses {
         format: LocalFormat,
@@ -186,6 +193,10 @@ pub enum SceneHostEvent {
     },
     AudienceNav(AudienceNavIntent),
     EditRejected(WebErrorCode),
+    /// The edit that would have made revision `rev` changes nothing and was not made.
+    EditUnchanged {
+        rev: u32,
+    },
     Exported {
         format: LocalFormat,
         bytes: Vec<u8>,
@@ -1088,6 +1099,12 @@ impl EngineHost {
     /// Tell the worker which text the caret is in.
     pub fn scene_edit_text(&self, target: Option<SceneTarget>) {
         let actions = self.with_supervisor(|supervisor| supervisor.scene_edit_text(target));
+        self.run(actions, None);
+    }
+
+    /// Ask what a connector shows, now and after every edit.
+    pub fn scene_line(&self, line: Option<LineAsk>) {
+        let actions = self.with_supervisor(|supervisor| supervisor.scene_line(line));
         self.run(actions, None);
     }
 
@@ -2007,9 +2024,11 @@ impl EngineHost {
             let is_news = matches!(
                 action,
                 HostAction::EditRejected(_)
+                    | HostAction::EditUnchanged { .. }
                     | HostAction::SceneDiagram(_)
                     | HostAction::SceneDeck(_)
                     | HostAction::SceneSlideDetail { .. }
+                    | HostAction::SceneLine { .. }
                     // The answer to it is a save.
                     | HostAction::SceneLosses { .. }
             );
@@ -2225,6 +2244,9 @@ impl EngineHost {
                     project(&patch, whole);
                     self.emit_pdf(PdfHostEvent::Patch(patch));
                 }
+                HostAction::EditUnchanged { rev } => {
+                    self.emit_scene(SceneHostEvent::EditUnchanged { rev });
+                }
                 HostAction::EditRejected(code) => {
                     // The worker no longer matches the shell text. Stop sending edits
                     // instead of building on a state the user is not looking at.
@@ -2376,6 +2398,9 @@ impl EngineHost {
                 }
                 HostAction::SceneTextStyle(style) => {
                     self.emit_scene(SceneHostEvent::TextStyle(style));
+                }
+                HostAction::SceneLine { rev, view, is_last } => {
+                    self.emit_scene(SceneHostEvent::Line { rev, view, is_last });
                 }
                 HostAction::SceneLosses { format, losses } => {
                     self.emit_scene(SceneHostEvent::Losses { format, losses });

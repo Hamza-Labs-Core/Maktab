@@ -231,6 +231,7 @@ impl PdfRig {
                     | HostAction::Patch(_)
                     | HostAction::Copied { .. }
                     | HostAction::EditRejected(_)
+                    | HostAction::EditUnchanged { .. }
                     | HostAction::PdfUnlockFailed(_)
                     | HostAction::SheetWorkbook(_)
                     | HostAction::SheetGrid(_)
@@ -246,6 +247,7 @@ impl PdfRig {
                     | HostAction::SceneInspectFailed(_)
                     | HostAction::SceneHit(_)
                     | HostAction::SceneTextStyle(_)
+                    | HostAction::SceneLine { .. }
                     | HostAction::SceneTextDrawn
                     | HostAction::SceneTextNotDrawn
                     | HostAction::SceneLosses { .. }

@@ -2071,6 +2071,115 @@ html[dir="rtl"] .icon-dir {
   transform: translateY(-50%);
 }
 
+/* The handles of a selected connector. The button is what a finger or the pointer can
+   hit; the mark in its middle is what is seen. */
+.scene-line {
+  display: contents;
+}
+
+.scene-line-handle {
+  --hit: 24px;
+  position: absolute;
+  z-index: 7;
+  width: var(--hit);
+  height: var(--hit);
+  margin: calc(var(--hit) / -2) 0 0 calc(var(--hit) / -2);
+  padding: 0;
+  border: 0;
+  background: none;
+  display: grid;
+  place-items: center;
+  cursor: move;
+  touch-action: none;
+}
+
+@media (any-pointer: coarse) {
+  .scene-line-handle { --hit: 44px; }
+}
+
+.scene-line-handle[hidden] { display: none; }
+/* It keeps the focus while another part is dragged. */
+.scene-line-handle[data-away] { opacity: 0; pointer-events: none; }
+/* The ends go before what lies next to them. */
+.scene-line-handle:is([data-look="attached"], [data-look="free"]) { z-index: 8; }
+
+.scene-line-handle::before {
+  content: "";
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--accent-rosoom);
+  border-radius: 2px;
+  background: #ffffff;
+}
+
+.scene-line-handle[data-look="leg"]::before { width: 9px; height: 9px; border-radius: 50%; }
+.scene-line-handle[data-look="level"] { cursor: ns-resize; }
+.scene-line-handle[data-look="level"]::before { width: 18px; height: 8px; border-radius: 4px; }
+.scene-line-handle[data-look="upright"] { cursor: ew-resize; }
+.scene-line-handle[data-look="upright"]::before { width: 8px; height: 18px; border-radius: 4px; }
+.scene-line-handle:is([data-look="attached"], [data-look="free"])::before {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.scene-line-handle[data-look="attached"]::before,
+.scene-line-handle:is(:hover, :focus-visible)::before {
+  border-color: #ffffff;
+  background: var(--accent-rosoom);
+  box-shadow: 0 0 0 1px var(--accent-rosoom);
+}
+
+.scene-line-handle:focus-visible { outline: none; }
+.scene-line-handle:focus-visible::before {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The shape an end would go to, and its points. */
+.scene-line-goal {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  border: 2px solid var(--accent-rosoom);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-rosoom) 10%, transparent);
+  pointer-events: none;
+}
+
+.scene-line-point {
+  --size: 8px;
+  position: absolute;
+  z-index: 6;
+  box-sizing: border-box;
+  width: var(--size);
+  height: var(--size);
+  margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2);
+  border: 2px solid var(--accent-rosoom);
+  border-radius: 50%;
+  background: #ffffff;
+  pointer-events: none;
+}
+
+.scene-line-point[data-hot] {
+  --size: 14px;
+  border-color: #ffffff;
+  background: var(--accent-rosoom);
+}
+
+.tip-line {
+  flex-direction: column;
+  align-items: start;
+  gap: 2px;
+  width: max-content;
+  white-space: normal;
+}
+
+/* The page is always drawn from left to right, words about it are not. */
+html[dir="rtl"] .tip-line { direction: rtl; }
+.scene-line[data-dragging] .tip { visibility: hidden; }
+.tip-hint { color: var(--ink-body); }
+
 .scene-snap-guides {
   position: absolute;
   inset: 0;

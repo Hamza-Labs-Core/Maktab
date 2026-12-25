@@ -184,8 +184,10 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                 // As in the page: what is already asked for goes before what is asked for
                 // because of the news.
                 news @ (HostAction::EditRejected(_)
+                | HostAction::EditUnchanged { .. }
                 | HostAction::SceneDiagram(_)
                 | HostAction::SceneDeck(_)
+                | HostAction::SceneLine { .. }
                 | HostAction::SceneSlideDetail { .. })
                     if queue
                         .iter()
@@ -269,6 +271,11 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
             self.perform(actions);
         }
         NOW.set(end);
+    }
+
+    /// The document as the worker has it.
+    pub fn document(&self) -> &E {
+        self.worker.as_ref().expect("a worker").1.document()
     }
 
     pub fn edit(&mut self, op: SceneOp) {
