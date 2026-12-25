@@ -85,7 +85,13 @@ export async function serve(t: TestContext) {
   return { state, origin: "http://127.0.0.1:" + address.port };
 }
 
-export async function openApp(browser: Browser, origin: string, forceRgba = false) {
+/** `prepare` acts on the page before anything of the app is loaded. */
+export async function openApp(
+  browser: Browser,
+  origin: string,
+  forceRgba = false,
+  prepare?: (page: Page) => Promise<void>,
+) {
   const context = await browser.newContext({
     locale: "en-US",
     viewport: { width: 1440, height: 1100 },
@@ -110,6 +116,7 @@ export async function openApp(browser: Browser, origin: string, forceRgba = fals
       });
     });
   }
+  await prepare?.(page);
   await page.goto(origin);
   await page.locator("#btnOpenMain").waitFor();
   return { context, page, log, external, errors };

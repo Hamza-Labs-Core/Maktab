@@ -8,6 +8,7 @@
  * Chromium, Firefox and WebKit.
  */
 
+import { neverEmpty, watchFrames } from "./frames.ts";
 import { checkSave } from "./save-matrix.ts";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
@@ -570,6 +571,7 @@ for (const engine of [chromium, firefox, webkit]) {
       return { width: canvas.width, mark: y(".pdf-highlight"), link: y(".pdf-link-safe") };
     });
     const initial = await geometry();
+    await watchFrames(page);
     await page.locator("#pdfZoomIn").click();
     await page.locator('#engineCanvas[width="765"]').waitFor();
     const zoom = await geometry();
@@ -579,6 +581,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfZoomIn").click();
     await page.locator("#pdfZoomIn").click();
     await page.locator('#engineCanvas[height="1280"]').waitFor();
+    await neverEmpty(page, "the page at another zoom");
     const before = await geometry();
     await page.locator("#pdfViewport").press("ArrowDown");
     const after = await geometry();

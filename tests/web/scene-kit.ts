@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
+import { neverEmpty, watchFrames } from "./frames.ts";
 
 /** One rounded number the selection box carries, such as `data-node-x`. */
 export async function num(page: Page, selector: string, attr: string): Promise<number> {
@@ -1387,6 +1388,7 @@ export async function thePictureKeepsItsSize(
   await select();
   await wholePage(page);
   await keepPicture(page, "the window");
+  await watchFrames(page);
   const resize = async (size: { width: number; height: number }) => {
     await page.setViewportSize(size);
     await twoFrames(page);
@@ -1410,6 +1412,7 @@ export async function thePictureKeepsItsSize(
   }).catch(async cause => {
     throw new Error("back in the first window: " + JSON.stringify(await besideKept(page, "the window")), { cause });
   });
+  await neverEmpty(page, "a window of another size and back");
 
   if (zoom) {
     await zoom();

@@ -1630,6 +1630,61 @@ fn a_refused_sheet_jump_is_reported_so_held_keys_can_go_on() {
 }
 
 #[test]
+fn an_edit_in_a_sheet_is_drawn_once_after_the_sheet_is_known() {
+    use maktab_protocol::web::frame::{SheetEdit, Viewport};
+
+    let mut rig = Rig::new(WebEngine::Jadawel);
+    let mut view = Viewport {
+        x: 0,
+        y: 0,
+        w: 40,
+        h: 30,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    };
+    let actions = rig.sup.set_viewport(view);
+    rig.run(actions);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert!(!rig.sup.is_painting());
+
+    // Two edits, the second before the first one is done, while the canvas changes too. Then
+    // the view after them. The worker refuses views; that is an answer too.
+    let grid = maktab_web::jadawel::grid::JadawelGridState::default().to_viewport();
+    let (paints, drawn, discarded) = (rig.paints, rig.drawn.len(), rig.discarded);
+    rig.hold = true;
+    for row in 0..2 {
+        rig.edit(Command::Sheet(SheetEdit {
+            sheet: 0,
+            row,
+            col: 0,
+            input: "7".into(),
+        }));
+        view.h += 1;
+        let actions = rig.sup.set_viewport(view);
+        rig.run(actions);
+    }
+    let actions = rig.sup.sheet_sync_viewport(grid);
+    rig.run(actions);
+    assert!(rig.sup.is_painting(), "the picture shown is not the newest");
+    rig.release();
+    assert_eq!(rig.sup.rev(), 2);
+    assert_eq!(rig.paints - paints, 1);
+    assert_eq!(rig.drawn.len() - drawn, 1);
+    assert_eq!(rig.discarded, discarded);
+    assert_eq!(rig.drawn.last().map(|(frame, ..)| frame.h), Some(view.h));
+    assert!(!rig.sup.is_painting());
+
+    // Moving is drawn at once, as before.
+    rig.hold = true;
+    let actions = rig.sup.sheet_sync_viewport(grid);
+    rig.run(actions);
+    assert_eq!(rig.held.len(), 2, "the view and the picture");
+    rig.release();
+    assert_eq!(rig.paints - paints, 2);
+}
+
+#[test]
 fn a_save_pressed_right_after_typing_waits_for_the_edits_and_includes_them() {
     let mut rig = Rig::new(WebEngine::Nosos);
     let actions = rig.sup.start(DocSource::Bytes {

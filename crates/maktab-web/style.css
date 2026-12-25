@@ -2368,6 +2368,10 @@ html[dir="rtl"] .icon-flip .icon-dir {
   gap: 6px;
 }
 
+.sheet-banners .past {
+  visibility: hidden;
+}
+
 .sheet-a11y-grid {
   display: flex;
   flex-direction: column;
@@ -2417,10 +2421,18 @@ html[dir="rtl"] .icon-flip .icon-dir {
   border-style: dashed;
 }
 
+.sheet-formula-field {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .sheet-inline-editor-wrap {
   display: none;
-  align-items: center;
-  gap: 6px;
+  position: absolute;
+  inset: 0;
+  background: var(--bg-pane);
 }
 
 .sheet-inline-editor-wrap.open {

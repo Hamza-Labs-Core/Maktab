@@ -1035,11 +1035,17 @@ impl JadawelGridState {
 
     /// The view to ask the worker for, unless one is still on its way.
     pub fn request_view(&mut self) -> Option<GridViewport> {
-        if self.queue.view_asked.is_some() {
-            self.queue.view_again = true;
+        if self.queue.edits_pending && !self.queue.stalled {
+            // The view is asked for once the edits are in it. An answer from before would
+            // not be used.
             return None;
         }
         let view = self.to_viewport();
+        if let Some(asked) = self.queue.view_asked {
+            // Every edit and move has a new number, so the answer to the same view is current.
+            self.queue.view_again |= asked != view;
+            return None;
+        }
         self.queue.view_asked_scroll_rev = Some(self.scroll_rev);
         self.queue.view_last_answered_scroll_rev = None;
         self.queue.view_asked = Some(view);

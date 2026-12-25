@@ -341,7 +341,11 @@ pub fn JadawelWorkspaceView(
         attr(&formula_input, "spellcheck", "false");
         let state_badge = mk(&d, "span", "sheet-state-pill", "sheetValueStateBadge");
         let _ = formula_wrap.append_child(&fx_badge);
-        let _ = formula_wrap.append_child(&formula_input);
+        // The cell editor lies on the formula bar: both hold the same text, and the sheet
+        // stays where it is when one opens.
+        let formula_field = mk(&d, "div", "sheet-formula-field", "");
+        let _ = formula_field.append_child(&formula_input);
+        let _ = formula_wrap.append_child(&formula_field);
         let _ = formula_wrap.append_child(&state_badge);
         let _ = ws.append_child(&formula_wrap);
 
@@ -430,7 +434,7 @@ pub fn JadawelWorkspaceView(
         attr(&inline_input, "autocomplete", "off");
         attr(&inline_input, "spellcheck", "false");
         let _ = inline_wrap.append_child(&inline_input);
-        let _ = ws.append_child(&inline_wrap);
+        let _ = formula_field.append_child(&inline_wrap);
 
         // --- Tabs row ---
         let tabs_row = mk(&d, "div", "sheet-tabs-row", "sheetTabs");
@@ -1089,7 +1093,20 @@ pub fn JadawelWorkspaceView(
                     set_flag(&formula_input, "readonly", !editable);
                     set_text(&state_badge, cell_state_label(loc, active_state));
 
-                    sync_attached(&banners, &b_cache, cache_only && !g.cache_banner_dismissed);
+                    // The first edit ends this notice. Its room stays, unless another notice
+                    // takes it, so the sheet does not move under the pointer.
+                    let keeps_room = !cache_only
+                        && g.patch.is_some()
+                        && b_cache.parent_element().is_some()
+                        && !(incomplete
+                            || protected
+                            || truncated
+                            || has_ext
+                            || g.recovery_conflict
+                            || g.refused_entry().is_some());
+                    let _ = b_cache.class_list().toggle_with_force("past", keeps_room);
+                    let has_room = (cache_only || keeps_room) && !g.cache_banner_dismissed;
+                    sync_attached(&banners, &b_cache, has_room);
                     sync_attached(&banners, &b_incomp, incomplete);
                     sync_attached(&banners, &b_prot, protected);
                     sync_attached(&banners, &b_trunc, truncated);

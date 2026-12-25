@@ -468,6 +468,9 @@ pub struct WorkerSupervisor {
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
+    /// An edit changed the sheet, and what the page asks about it is not answered yet. A
+    /// picture asked for before that would be thrown away.
+    sheet_behind: bool,
     paint_dirty: bool,
     pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
     pdf_in_flight: usize,
@@ -533,6 +536,7 @@ impl WorkerSupervisor {
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
+            sheet_behind: false,
             paint_dirty: false,
             pdf_tiles: VecDeque::new(),
             pdf_in_flight: 0,
@@ -678,6 +682,7 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
         self.caps = None;
@@ -999,6 +1004,7 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
         self.waiting_pack = None;
@@ -1416,7 +1422,9 @@ impl WorkerSupervisor {
         if self.stage != Stage::Ready || !self.visible || self.engine == WebEngine::Wathaeq {
             return;
         }
-        if self.painting {
+        let sheet_changes =
+            self.engine == WebEngine::Jadawel && (self.sheet_behind || !self.is_idle());
+        if self.painting || sheet_changes {
             self.paint_dirty = true;
             return;
         }
@@ -1442,6 +1450,23 @@ impl WorkerSupervisor {
         };
         self.tiles = plan_tiles(view, cap).into();
         self.next_tile(out);
+    }
+
+    /// The worker answered something about the sheet, a view of it or something else. With
+    /// the view the edits before it get their one picture. A newer view that is asked for
+    /// already does not hold it up, or an arrow key that is held down would.
+    fn sheet_answered(&mut self, out: &mut Vec<HostAction>, view: bool) {
+        let open = |p: &Pending| match p {
+            Pending::SheetInspect => true,
+            Pending::SheetSync { .. } => !view,
+            _ => false,
+        };
+        if self.sheet_behind && self.is_idle() && !self.pending.values().any(open) {
+            self.sheet_behind = false;
+            if self.paint_dirty {
+                self.schedule_paint(out);
+            }
+        }
     }
 
     fn next_tile(&mut self, out: &mut Vec<HostAction>) {
@@ -2223,6 +2248,7 @@ impl WorkerSupervisor {
                     }
                 }
                 if self.engine == WebEngine::Jadawel {
+                    self.sheet_behind = true;
                     let _ = self.send(
                         &mut out,
                         Request::Sheet(SheetRequest::Inspect),
@@ -2249,6 +2275,10 @@ impl WorkerSupervisor {
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
+                if self.engine == WebEngine::Jadawel {
+                    self.sheet_behind = true;
+                    self.sheet_answered(&mut out, false);
+                }
                 if self.text_left.is_some() {
                     self.schedule_paint(&mut out);
                 }
@@ -2349,9 +2379,11 @@ impl WorkerSupervisor {
             }
             (Pending::SheetInspect, Reply::Sheet(SheetReply::Workbook(summary))) => {
                 out.push(HostAction::SheetWorkbook(summary));
+                self.sheet_answered(&mut out, false);
             }
             (Pending::SheetSync { .. }, Reply::Sheet(SheetReply::Grid(patch))) => {
                 out.push(HostAction::SheetGrid(patch));
+                self.sheet_answered(&mut out, true);
             }
             (Pending::SheetHit(id), Reply::Sheet(SheetReply::Hit(hit))) => {
                 out.push(HostAction::SheetHit { id, hit: Some(hit) });
@@ -2372,6 +2404,7 @@ impl WorkerSupervisor {
                     nav_epoch,
                     nav_seq,
                 });
+                self.sheet_answered(&mut out, true);
             }
             (Pending::SheetEdge { nav_epoch, nav_seq }, Reply::Failed { .. }) => {
                 out.push(HostAction::SheetNavFailed {
@@ -2380,7 +2413,9 @@ impl WorkerSupervisor {
                     nav_seq,
                 });
             }
-            (Pending::SheetInspect | Pending::SheetCell, Reply::Failed { .. }) => {}
+            (Pending::SheetInspect | Pending::SheetCell, Reply::Failed { .. }) => {
+                self.sheet_answered(&mut out, false);
+            }
             (Pending::SceneInspect, Reply::Scene(SceneReply::Diagram(summary))) => {
                 out.push(HostAction::SceneDiagram(summary));
             }
