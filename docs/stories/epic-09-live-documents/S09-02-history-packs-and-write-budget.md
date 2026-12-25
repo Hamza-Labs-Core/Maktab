@@ -25,7 +25,7 @@ New paths are proposals. Check the current code before starting.
 
 1. Measure bytes per entry first (design section 14) and set the pack sizes from it. Compare the table's columns with the pack format in a test.
 2. Write and read pack format 1. Keep readers for every format forever, with sample files in the tests.
-3. Seal, verify, then remove rows in one transaction. Only then allow pruning again.
+3. Seal, verify, then remove rows in one transaction. Replace `collab_prune_covered_changes` with the new pack function. Never grant the old one again, because it doesn't check for a pack.
 4. Put snapshot, sidecar and manifest in one object.
 5. Merge small packs. Thin checkpoints. Collect unreferenced objects.
 6. Write the normal file copy when the last person leaves.

@@ -57,7 +57,7 @@
 - [ ] S09-06 Comments live on the desktop
 - [ ] S09-16 Closing an account, holds and removal required by law, before sharing opens to everyone
 
-**Gate for each app:** desktop and browser edit the same document through a lost connection. Without an account the app makes no request.
+**Gate for each app:** desktop and browser edit the same document through a lost connection. Without an account the app makes no request. Before sharing opens to everyone, S09-16 is done.
 
 ### Phase 4 — History people can use, and review
 - [ ] S06-05 Compare, then S09-03 Timeline, compare and restore
@@ -66,6 +66,7 @@
 **Gate:** every moment of a test document can be shown and restored while others type, and the search for deleted text still finds nothing.
 
 ### Phase 5 — Agents
+- [ ] S04-02 Native sign in
 - [ ] S09-08 Connected agents, at first for a few people the owner chooses
 - [ ] S09-09 Files changed by other programs
 - [ ] One month of real counts, then the owner sets the free allowance
@@ -73,6 +74,7 @@
 **Gate, before it opens to everyone:** a review by someone who tries to make an agent do what it must not.
 
 ### Phase 6 — For companies and the public
+- [ ] S04-05 Real signing key and locked storage
 - [ ] S09-11 Access record, with legal advice
 - [ ] S09-13 Public links, once a named person handles reports
 
@@ -89,7 +91,8 @@
 Each story's "Needs first" line is the full list. The main path:
 
 ```text
-S09-01 ──► S09-02 ──► S09-12 ──► S09-13 list ──► S09-16
+S09-01 ──► S09-02 ──► S09-12 ──► S09-13 list
+   │          │           └────► S09-16 (also S09-15)
    │          └─────► S09-03 (with S06-05)
    ├─────► S09-10 (#69) ──► S09-04 per app ──► S09-05 ──► S09-09
    │                           ├──► S09-06 web

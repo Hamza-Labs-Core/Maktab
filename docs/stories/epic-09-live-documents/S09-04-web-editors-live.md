@@ -5,7 +5,7 @@
 | Epic | 9 · Live documents, history and agents |
 | Status | Ready to build, not started |
 | Needs first | S09-01, S09-10 (#69), S05-03, S05-04 to S05-07 for the app, and a server that is online |
-| Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), sections 2 to 4 |
+| Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), sections 2 to 5 |
 
 ## User story
 
@@ -40,6 +40,7 @@ Each app is its own pull request and can be released on its own.
 - Access is taken away during an edit: nothing more is received or accepted.
 - The server restarts during typing: nothing marked as saved is missing.
 - Search every byte sent to a commenter and a viewer for text deleted before they opened it, also after a long break, with two people editing at once, and after a change from editor to viewer.
+- A commenter's comment lands on the same words for an editor, also while others type.
 - The 101st editor is told why they can only watch, and gets in when a place is free.
 - The strict content security policy and the launcher size limit still hold.
 

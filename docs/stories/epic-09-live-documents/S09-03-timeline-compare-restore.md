@@ -4,7 +4,7 @@
 |---|---|
 | Epic | 9 · Live documents, history and agents |
 | Status | Ready to build, not started |
-| Needs first | S09-01, S09-02, S06-05 |
+| Needs first | S09-01, S09-02, S06-05. Step 7 needs only S09-01 and S09-04 |
 | Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), sections 5 to 7 |
 
 ## User story
@@ -32,7 +32,7 @@ New paths are proposals. Check the current code before starting.
 6. Name a version.
 7. Save a copy without history, and the warning before sharing. **This step is part of phase 2**, because invited editors see the whole history.
 
-Versions are positions in the log. A named version keeps its checkpoint. Only signing and Stop sharing also write a file copy as a `versions` row.
+Versions are positions in the log. A named version keeps its checkpoint. Only signing, Stop sharing and whole versions of files that can't be expressed as changes write a `versions` row.
 
 ## Tests to write first
 

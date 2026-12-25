@@ -43,7 +43,7 @@
 - **Two people at once.** Different changes to the same words are both kept, such as bold and blue. If both set the same thing, everyone ends up with the same value and the other one stays in the history.
 - **Undo** affects only your own changes, never someone else's edit or comment. An edit undone before it was saved never enters the history. While online, saving takes moments, so nearly every undo is recorded.
 - **Restore** adds a new change on top. It can be undone too. It never changes comments.
-- **PDFs and other content that can't be expressed as changes** keep whole versions instead: every one for a day, then hourly, daily and monthly. Named and signed ones are kept until the document is deleted. The timeline shows them in the same list.
+- **PDFs:** comments, highlights and page changes are ordinary changes. Only a rewrite of the PDF's own content, or of other content that can't be expressed as changes, keeps whole versions: every one for a day, then hourly, daily and monthly. Named and signed ones are kept until the document is deleted. The timeline shows them in the same list.
 - **Who can see it:** the owner and editors. Commenters and viewers don't, unless the owner turns it on for that document, and the server must not send them deleted text at all.
 
 ### Deleted text stays in the history

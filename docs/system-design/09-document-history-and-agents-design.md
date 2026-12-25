@@ -40,18 +40,18 @@
 | `label` | `undo`, `restore`, `import`, or null |
 | `agent_id` | the agent, or null for a person. `actor_id` is always the person |
 | `action_group` | one user action, used for undo and for the timeline |
-| `refers_to_lsn` | what an undo or restore refers to |
+| `refers_to_lsn` | what an undo or restore refers to. For many entries, the newest one. The full list is in the intent |
 | `encrypted_before` | old values filled in by the server, never sent to anyone without history rights |
 | `caused_by_lsn` | the newest entry the server had sent this agent. The server sets it, so an agent can't avoid the loop check |
 
 - The server works out the **rights needed** and `kind` from the validated effects, never from the client. A compound change needs the rights for all its parts, and is stored under the first that applies: `content`, `style`, `suggestion`, `comment`.
-- `label` is claimed by the client, because effects can't show it. It gives no extra rights. The server refuses a label whose reference is missing, in another document, or not allowed for this writer.
+- `label` is claimed by the client, because effects can't show it. It gives no extra rights. The server refuses an `undo` or `restore` whose reference is missing, in another document, or not allowed for this writer.
 - The offer on the wire (`OfferMetadata`) gains `action_group`, `label` and `refers_to_lsn`, with a new protocol version.
-- **Comments and version names are entries without engine bytes.** Their content is in the encrypted intent, with the anchor as a stable position. For these kinds `encrypted_raw`, `raw_sha256` and the base columns are null, enforced by a check on `kind`. The S06-04 tables are filled in the same transaction. Restoring an old moment never changes comments.
+- **Comments and version names are entries without engine bytes.** Their content is in the encrypted intent, with the anchor as a stable position. For these kinds `encrypted_raw`, `raw_sha256` and the base columns are null, enforced by a check on `kind`. The S06-04 tables are filled in the same transaction. Restoring an old moment never changes comments. An offer for a comment or version name carries no update. Its `kind` comes from the intent type, and engine bytes with it are refused.
 - `committed_at` is when the server saved the entry. Edits made offline show the time they arrived, and the timeline says so.
 - `actor_id` and `agent_id` come from the session or the agent's grant. A client field naming a person is ignored and counted.
 - Entries carry old and new values where the intent alone doesn't: `SetAttr`, `TextMark`, `TextUnmark`, `ListSet`, `SetMetadata`. The room fills the old value into `encrypted_before` from its state while it holds the writer lock. It is not part of the request hash.
-- **Append only.** The service role has `INSERT` and `SELECT` on the log. Exactly two security-definer functions may delete log rows: one moves a verified range into a pack, and one purges a whole document that is past its 30 days and not on hold. The trigger refuses every `UPDATE` and any other `DELETE`. Until packs exist, `EXECUTE` on `collab_prune_covered_changes` is revoked from `maktab_collab`.
+- **Append only.** The service role has `INSERT` and `SELECT` on the log. Exactly two security-definer functions may delete log rows: one moves a verified range into a pack, and one purges a whole document that is not on hold and is either past its 30 days or has a removal order required by law, approved by two people (S09-16). The trigger refuses every `UPDATE` and any other `DELETE`. Until packs exist, `EXECUTE` on `collab_prune_covered_changes` is revoked from `maktab_collab`.
 
 ### Rights per kind
 
@@ -81,6 +81,7 @@ An agent's rights are the smaller of its grant and its person's rights now, chec
 | R2 **checkpoint** | Engine snapshot, sidecar and manifest **in one object** | Every 5 minutes or 500 groups if changed, and when the last person leaves (*proposed*) |
 | R2 **pack** | A closed range of log entries | See below |
 | R2 **file copy** | The normal Word, Excel, PowerPoint, diagram or PDF file | When the last person leaves, at most once an hour while open, and on request. For signing and Stop sharing it is sealed as a `versions` row, with its `sharing_publications` proof, in one transaction at the locked room position. No runtime role can write that proof yet (#84) |
+| R2 **whole version** | A file whose content can't be expressed as changes, as a `versions` row | On each such save, then thinned (spec 04, section 3) |
 | R2 **asset** | A picture, once per content hash and workspace | When added |
 
 The file copy opens without Maktab or Loro. It is what protects people if the engine is ever replaced.
@@ -106,10 +107,10 @@ CREATE TABLE history_packs (
 ```
 
 - **Format 1:** header, then entries by column, compressed with zstd, then encrypted with the workspace data key named by `dek_id` and bound to the document. It holds **every column** of `collab_changes`, including `op_id`, `epoch`, `peer_id`, `base_vector`, `base_frontier`, `raw_sha256`, `policy_rev`, the new columns and the old values. A test compares the table's columns with the format, so a new column can't be forgotten. An index at the end maps time and author to blocks, so the timeline can read a range of the object instead of all of it.
-- **Which rows:** only up to the previous verified checkpoint, so falling back to it never needs a pack.
+- **Which rows:** while a document is in use, only up to the previous verified checkpoint, so falling back to it needs no pack. After 7 idle days, up to the latest verified checkpoint. Falling back then reads the packs.
 - **When:** the log tail is over 1 MB, or it is over 64 KB and older than 7 days (*proposed*). Below 64 KB it stays in PostgreSQL. One R2 write costs about as much as keeping 13 KB in Neon for a month, so tiny packs would cost more than they save.
 - **Merge:** when a document has more than 32 packs under 4 MB, join them into one. Write and verify the new pack, switch the rows in one transaction, then delete the old objects.
-- **The chain runs over entries, not objects:** `entry_hash = SHA-256(previous entry_hash ‖ canonical entry)`, over the unencrypted entry. A pack stores the hash before its first entry and of its last one. Merging or encrypting again changes neither. `digest` is only the checksum of the stored object.
+- **The chain runs over entries, not objects:** `entry_hash = SHA-256(previous entry_hash ‖ canonical entry)`, over the unencrypted entry. A pack stores the hash before its first entry and of its last one. Merging or encrypting again changes neither. `digest` is only the checksum of the stored object. Encrypted columns are opened first and stored as plain content inside the encrypted pack. The canonical entry covers that content and leaves out the row's `dek_id`. The first `prev_entry_hash` is the SHA-256 of `maktab.history.v1` followed by the tenant, workspace and document ids.
 - **Order of work:** freeze the range, write, read back, check the digest and the chain, insert the row and remove the log rows in one transaction. A crash at any step leaves either the rows or the pack, never neither. Collect unreferenced objects later.
 - **Holes are errors.** `first_lsn` must be one more than the last pack's `last_lsn`. A missing or changed pack stops packing for that document and raises an alert. The document still opens from its checkpoint.
 - **Receipts** may be shortened only after their author and time are in a verified pack. `collab_peer_hwm` is kept for the document's life and stops an old change being added again. A retry older than its receipt gets a fresh snapshot, not a refusal that looks like lost work.
@@ -124,7 +125,7 @@ Take the nearest checkpoint at or before the moment, then replay packs and log u
 
 ### Write budget
 
-For any run: `writes = checkpoints + packs + pack merges + file copies + new assets + uploads`, plus one nightly backup write for each changed object. Two costs belong to the service and not to a document: signed audit checkpoints (S04-05, one a minute is about 43,000 a month, $0.20) and cached public copies (S09-13). A test counts all of them by reason. Any other write to R2 is an error.
+For any run: `writes = checkpoints + packs + pack merges + file copies + whole versions + new assets + uploads`, plus one nightly backup write for each changed object. Two costs belong to the service and not to a document: signed audit checkpoints (S04-05, one a minute is about 43,000 a month, $0.20) and cached public copies (S09-13). A test counts all of them by reason. Any other write to R2 is an error.
 
 ## 5. What a person without history rights receives
 
@@ -133,7 +134,7 @@ For any run: `writes = checkpoints + packs + pack merges + file copies + new ass
 - Owners and editors receive full snapshots.
 - Commenters and viewers never receive a shallow export of the room. From Loro 1.21.1's source (`encoding/shallow_snapshot.rs`, `dag.rs`), the cut moves back to the last point where the history was in one line. When two people's edits are concurrent, that can be much earlier, even the very start, and text deleted since then goes with it.
 - They receive a **clean projection**: a new engine document that the server builds from the current content only, with its own writer id. Later they receive differences that the server makes from it. They never receive the room's updates, intents, old values or full version vector.
-- Comments they may see are sent separately.
+- Comments they may see are sent separately. The server keeps a map between positions in the projection and in the room, and translates anchors, cursors and selections in both directions. An anchor it can't translate is refused with a clear message and never guessed.
 - Changing someone from editor to viewer resets their session and asks the app to replace its local copy. What they already received can't be taken back, and the screen says so.
 - **Spike before building:** cost and speed of the clean projection for a 25 MB document with 50 viewers. A shallow export may replace it only if tests prove that nothing from before the asked cut is inside, with two concurrent heads, a writer who was offline since before the cut, and a Yrs room (which has no shallow export).
 
@@ -167,12 +168,13 @@ CREATE TABLE agent_grants (
 CREATE TABLE agent_grant_documents (
   tenant_id uuid NOT NULL, workspace_id uuid NOT NULL,
   agent_id uuid NOT NULL,
+  doc_region text NOT NULL, doc_tenant_id uuid NOT NULL,
   doc_workspace_id uuid NOT NULL, doc_id uuid NOT NULL,
-  PRIMARY KEY (tenant_id, workspace_id, agent_id, doc_workspace_id, doc_id)
+  PRIMARY KEY (tenant_id, workspace_id, agent_id, doc_tenant_id, doc_workspace_id, doc_id)
 );
 ```
 
-- **One agent, one identity.** The grant lives in its person's own workspace. A document shared with that person is in its owner's workspace, so the second table names both. The server first checks the grant, then the person's right on that document in its own workspace.
+- **One agent, one identity.** The grant lives in its person's own workspace. A document shared with that person is in its owner's workspace, so the second table names that workspace, its tenant and its region. The server first checks the grant, then the person's right on that document in its own workspace. The purge can't reach grants in other people's workspaces. It queues a message that removes those rows. Until then they give nothing, because the person's right is gone. They hold ids only.
 - **Signing in:** OAuth 2.1 with PKCE through `auth.hamzalabs.dev`, as MCP's authorization describes. Check the current MCP specification when starting, because it still changes. Scripts can use a key that the user creates, shown once, stored as a hash, with the same grant and an end date.
 - **Default:** suggest, chosen documents only, 90 days (*proposed*).
 - **One core, two doors.** MCP tools and the REST API call the same typed operations, which become ordinary intents in the room. There is no second way to write.
@@ -237,7 +239,7 @@ Starting values, all *proposed* server settings:
 `drive/trash.rs` and `TRASH_RETENTION_HOURS = 720` (`maktab-protocol/src/drive.rs`) exist. The purge must now remove everything of the document:
 
 - **Live tables:** `collab_changes`, `collab_receipts`, `collab_checkpoints`, `collab_outbox`, `collab_peer_hwm`, `collab_rooms`, `collab_manifests`, `collab_genesis`, `collab_sources`, `history_packs`. Their foreign keys are `ON DELETE RESTRICT`, so the order matters.
-- **Sharing:** `versions`, `sharing_publications`, invites, links, agent grants for the document.
+- **Sharing:** `versions`, `sharing_publications`, `acl_entries`, invites, links, `uploads`, the blob grants of migration 0301, agent grants for the document.
 - **Views and search:** comment tables, search entries, tiles.
 - **R2:** packs, checkpoints, file copies, cached public copies, and assets no other document uses.
 
@@ -246,7 +248,7 @@ A test lists every table with a document id and fails when a new one is not in t
 1. Close the room and refuse new sessions.
 2. Record the purge in the restore ledger, so a restored backup repeats it before opening.
 3. Delete rows and objects in small steps that can be repeated. All documents of a workspace share one key today (`RoomCipherKey`), so **never destroy that key to purge one document**. If a key per document is added later, wrapped by the workspace key, destroy that one first. Backups may still hold it until they expire.
-4. Check that the document's id is left only in the access record and the restore ledger, and that neither holds content. Then write the line in the access record.
+4. Check that the document's id is left only in the access record, the restore ledger and, until that message is handled, in agent grants of other workspaces, and that none of them holds content. Then write the line in the access record.
 
 Purge works only on whole documents. No function takes a range of the history.
 

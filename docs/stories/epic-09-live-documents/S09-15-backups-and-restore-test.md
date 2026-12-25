@@ -11,7 +11,7 @@
 
 **EN** — As someone who trusts Maktab with a document, I want it to survive any failure.
 
-**AR** — بصفتي شخصًا يأتمن مكتب على مستند، أريد أن ينجو من أي عطل.
+**AR** — بصفتي شخصًا يأتمن تطبيقات مكتب على مستنده، أريد ألّا يضيع المستند مهما حدث من أعطال.
 
 ## Where
 

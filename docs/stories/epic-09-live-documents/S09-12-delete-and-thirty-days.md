@@ -33,7 +33,7 @@ New paths are proposals. Check the current code before starting.
 
 ## Tests to write first
 
-- After the purge, the document's id is found only in the access record and the restore ledger, and neither holds content.
+- After the purge, the document's id is found only in the access record, the restore ledger and, until the queued message is handled, in agent grants of other workspaces. None of them holds content.
 - Every other document of the same workspace still opens.
 - A new table with a document id that is missing from the purge fails a test.
 - Restore a backup from before the purge: the document is gone before anyone can open it.
