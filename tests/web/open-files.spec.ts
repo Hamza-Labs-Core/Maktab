@@ -10,6 +10,7 @@ import { type BrowserType, chromium, firefox, type Page, webkit } from "playwrig
 import { portsDrawio, portsOpener } from "./diagram-kit.ts";
 import { closeDocument, locales, open, serve, setLang } from "./nosos-kit.ts";
 import { holdReads, type Lang } from "./nosos-typing-kit.ts";
+import { breakWorker, holdWorker } from "./scene-kit.ts";
 
 type Texts = [name: string, text: string][];
 
@@ -51,11 +52,12 @@ const isOpen = async (page: Page, name: string, text: string) => {
   await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value === text, text);
 };
 
-/** The message on the page has this in it. */
-const says = async (page: Page, wanted: string) => {
+/** The message on the page has this in it. One that is not urgent does not interrupt. */
+const says = async (page: Page, wanted: string, how: "assertive" | "polite" = "assertive") => {
   const said = () => page.locator("#toast").evaluate(el => el.textContent!.replace(/[\u2066-\u2069]/g, "").trim());
-  await page.waitForFunction(wanted =>
-    document.querySelector("#toast.show")?.textContent?.replace(/[\u2066-\u2069]/g, "").includes(wanted), wanted)
+  await page.waitForFunction(([wanted, how]) =>
+    document.querySelector("#toast")?.textContent?.replace(/[\u2066-\u2069]/g, "").includes(wanted!) &&
+    document.querySelector("footer.statusbar")?.getAttribute("aria-live") === how, [wanted, how])
     .catch(async err => { throw new Error(`not said: ${wanted}\nbut: ${await said()}`, { cause: err }); });
 };
 
@@ -69,6 +71,65 @@ const question = (page: Page) => page.locator('.confirm-dialog[aria-labelledby="
 const asksAbout = (page: Page, name: string, lang: Lang = "en") => page.waitForFunction(
   wanted => document.querySelector("#dirtyBody")?.textContent?.replace(/[\u2066-\u2069]/g, "") === wanted,
   (locales[lang].dirtyPromptBody as string).replace("{file}", name));
+
+/** What the page wants to do in 10 seconds is done when the returned function is called. It gives how much that was. */
+async function holdTenSeconds(page: Page) {
+  await page.evaluate(() => {
+    const timers = new Map<number, () => void>();
+    const [set, clear] = [window.setTimeout.bind(window), window.clearTimeout.bind(window)];
+    Object.assign(window, {
+      setTimeout: (run: () => void, ms?: number, ...rest: unknown[]) => {
+        const id = set(run, ms === 10_000 ? 2 ** 30 : ms, ...rest);
+        if (ms === 10_000) timers.set(id, run);
+        return id;
+      },
+      clearTimeout: (id: number) => { timers.delete(id); clear(id); },
+      tenSeconds: () => { const all = [...timers.values()]; timers.clear(); all.forEach(run => run()); return all.length; },
+    });
+  });
+  return () => page.evaluate(() => (window as unknown as { tenSeconds: () => number }).tenSeconds());
+}
+
+/**
+ * The first file the picker gives is note.txt, which can be written, and the second next.txt.
+ * A save waits until `letGo`, and ends in an error if it `fails`. `saved` is what the file has.
+ */
+async function pickNoteAndNext(page: Page, fails = false) {
+  await page.evaluate(fails => {
+    const state = { text: "note" };
+    const note = {
+      name: "note.txt",
+      getFile: async () => new File([state.text], "note.txt", { lastModified: 1 }),
+      isSameEntry: async (other: unknown) => other === note,
+      queryPermission: async () => "granted",
+      createWritable: async () => {
+        let pending = "";
+        return {
+          write: async (bytes: Uint8Array) => { pending = new TextDecoder().decode(bytes); },
+          close: async () => { if (fails) throw Error("close"); state.text = pending; },
+          abort: async () => {},
+        };
+      },
+    };
+    const next = { name: "next.txt", getFile: async () => new File(["next"], "next.txt", { lastModified: 1 }) };
+    const picks = [note, next];
+    Object.assign(window, {
+      saved: state,
+      showOpenFilePicker: async () => [picks.shift()],
+      showSaveFilePicker: () => new Promise(done => Object.assign(window, { letGo: () => done(note) })),
+    });
+  }, fails);
+  await page.locator("#btnOpenTop").click();
+  await isOpen(page, "note.txt", "note");
+  return {
+    save: async () => {
+      await page.locator("#btnSaveTop").click();
+      await page.waitForFunction(() => "letGo" in window);
+    },
+    letGo: () => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo()),
+    saved: () => page.evaluate(() => (window as unknown as { saved: { text: string } }).saved.text),
+  };
+}
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
@@ -97,7 +158,7 @@ for (const engine of [chromium, firefox, webkit]) {
         await choose(page, [["first.txt", "first"]]);
         await reads.held();
         await press();
-        await says(page, about("openWaits", `${way}.txt`));
+        await says(page, about("openWaits", `${way}.txt`), "polite");
         assert.equal(await page.locator("#editorView.active").count(), 0, "the first one is still being read");
         await reads.release();
         await isOpen(page, `${way}.txt`, way);
@@ -112,7 +173,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await reads.held();
       const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#btnOpenMain").click()]);
       await chooser.setFiles({ name: "phone.txt", mimeType: "text/plain", buffer: Buffer.from("phone") });
-      await says(page, about("openWaits", "phone.txt"));
+      await says(page, about("openWaits", "phone.txt"), "polite");
       await reads.release();
       await isOpen(page, "phone.txt", "phone");
     });
@@ -123,7 +184,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await choose(page, [["first.txt", "first"]]);
       await reads.held();
       await choose(page, [["older.txt", "older"]], "dropped");
-      await says(page, about("openWaits", "older.txt"));
+      await says(page, about("openWaits", "older.txt"), "polite");
       await choose(page, [["newest.pdf", "no PDF"]]);
       await reads.release();
       await isOpen(page, "older.txt", "older");
@@ -152,7 +213,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await asksAbout(page, "one.txt", lang);
       // Another one while the question is open.
       await choose(page, [["three.txt", "three"]]);
-      await says(page, about("openWaits", "three.txt"));
+      await says(page, about("openWaits", "three.txt"), "polite");
       await asksAbout(page, "one.txt", lang);
       await page.locator("#btnStay").click();
       await asksAbout(page, "three.txt", lang);
@@ -169,21 +230,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
     test(`${name} ${lang} a file whose reading does not end is shown after 10 seconds and can be cancelled`, async t => {
       const page = await launcher(t, engine, lang);
-      // What the page wants to do in 10 seconds is done when the test says so.
-      await page.evaluate(() => {
-        const timers = new Map<number, () => void>();
-        const [set, clear] = [window.setTimeout.bind(window), window.clearTimeout.bind(window)];
-        Object.assign(window, {
-          setTimeout: (run: () => void, ms?: number, ...rest: unknown[]) => {
-            const id = set(run, ms === 10_000 ? 2 ** 30 : ms, ...rest);
-            if (ms === 10_000) timers.set(id, run);
-            return id;
-          },
-          clearTimeout: (id: number) => { timers.delete(id); clear(id); },
-          tenSeconds: () => { const all = [...timers.values()]; timers.clear(); all.forEach(run => run()); return all.length; },
-        });
-      });
-      const tenSeconds = () => page.evaluate(() => (window as unknown as { tenSeconds: () => number }).tenSeconds());
+      const tenSeconds = await holdTenSeconds(page);
       const slow = page.locator("#slowRead");
       // The start of a file is read, and then all of it: either can hang.
       for (const free of [0, 1]) {
@@ -229,12 +276,196 @@ for (const engine of [chromium, firefox, webkit]) {
       // Chosen again, a file that waits opens and is no longer listed.
       await choose(page, [["file7.txt", "7"], ["file9.txt", "9"], ["file7.txt", "7"]]);
       await isOpen(page, "file7.txt", "7");
+      await says(page, about("openTwice", "file7.txt"));
       const names = await waiting(page);
       assert.equal(names.length, 126);
       assert.equal(names.filter(name => name === "file7.txt").length, 0);
       assert.equal(names.filter(name => name === "file9.txt").length, 1);
     });
   }
+
+  test(`${name} Cancel is for all files that were chosen together`, async t => {
+    const page = await launcher(t, engine);
+    const tenSeconds = await holdTenSeconds(page);
+    const stopped = (...files: string[]) => locales.en.openStopped.replace("{files}", files.join(" · "));
+    const stop = page.locator("#btnStopRead");
+    const files: Texts = [["one.txt", "one"], ["two.txt", "two"], ["three.txt", "three"]];
+    let reads = await holdReads(page);
+    await choose(page, files);
+    await reads.held();
+    await tenSeconds();
+    await stop.click();
+    await says(page, stopped("one.txt", "two.txt", "three.txt"));
+    assert.deepEqual(await waiting(page), []);
+    await reads.release();
+    // What was read before is listed, and does not open by itself.
+    reads = await holdReads(page, 1);
+    await choose(page, files);
+    await reads.held();
+    await tenSeconds();
+    await stop.click();
+    await says(page, stopped("two.txt", "three.txt"));
+    await waits(page, ["one.txt"]);
+    await reads.release();
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator("#editorView.active").count(), 0);
+    await page.locator("#queuedFiles [data-queued-idx]").click();
+    await isOpen(page, "one.txt", "one");
+  });
+
+  test(`${name} the picker can be open while a file opens, while the question appears, and can be left`, async t => {
+    const page = await launcher(t, engine);
+    await page.evaluate(() => Object.assign(window, {
+      showOpenFilePicker: () => new Promise((done, fail) => Object.assign(window, {
+        pick: (name: string) => done([{ name, getFile: async () => new File([name], name, { lastModified: 1 }) }]),
+        leave: () => fail(new DOMException("left", "AbortError")),
+      })),
+    }));
+    const pick = (name: string) => page.evaluate(name => (window as unknown as { pick: (name: string) => void }).pick(name), name);
+    const press = () => page.locator("#btnOpenTop").click();
+
+    // Left while a file is read: that one opens, and nothing is said about the picker.
+    let reads = await holdReads(page);
+    await choose(page, [["first.txt", "first"]]);
+    await reads.held();
+    await press();
+    await page.evaluate(() => (window as unknown as { leave: () => void }).leave());
+    assert.equal(await page.locator("#editorView.active").count(), 0, "it is still being read");
+    await reads.release();
+    await isOpen(page, "first.txt", "first");
+    await says(page, locales.en.toastOpened, "polite");
+
+    // A file opens behind the picker. A second press says why no second picker comes.
+    await press();
+    await press();
+    await says(page, locales.en.saveBusy);
+    await choose(page, [["behind.txt", "behind"]]);
+    await isOpen(page, "behind.txt", "behind");
+    await pick("picked.txt");
+    await isOpen(page, "picked.txt", "picked.txt");
+    assert.equal(await question(page).count(), 0);
+
+    // The question appears behind it. What is picked then waits for the answer.
+    await page.locator("#editorSurface").fill("edited");
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    await press();
+    await choose(page, [["asked.txt", "asked"]]);
+    await asksAbout(page, "asked.txt");
+    await pick("late.txt");
+    await says(page, locales.en.openWaits.replace("{file}", "late.txt"), "polite");
+    await asksAbout(page, "asked.txt");
+    await page.locator("#btnStay").click();
+    await asksAbout(page, "late.txt");
+    assert.equal(await page.locator("#editorSurface").inputValue(), "edited");
+    await question(page).locator(".btn-primary").click();
+    await isOpen(page, "late.txt", "late.txt");
+    await waits(page, ["asked.txt"]);
+  });
+
+  test(`${name} a waiting file that changed on the disk is not called unsupported, and a fresh one takes its place`, async t => {
+    const page = await launcher(t, engine);
+    const change = (name: string) => page.evaluate(name => {
+      // A browser refuses to read a file that is not as it was when it was chosen.
+      const refuse = () => Promise.reject(new DOMException("changed", "NotReadableError"));
+      const [slice, read] = [Blob.prototype.slice, Blob.prototype.arrayBuffer];
+      const gone = (file: Blob) => file instanceof File && file.name === name && file.lastModified === 1;
+      Blob.prototype.slice = function (this: Blob, ...part: Parameters<Blob["slice"]>) {
+        const start = slice.apply(this, part);
+        return gone(this) ? Object.assign(start, { arrayBuffer: refuse }) : start;
+      };
+      Blob.prototype.arrayBuffer = function (this: Blob) { return gone(this) ? refuse() : read.call(this); };
+    }, name);
+    await choose(page, [["open.txt", "open"], ["old.txt", "old"], ["lost.txt", "lost"]]);
+    await isOpen(page, "open.txt", "open");
+    await waits(page, ["old.txt", "lost.txt"]);
+    await change("lost.txt");
+    await page.locator("#queuedFiles [data-queued-idx]").nth(1).click();
+    await says(page, locales.en.openUnreadable.replace("{files}", "lost.txt"));
+    await waits(page, ["old.txt"]);
+    await isOpen(page, "open.txt", "open");
+    await change("old.txt");
+    await page.evaluate(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["fresh"], "old.txt", { lastModified: 2 }));
+      const field = document.querySelector<HTMLInputElement>("#fileInput")!;
+      field.files = transfer.files;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await isOpen(page, "old.txt", "fresh");
+    assert.deepEqual(await waiting(page), []);
+  });
+
+  test(`${name} files of one name from the picker are told apart, and the same one is listed once`, async t => {
+    const page = await launcher(t, engine);
+    await page.evaluate(() => {
+      const handle = (text: string) => {
+        const self = {
+          name: "same.txt",
+          getFile: async () => new File([text], "same.txt", { lastModified: 1 }),
+          isSameEntry: async (other: unknown) => other === self,
+        };
+        return self;
+      };
+      const [one, two] = [handle("one"), handle("two")];
+      Object.assign(window, { showOpenFilePicker: async () => [one, two, one] });
+    });
+    await page.locator("#btnOpenTop").click();
+    await isOpen(page, "same.txt", "one");
+    await waits(page, ["same.txt"]);
+    await says(page, locales.en.openTwice.replace("{files}", "same.txt"));
+    await page.locator("#queuedFiles [data-queued-idx]").click();
+    await isOpen(page, "same.txt", "two");
+  });
+
+  test(`${name} a word kept beside a plain text is not lost to a file that opens by itself, or to closing`, async t => {
+    const page = await launcher(t, engine);
+    const note = await pickNoteAndNext(page);
+    const area = page.locator("#editorSurface");
+    await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
+    // The worker breaks with an edit, and that is given up in the middle of a word: the text
+    // is another one than the word was begun in, so the word is kept beside it.
+    await holdWorker(page);
+    await area.fill("note one");
+    await (await breakWorker(page)).go();
+    await page.locator('#enginePanel[data-engine-status="ready"][data-engine-drafts="true"]').waitFor();
+    const compose = (type: string, value: string) => area.evaluate((area: HTMLTextAreaElement, [type, value]) => {
+      if (type === "compositionstart") area.dispatchEvent(new CompositionEvent(type, { bubbles: true }));
+      area.value = value!;
+      area.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      if (type === "compositionend") area.dispatchEvent(new CompositionEvent(type, { bubbles: true }));
+    }, [type, value]);
+    await compose("compositionstart", "note one word");
+    await page.locator("#engineDiscard").evaluate((button: HTMLButtonElement) => button.click());
+    await isOpen(page, "note.txt", "note");
+    await compose("compositionend", "note one word");
+    const kept = async () => {
+      await page.locator("#draftReview").waitFor({ state: "visible" });
+      assert.equal((await page.locator("#draftText").textContent())!.trim(), "word");
+    };
+    await kept();
+
+    await note.save();
+    await page.locator("#btnOpenTop").click();
+    await says(page, locales.en.openWaits.replace("{file}", "next.txt"), "polite");
+    await note.letGo();
+    await asksAbout(page, "next.txt");
+    await says(page, `note.txt: ${locales.en.toastSaved}. ${locales.en.saveWithoutDraft}`);
+    assert.equal(await page.locator("#modeChip.dirty").count(), 0, "all but the word is saved");
+    await page.locator("#btnStay").click();
+    await question(page).waitFor({ state: "detached" });
+    await isOpen(page, "note.txt", "note");
+    await kept();
+    // Closing asks too, until the user gives the word up.
+    await page.locator("#btnCloseDoc").click();
+    await question(page).waitFor();
+    assert.equal(await page.locator("#dirtyBody").textContent(), locales.en.closePrompt);
+    await page.locator("#btnStay").click();
+    await question(page).waitFor({ state: "detached" });
+    await kept();
+    await page.locator("#draftDiscard").click();
+    await page.locator("#draftReview").waitFor({ state: "hidden" });
+    await closeDocument(page);
+  });
 
   test(`${name} a file dropped while another is read opens after it`, async t => {
     const page = await launcher(t, engine);
@@ -255,7 +486,7 @@ for (const engine of [chromium, firefox, webkit]) {
       (area, type) => area.dispatchEvent(new CompositionEvent(type, { bubbles: true })), type);
     await compose("compositionstart");
     await choose(page, [["second.txt", "second"]]);
-    await says(page, locales.en.openWaits.replace("{file}", "second.txt"));
+    await says(page, locales.en.openWaits.replace("{file}", "second.txt"), "polite");
     assert.match((await page.locator("#docFilename").textContent())!, /first/);
     await compose("compositionend");
     await isOpen(page, "second.txt", "second");
@@ -264,52 +495,25 @@ for (const engine of [chromium, firefox, webkit]) {
   for (const fails of [false, true]) {
     test(`${name} a file chosen while one is saved opens after it, and how the save ended is still said${fails ? ", also when it failed" : ""}`, async t => {
       const page = await launcher(t, engine);
-      await page.evaluate(fails => {
-        const state = { text: "note" };
-        const note = {
-          name: "note.txt",
-          getFile: async () => new File([state.text], "note.txt", { lastModified: 1 }),
-          isSameEntry: async (other: unknown) => other === note,
-          queryPermission: async () => "granted",
-          createWritable: async () => {
-            let pending = "";
-            return {
-              write: async (bytes: Uint8Array) => { pending = new TextDecoder().decode(bytes); },
-              close: async () => { if (fails) throw Error("close"); state.text = pending; },
-              abort: async () => {},
-            };
-          },
-        };
-        const next = { name: "next.txt", getFile: async () => new File(["next"], "next.txt", { lastModified: 1 }) };
-        const picks = [note, next];
-        Object.assign(window, {
-          saved: state,
-          showOpenFilePicker: async () => [picks.shift()],
-          showSaveFilePicker: () => new Promise(done => Object.assign(window, { letGo: () => done(note) })),
-        });
-      }, fails);
-      await page.locator("#btnOpenTop").click();
-      await isOpen(page, "note.txt", "note");
+      const note = await pickNoteAndNext(page, fails);
       await page.locator("#editorSurface").fill("note, edited");
       await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
-      await page.locator("#btnSaveTop").click();
-      await page.waitForFunction(() => "letGo" in window);
+      await note.save();
       await page.locator("#btnOpenTop").click();
-      await says(page, locales.en.openWaits.replace("{file}", "next.txt"));
+      await says(page, locales.en.openWaits.replace("{file}", "next.txt"), "polite");
       await isOpen(page, "note.txt", "note, edited");
-      await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+      await note.letGo();
       if (fails) {
         // What was typed is in no file, so it is not replaced without the question.
         await asksAbout(page, "next.txt");
-        await says(page, locales.en.saveFailed);
+        await says(page, "note.txt: " + locales.en.saveFailed);
         assert.equal(await page.locator("#editorSurface").inputValue(), "note, edited");
       } else {
         await isOpen(page, "next.txt", "next");
-        await says(page, locales.en.toastSaved);
+        await says(page, "note.txt: " + locales.en.toastSaved, "polite");
         assert.equal(await question(page).count(), 0);
       }
-      const saved = await page.evaluate(() => (window as unknown as { saved: { text: string } }).saved.text);
-      assert.equal(saved, fails ? "note" : "note, edited");
+      assert.equal(await note.saved(), fails ? "note" : "note, edited");
     });
   }
 

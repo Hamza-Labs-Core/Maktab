@@ -160,19 +160,54 @@ impl Candidate {
         self.file.size() as u64
     }
 
-    /// Both are the same file, as far as the browser tells.
-    pub fn is_same(&self, other: &Self) -> bool {
-        self.file.name() == other.file.name()
-            && self.size() == other.size()
-            && self.file.last_modified() == other.file.last_modified()
+    /// Both are the same file, as far as the browser tells. Only a picker gives files that
+    /// can be told apart for certain.
+    async fn is_same(&self, other: &Self) -> bool {
+        if let (Some(own), Some(other)) = (&self.handle, &other.handle) {
+            let same = invoke(own, "isSameEntry", &Array::of1(other)).await;
+            if let Some(same) = same.ok().and_then(|same| same.as_bool()) {
+                return same;
+            }
+        }
+        self.size() == other.size() && self.file.last_modified() == other.file.last_modified()
     }
 
-    pub async fn admit(&self, remaining: u64, reading: Reading) -> Result<(), WebErrorCode> {
+    /// Where this file is in `waiting` already. Of the first `before` of them, one with its
+    /// name that can no longer be read is what this file was before it changed.
+    pub async fn place_in(
+        &self,
+        waiting: &[Self],
+        before: usize,
+        reading: Reading,
+    ) -> Result<Option<usize>, WebErrorCode> {
+        for (index, old) in waiting.iter().enumerate() {
+            if old.file.name() != self.file.name() {
+                continue;
+            }
+            if self.is_same(old).await {
+                return Ok(Some(index));
+            }
+            if index < before {
+                match old.start(reading).await {
+                    Ok(_) => {}
+                    Err(WebErrorCode::Cancelled) => return Err(WebErrorCode::Cancelled),
+                    Err(_) => return Ok(Some(index)),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn start(&self, reading: Reading) -> Result<Vec<u8>, WebErrorCode> {
         let prefix = self
             .file
             .slice_with_f64_and_f64(0.0, 64.0)
             .map_err(|_| WebErrorCode::Permission)?;
-        let start = reading.bytes(&self.file, &prefix).await?;
+        reading.bytes(&self.file, &prefix).await
+    }
+
+    pub async fn admit(&self, remaining: u64, reading: Reading) -> Result<(), WebErrorCode> {
+        let start = self.start(reading).await?;
         detect_local_format(&self.file.name(), &start, self.size(), remaining)?;
         Ok(())
     }

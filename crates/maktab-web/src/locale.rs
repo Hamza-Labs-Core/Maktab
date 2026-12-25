@@ -524,6 +524,8 @@ pub struct Texts {
     pub open_waits: String,
     pub open_no_room: String,
     pub open_stopped: String,
+    pub open_unreadable: String,
+    pub open_twice: String,
     pub open_slow: String,
     pub open_stop: String,
     pub save_waits: String,

@@ -422,7 +422,7 @@ async function exerciseHandles(page: Page, log: string[]) {
   const brokenActiveBtn = page.getByRole("button", { name: "broken-active.txt", exact: true });
   await brokenActiveBtn.click();
   await brokenActiveBtn.waitFor({ state: "detached" });
-  await page.locator("#statusFile").getByText("Unsupported or oversized file: \u2068broken-active.txt\u2069", { exact: true }).waitFor();
+  await page.locator("#statusFile").getByText("Could not be read. If the file was changed or moved, choose it again: \u2068broken-active.txt\u2069", { exact: true }).waitFor();
   await page.locator("#editorSurface:focus").waitFor();
   assert.equal(await editor.inputValue(), "alpha");
   // Closing to the empty launcher and activating another unreadable queued file focuses Open file.
@@ -431,7 +431,7 @@ async function exerciseHandles(page: Page, log: string[]) {
   const brokenEmptyBtn = page.getByRole("button", { name: "broken-empty.txt", exact: true });
   await brokenEmptyBtn.click();
   await brokenEmptyBtn.waitFor({ state: "detached" });
-  await page.locator("#statusFile").getByText("Unsupported or oversized file: \u2068broken-empty.txt\u2069", { exact: true }).waitFor();
+  await page.locator("#statusFile").getByText("Could not be read. If the file was changed or moved, choose it again: \u2068broken-empty.txt\u2069", { exact: true }).waitFor();
   await page.locator("#btnOpenTop:focus").waitFor();
   // Reopen the healthy handle (resetting read count) to exercise FSA save/overwrite/error flows.
   await page.evaluate(() => {

@@ -337,6 +337,8 @@
   "openWaits": "{file} is waiting and opens as soon as it can.",
   "openNoRoom": "No more than {max} files can wait. Not added: {files}",
   "openStopped": "Not opened, because you cancelled: {files}",
+  "openUnreadable": "Could not be read. If the file was changed or moved, choose it again: {files}",
+  "openTwice": "Chosen more than once, opened or listed once: {files}",
   "openSlow": "Still reading {file}",
   "openStop": "Cancel",
   "saveWaits": "Your save is waiting and goes on by itself.",

@@ -284,16 +284,19 @@ fn announce(
 #[derive(Clone, Copy, PartialEq)]
 enum LeftOut {
     Unusable,
+    /// The browser refuses to read it, for example because it changed on the disk.
+    Unreadable,
     NoRoom,
+    Twice,
     Cancelled,
 }
 
 impl From<WebErrorCode> for LeftOut {
     fn from(code: WebErrorCode) -> Self {
-        if code == WebErrorCode::Cancelled {
-            Self::Cancelled
-        } else {
-            Self::Unusable
+        match code {
+            WebErrorCode::Cancelled => Self::Cancelled,
+            WebErrorCode::Permission => Self::Unreadable,
+            _ => Self::Unusable,
         }
     }
 }
@@ -369,7 +372,7 @@ pub fn AppShell() -> impl IntoView {
     // Chosen files that do not open, and messages the next file would hide. Both are said
     // once no other file is about to open.
     let left_out = StoredValue::new(Vec::<(LeftOut, String)>::new());
-    let unsaid = StoredValue::new(Vec::<String>::new());
+    let unsaid = StoredValue::new(None::<(String, bool)>);
     let reading = Reading::new();
     let slow_read = reading.slow;
     // The picker for opening files is on the screen. That is no reason not to read or save.
@@ -583,15 +586,16 @@ pub fn AppShell() -> impl IntoView {
             }
         });
     });
-    let announce_error = keep(move |msg: String| {
+    let say_as = keep(move |msg: String, urgent: bool| {
         announce(
             set_status_live,
             set_status_assertive,
             set_toast_message,
             msg,
-            true,
+            urgent,
         );
     });
+    let announce_error = keep(move |msg: String| say_as(msg, true));
     let say = move |pick: Pick| announce_error(text_now(strings, pick));
     // A save that succeeded. Text a document keeps for review is not in the file.
     let say_saved = move |pick: Pick| {
@@ -3189,6 +3193,8 @@ pub fn AppShell() -> impl IntoView {
                     || has_begun()))
             // Letters can wait in the page before the engine hears of them.
             || rich.loose.get_untracked()
+            // A word the document did not take is only in the box beside it.
+            || ime_draft.with_untracked(Option::is_some)
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
     });
@@ -3207,9 +3213,15 @@ pub fn AppShell() -> impl IntoView {
             // These open next, and what is said now would be gone at once.
             return;
         }
-        let mut said = std::mem::take(&mut *unsaid.write_value());
+        let (mut said, urgent) = unsaid.write_value().take().unwrap_or_default();
         let left = std::mem::take(&mut *left_out.write_value());
-        for why in [LeftOut::Unusable, LeftOut::NoRoom, LeftOut::Cancelled] {
+        for why in [
+            LeftOut::Unusable,
+            LeftOut::Unreadable,
+            LeftOut::NoRoom,
+            LeftOut::Twice,
+            LeftOut::Cancelled,
+        ] {
             let names: Vec<_> = left
                 .iter()
                 .filter(|(reason, _)| *reason == why)
@@ -3222,17 +3234,23 @@ pub fn AppShell() -> impl IntoView {
                 strings,
                 match why {
                     LeftOut::Unusable => |s| &s.toast_unsupported,
+                    LeftOut::Unreadable => |s| &s.open_unreadable,
                     LeftOut::NoRoom => |s| &s.open_no_room,
+                    LeftOut::Twice => |s| &s.open_twice,
                     LeftOut::Cancelled => |s| &s.open_stopped,
                 },
             );
-            said.push(
-                text.replace("{max}", &MAX_QUEUE.to_string())
+            if !said.is_empty() {
+                said.push_str(if said.ends_with('.') { " " } else { ". " });
+            }
+            said.push_str(
+                &text
+                    .replace("{max}", &MAX_QUEUE.to_string())
                     .replace("{files}", &name_files(&names)),
             );
         }
         if !said.is_empty() {
-            announce_error(said.join(". "));
+            say_as(said, urgent || !left.is_empty());
         }
     });
     let activate = keep(move |index: usize| {
@@ -3284,7 +3302,8 @@ pub fn AppShell() -> impl IntoView {
             // it opens, and the others are listed as waiting.
             let name = isolate_bidi_text(&newest.file.name());
             chosen_meanwhile.write_value().splice(0..0, files);
-            announce_error(text_now(strings, |s| &s.open_waits).replace("{file}", &name));
+            let waits = text_now(strings, |s| &s.open_waits).replace("{file}", &name);
+            say_as(waits, false);
             return;
         }
         busy.set(true);
@@ -3298,34 +3317,45 @@ pub fn AppShell() -> impl IntoView {
             // The first of these files opens, not one that has waited since before.
             let mut first = queue.read_value().len();
             let mut admitted = false;
+            let mut cancelled = false;
             for file in files {
-                let same = queue.with_value(|q| q.iter().position(|old| old.is_same(&file)));
-                if let Some(index) = same {
-                    // It is listed once. One that waited since before is chosen again now.
-                    if index < first {
+                let name = file.file.name();
+                if cancelled {
+                    leave_out(LeftOut::Cancelled, &name);
+                    continue;
+                }
+                let waiting = queue.with_value(|q| q.iter().cloned().collect::<Vec<_>>());
+                let taken = match file.place_in(&waiting, first, reading).await {
+                    Ok(Some(index)) if index >= first => Err(LeftOut::Twice),
+                    Ok(None) if waiting.len() >= MAX_QUEUE => Err(LeftOut::NoRoom),
+                    Ok(place) => {
+                        // One that waited since before is chosen again now, and gives its room.
+                        let room = remaining + place.map_or(0, |index| waiting[index].size());
+                        let taken = file.admit(room, reading).await;
+                        taken.map(|()| (place, room)).map_err(LeftOut::from)
+                    }
+                    Err(code) => Err(code.into()),
+                };
+                match taken {
+                    Ok((place, room)) => {
+                        remaining = room - file.size();
                         let mut waiting = queue.write_value();
-                        waiting.remove(index);
+                        if let Some(index) = place {
+                            waiting.remove(index);
+                            first -= 1;
+                        }
                         waiting.push_back(file);
-                        first -= 1;
                         admitted = true;
                     }
-                    continue;
-                }
-                if queue.read_value().len() >= MAX_QUEUE {
-                    leave_out(LeftOut::NoRoom, &file.file.name());
-                    continue;
-                }
-                match file.admit(remaining, reading).await {
-                    Ok(()) => {
-                        remaining -= file.size();
-                        queue.write_value().push_back(file);
-                        admitted = true;
+                    Err(why) => {
+                        // Cancel is for all that was chosen. What was read before is listed.
+                        cancelled = why == LeftOut::Cancelled;
+                        leave_out(why, &name);
                     }
-                    Err(code) => leave_out(code.into(), &file.file.name()),
                 }
             }
             busy.set(false);
-            if admitted && enabled(CommandId::OpenFile) {
+            if admitted && !cancelled && enabled(CommandId::OpenFile) {
                 activate(first);
             } else {
                 sync();
@@ -3357,10 +3387,16 @@ pub fn AppShell() -> impl IntoView {
                 .collect(),
         );
     });
-    // A file that was chosen meanwhile opens now. What was just said is said again after that.
+    // A file that was chosen meanwhile opens now. How the save of this one ended is said
+    // again after that, with its name.
     let keep_said = move || {
-        if !chosen_meanwhile.read_value().is_empty() {
-            unsaid.write_value().extend(toast_message.get_untracked());
+        if chosen_meanwhile.read_value().is_empty() {
+            return;
+        }
+        let name = filename.get_untracked().unwrap_or_default();
+        if let Some(said) = toast_message.get_untracked() {
+            let said = format!("{}: {said}", isolate_bidi_text(&name));
+            unsaid.set_value(Some((said, status_assertive.get_untracked())));
         }
     };
     let report_picker_error = move |err: JsValue| {
@@ -3374,8 +3410,8 @@ pub fn AppShell() -> impl IntoView {
                 "file picker failed"
             );
             say(|s| &s.picker_failed);
-            keep_said();
         }
+        code != WebErrorCode::Cancelled
     };
     // A file can be chosen at any time. It opens when that is possible, see `ingest`.
     let trigger_open_picker = keep(move || {
@@ -3400,7 +3436,9 @@ pub fn AppShell() -> impl IntoView {
                     }
                     ingest(files);
                 }
-                Err(err) => report_picker_error(err),
+                Err(err) => {
+                    report_picker_error(err);
+                }
             }
         });
     });
@@ -3559,7 +3597,9 @@ pub fn AppShell() -> impl IntoView {
                     Ok(handle) => save_to_handle(supervisor, handle, original, is_composing).await,
                     Err(err) => {
                         busy.set(false);
-                        report_picker_error(err);
+                        if report_picker_error(err) {
+                            keep_said();
+                        }
                         return;
                     }
                 };
@@ -4424,13 +4464,7 @@ pub fn AppShell() -> impl IntoView {
     Effect::new(move |_| {
         if slow_read.with(Option::is_some) {
             let said = untrack(slow_text);
-            announce(
-                set_status_live,
-                set_status_assertive,
-                set_toast_message,
-                said,
-                false,
-            );
+            say_as(said, false);
         }
     });
     let on_stop_read = move |_: ev::MouseEvent| {
