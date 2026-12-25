@@ -28,6 +28,7 @@ import {
   stagedDocument,
   stagedLauncher,
 } from "./measure-transfer.ts";
+import { typedTextStaysWhenTheEngineIsLate } from "./scene-kit.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
@@ -1216,6 +1217,12 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " the frame of a shape moves, resizes and turns it while its text is typed, in both languages", async t => {
     const { page, errors } = await openNotes(t);
     await theFrameMovesTheShapeWhileTyping(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " typed text stays in sight on a slide when the engine is late, in both languages", async t => {
+    const { page, errors } = await openNotes(t, fittedPptx);
+    await typedTextStaysWhenTheEngineIsLate(page, SCENE);
     assert.deepEqual(errors, []);
   });
 

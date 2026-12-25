@@ -29,7 +29,7 @@ import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
   boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, theCaretStaysInAList, thePictureKeepsItsSize, theKeysUndoAndRedo, pressStep, watchStepKeys, titleKeepsItsStart, typeOver, waitNum,
+  textStaysInSight, typedTextStaysWhenTheEngineIsLate, theCaretStaysInAList, thePictureKeepsItsSize, theKeysUndoAndRedo, pressStep, watchStepKeys, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 import {
   aDragGivenUpLeavesNothing, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
@@ -924,6 +924,12 @@ for (const engine of [chromium, firefox, webkit]) {
       [el.clientWidth, el.clientHeight].map(css => Math.round(css * devicePixelRatio)));
     await thePictureKeepsItsSize(page, SCENE, [0.5, 0.9], sized,
       () => page.locator("#rosoomZoomLevel").selectOption("50"));
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " typed text stays in sight in a diagram when the engine is late, in both languages", async t => {
+    const { page, errors } = await openPorts(t);
+    await typedTextStaysWhenTheEngineIsLate(page, SCENE);
     assert.deepEqual(errors, []);
   });
 

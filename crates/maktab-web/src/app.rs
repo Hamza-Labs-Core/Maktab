@@ -45,8 +45,8 @@ use crate::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
-    drop_left_text, is_in_scene_text, slide_size, InlineAudienceView, PresenterConsoleView,
-    RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
+    drop_left_text, is_in_scene_text, slide_size, text_is_drawn, InlineAudienceView,
+    PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
@@ -1800,7 +1800,7 @@ pub fn AppShell() -> impl IntoView {
             } => drop_left_text(&format!(":not([data-text^=\"{slide}.\"])")),
             SceneHostEvent::SlideFrame { .. } => {}
             SceneHostEvent::SlideRoom => fit_slide.with_value(|fit| fit()),
-            SceneHostEvent::TextDrawn => drop_left_text(""),
+            SceneHostEvent::TextDrawn => text_is_drawn(),
             SceneHostEvent::FontReady => {
                 // The field is measured again with its own font.
                 rosoom_state.update(|_| {});

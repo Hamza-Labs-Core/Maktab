@@ -1867,6 +1867,14 @@ html[dir="rtl"] .icon-dir {
   pointer-events: none;
 }
 
+/* The page may still show the old text below it. */
+.scene-text-left.covers {
+  align-items: center;
+  background: var(--bg-page);
+  color: var(--ink-primary) !important;
+  text-align: center;
+}
+
 :is(.scene-text, .scene-text-left) textarea {
   /* WebKit gives a text field no cursor of its own to go by. */
   cursor: text;

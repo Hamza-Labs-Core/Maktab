@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Page } from "playwright";
 import { neverEmpty, watchFrames } from "./frames.ts";
+import { setLang } from "./nosos-kit.ts";
 
 /** One rounded number the selection box carries, such as `data-node-x`. */
 export async function num(page: Page, selector: string, attr: string): Promise<number> {
@@ -1594,6 +1595,113 @@ async function besideKept(page: Page, name: string, box?: number[]) {
     seen.colours = colours.size;
     return seen;
   }, [name, box] as const);
+}
+
+/** Typing is over before the engine has said how the text looks, and then before the page is
+ * drawn without the old text. What was typed is seen all the same until the page has it, and
+ * the old text is not: a copy of the field is over it all the time. In both languages. */
+export async function typedTextStaysWhenTheEngineIsLate(page: Page, scene: { list: string; box: string }) {
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+    const held: Array<() => void> = [];
+    const late = { on: false, letGo: (keep: number) => { for (const send of held.splice(0, held.length - keep)) send(); } };
+    Object.assign(window, { __late: late, __heldBack: held });
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      if (late.on) held.push(() => post.apply(this, args));
+      else post.apply(this, args);
+    } as typeof Worker.prototype.postMessage;
+  });
+  const letGo = (keep: number) => page.evaluate(keep => (window as any).__late.letGo(keep), keep);
+  for (const [lang, typed] of [["ar", " نص"], ["en", " abc"]] as const) {
+    await setLang(page, lang);
+    for (const late of ["the look", "the picture"]) {
+      const how = `${lang}, without ${late}`;
+      const first = page.locator(scene.list).first();
+      if (await first.getAttribute("aria-pressed") !== "true") await first.click();
+      await page.locator(scene.box).waitFor();
+      await wholePage(page);
+      await keepPicture(page, how);
+      await page.evaluate(() => { (window as any).__late.on = true; });
+      await openText(page);
+      const opacity = () => page.locator(".scene-text").evaluate((el: HTMLElement) => el.style.opacity);
+      if (late === "the picture") {
+        // The last question is for the picture. The answers to those before it come.
+        await twoFrames(page);
+        await letGo(1);
+        await page.waitForFunction(() => document.querySelector<HTMLElement>(".scene-text")!.style.opacity === "1");
+      } else {
+        assert.equal(await opacity(), "0", how);
+      }
+      await page.keyboard.press("End");
+      await page.keyboard.type(typed);
+      const text = await page.locator("#sceneText").inputValue();
+      assert.ok(text.endsWith(typed), text);
+
+      // From leaving the text on: whether a copy was there, and what is seen without one.
+      await page.evaluate(name => {
+        const old = (window as any).pictures[name] as { w: number; h: number; data: Uint8ClampedArray };
+        const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+        const watch = { copies: [] as string[], old: 0, looks: 0, on: true };
+        (window as any).lateWatch = watch;
+        const look = () => {
+          if (!watch.on) return;
+          if (!document.querySelector<HTMLElement>(".scene-text")!.hidden) return;
+          watch.looks += 1;
+          if (document.querySelector(".scene-text-left")) return;
+          const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+          if (canvas.width === old.w && canvas.height === old.h && data.every((v, i) => v === old.data[i])) watch.old += 1;
+        };
+        const field = document.querySelector(".scene-text")!;
+        new MutationObserver(all => {
+          for (const node of all.flatMap(m => [...m.addedNodes])) {
+            if (node instanceof HTMLElement && node.matches(".scene-text-left")) watch.copies.push(node.querySelector("textarea")!.value);
+          }
+          look();
+        }).observe(field.parentElement!, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+        const frame = () => {
+          look();
+          if (watch.on) requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }, how);
+      await page.keyboard.press("Escape");
+      await page.locator("#sceneText").waitFor({ state: "hidden" });
+      await twoFrames(page);
+      assert.equal(await page.locator(".scene-text-left").count(), 1, how + ": a copy stands in for the text");
+      const seen = await page.evaluate(sel => {
+        const copy = document.querySelector<HTMLElement>(".scene-text-left")!;
+        const area = copy.querySelector("textarea")!;
+        const [at, on, letters] = [copy, document.querySelector(sel)!, area].map(el => el.getBoundingClientRect());
+        const look = getComputedStyle(copy);
+        return {
+          off: [at!.x + at!.width / 2 - on!.x - on!.width / 2, at!.y + at!.height / 2 - on!.y - on!.height / 2],
+          size: [letters!.width, letters!.height], text: area.value, dir: area.dir,
+          opacity: look.opacity, back: look.backgroundColor, ink: getComputedStyle(area).color,
+        };
+      }, scene.box);
+      const said = `${how}: ${JSON.stringify(seen)}`;
+      assert.equal(seen.text, text, said);
+      assert.ok(seen.off.every(by => Math.abs(by) < 6), said);
+      assert.ok(seen.size.every(px => px > 8), said);
+      assert.ok(seen.opacity === "1" && /^rgb\(/.test(seen.back) && seen.back !== seen.ink, said);
+      // The page below it is still the one from before the typing.
+      const below = await besideKept(page, how);
+      assert.deepEqual([below.other, below.inText], [0, 0], how + ": " + JSON.stringify(below));
+
+      await page.evaluate(() => { (window as any).__late.on = false; });
+      await letGo(0);
+      await page.locator(".scene-text-left").waitFor({ state: "detached" });
+      assert.ok((await besideKept(page, how)).other > 20, how + ": the page has the letters");
+      await twoFrames(page);
+      const watched = await page.evaluate(() => {
+        const { copies, old, looks } = Object.assign((window as any).lateWatch, { on: false });
+        return { copies, old, looks };
+      });
+      assert.deepEqual(watched.copies, [text], how + ": one copy");
+      assert.ok(watched.looks > 1, how);
+      assert.equal(watched.old, 0, `${how}: the old text was seen in ${watched.old} of ${watched.looks} looks`);
+    }
+  }
 }
 
 /** However typing ends, the page is drawn again in the size and place it had: nothing but
