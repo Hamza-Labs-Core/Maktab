@@ -326,6 +326,8 @@
   "saveNotMade": "No file was saved.",
   "saveAnswerFirst": "Answer the question about your unsaved edits first, then save.",
   "saveFinishWord": "Finish the word you are typing first, then save.",
+  "saveBusy": "A file is still being opened or saved. Try again in a moment.",
+  "saveWaits": "Your save is waiting and goes on by itself.",
   "saveWithoutDraft": "Your last entry, shown in the box, is not in the file.",
   "sceneResize": "Resize",
   "sceneRotate": "Rotate",

@@ -37,6 +37,7 @@ mod wired {
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
         ClipboardEvent, Element, Event, EventTarget, FocusOptions, InputEvent, MouseEvent,
+        PointerEvent,
     };
 
     /// The number of a question for the selected text, asked ahead of a copy. No other
@@ -172,6 +173,27 @@ mod wired {
         timer: bool,
     }
 
+    /// One finger on the page: it scrolls, or selects after it rested.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Touch {
+        id: Option<i32>,
+        /// Counts touches, so that a timer or a glide knows its own.
+        turn: u32,
+        start: (i32, i32),
+        y: i32,
+        moved: bool,
+        selects: bool,
+        /// It selected and went up. Some browsers tell of a press of the mouse after that.
+        selected: bool,
+        /// Pixels in a millisecond, and when that was.
+        speed: f64,
+        at: f64,
+    }
+
+    /// How far a finger moves before it scrolls, and how long it rests to select.
+    const SLOP: i32 = 8;
+    const REST: Duration = Duration::from_millis(500);
+
     fn canvas() -> Option<Element> {
         document().get_element_by_id(CANVAS_ID)
     }
@@ -205,6 +227,7 @@ mod wired {
         around: StoredValue<i32>,
         copied: StoredValue<Copied, LocalStorage>,
         drag: StoredValue<Drag>,
+        touch: StoredValue<Touch>,
         pub surface: RwSignal<Option<Surface>>,
         pub draft: RwSignal<Option<String>>,
         pub composing: RwSignal<bool>,
@@ -234,6 +257,7 @@ mod wired {
                 around: StoredValue::new(0),
                 copied: StoredValue::new_local(Copied::default()),
                 drag: StoredValue::new(Drag::default()),
+                touch: StoredValue::new(Touch::default()),
                 surface: RwSignal::new(None),
                 draft: RwSignal::new(None),
                 composing: RwSignal::new(false),
@@ -295,6 +319,12 @@ mod wired {
         /// Carry out what a person did. True when the event was consumed.
         fn act(&self, step: &mut dyn FnMut(&mut RichDocument) -> Step) -> bool {
             self.follow.set_value(true);
+            self.touch.update_value(|touch| {
+                if touch.id.is_none() {
+                    // The page does not glide on. A finger that rests there still selects.
+                    touch.turn = touch.turn.wrapping_add(1);
+                }
+            });
             let step = {
                 let mut doc = self.doc.write_value();
                 doc.tick(js_sys::Date::now() as u64);
@@ -430,6 +460,9 @@ mod wired {
             // Placed before anything says which paragraph this is, so the box and
             // its name never disagree.
             self.place();
+            if self.follow.get_value() {
+                self.show_across();
+            }
             self.surface.set(surface);
         }
 
@@ -485,6 +518,13 @@ mod wired {
             self.forget_copy();
             self.place_of(u32::MAX);
             self.drag.set_value(Drag::default());
+            // A finger that rests, or a page that glides on, was in the document before.
+            self.touch.update_value(|touch| {
+                *touch = Touch {
+                    turn: touch.turn.wrapping_add(1),
+                    ..Touch::default()
+                }
+            });
             if let Some(area) = self.area.get_untracked() {
                 area.set_value("");
             }
@@ -691,15 +731,13 @@ mod wired {
             }
             // The keyboard stays with the input element.
             ev.prevent_default();
-            // Read before: taking the focus away writes to the document at once.
-            let composing = self.doc.read_value().is_composing();
-            if let (true, Some(area)) = (composing, self.area.get_untracked()) {
-                // A press elsewhere ends the word, with what is there of it.
-                let _ = area.blur();
+            if self.touch.get_value().selected {
+                // It is the finger that selected a word, told once more.
+                self.touch.update_value(|touch| touch.selected = false);
+                return;
             }
-            self.by_pointer.set_value(true);
-            self.focus();
-            self.by_pointer.set_value(false);
+            self.end_word();
+            self.focus_pressed();
             let unit = match (ev.detail() - 1).rem_euclid(3) {
                 0 => Unit::Letter,
                 1 => Unit::Word,
@@ -718,6 +756,153 @@ mod wired {
                     Reach::New
                 },
             );
+        }
+
+        /// A press elsewhere ends the word an input method is at, with what is there of it.
+        /// True when there was one.
+        fn end_word(&self) -> bool {
+            // Read before: taking the focus away writes to the document at once.
+            let composing = self.doc.read_value().is_composing();
+            if let (true, Some(area)) = (composing, self.area.get_untracked()) {
+                let _ = area.blur();
+            }
+            composing
+        }
+
+        /// The keyboard goes to the document, and the caret to where was pressed.
+        fn focus_pressed(&self) {
+            self.by_pointer.set_value(true);
+            self.focus();
+            self.by_pointer.set_value(false);
+        }
+
+        /// A finger is put on the page. A tap comes as a press of the mouse too.
+        pub fn touch(&self, ev: &ev::PointerEvent) {
+            if ev.pointer_type() != "touch" {
+                // A mouse of its own: its press counts.
+                self.touch.update_value(|touch| touch.selected = false);
+                return;
+            }
+            if !ev.is_primary() {
+                return;
+            }
+            let start = (ev.client_x(), ev.client_y());
+            let turn = self.touch.get_value().turn.wrapping_add(1);
+            self.touch.set_value(Touch {
+                id: Some(ev.pointer_id()),
+                turn,
+                start,
+                y: start.1,
+                at: js_sys::Date::now(),
+                ..Touch::default()
+            });
+            let editor = *self;
+            set_timeout(
+                move || {
+                    let now = editor.touch.try_get_value().unwrap_or_default();
+                    if now.turn != turn || now.id.is_none() || now.moved {
+                        return;
+                    }
+                    editor.touch.update_value(|touch| touch.selects = true);
+                    if editor.end_word() {
+                        // The keys of a phone stay up.
+                        editor.focus_pressed();
+                    }
+                    editor.drag.update_value(|drag| {
+                        drag.unit = Some(Unit::Word);
+                        drag.at = start;
+                    });
+                    editor.press(Unit::Word, Reach::New);
+                },
+                REST,
+            );
+        }
+
+        fn on_touch_move(&self, ev: &PointerEvent) {
+            let touch = self.touch.get_value();
+            if touch.id != Some(ev.pointer_id()) {
+                return;
+            }
+            let (x, y) = (ev.client_x(), ev.client_y());
+            if touch.selects {
+                self.drag.update_value(|drag| drag.at = (x, y));
+                return self.pull();
+            }
+            let far = (x - touch.start.0).abs().max((y - touch.start.1).abs()) > SLOP;
+            if !touch.moved && !far {
+                return;
+            }
+            let (now, by) = (js_sys::Date::now(), touch.y - y);
+            self.touch.update_value(|touch| {
+                touch.moved = true;
+                touch.speed = f64::from(by) / (now - touch.at).max(1.0);
+                touch.at = now;
+                touch.y = y;
+            });
+            self.leave();
+            let host = self.host.get_value();
+            host.scroll_to(host.scroll().saturating_add(by));
+        }
+
+        fn on_touch_end(&self, ev: &PointerEvent) {
+            let touch = self.touch.get_value();
+            if touch.id != Some(ev.pointer_id()) {
+                return;
+            }
+            self.touch.update_value(|touch| {
+                touch.id = None;
+                touch.selects = false;
+            });
+            if touch.selects {
+                self.on_drop();
+                self.touch.update_value(|touch| touch.selected = true);
+                // The word under the finger is asked for already, or waits for its turn.
+                self.focus_pressed();
+            } else if touch.moved && js_sys::Date::now() - touch.at < 60.0 {
+                self.glide(touch.turn, touch.speed.clamp(-6.0, 6.0) * 16.0);
+            }
+        }
+
+        /// The page goes on for a while after a quick finger, unless motion is reduced.
+        fn glide(&self, turn: u32, by: f64) {
+            let still = window()
+                .match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+                .is_some_and(|query| query.matches());
+            if by.abs() < 1.0 || still {
+                return;
+            }
+            let editor = *self;
+            request_animation_frame(move || {
+                if editor.touch.try_get_value().map(|touch| touch.turn) == Some(turn) {
+                    let host = editor.host.get_value();
+                    host.scroll_to(host.scroll().saturating_add(by as i32));
+                    editor.glide(turn, by * 0.95);
+                }
+            });
+        }
+
+        /// On a narrow screen the page is wider than its view: bring the caret into it.
+        fn show_across(&self) {
+            let Some(caret) = document().get_element_by_id(semantics::CARET_ID) else {
+                return;
+            };
+            let Some(stage) = canvas().and_then(|canvas| canvas.parent_element()) else {
+                return;
+            };
+            if stage.scroll_width() <= stage.client_width() || caret.has_attribute("hidden") {
+                return;
+            }
+            let (view, at) = (
+                stage.get_bounding_client_rect(),
+                caret.get_bounding_client_rect().left(),
+            );
+            let room = 24.0_f64.min(view.width() / 4.0);
+            let by = (at - view.right() + room).max(0.0) + (at - view.left() - room).min(0.0);
+            if by != 0.0 {
+                stage.scroll_by_with_x_and_y(by, 0.0);
+            }
         }
 
         /// Select from or to where the pointer is.
@@ -998,6 +1183,10 @@ mod wired {
                 "selectionchange" if in_textbox() => self.on_selection(),
                 "mouseup" => self.on_drop(),
                 "mousemove" => of(ev, |ev| self.on_drag(ev)),
+                "pointermove" => of(ev, |ev| self.on_touch_move(ev)),
+                // Else the browser takes the finger to pan the page across.
+                "touchmove" if self.touch.get_value().selects => ev.prevent_default(),
+                "pointerup" | "pointercancel" => of(ev, |ev| self.on_touch_end(ev)),
                 _ => {}
             }
         }
@@ -1068,8 +1257,19 @@ mod wired {
                 ] {
                     bag.on(&el, name, hear);
                 }
-                for name in ["selectionchange", "mousemove", "mouseup"] {
+                for name in [
+                    "selectionchange",
+                    "mousemove",
+                    "mouseup",
+                    "pointermove",
+                    "pointerup",
+                    "pointercancel",
+                ] {
                     bag.on(&document(), name, hear);
+                }
+                if let Some(stage) = canvas().and_then(|canvas| canvas.parent_element()) {
+                    // Not on the whole page: there a browser does not let it be prevented.
+                    bag.on(&stage, "touchmove", hear);
                 }
                 listeners.set_value(bag);
             }

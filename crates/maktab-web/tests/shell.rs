@@ -135,6 +135,67 @@ fn regional_cloud_allowlist_pins_exact_bff_origins_and_keeps_ksa_override() {
 }
 
 #[test]
+fn a_save_that_cannot_start_says_why() {
+    use maktab_web::commands::{save_block, SaveBlock};
+
+    let ready = CommandContext {
+        has_document: true,
+        can_export: true,
+        is_dirty: true,
+        is_saving: false,
+        is_recovering: false,
+        is_composing: false,
+        modal_open: false,
+    };
+    assert_eq!(save_block(ready, false, false, false), None);
+    // Text that could not be recorded is held back like a word being composed, but there is
+    // no word to finish.
+    let held = CommandContext {
+        is_composing: true,
+        ..ready
+    };
+    assert_eq!(
+        save_block(held, true, false, false),
+        Some(SaveBlock::UnfinishedWord)
+    );
+    assert_eq!(
+        save_block(held, false, false, false),
+        Some(SaveBlock::Unrecorded)
+    );
+    let asked = CommandContext {
+        modal_open: true,
+        ..ready
+    };
+    assert_eq!(
+        save_block(asked, false, true, false),
+        Some(SaveBlock::Question)
+    );
+    let recovering = CommandContext {
+        is_recovering: true,
+        ..ready
+    };
+    assert_eq!(
+        save_block(recovering, false, false, false),
+        Some(SaveBlock::Recovering)
+    );
+    let saving = CommandContext {
+        is_saving: true,
+        ..ready
+    };
+    assert_eq!(
+        save_block(saving, false, false, false),
+        Some(SaveBlock::Busy)
+    );
+    assert_eq!(save_block(ready, false, true, false), Some(SaveBlock::Busy));
+    // One that waits already goes on by itself: nobody has to ask again.
+    assert_eq!(
+        save_block(ready, false, true, true),
+        Some(SaveBlock::Waiting)
+    );
+    assert_eq!(save_block(ready, false, false, true), None);
+}
+
+#[test]
 fn command_registry_has_no_duplicates_and_suppresses_ime_composition() {
     verify_no_duplicate_shortcuts().expect("shortcuts must be unique");
 

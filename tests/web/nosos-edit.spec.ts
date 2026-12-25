@@ -12,20 +12,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { chromium, firefox, type Page, webkit } from "playwright";
+import { chromium, firefox, webkit } from "playwright";
 import {
   at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, odtFilename, open, openDocument, openFile,
   overlay, paragraph,
   presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, slowWorker, table, trackedChanges, trap,
   twoPages, unzip, zip, still,
+  fingers,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
-
-/** The page is used with fingers from now on, as on a phone. */
-const fingers = (page: Page) => page.evaluate(() => {
-  const media = window.matchMedia.bind(window);
-  window.matchMedia = query => query === "(pointer: coarse)" ? { matches: true } as MediaQueryList : media(query);
-});
 
 const secrets = /TOP_SECRET_DOCUMENT_BODY|VAULT_KEY_XYZ|مُحَمَّدٌ|Second paragraph|Edited|ابت/;
 

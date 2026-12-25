@@ -181,6 +181,11 @@ fn in_own_way<'a>(command: &Command, paragraph: impl Fn(usize) -> Option<&'a Par
         Command::Doc(DocEdit::Split { block, .. } | DocEdit::Erase { block, .. }) => {
             (*block, *block)
         }
+        // The numbers and bullets at both ends change with it.
+        Command::Span(SpanEdit {
+            change: SpanChange::Shift(_),
+            ..
+        }) => return true,
         Command::Span(edit) => (edit.from.0, edit.to.0),
         _ => return false,
     };
@@ -564,11 +569,15 @@ struct Did {
 #[derive(Clone, Copy)]
 struct Trace {
     place: Place,
+    /// Where what was selected begins. It ends at `place`.
+    from: Option<Place>,
     /// Only the look changed, from this paragraph on to the one of `place`. A caret in
     /// between is at the change already and stays.
     look: Option<usize>,
     /// Bytes the number or bullet of the paragraph gets longer on the way here.
     longer: isize,
+    /// The same for the first and the last paragraph of several that were changed.
+    ends: Option<[(usize, isize); 2]>,
 }
 
 impl Trace {
@@ -585,8 +594,10 @@ impl Trace {
                     Affinity::Downstream
                 },
             },
+            from: None,
             look: None,
             longer: 0,
+            ends: None,
         }
     }
 
@@ -851,9 +862,115 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
                 )),
             }
         }
+        SpanChange::Shift(deeper) => shift_items(session, range, *deeper)?,
     };
     session.break_typing_coalesce();
     Ok(did)
+}
+
+/// Put the list items of a stretch a level deeper or back, as one undo step. What is no
+/// list item stays, and so does one that is as deep or as far back as it goes.
+fn shift_items(
+    session: &mut EditSession,
+    range: DocRange,
+    deeper: bool,
+) -> Result<Did, WebErrorCode> {
+    let (from, to) = (range.anchor.block, range.focus.block);
+    let end = range.focus.offset;
+    let before = [from, to].map(|block| (block, mark_of(session, block)));
+    // A selection that ends before the text of a paragraph does not mean that one.
+    let last = if to > from && end as isize <= before[1].1 {
+        to - 1
+    } else {
+        to
+    };
+    let mut lists = Vec::new();
+    let mut items = Vec::new();
+    let blocks = session.document().blocks.iter().enumerate();
+    for (at, block) in blocks.take(last + 1).skip(from) {
+        let Block::Paragraph(paragraph) = block else {
+            continue;
+        };
+        let Some(now) = list_level(paragraph) else {
+            continue;
+        };
+        let next = if deeper {
+            (now + 1).min(MAX_LIST_LEVEL)
+        } else {
+            now.saturating_sub(1)
+        };
+        if next != now {
+            items.push((at, next));
+            if !lists.contains(&paragraph.format.list) {
+                lists.push(paragraph.format.list.clone());
+            }
+        }
+    }
+    let mut result = Ok(());
+    let same = items.chunk_by(|a, b| a.0 + 1 == b.0 && a.1 == b.1);
+    session.begin_transaction();
+    for (index, run) in same.enumerate() {
+        let patch = ParaFormatPatch {
+            level: Some(usize::from(run[0].1)),
+            ..ParaFormatPatch::default()
+        };
+        result = session.apply_paragraph_format(run[0].0, run[run.len() - 1].0, &patch);
+        if result.is_err() {
+            break;
+        }
+        if index > 0 {
+            session.join_steps();
+        }
+    }
+    if result.is_err() {
+        session.rollback_transaction();
+    } else {
+        session.commit_transaction();
+    }
+    result.map_err(error_code)?;
+    let ends = before.map(|(block, was)| (block, mark_of(session, block) - was));
+    let look = Trace::look(from, to, end);
+    let longer = ends[1].1;
+    let (first, last) = renumbered(session.document(), &lists, (from, to));
+    Ok(Did {
+        from: first,
+        count: last - first + 1,
+        focus: Some(to),
+        traces: Some((
+            Trace {
+                longer: -longer,
+                ..look
+            },
+            Trace {
+                longer,
+                ends: Some(ends),
+                ..look
+            },
+        )),
+    })
+}
+
+/// The first and the last block with an item of `lists`, and at least `range`. The engine
+/// numbers a list again as a whole: every item of it may read differently after a change.
+fn renumbered(
+    doc: &Document,
+    lists: &[std::sync::Arc<str>],
+    range: (usize, usize),
+) -> (usize, usize) {
+    let holds = |p: &Paragraph| lists.contains(&p.format.list);
+    let items = doc.blocks.iter().enumerate().filter_map(|(at, block)| {
+        let item = match block {
+            Block::Paragraph(p) => holds(p),
+            // Items in a table count on from the ones around it.
+            Block::Table(rows) => rows
+                .iter()
+                .flatten()
+                .any(|cell| cell.paragraphs.iter().any(holds)),
+            Block::Break => false,
+        };
+        item.then_some(at)
+    });
+    items.fold(range, |(low, high), at| (low.min(at), high.max(at)))
 }
 
 /// Split, join, format, undo or redo. Each one is a single undo step.
@@ -1011,25 +1128,7 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
                 },
                 Trace { longer, ..look },
             ));
-            // The engine numbers the list again: every item of it may read
-            // differently now, so all of them are described again.
-            let holds = |p: &Paragraph| p.format.list == list;
-            let blocks = session.document().blocks.iter().enumerate();
-            let items = blocks.filter_map(|(at, block)| {
-                let item = match block {
-                    Block::Paragraph(p) => holds(p),
-                    // Items in a table count on from the ones around it.
-                    Block::Table(rows) => rows
-                        .iter()
-                        .flatten()
-                        .any(|cell| cell.paragraphs.iter().any(holds)),
-                    Block::Break => false,
-                };
-                item.then_some(at)
-            });
-            let (first, last) = items.fold((index, index), |(low, high), at| {
-                (low.min(at), high.max(at))
-            });
+            let (first, last) = renumbered(session.document(), &[list], (index, index));
             (first, last - first + 1, Some(index))
         }
     };
@@ -1144,6 +1243,18 @@ impl Open {
     /// Apply one edit and describe what it changed.
     fn change(&mut self, command: &Command) -> Result<Patch, WebErrorCode> {
         self.drop_draft();
+        if let Command::Over(selection, command) = command {
+            let (before, cell) = (
+                self.session.revision(),
+                match command.as_ref() {
+                    Command::Within(cell, _) => Some(*cell),
+                    _ => None,
+                },
+            );
+            let patch = self.change(command)?;
+            self.selected(before, cell, *selection);
+            return Ok(patch);
+        }
         if let Command::Within(cell, command) = command {
             return self.change_cell(*cell, command);
         }

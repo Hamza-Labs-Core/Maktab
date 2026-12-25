@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
 import {
-  at, caretBox, documentXml, docx, drive, locales, nodeIs, open, openFile, overlay, paragraph, paragraphs, picture, rev, revIs,
+  at, caretBox, closeDocument, documentXml, docx, drive, fingers, locales, nodeIs, open, openFile, overlay, paragraph, paragraphs, picture, rev, revIs,
   rich, save, select, selectEnd, selection, serve, setLang, slowWorker, still, table, textOf, twoPages,
 } from "./nosos-kit.ts";
 
@@ -520,6 +520,43 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal((await paragraphs(page))[60], `${word} 59`, "nothing went in where the caret was");
     });
 
+    test(`${name} ${lang} undo selects again what was selected`, async t => {
+      const texts = [`${word} 1`, `${word} 2`, `${word} 3`];
+      const { page } = await start(t, engine, texts.map(text => paragraph(text, rtl)).join(""), lang);
+      const marks = () => page.locator("#docSelection").getAttribute("d");
+      await overlay(page).focus();
+      await at(page, 0, texts[0]);
+      await key(page, "Home");
+      await key(page, "Shift+ArrowDown");
+      await key(page, "Shift+End");
+      await at(page, 1, texts[1]);
+      await still(page);
+      const selected = await marks();
+      assert.ok(selected);
+      for (const act of ["Delete", "x", "Control+b"]) {
+        const count = await rev(page);
+        await page.keyboard.press(act);
+        await revIs(page, count + 1);
+        await still(page);
+        // From somewhere else. Bold is taken back where it is.
+        if (act !== "Control+b") {
+          await key(page, "Control+End");
+          await still(page);
+        }
+        await key(page, "Control+z");
+        await at(page, 1, texts[1]);
+        await still(page);
+        assert.deepEqual(await paragraphs(page), texts, act);
+        assert.equal(await marks(), selected, act);
+        assert.equal(await page.locator("#docCaret").isVisible(), false, act);
+      }
+      // What is typed next goes in its place, in one step.
+      await page.keyboard.type("y");
+      await nodeIs(page, 0, "y");
+      await still(page);
+      assert.deepEqual(await paragraphs(page), ["y", texts[2]]);
+    });
+
     test(`${name} ${lang} deleting a word leaves the text box that stands in it`, async t => {
       const shape = '<w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:100pt;height:50pt">' +
         "<v:textbox><w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></v:textbox>" +
@@ -736,6 +773,44 @@ for (const engine of [chromium, firefox, webkit]) {
       await nodeIs(page, 0, typed);
       await still(page);
       assert.deepEqual(await paragraphs(page), [typed]);
+    });
+
+    test(`${name} ${lang} Tab over several list items moves all of them, and they stay selected`, async t => {
+      const list = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+      const item = (text: string) => rtl
+        ? paragraph(text, true).replace("<w:pPr>", `<w:pPr>${list}`)
+        : paragraph(text).replace("<w:p>", `<w:p><w:pPr>${list}</w:pPr>`);
+      const texts = [1, 2, 3, 4].map(index => `${word} ${index}`);
+      const { page } = await start(t, engine, texts.map(item).join(""), lang);
+      // The numbers are the engine's: the last item counts on from the ones of its level.
+      const last = async () => (await paragraphs(page))[3].replace(texts[3], "").trim();
+      const marks = () => page.locator("#docSelection").getAttribute("d");
+      assert.equal(await last(), "4.");
+      await overlay(page).focus();
+      await at(page, 0, texts[0]);
+      await key(page, "Shift+ArrowDown");
+      await key(page, "Shift+ArrowDown");
+      await key(page, "Shift+End");
+      await at(page, 2, texts[2]);
+      await still(page);
+      const selected = await marks();
+      assert.ok(selected);
+      for (const [press, wanted] of [
+        ["Tab", "1."], ["Shift+Tab", "4."], ["Control+z", "1."], ["Control+z", "4."], ["Control+y", "1."],
+      ]) {
+        const count = await rev(page);
+        await page.keyboard.press(press);
+        await revIs(page, count + 1);
+        await at(page, 2, texts[2]);
+        await still(page);
+        assert.equal(await last(), wanted, press);
+        assert.ok(await marks(), `${press}: it is still selected`);
+        assert.ok(await page.locator("#caretOverlay:focus").count(), `${press}: the keyboard stays`);
+        if (wanted === "4.") assert.equal(await marks(), selected, press);
+      }
+      const saved = documentXml((await save(page)).bytes);
+      assert.equal(saved.match(/<w:ilvl w:val="1"\/>/g)?.length, 3);
+      assert.equal(saved.match(/<w:ilvl w:val="0"\/>/g)?.length, 1);
     });
 
     test(`${name} ${lang} a document that starts with a table is reached by keyboard too`, async t => {
@@ -1072,6 +1147,299 @@ for (const engine of [chromium, firefox, webkit]) {
     const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     assert.equal(textOf(documentXml(readFileSync(await file.path()))), "yxone");
   });
+
+  test(`${name} a finger scrolls the page, a tap types, and the caret stays in a narrow view`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const context = await browser.newContext({
+      locale: "en-US", viewport: { width: 390, height: 780 }, reducedMotion: "reduce", hasTouch: true,
+    });
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.locator("#btnOpenMain").waitFor();
+    const text = "A line that is wider than the screen of a phone, by a good deal, as most are";
+    const rest = Array.from({ length: 70 }, (_, index) => paragraph(`Line ${index}`)).join("");
+    await openFile(page, "phone.docx", docx(paragraph(text) + rest));
+    await rich(page, { rev: "0" });
+    await still(page);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    const scroll = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll"));
+    const finger = (kind: string, y: number) => page.locator("#engineCanvas").dispatchEvent(kind, {
+      pointerId: 7, pointerType: "touch", isPrimary: true, clientX: 150, clientY: y, bubbles: true,
+    });
+    const from = canvas.y + 300;
+    await finger("pointerdown", from);
+    for (const by of [20, 80, 160]) await finger("pointermove", from - by);
+    await finger("pointerup", from - 160);
+    await page.waitForFunction(() =>
+      document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll") === "160");
+    await finger("pointerdown", from - 160);
+    await finger("pointermove", from + 40);
+    await finger("pointerup", from + 40);
+    await page.waitForFunction(() =>
+      document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll") === "0");
+
+    // A tap puts the caret in the line, and the end of the line is brought into view.
+    // The margin of a file that names none is 72 pixels, and the first line is right under it.
+    await page.touchscreen.tap(150, canvas.y + 72 + 8);
+    await at(page, 0, text);
+    await key(page, "End");
+    await still(page);
+    const inView = async () => {
+      const x = (await caretBox(page)).x;
+      return x >= 0 && x <= 390;
+    };
+    assert.ok(await inView(), "the end of the line is in view");
+    await page.keyboard.type("!");
+    await nodeIs(page, 0, text + "!");
+    await key(page, "Home");
+    await still(page);
+    assert.ok(await inView(), "the start of the line is in view");
+    assert.equal(await scroll(), 0);
+  });
+
+  test(`${name} a finger that rests on a phone selects the word before there is a caret`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    await fingers(page);
+    const text = "Many words stand in this line so that a finger is always on one of them here";
+    await openFile(page, "phone.docx", docx(paragraph(text) + paragraph("Last")));
+    await rich(page, { rev: "0" });
+    assert.equal(await page.locator("#caretOverlay:focus").count(), 0, "it waits for a finger");
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    // On the first line. Under the last one every press is at the end of the text.
+    const x = canvas.x + canvas.width / 2 - 100;
+    const y = canvas.y + 72 + 8;
+    const finger = (kind: string) => page.locator("#engineCanvas").dispatchEvent(kind, {
+      pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, clientX: x, clientY: y,
+    });
+    /** The word the finger rests on, once it is selected. */
+    const chosen = async (line: string) => {
+      await page.waitForFunction(() => {
+        const el = document.querySelector("#caretOverlay") as HTMLTextAreaElement;
+        return el.selectionStart < el.selectionEnd;
+      });
+      await at(page, 0, line);
+      await still(page);
+      const [start, end] = await selection(page);
+      assert.match(line.slice(start, end), /^\w+ ?$/, `one word is selected: ${start} to ${end}`);
+      return [start, end];
+    };
+    await finger("pointerdown");
+    const [start, end] = await chosen(text);
+    await finger("pointerup");
+    await page.locator("#caretOverlay:focus").waitFor();
+    await still(page);
+    assert.deepEqual(await selection(page), [start, end], "the word stays selected");
+    // Some browsers tell of a press of the mouse once the finger is up. It is no second press.
+    for (const kind of ["mousedown", "mouseup"]) {
+      await page.locator("#engineCanvas").dispatchEvent(kind, {
+        bubbles: true, button: 0, detail: 1, clientX: x, clientY: y,
+      });
+    }
+    await still(page);
+    assert.deepEqual(await selection(page), [start, end], "the word is still selected");
+    await page.keyboard.type("y");
+    const typed = text.slice(0, start) + "y" + text.slice(end);
+    await nodeIs(page, 0, typed);
+    await still(page);
+    assert.equal((await paragraphs(page))[1], "Last");
+
+    // A real press right after the finger went up counts, with no made-up one in between.
+    await finger("pointerdown");
+    const [from, to] = await chosen(typed);
+    await finger("pointerup");
+    await page.mouse.click(x - 150, y);
+    await still(page);
+    const caret = await selection(page);
+    assert.ok(caret[0] === caret[1] && caret[0] > 0 && caret[0] < from,
+      `the caret went to the press: it is at ${caret}, and the word was at ${from} to ${to}`);
+  });
+
+  test(`${name} another document stops a page that glides on and a finger that rests`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const context = await browser.newContext({ locale: "en-US", reducedMotion: "no-preference" });
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.locator("#btnOpenMain").waitFor();
+    await fingers(page);
+    const openLines = async (word: string) => {
+      const lines = Array.from({ length: 200 }, (_, index) => paragraph(`${word} ${index}`)).join("");
+      await openFile(page, word + ".docx", docx(lines));
+      await nodeIs(page, 0, word + " 0");
+      await rich(page, { rev: "0" });
+      await still(page);
+    };
+    // The next step of the glide, or the end of the rest, is kept back and comes once the
+    // other document is there. So it does not matter how long opening it takes.
+    const act = (glides: boolean) => page.locator("#engineCanvas").evaluate((canvas, glides) => {
+      const { left, top } = canvas.getBoundingClientRect();
+      const finger = (kind: string, y: number) => canvas.dispatchEvent(new PointerEvent(kind, {
+        pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, clientX: left + canvas.clientWidth / 2 - 250, clientY: top + y,
+      }));
+      const kept: (() => void)[] = [];
+      const { requestAnimationFrame, setTimeout } = window;
+      const keep = (last: () => void) => {
+        window.requestAnimationFrame = step => kept.push(() => step(performance.now()));
+        window.setTimeout = ((step: () => void) => kept.push(step)) as unknown as typeof window.setTimeout;
+        last();
+        window.requestAnimationFrame = requestAnimationFrame;
+        window.setTimeout = setTimeout;
+      };
+      if (glides) {
+        finger("pointerdown", 300);
+        finger("pointermove", 260);
+        finger("pointermove", 200);
+        keep(() => finger("pointerup", 200));
+      } else {
+        keep(() => finger("pointerdown", 80));
+      }
+      (window as unknown as { kept: typeof kept }).kept = kept;
+      return kept.length;
+    }, glides);
+    const goOn = () => page.evaluate(() => {
+      for (const step of (window as unknown as { kept: (() => void)[] }).kept) step();
+    });
+    const untouched = async (what: string) => {
+      await page.waitForTimeout(200);
+      await still(page);
+      assert.equal(await page.locator("#enginePanel").getAttribute("data-engine-scroll"), "0", what);
+      assert.equal(await overlay(page).getAttribute("data-block"), null, what + ": no caret");
+    };
+
+    await openLines("One");
+    assert.ok(await act(true) > 0, "the page glides on");
+    await openLines("Two");
+    await goOn();
+    await untouched("a glide, and another document opened");
+    assert.ok(await act(false) > 0, "the finger rests");
+    await closeDocument(page);
+    await openLines("Three");
+    await goOn();
+    await untouched("a rest, and the document closed");
+    // The same with no other document in between does something, so the test can fail.
+    assert.ok(await act(false) > 0);
+    await goOn();
+    await at(page, 0, "Three 0");
+  });
+
+  test(`${name} a finger that rests while a word is composed ends the word and selects`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    const text = "Many words stand in this line so that a finger is always on one of them here";
+    await openFile(page, "composed.docx", docx(paragraph("First") + paragraph(text)));
+    await rich(page, { rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, "First");
+    await selectEnd(page);
+    await still(page);
+    await drive(page, [{ kind: "start" }, { kind: "input", value: "First word", composing: true }]);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    const finger = (kind: string) => page.locator("#engineCanvas").dispatchEvent(kind, {
+      pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true,
+      clientX: canvas.x + canvas.width / 2, clientY: canvas.y + 200,
+    });
+    await finger("pointerdown");
+    await at(page, 1, text);
+    assert.ok(await page.locator("#caretOverlay:focus").count(), "the keys stay up");
+    await finger("pointerup");
+    await still(page);
+    assert.deepEqual(await paragraphs(page), ["First word", text], "the word is there once");
+    const [start, end] = await selection(page);
+    assert.match(text.slice(start, end), /^\w+ ?$/, "one word is selected");
+  });
+
+  test(`${name} a key stops a page that glides on after a finger`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const context = await browser.newContext({ locale: "en-US", reducedMotion: "no-preference" });
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.locator("#btnOpenMain").waitFor();
+    const lines = Array.from({ length: 300 }, (_, index) => paragraph(`Line ${index}`)).join("");
+    await openFile(page, "long.docx", docx(lines));
+    await rich(page, { rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, "Line 0");
+    await still(page);
+    // In one go, so that it is a quick finger on a slow computer too.
+    await page.locator("#engineCanvas").evaluate(canvas => {
+      const { left, top } = canvas.getBoundingClientRect();
+      for (const [kind, y] of [["pointerdown", 300], ["pointermove", 260], ["pointermove", 200], ["pointerup", 200]] as const) {
+        canvas.dispatchEvent(new PointerEvent(kind, {
+          pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, clientX: left + 150, clientY: top + y,
+        }));
+      }
+    });
+    await page.waitForFunction(() =>
+      Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > 150);
+    await page.keyboard.press("ArrowRight");
+    await still(page);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    const { y } = await caretBox(page);
+    assert.ok(y >= canvas.y && y < canvas.y + canvas.height, "the caret is in view, and the page stays there");
+  });
+
+  // Only here can a test put real fingers on the screen, so that the browser's own panning
+  // takes part.
+  if (engine === chromium) {
+    test(`${name} a finger that rested selects across, and one that did not pans the page`, async t => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const context = await browser.newContext({
+        locale: "en-US", viewport: { width: 390, height: 780 }, reducedMotion: "reduce", hasTouch: true,
+      });
+      const page = await context.newPage();
+      await page.goto(origin);
+      await page.locator("#btnOpenMain").waitFor();
+      const text = "A line that is wider than the screen of a phone, by a good deal, as most are";
+      await openFile(page, "phone.docx", docx(paragraph(text) + paragraph("Last")));
+      await rich(page, { rev: "0" });
+      await still(page);
+      const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+      const across = () => page.locator("#pdfViewport").evaluate(el => el.scrollLeft);
+      const cdp = await context.newCDPSession(page);
+      const y = canvas.y + 72 + 8;
+      const finger = (type: "touchStart" | "touchMove" | "touchEnd", x?: number) =>
+        cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+
+      assert.equal(await across(), 0);
+      await finger("touchStart", 120);
+      await page.waitForFunction(() => {
+        const el = document.querySelector("#caretOverlay") as HTMLTextAreaElement;
+        return el.selectionStart < el.selectionEnd;
+      });
+      await still(page);
+      const [start, end] = await selection(page);
+      assert.match(text.slice(start, end), /^\w+ ?$/);
+      for (let x = 135; x <= 300; x += 15) await finger("touchMove", x);
+      await page.waitForFunction(
+        before => (document.querySelector("#caretOverlay") as HTMLTextAreaElement).selectionEnd > before + 10, end);
+      await finger("touchEnd");
+      await still(page);
+      const grown = await selection(page);
+      assert.equal(grown[0], start);
+      assert.ok(grown[1] > end + 10, "the selection stays as the finger left it");
+      assert.equal(await across(), 0, "the page did not move");
+
+      // The same finger, without a rest.
+      await finger("touchStart", 300);
+      for (let x = 285; x >= 120; x -= 15) await finger("touchMove", x);
+      await finger("touchEnd");
+      await page.waitForFunction(() => document.querySelector("#pdfViewport")!.scrollLeft > 50);
+      await still(page);
+      assert.deepEqual(await selection(page), grown, "nothing else is selected");
+    });
+  }
 
   // The engine of a plain note takes any text, a form feed too, up to the size of a file.
   // So the refusal is said here in its place.

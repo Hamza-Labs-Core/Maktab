@@ -242,6 +242,12 @@ export async function at(page: Page, block: number, text?: string) {
   }
 }
 
+/** The page is used with fingers from now on, as on a phone. */
+export const fingers = (page: Page) => page.evaluate(() => {
+  const media = window.matchMedia.bind(window);
+  window.matchMedia = query => query === "(pointer: coarse)" ? { matches: true } as MediaQueryList : media(query);
+});
+
 /** Wait until a paragraph of the semantic mirror reads exactly `text`. */
 export async function nodeIs(page: Page, block: number, text: string) {
   await page.waitForFunction(
