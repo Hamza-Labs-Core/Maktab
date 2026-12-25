@@ -12,22 +12,29 @@ under the same rule as on the website: only once every part of it is there (scri
 adapter, so a person looks at the checks. See .github/workflows/engines.yml.
 """
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/site"))
 from downloads import Problem, api, latest  # noqa: E402
+from nosos_fonts import NOSOS, fetch  # noqa: E402
 
 APPS = ["Nosos", "Jadawel", "Shara2e7", "Wathaeq", "Rosoom"]
 OWNER = "https://github.com/Hamza-Labs-Core/"
 PIN = re.compile(r'(git = "' + re.escape(OWNER) + r'(\w+)"[^\n}]*?rev = ")([0-9a-f]{40})(")')
+KIT = re.compile(r'(git = "' + re.escape(OWNER) + r'Maktab-Kit"[^\n}]*?rev = ")([0-9a-f]{40})(")')
+# The checksums of the fonts that the web takes from Nosos.
+PACK = "workers/edge-gateway/scripts/build-pack.ts"
+FACE = re.compile(r'(file: "([^"]+)"[^}]*?sha256: ")([0-9a-f]{64})(")')
 # GitHub starts no workflow for what GITHUB_TOKEN pushes, except those that are asked for by
 # name. These are all that a pull request of a person starts.
 CHECKS = ["ci.yml", "web.yml", "edge.yml", "codeql.yml"]
@@ -36,6 +43,9 @@ DAY = 24 * 60 * 60
 # What stands between these in a pull request is ours. People can write around it.
 MARKS = ("<!-- engines.py writes this part -->", "<!-- end of what engines.py writes -->")
 STOP = "DO NOT MERGE, release withdrawn: "
+WITHDRAWN = "**Do not merge.**"
+# In our comment on a pull request that nobody needs any more, so that there is only one.
+OUTDATED = "<!-- engines.py: outdated -->"
 SETTING = (
     "GitHub Actions may not open pull requests here. Switch on \"Allow GitHub Actions to create and approve "
     "pull requests\" under Settings > Actions > General, first of the organization and then of this repository"
@@ -65,13 +75,50 @@ def pins(texts: list[str] | None = None) -> dict[str, str]:
     return {app: found[app].pop() for app in APPS}
 
 
-def move(app: str, commit: str) -> None:
-    """Every file that names the commit. No workflow does: GitHub refuses a push of GITHUB_TOKEN
-    that changes one, whatever its rights."""
+def font_sums(commit: str) -> dict[str, str]:
+    """The checksum of every font of Nosos at a commit."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        try:
+            fetch(NOSOS, commit, Path(folder, "nosos"))
+        except (subprocess.CalledProcessError, SystemExit) as e:
+            raise Problem(f"the fonts of Nosos {commit[:8]} did not come: {e}") from e
+        fonts = Path(folder, "nosos/nosos-text/fonts")
+        return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in fonts.glob("*.ttf")}
+
+
+def kit_of(commit: str) -> str:
+    """The commit of Maktab Kit that Nosos uses, or nothing if it uses none."""
+    try:
+        manifest = tomllib.loads(base64.b64decode(api("Nosos", f"contents/Cargo.toml?ref={commit}")["content"]).decode())
+        kit = manifest.get("workspace", {}).get("dependencies", {}).get("maktab-kit") or manifest.get("dependencies", {}).get("maktab-kit")
+        if not kit:
+            return ""
+        found = api("Maktab-Kit", f"commits/{kit.get('rev') or kit['tag']}")["sha"]
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+        raise Problem(f"unexpected answer about the Maktab Kit of Nosos {commit[:8]}: {e}") from e
+    if not re.fullmatch("[0-9a-f]{40}", found):
+        raise Problem(f"Nosos {commit[:8]} names no commit of Maktab Kit")
+    return found
+
+
+def move(app: str, commit: str, sums: dict[str, str], kit: str) -> None:
+    """Every file that names the commit, and what has to fit to it. No workflow names it: GitHub
+    refuses a push of GITHUB_TOKEN that changes one, whatever its rights. The guides of the
+    website name the commit of a guide, which scripts/site keeps itself."""
     pinned = pins()[app]
-    for name in run("git", "grep", "-lF", pinned).splitlines():
+    for name in run("git", "grep", "-lF", pinned, "--", ".", ":!scripts/site").splitlines():
         path = ROOT / name
         path.write_bytes(path.read_bytes().replace(pinned.encode(), commit.encode()))
+    pack = ROOT / PACK
+    if sums and pack.exists():
+        def with_sum(face: re.Match) -> str:
+            if face[2] not in sums:
+                print(f"::warning title={app}::{face[2]} is no font of {app} any more. {PACK} still asks for it")
+            return face[1] + sums.get(face[2], face[3]) + face[4]
+        pack.write_bytes(FACE.sub(with_sum, pack.read_bytes().decode()).encode())
+    if kit:
+        for path in manifests():
+            path.write_bytes(KIT.sub(rf"\g<1>{kit}\g<3>", path.read_bytes().decode()).encode())
 
 
 def version_at(app: str, commit: str) -> str:
@@ -157,7 +204,7 @@ def built() -> None:
 
 def pull_requests(branch: str, state: str) -> list[dict]:
     fields = "number,headRefOid,title,body,isDraft,isCrossRepository"
-    found = json.loads(run("gh", "pr", "list", "--head", branch, "--state", state, "--json", fields))
+    found = json.loads(run("gh", "pr", "list", "--base", "main", "--head", branch, "--state", state, "--json", fields))
     # A fork can have a branch of the same name. Its pull requests are not ours to touch.
     return [pr for pr in found if not pr["isCrossRepository"]]
 
@@ -185,17 +232,38 @@ def with_part(body: str, part: str) -> str:
     return f"{part}\n\n{body.strip()}".strip()
 
 
+def ours(app: str, title: str) -> bool:
+    """Whether a title is still one that we wrote. One that a person changed stays."""
+    return bool(re.fullmatch(rf"({re.escape(STOP)})?Use the {app} \S+ engine on the web", title))
+
+
+def outdated(app: str, pr: dict, people: bool, pinned: str) -> None:
+    """The web has the engine of this pull request or a newer one. One that people worked on is
+    theirs to close."""
+    number, note = str(pr["number"]), f"The web already has the {app} engine of this pull request or a newer one ({pinned[:8]})."
+    if not people:
+        run("gh", "pr", "close", number, "--comment", note)
+        print(f"{app}: closed pull request {number}, the web has its engine or a newer one")
+        return
+    comments = json.loads(run("gh", "pr", "view", number, "--json", "comments"))["comments"]
+    if not any(OUTDATED in comment["body"] for comment in comments):
+        run("gh", "pr", "comment", number, "--body",
+            f"{note} It stays open because people have worked on it. Close it if nothing in it is needed.\n\n{OUTDATED}")
+    print(f"{app}: pull request {number} is outdated. People have worked on it, so it stays open")
+
+
 def withdrawn(app: str, branch: str, tag: str) -> None:
     """The release that the branch moves to is gone. The branch stays as it is, for a person."""
     print(f"::warning title={app} release withdrawn::Do not merge {branch}. {app} released {tag} instead.")
     for pr in pull_requests(branch, "open"):
         text = (
-            f"> [!CAUTION]\n> **Do not merge.** {app} has withdrawn the release that this moves to. The released version is "
+            f"> [!CAUTION]\n> {WITHDRAWN} {app} has withdrawn the release that this moves to. The released version is "
             f"{tag}. The next newer release replaces this. To move to {tag} now, start the workflow \"Engines of the web "
             f"editors\" by hand for {app}.\n\n{written(pr['body'])}"
         )
-        if not pr["title"].startswith(STOP):
-            run("gh", "pr", "edit", str(pr["number"]), "--title", STOP + pr["title"], "--body", with_part(pr["body"], text))
+        if WITHDRAWN not in written(pr["body"]):
+            title = STOP + pr["title"] if ours(app, pr["title"]) else pr["title"]
+            run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", with_part(pr["body"], text))
         # GitHub merges no draft.
         if not pr["isDraft"]:
             run("gh", "pr", "ready", str(pr["number"]), "--undo")
@@ -218,9 +286,7 @@ def update(app: str, at_once: bool = False) -> None:
     if there and not ahead and (there == pinned or way(app, there, pinned)[0] == "ahead"):
         # The branch stays, with all that people did on it.
         for pr in pull_requests(branch, "open"):
-            note = f"The web already has the {app} engine of this pull request or a newer one ({pinned[:8]})."
-            run("gh", "pr", "close", str(pr["number"]), "--comment", note)
-            print(f"{app}: closed pull request {pr['number']}, the web has its engine or a newer one")
+            outdated(app, pr, people, pinned)
         print(f"{app}: the web has the released engine or a newer one")
         return
     if there and there != commit and not at_once and way(app, there, commit)[0] != "ahead":
@@ -243,9 +309,11 @@ def update(app: str, at_once: bool = False) -> None:
     if stuck and people:
         print(f"::warning title={app}::{branch} is in conflict with main. People have worked on it, so it is not made again")
     if there != commit or (stuck and not people):
+        # Before the checkout, so that an answer that does not come leaves nothing half done.
+        sums, kit = (font_sums(commit), kit_of(commit)) if app == "Nosos" else ({}, "")
         # What a person added to adapt us to the engine stays. The new pin goes on top.
         run("git", "checkout", "--quiet", "-B", branch, remote if there and people else "origin/main")
-        move(app, commit)
+        move(app, commit, sums, kit)
         who = ("-c", "user.name=github-actions[bot]", "-c", f"user.email={BOT}")
         # Made again for the same release, it keeps the time of the move.
         when = moved if there == commit and moved else int(now())
@@ -267,11 +335,17 @@ def update(app: str, at_once: bool = False) -> None:
         "A newer release moves this once a day at most. To move it now, start the workflow \"Engines of the web editors\" "
         f"by hand for {app}. The checks were started by name for this commit. Nothing is merged automatically."
     )
+    if app == "Nosos":
+        body += (
+            f"\n\nThe checksums of the fonts in `{PACK}` and the commit of Maktab Kit, where the web uses it, are those "
+            "of this Nosos release. A font that is new in Nosos has to be added by hand."
+        )
     if open_ones := pull_requests(branch, "open"):
         pr = open_ones[0]
-        if pr["title"].startswith(STOP) and pr["isDraft"]:
+        if WITHDRAWN in written(pr["body"]) and pr["isDraft"]:
             run("gh", "pr", "ready", str(pr["number"]))
         text = with_part(pr["body"], body)
+        title = title if ours(app, pr["title"]) else pr["title"]
         if not same(pr["title"], title) or not same(pr["body"], text):
             run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", text)
         print(f"{app}: pull request {pr['number']} has {tag}")

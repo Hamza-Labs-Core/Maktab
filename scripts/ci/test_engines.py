@@ -1,6 +1,7 @@
 """How the web editors follow the releases of the apps, with real git and made-up answers from GitHub."""
 import base64
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ import unittest
 from unittest import mock
 
 import engines
-from engines import APPS, BOT, CHECKS, DAY, OWNER, STOP, Problem
+from engines import APPS, BOT, CHECKS, DAY, OWNER, PACK, STOP, Problem
 
 REPO = Path(__file__).resolve().parents[2]
 NEW, NEWER, NEWEST = "b" * 40, "c" * 40, "d" * 40
@@ -58,11 +59,32 @@ class Updates(unittest.TestCase):
             released=lambda app, pinned: (*self.releases[app], way(app, pinned, self.releases[app][1])[1]),
             way=way,
             now=lambda: time.time() + self.later,
+            fetch=self.fetch,
+            api=self.api,
             run=lambda *c, check=True: self.gh(*c[1:]) if c[0] == "gh" else real(*c, check=check),
         ).items():
             patch = mock.patch.object(engines, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+
+    KITS = {NEW: "v0.9.42", NEWER: "v0.9.43"}
+
+    def fetch(self, source: str, commit: str, folder: Path) -> None:
+        """The fonts of Nosos: one is new with each commit, one never changes."""
+        self.assertEqual(source, f"{OWNER}Nosos")
+        fonts = folder / "nosos-text/fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "New.ttf").write_text(commit)
+        (fonts / "Same.ttf").write_text("same")
+        (fonts / "Other.ttf").write_text("not used by the web")
+
+    def api(self, app: str, path: str) -> dict:
+        if app == "Maktab-Kit":
+            return {"sha": hashlib.sha1(path.removeprefix("commits/").encode()).hexdigest()}
+        self.assertEqual(app, "Nosos")
+        kit = self.KITS.get(path.split("?ref=")[1])
+        text = f'[workspace.dependencies]\nmaktab-kit={{git="{OWNER}Maktab-Kit",tag = "{kit}"}}\n' if kit else "[workspace]\n"
+        return {"content": base64.b64encode(text.encode()).decode()}
 
     def git(self, where: Path, *command: str) -> str:
         return subprocess.run(["git", *command], cwd=where, check=True, text=True, capture_output=True).stdout.strip()
@@ -79,7 +101,12 @@ class Updates(unittest.TestCase):
         match command[:2]:
             case ("pr", "list"):
                 wanted = value("--state")
-                return json.dumps([p for p in self.prs if p["branch"] == value("--head") and p["state"] == wanted])
+                return json.dumps([p for p in self.prs if p["branch"] == value("--head") and p["state"] == wanted
+                                   and p.get("base", "main") == value("--base")])
+            case ("pr", "view"):
+                return json.dumps({"comments": [{"body": text} for text in self.prs[int(command[2]) - 1].get("comments", [])]})
+            case ("pr", "comment"):
+                self.prs[int(command[2]) - 1].setdefault("comments", []).append(value("--body"))
             case ("pr", "create"):
                 if not self.may_open:
                     raise Problem("GitHub Actions is not permitted to create or approve pull requests (createPullRequest)")
@@ -327,6 +354,104 @@ class Updates(unittest.TestCase):
             self.main_has(OLD)
             self.git(self.origin, "branch", "-D", self.BRANCH)
 
+    def test_a_pull_request_that_people_worked_on_is_never_closed(self):
+        self.releases["Jadawel"] = ("v0.1.2", NEW)
+        self.update()
+        person = self.person()
+        (person / "adapter.rs").write_text("fixed", encoding="utf-8")
+        self.commit(person, "adapt", "person@example.com")
+        self.git(person, "push", "--quiet")
+        self.main_has(NEW)
+        for _ in range(3):
+            self.assertIn("stays open", self.update())
+        pr = self.prs[0]
+        self.assertEqual((pr["state"], len(pr["comments"])), ("open", 1))
+        self.assertIn("already has", pr["comments"][0])
+
+    def test_a_title_that_a_person_changed_stays(self):
+        self.releases["Jadawel"] = ("v0.1.3", NEWER)
+        self.update()
+        pr = self.prs[0]
+        pr["title"] = "Jadawel 0.1.3 with the new charts"
+        self.update()
+        self.assertEqual(pr["title"], "Jadawel 0.1.3 with the new charts")
+        # Withdrawn, the text and the draft say so, and both are taken back.
+        self.releases["Jadawel"] = ("v0.1.2", NEW)
+        self.update()
+        self.update()
+        self.assertEqual((pr["title"], pr["isDraft"]), ("Jadawel 0.1.3 with the new charts", True))
+        self.assertEqual(pr["body"].count("Do not merge"), 1)
+        self.releases["Jadawel"] = ("v0.1.4", NEWEST)
+        self.update()
+        self.assertEqual((pr["title"], pr["isDraft"]), ("Jadawel 0.1.3 with the new charts", False))
+        self.assertNotIn("Do not merge", pr["body"])
+        self.assertIn("v0.1.4", pr["body"])
+
+    def test_a_pull_request_to_another_branch_is_left_alone(self):
+        self.releases["Jadawel"] = ("v0.1.2", NEW)
+        self.update()
+        self.prs[0].update(base="feature", title="Mine", body="Mine")
+        self.releases["Jadawel"] = ("v0.1.3", NEWER)
+        self.update()
+        self.assertEqual((self.prs[0]["title"], self.prs[0]["body"], self.prs[0]["state"]), ("Mine", "Mine", "open"))
+        self.assertEqual([p["title"] for p in self.prs[1:]], ["Use the Jadawel 0.1.3 engine on the web"])
+        self.main_has(NEWER)
+        self.update()
+        self.assertEqual([p["state"] for p in self.prs], ["open", "closed"])
+
+    def nosos_files(self, kit: str = "") -> None:
+        """What depends on the engine of Nosos on main."""
+        sha = hashlib.sha256(b"same").hexdigest()
+        face = '  {{ file: "{}", family: "X", weight: 400,\n    sha256: "{}", license: "X.txt" }},\n'
+        path = self.origin / PACK
+        path.parent.mkdir(parents=True)
+        path.write_text(face.format("New.ttf", "0" * 64) + face.format("Same.ttf", sha), encoding="utf-8")
+        guides = self.origin / "scripts/site/guides/guides.json"
+        guides.parent.mkdir(parents=True)
+        guides.write_text(f'{{"ref": "v0.1.1", "commit": "{NOSOS}"}}\n', encoding="utf-8")
+        if kit:
+            with (self.origin / "Cargo.toml").open("a", encoding="utf-8") as file:
+                file.write(f'# The rules for keys.\nmaktab-kit = {{ git = "{OWNER}Maktab-Kit", rev = "{kit}", features = ["caret"] }}\n')
+        self.commit(self.origin, "files", "person@example.com")
+        self.git(self.root, "fetch", "--quiet", "origin")
+        self.git(self.root, "checkout", "--quiet", "--detach", "origin/main")
+
+    def test_the_checksums_of_the_fonts_move_with_nosos(self):
+        self.nosos_files()
+        for release in [("v0.1.2", NEW), ("v0.1.3", NEWER)]:
+            self.releases["Nosos"] = release
+            self.update("Nosos")
+            pack = self.git(self.origin, "show", f"automation/engine-nosos:{PACK}")
+            self.assertEqual(re.findall('sha256: "(.+?)"', pack),
+                             [hashlib.sha256(text.encode()).hexdigest() for text in (release[1], "same")])
+        # The guide on the website is another matter, and without Maktab Kit nothing is added.
+        changed = self.git(self.origin, "diff", "--name-only", "main", "automation/engine-nosos").split()
+        self.assertEqual(changed, ["Cargo.toml", "fetch.sh", PACK])
+        self.assertNotIn("maktab-kit", self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
+
+    def test_maktab_kit_moves_to_the_commit_that_nosos_uses(self):
+        self.nosos_files(kit="e" * 40)
+        for release in [("v0.1.2", NEW), ("v0.1.3", NEWER), ("v0.1.4", NEWEST)]:
+            self.releases["Nosos"] = release
+            self.update("Nosos")
+            # The newest one names none, and then ours stays.
+            wanted = hashlib.sha1(self.KITS[release[1]].encode()).hexdigest() if release[1] in self.KITS else "e" * 40
+            self.assertIn(f'Maktab-Kit", rev = "{wanted}", features', self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
+        # No other app moves it.
+        self.releases["Jadawel"] = ("v0.1.2", NEW)
+        self.update()
+        self.assertIn("e" * 40, self.git(self.origin, "show", f"{self.BRANCH}:Cargo.toml"))
+
+    def test_fonts_that_do_not_come_leave_everything_as_it_was(self):
+        self.nosos_files()
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        with mock.patch.object(engines, "fetch", mock.Mock(side_effect=SystemExit("no answer"))), self.assertRaises(Problem):
+            self.update("Nosos")
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+        self.assertEqual(self.prs, [])
+        self.update("Nosos")
+        self.assertEqual(len(self.prs), 1)
+
     def test_the_pull_requests_of_two_apps_do_not_conflict(self):
         for app in ("Jadawel", "Shara2e7"):  # Neighbours in the file.
             self.releases[app] = ("v0.1.2", NEW)
@@ -439,6 +564,11 @@ class Repository(unittest.TestCase):
             for group in groups[called]:
                 self.assertNotIn("github.workflow", group, f"{called} is called by {caller}")
                 self.assertNotIn(group, groups[caller], f"{called} is called by {caller}")
+
+    def test_the_checksums_of_all_fonts_are_found(self):
+        text = (REPO / PACK).read_text(encoding="utf-8")
+        self.assertGreater(len(engines.FACE.findall(text)), 1)
+        self.assertEqual([face[1] for face in engines.FACE.findall(text)], re.findall(r'file: "(.+?)"', text))
 
     def test_every_app_can_be_asked_for(self):
         text = (REPO / ".github/workflows/engines.yml").read_text(encoding="utf-8")
