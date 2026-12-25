@@ -2230,22 +2230,33 @@ fn a_save_whose_question_is_not_answered_is_told() {
 #[test]
 fn every_save_that_waits_for_an_edit_ends_in_a_file_or_a_message() {
     const FORMATS: [LocalFormat; 2] = [LocalFormat::PlainText, LocalFormat::Docx];
-    let waiting = |edit: Command| {
-        let mut rig = Rig::ready();
+    let waiting_in = |formats: [LocalFormat; 2], edit: Command| {
+        // The test engine writes only the format it opened, and only if that is text.
+        let mut rig = Rig::new(WebEngine::Nosos);
+        let actions = rig.sup.start(DocSource::Bytes {
+            format: LocalFormat::PlainText,
+            bytes: Rc::from("".as_bytes()),
+        });
+        rig.run(actions);
         rig.hold = true;
         rig.edit(edit);
-        for format in FORMATS {
+        for format in formats {
             assert!(rig.sup.export_when_idle(format).unwrap().is_empty());
         }
         assert!(rig.sup.is_saving());
         rig
     };
-    let mut rig = waiting(insert(0, "both"));
-    rig.release();
-    assert_eq!(rig.exported, [b"both".to_vec()]);
-    // This engine writes text only, and says so.
-    assert_eq!(rig.export_failed, [WebErrorCode::UnsafeExport]);
-    assert!(!rig.sup.is_saving());
+    let waiting = |edit| waiting_in(FORMATS, edit);
+    // The save that cannot be written takes the other one with it neither before nor after.
+    for formats in [FORMATS, [FORMATS[1], FORMATS[0]]] {
+        let mut rig = waiting_in(formats, insert(0, "both"));
+        rig.release();
+        let failed = &rig.export_failed;
+        assert_eq!(rig.exported, [b"both".to_vec()], "{formats:?}: {failed:?}");
+        // This engine writes text only, and says so.
+        assert_eq!(rig.export_failed, [WebErrorCode::UnsafeExport]);
+        assert!(!rig.sup.is_saving());
+    }
 
     let mut rig = waiting(insert(99, "x"));
     rig.release();
