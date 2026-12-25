@@ -2,6 +2,7 @@
 use crate::files::{
     sanitize_download_name, FileStamp, LocalSource, PickerMode, SaveDestination, SaveOutcome,
 };
+use crate::locale::sanitize_display_filename;
 use crate::session::{InMemorySessionPort, PreparedSave, SaveTicket, SessionSupervisor};
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use leptos::prelude::*;
@@ -80,6 +81,72 @@ pub struct Candidate {
     pub mode: PickerMode,
 }
 
+/// How long a file is read before the user is told, and can stop it.
+const SLOW_READ: Duration = Duration::from_secs(10);
+
+/// The reading of one file. A browser may never come to an end with it, for example when
+/// the disk of the file is gone.
+#[derive(Clone, Copy)]
+pub struct Reading {
+    /// The name of a file that is being read for long.
+    pub slow: RwSignal<Option<String>>,
+    stop: StoredValue<Option<Function>, LocalStorage>,
+}
+
+impl Reading {
+    pub(super) fn new() -> Self {
+        Self {
+            slow: RwSignal::new(None),
+            stop: StoredValue::new_local(None),
+        }
+    }
+
+    /// What is read of the file after this is ignored.
+    pub fn cancel(self) {
+        if let Some(stop) = self.stop.write_value().take() {
+            let _ = stop.call0(&JsValue::NULL);
+        }
+    }
+
+    /// The bytes of `part`, which is `file` or the start of it.
+    async fn bytes(self, file: &File, part: &Blob) -> Result<Vec<u8>, WebErrorCode> {
+        let mut stop = None;
+        let stopped = Promise::new(&mut |done, _| stop = Some(done));
+        self.stop.set_value(stop);
+        let name = sanitize_display_filename(&file.name());
+        let slow = self.slow;
+        let timer = set_timeout_with_handle(move || slow.set(Some(name)), SLOW_READ).ok();
+        let first = Promise::race(&Array::of2(&part.array_buffer(), &stopped));
+        let read = JsFuture::from(first).await;
+        if let Some(timer) = timer {
+            timer.clear();
+        }
+        self.stop.set_value(None);
+        slow.set(None);
+        let read = read.map_err(|_| WebErrorCode::Permission)?;
+        if read.is_undefined() {
+            return Err(WebErrorCode::Cancelled);
+        }
+        Ok(Uint8Array::new(&read).to_vec())
+    }
+}
+
+/// The files that were picked. Those beyond what can wait at once are given by name only.
+pub async fn picked(
+    result: Result<Promise, JsValue>,
+) -> Result<(Vec<Candidate>, Vec<String>), JsValue> {
+    let mut files = Vec::new();
+    let mut beyond = Vec::new();
+    for handle in Array::from(&picker_result(result).await?).iter() {
+        if files.len() < MAX_QUEUE {
+            files.push(Candidate::from_handle(handle).await?);
+        } else if let Some(name) = Reflect::get(&handle, &"name".into())?.as_string() {
+            beyond.push(name);
+        }
+    }
+    Ok((files, beyond))
+}
+
 impl Candidate {
     pub async fn from_handle(handle: JsValue) -> Result<Self, JsValue> {
         Ok(Self {
@@ -93,31 +160,29 @@ impl Candidate {
         self.file.size() as u64
     }
 
-    pub async fn admit(&self, remaining: u64) -> Result<(), WebErrorCode> {
+    /// Both are the same file, as far as the browser tells.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.file.name() == other.file.name()
+            && self.size() == other.size()
+            && self.file.last_modified() == other.file.last_modified()
+    }
+
+    pub async fn admit(&self, remaining: u64, reading: Reading) -> Result<(), WebErrorCode> {
         let prefix = self
             .file
             .slice_with_f64_and_f64(0.0, 64.0)
             .map_err(|_| WebErrorCode::Permission)?;
-        let buf = JsFuture::from(prefix.array_buffer())
-            .await
-            .map_err(|_| WebErrorCode::Permission)?;
-        detect_local_format(
-            &self.file.name(),
-            &Uint8Array::new(&buf).to_vec(),
-            self.size(),
-            remaining,
-        )?;
+        let start = reading.bytes(&self.file, &prefix).await?;
+        detect_local_format(&self.file.name(), &start, self.size(), remaining)?;
         Ok(())
     }
 
     /// Called only for the selected entry, after prefix and aggregate admission.
-    pub async fn load(&self) -> Result<LocalSource, WebErrorCode> {
-        let buf = JsFuture::from(self.file.array_buffer())
-            .await
-            .map_err(|_| WebErrorCode::Permission)?;
+    pub async fn load(&self, reading: Reading) -> Result<LocalSource, WebErrorCode> {
+        let bytes = reading.bytes(&self.file, &self.file).await?;
         LocalSource::from_bytes(
             &self.file.name(),
-            &Uint8Array::new(&buf).to_vec(),
+            &bytes,
             self.file.last_modified() as u64,
             self.mode,
             self.handle.is_some(),

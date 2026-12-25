@@ -195,20 +195,28 @@ fn target_of(name: &str) -> Option<SceneTarget> {
     })
 }
 
+/// The controls that hold a value which is not in the document yet.
+fn all_begun() -> impl Iterator<Item = Element> {
+    let page = web_sys::window().and_then(|w| w.document());
+    Field::SLIDE
+        .into_iter()
+        .chain(Field::DIAGRAM)
+        .filter_map(move |field| page.as_ref()?.get_element_by_id(field.id()))
+        .filter(is_begun)
+}
+
+/// A value is being typed, or looked for with the keys.
+pub(crate) fn has_begun() -> bool {
+    all_begun().next().is_some()
+}
+
 /// A value that is being typed, or looked for with the keys, is done: the document is about
 /// to be saved. Its control takes it as if it had been left.
 pub(crate) fn finish_begun() {
-    let Some(d) = web_sys::window().and_then(|w| w.document()) else {
-        return;
-    };
-    for field in Field::SLIDE.into_iter().chain(Field::DIAGRAM) {
-        if let Some(el) = d.get_element_by_id(field.id()) {
-            if el.has_attribute(BEGUN) {
-                let _ = el.remove_attribute(LOOKING);
-                if let Ok(done) = web_sys::Event::new("change") {
-                    let _ = el.dispatch_event(&done);
-                }
-            }
+    for el in all_begun() {
+        let _ = el.remove_attribute(LOOKING);
+        if let Ok(done) = web_sys::Event::new("change") {
+            let _ = el.dispatch_event(&done);
         }
     }
 }

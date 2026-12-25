@@ -334,7 +334,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#btnCloseDoc").click();
     await page.locator("#btnOpenTop:focus").waitFor();
     await page.locator("#fileInput").setInputFiles([textFile("spoof.pdf", "invalid")]);
-    await page.locator("#statusFile").getByText("Unsupported or oversized file", { exact: true }).waitFor();
+    await page.locator("#statusFile").getByText("Unsupported or oversized file: \u2068spoof.pdf\u2069", { exact: true }).waitFor();
     assert.ok(!(await page.evaluate(() => window.audit.reads)).includes("spoof.pdf"));
     // Prove both per-engine and aggregate admission with a small real prefix.
     await page.locator("#dropzone").evaluate(el => {
@@ -353,6 +353,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#editorSurface:focus").waitFor();
     assert.equal(await page.locator("#queuedFiles").count(), 0);
     assert.equal(await editor.inputValue(), "x");
+    await page.locator("#toast.show").getByText("Unsupported or oversized file: \u2068large.txt\u2069 · \u2068full.pdf\u2069", { exact: true }).waitFor();
     await page.locator("#btnCloseDoc").click();
     await page.locator("#btnOpenTop:focus").waitFor();
     await exerciseHandles(page, log);
@@ -421,7 +422,7 @@ async function exerciseHandles(page: Page, log: string[]) {
   const brokenActiveBtn = page.getByRole("button", { name: "broken-active.txt", exact: true });
   await brokenActiveBtn.click();
   await brokenActiveBtn.waitFor({ state: "detached" });
-  await page.locator("#statusFile").getByText("Unsupported or oversized file", { exact: true }).waitFor();
+  await page.locator("#statusFile").getByText("Unsupported or oversized file: \u2068broken-active.txt\u2069", { exact: true }).waitFor();
   await page.locator("#editorSurface:focus").waitFor();
   assert.equal(await editor.inputValue(), "alpha");
   // Closing to the empty launcher and activating another unreadable queued file focuses Open file.
@@ -430,7 +431,7 @@ async function exerciseHandles(page: Page, log: string[]) {
   const brokenEmptyBtn = page.getByRole("button", { name: "broken-empty.txt", exact: true });
   await brokenEmptyBtn.click();
   await brokenEmptyBtn.waitFor({ state: "detached" });
-  await page.locator("#statusFile").getByText("Unsupported or oversized file", { exact: true }).waitFor();
+  await page.locator("#statusFile").getByText("Unsupported or oversized file: \u2068broken-empty.txt\u2069", { exact: true }).waitFor();
   await page.locator("#btnOpenTop:focus").waitFor();
   // Reopen the healthy handle (resetting read count) to exercise FSA save/overwrite/error flows.
   await page.evaluate(() => {

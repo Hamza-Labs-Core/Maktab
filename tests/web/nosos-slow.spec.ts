@@ -15,32 +15,7 @@ import {
   rich, save, selection, serve, setLang, slowWorker, still, textOf, twoPages,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
-import { words, other, pasteText, start, key } from "./nosos-typing-kit.ts";
-
-/**
- * What is read of a file from now on waits, after the first `free` reads. Gives how to wait
- * until something does, and how to let it go on.
- */
-async function holdReads(page: Page, free = 0) {
-  await page.evaluate(free => {
-    const read = Blob.prototype.arrayBuffer;
-    const held: Array<() => void> = [];
-    const state = window as unknown as { __reads: () => number; __read: () => void };
-    state.__reads = () => held.length;
-    state.__read = () => {
-      Blob.prototype.arrayBuffer = read;
-      held.forEach(go => go());
-    };
-    Blob.prototype.arrayBuffer = function (this: Blob) {
-      if (free-- > 0) return read.call(this);
-      return new Promise<void>(done => held.push(done)).then(() => read.call(this));
-    };
-  }, free);
-  return {
-    held: () => page.waitForFunction(() => (window as unknown as { __reads: () => number }).__reads() > 0),
-    release: () => page.evaluate(() => (window as unknown as { __read: () => void }).__read()),
-  };
-}
+import { holdReads, words, other, pasteText, start, key } from "./nosos-typing-kit.ts";
 
 /** For a file that does not open: what the page shows, and whether it still draws and reads. */
 const whyNotOpen = (page: Page) => page.evaluate(async () => {

@@ -268,7 +268,7 @@ jobs:
         env:
           FILTER: ${{ matrix.filter }}
         run: |
-          node --test --test-timeout=420000 --test-concurrency=2 --experimental-strip-types "$FILTER" tests/web/browser.spec.ts tests/web/frames.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/nosos-typing.spec.ts tests/web/nosos-slow.spec.ts tests/web/nosos-undo-touch.spec.ts tests/web/nosos-fit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/scene-drag.spec.ts tests/web/scene-look.spec.ts tests/web/presenter.spec.ts tests/web/presenter-edit.spec.ts tests/web/collab-journal.spec.ts
+          node --test --test-timeout=420000 --test-concurrency=2 --experimental-strip-types "$FILTER" tests/web/browser.spec.ts tests/web/open-files.spec.ts tests/web/frames.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/nosos-typing.spec.ts tests/web/nosos-slow.spec.ts tests/web/nosos-undo-touch.spec.ts tests/web/nosos-fit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/scene-drag.spec.ts tests/web/scene-look.spec.ts tests/web/presenter.spec.ts tests/web/presenter-edit.spec.ts tests/web/collab-journal.spec.ts
 
   shared-nosos:
     runs-on: ubuntu-24.04
