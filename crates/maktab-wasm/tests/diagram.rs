@@ -3104,6 +3104,167 @@ fn the_parts_of_a_sharp_picture_are_of_the_page_as_it_is() {
     assert!(part(&mut h) == first);
 }
 
+/// The same with a picture of pixels, one of lines, a dashed shape, and connectors between them:
+/// a straight dashed one, one with round corners and a curved one. draw.io's shadows are not
+/// drawn by the engine; one is asked for, for the day it does.
+fn varied_diagram() -> String {
+    const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAA5klEQVR42hXOQREAMQgEwRMREYhABCIQgQhEIAIRiIgXbvLqqv3Mft8ncb4JQUVDx/hk85stbBy8+H1n4hwJQUVDP7JxZhMLGwcvEqAgFFDRRNZllmETCxsHr7yCUlAKqCprOusYmFjYOHj1FYyCUTBZtVlDR1KbWNg4eO0VnILLis8qGjoGJhY2Dl5/hZA9McupVTR0DEwsbOTD3niFnD1JARUNHQMTCxsHb75CUSgKqGjoGJhY2Dh46xWaQlNARUPHwMTCxsHbrzAUhgIqGjoGJhY2Dt55hUvhUkBFQ8fAxMLGwYs/xGdDrSgAZ08AAAAASUVORK5CYII=";
+    const LINES: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOS41IiBmaWxsPSIjZmZmM2JmIiBzdHJva2U9IiNlODU5MGMiIHN0cm9rZS13aWR0aD0iMS4zIiBzdHJva2UtZGFzaGFycmF5PSIzIDIiLz48cGF0aCBkPSJNNSAxN0M5IDMgMTUgMjEgMTkgNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTg2NGFiIi8+PC9zdmc+";
+    let shape = |id: &str, style: &str, x: i32, y: i32| {
+        format!(
+            r#"<mxCell id="{id}" value="" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="{y}" width="44" height="36" as="geometry"/></mxCell>"#
+        )
+    };
+    let line = |id: &str, style: &str, from: &str, to: &str| {
+        format!(
+            r#"<mxCell id="{id}" value="" style="{style}html=1;" edge="1" source="{from}" target="{to}" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>"#
+        )
+    };
+    let cells = [
+        shape(
+            "p",
+            &format!("shape=image;image=data:image/png,{PIXELS};"),
+            15,
+            90,
+        ),
+        shape(
+            "v",
+            &format!("shape=image;image=data:image/svg+xml,{LINES};"),
+            235,
+            90,
+        ),
+        shape(
+            "d",
+            "ellipse;dashed=1;shadow=1;fillColor=#ffe3e3;strokeColor=#c92a2a;",
+            20,
+            145,
+        ),
+        line(
+            "pv",
+            "dashed=1;edgeStyle=none;strokeColor=#5f3dc4;endArrow=open;",
+            "p",
+            "v",
+        ),
+        line(
+            "dv",
+            "rounded=1;edgeStyle=orthogonalEdgeStyle;strokeWidth=2;",
+            "d",
+            "v",
+        ),
+        line(
+            "dc",
+            "curved=1;dashed=1;dashPattern=1 3;endArrow=diamond;",
+            "d",
+            "c",
+        ),
+    ]
+    .concat();
+    wired_diagram().replace("</root>", &format!("{cells}</root>"))
+}
+
+/// All of a sharp picture, drawn anew.
+fn sharp_pixels(h: &mut RosoomHarness, view: Viewport, picture: u32) -> Vec<u8> {
+    let request = SceneRequest::RenderTile {
+        page: 0,
+        view,
+        picture,
+    };
+    match h.send(Request::Scene(request), None) {
+        (Reply::Frame(meta), Payload::Bytes(pixels)) => {
+            h.release(meta.lease);
+            pixels
+        }
+        (reply, _) => panic!("no picture: {reply:?}"),
+    }
+}
+
+std::thread_local! {
+    /// What the clock shows next, and how much later it is each time somebody looks at it.
+    static CLOCK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((1_000, 0)) };
+}
+
+fn test_clock() -> u64 {
+    CLOCK.with(|clock| {
+        let (now, step) = clock.get();
+        clock.set((now + step, step));
+        now
+    })
+}
+
+/// A step of a drag may take 150 ms, and what an edit changed 500 ms. The last area may be begun
+/// just then. After that all of it is drawn again, and what changes next is drawn into that.
+#[test]
+fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
+    const VIEW: Viewport = Viewport {
+        x: -40,
+        y: -30,
+        w: 1500,
+        h: 1000,
+        scale: 5 * Viewport::UNIT_SCALE,
+        font_epoch: 1,
+    };
+    /// How many areas it draws, or `None` for all of it.
+    fn redraw(h: &mut RosoomHarness, base: u32, trial: Option<SceneOp>, step: u64) -> Option<u64> {
+        let ask = Redraw {
+            page: 0,
+            view: VIEW,
+            base,
+            picture: base + 1,
+            trial: trial.map(|op| Box::new(SceneTrial::Edit(op))),
+        };
+        CLOCK.set((1_000, step));
+        let answer = h.send(Request::Scene(SceneRequest::Redraw(Box::new(ask))), None);
+        CLOCK.set((1_000, 0));
+        let Reply::Scene(SceneReply::Redrawn(redrawn)) = answer.0 else {
+            panic!("{:?}", answer.0);
+        };
+        let Redrawn { frame, areas } = redrawn?;
+        h.release(frame.expect("something changed").lease);
+        Some(areas.len() as u64)
+    }
+    for (is_drag, limit) in [(true, 150), (false, 500)] {
+        // A shape with a connector, which is changed or only dragged.
+        let begin = || {
+            let mut h = open_to_edit(&wired_diagram());
+            h.dispatcher.set_clock(test_clock);
+            let op = SceneOp::Move {
+                target: SceneTarget::Node {
+                    page: 0,
+                    node: h.inspect().pages[0].nodes[0].id,
+                },
+                delta: SceneDelta::new(12.0, 30.0).unwrap(),
+            };
+            sharp_pixels(&mut h, VIEW, 1);
+            if is_drag {
+                return (h, Some(op));
+            }
+            assert!(matches!(h.apply(1, op), Reply::Applied { .. }));
+            (h, None)
+        };
+        let (mut h, trial) = begin();
+        let areas = redraw(&mut h, 1, trial, 0).expect("it takes no time");
+        assert!(areas > 0);
+
+        // It looks once at the start and once before each area.
+        let (mut h, trial) = begin();
+        let step = limit / areas;
+        assert_eq!(redraw(&mut h, 1, trial, step), Some(areas), "{limit}");
+        let (mut h, trial) = begin();
+        assert_eq!(redraw(&mut h, 1, trial.clone(), step + 1), None, "{limit}");
+        // It has nothing to go on from until there is a new one.
+        assert_eq!(redraw(&mut h, 1, trial, 0), None, "{limit}");
+        sharp_pixels(&mut h, VIEW, 2);
+        let back = SceneOp::Rotate {
+            target: SceneTarget::Node {
+                page: 0,
+                node: h.inspect().pages[0].nodes[0].id,
+            },
+            angle: SceneAngle::new(20.0).unwrap(),
+        };
+        assert!(redraw(&mut h, 2, Some(back), 0).is_some(), "{limit}");
+    }
+}
+
 /// A picture with every pixel of a large screen gets only what changes: edits, their undo and
 /// the steps of a drag. After each it is the one that is drawn anew, to the last pixel, also
 /// when some of them never got on screen.
@@ -3118,23 +3279,13 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
         font_epoch: 1,
     };
     fn anew(h: &mut RosoomHarness, picture: u32) -> Vec<u8> {
-        let request = SceneRequest::RenderTile {
-            page: 0,
-            view: VIEW,
-            picture,
-        };
-        match h.send(Request::Scene(request), None) {
-            (Reply::Frame(meta), Payload::Bytes(pixels)) => {
-                h.release(meta.lease);
-                pixels
-            }
-            (reply, _) => panic!("no picture: {reply:?}"),
-        }
+        sharp_pixels(h, VIEW, picture)
     }
     // One is drawn into, and the other makes a new picture of the same each time.
-    let mut h = open_to_edit(&wired_diagram());
-    let mut other = open_to_edit(&wired_diagram());
+    let mut h = open_to_edit(&varied_diagram());
+    let mut other = open_to_edit(&varied_diagram());
     let ids: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+    assert_eq!(ids.len(), 6);
     let mut screen = anew(&mut h, 1);
     assert!(anew(&mut other, 1) == screen);
     let (mut base, mut number, mut id) = (1, 1, 0);
@@ -3150,7 +3301,7 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
     for step in 0..60 {
         let target = SceneTarget::Node {
             page: 0,
-            node: ids[any(3) as usize],
+            node: ids[any(6) as usize],
         };
         let mut by = || any(41) as f32 - 20.0;
         let (x, y) = (by(), by());

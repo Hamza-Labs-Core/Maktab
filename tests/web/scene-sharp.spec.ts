@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { chromium, firefox, webkit, type BrowserType, type Page } from "playwright";
-import { diagramRev, isDiagramRev, openApp, serve } from "./diagram-kit.ts";
+import { diagramRev, isDiagramRev, openApp, serve, setLang } from "./diagram-kit.ts";
 
 const SHARP = "#engineSharp:not([hidden])";
 const EIGHT_K = { height: 1080, deviceScaleFactor: 4 };
@@ -369,6 +369,19 @@ for (const engine of [chromium, firefox, webkit]) for (const [ratio, width, heig
     await hasEveryPixel(page, t);
     await isOnTheScreen(page);
 
+    // In Arabic the columns beside it change sides, and the canvas can move without another size.
+    for (const lang of ["ar", "en"]) {
+      const { from, room } = await sizes(page);
+      await setLang(page, lang);
+      // It is measured with the next picture of the screen.
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.locator(SHARP).waitFor({ state: "attached" });
+      const now = await sizes(page);
+      t.diagnostic(`${lang}: from ${from.join(" ")} to ${now.from.join(" ")} of the screen, ${room.join("x")} and now ${now.room.join("x")}`);
+      await hasEveryPixel(page, t);
+      await isOnTheScreen(page);
+    }
+
     await page.locator("#fileInput").setInputFiles({
       name: "marks.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: markedDrawio(),
     });
@@ -458,7 +471,13 @@ for (const engine of [chromium, firefox, webkit]) {
     await isDrawnFor(2);
     await hasEveryPixel(page, t);
 
+    // Somebody comes back to the window.
+    await quietly(1);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await isDrawnFor(1);
+
     // It is another one before the sharp picture is begun.
+    await quietly(2);
     await page.evaluate(() => {
       const { setTimeout: wait } = window;
       window.setTimeout = ((tell: () => void, ms?: number, ...rest: unknown[]) => wait(() => {

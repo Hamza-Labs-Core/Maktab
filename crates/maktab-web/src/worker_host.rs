@@ -735,6 +735,12 @@ impl EngineHost {
             }
         });
         host.listen("resize", false, EngineHost::measure);
+        // Who moved the window to another screen comes back to it.
+        host.listen("focus", false, |host| {
+            if host.is_on_another_screen() {
+                host.measure();
+            }
+        });
         host.watch_screen();
         host
     }
@@ -2145,6 +2151,15 @@ impl EngineHost {
                 observer.observe(&panel);
             }
             self.0.borrow_mut().canvas_observer = Some((observer, cb));
+        }
+    }
+
+    /// What is beside the canvas changed. A diagram is measured again: its canvas may be at
+    /// another place and as large as before, and no observer tells that.
+    pub fn may_have_moved(&self) {
+        let engine = self.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
+        if engine == Some(WebEngine::Rosoom) {
+            self.schedule_measure();
         }
     }
 

@@ -2987,10 +2987,14 @@ impl WorkerSupervisor {
                 self.painting = false;
                 self.sharp_asked = false;
                 // A drag that cannot be done leaves what is on screen. Without one there is
-                // something to show, and the usual picture does that.
+                // something to show, and the usual picture does that. The sharp one may have
+                // got another place meanwhile, and be gone already.
                 let again = match self.trial {
                     Some(_) => !std::mem::replace(&mut self.trial_again, true),
-                    None => self.sharp_shown.take().is_some(),
+                    None => {
+                        self.sharp_shown = None;
+                        true
+                    }
                 };
                 if std::mem::take(&mut self.paint_dirty) || again {
                     self.schedule_paint(&mut out);

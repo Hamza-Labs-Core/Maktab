@@ -432,7 +432,11 @@ pub fn AppShell() -> impl IntoView {
     let invoker = StoredValue::new_local(None::<web_sys::HtmlElement>);
 
     tooltip::install();
-    Effect::new(move |_| apply_document_locale(locale.get()));
+    Effect::new(move |_| {
+        apply_document_locale(locale.get());
+        // The columns beside the canvas change sides, and are not equally wide.
+        engine_host.get_value().may_have_moved();
+    });
     Effect::new(move |_| apply_document_theme(theme.get()));
     Effect::new(move |_| {
         if palette_open.get() {

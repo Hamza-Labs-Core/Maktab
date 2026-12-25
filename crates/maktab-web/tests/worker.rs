@@ -3195,6 +3195,15 @@ fn redraws(rig: &Rig) -> Vec<(u32, u32, bool)> {
     asked.collect()
 }
 
+/// The edit of a diagram that the test engine knows.
+fn nudge() -> Command {
+    Command::Scene(maktab_protocol::web::frame::SceneEdit {
+        node: 1,
+        dx: 10,
+        dy: 0,
+    })
+}
+
 fn dragged_by(x: f32) -> Option<maktab_protocol::web::scene::SceneTrial> {
     use maktab_protocol::web::scene::{SceneDelta, SceneTrial};
     Some(SceneTrial::Edit(SceneOp::Move {
@@ -3209,8 +3218,8 @@ fn dragged_by(x: f32) -> Option<maktab_protocol::web::scene::SceneTrial> {
 fn what_changes_in_a_sharp_picture_is_drawn_into_it() {
     let mut rig = sharp_diagram();
     let (drawn, rests) = (rig.drawn.len(), rig.rests);
-    rig.edit(insert(0, "a"));
-    rig.edit(insert(1, "b"));
+    rig.edit(nudge());
+    rig.edit(nudge());
     assert_eq!(redraws(&rig), [(1, 2, false), (2, 3, false)]);
     for x in [20.0, 30.0] {
         let actions = rig.sup.scene_try(dragged_by(x));
@@ -3273,7 +3282,7 @@ fn a_sharp_picture_that_cannot_be_kept_gives_way_to_the_usual_one() {
     type Loss<'a> = &'a dyn Fn(&mut Rig);
     let forgotten = |rig: &mut Rig| {
         rig.hold = true;
-        rig.edit(insert(0, "b"));
+        rig.edit(nudge());
         // The edit is answered, and the picture after it is not.
         let Some(HostAction::Post {
             generation, header, ..
@@ -3317,7 +3326,7 @@ fn a_sharp_picture_that_cannot_be_kept_gives_way_to_the_usual_one() {
         }),
         ("the shell cannot draw", &|rig| {
             rig.fail_sharp = true;
-            rig.edit(insert(0, "b"));
+            rig.edit(nudge());
             rig.fail_sharp = false;
         }),
         ("a hidden tab", &|rig| {
@@ -3344,7 +3353,7 @@ fn a_sharp_picture_that_cannot_be_kept_gives_way_to_the_usual_one() {
     ];
     for (what, lose) in losses {
         let mut rig = sharp_diagram();
-        rig.edit(insert(0, "a"));
+        rig.edit(nudge());
         assert!(rig.sup.usual_is_old(), "{what}");
         rig.sharp.clear();
         let (drawn, rests) = (rig.drawn.len(), rig.rests);
@@ -3356,10 +3365,55 @@ fn a_sharp_picture_that_cannot_be_kept_gives_way_to_the_usual_one() {
         is_one_sharp_picture(&rig);
         // The next change is drawn into the new one.
         let patched = rig.patched.len();
-        rig.edit(insert(0, "c"));
+        rig.edit(nudge());
         assert_eq!(rig.patched.len(), patched + 1, "{what}");
         assert_eq!(rig.sup.stage(), Stage::Ready, "{what}");
     }
+}
+
+/// The first edit is on its way into a sharp picture, which gets another place on the screen,
+/// and then the worker refuses it. The usual picture shows the edit.
+#[test]
+fn an_edit_that_is_refused_in_a_sharp_picture_that_moved_is_seen() {
+    let mut rig = sharp_diagram();
+    rig.sharp.clear();
+    let drawn = rig.drawn.len();
+    rig.hold = true;
+    rig.edit(nudge());
+    let deliver_held = |rig: &mut Rig| {
+        for action in std::mem::take(&mut rig.held) {
+            let HostAction::Post {
+                generation, header, ..
+            } = action
+            else {
+                panic!("only posts are held");
+            };
+            rig.deliver(generation, &header, None);
+        }
+    };
+    deliver_held(&mut rig);
+    assert_eq!(rig.sup.rev(), 1);
+    assert!(!rig.sup.usual_is_old(), "nothing is drawn of it yet");
+
+    let at = Viewport {
+        x: 1,
+        ..view(3000, 1500)
+    };
+    let actions = rig.sup.set_sharp(Some(at));
+    rig.run(actions);
+    // The usual one has the same place as before.
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    rig.refuse_pictures = true;
+    deliver_held(&mut rig);
+    rig.refuse_pictures = false;
+    assert_eq!(redraws(&rig).len(), 1, "it was refused");
+    assert_eq!(rig.drawn.len(), drawn);
+    rig.release();
+    assert_eq!(rig.drawn.len(), drawn + 1);
+    assert!(rig.sup.is_idle() && !rig.sup.is_painting());
+    sharpen(&mut rig);
+    is_one_sharp_picture(&rig);
 }
 
 /// A worker that does not finish in time over a sharp picture is started again, as often as
@@ -3371,7 +3425,7 @@ fn a_change_that_hangs_in_a_sharp_picture_does_not_stop_the_editor() {
     let actions = rig.sup.scene_try(dragged_by(20.0));
     rig.run(actions);
     let (generation, request, _) = *rig.watches.last().unwrap();
-    rig.edit(insert(0, "a"));
+    rig.edit(nudge());
     rig.held.clear();
     rig.hold = false;
     let drawn = rig.drawn.len();

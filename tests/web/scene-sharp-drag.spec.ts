@@ -133,9 +133,19 @@ async function open(t: TestContext, engine: BrowserType, height: number, deviceS
   await app.page.locator('#rosoomEditor[data-rosoom-nodes="3"]').waitFor();
   await app.page.locator("#rosoomFitPage").click();
   await watch(app.page);
+  assert.equal(app.page.workers().length, 1);
+  await workerClock(app.page, "stands");
   await drawAnew(app.page);
   return app;
 }
+
+/** The clock by which the worker knows whether something takes too long. It `stands`, so that
+ * what is drawn does not depend on how fast the computer is, or is `late` each time the worker
+ * looks at it. How long the steps really take is printed. */
+const workerClock = (page: Page, how: "stands" | "late") => Promise.all(page.workers().map(worker => worker.evaluate(step => {
+  let now = Date.now();
+  Date.now = () => (now += step);
+}, how === "late" ? 1_000 : 0)));
 
 const chooseShape = async (page: Page) => {
   await page.locator(SCENE.list).first().click();
@@ -215,5 +225,24 @@ for (const engine of [chromium, firefox, webkit]) {
 test("chromium what is dragged on an 8K screen is sharp all the time", async t => {
   const { page, errors } = await open(t, chromium, 1080, 4);
   await dragsStaySharp(page, t, "8K");
+
+  // A step that takes too long: there is the usual picture, and a sharp one after the drag.
+  await chooseShape(page);
+  await isStill(page);
+  await startAgain(page);
+  await workerClock(page, "late");
+  const rev = await diagramRev(page);
+  await holdAndMove(page, SCENE.box, [90, 120], 5);
+  await page.waitForFunction(() => {
+    const { usual, gone } = (window as unknown as Watched).sharpWatch;
+    return usual > 0 && gone > 0;
+  });
+  await page.mouse.up();
+  await isDiagramRev(page, rev + 1);
+  await page.locator(SHARP).waitFor({ state: "attached" });
+  await workerClock(page, "stands");
+  const after = await picture(page);
+  await drawAnew(page);
+  assert.equal(await picture(page), after, "it shows the diagram after the drag");
   assert.deepEqual(errors, []);
 });
