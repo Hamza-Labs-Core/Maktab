@@ -111,7 +111,7 @@ async function play(page: Page, step: Step) {
       }
       return page.locator(`#grid-cell-r${step.row}-c${step.col}`).click();
     case "canvas": {
-      const canvas = page.locator("#enginePanel canvas").first();
+      const canvas = page.locator("#engineCanvas");
       const box = await canvas.boundingBox();
       assert.ok(box);
       return canvas.dispatchEvent("click", { clientX: box.x + step.x, clientY: box.y + step.y });
