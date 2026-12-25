@@ -228,6 +228,11 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await page.locator("#draftText").textContent(), "Edited");
       await page.waitForTimeout(300);
       assert.equal(downloads, 0, "no file without it");
+      // A new save has a file, and says what is not in it.
+      await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+      await page.waitForFunction(
+        wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted,
+        locales[lang].toastDownloadOffered + ". " + locales[lang].saveWithoutDraft);
       // It is in no document yet, so closing asks about it.
       const asks = '.confirm-dialog[aria-labelledby="dirtyTitle"]';
       await page.locator("#btnCloseDoc").click();
@@ -518,6 +523,36 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.doesNotMatch(log.join("\n"), secrets);
   });
 
+  test(name + " Ctrl+S with an edit the engine refuses gives no file and says why", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    await openFile(page, "note.docx", docx(paragraph("Start")));
+    await rich(page, { generation: "1", rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, "Start");
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const release = await holdWorker(page);
+    // A control character, as some programs put on the clipboard: a paragraph cannot hold it.
+    await drive(page, [{ kind: "input", value: "Start and end\u0001", inputType: "insertFromPaste" }]);
+    await page.keyboard.press("Control+s");
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 0, "the edit is on its way");
+    assert.ok((await release()) > 0, "the edit was held back");
+    await page.waitForFunction(
+      wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted,
+      locales.en.richRejected + " " + locales.en.saveFailed);
+    await at(page, 0, "Start");
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 0, "no file without the text");
+    assert.equal(await rev(page), 0);
+    // The next save is a new one, and there is nothing to wait for.
+    await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+    assert.doesNotMatch(log.join("\n"), secrets);
+  });
+
   test(name + " commits a composition on the overlay once, whatever order its events arrive in", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
@@ -658,6 +693,11 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.waitForTimeout(300);
     assert.equal(await rev(page), before, "nothing is applied without confirmation");
     assert.equal(await page.locator("#engine-node-0").textContent(), text);
+    // The edited document can be saved meanwhile. The draft is not in the file.
+    await save(page);
+    await page.waitForFunction(
+      wanted => (document.querySelector("#statusFile") as HTMLElement).innerText.trim() === wanted,
+      locales.en.toastDownloadOffered + ". " + locales.en.saveWithoutDraft);
 
     // Confirmed: applied as one edit, which one undo takes back whole.
     await page.locator("#draftApply:not([disabled])").click();
@@ -673,6 +713,66 @@ for (const engine of [chromium, firefox, webkit]) {
 
     assert.match(log.join("\n"), /worker\.trap/);
     assert.doesNotMatch(log.join("\n"), secrets);
+  });
+
+  test(name + " writing to a chosen file says when text in the box is not in it", async t => {
+    const { origin, state } = await serve(t);
+    state.traps = ["maktab-trap-1"];
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    // The browser's own file windows: one gives the document, the other a new file.
+    await page.evaluate(bytes => {
+      const handle = (content: Uint8Array) => {
+        const self = {
+          content,
+          getFile: async () => new File([self.content], "note.docx", { lastModified: 1 }),
+          isSameEntry: async (other: unknown) => other === self,
+          queryPermission: async () => "granted",
+          createWritable: async () => ({
+            write: async (written: Uint8Array) => { self.content = new Uint8Array(written); },
+            close: async () => {},
+            abort: async () => {},
+          }),
+        };
+        return self;
+      };
+      const target = handle(new Uint8Array());
+      Object.assign(window, {
+        target,
+        showOpenFilePicker: async () => [handle(new Uint8Array(bytes))],
+        showSaveFilePicker: async () => target,
+      });
+    }, [...docx(paragraph("Start"))]);
+    await page.locator("#btnOpenTop").click();
+    await rich(page, { generation: "1", rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, "Start");
+    await selectEnd(page);
+    await page.keyboard.insertText("ed");
+    await at(page, 0, "Started");
+    // The worker stops while a word is composed, so the word waits in the box.
+    await drive(page, [{ kind: "start" }, { kind: "input", value: "Started word", composing: true }]);
+    await trap(page, "maktab-trap-1");
+    await rich(page, { generation: "2" });
+    await setValue(page, "Started word");
+    await drive(page, [{ kind: "end" }]);
+    await page.locator("#draftReview").waitFor({ state: "visible" });
+    await at(page, 0, "Started");
+
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    await page.locator('#enginePanel[data-engine-saved="true"]').waitFor();
+    await page.locator("#btnSaveTop:not([disabled])").click();
+    await page.waitForFunction(
+      wanted => (document.querySelector("#statusFile") as HTMLElement).innerText.trim() === wanted,
+      locales.en.toastSaved + ". " + locales.en.saveWithoutDraft);
+    const written = await page.evaluate(
+      () => [...(window as unknown as { target: { content: Uint8Array } }).target.content]);
+    const words = [...documentXml(Buffer.from(written)).matchAll(/<w:t(?: [^>]*)?>([^<]*)/g)];
+    assert.equal(words.map(word => word[1]).join(""), "Started");
+    assert.equal(downloads, 0, "written to the chosen file, not downloaded");
+    assert.doesNotMatch(log.join("\n"), /Started word/);
   });
 
   test(name + " toggles formats under any layout, undoes typing a word at a time and edits lists as Word does", async t => {
@@ -993,12 +1093,45 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(await page.locator("#editorView.active").isVisible());
     await revIs(page, 3);
 
+    // Ctrl+S saves from the open command palette, and the browser does not save the page.
+    await page.evaluate(() => {
+      const seen: boolean[] = [];
+      (window as unknown as { __kept: boolean[] }).__kept = seen;
+      window.addEventListener("keydown", ev => {
+        if (ev.key === "s") seen.push(ev.defaultPrevented);
+      });
+    });
+    const kept = () => page.evaluate(() => (window as unknown as { __kept: boolean[] }).__kept);
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    await page.locator("#commandField").click();
+    await page.locator("#commandInput:focus").waitFor();
+    await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+    await page.locator("#commandInput").waitFor({ state: "detached" });
+    assert.deepEqual(await kept(), [true]);
+
     // Another app asks first; staying keeps the edit.
     await page.locator("#commandField").click();
     await page.getByRole("option", { name: /Jadawel|جداول/ }).click();
     await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]').waitFor();
+    // While that is asked nothing is saved, and it says what to do first.
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(
+      wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted, locales.en.saveAnswerFirst);
+    assert.deepEqual(await kept(), [true, true]);
+    assert.equal(downloads, 1);
     await page.locator("#btnStay").click();
     assert.equal(await page.locator("#docFilename").innerText(), filename);
+    // A key held down saves once. The browser gets none of the repeats either.
+    await page.keyboard.down("Control");
+    const held = page.waitForEvent("download");
+    for (let i = 0; i < 4; i++) await page.keyboard.down("s");
+    await page.keyboard.up("s");
+    await page.keyboard.up("Control");
+    await held;
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 2, "one save, one file");
+    assert.deepEqual(await kept(), Array(6).fill(true));
     await nodeIs(page, 1, "123" + fixture.latinLine);
 
     // Closing asks too, and discarding closes.

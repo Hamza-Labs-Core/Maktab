@@ -237,6 +237,8 @@ for (const engine of [chromium, firefox, webkit]) {
       }
     });
     await page.locator("#btnSaveTop:disabled").waitFor();
+    // Ctrl+S cannot save half a word, and says so.
+    await page.locator("#statusFile").getByText("Finish the word you are typing first, then save.", { exact: true }).waitFor();
     await page.locator("#btnCloseDoc").dispatchEvent("click");
     assert.equal(await page.getByRole("alertdialog").count(), 0);
     assert.equal(await page.evaluate(() => window.audit.picks), 0);

@@ -67,6 +67,8 @@ export async function checkSave(page: Page, row: Case, lang: "ar" | "en") {
     await button.click();
     assert.equal(prompt, chip);
     assert.deepEqual(downloads, []);
+    // A question the browser does not show any more is answered no as well.
+    await page.waitForFunction(why => document.querySelector("#toast.show")?.textContent?.trim() === why, s.saveNotMade);
     page.off("download", track);
     prompt = "";
     page.once("dialog", async d => { prompt = d.message(); await d.accept(); });

@@ -474,6 +474,9 @@ for (const engine of [chromium, firefox, webkit]) {
     });
     await page.locator("#shara2e7PresentBtn").click();
     await page.locator('#inlineAudienceView[data-fallback-reason="popup_denied"]').waitFor();
+    // Ctrl+S saves during the slide show, and the show goes on.
+    await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+    assert.ok(await page.locator("#inlineAudienceView").isVisible());
     assert.equal(await page.locator("#presenterConsole, #presenterNotes, #shara2e7NotesInput, #shara2e7Editor").count(), 0);
     const inlineDump = await page.evaluate(
       () => document.documentElement.innerHTML + "\n" + document.body.innerText,
