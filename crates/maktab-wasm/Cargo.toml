@@ -13,6 +13,8 @@ workspace = true
 nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text"]
 wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
 jadawel = ["dep:jadawel-core", "dep:jadawel-render"]
+# For tests only: Jadawel with the fonts of the desktop, to compare the web with. No worker has it.
+desktop-fonts = ["jadawel", "jadawel-render/bundled-fonts"]
 rosoom = ["dep:rosoom-core", "dep:rosoom-render", "dep:roxmltree", "dep:flate2", "dep:base64", "dep:percent-encoding", "dep:anyhow"]
 shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 
@@ -84,6 +86,10 @@ required-features = ["wathaeq"]
 
 [[test]]
 name = "grid"
+required-features = ["jadawel"]
+
+[[test]]
+name = "sheet_sizes"
 required-features = ["jadawel"]
 
 [[test]]
