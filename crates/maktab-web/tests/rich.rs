@@ -3222,3 +3222,168 @@ fn what_was_taken_back_is_not_in_the_text_for_review() {
         assert_eq!(doc.draft(), Some("ac"));
     }
 }
+
+/// The letters behind the one that took the place of a selection are told to be the same
+/// word, so that undo takes all of it back at once.
+#[test]
+fn a_word_typed_over_a_selection_goes_on() {
+    let picked = || {
+        let mut doc = placed(3, 1, 0, "one two");
+        doc.selected((4, 7));
+        doc
+    };
+    // With another letter, with the one it began with, and with the one it ended with.
+    for (letter, first) in [
+        ("x", text(1, 4, 7, "x")),
+        ("t", text(1, 5, 7, "")),
+        ("o", text(1, 4, 6, "")),
+    ] {
+        let mut doc = picked();
+        assert_eq!(edits(&doc.input(&format!("one {letter}"), (5, 5))), [first]);
+        let step = doc.input(&format!("one {letter}y"), (6, 6));
+        assert_eq!(edits(&step), [typed(1, 5, "y")]);
+        let step = doc.input(&format!("one {letter}y "), (7, 7));
+        assert_eq!(edits(&step), [typed(1, 6, " ")]);
+        // The next word is a step of its own.
+        let step = doc.input(&format!("one {letter}y z"), (8, 8));
+        assert_eq!(edits(&step), [text(1, 7, 7, "z")]);
+    }
+    // After a pause, elsewhere, after a deletion or after a text that was pasted it does not.
+    let mut doc = picked();
+    doc.tick(1);
+    doc.input("one x", (5, 5));
+    doc.tick(2 + RUN_PAUSE_MS);
+    let step = doc.input("one xy", (6, 6));
+    assert_eq!(edits(&step), [text(1, 5, 5, "y")]);
+    let mut doc = picked();
+    doc.input("one x", (5, 5));
+    let step = doc.input("yone x", (1, 1));
+    assert_eq!(edits(&step), [text(1, 0, 0, "y")]);
+    let mut doc = picked();
+    doc.key(Key::Delete, (4, 7));
+    let step = doc.input("one y", (5, 5));
+    assert_eq!(edits(&step), [text(1, 4, 4, "y")]);
+    let mut doc = picked();
+    doc.text("pasted", (4, 7));
+    let step = doc.input("one pastedy", (11, 11));
+    assert_eq!(edits(&step), [text(1, 10, 10, "y")]);
+
+    // What was composed there is typed too.
+    let mut doc = picked();
+    doc.composition_start();
+    let step = doc.composition_end("one \u{62A}\u{628}", (6, 6));
+    assert_eq!(edits(&step), [text(1, 4, 7, "\u{62A}\u{628}")]);
+    let step = doc.input("one \u{62A}\u{628}\u{62A}", (7, 7));
+    assert_eq!(edits(&step), [typed(1, 8, "\u{62A}")]);
+}
+
+/// Over several paragraphs only the engine knows where the letter ended. What is typed
+/// meanwhile waits, and is the same word.
+#[test]
+fn a_word_typed_over_several_paragraphs_goes_on() {
+    for (letter, rest) in [("a", "bc"), ("\u{62A}", "\u{628}\u{62A}")] {
+        let end = 4 + letter.len() as u32;
+        let mut doc = across();
+        let step = doc.text(letter, (0, 3));
+        assert_eq!(edits(&step), [span((1, 4), (3, 3), letter)]);
+        for next in rest.chars() {
+            assert!(doc.text(&next.to_string(), (0, 3)).intents.is_empty());
+        }
+        doc.advanced(true);
+        let step = located(&mut doc, caret(1, end, &format!("Seco{letter}rth")));
+        assert_eq!(edits(&step), [typed(1, end, rest)]);
+    }
+    // A key that moves the caret ends the word.
+    let mut doc = across();
+    doc.text("a", (0, 3));
+    doc.go(Motion::Left, false, (0, 3));
+    doc.text("b", (0, 3));
+    doc.advanced(true);
+    located(&mut doc, caret(1, 5, "Secoarth"));
+    let step = located(&mut doc, caret(1, 4, "Secoarth"));
+    assert_eq!(edits(&step), [text(1, 4, 4, "b")]);
+}
+
+/// Before the engine has opened the document everything waits for it, in its order: a press,
+/// what is typed there, and what was typed before the press.
+#[test]
+fn what_is_done_before_the_document_is_open_is_done_once_it_is() {
+    for (before, behind) in [("a", "b"), ("\u{62A}", "\u{628}")] {
+        let mut doc = RichDocument::new();
+        doc.suspend();
+        assert!(!doc.is_early());
+        assert!(doc.enter().intents.is_empty());
+        assert!(doc.input(before, (1, 1)).intents.is_empty());
+        assert!(doc
+            .press(HERE, Unit::Letter, Reach::New, (0, 0))
+            .intents
+            .is_empty());
+        assert!(doc.input(behind, (1, 1)).intents.is_empty());
+        assert!(doc.key(Key::Enter, (0, 0)).intents.is_empty());
+        assert!(doc.is_early() && doc.is_loose() && doc.is_busy());
+        assert!(doc.surface().is_none() && doc.draft().is_none());
+
+        // The text typed first goes to the start, where the caret of a new document is.
+        assert_eq!(locates(&doc.resume()), [point(0, 0)]);
+        let step = located(&mut doc, caret(0, 0, "First"));
+        assert_eq!(edits(&step), [text(0, 0, 0, before)]);
+        assert!(asks(&step).is_empty(), "the press waits for it");
+        let step = doc.advanced(true);
+        assert!(matches!(asks(&step)[..], [CaretAsk::Hit { point, .. }] if point == HERE));
+        let step = located(&mut doc, caret(2, 3, "Third"));
+        let split = Command::Doc(DocEdit::Split {
+            block: 2,
+            offset: 3 + behind.len() as u32,
+        });
+        assert_eq!(edits(&step), [text(2, 3, 3, behind), split]);
+        assert!(doc.draft().is_none());
+    }
+}
+
+/// It turns out to be only read, or does not open: what was typed is shown, once. The next
+/// document has nothing of it.
+#[test]
+fn what_was_typed_for_a_document_that_is_only_read_is_kept_for_review() {
+    let mut doc = RichDocument::new();
+    doc.suspend();
+    doc.press(HERE, Unit::Letter, Reach::New, (0, 0));
+    assert!(doc.is_early() && !doc.is_loose(), "a press is no text");
+    doc.input("one ", (4, 4));
+    doc.composition_start();
+    assert!(doc.composition_end(COMPOSED, (3, 3)).intents.is_empty());
+    let step = doc.unopened();
+    assert!(step.intents.is_empty() && step.render && step.notice.is_none());
+    assert_eq!(doc.draft(), Some(format!("one {COMPOSED}").as_str()));
+    assert!(!doc.is_early(), "it is told once");
+    doc.reset();
+    assert!(doc.draft().is_none() && !doc.is_loose() && !doc.is_early());
+}
+
+/// What waits is bounded. Letters go on with the last ones, and anything else that has no room
+/// is said.
+#[test]
+fn what_has_no_room_to_wait_is_said() {
+    let mut doc = RichDocument::new();
+    doc.suspend();
+    let mut keys = 0;
+    let full = loop {
+        let step = doc.key(Key::Enter, (0, 0));
+        keys += 1;
+        if step.notice.is_some() {
+            break step;
+        }
+        assert!(keys < 10_000, "it is bounded");
+    };
+    assert_eq!(full.notice, Some(Notice::Full));
+    assert_eq!(doc.draft(), None);
+    // A letter behind a key has no letters to go on with. It is shown.
+    assert_eq!(doc.text("a", (0, 0)).notice, Some(Notice::Untaken));
+    assert_eq!(doc.draft(), Some("a"));
+
+    let mut doc = RichDocument::new();
+    doc.suspend();
+    for _ in 0..keys + 10 {
+        assert_eq!(doc.text("a", (0, 0)).notice, None, "no letter is lost");
+    }
+    assert_eq!(doc.draft(), None);
+}

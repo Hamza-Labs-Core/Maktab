@@ -1243,6 +1243,31 @@ for (const engine of [chromium, firefox, webkit]) {
         assert.deepEqual(readFileSync(await copy.path()), file);
         await closeDocument(page);
       }
+
+      // Typed before the engine has said so, it is shown, and never said to be saved.
+      const broken = repacked(plain, { "word/document.xml": "<w:document" });
+      let downloads = 0;
+      page.on("download", () => downloads++);
+      for (const [file, what] of [[signed, "signed"], [restricted, "restricted"], [broken, "broken"]] as const) {
+        const release = await holdWorker(page);
+        await openFile(page, "agreement.docx", file);
+        await page.locator("#caretOverlay:focus").waitFor();
+        await page.keyboard.type(text);
+        await page.keyboard.press("Control+s");
+        await release();
+        await page.locator("#draftReview").waitFor({ state: "visible" });
+        assert.equal(await page.locator("#draftText").textContent(), text, what);
+        await page.waitForFunction(
+          wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted,
+          s.richUnopened + " " + s.saveFailed);
+        assert.equal(await page.locator("#draftApply").isDisabled(), true, what);
+        assert.equal(await page.locator("#caretOverlay").isVisible(), false, what);
+        await page.waitForTimeout(300);
+        assert.equal(downloads, 0, what + ": no file without the text");
+        await page.locator("#draftDiscard").click();
+        await page.locator("#draftReview").waitFor({ state: "hidden" });
+        await closeDocument(page);
+      }
     });
   }
 }

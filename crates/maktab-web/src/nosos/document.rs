@@ -204,6 +204,8 @@ pub enum Notice {
     Uncopied,
     /// Edits a stopped worker left behind wait for a decision, and what is typed now for them.
     Waiting,
+    /// More waits for the engine than is held. What was done last is left out.
+    Full,
 }
 
 /// The outcome of one event.
@@ -326,6 +328,9 @@ pub struct RichDocument {
     list: Option<u8>,
     /// The typing run the next character may join.
     run: Option<TypingRun>,
+    /// The same after a letter in place of a selection, when only the engine knows where it
+    /// ended. With `true` it was a space.
+    opens: Option<bool>,
     /// Formatting switched at the caret for the text typed next.
     pending: Option<Pending>,
     /// Milliseconds of the clock the shell last passed in.
@@ -354,6 +359,8 @@ pub struct RichDocument {
     again: bool,
     /// What goes in now are letters of one word that waited together.
     spelled: bool,
+    /// What goes in now is what an input method composed.
+    composed: bool,
     /// Answers since the caret was asked for, while many edits are on their way.
     unshown: u32,
 }
@@ -594,6 +601,7 @@ impl RichDocument {
     /// End the typing run, and with it any formatting waiting for the next text.
     fn break_run(&mut self) {
         self.run = None;
+        self.opens = None;
         self.pending = None;
     }
 
@@ -1022,11 +1030,18 @@ impl RichDocument {
             // Only the last place of the pointer counts.
             self.held.pop_back();
         }
+        let mut full = None;
         if self.held.len() < MAX_HELD {
             self.held.push_back(what);
         } else if let (Held::Text(text), Some(Held::Text(last))) = (&what, self.held.back_mut()) {
             // No letter is dropped, however many wait.
             last.push_str(text);
+        } else if !matches!(what, Held::Press(.., Reach::Drag)) {
+            full = Some(Notice::Full);
+            if let Some(text) = self.text_of(what) {
+                self.keep(&text);
+                full = Some(Notice::Untaken);
+            }
         }
         if self.stopped {
             return self.give_up(Step::handled());
@@ -1039,7 +1054,8 @@ impl RichDocument {
         // Said with the first letter that waits, and not with every one.
         let said = self.blocked && texts == 1;
         self.replay(Step {
-            notice: said.then_some(Notice::Waiting),
+            notice: full.or(said.then_some(Notice::Waiting)),
+            render: full.is_some(),
             ..Step::handled()
         })
     }
@@ -1453,8 +1469,17 @@ impl RichDocument {
         if self.window.is_none() || !same || self.text != caret.text {
             self.epoch = self.epoch.wrapping_add(1);
         }
+        let opens = self.opens.take().filter(|_| !moved);
         if !same {
             self.break_run();
+        }
+        if let Some(space) = opens {
+            self.run = Some(TypingRun {
+                block: point.block,
+                end: point.byte,
+                at: self.now,
+                space,
+            });
         }
         self.text.clone_from(&caret.text);
         self.cell = cell;
@@ -1819,6 +1844,10 @@ impl RichDocument {
         let nothing = std::mem::take(&mut self.erasing)
             .unwrap_or(self.select.0 == self.select.1 && self.anchor.is_none());
         self.picked = picked.filter(|_| !nothing);
+        let over = self
+            .picked
+            .map(|_| self.bytes(self.select.0, self.select.1).0);
+        let word = self.spelled || self.composed;
         let unsure = self.own_way(edit.start, edit.end);
         self.shift_marks(edit.start, edit.end, bytes_of(&edit.text));
         value.clone_into(&mut self.text);
@@ -1852,10 +1881,38 @@ impl RichDocument {
         if unsure {
             self.unsure();
         }
+        // Less can be replaced than was selected, so the text says what was typed.
+        if let Some(put) = over.and_then(|from| value.get(from as usize..byte as usize)) {
+            self.begin_run(put, word, byte);
+        }
         Step {
             intents: self.send(vec![command]),
             render: breaks || unsure,
             ..Step::default()
+        }
+    }
+
+    /// What was typed in place of a selection begins a typing run, which ends at byte `end`:
+    /// undo takes the word back as a whole and selects again what was there. `word` when it
+    /// is more than a letter, but was typed and not pasted.
+    fn begin_run(&mut self, put: &str, word: bool, end: u32) {
+        let mut letters = put.graphemes(true);
+        let Some(last) = letters.next_back() else {
+            return;
+        };
+        if put.contains(['\n', '\r']) || !(word || letters.next().is_none()) {
+            return;
+        }
+        let space = is_space(last);
+        if self.settling {
+            self.opens = Some(space);
+        } else {
+            self.run = Some(TypingRun {
+                block: self.block,
+                end,
+                at: self.now,
+                space,
+            });
         }
     }
 
@@ -2016,6 +2073,9 @@ impl RichDocument {
         if blind || self.special() {
             self.unsure();
         }
+        if self.picked.is_some() {
+            self.begin_run(&text, self.spelled || self.composed, at.1);
+        }
         Step {
             intents: self.send(commands),
             render: true,
@@ -2068,7 +2128,7 @@ impl RichDocument {
         let outcome = self
             .reconciler
             .end(value, &self.text, self.epoch, is_rtl_text(value));
-        self.settle(outcome, value, select)
+        self.settle_word(outcome, value, select)
     }
 
     /// Focus left the surface. An open composition ends with what is visible.
@@ -2076,7 +2136,14 @@ impl RichDocument {
         let outcome = self
             .reconciler
             .blur(value, &self.text, self.epoch, is_rtl_text(value));
-        self.settle(outcome, value, select)
+        self.settle_word(outcome, value, select)
+    }
+
+    fn settle_word(&mut self, outcome: Outcome, value: &str, select: (u32, u32)) -> Step {
+        self.composed = true;
+        let step = self.settle(outcome, value, select);
+        self.composed = false;
+        step
     }
 
     fn send(&mut self, commands: Vec<Command>) -> Vec<Intent> {
@@ -2708,6 +2775,21 @@ impl RichDocument {
         let step = self.suspend();
         self.stopped = true;
         self.give_up(step)
+    }
+
+    /// Something was typed or done before the document was there, and still waits.
+    pub fn is_early(&self) -> bool {
+        !self.stopped && (!self.held.is_empty() || self.is_composing())
+    }
+
+    /// The document that was opened is not edited here after all. What was typed for it is
+    /// put where it is seen.
+    pub fn unopened(&mut self) -> Step {
+        Step {
+            // Who asked for the document says what became of it.
+            notice: None,
+            ..self.stop()
+        }
     }
 
     /// The worker is back with every acknowledged edit replayed. The caret returns

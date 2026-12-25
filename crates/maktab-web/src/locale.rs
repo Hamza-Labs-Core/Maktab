@@ -304,6 +304,8 @@ pub struct Texts {
     pub rich_untaken: String,
     pub rich_uncopied: String,
     pub rich_waiting: String,
+    pub rich_full: String,
+    pub rich_unopened: String,
     pub rich_format_on: String,
     pub rich_format_off: String,
     pub rich_format_cleared: String,

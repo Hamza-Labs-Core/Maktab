@@ -540,9 +540,19 @@ mod wired {
         }
 
         /// Follow the engine: geometry is void while its worker restarts.
-        pub fn status(&self, view: EngineView) {
+        /// A document that was taken for one that is edited here may turn out not to be. True
+        /// when something was typed for it already, which is shown beside it then.
+        pub fn status(&self, view: EngineView) -> bool {
             if !view.rich {
-                return;
+                if !self.doc.read_value().is_early() {
+                    return false;
+                }
+                self.end_word();
+                // What is not shown any more has lost the keyboard without a word.
+                self.on_blur();
+                let step = self.doc.write_value().unopened();
+                self.apply(step);
+                return self.draft.with_untracked(Option::is_some);
             }
             let step = self.doc.write_value().block(view.drafts, view.busy);
             if step != Step::default() {
@@ -564,6 +574,20 @@ mod wired {
                 }
             };
             self.apply(step);
+            false
+        }
+
+        /// The document is only read. The keyboard goes back to what had it, unless it went
+        /// to something else since.
+        pub fn part(&self, opener: Option<Element>) {
+            let active = document().active_element();
+            let nowhere = active.is_none_or(|el| el.tag_name().eq_ignore_ascii_case("body"));
+            if !nowhere && !in_textbox() {
+                return;
+            }
+            if let Some(opener) = opener.and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
+                let _ = opener.focus();
+            }
         }
 
         /// One event of the engine about the document. True when it says that an edit was
@@ -1006,6 +1030,11 @@ mod wired {
             });
             if !by_finger && !taken {
                 self.focus();
+            }
+            // It can have the keyboard since the document before, and hears of no focus then.
+            if in_textbox() {
+                let step = self.doc.write_value().enter();
+                self.apply(step);
             }
         }
 
