@@ -1524,6 +1524,45 @@ fn what_a_save_leaves_out_is_named_in_both_languages() {
     for name in ["fitted.pptx", "notes.pptx"] {
         assert_eq!(losses(&mut editing(name).0, false), "", "{name}");
     }
+
+    // Two slide numbers on one slide. Another text is no slide number.
+    let (mut h, slide) = editing("fields.pptx");
+    let shapes: Vec<u64> = h.slide_detail(slide).shapes.iter().map(|s| s.id).collect();
+    assert_eq!(shapes.len(), 2);
+    let target = |i: usize| SceneTarget::Shape {
+        slide,
+        shape: shapes[i],
+    };
+    let write = |i| typing(TextPlace::On(target(i)), "1", 1..1, "2", TypeJoin::New);
+    let mut id = 1;
+    let mut apply = |h: &mut Shara2e7Harness, op| {
+        id += 1;
+        let reply = h.apply(id, op);
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    };
+    let save = |h: &mut Shara2e7Harness| {
+        let (reply, payload) = h.send(Request::Export(LocalFormat::Pptx), None);
+        assert!(matches!(payload, Payload::Bytes(_)), "{reply:?}");
+    };
+    save(&mut h);
+    apply(&mut h, write(0));
+    let first = losses(&mut h, false);
+    assert!(first.ends_with("slide 1"), "{first}");
+    save(&mut h);
+    // Agreed to, in every language, also when it is taken back.
+    assert_eq!(losses(&mut h, false), "");
+    assert_eq!(losses(&mut h, true), "");
+    // The same kind on the same slide, and still something new.
+    apply(&mut h, write(1));
+    assert_eq!(losses(&mut h, false), first);
+    apply(&mut h, SceneOp::DeleteTarget { target: target(1) });
+    assert_eq!(losses(&mut h, false), "", "it went with its box");
+    apply(&mut h, SceneOp::Undo);
+    assert_eq!(losses(&mut h, false), first);
+    apply(&mut h, SceneOp::Undo);
+    assert_eq!(losses(&mut h, false), "");
+    apply(&mut h, SceneOp::Undo);
+    assert_eq!(losses(&mut h, false), "");
 }
 
 fn shell_with(name: &str) -> Shell<Shara2e7Session, Shara2e7EditorState> {
@@ -1731,6 +1770,23 @@ fn a_save_asks_for_its_losses_after_the_last_edit() {
     assert!(shell.losses.is_empty());
     shell.let_go();
     assert_eq!(shell.losses, ["• Macros"]);
+}
+
+/// The answer was on its way when a slide number became text. It says nothing about that,
+/// so it does not count, and the losses are asked for again.
+#[test]
+fn a_deck_edited_before_its_losses_are_known_is_asked_again() {
+    let mut shell = shell_with("fields.pptx");
+    let detail = shell.editor.active_slide_detail().expect("the slide");
+    let (slide, shape) = (detail.id, detail.shapes[0].id);
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    shell.hold = true;
+    let ask = shell.sup.losses_when_idle(LocalFormat::Pptx, false);
+    shell.perform(ask.expect("it is asked"));
+    shell.edit(typing(on, "1", 1..1, "2", TypeJoin::New));
+    shell.let_go();
+    assert_eq!(shell.losses.len(), 1, "{:?}", shell.losses);
+    assert!(shell.losses[0].ends_with("slide 1"), "{:?}", shell.losses);
 }
 
 /// The field and the outline follow the box as it grows, while the text is still open.

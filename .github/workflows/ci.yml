@@ -4,6 +4,14 @@ on:
   pull_request:
   push:
     branches: [main]
+  # engines.yml starts these checks for a new engine version.
+  workflow_dispatch:
+
+# On the branches of engines.yml, the checks of a commit that was replaced stop. Everywhere
+# else each run has a group of its own and runs to its end.
+concurrency:
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/automation/engine-') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/automation/engine-') }}
 
 permissions:
   contents: read
@@ -98,6 +106,10 @@ jobs:
       - run: cargo check --workspace --target wasm32-unknown-unknown
         env:
           RUSTFLAGS: '--cfg getrandom_backend="wasm_js" -D warnings'
+      # The launcher as web.yml builds and ships it.
+      - run: cargo check -p maktab-web --target wasm32-unknown-unknown
+        env:
+          RUSTFLAGS: '-D warnings --cfg erase_components'
 
   cargo-deny:
     runs-on: ubuntu-latest
