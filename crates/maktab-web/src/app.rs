@@ -2599,6 +2599,9 @@ pub fn AppShell() -> impl IntoView {
             Notice::Conflict => |s| &s.ime_conflict,
             Notice::TooLong => |s| &s.rich_too_long,
             Notice::OverTable => |s| &s.rich_over_table,
+            Notice::Untaken => |s| &s.rich_untaken,
+            Notice::Uncopied => |s| &s.rich_uncopied,
+            Notice::Waiting => |s| &s.rich_waiting,
             _ => |s| &s.rich_rejected,
         });
     });
@@ -2823,6 +2826,8 @@ pub fn AppShell() -> impl IntoView {
                 .with_untracked(|g| sheet_formula.with_untracked(|f| g.has_unfinished_input(f))))
             || pdf_edit_pending.get_untracked()
             || is_composing.get_untracked()
+            // Letters can wait in the page before the engine hears of them.
+            || (view.rich && rich.loose.get_untracked())
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
     };
@@ -3764,11 +3769,16 @@ pub fn AppShell() -> impl IntoView {
             None => label,
         }
     };
-    // Register only while a local draft would be lost on navigation.
+    // Register only while a local draft would be lost on navigation, or text that is not in
+    // the document yet.
+    let unsaved = Memo::new(move |_| {
+        let waits = engine_view.with(|view| view.rich && view.drafts);
+        is_dirty.get() || rich.loose.get() || waits
+    });
     Effect::new(move |_| {
-        if is_dirty.get() {
+        if unsaved.get() {
             let handle = window_event_listener(ev::beforeunload, move |ev| {
-                if is_dirty.get_untracked() {
+                if unsaved.get_untracked() {
                     ev.prevent_default();
                 }
             });

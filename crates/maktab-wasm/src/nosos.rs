@@ -110,7 +110,8 @@ struct Open {
     /// By revision, where the edit made from there was and where the one that led there.
     left: HashMap<u64, Trace>,
     reached: HashMap<u64, Trace>,
-    /// The last thing done was to take an edit back or do one again: where it was.
+    /// The last thing done was to take an edit back or do one again, or one that the
+    /// engine does in its own way: where it was.
     undone: Option<Trace>,
     layout: RefCell<Option<Laid>>,
     changed: Cell<Changed>,
@@ -154,6 +155,36 @@ fn list_level(paragraph: &Paragraph) -> Option<u8> {
         .then_some(paragraph.format.level.min(usize::from(MAX_LIST_LEVEL)) as u8)
 }
 
+/// Whether the engine edits this text in a way of its own: marks for the shell.
+fn own_way(run: &nosos_core::Run) -> u8 {
+    let mut bits = 0;
+    if run.format.object != 0 || run.format.change == Some(nosos_core::Change::Deletion) {
+        bits |= marks::OBJECT;
+    }
+    if run.format.control != 0 {
+        bits |= marks::FIELD;
+    }
+    bits
+}
+
+/// Whether an edit is in a paragraph with such text, so that the shell cannot know what
+/// comes of it. `paragraph` gives the paragraphs the edit counts by.
+fn in_own_way<'a>(command: &Command, paragraph: impl Fn(usize) -> Option<&'a Paragraph>) -> bool {
+    let (from, to) = match command {
+        Command::Text(edit) | Command::Type(Typed { edit, .. }) => (edit.block, edit.block),
+        Command::Doc(DocEdit::Split { block, .. } | DocEdit::Erase { block, .. }) => {
+            (*block, *block)
+        }
+        Command::Span(edit) => (edit.from.0, edit.to.0),
+        _ => return false,
+    };
+    let special = |p: &Paragraph| p.runs.iter().any(|run| own_way(run) != 0);
+    // Neither end is known to be in the document yet.
+    [from, to]
+        .into_iter()
+        .any(|block| paragraph(block as usize).is_some_and(special))
+}
+
 /// The paragraph's character formatting, stretch by stretch, with neighbours that
 /// look the same joined. A list marker the reader drew is marked as one.
 fn mark_runs(paragraph: &Paragraph) -> Vec<MarkRun> {
@@ -177,7 +208,7 @@ fn mark_runs(paragraph: &Paragraph) -> Vec<MarkRun> {
         } else {
             f.italic
         };
-        let mut bits = 0;
+        let mut bits = own_way(run);
         if bold {
             bits |= marks::BOLD;
         }
@@ -955,6 +986,10 @@ impl Open {
         if let Command::Within(cell, command) = command {
             return self.change_cell(*cell, command);
         }
+        let told = in_own_way(command, |block| match self.doc().blocks.get(block) {
+            Some(Block::Paragraph(paragraph)) => Some(&**paragraph),
+            _ => None,
+        });
         let (before, revision) = (self.session.block_count(), self.session.revision());
         let Did {
             from,
@@ -967,6 +1002,9 @@ impl Open {
             Command::Doc(DocEdit::Undo) => self.turned(true),
             Command::Doc(DocEdit::Redo) => self.turned(false),
             _ => self.trace(revision, traces),
+        }
+        if told {
+            self.undone = traces.map(|(_, reached)| reached);
         }
 
         let doc = self.doc();
@@ -1019,6 +1057,13 @@ impl Open {
                 return Err(WebErrorCode::Conflict);
             }
         }
+        let told = match self.doc().blocks.get(block) {
+            Some(Block::Table(rows)) => {
+                let cell = rows.get(row).and_then(|row| row.get(col));
+                in_own_way(command, |at| cell.and_then(|cell| cell.paragraphs.get(at)))
+            }
+            _ => false,
+        };
         let mut failed = None;
         let revision = self.session.revision();
         let mut typing = self.typing.take();
@@ -1039,11 +1084,13 @@ impl Open {
         if matches!(command, Command::Type(typed) if typed.join && is_typed(&typed.edit)) {
             self.session.join_steps();
         }
-        let traces = did.traces;
-        self.trace(
-            revision,
-            traces.map(|(left, reached)| (left.within(at), reached.within(at))),
-        );
+        let traces = did
+            .traces
+            .map(|(left, reached)| (left.within(at), reached.within(at)));
+        self.trace(revision, traces);
+        if told {
+            self.undone = traces.map(|(_, reached)| reached);
+        }
 
         let mut clipped = false;
         let mut upserts = Vec::new();

@@ -191,7 +191,12 @@ pub mod marks {
     pub const UNDERLINE: u8 = 4;
     /// A list marker the reader drew, such as a bullet: not text the user wrote.
     pub const MARKER: u8 = 8;
-    pub const ALL: u8 = BOLD | ITALIC | UNDERLINE | MARKER;
+    /// Text the engine takes away in its own way: the mark of a note, which goes as a
+    /// whole, or text a tracked change deleted already, which stays.
+    pub const OBJECT: u8 = 32;
+    /// Text of a form field. Enter starts no paragraph there.
+    pub const FIELD: u8 = 64;
+    pub const ALL: u8 = BOLD | ITALIC | UNDERLINE | MARKER | OBJECT | FIELD;
 }
 
 /// A stretch of a paragraph with one set of [`marks`], ending at byte `end`. The

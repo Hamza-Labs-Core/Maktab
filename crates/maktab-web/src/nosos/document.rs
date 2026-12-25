@@ -75,6 +75,26 @@ enum Held {
     Word(bool),
     /// The second half of it: the word is selected now, if there is one.
     Erase(bool),
+    /// A word put in place of one that stands there, by an input method or a dictionary.
+    Swap(Swap),
+    /// Take what is selected to the clipboard. With `true` it is deleted then.
+    Copy(bool),
+    /// What was copied here last, pasted before the clipboard had it.
+    Paste,
+}
+
+/// Text in place of a stretch beside the caret, which something still waits before.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Swap {
+    cell: Option<CellAt>,
+    block: u32,
+    /// The paragraph up to the end of what is replaced, as it was then.
+    head: String,
+    /// Byte the replaced stretch starts at.
+    start: u32,
+    text: String,
+    /// Somebody composed it: it is not in the document in any other form.
+    composed: bool,
 }
 
 /// Most that is held at once. More is typed only where nobody looks at the page.
@@ -174,6 +194,12 @@ pub enum Notice {
     Cleared,
     /// The paragraph is at this list level now, or out of its list.
     List(Option<u8>),
+    /// An edit was refused, and with it what was typed behind it. That waits for review.
+    Untaken,
+    /// The clipboard did not take the selected text. Nothing was deleted.
+    Uncopied,
+    /// Edits a stopped worker left behind wait for a decision, and what is typed now for them.
+    Waiting,
 }
 
 /// The outcome of one event.
@@ -300,8 +326,20 @@ pub struct RichDocument {
     /// Whether the next change of the surface is made with nothing selected, when that is
     /// known. Otherwise the last selection says it.
     erasing: Option<bool>,
-    /// An edit was taken back or done again. The engine says where that was.
+    /// An edit was taken back or done again, or made where only the engine knows what
+    /// comes of it. The engine says where that was.
     undone: bool,
+    /// Edits on their way, in order. When one is refused, what was typed in those behind
+    /// it is kept from here.
+    sent: VecDeque<Command>,
+    /// Edits of a stopped worker wait for a decision. Until then no other can go.
+    blocked: bool,
+    /// What is selected is on its way to the clipboard. With `true` it is deleted then.
+    taking: Option<bool>,
+    /// Number of the last time something was taken there.
+    takes: u32,
+    /// What was taken there last.
+    clip: String,
 }
 
 /// A format patch with one of bold, italic or underline set, or left alone.
@@ -343,6 +381,55 @@ fn bytes_of(text: &str) -> u32 {
     u32::try_from(text.len()).unwrap_or(u32::MAX)
 }
 
+/// Take bytes off the end of a text, as far as it has them.
+fn shorten(text: &mut String, bytes: u32) {
+    let left = text.len().saturating_sub(bytes as usize);
+    text.truncate(floor_boundary(text, left));
+}
+
+/// The text somebody typed in these edits, without what they took away again themselves.
+fn typed_in<'a>(commands: impl IntoIterator<Item = &'a Command>) -> String {
+    let mut text = String::new();
+    // Where the next letter is if it goes on from the last one.
+    let mut end = None;
+    for command in commands {
+        let command: &Command = match command {
+            Command::Within(_, command) => command,
+            command => command,
+        };
+        match command {
+            Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
+                if end == Some((edit.block, edit.end)) {
+                    shorten(&mut text, edit.end.saturating_sub(edit.start));
+                }
+                text.push_str(&edit.text);
+                end = Some((edit.block, edit.start.saturating_add(bytes_of(&edit.text))));
+            }
+            Command::Doc(DocEdit::Erase {
+                block,
+                start,
+                end: last,
+            }) if end == Some((*block, *last)) => {
+                shorten(&mut text, last.saturating_sub(*start));
+                end = Some((*block, *start));
+            }
+            Command::Doc(DocEdit::Split { block, .. }) => {
+                text.push('\n');
+                end = Some((block.saturating_add(1), 0));
+            }
+            Command::Span(SpanEdit {
+                change: SpanChange::Replace(part),
+                ..
+            }) => {
+                text.push_str(part);
+                end = None;
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
 fn end_of(block: u32) -> TextPoint {
     TextPoint {
         block,
@@ -367,7 +454,19 @@ impl RichDocument {
 
     /// True while edits are on their way or the paragraph is being looked up.
     pub fn is_busy(&self) -> bool {
-        self.unacked > 0 || self.settling || self.suspended || self.asking || !self.held.is_empty()
+        self.unacked > 0
+            || self.settling
+            || self.suspended
+            || self.asking
+            || self.taking.is_some()
+            || !self.held.is_empty()
+    }
+
+    /// Something typed or changed is not in the engine's document yet. A caret on its way
+    /// is not such a thing.
+    pub fn is_loose(&self) -> bool {
+        let moves = |what: &Held| matches!(what, Held::Move(..) | Held::Press(..) | Held::All);
+        self.unacked > 0 || self.is_composing() || !self.held.iter().all(moves)
     }
 
     /// Number of the last question to the engine.
@@ -456,7 +555,8 @@ impl RichDocument {
     /// the browser, such as from a screen reader: it is the selection then.
     fn adopt(&mut self, select: (u32, u32)) {
         // Behind something that still waits, a selection of the old text means nothing.
-        if select == self.select || self.settling || !self.held.is_empty() {
+        if select == self.select || self.settling || self.taking.is_some() || !self.held.is_empty()
+        {
             return;
         }
         if std::mem::take(&mut self.moving) {
@@ -481,6 +581,7 @@ impl RichDocument {
             return Step::default();
         }
         self.wanted = Some(point);
+        self.moving = false;
         self.cell = None;
         self.anchor = None;
         self.beside = false;
@@ -508,7 +609,7 @@ impl RichDocument {
     /// The browser moved the selection of the input element.
     pub fn selected(&mut self, select: (u32, u32)) -> Step {
         let known = self.is_composing() || !self.can_edit() || self.wide().is_some();
-        if known || !self.held.is_empty() || select == self.select {
+        if known || self.taking.is_some() || !self.held.is_empty() || select == self.select {
             return Step::default();
         }
         self.adopt(select);
@@ -533,6 +634,36 @@ impl RichDocument {
     /// and nothing waits before it.
     pub fn takes_text(&self) -> bool {
         self.can_edit() && !self.waits() && self.wide().is_none()
+    }
+
+    /// Whether the engine does an edit from one byte to another in its own way, so that
+    /// only it knows what is there afterwards.
+    fn own_way(&self, start: u32, end: u32) -> bool {
+        let mut from = 0;
+        self.runs.iter().any(|run| {
+            let low = std::mem::replace(&mut from, run.end);
+            let touched = if start == end {
+                low < start && start < run.end
+            } else {
+                low < end && start < run.end
+            };
+            run.marks & marks::OBJECT != 0 && touched
+        })
+    }
+
+    /// Whether the paragraph has text that the engine edits in its own way anywhere.
+    fn special(&self) -> bool {
+        let special = marks::OBJECT | marks::FIELD;
+        self.runs.iter().any(|run| run.marks & special != 0)
+    }
+
+    /// The engine has to say what became of the edit made now, and where the caret is.
+    /// What is typed meanwhile waits for it.
+    fn unsure(&mut self) {
+        self.settling = true;
+        self.undone = true;
+        self.join_tail = None;
+        self.break_run();
     }
 
     /// Bytes of the list marker the reader drew at the start of the paragraph.
@@ -758,16 +889,17 @@ impl RichDocument {
                 }
                 _ => false,
             },
-            read_only: self.settling || self.suspended,
+            read_only: self.settling || self.suspended || self.blocked,
             blocks: self.blocks,
         })
     }
 
     fn locate(&mut self) -> Vec<Intent> {
         // While edits are on their way the answer would describe an older document.
-        // The acknowledgement asks again.
+        // The acknowledgement asks again. A place that is asked for already comes by itself.
+        let quiet = self.unacked == 0 && !self.moving;
         match self.wanted {
-            Some(point) if self.unacked == 0 && !self.suspended && !self.is_composing() => {
+            Some(point) if quiet && !self.suspended && !self.is_composing() => {
                 if self.undone {
                     self.put(CaretAsk::Changed(point))
                 } else {
@@ -810,13 +942,15 @@ impl RichDocument {
     fn quiet(&self) -> bool {
         !self.settling
             && !self.suspended
+            && !self.blocked
+            && self.taking.is_none()
             && !self.moving
             && !self.is_composing()
             && (self.window.is_some() || self.wanted.is_none())
     }
 
     /// What is done now has to wait for its turn.
-    fn waits(&self) -> bool {
+    pub fn waits(&self) -> bool {
         !self.quiet() || !self.held.is_empty() || self.unacked >= MAX_AHEAD
     }
 
@@ -837,7 +971,17 @@ impl RichDocument {
             // No letter is dropped, however many wait.
             last.push_str(text);
         }
-        self.replay(Step::handled())
+        let texts = self
+            .held
+            .iter()
+            .filter(|what| matches!(what, Held::Text(_)))
+            .count();
+        // Said with the first letter that waits, and not with every one.
+        let said = self.blocked && texts == 1;
+        self.replay(Step {
+            notice: said.then_some(Notice::Waiting),
+            ..Step::handled()
+        })
     }
 
     /// Do what was held, until something needs an answer again.
@@ -845,7 +989,7 @@ impl RichDocument {
         while self.quiet() {
             let waits = matches!(
                 self.held.front(),
-                Some(Held::Move(..) | Held::Press(..) | Held::All | Held::Word(_))
+                Some(Held::Move(..) | Held::Press(..) | Held::All | Held::Word(_) | Held::Copy(_))
             );
             if (waits && self.unacked > 0) || self.unacked >= MAX_AHEAD {
                 break;
@@ -880,6 +1024,23 @@ impl RichDocument {
                 };
             }
             Held::Text(text) => return self.insert(&text),
+            Held::Swap(swap) => return self.swap(swap),
+            Held::Paste => {
+                let clip = self.clip.clone();
+                return self.insert(&clip);
+            }
+            Held::Copy(cut) => {
+                let (from, to) = self.ends();
+                let Some(selection) = selection.filter(|_| from != to) else {
+                    return Step::handled();
+                };
+                self.taking = Some(cut);
+                self.takes = self.takes.wrapping_add(1);
+                return Step {
+                    intents: vec![Intent::Ask(CaretAsk::Copy(selection))],
+                    ..Step::handled()
+                };
+            }
             Held::Word(back) if self.ends().0 == self.ends().1 => {
                 let at = self.ends().0 .1;
                 // At the start or the end of a paragraph there is no word on that side: it
@@ -977,6 +1138,74 @@ impl RichDocument {
     pub fn text(&mut self, text: &str, select: (u32, u32)) -> Step {
         self.adopt(select);
         self.take(Held::Text(text.to_owned()))
+    }
+
+    /// Take what is selected to the clipboard when its turn comes, and with `cut` delete it
+    /// once it is there. The same text is taken and deleted, whatever is selected by then.
+    pub fn copy(&mut self, cut: bool, select: (u32, u32)) -> Step {
+        self.adopt(select);
+        self.take(Held::Copy(cut))
+    }
+
+    /// Number of the last time something was taken to the clipboard.
+    pub fn takes(&self) -> u32 {
+        self.takes
+    }
+
+    /// The clipboard does not have yet what was copied here.
+    pub fn is_copying(&self) -> bool {
+        self.taking.is_some() || self.held.iter().any(|what| matches!(what, Held::Copy(_)))
+    }
+
+    /// Paste what is still on its way to the clipboard.
+    pub fn paste(&mut self, select: (u32, u32)) -> Step {
+        self.adopt(select);
+        self.take(Held::Paste)
+    }
+
+    /// The clipboard has this text now, or did not take it.
+    pub fn taken(&mut self, number: u32, text: Option<String>) -> Step {
+        if number != self.takes {
+            return Step::default();
+        }
+        let Some(cut) = self.taking.take() else {
+            return Step::default();
+        };
+        let has = text.is_some();
+        self.clip = text.unwrap_or_default();
+        let step = if !has {
+            Step {
+                notice: Some(Notice::Uncopied),
+                ..Step::handled()
+            }
+        } else if cut {
+            self.erasing = Some(false);
+            self.insert("")
+        } else {
+            Step::handled()
+        };
+        self.replay(step)
+    }
+
+    /// Edits of a stopped worker wait for a decision, or not any more. `busy` while the
+    /// engine has edits to do. What is typed meanwhile goes in after them.
+    pub fn block(&mut self, drafts: bool, busy: bool) -> Step {
+        let blocked = drafts || (self.blocked && busy);
+        if blocked == self.blocked {
+            return Step::default();
+        }
+        self.blocked = blocked;
+        if blocked || self.suspended || self.window.is_none() {
+            return Step::render();
+        }
+        // The text has them now, or never will.
+        self.settling = true;
+        self.epoch = self.epoch.wrapping_add(1);
+        let intents = self.locate();
+        self.replay(Step {
+            intents,
+            ..Step::render()
+        })
     }
 
     /// Take away what is selected, or else a word.
@@ -1175,19 +1404,19 @@ impl RichDocument {
         let early = std::mem::take(&mut self.early) && !self.suspended;
         match outcome {
             // Nothing came of the word the page shows: it is drawn without it.
-            Outcome::Ignore if drafted || early => Step {
-                intents: self.locate(),
-                ..Step::default()
-            },
+            Outcome::Ignore if drafted || early => {
+                let intents = self.locate();
+                self.replay(Step {
+                    intents,
+                    ..Step::default()
+                })
+            }
             Outcome::Ignore => Step::default(),
-            Outcome::Commit { edit, .. } if early => self.later(edit.text),
-            Outcome::Conflict { draft, .. } if early => self.later(draft),
+            _ if early => self.later(value),
             Outcome::Commit { edit, .. } => {
                 if !self.can_edit() {
                     // A composition ended with nowhere to go. Its text is kept.
-                    if !edit.text.is_empty() {
-                        self.draft = Some(edit.text);
-                    }
+                    self.keep(&edit.text);
                     return Step {
                         // The paragraph is looked up again now that nothing composes.
                         intents: self.locate(),
@@ -1204,7 +1433,7 @@ impl RichDocument {
             }
             Outcome::Conflict { draft, .. } => {
                 // The draft stays outside the engine until the user decides.
-                self.draft = Some(draft);
+                self.keep(&draft);
                 Step {
                     intents: self.locate(),
                     render: true,
@@ -1215,9 +1444,73 @@ impl RichDocument {
         }
     }
 
-    /// A word composed before the paragraph was known goes in once it is.
-    fn later(&mut self, text: String) -> Step {
-        self.held.push_back(Held::Text(text));
+    /// Keep text that could not go in, for its author to review.
+    fn keep(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.draft.get_or_insert_with(String::new).push_str(text);
+        }
+    }
+
+    /// What was done to the input element, to be done to the text when its turn comes.
+    fn held_input(&self, value: &str, composed: bool) -> Option<Held> {
+        if let Some((_, _, text)) = self.composed(value) {
+            return Some(Held::Text(text));
+        }
+        let edit = diff_edit(&self.text, value, 0)?;
+        Some(Held::Swap(Swap {
+            cell: self.cell,
+            block: self.block,
+            head: self.text.get(..edit.end as usize)?.to_owned(),
+            start: edit.start,
+            text: edit.text,
+            composed,
+        }))
+    }
+
+    /// Put a word in place of another one, if that still stands there. The caret stays
+    /// where it is in the text.
+    fn swap(&mut self, swap: Swap) -> Step {
+        let end = bytes_of(&swap.head);
+        let there = (swap.cell, swap.block) == (self.cell, self.block)
+            && self.wide().is_none()
+            && self.text.starts_with(&swap.head);
+        if !there {
+            if !swap.composed || swap.text.is_empty() {
+                // The word is there as it was typed.
+                return Step::handled();
+            }
+            self.keep(&swap.text);
+            return Step {
+                handled: true,
+                notice: Some(Notice::Conflict),
+                ..Step::render()
+            };
+        }
+        let mut value = self.text.clone();
+        value.replace_range(swap.start as usize..end as usize, &swap.text);
+        let (_, at) = self.bytes(self.select.1, self.select.1);
+        let after = swap.start.saturating_add(bytes_of(&swap.text));
+        let at = if at >= end { at - end + after } else { after };
+        let at = GraphemeIndex::new(&value)
+            .snap_utf8(at, Snap::Forward)
+            .utf16;
+        self.erasing = Some(true);
+        let edit = TextEdit {
+            block: self.block,
+            start: swap.start,
+            end,
+            text: swap.text,
+        };
+        Step {
+            render: true,
+            ..self.commit(edit, &value, (at, at))
+        }
+    }
+
+    /// What was composed while something waited goes in after it.
+    fn later(&mut self, value: &str) -> Step {
+        let what = self.held_input(value, true);
+        self.held.extend(what);
         let intents = self.locate();
         self.replay(Step {
             intents,
@@ -1240,6 +1533,10 @@ impl RichDocument {
     /// caret of the input element is.
     pub fn compose(&mut self, value: &str, caret: u32) -> Step {
         if !self.is_composing() || !self.can_edit() || self.moving || self.unacked > 0 {
+            return Step::default();
+        }
+        if self.blocked || !self.held.is_empty() {
+            // Something goes in before it: its place is not known yet.
             return Step::default();
         }
         // An input method may also take back a word that is already there.
@@ -1274,6 +1571,7 @@ impl RichDocument {
         // Whatever the browser calls it: keyboards of phones delete by composing less.
         let nothing = std::mem::take(&mut self.erasing)
             .unwrap_or(self.select.0 == self.select.1 && self.anchor.is_none());
+        let unsure = self.own_way(edit.start, edit.end);
         self.shift_marks(edit.start, edit.end, bytes_of(&edit.text));
         value.clone_into(&mut self.text);
         self.select = select;
@@ -1303,9 +1601,12 @@ impl RichDocument {
             self.typed(edit)
         };
         self.stand(downstream(self.block, byte));
+        if unsure {
+            self.unsure();
+        }
         Step {
             intents: self.send(vec![command]),
-            render: breaks,
+            render: breaks || unsure,
             ..Step::default()
         }
     }
@@ -1412,6 +1713,9 @@ impl RichDocument {
         self.stand(downstream(at.0, at.1));
         self.join_tail = tail.filter(|_| at.0 != from.0);
         self.beside &= !text.ends_with('\n');
+        if self.special() {
+            self.unsure();
+        }
         Step {
             intents: self.send(commands),
             render: true,
@@ -1421,7 +1725,7 @@ impl RichDocument {
 
     pub fn composition_start(&mut self) {
         self.erasing = None;
-        self.early = !self.quiet() && !self.suspended;
+        self.early = self.waits() && !self.suspended;
         self.reconciler.start(&self.text, self.epoch);
     }
 
@@ -1432,13 +1736,16 @@ impl RichDocument {
             return Step::render();
         }
         let outcome = self.reconciler.input(value, &self.text);
-        if let (Outcome::Commit { edit, .. }, false) = (&outcome, self.takes_text()) {
-            if self.wide().is_none() {
-                // It takes its turn after what the engine is asked.
-                let mut step = self.take(Held::Text(edit.text.clone()));
-                step.render = true;
-                return step;
-            }
+        if matches!(outcome, Outcome::Commit { .. }) && self.waits() {
+            // It takes its turn after what the engine is asked.
+            let step = match self.held_input(value, false) {
+                Some(what) => self.take(what),
+                None => Step::handled(),
+            };
+            return Step {
+                render: true,
+                ..step
+            };
         }
         self.settle(outcome, value, select)
     }
@@ -1467,10 +1774,9 @@ impl RichDocument {
             Some(cell) if command.fits_in_cell() => Command::Within(cell, Box::new(command)),
             _ => command,
         };
-        commands
-            .into_iter()
-            .map(|c| Intent::Edit(command(c)))
-            .collect()
+        let commands: Vec<Command> = commands.into_iter().map(command).collect();
+        self.sent.extend(commands.iter().cloned());
+        commands.into_iter().map(Intent::Edit).collect()
     }
 
     /// Take away all formatting of characters, as the desktop app does: without a
@@ -1717,6 +2023,21 @@ impl RichDocument {
                 Some(level) if level > 0 => self.list_edit(Some(level - 1), start),
                 _ => Step::default(),
             },
+            Key::Enter if self.special() => {
+                // In a form field Enter makes a line of the same paragraph, or nothing.
+                let block = self.block;
+                self.stand(downstream(block, start));
+                self.epoch = self.epoch.wrapping_add(1);
+                self.unsure();
+                Step {
+                    intents: self.send(vec![Command::Doc(DocEdit::Split {
+                        block,
+                        offset: start,
+                    })]),
+                    render: true,
+                    ..Step::handled()
+                }
+            }
             Key::Enter => {
                 let block = self.block;
                 if self.list.is_some() {
@@ -1801,6 +2122,7 @@ impl RichDocument {
     /// because every edit moves the lines under it.
     pub fn advanced(&mut self, idle: bool) -> Step {
         self.typing.pop_front();
+        self.sent.pop_front();
         if !idle {
             self.unacked = self.unacked.saturating_sub(1).max(1);
             // The next edit is with the engine already: the caret goes with it.
@@ -1818,6 +2140,7 @@ impl RichDocument {
         }
         self.unacked = 0;
         self.typing.clear();
+        self.sent.clear();
         if self.quiet() && !self.held.is_empty() {
             return self.replay(Step::default());
         }
@@ -1830,6 +2153,10 @@ impl RichDocument {
     /// The engine refused an edit. The document is as it was before it, so what the
     /// surface assumed is thrown away and read again.
     pub fn rejected(&mut self, code: WebErrorCode) -> Step {
+        // The edits behind it were made to a text that is not there. Where they would go
+        // without it is not known, so what was typed in them is kept for its author.
+        let sent = std::mem::take(&mut self.sent);
+        let untaken = sent.len() > 1 && self.untaken(&sent);
         self.void();
         // A row that is not added is not gone to.
         self.held
@@ -1842,6 +2169,7 @@ impl RichDocument {
             render: true,
             // Nothing left to undo or redo is not worth a message.
             notice: match code {
+                _ if untaken => Some(Notice::Untaken),
                 WebErrorCode::Conflict => None,
                 _ if over => Some(Notice::OverTable),
                 _ => Some(Notice::Rejected),
@@ -1850,27 +2178,69 @@ impl RichDocument {
         }
     }
 
+    /// Keep what was typed in edits that do not go in, and what still waits right behind
+    /// them. True when there was anything.
+    fn untaken(&mut self, sent: &VecDeque<Command>) -> bool {
+        let mut text = typed_in(sent);
+        if text.is_empty() {
+            return false;
+        }
+        while let Some(what) = self.held.front() {
+            match what {
+                Held::Text(more) => text.push_str(more),
+                Held::Key(Key::Enter) => text.push('\n'),
+                Held::Key(Key::Backspace) => {
+                    let last = text.graphemes(true).next_back().map_or(0, bytes_of);
+                    shorten(&mut text, last);
+                }
+                // From here on it is somewhere else.
+                _ => break,
+            }
+            self.held.pop_front();
+        }
+        self.keep(&text);
+        true
+    }
+
     /// The last `count` edits did not get as far as the engine. The ones before them did
     /// and are still answered: only after that is it known what the text is, and the
     /// caret stays where the last of them put it.
     pub fn refused(&mut self, count: u32, code: WebErrorCode) -> Step {
         let left = self.unacked.saturating_sub(count);
+        let waiting = self.held.len();
+        let kept = self.sent.len().saturating_sub(count as usize);
+        let sent = self.sent.split_off(kept);
+        let more = self.untaken(&sent) && (count > 1 || self.held.len() < waiting);
         if left == 0 {
-            return self.rejected(code);
+            let step = self.rejected(code);
+            return Step {
+                notice: if more {
+                    Some(Notice::Untaken)
+                } else {
+                    step.notice
+                },
+                ..step
+            };
         }
         for _ in 0..count {
             self.typing.pop_back();
         }
         let wanted = self.typing.back().copied();
         let typing = std::mem::take(&mut self.typing);
+        let sent = std::mem::take(&mut self.sent);
         self.void();
         self.typing = typing;
+        self.sent = sent;
         self.unacked = left;
         self.settling = true;
         self.wanted = wanted.or(self.stable).or(self.wanted);
         Step {
             render: true,
-            notice: Some(Notice::Rejected),
+            notice: Some(if more {
+                Notice::Untaken
+            } else {
+                Notice::Rejected
+            }),
             ..Step::default()
         }
     }
@@ -1887,6 +2257,7 @@ impl RichDocument {
     fn void(&mut self) {
         self.unacked = 0;
         self.typing.clear();
+        self.sent.clear();
         self.break_run();
         self.join_tail = None;
         self.seek = 0;
@@ -1908,7 +2279,11 @@ impl RichDocument {
         self.void();
         self.asking = false;
         self.drafted = false;
-        Step::render()
+        Step {
+            // Its answer does not come any more.
+            notice: self.taking.take().map(|_| Notice::Uncopied),
+            ..Step::render()
+        }
     }
 
     /// The worker is back with every acknowledged edit replayed. The caret returns
@@ -1934,36 +2309,14 @@ impl RichDocument {
 
     /// Apply the kept draft at the selection, as one edit, after the user confirmed.
     pub fn apply_draft(&mut self, select: (u32, u32)) -> Step {
-        if self.is_composing() || !self.can_edit() || self.unacked > 0 {
+        if self.is_composing() || !self.can_edit() || self.unacked > 0 || self.waits() {
             return Step::default();
         }
         let Some(draft) = self.draft.take() else {
             return Step::default();
         };
+        self.adopt(select);
         self.break_run();
-        let (start, end) = self.bytes(select.0, select.1);
-        self.text
-            .replace_range(start as usize..end as usize, &draft);
-        let inserted = u32::try_from(draft.len()).unwrap_or(u32::MAX);
-        self.shift_marks(start, end, inserted);
-        let byte = start.saturating_add(u32::try_from(draft.len()).unwrap_or(u32::MAX));
-        let at = GraphemeIndex::new(&self.text)
-            .snap_utf8(byte, Snap::Forward)
-            .utf16;
-        self.select = (at, at);
-        self.stand(downstream(self.block, byte));
-        self.epoch = self.epoch.wrapping_add(1);
-        let intents = self.send(vec![Command::Text(TextEdit {
-            block: self.block,
-            start,
-            end,
-            text: draft,
-        })]);
-        Step {
-            intents,
-            handled: true,
-            render: true,
-            ..Step::default()
-        }
+        self.insert(&draft)
     }
 }
