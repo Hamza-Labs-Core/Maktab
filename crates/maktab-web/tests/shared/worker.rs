@@ -22,7 +22,7 @@ pub(crate) use maktab_web::recovery::{
 };
 pub(crate) use maktab_web::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
-    WorkerSupervisor, EDIT_WATCHDOG_MS, MAX_AUTO_RESTARTS,
+    WorkerSupervisor, BOLD_WAIT_MS, EDIT_WATCHDOG_MS, MAX_AUTO_RESTARTS,
 };
 pub(crate) use std::collections::VecDeque;
 pub(crate) use std::rc::Rc;
@@ -94,6 +94,10 @@ pub(crate) struct Rig {
     pub(crate) bold_faces: Vec<(FaceFamily, Vec<u8>)>,
     /// The pack with the bold font. Without it a request for it fails.
     pub(crate) weights: Option<BuiltPack>,
+    /// A request for the bold font is never answered.
+    pub(crate) stalled_weights: bool,
+    /// The worker gets the bold font with a fault in it, and does not take it.
+    pub(crate) refuse_weights: bool,
 }
 
 impl Rig {
@@ -140,6 +144,8 @@ impl Rig {
             faces: Vec::new(),
             bold_faces: Vec::new(),
             weights: None,
+            stalled_weights: false,
+            refuse_weights: false,
         }
     }
 
@@ -197,6 +203,9 @@ impl Rig {
                 } => self.watches.push((generation, request, ms)),
                 HostAction::LoadPack(id) => {
                     self.pack_requests.push(id);
+                    if id == PackId::Weights && self.stalled_weights {
+                        continue;
+                    }
                     if id == PackId::Weights {
                         queue.extend(match &self.weights {
                             Some(pack) => {
@@ -282,6 +291,8 @@ impl Rig {
     pub(crate) fn deliver(&mut self, generation: u32, header: &[u8], attachment: Option<&[u8]>) {
         let request = Envelope::<Request>::decode(header).expect("the shell sends valid headers");
         let paint = matches!(request.body, Request::Paint(_));
+        let bold = matches!(request.body, Request::Install(key) if key.id == PackId::Weights);
+        let attachment = attachment.filter(|_| !(bold && self.refuse_weights));
         self.posts.push((request.body, attachment.is_some()));
         if paint {
             self.paints += 1;
@@ -296,7 +307,11 @@ impl Rig {
         if *live != generation {
             return;
         }
-        let inbound = attachment.map_or(Inbound::None, Inbound::Bytes);
+        let inbound = match attachment {
+            Some(bytes) => Inbound::Bytes(bytes),
+            None if bold => Inbound::Bytes(b"not a font"),
+            None => Inbound::None,
+        };
         let Some(mut out) = dispatcher.handle(header, inbound) else {
             return;
         };

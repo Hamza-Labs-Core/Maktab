@@ -31,7 +31,7 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  aWordFinishedLateStaysInItsText, boldHasMoreInk,
+  aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
@@ -48,9 +48,15 @@ const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.met
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
 
 async function serve(t: TestContext) {
-  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const state = {
+    served: [] as Array<{ path: string; bytes: number }>,
+    traps: [] as number[],
+    /** The bold font is not answered before this is done. */
+    bold: Promise.resolve(),
+  };
   const server = createServer(async (req, res) => {
     const reqPath = req.url!;
+    if (reqPath.startsWith("/assets/pack-weights.")) await state.bold;
     let injected = false;
     const response = await handleRequest(new Request("https://" + CANONICAL_HOST + reqPath, { method: req.method }), {
       ASSETS: {
@@ -193,8 +199,9 @@ for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
   /** notes.pptx, or another deck, open for editing with its first shape selected. */
-  async function openNotes(t: TestContext, first: Buffer = notesPptx) {
-    const { origin } = await serve(t);
+  async function openNotes(t: TestContext, first: Buffer = notesPptx, bold?: Promise<void>) {
+    const { origin, state } = await serve(t);
+    if (bold) state.bold = bold;
     const browser = await engine.launch();
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
@@ -1490,6 +1497,22 @@ for (const engine of [chromium, firefox, webkit]) {
     await openText(page);
     await page.waitForFunction(() => ["400", "700", "400 700"].every(weight =>
       [...document.fonts].some(f => f.family.includes("Maktab") && f.status === "loaded" && f.weight.replace("normal", "400").replace(/^bold$/, "700") === weight)));
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a bold font that does not arrive leaves a deck with regular letters, and the next one has it", async t => {
+    let arrive = () => {};
+    const { page, errors, load } = await openNotes(t, boldPptx, new Promise<void>(done => { arrive = done; }));
+    t.after(() => arrive());
+    const [latin, latinBold] = await inkOfFour(page, SCENE.list, SCENE.box);
+    assert.ok(Math.abs(latinBold - latin) < latin * 0.05, "regular letters: " + [latin, latinBold]);
+
+    const late = page.waitForResponse(res => res.url().includes("/assets/pack-weights.") && res.ok());
+    arrive();
+    await (await late).finished();
+    await closeDoc(page);
+    await load(boldPptx);
+    await boldHasMoreInk(page, SCENE.list, SCENE.box);
     assert.deepEqual(errors, []);
   });
 
