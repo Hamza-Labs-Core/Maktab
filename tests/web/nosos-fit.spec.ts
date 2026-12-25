@@ -12,6 +12,7 @@ import {
   caretBox, closeDocument, docx, fingers, locales, nodeIs, open, openFile, overlay, paragraph, rev, rich, save, select, selection,
   serve, setLang, still,
 } from "./nosos-kit.ts";
+import { holdWorker } from "./scene-kit.ts";
 
 async function key(page: Page, name: string) {
   await page.keyboard.press(name);
@@ -36,7 +37,9 @@ async function tapped(page: Page) {
     const state = await page.evaluate(() => {
       const el = document.querySelector("#caretOverlay")!;
       return { focus: document.activeElement?.id, busy: el.getAttribute("aria-busy"), block: el.getAttribute("data-block"),
-        engine: document.querySelector("#enginePanel")?.getAttribute("data-engine-status") };
+        engine: document.querySelector("#enginePanel")?.getAttribute("data-engine-status"),
+        picture: document.querySelector<HTMLElement>("#engineCanvas")?.style.transform,
+        told: (window as unknown as { told?: string[] }).told?.slice(-12) };
     });
     throw new Error("no caret after a tap: " + JSON.stringify(state), { cause: error });
   });
@@ -299,6 +302,14 @@ for (const engine of [chromium, firefox, webkit]) {
     await still(page);
     const stage = page.locator("#pdfViewport");
     await stage.and(page.locator('[data-fits="fitted"]')).waitFor();
+    // What the browser tells of a finger, and of what. A failed tap reports it.
+    await page.evaluate(() => {
+      const told: string[] = [];
+      (window as unknown as { told: string[] }).told = told;
+      for (const kind of ["pointerdown", "pointerup", "pointercancel", "mousedown", "focusin"]) {
+        window.addEventListener(kind, ev => told.push(`${kind} of ${(ev.target as Element).id} at ${Math.round(ev.timeStamp)}`), true);
+      }
+    });
     const finger = (...steps: ["down" | "move" | "up", number, number, number][]) =>
       page.locator("#engineCanvas").evaluate((canvas, steps) => {
         for (const [kind, id, x, y] of steps) {
@@ -433,6 +444,40 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await block(page), line - 1);
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await page.locator(`#caretOverlay[aria-busy="false"][data-block="${line}"]`).waitFor();
+  });
+
+  test(`${name} a tap brings the caret at every moment of a glide, also where the picture is not there yet`, async t => {
+    const lines = Array.from({ length: 700 }, (_, index) => paragraph(`Line ${index}`)).join("");
+    const { page, finger, seen } = await phone(t, lines, { reducedMotion: "no-preference" });
+    const [x, y] = [seen.x + 60, seen.y + 300];
+    let last = 0;
+    const lands = async (what: string) => {
+      await tapped(page);
+      await page.waitForFunction(least => Number(document.querySelector("#caretOverlay")!.getAttribute("data-block")) > least, last)
+        .catch(error => { throw new Error(`${what}: the caret stays in line ${last}`, { cause: error }); });
+      await still(page);
+      last = await block(page);
+      const caret = await caretBox(page);
+      assert.ok(caret.y >= seen.y && caret.y + caret.height <= seen.y + seen.height, `${what}: ${JSON.stringify(caret)}`);
+      const told = await page.evaluate(() => (window as unknown as { told: string[] }).told);
+      assert.equal(told.filter(text => text.startsWith("focusin of pdfViewport")).length, 0, `${what}: ${told.join(", ")}`);
+    };
+    // The engine is held, so the picture surely is out of view where the tap goes.
+    for (const time of [1, 2]) {
+      const release = await holdWorker(page);
+      await finger(["down", 7, x, y], ["move", 7, x, y - 40], ["move", 7, x, y - 100], ["up", 7, x, y - 100]);
+      await page.waitForFunction(([x, y]) => document.elementFromPoint(x, y)?.id === "pdfViewport", [x, seen.y + 200] as const);
+      await page.touchscreen.tap(x, seen.y + 200);
+      await release();
+      await lands(`held, ${time}`);
+    }
+    // And as it comes, soon after the finger and later.
+    for (const wait of [0, 100, 250, 500, 900]) {
+      await finger(["down", 7, x, y], ["move", 7, x, y - 40], ["move", 7, x, y - 100], ["up", 7, x, y - 100]);
+      await page.waitForTimeout(wait);
+      await page.touchscreen.tap(x, seen.y + 200);
+      await lands(`after ${wait} ms`);
+    }
   });
 
   test(`${name} a tap brings the caret also when the browser makes no press of the mouse of it`, async t => {
