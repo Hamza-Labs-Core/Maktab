@@ -274,6 +274,11 @@ fn announce(
 
 /// A value on the page that follows the state. The view code behind it is built once for
 /// every kind of value, not once for every place, which keeps the launcher small.
+///
+/// Use it for a single text or attribute, not for a closure that returns a whole `view!`.
+/// The launcher is built with `--cfg erase_components`: when such a closure runs again,
+/// Leptos removes all attributes of its elements and sets them anew, also those that did
+/// not change. An input in there can lose its text or its caret.
 type Live<T> = Box<dyn Fn() -> T + Send + Sync>;
 
 fn live<T>(value: impl Fn() -> T + Send + Sync + 'static) -> Live<T> {
@@ -3862,7 +3867,7 @@ pub fn AppShell() -> impl IntoView {
                 <nav class="toolbar-row" role="toolbar" aria-label=tr(|s| &s.toolbar_label)>
                     <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                        <span>{live(move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file })}</span>
+                        <span>{live(move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file.clone() })}</span>
                         <kbd class="kbd hide-sm">"Ctrl+O"</kbd>
                     </button>
 

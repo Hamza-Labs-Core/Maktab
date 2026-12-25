@@ -22,6 +22,9 @@ env:
   STABLE_RUST: "1.100.1"
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # For the launcher only. Leptos then keeps parts of a page behind one common type instead of
+  # writing its code again for every combination of elements, which is much less to download.
+  LAUNCHER_RUSTFLAGS: -D warnings --cfg erase_components
 
 jobs:
   edge-gateway-and-web-tests:
@@ -73,6 +76,10 @@ jobs:
           done
       - name: Build release wasm32 launcher
         run: cargo build -p maktab-web --profile wasm-release --target wasm32-unknown-unknown
+        env:
+          # The names of the functions stay until wasm-opt has sorted by them. It writes none.
+          RUSTFLAGS: ${{ env.LAUNCHER_RUSTFLAGS }} -Csymbol-mangling-version=v0
+          CARGO_PROFILE_WASM_RELEASE_STRIP: none
       - name: Generate JS glue with the resolved wasm-bindgen version
         run: |
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
@@ -86,7 +93,12 @@ jobs:
           echo "${BINARYEN_SHA256}  target/binaryen.tar.gz" | sha256sum -c -
           mkdir -p target/binaryen
           tar -xzf target/binaryen.tar.gz --strip-components=1 -C target/binaryen
-          target/binaryen/bin/wasm-opt -Oz --converge --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
+          target/binaryen/bin/wasm-opt -Oz --converge --reorder-functions-by-name --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
+          # Sorted by name, the copies of one generic function are side by side and compress better.
+          if grep -aqF 'reactive_graph[' target/web-bindgen/maktab-web_bg.opt.wasm; then
+            echo "The launcher still has the names of its functions" >&2
+            exit 1
+          fi
           mv target/web-bindgen/maktab-web_bg.opt.wasm target/web-bindgen/maktab-web_bg.wasm
       - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
@@ -246,7 +258,7 @@ jobs:
       - name: Build the local room and browser examples
         run: |
           cargo build -p maktab-sdk --example shared_room
-          cargo build -p maktab-web --target wasm32-unknown-unknown --profile wasm-release
+          RUSTFLAGS="$LAUNCHER_RUSTFLAGS" cargo build -p maktab-web --target wasm32-unknown-unknown --profile wasm-release
           RUSTFLAGS='-D warnings --cfg getrandom_backend="wasm_js"' cargo build -p maktab-sdk --example shared_replica --target wasm32-unknown-unknown --profile wasm-release
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
           cargo install wasm-bindgen-cli --locked --version "=$VERSION"

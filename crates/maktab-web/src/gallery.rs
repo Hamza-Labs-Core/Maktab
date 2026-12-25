@@ -31,12 +31,12 @@ pub const fn category_label(category: TemplateCategory, locale: Locale) -> &'sta
 pub fn app_label(kind: ItemKind, locale: Locale) -> String {
     let s = LocaleStrings::load(locale);
     match kind {
-        ItemKind::Nosos => s.app_nosos,
-        ItemKind::Jadawel => s.app_jadawel,
-        ItemKind::Shara2e7 => s.app_shara2e7,
-        ItemKind::Rosoom => s.app_rosoom,
-        ItemKind::Wathaeq => s.app_wathaeq,
-        ItemKind::Folder => s.drive_root,
+        ItemKind::Nosos => s.app_nosos.clone(),
+        ItemKind::Jadawel => s.app_jadawel.clone(),
+        ItemKind::Shara2e7 => s.app_shara2e7.clone(),
+        ItemKind::Rosoom => s.app_rosoom.clone(),
+        ItemKind::Wathaeq => s.app_wathaeq.clone(),
+        ItemKind::Folder => s.drive_root.clone(),
         ItemKind::File => match locale {
             Locale::Ar => String::from("ملف"),
             Locale::En => String::from("File"),
@@ -64,7 +64,7 @@ pub fn gallery_category_tabs(
     let mut tabs = Vec::with_capacity(TemplateCategory::ALL.len() + 1);
     tabs.push(CategoryTabView {
         category: None,
-        label: strings.gallery_all_categories,
+        label: strings.gallery_all_categories.clone(),
         direction: locale.dir(),
         selected: active.is_none(),
         role: "tab",
@@ -128,8 +128,8 @@ pub fn format_template_card(summary: &TemplateEditionSummary, locale: Locale) ->
         category_label: cat_label,
         app_label: app,
         edition_badge,
-        use_template_label: strings.gallery_use_template,
-        preview_label: strings.gallery_preview,
+        use_template_label: strings.gallery_use_template.clone(),
+        preview_label: strings.gallery_preview.clone(),
         aria_label,
         activation_keys: ["Enter", " "],
     }
@@ -346,7 +346,7 @@ pub fn format_gallery_suggestion(suggestion: &SearchSuggestion, locale: Locale) 
 /// Format localized returned-hit summary (for current page only; never implies excluded totals).
 pub fn format_page_results_status(returned: usize, has_more: bool, locale: Locale) -> String {
     if returned == 0 {
-        return LocaleStrings::load(locale).drive_search_no_results;
+        return LocaleStrings::load(locale).drive_search_no_results.clone();
     }
     let digits = format_localized_count(locale, returned);
     match (locale, has_more) {
