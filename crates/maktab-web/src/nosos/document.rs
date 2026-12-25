@@ -86,6 +86,8 @@ enum Held {
     Copy(bool, u32),
     /// Paste what was copied before it, or this if nothing was: the clipboard had it then.
     Paste(String),
+    /// Put in the kept draft. Until then it stays where it is seen.
+    Draft,
 }
 
 /// Text in place of a stretch beside the caret, which something still waits before.
@@ -379,8 +381,8 @@ pub struct RichDocument {
     /// The input element with the word that ended as the focus left it.
     left: Option<String>,
     /// The same, once the word is kept beside a document that is not edited here. Some
-    /// browsers tell of its end later.
-    late: Option<String>,
+    /// browsers tell of its end later. With it is all that was kept of it so far.
+    late: Option<(String, String)>,
     /// Answers since the caret was asked for, while many edits are on their way.
     unshown: u32,
 }
@@ -520,6 +522,12 @@ impl RichDocument {
 
     pub fn is_composing(&self) -> bool {
         self.reconciler.is_composing()
+    }
+
+    /// The engine can be asked something else. A question ends the picture of a word that is
+    /// not finished.
+    pub fn answers(&self) -> bool {
+        !self.suspended && !self.is_composing()
     }
 
     /// True while edits are on their way or the paragraph is being looked up.
@@ -1087,7 +1095,14 @@ impl RichDocument {
         while self.quiet() {
             let waits = matches!(
                 self.held.front(),
-                Some(Held::Move(..) | Held::Press(..) | Held::All | Held::Word(_) | Held::Copy(..))
+                Some(
+                    Held::Move(..)
+                        | Held::Press(..)
+                        | Held::All
+                        | Held::Word(_)
+                        | Held::Copy(..)
+                        | Held::Draft
+                )
             );
             if (waits && self.unacked > 0) || self.unacked >= MAX_AHEAD {
                 break;
@@ -1212,6 +1227,7 @@ impl RichDocument {
                 return step;
             }
             Held::Swap(swap) => return self.swap(swap),
+            Held::Draft => return self.insert_draft(),
             Held::Paste(own) => {
                 let text = self.clip.clone().unwrap_or(own);
                 if text.is_empty() {
@@ -2175,12 +2191,20 @@ impl RichDocument {
         if self.window.is_some() || self.is_composing() {
             return false;
         }
-        let more = self.late.as_deref().filter(|word| !word.is_empty());
-        let Some(more) = more.and_then(|word| value.strip_prefix(word)) else {
+        let Some((word, kept)) = &mut self.late else {
             return false;
         };
-        self.keep(more);
-        self.late = Some(value.to_owned());
+        if kept.starts_with(value) && value.starts_with(word.as_str()) {
+            return true;
+        }
+        let Some(more) = value.strip_prefix(kept.as_str()) else {
+            return false;
+        };
+        value.clone_into(kept);
+        // A space alone is nothing to ask about, once the word was dropped.
+        if self.draft.is_some() || !more.trim().is_empty() {
+            self.keep(more);
+        }
         true
     }
 
@@ -2894,7 +2918,8 @@ impl RichDocument {
     /// The document that was opened is not edited here after all. What was typed for it is
     /// put where it is seen.
     pub fn unopened(&mut self) -> Step {
-        self.late = self.left.take();
+        let word = self.left.take().filter(|word| !word.is_empty());
+        self.late = word.map(|word| (word.clone(), word));
         Step {
             // Who asked for the document says what became of it.
             notice: None,
@@ -2925,17 +2950,38 @@ impl RichDocument {
         Step::render()
     }
 
-    /// Apply the kept draft at the selection, as one edit, after the user confirmed.
-    pub fn apply_draft(&mut self, select: (u32, u32)) -> Step {
-        if self.is_composing() || !self.can_edit() || self.unacked > 0 || self.waits() {
-            return Step::default();
-        }
+    /// The caret is on its way to where was pressed, and the kept draft is not asked for yet.
+    pub fn draft_can_wait(&self) -> bool {
+        let press = |what: &Held| matches!(what, Held::Press(..));
+        !self.is_composing()
+            && !self.suspended
+            && !self.held.contains(&Held::Draft)
+            && (self.moving.as_ref().is_some_and(press) || self.held.iter().any(press))
+    }
+
+    fn insert_draft(&mut self) -> Step {
         let Some(draft) = self.draft.take() else {
-            return Step::default();
+            return Step::handled();
         };
-        self.adopt(select);
         self.break_run();
         self.again = true;
         self.insert(&draft)
+    }
+
+    /// Apply the kept draft at the selection, as one edit, after the user confirmed. Behind a
+    /// press it goes in where that brings the caret.
+    pub fn apply_draft(&mut self, select: (u32, u32)) -> Step {
+        if self.draft.is_some() && self.draft_can_wait() {
+            self.adopt(select);
+            return self.take(Held::Draft);
+        }
+        if self.is_composing() || !self.can_edit() || self.unacked > 0 || self.waits() {
+            return Step::default();
+        }
+        if self.draft.is_none() {
+            return Step::default();
+        }
+        self.adopt(select);
+        self.insert_draft()
     }
 }

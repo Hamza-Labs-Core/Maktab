@@ -64,26 +64,32 @@ for (const engine of [chromium, firefox, webkit]) {
         );
         await page.keyboard.insertText(text);
       };
+      // Both say "synced" with the words also while an edit of one of them, such as an undo,
+      // is still on its way to the other: the same text belongs to it.
       const matching = async (words) => {
-        for (const page of pages) {
-          await page.waitForFunction(
-            (words) => {
-              const text =
-                document.querySelector("#editorSurface")?.value ?? "";
-              return (
-                document.querySelector("#sharedStatus")?.dataset.state ===
-                  "synced" && words.every((word) => text.includes(word))
-              );
-            },
-            words,
-            { timeout: 18000 },
+        for (const end = Date.now() + 18000; ; ) {
+          const seen = await Promise.all(
+            pages.map((page) =>
+              page.evaluate(() => [
+                document.querySelector("#sharedStatus")?.dataset.state,
+                document.querySelector("#editorSurface")?.value ?? "",
+              ]),
+            ),
           );
+          const [[, text], [, other]] = seen;
+          const there = seen.every(
+            ([state, value]) =>
+              state === "synced" && words.every((word) => value.includes(word)),
+          );
+          if ((there && text === other) || Date.now() > end) {
+            assert.equal(other, text);
+            assert(there, "not synced with every word: " + JSON.stringify(seen));
+            for (const word of words)
+              assert.equal(text.split(word).length, 2, word);
+            return text;
+          }
+          await a.waitForTimeout(50);
         }
-        const text = await value(a);
-        assert.equal(await value(b), text);
-        for (const word of words)
-          assert.equal(text.split(word).length, 2, word);
-        return text;
       };
       for (const page of pages) {
         page.setDefaultTimeout(12000);

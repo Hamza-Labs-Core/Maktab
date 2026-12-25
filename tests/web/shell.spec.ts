@@ -348,12 +348,13 @@ it("gives what the launcher takes from its script short names, and changes nothi
   const name = "__wbg_now_0123456789abcdef";
   // It takes that function, a function of another name, a table and a memory. It calls the
   // first one at its start.
-  const module = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+  const taking = (other: string) => Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
     ...part(1, 1, 0x60, 0, 0),
-    ...part(2, 4, ...text("./m.js"), ...text(name), 0, 0, ...text("./m.js"), ...text("other"), 0, 0,
+    ...part(2, 4, ...text("./m.js"), ...text(name), 0, 0, ...text("./m.js"), ...text(other), 0, 0,
       ...text("./m.js"), ...text("table"), 1, 0x70, 1, 1, 2, ...text("./m.js"), ...text("memory"), 2, 0, 1),
     ...part(8, 0),
     ...part(0, ...text("producers"), 1, 2, 3)]);
+  const module = taking("other");
   const script = `/** A note. */
     const given = {
         /**
@@ -378,4 +379,10 @@ return given;
   // Names that do not fit stop the build.
   assert.throws(() => shorten(script.replace(name, "__wbg_now_ffffffffffffffff"), module), /does not take/);
   assert.throws(() => shorten("", module), /Not in the script/);
+  assert.throws(() => shorten(script, taking("_0")), /Taken already: _0/);
+  // So does a comment with a license, which would be gone without a word.
+  for (const note of ["/*! Some library */", "/**\n * @license MIT\n */", "/* Copyright 2026 Somebody */", "// (c) copyright Somebody",
+    "// SPDX-License-Identifier: MIT", "/** @preserve Some library */", "/* Licensed under the Apache License */"]) {
+    assert.throws(() => shorten(`${note}\n${script}`, module), /A license in the script/, note);
+  }
 });
