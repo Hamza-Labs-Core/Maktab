@@ -1462,7 +1462,7 @@ for (const engine of [chromium, firefox, webkit]) {
       ["shapeTextColor", () => paint(page, "shapeTextColor", "#a00020"), start, "#a00020"],
       ["shapeFill", () => paint(page, "shapeFill", "#fff0c0"), "#dae8fc", "#fff0c0"],
       ["shapeOutline", () => paint(page, "shapeOutline", "#0050c0"), "#6c8ebf", "#0050c0"],
-      ["shapeLineWidth", width("٤٫٢٥"), "1.5", "4.25"],
+      ["shapeLineWidth", width("٤٫٢٥"), "1", "4.25"],
     ]);
     // None, and a colour again.
     for (const [none, id] of [["shapeNoFill", "shapeFill"], ["shapeNoOutline", "shapeOutline"]] as const) {
@@ -1484,7 +1484,7 @@ for (const engine of [chromium, firefox, webkit]) {
     // A width begun for the shape stays with it when the connector is pressed.
     await typeWidth(page, "2");
     await page.locator(EDGE).first().click();
-    await holds(page, "shapeLineWidth", "1.5");
+    await holds(page, "shapeLineWidth", "1");
     await page.locator(SCENE.list).first().click();
     await holds(page, "shapeLineWidth", "2");
 
@@ -1492,7 +1492,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const line = await page.locator("#shapeOutline").inputValue();
     await all([
       ["shapeOutline", () => paint(page, "shapeOutline", "#108030"), line, "#108030"],
-      ["shapeLineWidth", width("3"), "1.5", "3"],
+      ["shapeLineWidth", width("3"), "1", "3"],
       ["shapeDashed", press("shapeDashed"), "false", "true"],
     ]);
     for (const id of ["shapeTextColor", "shapeFill", "shapeNoFill", "shapeNoOutline"]) {
