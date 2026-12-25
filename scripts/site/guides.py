@@ -530,6 +530,18 @@ def fetch(app: str, tree: str) -> dict[str, bytes]:
     return files
 
 
+def install(app: str, tree: str) -> None:
+    """Replace the copy of one guide. Nothing changes when the new one is broken."""
+    slug = app.lower()
+    files = fetch(app, tree)
+    Guide(slug, files)
+    shutil.rmtree(COPIES / slug, ignore_errors=True)
+    for path, data in files.items():
+        dest = COPIES / slug / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+
+
 def update(app: str, tag: str, old: dict | None, override: str | None) -> dict | None:
     """The record of one app after copying its guide, when it changed."""
     slug = app.lower()
@@ -544,19 +556,19 @@ def update(app: str, tag: str, old: dict | None, override: str | None) -> dict |
         commit = old["commit"]  # Other changes on main do not move the pin.
     if not old or old["tree"] != tree:
         try:
-            files = fetch(app, tree)
-            Guide(slug, files)
+            install(app, tree)
         except (GuideError, UnicodeDecodeError) as e:
             # One bad page must not hold back the download links or the other guides.
             print(f"::warning::{app} {ref}: keeping the previous guide. {e}")
             return old
-        shutil.rmtree(COPIES / slug, ignore_errors=True)
-        for path, data in files.items():
-            dest = COPIES / slug / path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
     print(app, ref, commit[:8])
     return {"ref": ref, "commit": commit, "tree": tree} | ({} if ref == tag else {"after": tag})
+
+
+def save_record(entries: dict[str, dict]) -> None:
+    RECORD.parent.mkdir(exist_ok=True)
+    RECORD.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8", newline="\n")
+    load.cache_clear()
 
 
 def refresh(overrides: dict[str, str]) -> None:
@@ -565,10 +577,7 @@ def refresh(overrides: dict[str, str]) -> None:
     old = record() if RECORD.exists() else {}
     with ThreadPoolExecutor(3) as pool:
         entries = dict(zip(APPS, pool.map(lambda app: update(app, tags[app], old.get(app.lower()), overrides.get(app)), APPS)))
-    entries = {app.lower(): entry for app, entry in entries.items() if entry}
-    RECORD.parent.mkdir(exist_ok=True)
-    RECORD.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8", newline="\n")
-    load.cache_clear()
+    save_record({app.lower(): entry for app, entry in entries.items() if entry})
 
 
 # --- Pages --------------------------------------------------------------------

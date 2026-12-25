@@ -7,7 +7,7 @@ Run `python scripts/site/apps.py` after changing copy, CSS, JS, screenshots, or 
 - `website/` (`maktab.hamzalabs.dev`):
   - `/` (`website/index.html`) — main suite page
   - `/web/` (`website/web/index.html`) — Maktab on the web (in development)
-  - `/downloads/` (`website/downloads/index.html`) — all apps, systems, sizes, versions, SHA-256 verification, and automatic `Maktab Setup` banner when `setupRepo` is set
+  - `/downloads/` (`website/downloads/index.html`) — all apps, systems, sizes, versions, the SHA-256 of every file, and `Maktab Setup`
   - `/help/` (`website/help/index.html`) — common questions and keyboard shortcuts
   - `/bareed/` (`website/bareed/index.html`) — Bareed overview linking onward to `bareed.hamzalabs.dev`
 - `sites/<app>/` (`nosos`, `jadawel`, `shara2e7`, `rosoom`, `wathaeq`):
@@ -17,6 +17,18 @@ Run `python scripts/site/apps.py` after changing copy, CSS, JS, screenshots, or 
   - `/guide/` and `/ar/guide/` — the app's user guide, one page per file, with its own search
   - `/404.html` and `/ar/404.html` — shown for an address that does not exist
 - `sites/bareed/` — only the guide. `bareed.hamzalabs.dev` itself is published from Bareed's repository; this Worker has routes for `/guide` and `/ar/guide` there, which run before it.
+
+## Newest releases
+
+The live sites follow the newest releases by themselves. No commit is needed.
+
+- `.github/workflows/website.yml` runs every hour, on a push to `main` that changes `website/` or `sites/`, and by hand. It runs `scripts/site/publish.py`, which reads the newest release of each app and of Maktab Setup, builds the sites, and publishes only the sites that changed. By hand, it publishes all of them.
+- A release counts when it is published, is not a draft or a pre-release, has every file, every file answers, and every checksum agrees with `SHA256SUMS` or `release.json` and with GitHub. Otherwise the sites keep the version they have, and the run fails after publishing the rest, so that someone looks.
+- A site never goes back to an older version. Each site publishes `state.json` (`/guide/assets/state.json` for Bareed) with the versions it has. It is never committed.
+- The guide of the new version comes along. A guide that breaks a check stays behind; the downloads do not wait for it.
+- `website/downloads.json` in the repository is what a build starts from. The downloads workflow refreshes it every 6 hours in a pull request.
+- Pictures and descriptions of features do not change by themselves. A person updates them in a pull request.
+- Test these rules: `python scripts/site/test_publish.py`
 
 ## User guides
 

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from PIL import Image
 
-from downloads import DATA, SITE
+from downloads import DATA, SITE, SYSTEMS
 import guides
 from pictures import PICTURES
 
@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 IMG_SRC = HERE / "img"
 SITES_DIR = REPO / "sites"
+STATE = "state.json"  # Written by publish.py. It is on the live sites, never in the repository.
 
 MEASUREMENTS = json.loads((HERE / "measurements.json").read_text(encoding="utf-8"))
 ARTWORK_3D = json.loads((HERE / "artwork3d.json").read_text(encoding="utf-8"))
@@ -909,6 +910,7 @@ APP_PAGES = [
             ("هل يفتح «نصوص» ملفات DOCX وODT دون اتصال؟", "Does Nosos open DOCX and ODT offline?", "نعم، تفتح ملفاتك المحلية وتعدّلها وتحفظها دون حساب ودون اتصال.", "Yes. Local files open, edit, and save offline without an account."),
             ("هل يحفظ تصدير Markdown أو HTML شكل الصفحة؟", "Do Markdown and HTML exports keep page layout?", "لا، هذه الصيغ تستخرج النص وحده. للاحتفاظ بتنسيق المستند كاملًا احفظه بصيغة DOCX.", "No, they export text only. Save as DOCX to keep formatting and tables."),
             ("هل أفقد تغييراتي إذا أغلقت النافذة قبل الحفظ؟", "What if I close the window without saving?", "يسألك «نصوص» أولًا: حفظ أو متابعة التحرير أو تجاهل التغييرات. وإذا اخترت الحفظ، فلا تُغلق النافذة إلا بعد نجاحه. وإن تعذّر الحفظ أو ألغيته، عدت إلى مستندك وفيه كل تغييراتك.", "Nosos asks first: Save, Keep editing, or Discard changes. If you choose Save, the window closes only after the file is saved. If saving fails or you cancel it, you are back in your document with all your changes."),
+            ("ماذا يحدث لعملي إذا انطفأ الجهاز قبل الحفظ؟", "What if the computer stops before I save?", "يحتفظ «نصوص» بنسخة مما لم تحفظه، وينشئها فورًا أيضًا عند إيقاف تشغيل الجهاز أو إعادة تشغيله أو تسجيل الخروج. وعند تشغيله في المرة التالية يعرضها عليك: استعادة أو لاحقًا أو حذف النسخة. ويبقى ملفك كما هو حتى تحفظ. وإذا انقطعت الكهرباء فجأة، فقد يضيع عمل الثواني الأخيرة.", "Nosos keeps a copy of what is not saved, and makes one at once when you shut down, restart, or sign out. The next time you start it, it offers the copy: Restore, Later, or Delete the copy. Your file stays as it is until you save. After a power cut, the work of the last few seconds can be missing."),
             ("كيف أبدّل بين الصفحة الداكنة والصفحة البيضاء؟", "Can I switch between a dark page and a white page?", "في المظهر الداكن يوجد زر «صفحة بيضاء» في الشريط العلوي للتبديل بنقرة واحدة.", "In dark mode, use the White page button in the title bar to switch with one click."),
         ],
     },
@@ -941,6 +943,9 @@ APP_PAGES = [
             {"h_ar": "اكتب الأرقام والتواريخ كما اعتدت", "h_en": "Type numbers and dates your way", "p_ar": "تدخل 5% والأرقام العربية في المجموع. وإذا كانت منطقة جهازك تكتب الواحد والنصف هكذا 1,5 فاكتبه كذلك. ويصير 31/12/2026 تاريخًا بترتيب منطقتك. وتبقى 30:00 ثلاثين ساعة.", "p_en": "5% and Arabic digits count in sums. If your computer's region writes 1,5 for one and a half, type it that way. 31/12/2026 becomes a date in the order of your region, and 30:00 stays 30 hours."},
             {"h_ar": "لوّن الخلايا وانسخ تنسيقها", "h_en": "Color cells and copy their look", "p_ar": "ميّز القيم والتواريخ والمكرر بقواعد من صنعك، أو استخدم تدرّجات لونية وأشرطة بيانات وأيقونات، وتعرض المعاينة النتيجة قبل تطبيقها. وينقل «نسخ التنسيق» أو Ctrl+Shift+C تنسيق الخلايا إلى غيرها، وتبقى القيم والصيغ كما هي.", "p_en": "Mark values, dates, or duplicates with your own rules, or use color scales, data bars, and icons. A preview shows the result before you apply it. Copy formatting, or Ctrl+Shift+C, takes the look of cells to others. Their values and formulas stay."},
             {"h_ar": "انتقل إلى الخلايا وحدّد ما تريد منها", "h_en": "Go to cells and select the ones you need", "p_ar": "اضغط Ctrl+G واكتب خلية أو نطاقًا أو اسمًا أو جدولًا أو ورقة. واضغط Ctrl وانقر أو اسحب لتحديد عدة نطاقات. واضغط Ctrl+K واكتب «تحديد خاص» لتحديد كل الخلايا الفارغة أو الصيغ أو الأخطاء. ويحدد Alt+; الخلايا الظاهرة فقط، فتنسخها دون الصفوف المخفية.", "p_en": "Press Ctrl+G and type a cell, an area, a name, a table, or a sheet. Hold Ctrl and click or drag to select several areas. Press Ctrl+K and type “special” to select all blank cells, formulas, or errors. Alt+; selects only the visible cells, so you can copy them without the hidden rows."},
+            {"h_ar": "اكتب الصيغ بمساعدة", "h_en": "Get help while you type a formula", "p_ar": "اكتب =su واختر من قائمة الدوال. وتعرض بطاقة ما تحتاج إليه الدالة بالعربية أو الإنجليزية، وتحيط إطارات ملوّنة بخلايا الصيغة. ويجمع «جمع تلقائي» أو Alt+= عمودًا أو صفًا، أو عدة أعمدة معًا.", "p_en": "Type =su and choose from a list of functions. A card shows what the function needs, in English or Arabic, and the cells of the formula get colored frames. AutoSum, or Alt+=, adds up a column or a row, or several columns at once."},
+            {"h_ar": "اعرض الصفوف التي تهمك فقط", "h_en": "Show only the rows you need", "p_ar": "صفِّ العمود بشرط أو شرطين، أو بأكبر الأرقام، أو بفترة مثل الشهر الماضي، أو بلون الخلايا. ولا يتأثر البحث في القيم بالتشكيل ولا بأشكال الألف. وتستطيع تغيير هذه التصفيات في ملفات Excel أيضًا.", "p_en": "Filter a column by one or two conditions, by the largest numbers, by a period such as last month, or by the color of the cells. A search in the values ignores Arabic marks and the forms of alef. You can change such filters in files from Excel too."},
+            {"h_ar": "غيّر المخططات في مكانها", "h_en": "Change charts where they are", "p_ar": "اسحب المخطط لتنقله أو حافته لتغيّر حجمه. وافتح إعداداته لتغيّر نوعه وعنوانه وبياناته وألوانه ومحاوره. وفي بعض الأنواع، كالنقاط والحلقي، لا يتغيّر إلا العنوان ووسيلة الإيضاح.", "p_en": "Drag a chart to move it, or its edge to resize it. Open its settings to change the type, title, data, colors, and axes. In a few kinds, such as points and doughnuts, only the title and the legend can be changed."},
         ],
         "splits": [
             {
@@ -969,6 +974,8 @@ APP_PAGES = [
             ("الحفظ", "Save", "يحفظ نسخة XLSX على جهازك.", "Saves XLSX copies on your device."),
             ("التصدير", "Export", "يصدّر قيم الورقة الحالية بصيغتي CSV وTSV.", "Exports the active sheet's values as CSV or TSV."),
             ("الدوال", "Functions", "ترتيب النتائج والانحراف المعياري والاتجاهات، وتقسيم النصوص وتنظيفها، وغيرها. وكلها في الدليل.", "Ranks, spread, and trends, splitting and cleaning text, and more. The guide lists them all."),
+            ("القوائم والقواعد", "Lists and rules", "اختر القيمة من قائمة الخلية. وتعمل قواعد التحقق من صحة البيانات التي في ملفك، وتستطيع إنشاء قواعدك.", "Pick a value from the list of a cell. The data validation rules in your file apply, and you can make your own."),
+            ("الصور", "Pictures", "تظهر صور المصنّف في مكانها وبحجمها، وتُطبع أيضًا.", "The pictures of a workbook show in their place and size, and print too."),
             ("الطباعة", "Printing", "اضغط Ctrl+P لتطبع هذه الورقة أو الخلايا المحددة أو كل الأوراق، أو لتحفظها بصيغة PDF.", "Press Ctrl+P to print this sheet, the selected cells, or every sheet, or to save them as a PDF."),
             ("التقويم", "Calendar", "تواريخ ميلادية وتقويم أم القرى الهجري.", "Gregorian and Umm al-Qura Hijri date formats."),
         ],
@@ -990,6 +997,7 @@ APP_PAGES = [
             ("هل يمكن الجمع بين ورقة عربية من اليمين وأخرى إنجليزية من اليسار؟", "Can I mix an RTL sheet and an LTR sheet in one file?", "نعم، لكل ورقة اتجاهها المستقل حتى لو كانت قوائم التطبيق بالإنجليزية.", "Yes. Each worksheet keeps its own direction regardless of menu language."),
             ("هل يعمل تقويم أم القرى دون اتصال؟", "Do Umm al-Qura dates work offline?", "نعم، التقويم مدمج داخل التطبيق ويعمل محليًا دون إنترنت.", "Yes. Umm al-Qura formatting is built in and works offline."),
             ("هل أفقد تغييراتي إذا أغلقت النافذة قبل الحفظ؟", "What if I close the window without saving?", "يسألك «جداول» أولًا: حفظ أو متابعة التحرير أو تجاهل التغييرات. وإذا اخترت الحفظ، فلا تُغلق النافذة إلا بعد نجاحه. وإن تعذّر الحفظ أو ألغيته، عدت إلى مصنّفك وفيه كل تغييراتك.", "Jadawel asks first: Save, Keep editing, or Discard changes. If you choose Save, the window closes only after the file is saved. If saving fails or you cancel it, you are back in your workbook with all your changes."),
+            ("ماذا يحدث لعملي إذا انطفأ الجهاز قبل الحفظ؟", "What if the computer stops before I save?", "يحتفظ «جداول» بنسخة مما لم تحفظه، وينشئها فورًا أيضًا عند إيقاف تشغيل الجهاز أو إعادة تشغيله أو تسجيل الخروج. وعند تشغيله في المرة التالية يعرضها عليك: استعادة أو لاحقًا أو حذف النسخة. ويبقى ملفك كما هو حتى تحفظ. وإذا انقطعت الكهرباء فجأة، فقد يضيع عمل الثواني الأخيرة.", "Jadawel keeps a copy of what is not saved, and makes one at once when you shut down, restart, or sign out. The next time you start it, it offers the copy: Restore, Later, or Delete the copy. Your file stays as it is until you save. After a power cut, the work of the last few seconds can be missing."),
             ("ما الذي يُحفظ في ملف CSV؟", "What does CSV export save?", "يحفظ قيم الورقة النشطة وحدها. للاحتفاظ بالصيغ والتنسيق وكل الأوراق احفظ بصيغة XLSX.", "Only the active sheet's values. Save as XLSX to keep all sheets, formulas, and styling."),
         ],
     },
@@ -1107,6 +1115,7 @@ APP_PAGES = [
         "faqs": [
             ("ماذا يحدث عند فتح ملف ODP؟", "What happens when I open an ODP file?", "تُستورد شرائح ODP على هيئة صور في وضع التحرير لتتمكّن من عرضها وتقديمها وحفظها ضمن PPTX.", "ODP slides import as pictures in edit mode so you can still view, present, and save them inside a PPTX deck."),
             ("هل أفقد تغييراتي إذا أغلقت النافذة قبل الحفظ؟", "What if I close the window without saving?", "يسألك «شرائح» أولًا: حفظ أو متابعة التحرير أو تجاهل التغييرات. وإذا اخترت الحفظ، فلا تُغلق النافذة إلا بعد نجاحه. وإن تعذّر الحفظ أو ألغيته، عدت إلى عرضك وفيه كل تغييراتك.", "Shara2e7 asks first: Save, Keep editing, or Discard changes. If you choose Save, the window closes only after the file is saved. If saving fails or you cancel it, you are back in your presentation with all your changes."),
+            ("ماذا يحدث لعملي إذا انطفأ الجهاز قبل الحفظ؟", "What if the computer stops before I save?", "يحتفظ «شرائح» بنسخة مما لم تحفظه، وينشئها فورًا أيضًا عند إيقاف تشغيل الجهاز أو إعادة تشغيله أو تسجيل الخروج. وعند تشغيله في المرة التالية يعرضها عليك: استعادة أو لاحقًا أو حذف النسخة. ويبقى ملفك كما هو حتى تحفظ. وإذا انقطعت الكهرباء فجأة، فقد يضيع عمل الثواني الأخيرة.", "Shara2e7 keeps a copy of what is not saved, and makes one at once when you shut down, restart, or sign out. The next time you start it, it offers the copy: Restore, Later, or Delete the copy. Your file stays as it is until you save. After a power cut, the work of the last few seconds can be missing."),
             ("هل تظهر ملاحظات المتحدث للجمهور؟", "Can the audience see my speaker notes?", "لا، تبقى الملاحظات في نافذتك وحدك بينما يرى الجمهور الشريحة فقط.", "No. Notes stay on your screen while the audience window shows only the slide."),
             ("هل يتخطّى العرض الشرائح المخفية؟", "Are hidden slides skipped during a presentation?", "نعم، أي شريحة تخفيها في قائمة الشرائح تُتخطّى تلقائيًا عند بدء العرض.", "Yes. Any slide marked hidden is skipped automatically when presenting."),
         ],
@@ -1180,7 +1189,7 @@ APP_PAGES = [
                 "p_ar": "افتح ملف <bdi dir=\"ltr\">.vsdx</bdi>، فترى أشكاله وموصلاته وصوره ونصوصه في أماكنها. يُفتح للعرض فقط: لا يمكنك تعديله، ولا يتغير الملف.",
                 "p_en": "Open a .vsdx file and see its shapes, connectors, pictures, and text where the file puts them. It opens for viewing only: you cannot edit it, and the file is not changed.",
                 "bullets": [
-                    ("تظهر ألوان السمة والتدرّجات والخطوط المتقطّعة، ورؤوس أسهم قريبة من شكلها في Visio.", "Theme colors, gradients, and dashed lines are shown, with arrowheads close to those of Visio."),
+                    ("تظهر ألوان السمة والتدرّجات والنقوش وظلال الأشكال، وتحتفظ الكلمات في الشكل الواحد بحجمها ولونها ونمطها.", "Theme colors, gradients, patterns, and the shadows of shapes are shown, and words in one shape keep their own size, color, and style."),
                     ("على الصفحة الداكنة تصبح الأشكال البيضاء داكنة ونصوصها فاتحة، وتبقى الألوان الأخرى كما هي. ولترى الألوان الحقيقية اختر «صفحة بيضاء».", "On the dark page, white shapes turn dark and their text light. Other colors stay. Choose White page to see the real ones."),
                     ("إذا تعذّر عرض شيء ذكره شريط الحالة.", "The status bar names what cannot be shown."),
                 ],
@@ -1196,12 +1205,15 @@ APP_PAGES = [
         "more_h_ar": "الأشكال والوصلات والمسارات",
         "more_h_en": "Shapes, connectors, and lanes",
         "cards": [
+            {"h_ar": "اسحب الأشكال إلى الرسم", "h_en": "Drag shapes onto the drawing", "p_ar": "اسحب أي شكل من لوحة المكتبة، أو أي رمز سحابة، فتراه بحجمه الحقيقي في المكان الذي سيوضع فيه، مع خطوط المحاذاة. أفلته ثم اكتب تسميته مباشرة. وما زالت النقرة تضيفه أيضًا.", "p_en": "Drag any shape from the library pane, or any cloud icon. You see it at its real size where it will land, with guides to line it up. Let go, then type its label. A click still adds it too."},
             {"h_ar": "ارسم المخطط نقرة بعد نقرة", "h_en": "Draw a flow click by click", "p_ar": "انقر على سهم بجانب الشكل المحدد، فيظهر الشكل التالي موصولًا به لتتابع منه. ومن لوحة المفاتيح اضغط Ctrl مع أحد الأسهم.", "p_en": "Click an arrow beside the selected shape, and the next shape appears already connected, so you go on from there. From the keyboard, press Ctrl and an arrow key."},
             {"h_ar": "اقفل الأشكال أو أخفها أو اطوها", "h_en": "Lock, hide, and fold shapes", "p_ar": "اقفل ما لا تريد تغييره، وأخفِ ما لا تحتاج إليه الآن، واطوِ الحاوية ثم وسّعها من علامة + بجانب اسمها. وملفات draw.io التي فيها أشكال كهذه تُفتح للتعديل، ويعرضها draw.io على حالها بعد الحفظ.", "p_en": "Lock what should stay as it is, hide what you do not need now, and fold a container, then unfold it with the + beside its name. Files from draw.io with such shapes open for editing, and draw.io shows them the same way after you save."},
             {"h_ar": "أضف رموز السحابة", "h_en": "Put cloud icons in your diagram", "p_ar": "اختر «السحابة» في لوحة المكتبة، وابحث في رموز Kubernetes وAWS وAzure وGoogle Cloud وMicrosoft وOracle وCisco. وللحصول على المجموعة الرسمية لمزوّد، وافق على شروطه وحمّلها من «رسوم»، أو استخدم ملفًا موجودًا على جهازك.", "p_en": "Choose Cloud in the library pane and search the icons of Kubernetes, AWS, Azure, Google Cloud, Microsoft, Oracle, and Cisco. To get the official set of a provider, agree to its terms and download it from Rosoom, or use a file you already have."},
-            {"h_ar": "اكتب على الشكل وانسخ نمطه", "h_en": "Write on a shape and copy its style", "p_ar": "انقر على الشكل نقرًا مزدوجًا أو اضغط F2 واكتب. وحدد بعض الكلمات لتجعلها عريضة أو ملوّنة أو رابطًا، ورتّب الأسطر بتعداد نقطي أو أرقام. وينسخ Ctrl+Shift+C نمط الشكل أو الموصل، ويعطيه Ctrl+Shift+V لغيره، ويبقى نص كل منها.", "p_en": "Double-click the shape or press F2, and type. Select some of the words to make them bold, colored, or a link, and give the rows bullets or numbers. Ctrl+Shift+C copies the style of a shape or connector, and Ctrl+Shift+V gives it to others. Their text stays."},
+            {"h_ar": "اكتب على الشكل نفسه", "h_en": "Write right on a shape", "p_ar": "انقر على الشكل نقرًا مزدوجًا أو اضغط F2 واكتب. وحدد بعض الكلمات لتجعلها عريضة أو ملوّنة أو رابطًا، ورتّب الأسطر بتعداد نقطي أو أرقام. ويبقى تنسيق الكلمات التي لا تغيّرها.", "p_en": "Double-click the shape or press F2, and type. Select some of the words to make them bold, colored, or a link, and give the rows bullets or numbers. Words you do not change keep their formatting."},
             {"h_ar": "المسارات ومخططات التسلسل والأصناف", "h_en": "Lanes, sequence, and class diagrams", "p_ar": "أضف مسارات أفقية أو رأسية، وأفلت الخطوة على مسارها فتتحرك معه. وكما في draw.io، تبقى الرسائل أفقية عندما تحرّك خط الحياة، ويحتفظ الصنف بالخطوط بين اسمه وحقوله ودواله عندما تعدّل صفوفه.", "p_en": "Add horizontal or vertical lanes. Drop a step on its lane and it moves with it. As in draw.io, messages stay level when you move a lifeline, and a class keeps the lines between its name, fields, and methods when you edit its rows."},
             {"h_ar": "احفظ البيانات مع الأشكال", "h_en": "Keep data with your shapes", "p_ar": "اضغط Ctrl+M لتعطي الشكل أو الموصل أو الصفحة أو الملف أسماء وقيمًا، ويعرض draw.io البيانات نفسها. واكتب <bdi dir=\"rtl\">%المالك%</bdi> في التسمية وفعّل «إظهار القيم في التسمية»، فتظهر القيمة مكانه.", "p_en": "Press Ctrl+M to give a shape, a connector, the page, or the file names and values. draw.io shows the same data. Write %owner% in a label and turn on Show values in the label, and the label shows the value."},
+            {"h_ar": "انقل النمط بالفرشاة", "h_en": "Paint a style onto other shapes", "p_ar": "انقر الفرشاة بجانب «النمط»، ثم انقر الشكل أو الموصل الذي تريد أن يأخذ نمط المحدد. وانقرها مرتين لتتابع حتى تضغط Esc. ويبقى نص كل شكل. والنمط الذي تنسخه بـ Ctrl+Shift+C يُلصق في نوافذ «رسوم» الأخرى أيضًا.", "p_en": "Click the brush beside Style, then click the shape or connector that should look like the selected one. Double-click the brush to go on until you press Esc. Each shape keeps its text. A style you copy with Ctrl+Shift+C can be pasted in other Rosoom windows too."},
+            {"h_ar": "ابحث عن شكل في كل الصفحات", "h_en": "Find a shape on any page", "p_ar": "اضغط Ctrl+F واكتب كلمات من التسمية أو من البيانات. يبحث «رسوم» في كل الصفحات، وينقلك Enter إلى النتيجة ويحددها. وفي رسم Visio يبحث في نصوص الصفحات.", "p_en": "Press Ctrl+F and write a few words of a label or of the data. Rosoom searches all pages, and Enter goes to the result and selects it. In a Visio drawing it finds the text on the pages."},
         ],
         "fmt_h_ar": "ما يفتحه «رسوم» وما يحفظه",
         "fmt_h_en": "What Rosoom opens and saves",
@@ -1215,7 +1227,7 @@ APP_PAGES = [
         "limits": [
             ("التصدير لصفحة واحدة", "Single-page export", "التصدير بصيغة SVG أو PNG يحفظ صفحة واحدة في كل مرة. للاحتفاظ بكل الصفحات احفظ بصيغة .drawio.", "Export saves one page at a time as SVG or PNG. Save as .drawio to keep all pages."),
             ("الإعدادات والدليل", "Settings and help", "يبدأ «رسوم» بلغة جهازك ومظهره، وتغيّرهما من الإعدادات. ويفتح F1 دليل الاستخدام حتى دون إنترنت.", "Rosoom starts in the language and theme of your computer, and you change both in Settings. F1 opens the user guide, even offline."),
-            ("أبسط مما في Visio", "Simpler than in Visio", "يظهر التهشير بلون واحد، ويظهر التدرّج المربّع دائريًا، ولا تظهر الظلال والتأثيرات الأخرى، ولا يأخذ النص خطه من السمة.", "Hatch patterns have one color, square gradients look round, shadows and other effects are not shown, and text does not take its font from the theme."),
+            ("أبسط مما في Visio", "Simpler than in Visio", "تظهر التدرّجات المربّعة وبعض رؤوس الأسهم أبسط مما في Visio، ويظهر الظل المائل خلف الشكل مباشرة. ولا يظهر التعداد النقطي ولا المسافات البادئة، ولا صور EMF وWMF.", "Square gradients and some arrowheads look simpler than in Visio, and a shadow that leans shows straight behind the shape. Bullets, indents, and EMF or WMF pictures are not shown."),
             ("الأشكال الخاصة", "Specialized shape libraries", "يدعم التطبيق الأشكال القياسية في draw.io؛ قد تُبسّط بعض مكتبات الأشكال الخاصة عند الفتح.", "Rosoom supports standard draw.io shapes. Some third-party shapes may appear simplified."),
         ],
         "shortcuts": [
@@ -1230,6 +1242,7 @@ APP_PAGES = [
             ("هل يحفظ «رسوم» كل صفحات المخطط؟", "Does Rosoom save every page in a multi-page diagram?", "نعم عند الحفظ بصيغة .drawio. أما التصدير إلى SVG أو PNG فيحفظ الصفحة الحالية فقط.", "Yes when saving as .drawio. SVG and PNG export one page at a time."),
             ("هل أستطيع فتح ملفاتي من draw.io؟", "Can I open files made in draw.io?", "نعم، يفتح التطبيق ملفات .drawio ذات الأشكال المدعومة محليًا على جهازك دون اتصال.", "Yes. Supported .drawio diagrams open locally offline."),
             ("هل أفقد تغييراتي إذا أغلقت النافذة قبل الحفظ؟", "What if I close the window without saving?", "يسألك «رسوم» أولًا: حفظ أو متابعة التحرير أو تجاهل التغييرات. وإذا اخترت الحفظ، فلا تُغلق النافذة إلا بعد نجاحه. وإن تعذّر الحفظ أو ألغيته، عدت إلى مخططك وفيه كل تغييراتك.", "Rosoom asks first: Save, Keep editing, or Discard changes. If you choose Save, the window closes only after the file is saved. If saving fails or you cancel it, you are back in your diagram with all your changes."),
+            ("ماذا يحدث لعملي إذا انطفأ الجهاز قبل الحفظ؟", "What if the computer stops before I save?", "يحتفظ «رسوم» بنسخة مما لم تحفظه، وينشئها فورًا أيضًا عند إيقاف تشغيل الجهاز أو إعادة تشغيله أو تسجيل الخروج. وعند تشغيله في المرة التالية يعرضها عليك: استعادة أو لاحقًا أو حذف النسخة. ويبقى ملفك كما هو حتى تحفظ. وإذا انقطعت الكهرباء فجأة، فقد يضيع عمل الثواني الأخيرة.", "Rosoom keeps a copy of what is not saved, and makes one at once when you shut down, restart, or sign out. The next time you start it, it offers the copy: Restore, Later, or Delete the copy. Your file stays as it is until you save. After a power cut, the work of the last few seconds can be missing."),
             ("كيف أرسم مخطط قرار؟", "How do I draw a flowchart?", "اضغط R لإضافة مستطيل، وD لإضافة مُعيّن قرار، وC لتوصيلهما.", "Press R for a rectangle, D for a decision diamond, and C to connect them."),
         ],
     },
@@ -1257,7 +1270,7 @@ APP_PAGES = [
         "more_h_en": "Files, outlines, and pages",
         "cards": [
             {"h_ar": "أنشئ نسخة أصغر من الملف", "h_en": "Make a smaller copy of a file", "p_ar": "أرسل الملف بحجم أصغر أو وفّر المساحة. تُحفظ النسخة في ملف جديد تقل فيه دقة الصور ويبقى النص كما هو، إلا في الصفحات الممسوحة ضوئيًا لأن النص فيها جزء من الصورة. ويعرض «وثائق» الحجمين.", "p_en": "Send a smaller file, or save room. The copy is a new file: photos get less detail, and text stays as it is, except on scanned pages, where it is part of the picture. Wathaeq shows both sizes."},
-            {"h_ar": "عُد إلى ملفاتك وتغييراتك", "h_en": "Get back to your files and changes", "p_ar": "عندما لا يكون أي ملف مفتوحًا، تجد آخر ملفاتك وتثبّت منها ما تحتاج إليه كثيرًا. ويجدها Ctrl+K أيضًا. وإذا توقف «وثائق» أو الجهاز قبل أن تحفظ، عرض عليك استعادة تغييراتك عند فتحه من جديد. ويبقى كل ذلك على جهازك.", "p_en": "With no file open, you see the files you opened last and can pin the ones you need often. Ctrl+K finds them too. If Wathaeq or the computer stops before you save, it offers to bring your changes back the next time you open it. All of this stays on your computer."},
+            {"h_ar": "عُد إلى ملفاتك وتغييراتك", "h_en": "Get back to your files and changes", "p_ar": "عندما لا يكون أي ملف مفتوحًا، تجد آخر ملفاتك وتثبّت منها ما تحتاج إليه كثيرًا. ويجدها Ctrl+K أيضًا. وإذا توقف «وثائق» أو أُوقف تشغيل الجهاز قبل أن تحفظ، عرض عليك استعادة تغييراتك عند فتحه من جديد. ويبقى كل ذلك على جهازك.", "p_en": "With no file open, you see the files you opened last and can pin the ones you need often. Ctrl+K finds them too. If Wathaeq stops or the computer shuts down before you save, it offers to bring your changes back the next time you open it. All of this stays on your computer."},
             {"h_ar": "انتقل إلى الصفحة وعدّل الفهرس", "h_en": "Go to a page and change the outline", "p_ar": "اضغط Ctrl+G واكتب رقم الصفحة أو تسميتها، مثل iv، ويعيدك Alt مع السهم الأيسر إلى موضعك. وأضف عناوين إلى الفهرس، أو أعد تسميتها أو انقلها أو احذفها.", "p_en": "Press Ctrl+G and type the page number, or a page label such as iv. Alt and the left arrow take you back. Add titles to the outline, and rename, move, or delete them."},
             {"h_ar": "احفظ الملفات المرفقة داخل PDF", "h_en": "Save the files inside a PDF", "p_ar": "اضغط Ctrl+K وشغّل «الملفات المرفقة»، ثم احفظ واحدًا منها أو كلها. يسألك «وثائق» قبل حفظ ملف يمكن أن يشغّل شيئًا، ولا يفتح هذه الملفات أبدًا.", "p_en": "Press Ctrl+K and run Attached files, then save one of them or all. Wathaeq asks before it saves a file that can run something, and it never opens these files."},
             {"h_ar": "اقرأ الصفحات بقارئ الشاشة", "h_en": "Read pages with a screen reader", "p_ar": "يقرأ قارئ الشاشة الصفحة سطرًا سطرًا، وتصل إلى روابطها بمفتاح Tab. فُحص ذلك على Windows مع NVDA.", "p_en": "A screen reader reads the page line by line, and Tab takes you to its links. This was checked on Windows with NVDA."},
@@ -1352,6 +1365,7 @@ APP_PAGES = [
         "supported": [
             ("الفتح", "Open", "ملفات PDF على جهازك دون اتصال.", "Local PDF files offline."),
             ("الحفظ", "Save", "يكتب نسخة PDF مستقلة بعد التنظيم أو التدوير أو الحجب أو إضافة علامة مائية.", "Writes a separate PDF copy after organizing, rotating, watermarking, or blacking out."),
+            ("الطباعة", "Printing", "اضغط Ctrl+P لترى الصفحات قبل طباعتها أو حفظها بصيغة PDF. وضع حتى 16 صفحة على وجه الورقة، أو اطبع كتيّبًا، ويُجلَّد المستند العربي ذو النص من اليمين.", "Press Ctrl+P to see the pages before you print them or save them as a PDF. Put up to 16 pages on one side of the paper, or print a booklet. An Arabic document with text is bound on the right."),
             ("البحث", "Search", "بحث بالعربية والإنجليزية داخل النص القابل للتحديد.", "Arabic and English search across selectable text."),
         ],
         "limits": [
@@ -1404,6 +1418,8 @@ APP_PAGES = [
             {"h_ar": "تقويم بخمس طرق عرض وتاريخ هجري", "h_en": "Five calendar views with Hijri dates", "p_ar": "اليوم وأسبوع العمل والأسبوع والشهر وجدول الأعمال، مع خيار تقويم أم القرى والمناوبات التي تتجاوز منتصف الليل.", "p_en": "Day, Work week, Week, Month, and Agenda views, optional Umm al-Qura dates, and shifts crossing midnight."},
             {"h_ar": "توقيع للرسائل الجديدة وآخر للردود", "h_en": "One signature for new mail, another for replies", "p_ar": "أنشئ عدة توقيعات لكل حساب بتنسيق وصور، وغيّر التوقيع أو أزله أثناء كتابة الرسالة.", "p_en": "Keep several signatures for each account, with formatting and pictures, and change or remove one while you write."},
             {"h_ar": "أجب عن الدعوات وادعُ غيرك", "h_en": "Answer invitations and invite people", "p_ar": "اقبل الدعوة أو ارفضها أو اقترح وقتًا آخر من Gmail وIMAP وProton أيضًا. وترى فوق الرسالة الوقت عندك وعند المنظّم، وما في تقويمك عندئذ. وادعُ غيرك إلى اجتماعاتك، فتُحسب إجاباتهم في الموعد.", "p_en": "Accept, decline, or propose another time, from Gmail, IMAP, and Proton too. Above the message you see the time where you are and where the organizer is, and what else is in your calendar then. Invite people to your own meetings, and their answers are counted on the event."},
+            {"h_ar": "ابحث داخل المرفقات", "h_en": "Search inside attachments", "p_ar": "يجد البحث الكلمات داخل ملفات Word وExcel وPowerPoint وPDF وغيرها، ويعرض اسم الملف والكلمات المحيطة بها. تُقرأ الملفات على جهازك، ويُحفظ نصها مشفّرًا مع بريدك. ولا تُقرأ الصور ولا الصفحات الممسوحة ضوئيًا.", "p_en": "Search finds words in Word, Excel, PowerPoint, PDF, and other files, and shows the file name and the words around the match. The files are read on your computer, and their text is stored encrypted with your mail. Pictures and scanned pages are not read."},
+            {"h_ar": "لا تفقد مسودتك عند إيقاف التشغيل", "h_en": "Shut down without losing a draft", "p_ar": "عند إيقاف تشغيل الجهاز أو إعادة تشغيله أو تسجيل الخروج، يحفظ «بريد» مسوداتك المفتوحة في «المسودات» فورًا. ويحفظها أيضًا أثناء الكتابة. ولا يشمل ذلك ملفًا ما زال يُرفق.", "p_en": "When you shut down, restart, or sign out, Bareed saves your open drafts in Drafts at once. It also saves them while you type. A file that is still being attached is not included."},
         ],
         "splits": [
             {
@@ -1432,7 +1448,7 @@ APP_PAGES = [
         "supported": [
             ("الحسابات", "Accounts", "Outlook.com وMicrosoft 365 وGmail وProton وأي صندوق IMAP/SMTP.", "Outlook.com, Microsoft 365, Gmail, Proton, and any IMAP/SMTP mailbox."),
             ("الأرشفة في Gmail", "Archiving in Gmail", "تنتقل الرسائل المؤرشفة إلى All Mail كما في Gmail نفسه.", "Archived mail goes to All Mail, as in Gmail itself."),
-            ("البحث دون اتصال", "Offline search", "ابحث في البريد المحفوظ وشغّل القواعد دون اتصال.", "Search cached messages and run local rules offline."),
+            ("البحث دون اتصال", "Offline search", "ابحث في البريد المحفوظ ومرفقاته وشغّل القواعد دون اتصال.", "Search cached messages and their attachments, and run local rules offline."),
             ("المرفقات", "Attachments", "المستندات والصور تُفتح كالمعتاد؛ البرامج وملفات الماكرو تُحفظ فقط ولا تُشغَّل مباشرة.", "Documents and photos open normally; executables and macro files can only be saved."),
         ],
         "limits": [
@@ -1997,6 +2013,22 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
             </tr>"""
         )
 
+    setup = dl["setup"]
+    setup_links = "\n            ".join(
+        f"""<a class="btn btn-{'primary' if os_key == 'windows' else 'secondary'} btn-dl" data-setup="{os_key}" href="{setup['files'][os_key]['url']}">{tr(f'<span class="btn-label">تنزيل لنظام {name}</span> <span class="btn-size">({mb_str(setup["files"][os_key]["bytes"])}\u00a0ميجابايت)</span>', f'<span class="btn-label">Download for {name}</span> <span class="btn-size">({mb_str(setup["files"][os_key]["bytes"])}\u00a0MB)</span>')}</a>"""
+        for os_key, name in (("windows", "Windows"), ("macos", "macOS"), ("linux", "Linux"))
+    )
+    sums = "".join(
+        f"""<details class="faq-item">
+            <summary>{tr(name_ar, name_en)} <bdi dir="ltr">{entry['tag']}</bdi></summary>
+            <div class="faq-body"><dl class="sum-list">{''.join(f'<dt><bdi dir="ltr">{f["url"].rsplit("/", 1)[-1]}</bdi></dt><dd><bdi class="mono" dir="ltr">{f["sha256"]}</bdi></dd>' for f in (entry["files"][os_key] for os_key in SYSTEMS))}</dl></div>
+          </details>"""
+        for name_ar, name_en, entry in [
+            ("مثبّت «مكتب»", "Maktab Setup", setup),
+            *((a["ar"], a["en"], dl["apps"][a["key"]]) for a in APPS_META),
+        ]
+    )
+
     main_html = f"""
     <section class="hero">
       <div class="container hero-single">
@@ -2008,15 +2040,13 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
 
     <section class="section section-band" id="by-os">
       <div class="container">
-        <div class="setup-banner" id="setup-banner" hidden>
+        <div class="setup-banner" id="setup-banner">
           <div>
-            <h2>{tr("مثبّت واحد للتطبيقات الستة", "One installer for all six apps")}</h2>
+            <h2>{tr("مثبّت واحد للتطبيقات الستة", "One installer for all six apps")} <span class="version-pill"><bdi dir="ltr">{setup['tag']}</bdi></span></h2>
             <p class="suite-dl-note">{tr("اختر ما تريده من التطبيقات الستة. يثبّت غير الموجود منها ويحدّث المثبّت لديك.", "Pick any of the six apps. It installs the ones you don’t have and updates the ones you do.")}</p>
           </div>
           <div class="setup-links">
-            <a class="btn btn-primary" data-setup="windows" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام Windows", "Download for Windows")}</a>
-            <a class="btn btn-secondary" data-setup="macos" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام macOS", "Download for macOS")}</a>
-            <a class="btn btn-secondary" data-setup="linux" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest">{tr("تنزيل لنظام Linux", "Download for Linux")}</a>
+            {setup_links}
           </div>
           <p class="suite-dl-note setup-how" data-setup-how="macos" hidden>{tr("لأجهزة Mac بمعالج Apple silicon. هذه النسخة غير موثّقة لدى Apple، فإذا منع النظام فتحها، فافتح إعدادات النظام ثم «الخصوصية والأمن» واختر «فتح على أي حال».", "For Macs with Apple silicon. This version is not notarized by Apple. If macOS blocks it, open System Settings, then Privacy & Security, and choose Open Anyway.")}</p>
           <p class="suite-dl-note setup-how" data-setup-how="linux" hidden>{tr("لأنظمة Linux x64. فك ضغط الملف، ثم شغّل MaktabSetup-linux-x64 بحسابك المعتاد دون sudo.", "For Linux x64. Extract the file, then run MaktabSetup-linux-x64 from your own account, without sudo.")}</p>
@@ -2028,7 +2058,7 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
             <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="macos"><bdi dir="ltr">macOS (arm64)</bdi></button>
             <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="linux"><bdi dir="ltr">Linux (x64)</bdi></button>
           </div>
-          <span class="suite-dl-note" id="setup-note">{tr("لكل تطبيق ملف تثبيت مستقل.", "Each app has its own installer.", False)}</span>
+          <span class="suite-dl-note">{tr("لكل تطبيق ملف تثبيت مستقل.", "Each app has its own installer.", False)}</span>
         </div>
 
         <div class="dl-grid" id="dl-grid"></div>
@@ -2063,7 +2093,7 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">{tr("التحقق من التنزيل", "Verify downloads", False)}</span>
-          <h2>{tr("التحقق من بصمة SHA-256 قبل التثبيت", "Check SHA-256 checksums before installing")}</h2>
+          <h2>{tr('التحقق من بصمة <bdi class="keep" dir="ltr">SHA-256</bdi> قبل التثبيت', "Check SHA-256 checksums before installing")}</h2>
           <p>{tr("نزّل ملف SHA256SUMS.txt المرافق للتطبيق وقارن البصمة بالملف الذي نزّلته.", "Download the app's SHA256SUMS.txt file and compare the hash against the package you downloaded.")}</p>
         </div>
         <div class="cards-3">
@@ -2080,6 +2110,8 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
             <pre class="code-block">sha256sum -c SHA256SUMS.txt --ignore-missing</pre>
           </article>
         </div>
+        <h3 class="sum-head">{tr("بصمات SHA-256 لكل ملف", "SHA-256 of every file")}</h3>
+        <div class="faq-list">{sums}</div>
       </div>
     </section>"""
 
@@ -2157,8 +2189,12 @@ def render_help_html(preview: bool = False) -> str:
             <div class="faq-body">{tr("في «نصوص» قد لا تتحوّل بعض ملفات ODT المعقّدة كما هي، وتصدير Markdown وHTML يحفظ النص وحده. في «جداول» يحفظ CSV وTSV قيم الورقة الحالية فقط. في «شرائح» تظهر ملفات ODP كصور عند التحرير. في «رسوم» يحفظ تصدير SVG وPNG صفحة واحدة في كل مرة. وفي «وثائق» يخفي الاقتصاص الهوامش ولا يحذف النص. لحذف المعلومات الحساسة استخدم «حجب نهائي». وإذا حذفت صفحات خاصة، ففعّل «حفظ مضغوط» حتى لا يبقى محتواها في الملف.", "In Nosos, some complex ODT files do not convert cleanly yet and Markdown/HTML exports save words only. In Jadawel, CSV and TSV save only the active sheet's values. In Shara2e7, ODP slides import as pictures in edit mode. In Rosoom, SVG and PNG export one page at a time. In Wathaeq, cropping hides margins and leaves the text in the file. To remove sensitive text, use Black out for good. When you delete private pages, turn on Compact save so that their content does not stay in the file.")}</div>
           </details>
           <details class="faq-item">
+            <summary>{tr("ماذا يحدث لعملي إذا انطفأ الجهاز قبل الحفظ؟", "What happens to my work if the computer stops before I save?", False)}</summary>
+            <div class="faq-body">{tr("تحتفظ تطبيقات الملفات الخمسة بنسخة مما لم تحفظه وتعرضها عليك عند تشغيلها في المرة التالية، ويحفظ «بريد» مسوداتك المفتوحة في «المسودات». وإذا انقطعت الكهرباء فجأة، فقد يضيع عمل الثواني الأخيرة.", "The five document apps keep a copy of what is not saved and offer it the next time you start them. Bareed saves your open drafts in Drafts. After a power cut, the work of the last few seconds can be missing.", False)}</div>
+          </details>
+          <details class="faq-item">
             <summary>{tr("كيف أبدّل لغة الواجهة أو المظهر؟", "How do I switch language or theme?", False)}</summary>
-            <div class="faq-body">{tr("افتح «الإعدادات» في «نصوص» و«جداول» و«شرائح» و«رسوم» و«وثائق»، فما تختاره في أحدها يسري عليها كلها. ولتطبيق «بريد» إعداداته الخاصة. ولا يغيّر تبديل اللغة اتجاه فقرات مستندك أو أوراقك.", "Open Settings in Nosos, Jadawel, Shara2e7, Rosoom, or Wathaeq: one choice applies to all five. Bareed has its own Settings. Changing the language never alters your document's paragraph or sheet direction.", False)}</div>
+            <div class="faq-body">{tr("افتح «الإعدادات» في أي تطبيق من الستة، فتتبعه تطبيقات مكتب الأخرى التي تستخدم الإعدادات المشتركة، حتى وهي مفتوحة. ولا يغيّر تبديل اللغة اتجاه فقرات مستندك أو أوراقك.", "Open Settings in any of the six apps. The other Maktab apps that use the shared Settings follow, also while they are open. Changing the language never alters your document's paragraph or sheet direction.", False)}</div>
           </details>
           <details class="faq-item">
             <summary>{tr("هل يتوفر مثبّت واحد لكل الحزمة؟", "Is there a combined suite installer?", False)}</summary>
@@ -2211,9 +2247,9 @@ def render_site_js(dl: dict) -> str:
             "arRole": a["ar_role"],
             "enRole": a["en_role"],
             "checksums": info["checksums"],
-            "files": info["files"],
+            "files": {os_key: {"url": f["url"], "bytes": f["bytes"]} for os_key, f in info["files"].items()},
         }
-    dl_obj = {"web": dl["web"], "setupRepo": dl["setupRepo"], "apps": apps_js}
+    dl_obj = {"web": dl["web"], "apps": apps_js}
     tpl = (HERE / "site.js").read_text(encoding="utf-8")
     out = tpl.replace("/* DOWNLOADS_JSON */null", json.dumps(dl_obj, indent=2, ensure_ascii=False))
     return out.replace("/* SHOT_META_JSON */{}", json.dumps(build_shot_meta(), indent=2, ensure_ascii=False))
@@ -2225,7 +2261,7 @@ def write_files(directory: Path, files: dict[str, Path | str | bytes], check: bo
     if directory != SITE:
         stale = [
             p for p in directory.rglob("*")
-            if p.is_file() and not {".wrangler", "node_modules"} & set(p.relative_to(directory).parts)
+            if p.is_file() and p.name != STATE and not {".wrangler", "node_modules"} & set(p.relative_to(directory).parts)
             and p.relative_to(directory).as_posix().startswith(only) and p.relative_to(directory).as_posix() not in files
         ]
         if check and stale:
@@ -2238,7 +2274,7 @@ def write_files(directory: Path, files: dict[str, Path | str | bytes], check: bo
             for p in directory.rglob("*")
             if p.is_file() and ".wrangler" not in p.parts
         }
-        keep_extra = {"downloads.json", "wrangler.jsonc", "_headers", ".assetsignore"} if directory == SITE else set()
+        keep_extra = {"downloads.json", "wrangler.jsonc", "_headers", ".assetsignore", STATE} if directory == SITE else set()
         extra = existing - set(files.keys()) - keep_extra
         if extra:
             raise SystemExit(f"Unexpected files in {directory}: {sorted(extra)}")

@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
     paths: ['website/**', 'sites/**']
+  # A new release of an app or of Maktab Setup reaches the sites without a commit.
+  schedule:
+    - cron: '41 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -14,45 +17,79 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  changes:
+  # Reads the newest complete releases and builds the sites. See scripts/site/publish.py.
+  prepare:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     outputs:
-      sites: ${{ steps.diff.outputs.sites }}
+      sites: ${{ steps.kept.outputs.sites || steps.build.outputs.sites }}
+      problems: ${{ steps.kept.outputs.problems || steps.build.outputs.problems }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
+          # Always the newest pages, also when an old run is started again.
+          ref: main
           persist-credentials: false
-      - id: diff
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pillow playwright==1.56.0
+      - name: Build the sites with the newest releases
+        id: build
         env:
-          BEFORE: ${{ github.event.before }}
-          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          GH_TOKEN: ${{ github.token }}
+          ALL: ${{ github.event_name == 'workflow_dispatch' && '--all' || '' }}
+        run: python -B scripts/site/publish.py $ALL
+      # The same checks as in a pull request, on exactly the files that go live.
+      - name: Install what the checks need
+        if: steps.build.outputs.sites != '[]'
         run: |
-          sites=()
-          for dir in website sites/{nosos,jadawel,shara2e7,rosoom,wathaeq,bareed}; do
-            # sites/bareed holds only the guide, and exists once Bareed has one.
-            [[ -f "$dir/wrangler.jsonc" ]] || continue
-            if [[ "$MANUAL" != true && -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]] && git diff --quiet "$BEFORE" HEAD -- "$dir"; then
-              continue
-            fi
-            sites+=("$dir")
-          done
-          echo "sites=$(jq -cn '$ARGS.positional' --args "${sites[@]}")" >> "$GITHUB_OUTPUT"
+          python -m playwright install --only-shell chromium
+          npm install --ignore-scripts --no-save --no-package-lock axe-core@4.10.3
+      - name: Check the pages
+        id: check
+        if: steps.build.outputs.sites != '[]'
+        continue-on-error: true
+        run: python -B scripts/site/check.py
+      # A guide comes from another repository, so it must not hold back the downloads.
+      - name: Build again with the previous guides
+        id: kept
+        if: steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALL: ${{ github.event_name == 'workflow_dispatch' && '--all' || '' }}
+        run: |
+          git checkout -- .
+          git clean -fdxq website sites scripts/site/guides
+          python -B scripts/site/publish.py --keep-guides $ALL
+      - name: Check the pages with the previous guides
+        if: steps.check.outcome == 'failure'
+        run: python -B scripts/site/check.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.build.outputs.sites != '[]'
+        with:
+          name: sites
+          path: |
+            website
+            sites
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
 
   deploy:
-    needs: changes
-    if: needs.changes.outputs.sites != '[]'
+    needs: prepare
+    if: needs.prepare.outputs.sites != '[]'
     strategy:
       fail-fast: false
       matrix:
-        site: ${{ fromJSON(needs.changes.outputs.sites) }}
+        site: ${{ fromJSON(needs.prepare.outputs.sites) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          persist-credentials: false
+          name: sites
       - name: Check organization access
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -73,14 +110,30 @@ jobs:
           dir="${{ matrix.site }}"
           host=${dir##*/}
           if [[ "$dir" == website ]]; then host=maktab; fi
-          for path in "" ar/ guide/ ar/guide/; do
-            [[ -f "$dir/${path}index.html" ]] || continue
+          for file in index.html ar/index.html guide/index.html ar/guide/index.html state.json guide/assets/state.json; do
+            [[ -f "$dir/$file" ]] || continue
+            path=${file%index.html}
             # A new version takes a moment to reach every Cloudflare location.
             for attempt in {1..12}; do
               curl --fail --silent --show-error "https://$host.hamzalabs.dev/$path" -o live.html \
-                && cmp live.html "$dir/${path}index.html" && continue 2
+                && cmp live.html "$dir/$file" && continue 2
               sleep 10
             done
             echo "::error::https://$host.hamzalabs.dev/$path does not serve the published page"
             exit 1
           done
+
+  # Last, so that a problem with one app does not hold back the others.
+  report:
+    needs: [prepare, deploy]
+    if: ${{ !cancelled() && needs.prepare.outputs.problems != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail when an app could not be brought to its newest release
+        env:
+          PROBLEMS: ${{ needs.prepare.outputs.problems }}
+        run: |
+          while IFS= read -r line; do
+            [[ -z "$line" ]] || echo "::error::$line"
+          done <<< "$PROBLEMS"
+          exit 1

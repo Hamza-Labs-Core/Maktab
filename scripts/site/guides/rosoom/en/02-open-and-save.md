@@ -81,7 +81,7 @@ Limits of printing:
 
 Web links of shapes and of words work in the PDF too.
 
-You can print a view-only drawing too. If a page has parts that Rosoom does not show, the print window names them.
+You can print a view-only drawing too. If a page has parts that Rosoom does not show, the print window names them. It also tells you when a page has so many patterns that some are printed as one color.
 
 ## Close with unsaved changes
 
@@ -90,6 +90,20 @@ When you close the window with changes that are not saved, Rosoom asks: “Save 
 - **Save** saves the diagram and then closes the window. A diagram without a file goes to **Save as** first. If you cancel that, or the file cannot be saved, the window stays open and nothing is lost. If a field still has a value that Rosoom cannot use, it says which one and takes you back to it.
 - **Keep editing** goes back to your diagram. <kbd>Esc</kbd> and a click beside the question do the same.
 - **Discard changes** closes the window without saving. The changes are lost.
+
+## Get unsaved work back
+
+While you work, Rosoom keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. What you are still typing in a label, a table cell or a field of the panel is in the copy too.
+
+The next time you start Rosoom without a file, or open the same file, it says **Unsaved work was found**, with the name of the file, the age of the copy and the folder of the file.
+
+- **Restore** shows the work again as unsaved changes. Your file stays as it is until you save. If another program changed the file in the meantime, Rosoom asks before it replaces it.
+- **Later** keeps the copy. Rosoom asks again the next time.
+- **Delete the copy** removes it for good.
+
+If the copy does not have everything that was in the diagram, the question says what is missing. A copy from a newer version of Rosoom stays as it is, and Rosoom tells you to update.
+
+Rosoom deletes the copy when you save, or when you choose **Discard changes**. The copies are on your computer only, in the `recovery` folder inside the data folder of the app. On Linux that is `~/.local/state/Rosoom`. They do not replace saving: work from the last few seconds before a power cut can be missing.
 
 ## View-only drawings
 

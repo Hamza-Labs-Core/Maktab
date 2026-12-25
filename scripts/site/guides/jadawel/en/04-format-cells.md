@@ -41,7 +41,7 @@ When a cell has a format that is not in the list, the number format box in the i
 
 When a cell shows a date, the formula bar shows the date, for example `2026-02-18`. You can type a new date there in the same form.
 
-The status bar leaves dates out of the **Sum** and **Average**.
+The status bar leaves dates out of the **Sum**, **Average**, **Min** and **Max**.
 
 ## Font and style
 

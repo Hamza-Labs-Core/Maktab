@@ -16,11 +16,11 @@ If the update fails, the bar says **Update failed.** Choose **Try again**.
 
 On Windows, open **Settings** > **Apps** > **Installed apps**, choose Jadawel and uninstall it. On macOS and Linux, you can remove it with Maktab Setup. Your workbooks are not touched.
 
-The list of recent files and the logs stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole Jadawel data folder and everything in it, and you cannot undo that. The folder is:
+The list of recent files, the logs and the copies of unsaved work stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole Jadawel data folder and everything in it, with the copies, and you cannot undo that. The folder is:
 
 - Windows: `%LOCALAPPDATA%\Jadawel`
 - macOS: `~/Library/Application Support/Jadawel`
-- Linux: `~/.local/share/Jadawel`
+- Linux: `~/.local/share/Jadawel`, and `~/.local/state/Jadawel` for the copies of unsaved work
 
 Language, theme and dark page are not in that folder. They stay, because they belong to all Maktab apps that use the shared Settings.
 
