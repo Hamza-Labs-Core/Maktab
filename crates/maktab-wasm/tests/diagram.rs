@@ -3268,6 +3268,10 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
 /// A picture with every pixel of a large screen gets only what changes: edits, their undo and
 /// the steps of a drag. After each it is the one that is drawn anew, to the last pixel, also
 /// when some of them never got on screen.
+///
+/// Only in a picture made of pixels a few may be one level of 255 aside. The engine works out
+/// their colors from where they are on the canvas, which is another one for each area, with
+/// numbers of 24 bits. Its own test, `every_paint_goes_on_in_the_next_picture`, allows as much.
 #[test]
 fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
     const VIEW: Viewport = Viewport {
@@ -3336,6 +3340,9 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
         }
         number += 1;
         let expected = anew(&mut other, number);
+        let summary = other.inspect();
+        let image = summary.pages[0].nodes.iter().find(|n| n.id == ids[3]);
+        let (place, angle) = image.map(|n| (n.bounds, n.angle.degrees())).unwrap();
         if is_trial {
             assert!(apply(&mut other, SceneOp::Undo));
         } else if is_undo {
@@ -3387,7 +3394,42 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
         }
         base = number;
         drawn_into += 1;
-        assert!(screen == expected, "{step}: {op:?} in {areas:?}");
+        let in_image = |x: u32, y: u32| {
+            let unit = |at: u32, from: i32| (at as f32 + 0.5 + from as f32) / 5.0;
+            let (w, h) = (place.w() / 2.0, place.h() / 2.0);
+            let x = unit(x, VIEW.x) - place.x() - w;
+            let y = unit(y, VIEW.y) - place.y() - h;
+            let (sin, cos) = angle.to_radians().sin_cos();
+            // Turned back, and with the pixels its edges go through.
+            (x * cos + y * sin).abs() < w + 0.3 && (y * cos - x * sin).abs() < h + 0.3
+        };
+        let (mut rounded, mut others) = (0, Vec::new());
+        assert_eq!(screen.len(), expected.len());
+        let row = VIEW.w as usize * 4;
+        let rows = screen.chunks_exact(row).zip(expected.chunks_exact(row));
+        for (y, (is, anew)) in (0u32..).zip(rows).filter(|(_, (is, anew))| is != anew) {
+            let pixels = is.as_chunks::<4>().0.iter().zip(anew.as_chunks::<4>().0);
+            for (x, (is, anew)) in (0u32..).zip(pixels).filter(|(_, (is, anew))| is != anew) {
+                let near = is.iter().zip(anew).all(|(a, b)| a.abs_diff(*b) <= 1);
+                if near && in_image(x, y) {
+                    rounded += 1;
+                    continue;
+                }
+                let is_drawn = areas
+                    .iter()
+                    .any(|a| (a.x..a.x + a.w).contains(&x) && (a.y..a.y + a.h).contains(&y));
+                others.push((x, y, *is, *anew, is_drawn));
+            }
+        }
+        assert!(
+            others.is_empty(),
+            "{step}: {op:?} in {areas:?}: {} pixels differ, and {rounded} by rounding in {place:?} \
+             at {angle}; left, top, the color on screen and anew, and if it is in an area: {:?}",
+            others.len(),
+            &others[..others.len().min(24)]
+        );
+        let most = place.w() * place.h() * 25.0 / 1000.0;
+        assert!(rounded as f32 <= most, "{step}: {op:?}: {rounded} pixels");
     }
     assert!(drawn_into > 25 && left_out > 3, "{drawn_into} {left_out}");
     assert!(fewest < VIEW.w * VIEW.h / 4, "{fewest}");
