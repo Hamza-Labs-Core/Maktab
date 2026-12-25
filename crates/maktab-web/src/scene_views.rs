@@ -475,6 +475,10 @@ pub fn RosoomEditorView(
                 let _ = banners.append_child(&b_simp);
                 let _ = banners.append_child(&b_svg);
                 let _ = sec.append_child(&banners);
+                // How many are selected is told without a look at the screen.
+                let count = mk(&d, "div", "visually-hidden", "rosoomSelectedCount");
+                attr(&count, "role", "status");
+                let _ = sec.append_child(&count);
 
                 let tb = mk(&d, "div", "pdf-toolbar", "rosoomToolbar");
                 attr(&tb, "role", "toolbar");
@@ -936,9 +940,15 @@ pub fn RosoomEditorView(
                 }
             }
             if let Some(el) = by_id("diagramBounds") {
-                let text = if st.has_several() {
+                let several = st.has_several().then(|| {
                     let count = st.all_selected().len().to_string();
                     strings.with(|s| s.rosoom_several.replace("{count}", &count))
+                });
+                if let Some(status) = by_id("rosoomSelectedCount") {
+                    set_text(&status, several.as_deref().unwrap_or_default());
+                }
+                let text = if let Some(several) = several {
+                    several
                 } else if let Some(node) = st.selected_node() {
                     let r = node.bounds;
                     format!(
@@ -3057,6 +3067,25 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
         if is_rosoom {
             surface.rosoom.with(|s| {
                 let page = s.active_page_summary().filter(|_| s.has_several());
+                // A connector has no frame of its own, so all of them get one here.
+                for edge in page.into_iter().flat_map(|page| &page.edges) {
+                    let target = SceneTarget::Edge {
+                        page: page.map_or(0, |page| page.index),
+                        edge: edge.id,
+                    };
+                    let Some(around) = s
+                        .is_selected(target)
+                        .then(|| bounds_of(&edge.points, 6.0 / s.transform.zoom))
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    let frame = mk(&d, "div", "scene-also-frame", "");
+                    if place_on_screen(&frame, s, around) {
+                        attr(&frame, "data-edge-id", &edge.id.to_string());
+                        let _ = also_ov.append_child(&frame);
+                    }
+                }
                 for node in page.into_iter().flat_map(|page| &page.nodes) {
                     let Some(SceneTarget::Node { page, .. } | SceneTarget::Edge { page, .. }) =
                         s.selected
@@ -3450,6 +3479,18 @@ fn ghost_rect(gesture: Option<Gesture>) -> Option<SceneRect> {
 
 fn ghost_angle(gesture: Option<Gesture>) -> Option<f32> {
     gesture?.ghost_angle_deg()
+}
+
+/// The box around `points`, with `room` on each side.
+fn bounds_of(points: &[ScenePoint], room: f32) -> Option<SceneRect> {
+    let first = points.first()?;
+    let (mut left, mut top, mut right, mut bottom) = (first.x(), first.y(), first.x(), first.y());
+    for point in points {
+        (left, right) = (left.min(point.x()), right.max(point.x()));
+        (top, bottom) = (top.min(point.y()), bottom.max(point.y()));
+    }
+    let (w, h) = (right - left + 2.0 * room, bottom - top + 2.0 * room);
+    SceneRect::new(left - room, top - room, w, h).ok()
 }
 
 /// Put `frame` where `rect` of the diagram is on the screen. False when it is nowhere.

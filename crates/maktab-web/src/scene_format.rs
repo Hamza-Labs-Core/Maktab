@@ -634,7 +634,7 @@ fn diagram_note(st: &RosoomEditorState, looks: &[ObjectLook], s: &LocaleStrings)
         return s.shape_note_view_only.clone();
     }
     let locked = looks.iter().filter(|(_, look)| look.locked).count();
-    let words: &str = match looks {
+    let own: &str = match looks {
         [] => "",
         [(_, look)] if look.locked => &s.shape_note_locked,
         [(None, _)] => &s.shape_note_connector,
@@ -644,7 +644,12 @@ fn diagram_note(st: &RosoomEditorState, looks: &[ObjectLook], s: &LocaleStrings)
         _ if locked > 0 => &s.shape_note_some_locked,
         _ => "",
     };
-    words.to_owned()
+    let is_open = |look: &ObjectLook| look.0.is_none() && !look.1.locked;
+    if !looks.iter().any(is_open) {
+        return own.to_owned();
+    }
+    let gap = if own.is_empty() { "" } else { "\n" };
+    format!("{own}{gap}{}", s.shape_note_all_words)
 }
 
 /// Show the look of the selected objects of a diagram in the controls, in the language of `s`.
@@ -734,6 +739,7 @@ pub(crate) fn sync_diagram(d: &Document, st: &RosoomEditorState, s: &LocaleStrin
                     return None;
                 }
                 Some(match change {
+                    LookChange::SizeStep(_) if is_line => s.shape_size_step_line.as_str(),
                     LookChange::SizeStep(_) => s.shape_size_step_off.as_str(),
                     LookChange::Side(TextSide::Justify) => s.shape_justify_off.as_str(),
                     LookChange::Side(_) => s.shape_side_off.as_str(),

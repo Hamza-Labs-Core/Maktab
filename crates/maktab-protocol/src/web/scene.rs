@@ -2573,6 +2573,7 @@ mod tests {
         assert!(shape.takes(node, &right) && !placed.takes(None, &right));
         let step = LookChange::SizeStep(true);
         assert!(shape.takes(node, &step) && !several.takes(node, &step));
+        assert!(!shape.takes(None, &step), "the label of a connector");
         let size = |from, larger| {
             let letters = Letters {
                 size: from,

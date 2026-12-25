@@ -1005,7 +1005,6 @@ fn a_look_in_a_diagram_is_one_step_and_is_saved() {
         (node, 0, LookChange::Side(TextSide::Left)),
         (edge, 2, LookChange::Font("Noto Naskh Arabic".into())),
         (edge, 2, LookChange::Size(160)),
-        (edge, 2, LookChange::SizeStep(true)),
         (edge, 2, LookChange::Bold(true)),
         (edge, 2, LookChange::Underline(true)),
     ] {
@@ -1024,8 +1023,18 @@ fn a_look_in_a_diagram_is_one_step_and_is_saved() {
         };
         let on = step(&mut h, &mut again, op.clone());
         assert_eq!(looks(&mut h), (now.clone(), rest.clone()), "{change:?}");
-        // The same once more is no step of its own: one Undo takes the first one back.
-        assert_eq!(step(&mut h, &mut again, op), on, "{change:?}");
+        if matches!(change, LookChange::SizeStep(_)) {
+            // Each press is a step of its own.
+            let mut twice = now.clone();
+            twice[at] = twice[at].with(&change);
+            assert_ne!(step(&mut h, &mut again, op), on, "{change:?}");
+            assert_eq!(looks(&mut h), (twice, rest.clone()), "{change:?}");
+            assert_eq!(step(&mut h, &mut again, SceneOp::Undo), on, "{change:?}");
+            assert_eq!(looks(&mut h), (now.clone(), rest.clone()), "{change:?}");
+        } else {
+            // The same once more is none: one Undo takes the first one back.
+            assert_eq!(step(&mut h, &mut again, op), on, "{change:?}");
+        }
         let off = step(&mut h, &mut again, SceneOp::Undo);
         assert_ne!(on, off, "{change:?}");
         assert_eq!(looks(&mut h), (before, rest.clone()), "{change:?}");
@@ -1051,7 +1060,7 @@ fn a_look_in_a_diagram_is_one_step_and_is_saved() {
         "fontstyle=6;",
         "align=left;",
         "fontfamily=noto naskh arabic;",
-        "fontsize=18;",
+        "fontsize=16;",
         "fontstyle=5;",
         // The other shape keeps its own.
         "fillcolor=#d5e8d4;",
@@ -1114,6 +1123,7 @@ fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
         LookChange::Color([1; 3]),
         LookChange::Outline(None),
         LookChange::Side(TextSide::Left),
+        LookChange::SizeStep(true),
     ] {
         refused(&mut h, edge, change, WebErrorCode::Unsupported);
     }
@@ -1172,7 +1182,7 @@ fn several_objects_get_a_look_in_one_step_or_not_at_all() {
         (&all, LookChange::Bold(true)),
         (&all, LookChange::Font("Carlito".into())),
         // From different sizes, each gets the next one of its own.
-        (&all, LookChange::SizeStep(true)),
+        (&both, LookChange::SizeStep(true)),
         (&all, LookChange::LineWidth(250)),
         (&both, LookChange::Side(TextSide::Right)),
         (&both, LookChange::Fill(Some([1, 2, 3]))),
@@ -1224,6 +1234,122 @@ fn several_objects_get_a_look_in_one_step_or_not_at_all() {
             "{reply:?}"
         );
         assert_eq!(h.inspect(), before);
+    }
+}
+
+/// The engine does not tell how the words on a connector differ. A step in size is refused
+/// then, and any other choice is for all of them and is one step.
+#[test]
+fn a_choice_for_a_mixed_label_on_a_connector_is_for_all_its_words() {
+    let label = "&lt;font style=&quot;font-size: 24px&quot;&gt;Large&lt;/font&gt; small";
+    let line = format!(
+        r#"<mxCell id="e" value="{label}" style="html=1;" edge="1" source="n0" target="n1" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>"#
+    );
+    let cells = [cell(0, "A"), cell(1, "B"), line].concat();
+    let xml = format!(
+        r#"<mxfile><diagram name="Line">{}</diagram></mxfile>"#,
+        model(&cells)
+    );
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Opened(_)
+    ));
+    let target = SceneTarget::Edge {
+        page: 0,
+        edge: h.inspect().pages[0].edges[0].id,
+    };
+    let saved = |h: &mut RosoomHarness| match h.send(Request::Export(LocalFormat::Drawio), None).1 {
+        Payload::Bytes(bytes) => String::from_utf8(bytes).unwrap(),
+        _ => panic!("expected drawio bytes"),
+    };
+    let before = saved(&mut h);
+    assert!(before.contains("font-size: 24px"), "{before}");
+    let format =
+        |h: &mut RosoomHarness, id, change| h.apply(id, SceneOp::Format { target, change });
+    for (id, larger) in [(1, true), (2, false)] {
+        let step = format(&mut h, id, LookChange::SizeStep(larger));
+        assert!(matches!(step, Reply::Failed { .. }), "{step:?}");
+        assert_eq!(saved(&mut h), before);
+    }
+    let sized = format(&mut h, 3, LookChange::Size(180));
+    assert!(matches!(sized, Reply::Applied { .. }), "{sized:?}");
+    let after = saved(&mut h);
+    assert!(
+        after.contains("fontSize=18") && !after.contains("24px"),
+        "{after}"
+    );
+    assert!(
+        after.contains("Large") && after.contains("small"),
+        "{after}"
+    );
+    h.apply(4, SceneOp::Undo);
+    assert_eq!(saved(&mut h), before);
+}
+
+/// The most the list holds, and no two objects look the same: the answer still fits, and
+/// all of them get one look in one step.
+#[test]
+fn a_full_page_of_different_looks_is_told_and_formatted_at_once() {
+    const COUNT: usize = 512;
+    let style = |i: usize| {
+        format!(
+            "html=1;fontFamily=A longer name of a font {i};fontSize={};fontStyle={};strokeColor=#{i:06x};",
+            8 + i % 40,
+            i % 8
+        )
+    };
+    let cells: String = (0..COUNT)
+        .map(|i| {
+            let node = cell(i, &format!("Step {i}")).replace("rounded=0;html=1;", &style(i));
+            let line = edge(i, i, (i + 1) % COUNT).replace(
+                r#" edge="1""#,
+                &format!(r#" value="to {i}" style="{}" edge="1""#, style(COUNT + i)),
+            );
+            node + &line
+        })
+        .collect();
+    let xml = format!(
+        r#"<mxfile><diagram name="Full">{}</diagram></mxfile>"#,
+        model(&cells)
+    );
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Opened(_)
+    ));
+    let (start, rest) = looks(&mut h);
+    assert_eq!(start.len(), 2 * COUNT);
+    let page = &rest.pages[0];
+    let nodes = page.nodes.iter().map(|n| SceneTarget::Node {
+        page: 0,
+        node: n.id,
+    });
+    let edges = page.edges.iter().map(|e| SceneTarget::Edge {
+        page: 0,
+        edge: e.id,
+    });
+    let all: Vec<_> = nodes.chain(edges).collect();
+    for (id, count, change) in [
+        (1, 2 * COUNT, LookChange::Size(300)),
+        (4, COUNT, LookChange::SizeStep(true)),
+        (7, COUNT, LookChange::Fill(Some([1, 2, 3]))),
+    ] {
+        let mut wanted = start.clone();
+        for look in &mut wanted[..count] {
+            *look = look.with(&change);
+        }
+        let op = SceneOp::FormatAll {
+            targets: all[..count].to_vec(),
+            change: change.clone(),
+        };
+        let began = std::time::Instant::now();
+        let reply = h.apply(id, op);
+        println!("{change:?} for {count}: {:?}", began.elapsed());
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+        assert!(looks(&mut h).0 == wanted, "{change:?}");
+        h.apply(id + 1, SceneOp::Undo);
+        assert!(looks(&mut h).0 == start, "one Undo takes {change:?} back");
     }
 }
 

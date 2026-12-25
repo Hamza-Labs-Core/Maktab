@@ -286,6 +286,9 @@ impl DiagramLook {
                 LookChange::Outline(Some(_)) => !is_text,
                 LookChange::LineWidth(_) => !is_text && self.outline.is_some(),
                 LookChange::Dashed(_) => kind.is_none(),
+                // The engine does not tell whether some words on a connector are larger, and
+                // a step would make them all alike.
+                LookChange::SizeStep(_) if kind.is_none() => false,
                 _ => self.letters.is_some_and(|letters| letters.takes(change)),
             }
     }

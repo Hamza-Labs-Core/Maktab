@@ -540,6 +540,8 @@ pub struct Texts {
     pub shape_note_text_box: String,
     pub shape_note_dashes: String,
     pub shape_note_some_locked: String,
+    pub shape_note_all_words: String,
+    pub shape_size_step_line: String,
     pub shape_font_unnamed: String,
     pub shape_size_step_off: String,
     pub shape_justify_off: String,

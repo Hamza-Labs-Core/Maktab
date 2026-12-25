@@ -1678,6 +1678,8 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator(EDGE).first().click();
       for (const id of ["shapeAlignLeft", "shapeAlignCenter", "shapeAlignRight"]) await why(id, "shapeSideOff");
       await why("shapeJustify", "shapeJustifyOff");
+      for (const id of ["shapeSizeSmaller", "shapeSizeLarger"]) await why(id, "shapeSizeStepLine");
+      await page.locator("#shapeLookNote").getByText(words.shapeNoteAllWords!).waitFor();
       await page.locator(SCENE.list).first().click();
       await page.locator("#shapeAlignLeft:enabled").waitFor();
       assert.equal(await page.locator("#shapeAlignLeft").getAttribute("aria-label"), words.shapeAlignLeft);
@@ -1752,6 +1754,11 @@ for (const engine of [chromium, firefox, webkit]) {
     // The connector too, from the list. The side is only for the two shapes.
     await page.locator(EDGE).first().click({ modifiers: ["ControlOrMeta"] });
     await chosen(3);
+    await page.locator('#rosoomSelectedCount[role="status"]').getByText("Selected objects: 3").waitFor({ state: "attached" });
+    await page.locator("#shapeLookNote").getByText(WORDS.en!.shapeNoteAllWords!).waitFor();
+    // The connector has a frame on the page as well.
+    const line = (await page.locator(".scene-also-frame[data-edge-id]").boundingBox())!;
+    assert.ok(line.width > 100 && line.height >= 10, JSON.stringify(line));
     await page.locator("#shapeAlignRight").click();
     await holds(page, "shapeAlignRight", "true");
     await page.locator("#pdfViewport").focus();

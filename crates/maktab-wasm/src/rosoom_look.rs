@@ -253,58 +253,48 @@ pub(crate) fn format(
             }
         }
     }
-    let mut steps = Steps {
-        session,
-        made: false,
-    };
     if retype_of(change, 0).is_some() {
-        for (size, labels) in labels {
-            let Some(retype) = retype_of(change, size) else {
-                continue;
-            };
-            steps.take(|session| {
+        in_one_step(
+            session,
+            labels.into_iter().collect(),
+            |session, (size, labels)| {
+                let retype = retype_of(change, size).ok_or(WebErrorCode::Unsupported)?;
                 let made = session.retype(at, &labels, &[retype]);
                 made.map_err(|e| map_rosoom_err(&e))
-            })?;
-        }
+            },
+        )
     } else {
-        for target in fresh {
-            steps.take(|session| format_one(session, target, change).map(|()| true))?;
+        in_one_step(session, fresh, |session, target| {
+            format_one(session, target, change).map(|()| true)
+        })
+    }
+}
+
+/// Make the edit for each of `parts`, all of them in one undo step. `edit` tells whether it
+/// changed something. When one of them fails, `session` is as it was, with its Undo and Redo.
+fn in_one_step<T>(
+    session: &mut DiagramSession,
+    parts: Vec<T>,
+    mut edit: impl FnMut(&mut DiagramSession, T) -> Result<bool, WebErrorCode>,
+) -> Result<(), WebErrorCode> {
+    if parts.len() < 2 {
+        for part in parts {
+            edit(session, part)?;
+        }
+        return Ok(());
+    }
+    let mut draft = session.clone();
+    let mut made = false;
+    for part in parts {
+        if edit(&mut draft, part)? {
+            if made {
+                draft.join_undo();
+            }
+            made = true;
         }
     }
+    *session = draft;
     Ok(())
-}
-
-/// Several edits that are one for whoever takes them back.
-struct Steps<'a> {
-    session: &'a mut DiagramSession,
-    made: bool,
-}
-
-impl Steps<'_> {
-    /// `edit` tells whether it changed something. When it cannot be, the ones before it are
-    /// taken back.
-    fn take(
-        &mut self,
-        edit: impl FnOnce(&mut DiagramSession) -> Result<bool, WebErrorCode>,
-    ) -> Result<(), WebErrorCode> {
-        match edit(self.session) {
-            Ok(true) => {
-                if self.made {
-                    self.session.join_undo();
-                }
-                self.made = true;
-                Ok(())
-            }
-            Ok(false) => Ok(()),
-            Err(code) => {
-                if self.made {
-                    self.session.undo();
-                }
-                Err(code)
-            }
-        }
-    }
 }
 
 /// Another colour, width or dashes for `target`, which can have it and has not.
@@ -392,4 +382,51 @@ pub(crate) fn hash_edge(buf: &mut Vec<u8>, edge: &DiagramEdge) {
     buf.extend_from_slice(&edge.font_size.unwrap_or(0.0).to_bits().to_le_bytes());
     buf.push(edge.font_style);
     hash_text(buf, &edge.font_family);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rosoom_core::edit::NodeKind;
+
+    #[test]
+    fn an_edit_that_fails_midway_leaves_undo_and_redo_as_they_were() {
+        let mut session = DiagramSession::new_blank(400.0, 300.0).expect("a page");
+        let place = rosoom_core::Box2 {
+            x: 10.0,
+            y: 10.0,
+            w: 80.0,
+            h: 40.0,
+        };
+        let id = session
+            .add_node(0, NodeKind::Rectangle, place, "A")
+            .expect("a shape");
+        let ink = |session: &DiagramSession| session.pages()[0].nodes[0].text_color;
+        let start = ink(&session);
+        session
+            .set_node_ink(0, id, [9, 9, 9, 255])
+            .expect("a colour");
+        assert!(session.undo());
+        let paint = |session: &mut DiagramSession, color: Option<Color>| {
+            let color = color.ok_or(WebErrorCode::Conflict)?;
+            let made = session.set_node_ink(0, id, color);
+            made.map(|()| true).map_err(|e| map_rosoom_err(&e))
+        };
+        let (one, two) = ([1, 1, 1, 255], [2, 2, 2, 255]);
+        let failed = in_one_step(&mut session, vec![Some(one), None], paint);
+        assert_eq!(failed, Err(WebErrorCode::Conflict));
+        assert_eq!(ink(&session), start);
+        // What Redo brings is still the edit from before.
+        assert!(session.redo());
+        assert_eq!(ink(&session), [9, 9, 9, 255]);
+        assert!(!session.can_redo());
+
+        assert_eq!(
+            in_one_step(&mut session, vec![Some(one), Some(two)], paint),
+            Ok(())
+        );
+        assert_eq!(ink(&session), two);
+        assert!(session.undo());
+        assert_eq!(ink(&session), [9, 9, 9, 255]);
+    }
 }
