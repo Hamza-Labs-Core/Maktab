@@ -371,7 +371,9 @@ impl EngineSession for TestAdapter {
                 }
             }
             // Paragraph structure, formatting and history belong to a real text engine.
-            Command::Doc(_) => return Err(WebErrorCode::Unsupported),
+            Command::Doc(_) | Command::Span(_) | Command::Within(..) => {
+                return Err(WebErrorCode::Unsupported)
+            }
             Command::Scene(edit) => {
                 if doc.nodes.len() >= MAX_ENTRIES && !doc.nodes.contains_key(&edit.node) {
                     return Err(WebErrorCode::Limit);

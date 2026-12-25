@@ -79,6 +79,73 @@ pub fn ceil_boundary(text: &str, at: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+/// Whether each letter of a script is a word of its own to the rules of Unicode, which know
+/// no words of languages that put no space between them.
+fn stands_alone(c: char) -> bool {
+    matches!(c, '\u{E00}'..='\u{EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}'
+        | '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{309F}' | '\u{3400}'..='\u{9FFF}'
+        | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// Signs that are not seen and part no word, such as the soft hyphen and those that say
+/// which way the text runs.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Whether a word goes on from the text before byte `at` to the one after it.
+fn word_goes_on(text: &str, at: usize) -> bool {
+    // The geresh is a letter to the rules, as in a shortened word.
+    let letter = |c: char| c == '\u{5F3}' || c.is_alphabetic() && !stands_alone(c);
+    let hebrew = |c: char| matches!(c, '\u{5D0}'..='\u{5F2}' | '\u{FB1D}'..='\u{FB4F}');
+    let of_word = |c: char| c == '_' || c.is_numeric() || letter(c);
+    // A mark inside a word or a number, as in "don't" and "1,5".
+    let inside = |a: Option<char>, mark: char, b: Option<char>| match (a, b) {
+        (Some(a), Some(b)) if letter(a) && letter(b) => {
+            "'\u{2018}\u{2019}.:\u{B7}\u{5F4}".contains(mark)
+                || mark == '"' && hebrew(a) && hebrew(b)
+        }
+        (Some(a), Some(b)) if a.is_numeric() && b.is_numeric() => {
+            "'\u{2018}\u{2019}.,;\u{60C}\u{66B}\u{66C}".contains(mark)
+        }
+        _ => false,
+    };
+    let first = |cluster: &str| cluster.chars().next();
+    let seen = |c: &char| !unseen(*c);
+    let back = text[..at].graphemes(true).rev().filter_map(first);
+    let mut back = back.filter(seen);
+    if text[at..].starts_with(unseen) {
+        // It belongs to what it follows, whatever that is.
+        return at > 0;
+    }
+    let mut on = text[at..].graphemes(true).filter_map(first).filter(seen);
+    match (back.next(), on.next()) {
+        (Some(a), Some('\'')) if hebrew(a) => true,
+        (Some(a), Some(b)) if of_word(a) => of_word(b) || inside(Some(a), b, on.next()),
+        (Some(a), Some(b)) if of_word(b) => inside(back.next(), a, Some(b)),
+        _ => false,
+    }
+}
+
+/// The word byte `at` is inside of, not at an edge of. These are the main rules of Unicode
+/// for words, written out for the letters and signs people type here. The full tables are
+/// longer than all of this. A rare sign they know and this does not ends the word.
+pub fn word_around(text: &str, at: usize) -> Option<(usize, usize)> {
+    if !is_boundary(text, at) || !word_goes_on(text, at) {
+        return None;
+    }
+    let (mut start, mut end) = (at, at);
+    while start > 0 && word_goes_on(text, start) {
+        start = floor_boundary(text, start - 1);
+    }
+    while end < text.len() && word_goes_on(text, end) {
+        end = ceil_boundary(text, end + 1);
+    }
+    let word = text[start..end].chars().any(char::is_alphanumeric);
+    word.then_some((start, end))
+}
+
 /// Text from UTF-16 code units as the DOM hands them over. A lone surrogate is
 /// refused instead of being replaced, so nothing is silently changed.
 pub fn decode_utf16(units: &[u16]) -> Result<String, WebErrorCode> {

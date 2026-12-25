@@ -224,12 +224,12 @@ impl PdfRig {
                         }
                     }
                     // A PDF has no text caret: nothing here asks for one.
-                    HostAction::Caret(_) | HostAction::CaretFailed(_) | HostAction::HitFailed => {
+                    HostAction::View { .. } | HostAction::ViewFailed { .. } => {
                         panic!("the PDF viewer never asks where a text caret is")
                     }
                     HostAction::Watch { .. }
                     | HostAction::Patch(_)
-                    | HostAction::Selection(_)
+                    | HostAction::Copied { .. }
                     | HostAction::EditRejected(_)
                     | HostAction::PdfUnlockFailed(_)
                     | HostAction::SheetWorkbook(_)

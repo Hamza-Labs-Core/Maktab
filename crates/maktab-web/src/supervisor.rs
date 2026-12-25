@@ -18,12 +18,12 @@ use crate::compositor::{
 };
 use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
 use maktab_protocol::web::frame::{
-    check_attachment, release_tag, Attachment, Caps, Caret, Command, CommandFamily, Envelope,
-    FrameMeta, Meta, Op, Point, Reply, Request, TextEdit, Typed, Viewport, Window,
-    MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    check_attachment, release_tag, Attachment, Caps, CaretAsk, CaretRequest, CaretView, Command,
+    CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit,
+    Typed, Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId, PackRef};
-use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint, MAX_PATCH_NODES};
+use maktab_protocol::web::patch::{Patch, PatchStatus, MAX_PATCH_NODES};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
@@ -49,10 +49,17 @@ pub const BOOT_WATCHDOG_MS: u32 = 15_000;
 pub const OPEN_WATCHDOG_MS: u32 = 30_000;
 /// An edit, a replayed edit or one tile may take this long.
 pub const EDIT_WATCHDOG_MS: u32 = 5_000;
+/// What a long text adds to that for each kilobyte, for itself and what waits behind it, and
+/// the most it adds: a worker that is dead is still found.
+pub const EDIT_WATCHDOG_MS_PER_KB: u32 = 100;
+pub const MAX_EDIT_WATCHDOG_EXTRA_MS: u32 = 60_000;
 /// Spreadsheet recalculation watchdog (strictly above the engine's 2s internal deadline).
 pub const CALC_WATCHDOG_MS: u32 = 10_000;
 /// Edits waiting behind the one in flight.
 pub const MAX_QUEUED_EDITS: usize = 64;
+/// Edits of a document that are done one after the other without a page drawn between them,
+/// while more wait. Drawing takes most of the time, and who types fast waits for the last one.
+pub const MAX_UNDRAWN_EDITS: u32 = 16;
 /// Automatic restarts between explicit starts and retries. A worker that keeps
 /// failing after this many recoveries stops and waits for the user.
 pub const MAX_AUTO_RESTARTS: u8 = 2;
@@ -184,13 +191,19 @@ pub enum HostAction {
     Discard,
     /// Project a semantic patch into the DOM as text nodes.
     Patch(Patch),
-    Selection(Selection),
-    /// Where a requested caret is, with its paragraph.
-    Caret(Caret),
-    /// A caret could not be placed there. The shell leaves in-place editing.
-    CaretFailed(WebErrorCode),
-    /// The engine found no text where a pointer landed.
-    HitFailed,
+    /// Where the caret and the selection are, for the question with this number.
+    View {
+        ask: u32,
+        view: Box<CaretView>,
+    },
+    ViewFailed {
+        ask: u32,
+        code: WebErrorCode,
+    },
+    /// The payload of the message being handled is the selected text.
+    Copied {
+        ask: u32,
+    },
     /// The payload of the message being handled is the exported file.
     Exported {
         format: LocalFormat,
@@ -307,8 +320,12 @@ enum Pending {
     Edit,
     Paint(Viewport),
     Describe,
-    Hit,
-    Locate,
+    Caret {
+        ask: u32,
+        /// It shows an unfinished word, so the page is drawn again.
+        draft: bool,
+    },
+    Copy(u32),
     Export(LocalFormat),
     PdfInspect,
     PdfPageMeta(u32),
@@ -459,6 +476,11 @@ pub struct WorkerSupervisor {
     /// The caret moved to another text or out of all: the page still has to be drawn
     /// with this last edit in it, if one was waiting.
     text_left: Option<Option<[u8; 16]>>,
+    /// Milliseconds more that every answer may take, for long texts that are not drawn yet.
+    owed: u32,
+    /// Kilobytes of the long texts this worker was given. An undo or redo can take each of
+    /// them out or in again.
+    long_texts: u32,
     /// The shell has the engine's fonts for the text being typed.
     has_faces: bool,
     /// Diagram page the worker has open. A fresh worker starts on the first one.
@@ -498,6 +520,10 @@ pub struct WorkerSupervisor {
     /// picture asked for before that would be thrown away.
     sheet_behind: bool,
     paint_dirty: bool,
+    /// Edits done since the last page that was asked for.
+    undrawn: u32,
+    /// The page shows an unfinished word of an input method.
+    drafted: bool,
     pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
     pdf_in_flight: usize,
     /// Parts of the page in view that have not ended yet, and whether one will not come.
@@ -550,6 +576,8 @@ impl WorkerSupervisor {
             scene_page: 0,
             scene_text: None,
             text_left: None,
+            owed: 0,
+            long_texts: 0,
             has_faces: false,
             worker_page: 0,
             font_epoch: 0,
@@ -571,6 +599,8 @@ impl WorkerSupervisor {
             painting: false,
             sheet_behind: false,
             paint_dirty: false,
+            undrawn: 0,
+            drafted: false,
             pdf_tiles: VecDeque::new(),
             pdf_in_flight: 0,
             pdf_page_open: 0,
@@ -701,13 +731,31 @@ impl WorkerSupervisor {
             out.push(HostAction::Watch {
                 generation: self.generation,
                 request,
-                ms,
+                ms: ms.saturating_add(self.owed),
             });
         }
         Ok(request)
     }
 
+    /// This edit is sent next. The worker takes one request after the other, and lays the
+    /// text out only when it is asked for a page or a caret.
+    fn weigh(&mut self, op: &Op) {
+        let kilobytes = u32::try_from(op.command.text_bytes() / 1024).unwrap_or(u32::MAX);
+        self.long_texts = self.long_texts.saturating_add(kilobytes);
+        let kilobytes = match op.command {
+            Command::Doc(DocEdit::Undo | DocEdit::Redo) => self.long_texts,
+            _ => kilobytes,
+        };
+        let more = kilobytes.saturating_mul(EDIT_WATCHDOG_MS_PER_KB);
+        self.owed = self
+            .owed
+            .saturating_add(more)
+            .min(MAX_EDIT_WATCHDOG_EXTRA_MS);
+    }
+
     fn spawn(&mut self, out: &mut Vec<HostAction>) {
+        self.owed = 0;
+        self.long_texts = 0;
         self.generation = self.generation.wrapping_add(1).max(1);
         self.worker_page = 0;
         self.stage = Stage::Booting;
@@ -719,6 +767,8 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.undrawn = 0;
+        self.drafted = false;
         self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
@@ -925,6 +975,7 @@ impl WorkerSupervisor {
             return self.become_ready(out);
         };
         self.stage = Stage::Replaying;
+        self.weigh(&op);
         let timeout = if matches!(op.command, Command::Grid(_)) {
             CALC_WATCHDOG_MS
         } else {
@@ -1043,6 +1094,8 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.undrawn = 0;
+        self.drafted = false;
         self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
@@ -1130,7 +1183,7 @@ impl WorkerSupervisor {
             let ms = if request == BOOT_REQUEST {
                 BOOT_WATCHDOG_MS
             } else {
-                EDIT_WATCHDOG_MS
+                EDIT_WATCHDOG_MS.saturating_add(self.owed)
             };
             out.push(HostAction::Watch {
                 generation,
@@ -1242,16 +1295,22 @@ impl WorkerSupervisor {
         if !self.drafts.is_empty() {
             return Err(WebErrorCode::Conflict);
         }
-        let oversized = |command: &Command| match command {
-            Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
-                edit.text.len() > MAX_COMMAND_TEXT_BYTES
+        fn oversized(command: &Command) -> bool {
+            match command {
+                Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
+                    edit.text.len() > MAX_COMMAND_TEXT_BYTES
+                }
+                Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
+                Command::Pdf(edit) => !edit.is_within_limits(),
+                Command::Grid(edit) => !edit.is_within_limits(),
+                Command::SceneOp(op) => !op.is_within_limits(),
+                Command::Scene(_) | Command::Doc(_) => false,
+                Command::Span(edit) => {
+                    matches!(&edit.change, SpanChange::Replace(text) | SpanChange::More(text) if text.len() > MAX_COMMAND_TEXT_BYTES)
+                }
+                Command::Within(_, command) => oversized(command),
             }
-            Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
-            Command::Pdf(edit) => !edit.is_within_limits(),
-            Command::Grid(edit) => !edit.is_within_limits(),
-            Command::SceneOp(op) => !op.is_within_limits(),
-            Command::Scene(_) | Command::Doc(_) => false,
-        };
+        }
         if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
             return Err(WebErrorCode::Limit);
         }
@@ -1302,6 +1361,7 @@ impl WorkerSupervisor {
                 return self.drop_waiting_export(out, code);
             }
         };
+        self.weigh(&op);
         let timeout = if matches!(op.command, Command::Grid(_)) {
             CALC_WATCHDOG_MS
         } else {
@@ -1460,6 +1520,13 @@ impl WorkerSupervisor {
         out
     }
 
+    /// More of the document's text waits than the next edit has, so the page is drawn later.
+    fn hurries(&self) -> bool {
+        self.engine == WebEngine::Nosos
+            && self.queued.len() >= 2
+            && self.undrawn < MAX_UNDRAWN_EDITS
+    }
+
     fn schedule_paint(&mut self, out: &mut Vec<HostAction>) {
         if self.stage != Stage::Ready || !self.visible || self.engine == WebEngine::Wathaeq {
             return;
@@ -1545,28 +1612,21 @@ impl WorkerSupervisor {
         }
     }
 
-    pub fn hit(&mut self, point: Point) -> Vec<HostAction> {
+    /// Ask where the caret and the selection are, or for the selected text. The answer
+    /// carries the number `ask` and is of the revision the worker has by then.
+    pub fn caret(&mut self, request: CaretRequest, ask: u32) -> Vec<HostAction> {
         let mut out = Vec::new();
         if self.stage == Stage::Ready {
+            let pending = match request.ask {
+                CaretAsk::Copy(_) => Pending::Copy(ask),
+                CaretAsk::Compose { .. } => Pending::Caret { ask, draft: true },
+                _ => Pending::Caret { ask, draft: false },
+            };
             let _ = self.send(
                 &mut out,
-                Request::Hit(point),
+                Request::Caret(request),
                 None,
-                Some((Pending::Hit, EDIT_WATCHDOG_MS)),
-            );
-        }
-        out
-    }
-
-    /// Ask where a caret is. The answer is geometry of the current revision.
-    pub fn locate(&mut self, point: TextPoint) -> Vec<HostAction> {
-        let mut out = Vec::new();
-        if self.stage == Stage::Ready {
-            let _ = self.send(
-                &mut out,
-                Request::Locate(point),
-                None,
-                Some((Pending::Locate, EDIT_WATCHDOG_MS)),
+                Some((pending, EDIT_WATCHDOG_MS)),
             );
         }
         out
@@ -2449,7 +2509,12 @@ impl WorkerSupervisor {
                     self.redescribe = false;
                     self.describe(&mut out);
                 }
-                self.schedule_paint(&mut out);
+                if self.hurries() {
+                    self.undrawn += 1;
+                } else {
+                    self.undrawn = 0;
+                    self.schedule_paint(&mut out);
+                }
             }
             (Pending::Edit, Reply::Failed { code, .. }) => {
                 if let Some(edit) = self.in_flight.take() {
@@ -2466,7 +2531,7 @@ impl WorkerSupervisor {
                     self.sheet_behind = true;
                     self.sheet_answered(&mut out, false);
                 }
-                if self.text_left.is_some() {
+                if self.text_left.is_some() || std::mem::take(&mut self.undrawn) > 0 {
                     self.schedule_paint(&mut out);
                 }
                 if std::mem::take(&mut self.redescribe) {
@@ -2489,14 +2554,21 @@ impl WorkerSupervisor {
                 }
             }
             (Pending::Describe, Reply::Semantics(patch)) => out.push(HostAction::Patch(patch)),
-            (Pending::Hit, Reply::Selection(selection)) => {
-                out.push(HostAction::Selection(selection));
+            (Pending::Caret { ask, draft }, Reply::View(view)) => {
+                out.push(HostAction::View { ask, view });
+                // An unfinished word came, changed or went, without an edit.
+                let shown = std::mem::replace(&mut self.drafted, draft);
+                if draft || shown {
+                    self.schedule_paint(&mut out);
+                }
             }
-            (Pending::Locate, Reply::Caret(caret)) => out.push(HostAction::Caret(caret)),
-            (Pending::Locate, Reply::Failed { code, .. }) => {
-                out.push(HostAction::CaretFailed(code));
+            (Pending::Caret { ask, .. } | Pending::Copy(ask), Reply::Failed { code, .. }) => {
+                out.push(HostAction::ViewFailed { ask, code });
+                if std::mem::take(&mut self.drafted) {
+                    self.schedule_paint(&mut out);
+                }
             }
-            (Pending::Hit, Reply::Failed { .. }) => out.push(HostAction::HitFailed),
+            (Pending::Copy(ask), Reply::Bytes { .. }) => out.push(HostAction::Copied { ask }),
             (Pending::Describe, Reply::Failed { .. }) => {}
             (Pending::Export(format), Reply::Bytes { len }) => {
                 out.push(HostAction::Exported { format, len });
@@ -2800,9 +2872,13 @@ impl WorkerSupervisor {
             out.push(HostAction::Discard);
             return self.fail(out, Fault::Transfer);
         }
+        // Who types fast makes the next edit before a page is drawn. Text is shown as it
+        // was one edit ago then, and drawn again: dropped, nothing would be seen until
+        // the typing stops.
+        let typing = self.engine == WebEngine::Nosos;
         let current = self
             .viewport
-            .filter(|_| view == self.view && rev == self.rev && !self.paint_dirty);
+            .filter(|_| view == self.view && (typing || rev == self.rev && !self.paint_dirty));
         match current {
             Some(viewport) => {
                 out.push(HostAction::Draw {
@@ -2813,12 +2889,19 @@ impl WorkerSupervisor {
             }
             None => out.push(HostAction::Discard),
         }
+        if rev == self.rev && self.in_flight.is_none() && self.queued.is_empty() {
+            // The long text is laid out and drawn.
+            self.owed = 0;
+        }
         if self.ledger.settle(frame.lease, current.is_some()) {
             let _ = self.send(out, Request::Release(frame.lease), None, None);
         }
-        if current.is_none() {
+        if current.is_none() || self.paint_dirty || rev != self.rev {
             self.tiles.clear();
-            self.schedule_paint(out);
+            // Of a page that is only older there is a newer one after the edits that wait.
+            if current.is_none() || self.paint_dirty || !self.hurries() {
+                self.schedule_paint(out);
+            }
         } else if !self.tiles.is_empty() {
             self.next_tile(out);
         } else {
