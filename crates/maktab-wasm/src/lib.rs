@@ -25,7 +25,9 @@ pub mod rosoom;
 #[cfg(feature = "rosoom")]
 mod rosoom_fit;
 #[cfg(feature = "rosoom")]
-mod rosoom_line;
+pub mod rosoom_hold;
+#[cfg(feature = "rosoom")]
+pub mod rosoom_line;
 #[cfg(feature = "rosoom")]
 mod rosoom_look;
 pub mod sfnt;

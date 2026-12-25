@@ -544,6 +544,7 @@ pub struct Texts {
     pub line_end_hint: String,
     pub line_leg_hint: String,
     pub line_bend_hint: String,
+    pub line_place: String,
     pub shara2e7_slide_too_large: String,
     pub shape_text: String,
     pub shape_look: String,

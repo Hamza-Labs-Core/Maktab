@@ -259,7 +259,8 @@ impl Rig {
                 HostAction::SceneSlideDetailFailed { slide, code } => {
                     self.slide_failed.push((slide, code));
                 }
-                HostAction::PdfDocument(_)
+                HostAction::EditUnchanged { .. }
+                | HostAction::PdfDocument(_)
                 | HostAction::PdfInspectFailed(_)
                 | HostAction::PdfPageMeta { .. }
                 | HostAction::PdfPageMetaFailed(_)

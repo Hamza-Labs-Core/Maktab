@@ -8,8 +8,7 @@
 use crate::commands::{StepKey, StepLine};
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
-use crate::rosoom::line::LineHandle;
-use maktab_protocol::web::line::LineRoute;
+use maktab_protocol::web::line::{LineHold, LineRoute};
 use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
     is_near_line, text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect,
@@ -360,6 +359,16 @@ pub struct TextDraft {
     rejected: bool,
 }
 
+/// The number of the edit `sent`, once the one with the number `rev` turned out to change
+/// nothing and was not made.
+pub fn one_less(sent: u32, rev: u32) -> u32 {
+    if sent >= rev {
+        sent.saturating_sub(1)
+    } else {
+        sent
+    }
+}
+
 /// A text the caret has left while the document did not have it yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LeftText {
@@ -434,6 +443,7 @@ pub fn acts_on_selected(op: &SceneOp) -> bool {
             | SceneOp::Bend { .. }
             | SceneOp::RemoveBend { .. }
             | SceneOp::SetEnd { .. }
+            | SceneOp::Line(_)
             | SceneOp::DuplicateSlide { .. }
             | SceneOp::DeleteSlide { .. }
             | SceneOp::SetSlideHidden { .. }
@@ -714,6 +724,11 @@ impl TextDraft {
         self.sent_rev = Some(rev);
     }
 
+    /// See [`one_less`].
+    pub fn skips(&mut self, rev: u32) {
+        self.sent_rev = self.sent_rev.map(|sent| one_less(sent, rev));
+    }
+
     /// The document, which holds `now`, did not take `text`. When it refused the text
     /// `as_it_is`, the text stays here until it is changed or taken back. Else it is
     /// sent again.
@@ -982,7 +997,7 @@ pub enum GestureKind {
     },
     /// A part of a connector is held, with the keys of the last move.
     Line {
-        handle: LineHandle,
+        hold: LineHold,
         input: DragInput,
     },
 }
@@ -1099,13 +1114,13 @@ impl Gesture {
 
     pub fn begin_line(
         target: SceneTarget,
-        handle: LineHandle,
+        hold: LineHold,
         start: ScenePoint,
         base_rev: u32,
         pointer_id: Option<i32>,
     ) -> Self {
         let input = DragInput::default();
-        let kind = GestureKind::Line { handle, input };
+        let kind = GestureKind::Line { hold, input };
         Self::with_kind(target, kind, start, base_rev, pointer_id)
     }
 
@@ -1241,8 +1256,8 @@ impl Gesture {
                 self.latest = latest;
                 Ok(Vec::new())
             }
-            GestureKind::Line { handle, .. } => {
-                self.kind = GestureKind::Line { handle, input };
+            GestureKind::Line { hold, .. } => {
+                self.kind = GestureKind::Line { hold, input };
                 self.latest = latest;
                 Ok(Vec::new())
             }
@@ -1339,7 +1354,8 @@ impl Gesture {
         Ok(Some(SceneOp::Connect {
             from,
             to,
-            route: LineRoute::between(from, to),
+            // Back at its own shape it goes around that: the document sees to it.
+            route: LineRoute::Curved,
             label: String::new(),
         }))
     }
@@ -1461,6 +1477,15 @@ impl SentEdits {
     /// The document reached revision `rev`: drop every edit up to and including it.
     pub fn confirmed(&mut self, rev: u32) {
         self.ops.retain(|(target_rev, _)| *target_rev > rev);
+    }
+
+    /// The edit with the number `rev` changes nothing and was not made. Those after it go on.
+    pub fn skips(&mut self, rev: u32) {
+        self.ops.retain(|(sent, _)| *sent != rev);
+        for (sent, _) in &mut self.ops {
+            *sent = one_less(*sent, rev);
+        }
+        self.answered = one_less(self.answered, rev);
     }
 
     /// An edit was refused. The ones sent after it were dropped with it.

@@ -1,8 +1,10 @@
 //! The ends and bends of a connector, moved in the real engine and by the page around it.
 
 use super::*;
-use maktab_protocol::web::line::{LineEnd, LinePart, LineParts, NEAR_PARTS};
-use maktab_web::rosoom::line::{LineHandle, LineKey};
+use maktab_protocol::web::line::{
+    LineAct, LineAsk, LineEnd, LineHandle, LineLook, LinePart, NEAR_PARTS, PIXEL_PARTS,
+};
+use maktab_wasm::rosoom_line::{LineEndPlace, LineParts};
 
 /// A name, the style in the file and the bends.
 type LineKind = (&'static str, &'static str, &'static [(i32, i32)]);
@@ -74,24 +76,16 @@ fn one_line(style: &str, bends: &[(i32, i32)]) -> String {
 
 fn line_parts(h: &mut RosoomHarness) -> LineParts {
     let edge = h.inspect().pages[0].edges[0].id;
-    match h
-        .send(
-            Request::Scene(SceneRequest::LineParts { page: 0, edge }),
-            None,
-        )
-        .0
-    {
-        Reply::Scene(SceneReply::LineParts(Some(parts))) => *parts,
-        other => panic!("the connector is not told: {other:?}"),
-    }
+    let parts = h.dispatcher.document().line_parts(0, edge);
+    parts.expect("the connector is told")
 }
 
 fn is_near(a: ScenePoint, b: ScenePoint) -> bool {
     (a.x() - b.x()).abs() < 0.02 && (a.y() - b.y()).abs() < 0.02
 }
 
-/// The same line, apart from the numbers the shapes have in this session.
-fn assert_same_line(a: &LineParts, b: &LineParts, what: &str) {
+/// How two lines differ, apart from the numbers the shapes have in this session.
+fn other_line(a: &LineParts, b: &LineParts) -> Option<String> {
     let places = |line: &LineParts| {
         let grips = line.grips.iter().map(|(_, at)| *at);
         let ends = line.ends.iter().map(|end| end.at);
@@ -101,15 +95,32 @@ fn assert_same_line(a: &LineParts, b: &LineParts, what: &str) {
     };
     let kinds = |line: &LineParts| {
         let grips: Vec<_> = line.grips.iter().map(|(part, _)| *part).collect();
-        let ends = line.ends.map(|end| (end.node.is_some(), end.fixed));
-        (line.spans.clone(), grips, ends, line.curved)
+        (line.spans.clone(), grips, kept_ends(line), line.curved)
     };
-    assert_eq!(kinds(a), kinds(b), "{what}");
+    if kinds(a) != kinds(b) {
+        return Some(format!("{:?} and {:?}", kinds(a), kinds(b)));
+    }
     let (a, b) = (places(a), places(b));
-    assert!(
-        a.iter().zip(&b).all(|(a, b)| is_near(*a, *b)),
-        "{what}: {a:?} and {b:?}"
-    );
+    let same = a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| is_near(*a, *b));
+    (!same).then(|| format!("{a:?} and {b:?}"))
+}
+
+fn kept_ends(line: &LineParts) -> [(bool, bool); 2] {
+    line.ends.map(|end| (end.node.is_some(), end.fixed))
+}
+
+/// How far `line` goes from `other`.
+fn strays(line: &[ScenePoint], other: &[ScenePoint]) -> f32 {
+    let gap = |p: &ScenePoint| {
+        let parts = other.windows(2).map(|w| {
+            let (dx, dy) = (w[1].x() - w[0].x(), w[1].y() - w[0].y());
+            let (x, y) = (p.x() - w[0].x(), p.y() - w[0].y());
+            let t = ((x * dx + y * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+            (x - dx * t).hypot(y - dy * t)
+        });
+        parts.fold(f32::INFINITY, f32::min)
+    };
+    line.iter().map(gap).fold(0.0, f32::max)
 }
 
 fn fingerprint(reply: Reply, what: &str) -> [u8; 32] {
@@ -160,9 +171,11 @@ fn changes(line: &LineParts) -> Vec<(String, SceneOp)> {
 }
 
 /// Each change of each kind of connector is drawn while it is dragged as it is after it, is
-/// one undo step, comes back the same from the log, and is the same in the saved file.
+/// one undo step, comes back the same from the log, and is the same in the saved file. All
+/// that differs is told at once.
 #[test]
 fn every_change_of_every_connector_is_as_it_was_drawn_and_is_saved() {
+    let mut wrong = Vec::new();
     for (kind, style, bends) in LINES {
         let xml = one_line(style, bends);
         let mut h = open_to_edit(&xml);
@@ -195,8 +208,34 @@ fn every_change_of_every_connector_is_as_it_was_drawn_and_is_saved() {
             };
             let saved = String::from_utf8(saved).unwrap();
             let mut opened = open_to_edit(&saved);
-            assert_same_line(&line_parts(&mut opened), &now, &format!("{what}: {saved}"));
-            assert!(page_pixels(&mut opened) == tried, "{what}: opened again");
+            let read = line_parts(&mut opened);
+            // Where a line meets a shape that it is not fixed to follows from its way.
+            let is_far = |(a, b): (&LineEndPlace, &LineEndPlace)| {
+                (a.fixed || a.node.is_none()) && !is_near(a.at, b.at)
+            };
+            if kept_ends(&read) != kept_ends(&now)
+                || read.curved != now.curved
+                || read.ends.iter().zip(&now.ends).any(is_far)
+            {
+                wrong.push(format!("{what}: {:?} and {:?}", read.ends, now.ends));
+            }
+            // Rosoom writes the way a curve found by itself as two bends when it came from
+            // draw.io, and does not find its way any more after that: Rosoom #256. The app
+            // does the same. So its parts differ, but the line is drawn nearly the same.
+            let is_known = kind == "curved" && matches!(op, SceneOp::SetEnd { .. });
+            if is_known {
+                let far = strays(&read.drawn, &now.drawn).max(strays(&now.drawn, &read.drawn));
+                if far > 20.0 {
+                    wrong.push(format!("{what}: it is drawn {far} off in {saved}"));
+                }
+            } else {
+                if let Some(other) = other_line(&read, &now) {
+                    wrong.push(format!("{what}: {other} in {saved}"));
+                }
+                if page_pixels(&mut opened) != tried {
+                    wrong.push(format!("{what}: it looks different in {saved}"));
+                }
+            }
 
             both(&mut h, &SceneOp::Undo, &what);
             assert_eq!(line_parts(&mut h), first, "{what}: one step");
@@ -206,6 +245,7 @@ fn every_change_of_every_connector_is_as_it_was_drawn_and_is_saved() {
             both(&mut h, &SceneOp::Undo, &what);
         }
     }
+    assert!(wrong.is_empty(), "opened again: {}", wrong.join("\n"));
 }
 
 /// A bend can be taken out, and the middle of a part that has none cannot.
@@ -240,6 +280,16 @@ fn a_bend_is_taken_out_in_one_step() {
     }
 }
 
+const fn ask(page: u32, edge: u64) -> LineAsk {
+    LineAsk {
+        page,
+        edge,
+        pixel: PIXEL_PARTS as u32,
+        focus: None,
+        drag: None,
+    }
+}
+
 /// A connector that is not there, or that is locked, has no handles.
 #[test]
 fn a_locked_connector_has_nothing_to_take_hold_of() {
@@ -247,10 +297,10 @@ fn a_locked_connector_has_nothing_to_take_hold_of() {
     let mut h = open_to_edit(&xml);
     let edge = h.inspect().pages[0].edges[0].id;
     for (page, edge) in [(0, edge), (0, 9_999), (7, edge)] {
-        let ask = Request::Scene(SceneRequest::LineParts { page, edge });
+        let ask = Request::Scene(SceneRequest::Line(ask(page, edge)));
         let reply = h.send(ask, None).0;
         assert!(
-            matches!(reply, Reply::Scene(SceneReply::LineParts(None))),
+            matches!(reply, Reply::Scene(SceneReply::Line(None))),
             "{reply:?}"
         );
     }
@@ -272,10 +322,41 @@ fn select_line(shell: &mut DiagramShell) -> SceneTarget {
         edge: page.edges[0].id,
     };
     shell.editor.select(Some(target));
-    let actions = shell.sup.scene_line(shell.editor.line_target());
-    shell.perform(actions);
+    show_drag(shell);
     assert!(shell.editor.line_rev().is_some(), "the handles are there");
     target
+}
+
+/// The selected connector as the worker has it.
+fn parts(shell: &DiagramShell) -> LineParts {
+    let (page, edge) = shell.editor.line_target().expect("a connector");
+    let parts = shell.document().line_parts(page, edge);
+    parts.expect("its parts")
+}
+
+/// The place of a handle among those that are shown.
+fn mark_of(shell: &DiagramShell, handle: LineHandle) -> Option<usize> {
+    let mut marks = shell.editor.line_marks().iter();
+    marks.position(|mark| mark.handle == handle)
+}
+
+/// Drag what is at `from` to `to`, and let go of it there.
+fn drag_line(
+    shell: &mut DiagramShell,
+    handle: Option<LineHandle>,
+    from: ScenePoint,
+    to: (f32, f32),
+) {
+    let index = handle.map(|handle| mark_of(shell, handle).expect("it is shown"));
+    shell.editor.begin_line(index, from, None).unwrap();
+    show_drag(shell);
+    drag_to(shell, to.0, to.1);
+    let_go_of_it(shell);
+}
+
+/// How often the document was changed, and what the log has.
+fn done(shell: &DiagramShell) -> (u32, usize) {
+    (shell.sup.rev(), shell.sup.journal().len())
 }
 
 fn at(x: f32, y: f32) -> ScenePoint {
@@ -289,8 +370,7 @@ fn a_dragged_handle_is_shown_where_the_bend_will_be() {
     for (kind, style, bends) in LINES {
         let mut shell = open_shell(&one_line(style, bends));
         select_line(&mut shell);
-        let parts = shell.editor.line().expect("its parts").grips.clone();
-        for (part, from) in parts {
+        for (part, from) in parts(&shell).grips {
             for (dx, dy, shift) in [
                 (16.0, 24.0, false),
                 (3.0, 30.0, false),
@@ -298,10 +378,9 @@ fn a_dragged_handle_is_shown_where_the_bend_will_be() {
                 (14.0, 40.0, true),
             ] {
                 let what = format!("{kind}: {part:?} by {dx}, {dy}, {shift}");
-                shell
-                    .editor
-                    .begin_line(LineHandle::Part(part), from, None)
-                    .unwrap();
+                // One without room for a handle is held by the line itself.
+                let index = mark_of(&shell, LineHandle::Part(part));
+                shell.editor.begin_line(index, from, None).unwrap();
                 let input = DragInput {
                     shift,
                     alt: false,
@@ -314,9 +393,11 @@ fn a_dragged_handle_is_shown_where_the_bend_will_be() {
                 show_drag(&mut shell);
                 let marks = shell.editor.line_marks();
                 let held = marks.iter().find(|mark| !mark.away).copied();
-                let before = shell.editor.line().unwrap().clone();
+                let shown = shell.screens.last().unwrap().clone();
+                let (before, was) = (parts(&shell), done(&shell));
                 let_go_of_it(&mut shell);
-                let now = shell.editor.line().expect("its parts");
+                assert!(*shell.screens.last().unwrap() == shown, "{what}: as shown");
+                let now = parts(&shell);
                 let is_bend = |part: &LinePart| matches!(part, LinePart::Bend(_));
                 match held {
                     Some(mark) => assert!(
@@ -335,9 +416,13 @@ fn a_dragged_handle_is_shown_where_the_bend_will_be() {
                     ),
                 }
                 // What changed nothing is no step.
-                if *now != before {
+                if now == before {
+                    assert_eq!(done(&shell), was, "{what}: nothing was done");
+                } else {
+                    assert_eq!(done(&shell), (was.0 + 1, was.1 + 1), "{what}");
                     shell.edit(SceneOp::Undo);
                 }
+                assert_eq!(parts(&shell), before, "{what}");
             }
         }
     }
@@ -349,45 +434,82 @@ fn a_dragged_handle_is_shown_where_the_bend_will_be() {
 fn a_dragged_end_goes_where_it_is_marked_and_survives_a_broken_worker() {
     let mut shell = open_shell(&one_line("html=1;", &[]));
     select_line(&mut shell);
-    let end = LineHandle::End { start: false };
-    let from = shell.editor.line().unwrap().ends[1].at;
+    let rest = shell.screens.last().unwrap().clone();
+    let from = parts(&shell).ends[1].at;
     let c = shell.editor.active_page_summary().unwrap().nodes[2].clone();
-    shell.editor.begin_line(end, from, None).unwrap();
-    show_drag(&mut shell);
+    let goal = |shell: &DiagramShell| shell.editor.line().unwrap().goal.clone();
+    let press = |shell: &mut DiagramShell| {
+        let end = mark_of(shell, LineHandle::End);
+        shell.editor.begin_line(end, from, None).unwrap();
+        show_drag(shell);
+    };
+    press(&mut shell);
     assert_eq!(shell.editor.trial(), None, "a press is no drag");
 
     drag_to(&mut shell, 180.0, 150.0);
-    assert_eq!(shell.editor.line_goal(), None, "nothing is there");
-    let marks = shell.editor.line_marks();
-    let held = marks.iter().find(|mark| mark.handle == end).unwrap();
-    assert!((held.look, held.away) == ("free", false) && is_near(held.at, at(180.0, 150.0)));
+    assert_eq!(goal(&shell), None, "nothing is there");
+    let held = shell.editor.line_marks()[mark_of(&shell, LineHandle::End).unwrap()];
+    assert!((held.look, held.away) == (LineLook::Free, false));
+    assert!(is_near(held.at, at(180.0, 150.0)));
 
     // On the shape, then near the middle of its right side.
     drag_to(&mut shell, 100.0, 200.0);
-    let goal = shell.editor.line_goal().expect("the shape is marked");
-    assert_eq!((goal.bounds, goal.hot), (c.bounds, None));
+    let on = goal(&shell).expect("the shape is marked");
+    assert_eq!((on.bounds, on.hot), (c.bounds, None));
     drag_to(&mut shell, 143.0, 203.0);
-    let goal = shell.editor.line_goal().expect("the shape is marked");
-    let hot = goal.points[goal.hot.expect("a point")];
+    let on = goal(&shell).expect("the shape is marked");
+    let hot = on.points[usize::from(on.hot.expect("a point"))];
     assert!(is_near(hot, at(140.0, 200.0)), "{hot:?}");
     let shown = shell.screens.last().unwrap().clone();
 
-    // The shape at the other end is no place for it.
+    // The shape at the other end is no place for it: let go there it stays where it was.
     drag_to(&mut shell, 50.0, 40.0);
-    assert!(shell.editor.line_goal().is_none() && shell.editor.trial().is_none());
+    assert_eq!(goal(&shell), None);
+    assert!(*shell.screens.last().unwrap() == rest);
+    let_go_of_it(&mut shell);
+    assert_eq!(done(&shell), (0, 0));
 
+    press(&mut shell);
     drag_to(&mut shell, 143.0, 203.0);
     let_go_of_it(&mut shell);
     assert!(*shell.screens.last().unwrap() == shown);
-    assert_eq!((shell.sup.rev(), shell.sup.journal().len()), (1, 1));
-    let landed = shell.editor.line().unwrap().clone();
+    assert_eq!(done(&shell), (1, 1));
+    let landed = parts(&shell);
     assert_eq!(landed.ends[1].node, Some(c.id));
     assert!(landed.ends[1].fixed && is_near(landed.ends[1].at, hot));
 
+    let marks = shell.editor.line_marks().to_vec();
     shell.break_worker();
+    show_drag(&mut shell);
     assert_eq!(shell.sup.rev(), 1);
-    assert_eq!(shell.editor.line(), Some(&landed), "the log has it");
+    assert_eq!(parts(&shell), landed, "the log has it");
+    assert_eq!(shell.editor.line_marks(), marks);
     assert!(*shell.screens.last().unwrap() == shown);
+}
+
+/// A key on the handle that has the focus.
+fn key(shell: &mut DiagramShell, act: LineAct) {
+    let op = shell.editor.line_key(act).expect("a handle has the focus");
+    shell.edit(op);
+    show_drag(shell);
+}
+
+fn focus(shell: &mut DiagramShell, handle: LineHandle) {
+    let index = mark_of(shell, handle).expect("it is shown");
+    shell.editor.focus_line(index);
+    show_drag(shell);
+}
+
+fn by(dx: f32, dy: f32) -> LineAct {
+    LineAct::Move(SceneDelta::new(dx, dy).unwrap())
+}
+
+fn bend(shell: &DiagramShell) -> Option<ScenePoint> {
+    let line = parts(shell);
+    let mut grips = line.grips.iter();
+    grips
+        .find(|(part, _)| matches!(part, LinePart::Bend(_)))
+        .map(|(_, at)| *at)
 }
 
 /// All of it from the keyboard, also when the keys are faster than the worker.
@@ -395,54 +517,446 @@ fn a_dragged_end_goes_where_it_is_marked_and_survives_a_broken_worker() {
 fn the_keys_move_ends_and_bends_and_none_is_lost() {
     let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
     select_line(&mut shell);
-    let press = |shell: &mut DiagramShell, key| {
-        if let Some(op) = shell.editor.line_key(key) {
-            shell.edit(op);
-        }
-    };
-    let bend = |shell: &DiagramShell| {
-        let line = shell.editor.line().unwrap();
-        line.grips
-            .iter()
-            .find(|(part, _)| matches!(part, LinePart::Bend(_)))
-            .map(|(_, at)| *at)
-    };
-    shell.editor.focus_line(LineHandle::Part(LinePart::Bend(0)));
-    press(&mut shell, LineKey::Move(10.0, 0.0));
+    focus(&mut shell, LineHandle::Part(LinePart::Bend(0)));
+    key(&mut shell, by(10.0, 0.0));
     assert!(is_near(bend(&shell).unwrap(), at(130.0, 100.0)));
     // Four more before the answer to the first of them.
     shell.hold = true;
     for _ in 0..4 {
-        press(&mut shell, LineKey::Move(0.0, 10.0));
+        key(&mut shell, by(0.0, 10.0));
     }
     shell.let_go();
     assert!(is_near(bend(&shell).unwrap(), at(130.0, 140.0)));
-    press(&mut shell, LineKey::Remove);
+    key(&mut shell, LineAct::Remove);
     assert_eq!(bend(&shell), None);
     shell.edit(SceneOp::Undo);
     assert!(is_near(bend(&shell).unwrap(), at(130.0, 140.0)));
 
+    // A middle that becomes a bend is still what the keys move.
+    show_drag(&mut shell);
+    focus(&mut shell, LineHandle::Part(LinePart::Leg(0)));
+    let was = shell.editor.line_marks()[shell.editor.line_focus().unwrap()].at;
+    shell.hold = true;
+    for _ in 0..3 {
+        key(&mut shell, by(0.0, 10.0));
+    }
+    shell.let_go();
+    let now = shell.editor.line_marks()[shell.editor.line_focus().unwrap()];
+    assert_eq!(now.look, LineLook::Bend);
+    assert!(is_near(now.at, at(was.x(), was.y() + 30.0)), "{now:?}");
+    assert_eq!(parts(&shell).path.len(), 4, "one bend more");
+
     // The end goes to the only other shape, around its points, and off it.
-    let end = |shell: &DiagramShell| shell.editor.line().unwrap().ends[1];
+    let end = |shell: &DiagramShell| parts(shell).ends[1];
     let c = shell.editor.active_page_summary().unwrap().nodes[2].id;
-    shell.editor.focus_line(LineHandle::End { start: false });
-    let next = LineKey::Shape {
+    focus(&mut shell, LineHandle::End);
+    let next = LineAct::Shape {
         back: false,
         rtl: false,
     };
-    press(&mut shell, next);
+    key(&mut shell, next);
     assert_eq!((end(&shell).node, end(&shell).fixed), (Some(c), false));
-    press(&mut shell, LineKey::Point { back: false });
+    key(&mut shell, LineAct::Point { back: false });
     let on = end(&shell);
     assert!(on.node == Some(c) && on.fixed);
-    press(&mut shell, LineKey::Point { back: true });
+    key(&mut shell, LineAct::Point { back: true });
     assert!(!end(&shell).fixed);
-    press(&mut shell, LineKey::Point { back: true });
+    key(&mut shell, LineAct::Point { back: true });
     assert!(end(&shell).fixed && !is_near(end(&shell).at, on.at));
     let was = end(&shell).at;
-    press(&mut shell, LineKey::Move(20.0, 10.0));
+    key(&mut shell, by(20.0, 10.0));
     assert_eq!(end(&shell).node, None);
     assert!(is_near(end(&shell).at, at(was.x() + 20.0, was.y() + 10.0)));
+}
+
+const SQUARE: LineKind = (
+    "square",
+    "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;",
+    &[(130, 40), (130, 100), (240, 100)],
+);
+
+/// The text of the third shape.
+fn third(shell: &DiagramShell) -> String {
+    let page = shell.editor.active_page_summary().unwrap();
+    page.nodes[2].label.clone()
+}
+
+fn name_third(shell: &DiagramShell, text: &str) -> SceneOp {
+    let node = shell.editor.active_page_summary().unwrap().nodes[2].id;
+    SceneOp::Label {
+        target: SceneTarget::Node { page: 0, node },
+        text: text.into(),
+        rtl: None,
+    }
+}
+
+fn save(shell: &mut DiagramShell) {
+    let actions = shell.sup.export_when_idle(LocalFormat::Drawio).unwrap();
+    shell.perform(actions);
+}
+
+/// A drag or a key that changes nothing is no edit: what was saved is still saved, and Undo
+/// takes back the edit before it.
+#[test]
+fn what_changes_nothing_is_no_edit() {
+    let level = |part: &LinePart| matches!(part, LinePart::Segment { upright: false, .. });
+    let mut shell = open_shell(&one_line(SQUARE.1, SQUARE.2));
+    let first = third(&shell);
+    shell.edit(name_third(&shell, "Before"));
+    save(&mut shell);
+    shell.editor.saved_rev = shell.sup.rev();
+    select_line(&mut shell);
+    let (was, before) = (done(&shell), parts(&shell));
+    let rest = shell.screens.last().unwrap().clone();
+    let still_saved = |shell: &DiagramShell, what: &str| {
+        assert_eq!(done(shell), was, "{what}");
+        assert_eq!(parts(shell), before, "{what}");
+        assert_eq!(shell.editor.expected_rev(), was.0, "{what}");
+        assert!(
+            !shell.editor.has_unsaved_work(),
+            "{what}: it is still saved"
+        );
+        assert!(*shell.screens.last().unwrap() == rest, "{what}");
+        assert_eq!(shell.editor.line_rev(), Some(was.0), "{what}");
+    };
+    // A level part goes up and down only.
+    let grips = before.grips.iter();
+    let (part, from) = *grips.clone().find(|(part, _)| level(part)).unwrap();
+    let sideways = (from.x() + 25.0, from.y());
+    drag_line(&mut shell, None, from, sideways);
+    still_saved(&shell, "a level part sideways");
+    // An end let go on the shape it is on already.
+    let end = before.ends[1].at;
+    drag_line(&mut shell, Some(LineHandle::End), end, (240.0, 40.0));
+    still_saved(&shell, "an end where it was");
+    if mark_of(&shell, LineHandle::Part(part)).is_some() {
+        focus(&mut shell, LineHandle::Part(part));
+        key(&mut shell, by(10.0, 0.0));
+        still_saved(&shell, "a level part sideways with a key");
+    }
+    shell.edit(SceneOp::Undo);
+    assert_eq!(third(&shell), first, "Undo takes the edit before");
+
+    // Attached at both ends and without bends, the arrows cannot move it.
+    let mut shell = open_shell(&one_line("html=1;", &[]));
+    shell.edit(name_third(&shell, "Before"));
+    select_line(&mut shell);
+    let was = done(&shell);
+    let op = shell.editor.nudge_line(10.0, 0.0).unwrap();
+    shell.edit(op);
+    assert_eq!(done(&shell), was);
+    shell.edit(SceneOp::Undo);
+    assert_eq!(third(&shell), first);
+}
+
+/// What was done after an edit that changes nothing, and a save that waited for all of it,
+/// go on when it is answered. The log can be replayed.
+#[test]
+fn edits_and_a_save_go_on_behind_an_edit_that_changes_nothing() {
+    let mut shell = open_shell(&one_line(SQUARE.1, SQUARE.2));
+    select_line(&mut shell);
+    let end = parts(&shell).ends[1].at;
+    shell.hold = true;
+    drag_line(&mut shell, Some(LineHandle::End), end, (240.0, 40.0));
+    shell.edit(name_third(&shell, "After"));
+    save(&mut shell);
+    assert!(shell.saved.is_empty());
+    shell.let_go();
+    show_drag(&mut shell);
+    assert_eq!(shell.saved, [LocalFormat::Drawio]);
+    assert_eq!((done(&shell), third(&shell)), ((1, 1), "After".to_owned()));
+    assert_eq!(shell.editor.expected_rev(), 1);
+    assert_eq!(shell.editor.line_rev(), Some(1));
+    shell.break_worker();
+    assert_eq!((done(&shell), third(&shell)), ((1, 1), "After".to_owned()));
+}
+
+/// The hand is faster than the worker: a drag that starts before the last one is answered
+/// goes on from where that one ends.
+#[test]
+fn a_second_quick_drag_is_not_lost() {
+    for bent in [true, false] {
+        let bends: &[(i32, i32)] = if bent { &[(120, 100)] } else { &[] };
+        let mut shell = open_shell(&one_line("html=1;", bends));
+        select_line(&mut shell);
+        let part = if bent {
+            LinePart::Bend(0)
+        } else {
+            LinePart::Leg(0)
+        };
+        let handle = LineHandle::Part(part);
+        let from = shell.editor.line_marks()[mark_of(&shell, handle).unwrap()].at;
+        let index = mark_of(&shell, handle);
+        shell.editor.begin_line(index, from, None).unwrap();
+        drag_to(&mut shell, 130.0, 120.0);
+        shell.hold = true;
+        let_go_of_it(&mut shell);
+        // It is still called what it was, and stands where it was let go.
+        assert!(is_near(
+            shell.editor.line_marks()[index.unwrap()].at,
+            at(130.0, 120.0)
+        ));
+        shell
+            .editor
+            .begin_line(index, at(130.0, 120.0), None)
+            .unwrap();
+        drag_to(&mut shell, 160.0, 150.0);
+        let_go_of_it(&mut shell);
+        shell.let_go();
+        show_drag(&mut shell);
+        assert_eq!(done(&shell), (2, 2), "bent: {bent}");
+        assert!(is_near(bend(&shell).unwrap(), at(160.0, 150.0)));
+        assert_eq!(parts(&shell).path.len(), 3, "it is one bend");
+        shell.edit(SceneOp::Undo);
+        assert!(is_near(bend(&shell).unwrap(), at(130.0, 120.0)));
+    }
+}
+
+/// Another connector or none is selected and then this one again: its handles come anew, and
+/// what is pressed before they are there is what is there now.
+#[test]
+fn no_drag_starts_from_old_places() {
+    let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
+    let line = select_line(&mut shell);
+    shell.hold = true;
+    shell.editor.select(None);
+    show_drag(&mut shell);
+    shell.edit(SceneOp::Bend {
+        target: line,
+        part: LinePart::Bend(0),
+        to: at(150.0, 200.0),
+        near: 0,
+        level: false,
+    });
+    shell.editor.select(Some(line));
+    show_drag(&mut shell);
+    assert!(shell.editor.line_marks().is_empty() && shell.editor.line_rev().is_none());
+    // The bend is not here any more. There is nothing to hold.
+    drag_line(&mut shell, None, at(120.0, 100.0), (60.0, 100.0));
+    shell.let_go();
+    show_drag(&mut shell);
+    assert_eq!(done(&shell), (1, 1));
+    assert!(is_near(bend(&shell).unwrap(), at(150.0, 200.0)));
+    let mark =
+        shell.editor.line_marks()[mark_of(&shell, LineHandle::Part(LinePart::Bend(0))).unwrap()];
+    assert!(is_near(mark.at, at(150.0, 200.0)));
+}
+
+/// Under its words the line is not held, as in the app, and there is no handle.
+#[test]
+fn holding_a_label_does_not_bend_the_line() {
+    let xml = one_line("html=1;", &[]).replace(r#"id="l" value="""#, r#"id="l" value="Words""#);
+    let mut shell = open_shell(&xml);
+    select_line(&mut shell);
+    let label = shell.editor.line().unwrap().labels[0];
+    let middle = at(label.x() + label.w() * 0.5, label.y() + label.h() * 0.5);
+    let legs = shell.editor.line_marks().iter();
+    assert_eq!(legs.filter(|mark| mark.look == LineLook::Leg).count(), 0);
+    let rest = shell.screens.last().unwrap().clone();
+    let target = shell.editor.selected.unwrap();
+    shell.editor.begin_drag(target, middle, None).unwrap();
+    drag_to(&mut shell, middle.x(), middle.y() + 60.0);
+    assert!(*shell.screens.last().unwrap() == rest);
+    let_go_of_it(&mut shell);
+    assert_eq!(done(&shell), (0, 0));
+    // Beside the words it is the line.
+    drag_line(&mut shell, None, at(112.0, 40.0), (112.0, 90.0));
+    assert_eq!((done(&shell), parts(&shell).path.len()), ((1, 1), 3));
+}
+
+/// Four shapes, the last beside the third, and one more on top of it when it is locked.
+fn crowded(locked: bool) -> String {
+    let more = shape("d", 150, 180);
+    let top = shape("e", 60, 180).replace("rounded=0;", "rounded=0;locked=1;");
+    let top = if locked { top } else { String::new() };
+    one_line("html=1;", &[]).replace("<mxCell id=\"l\"", &format!("{more}{top}<mxCell id=\"l\""))
+}
+
+/// Between two shapes an end goes to the nearer one, and what is locked hides what is below.
+#[test]
+fn an_end_goes_to_the_nearest_shape_and_not_through_a_locked_one() {
+    let mut shell = open_shell(&crowded(false));
+    select_line(&mut shell);
+    let nodes = shell.editor.active_page_summary().unwrap().nodes.clone();
+    let end = parts(&shell).ends[1].at;
+    // The gap is from 140 to 150.
+    for (x, node) in [(142.0, 2), (148.0, 3)] {
+        let id = nodes[node].id;
+        drag_line(&mut shell, Some(LineHandle::End), end, (x, 188.0));
+        assert_eq!(parts(&shell).ends[1].node, Some(id), "at {x}");
+        shell.edit(SceneOp::Undo);
+        show_drag(&mut shell);
+    }
+
+    let mut shell = open_shell(&crowded(true));
+    select_line(&mut shell);
+    drag_line(&mut shell, Some(LineHandle::End), end, (100.0, 200.0));
+    let now = parts(&shell).ends[1];
+    assert!(now.node.is_none() && is_near(now.at, at(100.0, 200.0)));
+    let from = (1, ScenePort::South, (240.0, 60.0));
+    assert!(draw(&mut shell, from, (100.0, 200.0)).is_none());
+}
+
+/// Enter goes from shape to shape as they are read, and leaves out the one at the other end.
+#[test]
+fn an_end_goes_from_shape_to_shape_in_reading_order() {
+    let mut shell = open_shell(&crowded(false));
+    select_line(&mut shell);
+    let nodes = shell.editor.active_page_summary().unwrap().nodes.clone();
+    focus(&mut shell, LineHandle::End);
+    for (back, rtl, order) in [
+        (false, false, [2, 3, 1]),
+        (true, false, [3, 2, 1]),
+        (false, true, [3, 2, 1]),
+    ] {
+        for i in order {
+            let id = nodes[i].id;
+            key(&mut shell, LineAct::Shape { back, rtl });
+            assert_eq!(parts(&shell).ends[1].node, Some(id), "{back} {rtl} {i}");
+        }
+    }
+}
+
+/// The handles stand in the order of the line. When it is small the middles give way, but
+/// not to the one that is in use.
+#[test]
+fn handles_give_way_when_the_line_is_small() {
+    let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
+    select_line(&mut shell);
+    let handles = |shell: &DiagramShell| {
+        let marks = shell.editor.line_marks().iter();
+        marks.map(|mark| mark.handle).collect::<Vec<_>>()
+    };
+    let part = LineHandle::Part;
+    let (start, end, bend) = (LineHandle::Start, LineHandle::End, part(LinePart::Bend(0)));
+    let legs = [0, 1].map(|i| part(LinePart::Leg(i)));
+    assert_eq!(handles(&shell), [start, legs[0], bend, legs[1], end]);
+    shell.editor.transform.zoom = 0.2;
+    show_drag(&mut shell);
+    assert_eq!(handles(&shell), [start, bend, end]);
+    shell.editor.transform.zoom = 1.0;
+    show_drag(&mut shell);
+    focus(&mut shell, legs[1]);
+    shell.editor.transform.zoom = 0.2;
+    show_drag(&mut shell);
+    assert_eq!(handles(&shell), [start, bend, legs[1], end]);
+    assert_eq!(shell.editor.line_focus(), Some(2));
+}
+
+/// Draw a connector from a shape to a place. What is there after it is what was shown.
+fn draw(
+    shell: &mut DiagramShell,
+    (from, port, start): (usize, ScenePort, (f32, f32)),
+    (x, y): (f32, f32),
+) -> Option<LineParts> {
+    let page = shell.editor.active_page_summary().unwrap();
+    let from = PortRef {
+        page: 0,
+        node: page.nodes[from].id,
+        port,
+    };
+    let rest = shell.screens.last().unwrap().clone();
+    let was = done(shell);
+    let start = at(start.0, start.1);
+    shell.editor.begin_connect_drag(from, start, None).unwrap();
+    drag_to(shell, x, y);
+    let shown = shell.screens.last().unwrap().clone();
+    assert!(shown != rest, "it follows the pointer");
+    let_go_of_it(shell);
+    let now = shell.screens.last().unwrap();
+    if done(shell) == was {
+        assert!(*now == rest, "nothing stays of it");
+        return None;
+    }
+    assert_eq!(done(shell), (was.0 + 1, was.1 + 1));
+    assert!(*now == shown, "it is what was shown");
+    let made = shell.editor.active_page_summary().unwrap().edges.last();
+    shell.document().line_parts(0, made.unwrap().id)
+}
+
+/// A new connector is made as in the app: a curve that finds its way, attached anywhere on a
+/// shape or fixed to the point that is near, around its own shape, and in the look that was
+/// chosen last. Where nothing is, nothing is made.
+#[test]
+fn a_new_connector_is_made_as_in_the_app() {
+    let mut shell = open_shell(&one_line("html=1;", &[]));
+    let ids: Vec<u64> = {
+        let page = shell.editor.active_page_summary().unwrap();
+        page.nodes.iter().map(|node| node.id).collect()
+    };
+    let from = (1, ScenePort::South, (240.0, 60.0));
+    let line = draw(&mut shell, from, (100.0, 200.0)).expect("on the shape");
+    assert_eq!(
+        (line.ends[1].node, line.ends[1].fixed),
+        (Some(ids[2]), false)
+    );
+    assert!(line.curved && line.ends[0].fixed);
+    let line = draw(&mut shell, from, (143.0, 203.0)).expect("near its point");
+    assert!(line.ends[1].fixed && is_near(line.ends[1].at, at(140.0, 200.0)));
+    let line = draw(&mut shell, from, (278.0, 42.0)).expect("another point of its shape");
+    assert_eq!(line.ends.map(|end| end.node), [Some(ids[1]); 2]);
+    assert!(!line.curved);
+    for nowhere in [(300.0, 200.0), (240.0, 40.0)] {
+        assert!(draw(&mut shell, from, nowhere).is_none(), "{nowhere:?}");
+    }
+
+    // The look chosen last, in the picture and after it.
+    let look = |shell: &DiagramShell, i: usize| {
+        let page = shell.editor.active_page_summary().unwrap();
+        page.edges[i].look.outline
+    };
+    let usual = look(&shell, 1);
+    let red = Some([200, 10, 20]);
+    assert_ne!(usual, red);
+    let first = shell.editor.active_page_summary().unwrap().edges[0].id;
+    shell.edit(SceneOp::Format {
+        target: SceneTarget::Edge {
+            page: 0,
+            edge: first,
+        },
+        change: LookChange::Outline(red),
+    });
+    draw(&mut shell, from, (100.0, 200.0)).expect("on the shape");
+    let last = shell.editor.active_page_summary().unwrap().edges.len() - 1;
+    assert_eq!((look(&shell, 1), look(&shell, last)), (usual, red));
+    // It is the same when the log is replayed.
+    let shown = shell.screens.last().unwrap().clone();
+    shell.break_worker();
+    assert_eq!(look(&shell, last), red);
+    assert!(*shell.screens.last().unwrap() == shown);
+}
+
+/// A connector goes to the row of a table, wherever in it it is let go.
+#[test]
+fn a_new_connector_goes_to_the_row_of_a_table() {
+    let cell = |id: &str, style: &str, parent: &str, [x, y, w, h]: [i32; 4]| {
+        format!(
+            r#"<mxCell id="{id}" value="{id}" style="{style}html=1;" vertex="1" parent="{parent}"><mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>"#
+        )
+    };
+    let table = "shape=table;startSize=0;container=1;collapsible=0;childLayout=tableLayout;";
+    let row = "shape=tableRow;horizontal=0;startSize=0;swimlaneHead=0;swimlaneBody=0;fillColor=none;collapsible=0;dropTarget=0;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;";
+    let part = "shape=partialRectangle;connectable=0;";
+    let cells = [
+        shape("a", 10, 150),
+        cell("t", table, "1", [150, 20, 160, 80]),
+        cell("r", row, "t", [0, 0, 160, 40]),
+        cell("r1", part, "r", [0, 0, 80, 40]),
+        cell("r2", part, "r", [80, 0, 80, 40]),
+        cell("q", row, "t", [0, 40, 160, 40]),
+        cell("q1", part, "q", [0, 0, 80, 40]),
+        cell("q2", part, "q", [80, 0, 80, 40]),
+    ];
+    let xml = format!(
+        r#"<mxfile><diagram name="Table">{}</diagram></mxfile>"#,
+        model(&cells.concat())
+    );
+    let mut shell = open_shell(&xml);
+    let nodes = shell.editor.active_page_summary().unwrap().nodes.clone();
+    let row = nodes.iter().find(|node| node.label == "q").expect("a row");
+    let from = (0, ScenePort::North, (50.0, 150.0));
+    let line = draw(&mut shell, from, (270.0, 80.0)).expect("in its second cell");
+    assert_eq!(line.ends[1].node, Some(row.id));
 }
 
 /// Another edit on its way says nothing about a drag that is given up: the picture of its
@@ -547,6 +1061,61 @@ fn a_dragged_group_or_container_takes_its_content_along() {
             assert!(node.label.is_empty() || tried != rest, "{what}: it is seen");
             fingerprint(h.apply(id + 1, SceneOp::Undo), &what);
         }
+    }
+}
+
+/// The handles of a connector between a shape in a group and one in a container, on a dark
+/// page, scrolled and at another size, are where its parts are, and move them.
+#[test]
+fn the_handles_work_inside_groups_and_containers_at_every_size() {
+    for (zoom, x, y) in [(1.0, 0, 0), (2.0, 90, 40), (0.5, 0, 0)] {
+        let what = format!("{zoom}, {x}, {y}");
+        let mut shell = open_shell(&nested_diagram());
+        let actions = shell.sup.set_viewport(Viewport {
+            x,
+            y,
+            w: 320,
+            h: 240,
+            scale: (zoom * Viewport::UNIT_SCALE as f32) as u32,
+            font_epoch: 0,
+        });
+        shell.perform(actions);
+        shell.editor.transform.zoom = zoom;
+        (shell.editor.transform.pan_x, shell.editor.transform.pan_y) = (x as f32, y as f32);
+        select_line(&mut shell);
+        let first = parts(&shell);
+        let marks = shell.editor.line_marks().to_vec();
+        assert!(is_near(marks[0].at, first.ends[0].at), "{what}");
+        assert!(
+            is_near(marks[marks.len() - 1].at, first.ends[1].at),
+            "{what}"
+        );
+        assert!(marks[0].node.is_some() && marks[0].node != marks[marks.len() - 1].node);
+
+        // A bend.
+        let leg = marks.iter().find(|mark| mark.look == LineLook::Leg);
+        let leg = *leg.expect("the line is long enough");
+        let to = (leg.at.x() + 10.0, leg.at.y() + 40.0);
+        shell
+            .editor
+            .begin_line(mark_of(&shell, leg.handle), leg.at, None)
+            .unwrap();
+        drag_to(&mut shell, to.0, to.1);
+        let shown = shell.screens.last().unwrap().clone();
+        let_go_of_it(&mut shell);
+        assert!(*shell.screens.last().unwrap() == shown, "{what}: as shown");
+        assert!(is_near(bend(&shell).unwrap(), at(to.0, to.1)), "{what}");
+        shell.edit(SceneOp::Undo);
+        assert_eq!(parts(&shell), first, "{what}");
+        show_drag(&mut shell);
+
+        // The end, from the shape in the container to the container.
+        let nodes = shell.editor.active_page_summary().unwrap().nodes.clone();
+        let lane = nodes.iter().find(|node| node.label == "Lane").unwrap();
+        let end = first.ends[1].at;
+        drag_line(&mut shell, Some(LineHandle::End), end, (305.0, 85.0));
+        assert_eq!(parts(&shell).ends[1].node, Some(lane.id), "{what}");
+        assert_eq!(done(&shell).0, 3, "{what}");
     }
 }
 
@@ -761,20 +1330,16 @@ fn a_new_connector_is_a_curve_that_is_clear_on_a_dark_page() {
             let bright = curved || dark;
             assert_eq!(made.look.outline == Some([6, 182, 212]), bright, "{what}");
             assert_eq!(made.orthogonal, !curved, "{what}");
-            let request = Request::Scene(SceneRequest::LineParts {
-                page: 0,
-                edge: made.id,
-            });
-            let Reply::Scene(SceneReply::LineParts(Some(parts))) = h.send(request, None).0 else {
-                panic!("{what}: the connector is not told");
-            };
-            assert_eq!(parts.curved, curved, "{what}");
+            let parts = h.dispatcher.document().line_parts(0, made.id);
+            assert_eq!(parts.expect(&what).curved, curved, "{what}");
 
             let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Drawio), None)
             else {
                 panic!("{what}: no file");
             };
-            let mut opened = open_to_edit(&String::from_utf8(saved).unwrap());
+            let saved = String::from_utf8(saved).unwrap();
+            assert!(curved || saved.contains("rounded=1"), "{what}: {saved}");
+            let mut opened = open_to_edit(&saved);
             assert!(page_pixels(&mut opened) == tried, "{what}: opened again");
             fingerprint(h.apply(id + 1, SceneOp::Undo), &what);
             assert!(page_pixels(&mut h) == rest, "{what}: one step");

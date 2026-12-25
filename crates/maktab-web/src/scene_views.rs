@@ -526,7 +526,7 @@ pub fn RosoomEditorView(
                             let to = PortRef {
                                 page,
                                 node,
-                                port: ScenePort::West,
+                                port: ScenePort::Floating,
                             };
                             if let Some(p) = st.active_page_summary() {
                                 pending_op = build_connect_op(p, from, to, String::new()).ok();
@@ -535,7 +535,7 @@ pub fn RosoomEditorView(
                             st.connect_from = Some(PortRef {
                                 page,
                                 node,
-                                port: ScenePort::East,
+                                port: ScenePort::Floating,
                             });
                         }
                     });
@@ -2416,6 +2416,18 @@ pub struct SceneSurface {
     pub holds: StoredValue<Option<SceneTarget>>,
     /// The caret came from the entry in the list of shapes, and goes back there.
     pub from_list: StoredValue<bool>,
+    /// The fingers on a diagram and where they are. Two of them pinch: they zoom the page
+    /// and move it.
+    pub fingers: StoredValue<Vec<(i32, f32, f32)>>,
+}
+
+/// Where a finger is on the canvas.
+pub fn finger_place(ev: &PointerEvent) -> Option<(f32, f32)> {
+    let rect = scene_canvas()?.get_bounding_client_rect();
+    Some((
+        ev.client_x() as f32 - rect.left() as f32,
+        ev.client_y() as f32 - rect.top() as f32,
+    ))
 }
 
 /// The field over a shape or connector in which its text is typed.
@@ -2625,6 +2637,27 @@ impl SceneSurface {
             .or_else(|| self.deck.with_untracked(|st| st.gesture))
     }
 
+    /// A finger comes down, also on a handle. True for the second one, which turns a drag
+    /// into a pinch: nothing comes of the drag.
+    pub fn finger(&self, ev: &PointerEvent) -> bool {
+        if ev.pointer_type() != "touch" || !self.is_rosoom.get_untracked() {
+            return false;
+        }
+        let Some((x, y)) = finger_place(ev) else {
+            return false;
+        };
+        let count = self.fingers.try_update_value(|fingers| {
+            fingers.retain(|(id, _, _)| *id != ev.pointer_id());
+            fingers.push((ev.pointer_id(), x, y));
+            fingers.len()
+        });
+        let pinches = count.is_some_and(|count| count >= 2);
+        if pinches {
+            self.cancel(None);
+        }
+        pinches
+    }
+
     /// A press that may start a drag: the main button of the first pointer, while no
     /// other pointer is dragging. A new press of the same pointer replaces a drag whose
     /// release never arrived.
@@ -2719,7 +2752,7 @@ impl SceneSurface {
     fn press_handle(&self, ev: &PointerEvent, handle: Handle) {
         ev.prevent_default();
         ev.stop_propagation();
-        if !self.may_start(ev) {
+        if self.finger(ev) || !self.may_start(ev) {
             return;
         }
         let Some((point, _)) = self.locate(ev) else {
@@ -2905,7 +2938,7 @@ impl Handle {
                     ScenePort::South => (0, 1),
                     ScenePort::East => (1, 0),
                     ScenePort::West => (-1, 0),
-                    ScenePort::Center => (0, 0),
+                    _ => (0, 0),
                 };
                 format!("{}: {}", s.scene_connect_from, side(x, y))
             }

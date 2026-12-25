@@ -33,9 +33,11 @@ import {
 } from "./scene-kit.ts";
 import {
   aDragGivenUpLeavesNothing, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
-  otherPixels, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio, aNewConnectorIsClearOnADarkPage,
+  otherPixels, revision, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio, aNewConnectorIsClearOnADarkPage,
 } from "./drag-kit.ts";
-import { aHandleGivenUpOrBrokenIsBack, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame } from "./line-kit.ts";
+import {
+  aHandleGivenUpOrBrokenIsBack, aPinchOnAHandleOnlyZooms, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame, theViewGoesToTheFocus,
+} from "./line-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -901,8 +903,14 @@ for (const engine of [chromium, firefox, webkit]) {
     await text.waitFor({ state: "hidden" });
     const start = '#rosoomLine [data-line-part="start"]';
     await page.locator(start + '[data-look="attached"]').waitFor();
+    const rev = await revision(page);
     await finger(page, [x, y], 40);
-    await page.locator(start + '[data-look="free"]').waitFor();
+    await page.locator(`#rosoomLine[data-line-rev="${rev + 1}"] [data-line-part="start"][data-look="free"]`).waitFor();
+    // It is where the finger let go, at the nearest place of the grid, in one step.
+    const put = (await page.locator(start).boundingBox())!;
+    const off = [put.x + put.width / 2 - x - 40, put.y + put.height / 2 - y - 40];
+    assert.ok(off.every(by => Math.abs(by) <= 6), `${off} from the finger`);
+    assert.equal(await revision(page), rev + 1);
     assert.ok(await text.isHidden());
     await page.locator("#rosoomUndo:enabled").click();
     await page.locator(start + '[data-look="attached"]').waitFor();
@@ -1634,6 +1642,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await theKeysDoTheSame(page, WORDS[lang]!);
       const ids = (await auditIcons(page, lang)).map(icon => icon.id);
       assert.ok(ids.includes("rosoomLine0"), "the handles are looked at too: " + ids);
+      await theViewGoesToTheFocus(page);
       assert.deepEqual(errors, []);
     });
   }
@@ -1643,6 +1652,14 @@ for (const engine of [chromium, firefox, webkit]) {
     await closeDoc(page);
     await load(bentDrawio(), 3);
     await aHandleGivenUpOrBrokenIsBack(page);
+  });
+
+  test(name + " two fingers zoom a diagram when the first is on a handle, and nothing is changed", async t => {
+    const { page, load, errors } = await openPorts(t);
+    await closeDoc(page);
+    await load(bentDrawio(), 3);
+    await aPinchOnAHandleOnlyZooms(page);
+    assert.deepEqual(errors, []);
   });
 
   test(name + " a drag in a diagram that is given up leaves nothing: no shape, Escape, a finger", async t => {

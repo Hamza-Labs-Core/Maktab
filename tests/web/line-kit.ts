@@ -63,6 +63,10 @@ async function wayTo(page: Page, part: string, x: number, y: number): Promise<[n
   return [(x - from.x) * unit, (y - from.y) * unit];
 }
 
+/** Nothing is dragged any more, and the handles are shown as the document has them. */
+const atRest = (page: Page) =>
+  page.locator("#rosoomLine[data-line-rev]:not([data-dragging])").waitFor({ state: "attached" });
+
 const same = (a: Mark[], b: Mark[]) => a.length === b.length && a.every((mark, i) =>
   mark.part === b[i]!.part && mark.look === b[i]!.look && Math.abs(mark.x - b[i]!.x) < 0.05 && Math.abs(mark.y - b[i]!.y) < 0.05);
 
@@ -96,8 +100,9 @@ export async function everyHandleIsDrawnAsItWillBe(page: Page, lang: string, reo
       const during = await settledPicture(page, rest);
       assert.ok(await otherPixels(page, rest, during) > 50, `${what}: it is seen while it is dragged`);
       assert.equal(await revision(page), rev, `${what}: the document has nothing of it yet`);
+      // The shape it goes to is marked, with its points. The worker tells it.
+      if (to === "shape") await page.locator(".scene-line-point").nth(3).waitFor({ state: "attached" });
       assert.equal(await page.locator(".scene-line-goal").count(), to === "shape" ? 1 : 0, `${what}: the shape it goes to is marked`);
-      if (to === "shape") assert.ok(await page.locator(".scene-line-point").count() >= 4, `${what}: with its points`);
       await watchPictures(page);
       await page.mouse.up();
       await page.keyboard.up("Alt");
@@ -172,13 +177,19 @@ export async function theKeysDoTheSame(page: Page, words: Record<string, string>
   await linesAre(page, now + 1);
   await focused(page, "bend-1");
   assert.equal((await marks(page)).filter(({ look }) => look === "bend").length, 3);
+  // Where it is now is said.
+  const said = page.locator('#rosoomLine [role="status"]');
+  const at = (await marks(page)).find(({ part }) => part === "bend-1")!;
+  const place = words.linePlace!.replace("{name}", number("lineBend", 2)).split(/\{[xy]\}/);
+  await said.getByText(place[0]!).waitFor({ state: "attached" });
+  const told = (await said.textContent())!.slice(place[0]!.length).split(place[1]!).map(Number);
+  assert.ok(told.length === 2 && Math.abs(told[0]! - at.x) < 0.51 && Math.abs(told[1]! - at.y) < 0.51, `${told}, not ${at.x}, ${at.y}`);
   await page.keyboard.press("Delete");
   await linesAre(page, now + 2);
   assert.equal((await marks(page)).filter(({ look }) => look === "bend").length, 2);
   assert.ok(await page.evaluate(() => document.activeElement?.classList.contains("scene-line-handle")), "the focus stays in the line");
 
   // The end: to the other shape, to a point of it, and off it.
-  const said = page.locator('#rosoomLine [role="status"]');
   await page.locator(handle("end")).focus();
   await page.keyboard.press("Enter");
   await linesAre(page, now + 3);
@@ -199,6 +210,83 @@ export async function theKeysDoTheSame(page: Page, words: Record<string, string>
   await linesAre(page, now + 6);
   const moved = await marks(page);
   assert.ok(Math.abs(moved.at(-1)!.x - was.at(-1)!.x - 10) < 0.05, "the free end goes along");
+}
+
+/** The page is larger than its window: it moves to the handle that gets the focus. */
+export async function theViewGoesToTheFocus(page: Page) {
+  await page.locator("#rosoomZoomLevel").selectOption("400");
+  await page.locator('#rosoomEditor[data-rosoom-zoom="400"]').waitFor();
+  await page.locator("#pdfViewport").focus();
+  await page.keyboard.press("PageDown");
+  await focused(page, "start");
+  const seen: string[] = [];
+  const places: string[] = [];
+  do {
+    // The middle of the handle is in the window.
+    await page.waitForFunction(() => {
+      const [at, view] = [document.activeElement!, document.querySelector("#engineCanvas")!].map(el => el.getBoundingClientRect());
+      const [x, y] = [at!.x + at!.width / 2, at!.y + at!.height / 2];
+      return document.activeElement!.classList.contains("scene-line-handle")
+        && x >= view!.x && x <= view!.right && y >= view!.y && y <= view!.bottom;
+    });
+    seen.push(await page.evaluate(() => document.activeElement!.getAttribute("data-line-part")!));
+    places.push(JSON.stringify(await page.locator(handle("start")).boundingBox()));
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction(was => document.activeElement!.getAttribute("data-line-part") !== was, seen.at(-1)!);
+  } while (await page.evaluate(() => document.activeElement!.getAttribute("data-line-part")) !== "start" && seen.length < 20);
+  assert.deepEqual(seen, (await marks(page)).map(({ part }) => part));
+  assert.ok(new Set(places).size > 1, "the page has moved");
+}
+
+/** The first of two fingers is on a handle: they zoom the page, and nothing comes of the drag. */
+export async function aPinchOnAHandleOnlyZooms(page: Page) {
+  const zoom = async () => Number(await page.locator("#rosoomEditor").getAttribute("data-rosoom-zoom"));
+  const rev = await revision(page);
+  const nodes = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
+  for (const [what, on] of [["a bend", handle("bend-0")], ["an end", handle("start")], ["the size", "#rosoomResizeHandle"], ["a port", "#rosoomPortSouth"]] as const) {
+    if (on.startsWith("#rosoomLine")) {
+      await chooseLine(page, 0);
+    } else {
+      await nodes.first().click();
+      await page.locator(on).waitFor();
+    }
+    const before = await marks(page);
+    const [rest, was] = [await settledPicture(page), await zoom()];
+    await page.evaluate(on => {
+      const all = window as unknown as { finger: (type: string, id: number, x: number) => void };
+      const first = document.querySelector(on)!;
+      const at = first.getBoundingClientRect();
+      const [x, y] = [at.x + at.width / 2, at.y + at.height / 2];
+      const second = document.querySelector("#engineCanvas")!;
+      all.finger = (type, id, by) => (id === 21 ? first : second).dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: id, pointerType: "touch", isPrimary: id === 21, button: 0,
+        buttons: type === "pointerup" ? 0 : 1, clientX: x + by, clientY: y + Math.abs(by) / 2,
+      }));
+      all.finger("pointerdown", 21, 0);
+      all.finger("pointermove", 21, 20);
+      all.finger("pointermove", 21, 40);
+    }, on);
+    const during = await settledPicture(page, rest);
+    assert.notEqual(during, rest, `${what}: it is dragged`);
+    await page.evaluate(() => {
+      const { finger } = window as unknown as { finger: (type: string, id: number, x: number) => void };
+      finger("pointerdown", 22, 100);
+      for (const by of [120, 140, 160]) finger("pointermove", 22, by);
+      finger("pointerup", 21, 40);
+      finger("pointerup", 22, 160);
+    });
+    await page.waitForFunction(was => Number(document.querySelector("#rosoomEditor")!.getAttribute("data-rosoom-zoom")) > was, was);
+    await settledPicture(page, during);
+    assert.equal(await revision(page), rev, `${what}: the diagram is as it was`);
+    assert.ok(await page.locator("#rosoomUndo").isDisabled(), what);
+    if (before.length) {
+      await atRest(page);
+      const now = await marks(page);
+      assert.ok(before.every(mark => mark.look.startsWith("l") || now.some(({ part, x, y }) => part === mark.part && Math.abs(x - mark.x) < 0.05 && Math.abs(y - mark.y) < 0.05)), what);
+    }
+    await page.locator("#rosoomZoomLevel").selectOption("100");
+    await page.locator('#rosoomEditor[data-rosoom-zoom="100"]').waitFor();
+  }
 }
 
 /** A finger beside the middle of a handle, Escape, a double click and a worker that breaks. */
@@ -232,6 +320,7 @@ export async function aHandleGivenUpOrBrokenIsBack(page: Page) {
   const taken = await settledPicture(page, rest);
   await touch("pointercancel", 60);
   assert.equal(await otherPixels(page, rest, await settledPicture(page, taken)), 0, "a finger taken away");
+  await atRest(page);
   assert.ok(same(await marks(page), before));
 
   await holdAndMove(page, handle("bend-0"), [60, 50]);

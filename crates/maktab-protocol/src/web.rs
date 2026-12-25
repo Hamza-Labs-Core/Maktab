@@ -208,6 +208,8 @@ pub enum WebErrorCode {
     Cancelled,
     /// Merged cells of different sizes make the fill impossible.
     MergeSize,
+    /// The edit would leave the document as it is, so it was not made.
+    Unchanged,
 }
 
 impl WebErrorCode {
@@ -226,6 +228,7 @@ impl WebErrorCode {
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
             Self::MergeSize => "merge_size",
+            Self::Unchanged => "unchanged",
         }
     }
 }

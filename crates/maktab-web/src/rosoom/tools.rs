@@ -19,7 +19,8 @@ pub fn resolve_port_anchor(
         ScenePort::South => (b.x() + b.w() * 0.5, b.y() + b.h()),
         ScenePort::East => (b.x() + b.w(), b.y() + b.h() * 0.5),
         ScenePort::West => (b.x(), b.y() + b.h() * 0.5),
-        ScenePort::Center => (b.x() + b.w() * 0.5, b.y() + b.h() * 0.5),
+        ScenePort::Center | ScenePort::Floating => (b.x() + b.w() * 0.5, b.y() + b.h() * 0.5),
+        ScenePort::Near { at, .. } => return Ok(at),
     };
     let center = (b.x() + b.w() * 0.5, b.y() + b.h() * 0.5);
     let deg = node.angle.degrees();

@@ -10,7 +10,7 @@
 //! boundary by construction.
 
 use super::frame::{FrameMeta, PixelMode, Reader, Writer};
-use super::line::{LineEnd, LinePart, LineParts, LineRoute};
+use super::line::{LineAct, LineAsk, LineEnd, LineMove, LinePart, LineRoute, LineView};
 use super::look::{read_option, write_option, DiagramLook, Look, LookChange, LookRun};
 use super::pack::FaceFamily;
 use super::{LocalFormat, WebErrorCode};
@@ -94,9 +94,19 @@ pub enum ScenePort {
     East,
     West,
     Center,
+    /// Wherever the line meets the node.
+    Floating,
+    /// What is found at this place, for a connector that is let go there: the point of the
+    /// shape within `reach`, else the shape itself. `reach` counts in parts of a unit, see
+    /// [`NEAR_PARTS`](super::line::NEAR_PARTS). The node is the one the page has there.
+    Near {
+        at: ScenePoint,
+        reach: u32,
+    },
 }
 
 impl ScenePort {
+    /// The ports with a place of their own.
     pub const ALL: [Self; 5] = [
         Self::North,
         Self::South,
@@ -112,16 +122,31 @@ impl ScenePort {
             Self::East => 3,
             Self::West => 4,
             Self::Center => 5,
+            Self::Floating => 6,
+            Self::Near { .. } => 7,
         }
     }
 
-    pub fn from_wire(tag: u8) -> Result<Self, WebErrorCode> {
-        match tag {
+    fn write(self, w: &mut Writer) {
+        w.u8(self.wire());
+        if let Self::Near { at, reach } = self {
+            at.write(w);
+            w.u32(reach);
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        match r.u8()? {
             1 => Ok(Self::North),
             2 => Ok(Self::South),
             3 => Ok(Self::East),
             4 => Ok(Self::West),
             5 => Ok(Self::Center),
+            6 => Ok(Self::Floating),
+            7 => Ok(Self::Near {
+                at: ScenePoint::read(r)?,
+                reach: r.u32()?,
+            }),
             _ => Err(WebErrorCode::BadFrame),
         }
     }
@@ -462,14 +487,14 @@ impl PortRef {
     pub(crate) fn write(&self, w: &mut Writer) {
         w.u32(self.page);
         w.u64(self.node);
-        w.u8(self.port.wire());
+        self.port.write(w);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
         Ok(Self {
             page: r.u32()?,
             node: r.u64()?,
-            port: ScenePort::from_wire(r.u8()?)?,
+            port: ScenePort::read(r)?,
         })
     }
 }
@@ -806,6 +831,8 @@ pub enum SceneOp {
         start: bool,
         to: LineEnd,
     },
+    /// What a pointer or a key does to a connector: one of those above, or a move.
+    Line(LineMove),
 }
 
 impl SceneOp {
@@ -883,7 +910,7 @@ impl SceneOp {
                 TextPlace::Notes(_) => "notes",
             },
             Self::Format { .. } | Self::FormatAll { .. } => "format",
-            Self::Bend { .. } | Self::RemoveBend { .. } => "bend",
+            Self::Bend { .. } | Self::RemoveBend { .. } | Self::Line(_) => "bend",
             Self::SetEnd { .. } => "reconnect",
         }
     }
@@ -1057,6 +1084,10 @@ impl SceneOp {
                 w.bool(*start);
                 to.write(w);
             }
+            Self::Line(line) => {
+                w.u8(26);
+                line.write(w);
+            }
         }
     }
 
@@ -1186,6 +1217,7 @@ impl SceneOp {
                 start: r.bool()?,
                 to: LineEnd::read(r)?,
             },
+            26 => Self::Line(LineMove::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1212,6 +1244,10 @@ impl SceneTrial {
                 | SceneOp::Connect { .. }
                 | SceneOp::Bend { .. }
                 | SceneOp::SetEnd { .. }
+                | SceneOp::Line(LineMove {
+                    act: LineAct::Drag { .. },
+                    ..
+                })
         )
     }
 
@@ -1286,10 +1322,7 @@ pub enum SceneRequest {
         rtl: bool,
     },
     /// What can be taken hold of on this connector.
-    LineParts {
-        page: u32,
-        edge: u64,
-    },
+    Line(LineAsk),
 }
 
 impl SceneRequest {
@@ -1356,10 +1389,9 @@ impl SceneRequest {
                 w.u8(8);
                 w.bool(*rtl);
             }
-            Self::LineParts { page, edge } => {
+            Self::Line(ask) => {
                 w.u8(11);
-                w.u32(*page);
-                w.u64(*edge);
+                ask.write(w);
             }
         }
     }
@@ -1415,10 +1447,7 @@ impl SceneRequest {
             7 => Self::Face(FaceFamily::from_wire(r.u8()?)?),
             8 => Self::Losses { rtl: r.bool()? },
             9 => Self::BoldFace(FaceFamily::from_wire(r.u8()?)?),
-            11 => Self::LineParts {
-                page: r.u32()?,
-                edge: r.u64()?,
-            },
+            11 => Self::Line(LineAsk::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1614,8 +1643,8 @@ pub enum SceneReply {
     TextStyle(Option<TextStyle>),
     /// Answer to [`SceneRequest::Losses`]: one a line, and empty when nothing is lost.
     Losses(String),
-    /// Answer to [`SceneRequest::LineParts`]. `None` when it is not there, or is locked.
-    LineParts(Option<Box<LineParts>>),
+    /// Answer to [`SceneRequest::Line`]. `None` when it is not there, or is locked.
+    Line(Option<Box<LineView>>),
 }
 
 impl SceneReply {
@@ -1710,9 +1739,9 @@ impl SceneReply {
                 w.u8(6);
                 w.str(losses);
             }
-            Self::LineParts(parts) => {
+            Self::Line(view) => {
                 w.u8(7);
-                write_option(w, parts.as_ref(), |w, parts| parts.write(w));
+                write_option(w, view.as_ref(), |w, view| view.write(w));
             }
             Self::SlideDetail(detail) => {
                 w.u8(4);
@@ -1897,7 +1926,7 @@ impl SceneReply {
                 None
             }),
             6 => Self::Losses(r.string(MAX_LOSSES_BYTES)?),
-            7 => Self::LineParts(read_option(r, |r| LineParts::read(r).map(Box::new))?),
+            7 => Self::Line(read_option(r, |r| LineView::read(r).map(Box::new))?),
             4 => {
                 let id = r.u64()?;
                 let index = r.u32()?;
@@ -2256,7 +2285,7 @@ fn write_opt_port(w: &mut Writer, v: Option<(u64, ScenePort)>) {
         Some((node, port)) => {
             w.u8(1);
             w.u64(node);
-            w.u8(port.wire());
+            port.write(w);
         }
     }
 }
@@ -2264,7 +2293,7 @@ fn write_opt_port(w: &mut Writer, v: Option<(u64, ScenePort)>) {
 fn read_opt_port(r: &mut Reader<'_>) -> Result<Option<(u64, ScenePort)>, WebErrorCode> {
     match r.u8()? {
         0 => Ok(None),
-        1 => Ok(Some((r.u64()?, ScenePort::from_wire(r.u8()?)?))),
+        1 => Ok(Some((r.u64()?, ScenePort::read(r)?))),
         _ => Err(WebErrorCode::BadFrame),
     }
 }
@@ -2990,6 +3019,18 @@ mod tests {
                 from: port(7, ScenePort::East),
                 to: port(8, ScenePort::North),
                 route: LineRoute::Curved,
+                label: String::new(),
+            }),
+            SceneTrial::Edit(SceneOp::Connect {
+                from: port(7, ScenePort::Floating),
+                to: port(
+                    8,
+                    ScenePort::Near {
+                        at: ScenePoint::new(-4.5, 80.25).unwrap(),
+                        reach: 640,
+                    },
+                ),
+                route: LineRoute::Straight,
                 label: String::new(),
             }),
             SceneTrial::Line {

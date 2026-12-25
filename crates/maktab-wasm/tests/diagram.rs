@@ -1000,14 +1000,12 @@ impl Editor for RosoomEditorState {
     fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
         match news {
             HostAction::SceneDiagram(summary) => self.on_summary(summary),
-            HostAction::SceneLine { rev, parts } => {
-                // A key that waited for the places is sent now.
-                if let Some(op) = self.on_line(rev, parts) {
-                    let sent = sup.edit(Command::SceneOp(op.clone()));
-                    self.sent(op);
-                    return sent.expect("the key can be sent");
-                }
+            HostAction::SceneLine { rev, view, is_last } => {
+                self.on_line(rev, view, is_last);
+                // The page asks on with the focus where it is now.
+                return sup.scene_line(self.line_ask());
             }
+            HostAction::EditUnchanged { rev } => self.edit_unchanged(rev),
             HostAction::SceneTextStyle(None) => self.label.close(),
             HostAction::SceneTextStyle(style) => self.label.style = style,
             HostAction::EditRejected(code) | HostAction::SceneInspectFailed(code) => {
@@ -2846,7 +2844,8 @@ type DiagramShell = Shell<RosoomSession, RosoomEditorState>;
 /// What the page does after each change of the editor.
 fn show_drag(shell: &mut DiagramShell) {
     let trial = shell.editor.trial();
-    let actions = shell.sup.scene_try(trial);
+    let mut actions = shell.sup.scene_try(trial);
+    actions.extend(shell.sup.scene_line(shell.editor.line_ask()));
     shell.perform(actions);
 }
 

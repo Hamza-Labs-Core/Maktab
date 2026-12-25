@@ -231,6 +231,7 @@ impl PdfRig {
                     | HostAction::Patch(_)
                     | HostAction::Copied { .. }
                     | HostAction::EditRejected(_)
+                    | HostAction::EditUnchanged { .. }
                     | HostAction::PdfUnlockFailed(_)
                     | HostAction::SheetWorkbook(_)
                     | HostAction::SheetGrid(_)

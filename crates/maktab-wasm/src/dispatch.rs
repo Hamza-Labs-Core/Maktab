@@ -12,7 +12,7 @@ use maktab_protocol::web::frame::{
     CommandFamily, Envelope, EnvelopeHead, FrameMeta, Meta, Op, PixelMode, Point, Reply, Request,
     Typed, Viewport, Window, PROTOCOL_VERSION,
 };
-use maktab_protocol::web::line::LineParts;
+use maktab_protocol::web::line::{LineAsk, LineView};
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::pdf::{
@@ -212,9 +212,8 @@ pub trait EngineSession {
         Err(WebErrorCode::Unsupported)
     }
 
-    /// What can be taken hold of on a connector. `None` when it is not there, or is
-    /// locked.
-    fn scene_line_parts(&self, _page: u32, _edge: u64) -> Result<Option<LineParts>, WebErrorCode> {
+    /// The handles of a connector. `None` when it is not there, or is locked.
+    fn scene_line(&mut self, _ask: &LineAsk) -> Result<Option<LineView>, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 
@@ -1030,12 +1029,10 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .scene_edit_text(target)
                 .map(|style| (Reply::Scene(SceneReply::TextStyle(style)), Payload::None)),
-            SceneRequest::LineParts { page, edge } => {
-                self.document.scene_line_parts(page, edge).map(|parts| {
-                    let parts = parts.map(Box::new);
-                    (Reply::Scene(SceneReply::LineParts(parts)), Payload::None)
-                })
-            }
+            SceneRequest::Line(ask) => self.document.scene_line(&ask).map(|view| {
+                let view = view.map(Box::new);
+                (Reply::Scene(SceneReply::Line(view)), Payload::None)
+            }),
             SceneRequest::Losses { rtl } => self
                 .document
                 .scene_losses(rtl)

@@ -1,9 +1,10 @@
-//! The handles of a selected connector: which are shown, what a press takes hold of, what a
-//! drag and a key send, and what each is called.
+//! The handles of a selected connector on the page: what is asked of the worker, what a press,
+//! a drag and a key send, and what each handle is called. What the worker makes of it is
+//! tested with the engine, in `maktab-wasm/tests/support/lines.rs`.
 #![cfg(not(target_arch = "wasm32"))]
 
 use maktab_protocol::web::line::{
-    LineEnd, LineEndPlace, LinePart, LineParts, LinkPoint, LinkShape,
+    LineAct, LineHandle, LineHold, LineLook, LineMark, LineMove, LinePart, LineView, NEAR_PARTS,
 };
 use maktab_protocol::web::look::DiagramLook;
 use maktab_protocol::web::scene::{
@@ -12,13 +13,10 @@ use maktab_protocol::web::scene::{
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use maktab_web::locale::{Locale, LocaleStrings};
-use maktab_web::rosoom::line::{LineHandle, LineKey};
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::DragInput;
 
 const LINE: SceneTarget = SceneTarget::Edge { page: 0, edge: 9 };
-const START: LineHandle = LineHandle::End { start: true };
-const END: LineHandle = LineHandle::End { start: false };
 const FREE: DragInput = DragInput {
     shift: false,
     alt: true,
@@ -83,46 +81,38 @@ fn diagram(rev: u32) -> DiagramSummary {
     }
 }
 
-fn shape(id: u64, x: f32, y: f32) -> LinkShape {
-    let point = |px: f32, py: f32| {
-        let at = pt(x + px * 80.0, y + py * 60.0);
-        (LinkPoint::new(px, py).unwrap(), at)
-    };
-    LinkShape {
-        node: id,
-        to: id,
-        points: vec![
-            point(0.5, 0.0),
-            point(0.5, 1.0),
-            point(1.0, 0.5),
-            point(0.0, 0.5),
-        ],
+fn mark(handle: LineHandle, x: f32, y: f32, look: LineLook) -> LineMark {
+    LineMark {
+        handle,
+        at: pt(x, y),
+        look,
+        away: false,
+        node: None,
+        point: [0, 0],
     }
 }
 
-fn parts() -> LineParts {
-    let end = |at, node, fixed| LineEndPlace {
-        at,
+/// What the worker tells about the connector.
+fn view(focus: Option<u32>) -> LineView {
+    let part = |part, x, y, look| mark(LineHandle::Part(part), x, y, look);
+    let end = |handle, x, node, point| LineMark {
         node: Some(node),
-        fixed,
+        point,
+        ..mark(handle, x, 30.0, LineLook::Attached)
     };
-    LineParts {
+    LineView {
         page: 0,
         edge: 9,
-        ends: [end(pt(80.0, 30.0), 1, true), end(pt(400.0, 30.0), 2, false)],
-        path: vec![pt(80.0, 30.0), pt(240.0, 190.0), pt(400.0, 30.0)],
-        spans: vec![LinePart::Leg(0), LinePart::Leg(1)],
-        grips: vec![
-            (LinePart::Bend(0), pt(240.0, 190.0)),
-            (LinePart::Leg(0), pt(160.0, 110.0)),
-            (LinePart::Leg(1), pt(320.0, 110.0)),
+        marks: vec![
+            end(LineHandle::Start, 80.0, 1, [3, 4]),
+            part(LinePart::Leg(0), 160.0, 110.0, LineLook::Leg),
+            part(LinePart::Bend(0), 240.0, 190.0, LineLook::Bend),
+            part(LinePart::Leg(1), 320.0, 110.0, LineLook::Leg),
+            end(LineHandle::End, 400.0, 2, [0, 4]),
         ],
-        curved: false,
-        shapes: vec![
-            shape(1, 0.0, 0.0),
-            shape(2, 400.0, 0.0),
-            shape(3, 100.0, 60.0),
-        ],
+        focus,
+        goal: None,
+        labels: vec![SceneRect::new(290.0, 130.0, 40.0, 20.0).unwrap()],
     }
 }
 
@@ -132,76 +122,103 @@ fn selected() -> RosoomEditorState {
     state.select(Some(LINE));
     assert_eq!(state.line_target(), Some((0, 9)));
     assert!(state.line_marks().is_empty(), "nothing is known yet");
-    assert_eq!(state.on_line(1, Some(Box::new(parts()))), None);
+    state.on_line(1, Some(Box::new(view(None))), true);
     state
 }
 
-fn handles(state: &RosoomEditorState) -> Vec<LineHandle> {
-    state.line_marks().iter().map(|mark| mark.handle).collect()
+fn hold(index: usize) -> LineHold {
+    let mark = view(None).marks[index];
+    LineHold {
+        handle: Some(mark.handle),
+        at: mark.at,
+    }
+}
+
+fn dragged(hold: LineHold, to: ScenePoint) -> LineMove {
+    LineMove {
+        page: 0,
+        edge: 9,
+        hold,
+        pixel: 65_536,
+        act: LineAct::Drag {
+            to,
+            grid: 0,
+            level: false,
+            loose: true,
+        },
+    }
 }
 
 #[test]
-fn the_handles_stand_in_the_order_of_the_line_and_give_way_when_it_is_small() {
-    let part = LineHandle::Part;
+fn the_handles_are_there_while_the_connector_alone_is_selected_and_its_text_is_shut() {
     let mut state = selected();
-    let all = [
-        START,
-        part(LinePart::Leg(0)),
-        part(LinePart::Bend(0)),
-        part(LinePart::Leg(1)),
-        END,
-    ];
-    assert_eq!(handles(&state), all);
-    let looks: Vec<_> = state.line_marks().iter().map(|mark| mark.look).collect();
-    assert_eq!(looks, ["attached", "leg", "bend", "leg", "attached"]);
-    // Too near to its neighbours only a bend is left.
-    state.transform.zoom = 0.1;
-    assert_eq!(handles(&state), [START, part(LinePart::Bend(0)), END]);
-    // The one that is used stays.
-    state.focus_line(part(LinePart::Leg(1)));
-    assert_eq!(handles(&state).len(), 4);
-
-    // While the text of the line is typed there are none, and with several objects neither.
-    state.transform.zoom = 1.0;
+    assert_eq!(state.line_marks(), view(None).marks);
     state.label.open(false);
-    assert!(handles(&state).is_empty());
+    assert!(state.line_marks().is_empty());
     state.label.close();
-    assert_eq!(handles(&state), all);
+    assert_eq!(state.line_marks().len(), 5);
     state.toggle(SceneTarget::Node { page: 0, node: 3 });
-    assert!(state.line_target().is_none() && handles(&state).is_empty());
+    assert!(state.line_target().is_none() && state.line_marks().is_empty());
+
+    // Selected again nothing of before is used: the shapes may have been moved since.
+    let mut state = selected();
+    state.select(None);
+    assert_eq!(state.line_ask(), None);
+    state.select(Some(LINE));
+    assert!(state.line_marks().is_empty());
+    let ask = state.line_ask().expect("it is asked for");
+    assert_eq!((ask.edge, ask.focus, ask.drag), (9, None, None));
 }
 
 #[test]
-fn a_press_on_the_selected_line_takes_the_nearest_part_over_a_shape_too() {
+fn a_press_on_the_selected_line_takes_what_is_there_over_a_shape_too() {
     let mut state = selected();
     let on_shape = pt(130.0, 81.0);
     assert_eq!(state.target_at(on_shape, 12.0, false), Some(LINE));
     let beside = SceneTarget::Node { page: 0, node: 3 };
     assert_eq!(state.target_at(pt(150.0, 80.0), 12.0, false), Some(beside));
-    assert_eq!(state.line_handle_near(pt(83.0, 34.0), 10.0), Some(START));
+    // Its words are its own, away from the line too.
+    assert_eq!(state.target_at(pt(325.0, 145.0), 1.0, false), Some(LINE));
+    assert_eq!(state.line_handle_near(pt(83.0, 34.0), 10.0), Some(0));
     assert_eq!(state.line_handle_near(pt(100.0, 60.0), 10.0), None);
 
     state.begin_drag(LINE, on_shape, None).unwrap();
     assert_eq!(state.trial(), None, "a press is no drag");
+    assert_eq!(state.line_ask().unwrap().drag, None);
     let to = pt(140.0, 150.0);
     state.update_drag(to, FREE).unwrap();
-    let op = SceneOp::Bend {
-        target: LINE,
-        part: LinePart::Leg(0),
-        to,
-        near: 0,
-        level: false,
+    let there = LineHold {
+        handle: None,
+        at: on_shape,
     };
+    let op = SceneOp::Line(dragged(there, to));
     assert_eq!(state.trial(), Some(SceneTrial::Edit(op.clone())));
-    let marks = state.line_marks();
-    let shown: Vec<_> = marks.iter().filter(|mark| !mark.away).collect();
-    assert_eq!((shown.len(), shown[0].at, shown[0].look), (1, to, "bend"));
+    assert_eq!(state.line_ask().unwrap().drag, Some(dragged(there, to)));
+    // The worker says where the handle is, and it stays there until the document has it.
+    let mut shown = view(Some(1));
+    shown.marks[1] = LineMark {
+        at: to,
+        look: LineLook::Bend,
+        ..shown.marks[1]
+    };
+    state.on_line(1, Some(Box::new(shown.clone())), true);
     assert_eq!(state.finish_drag(), Ok(Some(op.clone())));
-    // It stays there until the document has it. Another drag waits for that.
     state.sent(op);
-    assert_eq!(state.line_marks(), marks);
+    assert_eq!(state.line_marks(), shown.marks);
     assert_eq!(state.line_rev(), None);
-    assert_eq!(state.begin_line(END, to, None), Err(WebErrorCode::Conflict));
+
+    // Another drag does not wait for that, and is not lost: it holds what is there then.
+    state.begin_line(Some(1), to, None).unwrap();
+    let on = pt(150.0, 170.0);
+    state.update_drag(on, FREE).unwrap();
+    let again = LineHold {
+        handle: Some(LineHandle::Part(LinePart::Leg(0))),
+        at: to,
+    };
+    assert_eq!(
+        state.finish_drag(),
+        Ok(Some(SceneOp::Line(dragged(again, on))))
+    );
 
     // The first press on a connector that is not selected only selects it.
     let mut other = selected();
@@ -212,95 +229,138 @@ fn a_press_on_the_selected_line_takes_the_nearest_part_over_a_shape_too() {
 }
 
 #[test]
-fn escape_or_a_refusal_puts_the_handles_back() {
+fn what_pulls_at_a_drag_goes_along_with_it() {
     let mut state = selected();
-    let rest = state.line_marks();
-    state.begin_line(END, pt(400.0, 30.0), Some(3)).unwrap();
-    state.update_drag(pt(300.0, 200.0), FREE).unwrap();
-    assert_ne!(state.line_marks(), rest);
-    state.cancel_drag();
-    assert_eq!(state.line_marks(), rest);
+    state.transform.zoom = 2.0;
+    state.begin_line(Some(2), pt(240.0, 190.0), None).unwrap();
+    let input = DragInput {
+        shift: true,
+        alt: false,
+        ctrl: false,
+        grid: 10.0,
+        threshold: 0.0,
+    };
+    let to = pt(250.0, 200.0);
+    state.update_drag(to, input).unwrap();
+    let drag = state.line_ask().unwrap().drag.expect("a drag");
+    assert_eq!(drag.pixel, 32_768, "half a unit of the page");
+    let act = LineAct::Drag {
+        to,
+        grid: (10.0 * NEAR_PARTS) as u32,
+        level: true,
+        loose: false,
+    };
+    assert_eq!(drag.act, act);
+}
 
-    state.begin_line(END, pt(400.0, 30.0), Some(3)).unwrap();
-    state.update_drag(pt(300.0, 200.0), FREE).unwrap();
+#[test]
+fn escape_or_a_refusal_ends_what_is_asked_for() {
+    let mut state = selected();
+    let end = pt(400.0, 30.0);
+    let begin = |state: &mut RosoomEditorState| {
+        state.begin_line(Some(4), end, Some(3)).unwrap();
+        state.update_drag(pt(300.0, 200.0), FREE).unwrap();
+        assert!(state.line_ask().unwrap().drag.is_some());
+    };
+    begin(&mut state);
+    state.cancel_drag();
+    let ask = state.line_ask().unwrap();
+    assert_eq!((ask.drag, ask.focus), (None, Some(hold(4))));
+
+    begin(&mut state);
     let op = state.finish_drag().unwrap().expect("an edit");
-    let free = LineEnd::Free(pt(300.0, 200.0));
-    assert_eq!(
-        op,
-        SceneOp::SetEnd {
-            target: LINE,
-            start: false,
-            to: free
-        }
-    );
     state.sent(op.clone());
     state.edits_refused(vec![op], WebErrorCode::Unsupported);
-    assert_eq!(state.line_marks(), rest);
-
-    // The line was changed from elsewhere: what is in the hand is no longer that part.
-    state.begin_line(END, pt(400.0, 30.0), Some(3)).unwrap();
-    state.update_drag(pt(300.0, 200.0), FREE).unwrap();
-    let mut other = parts();
-    other.path[1] = pt(240.0, 150.0);
-    state.on_line(2, Some(Box::new(other)));
-    assert!(state.gesture.is_none() && state.trial().is_none());
+    assert_eq!(state.line_ask().unwrap().drag, None);
+    assert_eq!(state.expected_rev(), 1);
 }
 
+/// An edit that changes nothing leaves nothing behind: not unsaved, and the ones after it
+/// arrive under the number they have then.
 #[test]
-fn an_end_let_go_where_it_was_sends_nothing() {
+fn an_edit_that_changes_nothing_is_forgotten() {
     let mut state = selected();
-    for (handle, at) in [(START, pt(80.0, 30.0)), (END, pt(440.0, 30.0))] {
-        state.begin_line(handle, at, None).unwrap();
-        state.update_drag(at, FREE).unwrap();
-        assert_eq!(state.finish_drag(), Ok(None), "{handle:?}");
-    }
-    // Neither does a press that moves nothing, nor an end on the shape of the other one.
-    state.begin_line(END, pt(400.0, 30.0), None).unwrap();
-    state.update_drag(pt(40.0, 30.0), FREE).unwrap();
-    assert_eq!(state.finish_drag(), Ok(None));
-    assert_eq!(handles(&state).len(), 5);
-}
-
-#[test]
-fn the_arrow_keys_on_the_page_move_a_line_that_can_move() {
-    let state = selected();
+    state.saved_rev = 1;
+    let node = SceneTarget::Node { page: 0, node: 3 };
     let delta = SceneDelta::new(10.0, 0.0).unwrap();
-    let target = LINE;
+    let nothing = state.nudge_line(10.0, 0.0).expect("the worker decides");
     assert_eq!(
-        state.nudge_line(10.0, 0.0),
-        Some(SceneOp::Move { target, delta })
+        nothing,
+        SceneOp::Move {
+            target: LINE,
+            delta
+        }
     );
-    // Between two shapes and without a bend there is nothing to move.
-    let mut state = selected();
-    let mut straight = parts();
-    straight.path.remove(1);
-    straight.spans.pop();
-    straight.grips = vec![(LinePart::Leg(0), pt(240.0, 30.0))];
-    state.on_line(1, Some(Box::new(straight)));
-    assert_eq!(state.nudge_line(10.0, 0.0), None);
+    state.sent(nothing);
+    assert_eq!(state.unsaved(), "sent");
+    state.edit_unchanged(2);
+    assert_eq!((state.unsaved(), state.expected_rev()), ("", 1));
+
+    state.sent(state.nudge_line(10.0, 0.0).unwrap());
+    state.select(Some(node));
+    let at = pt(110.0, 70.0);
+    state.begin_drag(node, at, None).unwrap();
+    state.update_drag(pt(150.0, 90.0), FREE).unwrap();
+    state.edit_unchanged(2);
+    let op = state.finish_drag().unwrap().expect("the drag goes on");
+    state.sent(op);
+    assert_eq!((state.unsaved(), state.expected_rev()), ("sent", 2));
+    state.on_summary(diagram(2));
+    assert_eq!(state.unsaved(), "edit");
 }
 
 #[test]
-fn shapes_are_walked_in_reading_order() {
-    let next = |rtl, back| {
-        let mut state = selected();
-        // Its other end is on none, so every shape is a place for this one.
-        let mut line = parts();
-        line.ends[0].node = None;
-        state.on_line(1, Some(Box::new(line)));
-        state.focus_line(END);
-        match state.line_key(LineKey::Shape { back, rtl }) {
-            Some(SceneOp::SetEnd {
-                to: LineEnd::On { node, at: None },
-                start: false,
-                ..
-            }) => node,
-            other => panic!("not a shape: {other:?}"),
-        }
+fn the_focus_goes_where_the_worker_says_and_a_key_names_what_it_had() {
+    let mut state = selected();
+    let down = LineAct::Move(SceneDelta::new(0.0, 10.0).unwrap());
+    assert_eq!(state.line_key(down), None, "nothing has the focus");
+    state.focus_line(1);
+    assert_eq!(state.line_focus(), Some(1));
+    let op = state.line_key(down).expect("an edit");
+    let SceneOp::Line(sent) = op.clone() else {
+        panic!("{op:?}")
     };
-    // In a row 1 and 2, and 3 below them. The end is on 2 now.
-    assert_eq!((next(false, false), next(false, true)), (3, 1));
-    assert_eq!((next(true, false), next(true, true)), (1, 3));
+    assert_eq!((sent.hold, sent.act), (hold(1), down));
+    state.sent(op);
+
+    // Until the answer another key is about the same one, whatever it is called by then.
+    let old = Some(Box::new(view(Some(3))));
+    state.on_line(1, old, true);
+    assert_eq!(state.line_ask().unwrap().focus, Some(hold(1)));
+    state.on_summary(diagram(2));
+    state.on_line(2, Some(Box::new(view(Some(2)))), true);
+    assert_eq!(state.line_focus(), Some(2));
+    // An answer to an earlier question says nothing about the focus of now.
+    state.focus_line(4);
+    state.on_line(2, Some(Box::new(view(Some(2)))), false);
+    assert_eq!(state.line_focus(), Some(4));
+
+    state.begin_line(Some(0), pt(80.0, 30.0), None).unwrap();
+    assert_eq!(state.line_key(down), None, "something is dragged");
+}
+
+/// A handle that gets the focus is seen: the page goes along, and only then.
+#[test]
+fn the_page_moves_to_a_handle_that_is_out_of_sight() {
+    let mut state = selected();
+    assert!(
+        !state.show_line_focus(300.0, 150.0),
+        "nothing has the focus"
+    );
+    state.focus_line(0);
+    assert!(!state.show_line_focus(300.0, 150.0));
+    for (index, zoom) in [(2, 1.0), (4, 2.0), (0, 0.5), (0, 3.0)] {
+        state.transform.zoom = zoom;
+        state.focus_line(index);
+        state.show_line_focus(300.0, 150.0);
+        let (at, t) = (state.line_marks()[index].at, state.transform);
+        let (x, y) = ((at.x() - t.pan_x) * zoom, (at.y() - t.pan_y) * zoom);
+        assert!(
+            (23.9..=276.1).contains(&x) && (23.9..=126.1).contains(&y),
+            "{x}, {y}"
+        );
+        assert!(!state.show_line_focus(300.0, 150.0), "it is there already");
+    }
 }
 
 #[test]
@@ -309,10 +369,8 @@ fn every_handle_has_a_name_in_both_languages() {
     let en = LocaleStrings::load(Locale::En);
     let ar = LocaleStrings::load(Locale::Ar);
     let named = |s: &LocaleStrings| -> Vec<String> {
-        handles(&state)
-            .into_iter()
-            .map(|handle| state.line_name(handle, s))
-            .collect()
+        let marks = state.line_marks().iter();
+        marks.map(|mark| state.line_name(mark, s)).collect()
     };
     assert_eq!(
         named(&en),
@@ -335,4 +393,11 @@ fn every_handle_has_a_name_in_both_languages() {
             "نهاية الموصل، متصلة بـ شكل بلا نص",
         ]
     );
+    let free = mark(LineHandle::End, 1.0, 2.0, LineLook::Free);
+    for (s, end) in [(&en, &en.line_end), (&ar, &ar.line_end)] {
+        assert_eq!(state.line_name(&free, s), s.line_free.replace("{end}", end));
+        assert!(["{name}", "{x}", "{y}"]
+            .iter()
+            .all(|part| s.line_place.contains(part)));
+    }
 }

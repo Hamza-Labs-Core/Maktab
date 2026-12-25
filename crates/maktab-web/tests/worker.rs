@@ -14,6 +14,7 @@ mod shared {
     include!("shared/worker.rs");
 }
 use maktab_protocol::web::frame::Op;
+use maktab_protocol::web::line::LineAsk;
 use maktab_protocol::web::scene::{
     text_sum, SceneOp, SceneRequest, SceneTarget, TextPlace, TypeJoin, TypedText,
 };
@@ -1933,36 +1934,65 @@ fn a_refused_picture_of_a_drag_is_asked_for_once_more() {
     }
 }
 
-/// The places of the handles are asked for when a connector is selected, after every edit,
-/// and again of a new worker.
+/// The handles are asked for when a connector is selected, after every edit, and again of a
+/// new worker. While the worker is busy only the newest question waits.
 #[test]
 fn the_handles_of_a_connector_are_asked_for_when_they_can_have_changed() {
+    use maktab_protocol::web::frame::SceneEdit;
     let mut rig = Rig::new(WebEngine::Rosoom);
     let actions = rig.sup.start(DocSource::Blank { rtl: false });
     rig.run(actions);
     let asked = |rig: &Rig| {
         let lines = |request: &Request| match request {
-            Request::Scene(SceneRequest::LineParts { page, edge }) => Some((*page, *edge)),
+            Request::Scene(SceneRequest::Line(ask)) => Some((ask.edge, ask.pixel)),
             _ => None,
         };
         let asked = rig.posts.iter().filter_map(|(request, _)| lines(request));
         asked.collect::<Vec<_>>()
     };
-    let select = |rig: &mut Rig, line| {
-        let actions = rig.sup.scene_line(line);
+    let select = |rig: &mut Rig, line: Option<(u64, u32)>| {
+        let actions = rig.sup.scene_line(line.map(|(edge, pixel)| LineAsk {
+            page: 0,
+            edge,
+            pixel,
+            focus: None,
+            drag: None,
+        }));
         rig.run(actions);
     };
-    select(&mut rig, Some((0, 9)));
-    select(&mut rig, Some((0, 9)));
-    assert_eq!(asked(&rig), [(0, 9)]);
-    rig.edit(insert(0, "x"));
-    assert_eq!(asked(&rig), [(0, 9); 2]);
+    // The document of this rig takes no other edits of a scene.
+    let moved = |dx| Command::Scene(SceneEdit { node: 1, dx, dy: 0 });
+    select(&mut rig, Some((9, 1)));
+    select(&mut rig, Some((9, 1)));
+    assert_eq!(asked(&rig), [(9, 1)]);
+    rig.edit(moved(1));
+    assert_eq!(asked(&rig), [(9, 1); 2]);
     let actions = rig.sup.fault(rig.sup.generation(), Fault::WorkerError);
     rig.run(actions);
-    assert_eq!(asked(&rig), [(0, 9); 3]);
+    assert_eq!(asked(&rig), [(9, 1); 3]);
     select(&mut rig, None);
-    rig.edit(insert(0, "y"));
+    rig.edit(moved(2));
     assert_eq!(asked(&rig).len(), 3);
+    // Selected again it is asked for again: it may be elsewhere by now.
+    select(&mut rig, Some((9, 1)));
+    assert_eq!(asked(&rig).len(), 4);
+
+    rig.hold = true;
+    for pixel in [2, 3, 4] {
+        select(&mut rig, Some((9, pixel)));
+    }
+    rig.release();
+    assert_eq!(asked(&rig)[4..], [(9, 2), (9, 4)]);
+
+    // Behind edits that are still to be sent it waits, and is asked once they are.
+    rig.hold = true;
+    rig.edit(moved(3));
+    rig.edit(moved(4));
+    select(&mut rig, Some((9, 5)));
+    assert_eq!(asked(&rig).len(), 6);
+    rig.release();
+    assert_eq!(asked(&rig)[6..], [(9, 5)]);
+    assert!(rig.rejected.is_empty());
 }
 
 #[test]

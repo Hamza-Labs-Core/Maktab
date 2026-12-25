@@ -45,8 +45,9 @@ use crate::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
-    drop_left_text, focus_line_handle, is_in_scene_text, slide_size, InlineAudienceView,
-    PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
+    drop_left_text, finger_place, focus_line_handle, is_in_scene_text, slide_size,
+    InlineAudienceView, PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface,
+    Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
@@ -1726,11 +1727,8 @@ pub fn AppShell() -> impl IntoView {
                 rosoom_state.update(|st| st.on_summary(summary));
                 send_typed(false);
             }
-            SceneHostEvent::Line { rev, parts } => {
-                let op = rosoom_state.try_update(|st| st.on_line(rev, parts));
-                if let Some(op) = op.flatten() {
-                    let _ = send_scene_op(op);
-                }
+            SceneHostEvent::Line { rev, view, is_last } => {
+                rosoom_state.update(|st| st.on_line(rev, view, is_last));
             }
             SceneHostEvent::Deck(summary) => {
                 shara2e7_state.update(|st| st.on_summary(summary));
@@ -1817,6 +1815,10 @@ pub fn AppShell() -> impl IntoView {
                     handle_presenter_action
                         .with_value(|f| f(PresentKeyAction::from_nav_intent(intent)));
                 }
+            }
+            SceneHostEvent::EditUnchanged { rev } => {
+                rosoom_state.update(|st| st.edit_unchanged(rev));
+                send_typed(false);
             }
             SceneHostEvent::EditRejected(code) => {
                 let ops = engine_host.get_value().take_refused_scene_edits();
@@ -2068,6 +2070,7 @@ pub fn AppShell() -> impl IntoView {
         tapped: StoredValue::new(false),
         holds: StoredValue::new(None),
         from_list: StoredValue::new(false),
+        fingers: StoredValue::new(Vec::new()),
     };
     let edit_scene_text = StoredValue::new_local(Box::new(move || {
         scene_surface.edit_text(false);
@@ -2078,7 +2081,7 @@ pub fn AppShell() -> impl IntoView {
         let mut trial = None;
         let mut line = None;
         let target = if is_rosoom_document.get() {
-            line = rosoom_state.with(RosoomEditorState::line_target);
+            line = rosoom_state.with(RosoomEditorState::line_ask);
             trial = rosoom_state.with(RosoomEditorState::trial);
             rosoom_state.with(|st| st.text_target().filter(|_| st.label.open))
         } else if is_shara2e7_document.get() {
@@ -2967,36 +2970,12 @@ pub fn AppShell() -> impl IntoView {
             .get_value()
             .set_scene_view(page, t.zoom, t.pan_x, t.pan_y);
     });
-    // Two fingers on a diagram pinch to zoom and move it together.
-    let pinch: StoredValue<Vec<(i32, f32, f32)>> = StoredValue::new(Vec::new());
-    let touch_point = |ev: &ev::PointerEvent| -> Option<(f32, f32)> {
-        let rect = web_sys::window()?
-            .document()?
-            .get_element_by_id(CANVAS_ID)?
-            .get_bounding_client_rect();
-        Some((
-            ev.client_x() as f32 - rect.left() as f32,
-            ev.client_y() as f32 - rect.top() as f32,
-        ))
-    };
-    let pinch_down = move |ev: &ev::PointerEvent| -> bool {
-        if ev.pointer_type() != "touch" || !is_rosoom_document.get_untracked() {
-            return false;
-        }
-        let Some((x, y)) = touch_point(ev) else {
-            return false;
-        };
-        pinch.update_value(|p| {
-            p.retain(|(id, _, _)| *id != ev.pointer_id());
-            p.push((ev.pointer_id(), x, y));
-        });
-        pinch.with_value(Vec::len) >= 2
-    };
+    let pinch = scene_surface.fingers;
     let pinch_move = move |ev: &ev::PointerEvent| -> bool {
         if pinch.with_value(Vec::len) < 2 {
             return false;
         }
-        let Some((x, y)) = touch_point(ev) else {
+        let Some((x, y)) = finger_place(ev) else {
             return false;
         };
         let Some((before, after)) = pinch
@@ -4799,9 +4778,7 @@ pub fn AppShell() -> impl IntoView {
                                     if is_in_scene_text(&ev) {
                                         return;
                                     }
-                                    if pinch_down(&ev) {
-                                        // The second finger turns a drag into a pinch.
-                                        scene_surface.cancel(None);
+                                    if scene_surface.finger(&ev) {
                                         return;
                                     }
                                     scene_surface.press(&ev, save_scene_text);
