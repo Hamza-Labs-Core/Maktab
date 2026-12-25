@@ -10,12 +10,14 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { chromium, firefox, webkit } from "playwright";
 import {
-  at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, open, openFile, overlay, paragraph,
+  at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, odtFilename, open, openDocument, openFile,
+  overlay, paragraph,
   presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, trackedChanges, trap,
-  twoPages,
+  twoPages, unzip, zip,
 } from "./nosos-kit.ts";
 
 const secrets = /TOP_SECRET_DOCUMENT_BODY|VAULT_KEY_XYZ|مُحَمَّدٌ|Second paragraph|Edited|ابت/;
@@ -168,6 +170,11 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#richRedo").click();
     await revIs(page, ++count);
     await at(page, 1, text);
+    // Two words are bold. Only the first one is cleared.
+    await select(page, 27, 34);
+    await page.keyboard.press("Control+b");
+    await revIs(page, ++count);
+    await at(page, 1, text);
     await select(page, 0, 6);
     await page.locator("#richClear").click();
     await revIs(page, ++count);
@@ -192,7 +199,25 @@ for (const engine of [chromium, firefox, webkit]) {
     await nodeIs(again.page, 1, text);
     await nodeIs(again.page, 2, "Line " + "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ" + " 0");
     assert.equal(await again.page.locator("#engineSemantics > p").count(), 72);
-    assert.match(documentXml(saved.bytes), /<w:b\b/);
+    // Clearing took bold from the first word. The bold, italic and underlined words it was
+    // not asked about are so in the file, and bold is shown again when it is opened.
+    xml = documentXml(saved.bytes);
+    const looks = (tag: string) => [...xml.matchAll(/<w:r>[^]*?<\/w:r>/g)].map(run => run[0])
+      .filter(run => run.includes(tag)).map(run => />([^<>]*)<\/w:t>/.exec(run)?.[1]);
+    assert.deepEqual(looks("<w:b/>"), ["English"]);
+    assert.deepEqual(looks("<w:i/>"), ["Second"]);
+    assert.deepEqual(looks('<w:u w:val="single"/>'), ["paragraph"]);
+    await overlay(again.page).focus();
+    await at(again.page, 0, fixture.mixedLine);
+    await selectEnd(again.page);
+    await again.page.keyboard.press("ArrowDown");
+    await at(again.page, 1, text);
+    await select(again.page, 29);
+    await again.page.keyboard.press("ArrowRight");
+    await again.page.locator('#richBold[aria-pressed="true"]').waitFor();
+    await select(again.page, 2);
+    await again.page.keyboard.press("ArrowRight");
+    await again.page.locator('#richBold[aria-pressed="false"]').waitFor();
 
     // Nothing from the document reaches the console.
     assert.doesNotMatch(log.concat(again.log).join("\n"), secrets);
@@ -634,8 +659,13 @@ for (const engine of [chromium, firefox, webkit]) {
     t.after(() => browser.close());
     const { page } = await open(browser, origin);
 
-    // A document with tracked changes is only read: no overlay, no toolbar.
+    // The engine keeps tracked changes in the file, so such a document is edited.
     await openFile(page, fixture.docxFilename, trackedChanges());
+    await rich(page, { use: "editing" });
+    await closeDocument(page);
+
+    // An OpenDocument text is only read: no overlay, no toolbar.
+    await openFile(page, odtFilename, openDocument());
     await presented(page, { rich: "false", use: "reading" });
     assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.en.richModeReading);
     assert.equal(await page.getByRole("textbox").count(), 1);
@@ -737,4 +767,90 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"] .btn-primary').click();
     await page.locator("#btnOpenTop:focus").waitFor();
   });
+}
+
+/** The parts of a package with some replaced or added. */
+function repacked(archive: Buffer, changes: Record<string, string | ((old: string) => string)>): Buffer {
+  const parts = unzip(archive);
+  for (const [name, change] of Object.entries(changes)) {
+    parts.set(name, Buffer.from(typeof change === "string" ? change : change(parts.get(name)!.toString("utf8"))));
+  }
+  return zip([...parts]);
+}
+
+for (const engine of [chromium, firefox, webkit]) {
+  const name = engine.name();
+
+  for (const lang of ["en", "ar"] as const) {
+    const s = locales[lang];
+    const text = lang === "ar" ? fixture.base : "Written elsewhere";
+
+    test(`${name} ${lang} a save the engine refuses says why and keeps the text on the page`, async t => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const { page } = await open(browser, origin);
+      await setLang(page, lang);
+      // A valid file whose root gives the prefix `w` to something else.
+      const original = repacked(docx(paragraph(text, lang === "ar")), {
+        "word/document.xml": xml => xml.replaceAll("<w:", "<x:").replaceAll("</w:", "</x:")
+          .replace("xmlns:w=", 'xmlns:w="urn:example:other" xmlns:x='),
+      });
+      await openFile(page, "elsewhere.docx", original);
+      await rich(page);
+      await overlay(page).focus();
+      await at(page, 0, text);
+      await selectEnd(page);
+      await page.keyboard.insertText("X");
+      await nodeIs(page, 0, text + "X");
+
+      const says = (selector: string) => page.waitForFunction(
+        ([id, wanted]) => document.querySelector(id)?.textContent?.includes(wanted),
+        [selector, s.richSaveRefused] as const);
+      await says("#toast");
+      await says("#tip-save-top");
+      // Saving is not greyed out without a word: it says the reason again, and makes no file.
+      const files: string[] = [];
+      page.on("download", file => files.push(file.suggestedFilename()));
+      await page.locator("#btnSaveTop:not([disabled])").click();
+      await says("#toast");
+      await page.locator("#enginePanel[data-engine-saved=\"false\"]").waitFor();
+      assert.deepEqual(files, []);
+      await nodeIs(page, 0, text + "X");
+      assert.equal(await overlay(page).inputValue(), text + "X");
+
+      // Without the edit the file can be saved again, as it came.
+      await page.locator("#richUndo").click();
+      await nodeIs(page, 0, text);
+      assert.deepEqual((await save(page)).bytes, original);
+    });
+
+    test(`${name} ${lang} a signed and a restricted file open for reading and say why`, async t => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const { page } = await open(browser, origin);
+      await setLang(page, lang);
+      const main = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+      const plain = docx(paragraph(text, lang === "ar"));
+      const signed = repacked(plain, {
+        "_xmlsignatures/sig1.xml": '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>',
+      });
+      const restricted = repacked(plain, {
+        "word/settings.xml": `<w:settings xmlns:w="${main}"><w:documentProtection w:edit="readOnly" w:enforcement="1"/></w:settings>`,
+      });
+      for (const [file, reason] of [[signed, s.richHeldSigned], [restricted, s.richHeldRestricted]] as const) {
+        await openFile(page, "agreement.docx", file);
+        await presented(page, { rich: "false", use: "reading" });
+        await page.waitForFunction(
+          wanted => document.querySelector("#engineMode")?.textContent?.trim() === wanted, reason);
+        assert.equal(await page.locator("#caretOverlay").isVisible(), false);
+        await nodeIs(page, 0, text);
+        await page.locator("#btnSaveTop:not([disabled])").waitFor();
+        const [copy] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+        assert.deepEqual(readFileSync(await copy.path()), file);
+        await closeDocument(page);
+      }
+    });
+  }
 }
