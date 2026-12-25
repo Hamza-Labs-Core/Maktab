@@ -2200,3 +2200,74 @@ fn a_save_whose_question_is_not_answered_is_told() {
         assert_eq!(rig.sup.stage(), Stage::Ready);
     }
 }
+
+/// Diagrams and slides wait for the bold font before they are laid out, other documents
+/// do not load it, and a missing one keeps nobody from opening a file.
+#[test]
+fn the_bold_font_comes_before_a_diagram_or_deck_is_opened() {
+    use maktab_protocol::web::scene::SceneTarget;
+    let bold = support::pack(
+        PackId::Weights,
+        1,
+        &[support::FaceSpec {
+            weight: 700,
+            ..support::face(FaceFamily::Carlito, support::latin_font())
+        }],
+    );
+    let opened = |posts: &[(Request, bool)]| {
+        posts
+            .iter()
+            .filter(|(request, _)| matches!(request, Request::New { .. } | Request::Install(_)))
+            .map(|(request, _)| matches!(request, Request::New { .. }))
+            .collect::<Vec<_>>()
+    };
+    for (engine, there, packs) in [
+        (
+            WebEngine::Shara2e7,
+            true,
+            vec![PackId::Base, PackId::Weights],
+        ),
+        (WebEngine::Rosoom, true, vec![PackId::Base, PackId::Weights]),
+        (
+            WebEngine::Shara2e7,
+            false,
+            vec![PackId::Base, PackId::Weights],
+        ),
+        (WebEngine::Nosos, true, vec![PackId::Base]),
+    ] {
+        let mut rig = Rig::new(engine);
+        rig.sup = WorkerSupervisor::new(
+            engine,
+            WORKER_PATH.to_owned(),
+            vec![rig.base.key, bold.key],
+            SESSION,
+            false,
+        );
+        rig.weights = there.then(|| bold.clone());
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        assert_eq!(rig.sup.stage(), Stage::Ready, "{engine:?} {there}");
+        assert_eq!(rig.pack_requests, packs, "{engine:?} {there}");
+        let installs = if packs.len() == 2 && there { 2 } else { 1 };
+        let mut order = vec![false; installs];
+        order.push(true);
+        assert_eq!(opened(&rig.posts), order, "{engine:?} {there}");
+        if engine != WebEngine::Shara2e7 {
+            continue;
+        }
+
+        let target = Some(SceneTarget::Shape { slide: 1, shape: 1 });
+        let actions = rig.sup.scene_edit_text(target);
+        rig.run(actions);
+        assert_eq!(rig.faces.len(), 2);
+        assert_eq!(rig.bold_faces.len(), usize::from(there));
+
+        // A worker that takes over lays the document out as the one before it did.
+        rig.weights = Some(bold.clone());
+        rig.pack_requests.clear();
+        rig.fault(Fault::WorkerError);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        let again = if there { packs } else { vec![PackId::Base] };
+        assert_eq!(rig.pack_requests, again);
+    }
+}

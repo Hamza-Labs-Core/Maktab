@@ -270,6 +270,8 @@ pub enum HostAction {
     SceneTextDrawn,
     /// The payload of the message being handled is the engine's font of this family.
     SceneFace(FaceFamily),
+    /// The same, in bold.
+    SceneBoldFace(FaceFamily),
     /// Rendered Shara2e7 slide or thumbnail frame (bounded within the shared 32 MiB lease cache).
     DrawSlideFrame {
         slide: u64,
@@ -315,6 +317,7 @@ enum Pending {
     SceneHit,
     SceneText(Option<SceneTarget>),
     SceneFace(FaceFamily),
+    SceneBoldFace(FaceFamily),
     SceneRenderSlide(SlideRender),
     /// Asked before the document is saved in this format.
     SceneLosses(LocalFormat),
@@ -466,6 +469,9 @@ pub struct WorkerSupervisor {
     restarts_in_episode: u8,
     auto_restarts: u8,
     waiting_pack: Option<PackId>,
+    /// The bold font could not be loaded. It is not asked for again: boxes that fit their
+    /// text would get another size, and a replay would not end in the same document.
+    regular_only: bool,
 }
 
 impl WorkerSupervisor {
@@ -525,6 +531,7 @@ impl WorkerSupervisor {
             restarts_in_episode: 0,
             auto_restarts: 0,
             waiting_pack: None,
+            regular_only: false,
         }
     }
 
@@ -763,10 +770,25 @@ impl WorkerSupervisor {
             return out;
         }
         self.waiting_pack = None;
-        if id.required() {
-            self.stop(&mut out, EngineStatus::FontsUnavailable);
-        }
+        self.goes_on_without(&mut out, id);
         out
+    }
+
+    /// `id` is not to be had. Only the Base pack is needed to open a document.
+    fn goes_on_without(&mut self, out: &mut Vec<HostAction>, id: PackId) {
+        if id.required() {
+            self.stop(out, EngineStatus::FontsUnavailable);
+        } else if id == PackId::Weights && self.stage == Stage::Installing {
+            self.regular_only = true;
+            self.open_document(out);
+        }
+    }
+
+    /// Diagrams and slides are laid out with the bold font from the start.
+    fn wants_bold(&self) -> bool {
+        matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
+            && !self.regular_only
+            && self.pack(PackId::Weights).is_some()
     }
 
     fn want_pack(&mut self, out: &mut Vec<HostAction>, id: PackId) {
@@ -1863,6 +1885,16 @@ impl WorkerSupervisor {
                             Some((Pending::SceneFace(family), EDIT_WATCHDOG_MS)),
                         );
                     }
+                    // The Arabic font has all weights in one file.
+                    if self.wants_bold() {
+                        let family = FaceFamily::Carlito;
+                        let _ = self.send(
+                            &mut out,
+                            Request::Scene(SceneRequest::BoldFace(family)),
+                            None,
+                            Some((Pending::SceneBoldFace(family), EDIT_WATCHDOG_MS)),
+                        );
+                    }
                 }
                 self.ask_text_style(&mut out);
                 self.schedule_paint(&mut out);
@@ -2017,17 +2049,16 @@ impl WorkerSupervisor {
             (Pending::Install(id), Reply::Installed(got)) if id == got => {
                 self.font_epoch = self.font_epoch.wrapping_add(1).max(1);
                 match self.stage {
+                    Stage::Installing if id == PackId::Base && self.wants_bold() => {
+                        self.want_pack(&mut out, PackId::Weights);
+                    }
                     Stage::Installing => self.open_document(&mut out),
                     // A late optional pack makes older geometry obsolete.
                     Stage::Ready => self.schedule_paint(&mut out),
                     _ => {}
                 }
             }
-            (Pending::Install(id), Reply::Failed { .. }) => {
-                if id.required() {
-                    self.stop(&mut out, EngineStatus::FontsUnavailable);
-                }
-            }
+            (Pending::Install(id), Reply::Failed { .. }) => self.goes_on_without(&mut out, id),
             (Pending::Open, Reply::Opened(meta)) => {
                 self.meta = Some(meta);
                 self.rev = 0;
@@ -2310,7 +2341,10 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneFace(family));
             }
             // The text is typed in a font of the device then.
-            (Pending::SceneFace(_), Reply::Failed { .. }) => {}
+            (Pending::SceneFace(_) | Pending::SceneBoldFace(_), Reply::Failed { .. }) => {}
+            (Pending::SceneBoldFace(family), Reply::Bytes { .. }) => {
+                out.push(HostAction::SceneBoldFace(family));
+            }
             (Pending::SceneRenderSlide(render), Reply::Frame(frame)) => {
                 if self.ledger.admit(&frame).is_err() {
                     out.push(HostAction::Discard);

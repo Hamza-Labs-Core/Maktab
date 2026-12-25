@@ -298,7 +298,8 @@ struct Inner {
     on_sheet: Option<Rc<dyn Fn(SheetHostEvent)>>,
     on_scene: Option<Rc<dyn Fn(SceneHostEvent)>>,
     /// The page has the engine's Latin and Arabic fonts.
-    faces: [bool; 2],
+    /// Fonts the page was given: Latin, Arabic, and bold Latin.
+    faces: [bool; 3],
     active_slide: Option<u64>,
     presenter_current_slide: Option<u64>,
     presenter_next_slide: Option<u64>,
@@ -491,7 +492,7 @@ impl EngineHost {
             on_pdf: None,
             on_sheet: None,
             on_scene: None,
-            faces: [false; 2],
+            faces: [false; 3],
             active_slide: None,
             presenter_current_slide: None,
             presenter_next_slide: None,
@@ -922,11 +923,14 @@ impl EngineHost {
 
     /// Give the page a font the engine draws with, under a name of its own. The bytes
     /// are the worker's: nothing is fetched, and no other font of the device is used.
-    fn add_face(&self, family: FaceFamily, file: &ArrayBuffer) {
-        let known = std::mem::replace(
-            &mut self.0.borrow_mut().faces[usize::from(family != FaceFamily::Carlito)],
-            true,
-        );
+    fn add_face(&self, family: FaceFamily, bold: bool, file: &ArrayBuffer) {
+        let (place, weight) = match (family, bold) {
+            (FaceFamily::Carlito, false) => (0, "400"),
+            (FaceFamily::Carlito, true) => (2, "700"),
+            // One file with every weight between the two.
+            _ => (1, "400 700"),
+        };
+        let known = std::mem::replace(&mut self.0.borrow_mut().faces[place], true);
         let page = web_sys::window().and_then(|window| window.document());
         let (Some(page), false) = (page, known) else {
             return;
@@ -935,6 +939,7 @@ impl EngineHost {
         let Ok(face) = FontFace::new_with_array_buffer(&name, file) else {
             return;
         };
+        face.set_weight(weight);
         let _ = page.fonts().add(&face);
         if let Ok(ready) = face.load() {
             let host = self.clone();
@@ -1935,12 +1940,13 @@ impl EngineHost {
                     self.emit_scene(SceneHostEvent::Losses { format, losses });
                 }
                 HostAction::SceneTextDrawn => self.emit_scene(SceneHostEvent::TextDrawn),
-                HostAction::SceneFace(family) => {
+                action @ (HostAction::SceneFace(family) | HostAction::SceneBoldFace(family)) => {
+                    let bold = matches!(action, HostAction::SceneBoldFace(_));
                     if let Some(file) = payload
                         .filter(|_| !consumed)
                         .and_then(|payload| payload.dyn_ref::<ArrayBuffer>())
                     {
-                        self.add_face(family, file);
+                        self.add_face(family, bold, file);
                     }
                     consumed = true;
                 }

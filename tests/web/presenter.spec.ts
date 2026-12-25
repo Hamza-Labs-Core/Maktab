@@ -31,7 +31,7 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  aWordFinishedLateStaysInItsText,
+  aWordFinishedLateStaysInItsText, boldHasMoreInk,
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
@@ -42,6 +42,7 @@ const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url),
 const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url));
 const flattenedPptx = readFileSync(new URL("./fixtures/flattened.pptx", import.meta.url));
 const macrosPptx = readFileSync(new URL("./fixtures/macros.pptx", import.meta.url));
+const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
@@ -205,8 +206,8 @@ for (const engine of [chromium, firefox, webkit]) {
         buffer,
       });
       await app.page.locator("#shara2e7BeginEdit").click();
-      const macros = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
-      await app.page.locator(buffer === macrosPptx ? macros : open).waitFor();
+      const single = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
+      await app.page.locator([macrosPptx, boldPptx].includes(buffer) ? single : open).waitFor();
       // Only setup here: the keyboard opens the list wherever the summary is on screen.
       if (!(await app.page.locator("#slideObjects[open]").count())) {
         await app.page.locator("#slideObjectsTitle").press("Enter");
@@ -1478,6 +1479,17 @@ for (const engine of [chromium, firefox, webkit]) {
     await load(macrosPptx);
     await save();
     assert.equal(asked.length, 4);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " bold text on a slide has more ink than regular text, in Latin and Arabic", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await boldHasMoreInk(page, SCENE.list, SCENE.box);
+    // The field uses the same bold font, not a made-up one.
+    await page.locator(SCENE.list).nth(1).click();
+    await openText(page);
+    await page.waitForFunction(() => ["400", "700", "400 700"].every(weight =>
+      [...document.fonts].some(f => f.family.includes("Maktab") && f.status === "loaded" && f.weight.replace("normal", "400").replace(/^bold$/, "700") === weight)));
     assert.deepEqual(errors, []);
   });
 

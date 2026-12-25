@@ -1,6 +1,7 @@
 /**
- * Builds the public Base font pack: Carlito Regular and Noto Naskh Arabic Regular in
- * one opaque Brotli-9 container. The layout mirrors `build_container` in
+ * Builds the public font packs, each one opaque Brotli-9 container. Base: Carlito Regular
+ * and Noto Naskh Arabic. Weights: Carlito Bold, for diagrams and slides. The Arabic font
+ * is variable, so its bold is in the Base pack already. The layout mirrors `build_container` in
  * `crates/maktab-protocol/src/web/pack.rs`, which the worker parses and verifies.
  *
  * The inputs are the fonts shipped by `nosos-text`, pinned here by SHA-256 so native,
@@ -34,6 +35,11 @@ export const BASE_FACES: readonly FaceInput[] = [
     sha256: "f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595", license: "Carlito-OFL.txt" },
   { file: "NotoNaskhArabic.ttf", family: "Noto Naskh Arabic", weight: 400, italic: false,
     sha256: "67b5a525a661b607971fbd3f96a81b89d3a768e74534fca84f18ac97e6fab72f", license: "NotoNaskhArabic-OFL.txt" },
+];
+
+export const WEIGHTS_FACES: readonly FaceInput[] = [
+  { file: "Carlito-Bold.ttf", family: "Carlito", weight: 700, italic: false,
+    sha256: "bb5d20f79b82599ec72983597437373a80f2d2085fa91fc144fd74e876a594db", license: "Carlito-OFL.txt" },
 ];
 
 export interface PackDescriptor {
@@ -96,14 +102,19 @@ export function sealPack(id: string, wire: number, version: number,
   };
 }
 
-/** Build the Base pack from a directory holding the pinned upstream fonts. */
-export function buildBasePack(fontsDir: string): BuiltPack {
+function buildPack(id: string, wire: number, inputs: readonly FaceInput[], fontsDir: string): BuiltPack {
   let licenses = "";
-  const faces = BASE_FACES.map(input => {
+  const faces = inputs.map(input => {
     const data = readFileSync(join(fontsDir, input.file));
     if (sha(data) !== input.sha256) throw Error("Unexpected font bytes: " + input.file);
     licenses += `==== ${input.family} ====\n${readFileSync(join(fontsDir, input.license), "utf8")}\n`;
     return { input, data };
   });
-  return sealPack("base", 1, 1, faces, licenses);
+  return sealPack(id, wire, 1, faces, licenses);
 }
+
+/** Build the Base pack from a directory holding the pinned upstream fonts. */
+export const buildBasePack = (fontsDir: string) => buildPack("base", 1, BASE_FACES, fontsDir);
+
+/** Build the Weights pack from the same directory. */
+export const buildWeightsPack = (fontsDir: string) => buildPack("weights", 2, WEIGHTS_FACES, fontsDir);

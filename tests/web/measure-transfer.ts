@@ -124,7 +124,7 @@ export const WORKER_ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e
 
 /**
  * The lazy assets one engine needs for a cold first document: its pinned module graph
- * and the Base font pack. Throws when a worker reaches outside its own graph, when a
+ * and its font packs: Base for all, and the bold font for diagrams and slides. Throws when a worker reaches outside its own graph, when a
  * digest does not match or when a lazy asset is listed as part of the launcher.
  */
 export function stagedDocument(dir: string, engine: string): TransferAsset[] {
@@ -158,17 +158,18 @@ export function stagedDocument(dir: string, engine: string): TransferAsset[] {
   if (![...graph].some(path => path.endsWith(".wasm"))) throw Error("Worker has no WASM: " + engine);
   const code = [...graph].reduce((total, path) => total + gzipSizeOfFile(join(dir, path)), 0);
   const assets: TransferAsset[] = [{ path: entry, encodedBytes: code, kind: "engine" }];
+  const wanted = ["rosoom", "shara2e7"].includes(engine) ? ["base", "weights"] : ["base"];
   for (const pack of manifest.packs ?? []) {
-    if (pack.id !== "base") continue;
+    if (!wanted.includes(pack.id)) continue;
     const bytes = readFileSync(join(dir, pinned(pack.path)));
     if (bytes.length !== pack.brLen || digestOf(pack.path) !== pack.brSha256 ||
-        !pack.path.startsWith("/assets/pack-base." + pack.brSha256.slice(0, 12))) {
+        !pack.path.startsWith(`/assets/pack-${pack.id}.` + pack.brSha256.slice(0, 12))) {
       throw Error("Pack does not match its manifest entry: " + pack.path);
     }
     // Already Brotli-9 inside the container, so the transfer is the file itself.
     assets.push({ path: pack.path, encodedBytes: bytes.length, kind: "doc-font-pack" });
   }
-  if (assets.length !== 2) throw Error("Expected exactly one Base pack");
+  if (assets.length !== 1 + wanted.length) throw Error("Expected exactly these packs: " + wanted.join(", "));
   return assets;
 }
 

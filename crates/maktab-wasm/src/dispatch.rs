@@ -985,11 +985,16 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .scene_losses(rtl)
                 .map(|losses| (Reply::Scene(SceneReply::Losses(losses)), Payload::None)),
-            SceneRequest::Face(family) => {
+            SceneRequest::Face(_) | SceneRequest::BoldFace(_) => {
+                let (family, weight) = match scene {
+                    SceneRequest::BoldFace(family) => (family, 700),
+                    SceneRequest::Face(family) => (family, 400),
+                    _ => return Err(WebErrorCode::BadFrame),
+                };
                 let face = self
                     .fonts
                     .faces()
-                    .find(|face| face.family == family && face.weight == 400 && !face.italic)
+                    .find(|face| face.family == family && face.weight == weight && !face.italic)
                     .ok_or(WebErrorCode::Unsupported)?;
                 let bytes = face.data().to_vec();
                 let len = u32::try_from(bytes.len()).map_err(|_| WebErrorCode::Limit)?;

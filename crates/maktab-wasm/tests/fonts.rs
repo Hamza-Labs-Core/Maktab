@@ -782,3 +782,38 @@ fn worker_sources_respect_the_platform_guardrails() {
         }
     }
 }
+
+/// The Arabic font has every weight in one file, so bold Arabic costs no download. A pack
+/// with a bold Arabic font of its own would be used instead.
+#[test]
+fn the_engines_get_bold_arabic_from_the_variable_font() {
+    let faces = |store: &FontStore| {
+        store
+            .engine_faces()
+            .map(|(face, weight)| (face.family, weight))
+            .collect::<Vec<_>>()
+    };
+    let (latin, arabic) = (FaceFamily::Carlito, FaceFamily::NotoNaskhArabic);
+    let mut store = FontStore::new();
+    assert!(faces(&store).is_empty());
+    let base = support::base_pack();
+    store.install(&base.key, &base.compressed).unwrap();
+    assert_eq!(faces(&store), [(latin, 400), (arabic, 400), (arabic, 700)]);
+    let bold = |family, data| support::FaceSpec {
+        weight: 700,
+        ..support::face(family, data)
+    };
+    let weights = support::pack(
+        PackId::Weights,
+        1,
+        &[
+            bold(latin, support::latin_font()),
+            bold(arabic, support::arabic_font()),
+        ],
+    );
+    store.install(&weights.key, &weights.compressed).unwrap();
+    assert_eq!(
+        faces(&store),
+        [(latin, 400), (arabic, 400), (latin, 700), (arabic, 700)]
+    );
+}
