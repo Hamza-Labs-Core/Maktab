@@ -406,6 +406,7 @@ pub struct Texts {
     pub sheet_leave_out_title: String,
     pub sheet_leave_out_body: String,
     pub sheet_leave_out_more: String,
+    pub sheet_leave_out_how: String,
     pub sheet_leave_out_btn: String,
     pub sheet_edit_refused: String,
     pub sheet_dismiss_refused: String,

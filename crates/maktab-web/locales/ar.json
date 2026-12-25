@@ -220,6 +220,7 @@
   "sheetLeaveOutTitle": "هل تريد الحفظ من دون ما تعذّر إدخاله؟",
   "sheetLeaveOutBody": "ما كتبته في هذه الخلايا ليس في الورقة، ولن يكون في الملف المحفوظ: {cells}",
   "sheetLeaveOutMore": "و{n} غيرها",
+  "sheetLeaveOutHow": "اضغط {keys} للإجابة.",
   "sheetLeaveOutBtn": "الحفظ على أي حال",
   "sheetEditRefused": "تعديله",
   "sheetDismissRefused": "تجاهل",

@@ -829,6 +829,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const focus = () => page.evaluate(() => document.activeElement?.id);
     const cancelHasFocus = page.locator("#sheetLeaveOutCancel:focus");
     const readOut = page.locator("#sheetLeaveOutLive").filter({ hasText: /A1/ });
+    const saysHow = readOut.filter({ hasText: /Press (Ctrl|Cmd)\+S to answer/ });
     const made = downloads.length;
     await settled(page);
     await page.locator("#jadawelGrid").focus();
@@ -840,7 +841,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await question.count(), 0, "the save waits for the move");
     await letGo();
     await question.waitFor();
-    await readOut.waitFor({ state: "attached" });
+    await saysHow.waitFor({ state: "attached" });
     assert.equal(await focus(), "sheetNameBox");
     await page.keyboard.press("Enter");
     await page.locator('#jadawelWorkspace[data-sheet-active="C3"]').waitFor();
@@ -852,6 +853,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#sheetLeaveOutLive").evaluate((el) => { el.textContent = ""; });
     await page.keyboard.press("Control+s");
     await readOut.waitFor({ state: "attached" });
+    assert.equal(await saysHow.count(), 0, "they are at the question already");
     assert.equal(await focus(), "sheetLeaveOutCancel");
     await page.keyboard.press("Escape");
     await question.waitFor({ state: "detached" });
@@ -866,17 +868,36 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await question.count(), 0, "the save waits for the move");
     await letGo();
     await question.waitFor();
-    await readOut.waitFor({ state: "attached" });
+    await saysHow.waitFor({ state: "attached" });
     assert.equal(await focus(), "jadawelGrid");
     await page.keyboard.press("Enter");
     await settled(page);
     assert.ok(await question.isVisible());
+    // Another entry is not made while the question is open: it is read out with that cell too.
+    assert.doesNotMatch((await readOut.textContent())!, /D3/);
+    await enter("D3", "!", ["name"]);
+    await saysHow.filter({ hasText: /D3/ }).waitFor({ state: "attached" });
+    await settled(page);
+    assert.equal(await focus(), "sheetNameBox");
     await page.keyboard.press("Control+s");
+    await cancelHasFocus.waitFor();
+    await page.keyboard.press("Escape");
+    await question.waitFor({ state: "detached" });
+
+    // Enter in the command palette asks for the save: that key is not something done since.
+    await page.locator("#jadawelGrid").focus();
+    await page.keyboard.press("Control+k");
+    await page.locator("#commandInput:focus").waitFor();
+    await page.keyboard.type("Save a copy");
+    await page.locator(".cmd-item.active").filter({ hasText: "Save a copy" }).waitFor();
+    await page.keyboard.press("Enter");
     await cancelHasFocus.waitFor();
     await page.keyboard.press("Escape");
     await question.waitFor({ state: "detached" });
     assert.equal(downloads.length, made);
 
+    await page.locator("#sheetDismissRefused").click();
+    await page.locator("#sheetRefusedText").filter({ hasText: "two!" }).waitFor();
     await page.locator("#sheetDismissRefused").click();
     await page.locator("#sheetRefusedBanner").waitFor({ state: "detached" });
 

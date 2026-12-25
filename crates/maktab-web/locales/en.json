@@ -220,6 +220,7 @@
   "sheetLeaveOutTitle": "Save without what couldn't be entered?",
   "sheetLeaveOutBody": "What you typed in these cells is not in the sheet, and will not be in the saved file: {cells}",
   "sheetLeaveOutMore": "and {n} more",
+  "sheetLeaveOutHow": "Press {keys} to answer.",
   "sheetLeaveOutBtn": "Save anyway",
   "sheetEditRefused": "Edit it",
   "sheetDismissRefused": "Discard",

@@ -27,7 +27,7 @@ use web_sys::{
     KeyboardEvent, MouseEvent,
 };
 
-type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
+type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>, bool);
 
 #[derive(Default)]
 struct Listeners {
@@ -36,19 +36,38 @@ struct Listeners {
 
 impl Listeners {
     fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
-        self.add(el, ev, Closure::new(f));
+        self.add(el, ev, Closure::new(f), false);
+    }
+
+    /// Before any listener of what is inside `el`.
+    fn on_capture(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
+        self.add(el, ev, Closure::new(f), true);
     }
 
     /// The part that is the same for every listener, built once.
-    fn add(&mut self, el: &Element, ev: &'static str, cb: Closure<dyn FnMut(Event)>) {
+    fn add(
+        &mut self,
+        el: &Element,
+        ev: &'static str,
+        cb: Closure<dyn FnMut(Event)>,
+        capture: bool,
+    ) {
         let target: EventTarget = el.clone().into();
-        let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
-        self.entries.push((target, ev, cb));
+        let _ = target.add_event_listener_with_callback_and_bool(
+            ev,
+            cb.as_ref().unchecked_ref(),
+            capture,
+        );
+        self.entries.push((target, ev, cb, capture));
     }
 
     fn clear(&mut self) {
-        for (target, ev, cb) in self.entries.drain(..) {
-            let _ = target.remove_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+        for (target, ev, cb, capture) in self.entries.drain(..) {
+            let _ = target.remove_event_listener_with_callback_and_bool(
+                ev,
+                cb.as_ref().unchecked_ref(),
+                capture,
+            );
         }
     }
 }
@@ -130,6 +149,13 @@ pub(crate) fn is_mac() -> bool {
 
 fn doc() -> Option<Document> {
     web_sys::window()?.document()
+}
+
+/// Whether the focus is on `el` or on something in it.
+fn has_focus(el: &Element) -> bool {
+    doc()
+        .and_then(|d| d.active_element())
+        .is_some_and(|active| el.contains(Some(&active)))
 }
 
 fn mk(d: &Document, tag: &str, class: &str, id: &str) -> Element {
@@ -582,9 +608,10 @@ pub fn JadawelWorkspaceView(
                 sheet_grid.update(JadawelGridState::dismiss_not_saved);
                 focus_by_id("jadawelGrid");
             });
+            // Before the key or the click does anything: it can be the one that saves.
             if let Some(page) = d.document_element() {
                 let moved = moved_on.clone();
-                bag.on(&page, "keydown", move |ev| {
+                bag.on_capture(&page, "keydown", move |ev| {
                     let counts = ev.dyn_ref::<KeyboardEvent>().is_some_and(|key| {
                         // A key held down since the save is not something new.
                         !key.repeat()
@@ -598,7 +625,7 @@ pub fn JadawelWorkspaceView(
                     }
                 });
                 let moved = moved_on.clone();
-                bag.on(&page, "pointerdown", move |_| moved.set(true));
+                bag.on_capture(&page, "pointerdown", move |_| moved.set(true));
             }
             bag.on(&leave_dialog, "keydown", move |ev| {
                 if ev
@@ -1265,14 +1292,19 @@ pub fn JadawelWorkspaceView(
                     }
                     let asked = g.questions_asked() != questions.replace(g.questions_asked());
                     sync_before(&ws, &leave_dialog, &grid_el, asks);
-                    let question = if asks {
+                    // The question, and how to get to it for whoever is somewhere else.
+                    let (question, from_afar) = if asks {
                         strings.with(|s| {
                             let body = sheet_leave_out(s, loc, &left_out, sheets);
                             set_text(&leave_body, &body);
-                            format!("{} {body}", s.sheet_leave_out_title)
+                            let question = format!("{} {body}", s.sheet_leave_out_title);
+                            let keys = if is_mac() { "Cmd+S" } else { "Ctrl+S" };
+                            let how = s.sheet_leave_out_how.replace("{keys}", keys);
+                            let from_afar = format!("{question}. {how}");
+                            (question, from_afar)
                         })
                     } else {
-                        String::new()
+                        (String::new(), String::new())
                     };
                     let is_news = question != *told.borrow();
                     told.replace(question.clone());
@@ -1287,16 +1319,14 @@ pub fn JadawelWorkspaceView(
                                 if dialog.parent_element().is_none() {
                                     return;
                                 }
-                                let is_there = doc()
-                                    .and_then(|d| d.active_element())
-                                    .is_some_and(|el| dialog.contains(Some(&el)));
                                 // Whoever went on with something else stays there. Saving
                                 // again brings them to the question.
-                                if is_there
-                                    || moved_on.get()
+                                if has_focus(&dialog) {
+                                    set_text(&live, &question);
+                                } else if moved_on.get()
                                     || sheet_formula.with_untracked(|f| f.editing)
                                 {
-                                    set_text(&live, &question);
+                                    set_text(&live, &from_afar);
                                 } else {
                                     focus_by_id("sheetLeaveOutCancel");
                                 }
@@ -1305,7 +1335,8 @@ pub fn JadawelWorkspaceView(
                         );
                     } else if is_news {
                         // Another entry was not made while the question is open, or it ended.
-                        set_text(&leave_live, &question);
+                        let is_there = has_focus(&leave_dialog);
+                        set_text(&leave_live, if is_there { &question } else { &from_afar });
                     }
                     sync_before(&ws, &csv_dialog, &grid_el, g.pending_csv_confirm.is_some());
 
