@@ -1458,12 +1458,20 @@ for (const engine of [chromium, firefox, webkit]) {
       }
     };
     const start = await page.locator("#shapeTextColor").inputValue();
+    // The file names no width. draw.io draws such a line 1 wide, and so does the engine.
+    await holds(page, "shapeLineWidth", "1");
     await all([
       ["shapeTextColor", () => paint(page, "shapeTextColor", "#a00020"), start, "#a00020"],
       ["shapeFill", () => paint(page, "shapeFill", "#fff0c0"), "#dae8fc", "#fff0c0"],
       ["shapeOutline", () => paint(page, "shapeOutline", "#0050c0"), "#6c8ebf", "#0050c0"],
       ["shapeLineWidth", width("٤٫٢٥"), "1", "4.25"],
     ]);
+    // Another colour leaves the width as it is.
+    await paint(page, "shapeOutline", "#0050c1");
+    await holds(page, "shapeOutline", "#0050c1");
+    await holds(page, "shapeLineWidth", "4.25");
+    await page.locator("#rosoomUndo:enabled").click();
+    await holds(page, "shapeOutline", "#0050c0");
     // None, and a colour again.
     for (const [none, id] of [["shapeNoFill", "shapeFill"], ["shapeNoOutline", "shapeOutline"]] as const) {
       const had = await page.locator("#" + id).inputValue();

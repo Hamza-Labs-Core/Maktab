@@ -209,6 +209,113 @@ fn thirty_two_megapixel_page_renders_bounded_512px_tiles_without_full_surface() 
     );
 }
 
+/// Many pages, each with a picture that is too large and one that every copy of the page has to
+/// carry. The copies may take 64 MiB together. The pages after that stay empty, and every page
+/// says that a picture is too large.
+#[test]
+fn copies_of_pages_with_too_large_pictures_stay_within_64_mib() {
+    use maktab_protocol::web::frame::Viewport;
+    use maktab_protocol::web::pdf::{PdfTileRequest, TileKey};
+    use maktab_protocol::web::WebEngine;
+
+    const PAGES: usize = 12;
+    const SIDE: usize = 2_800;
+    let limits = web_wathaeq_limits();
+    assert_eq!(limits.max_stand_in_bytes, 64 * 1024 * 1024);
+    let room = limits.max_stand_in_bytes / (SIDE * SIDE);
+    assert_eq!(room, 8);
+
+    let image = |side: usize, data: &[u8]| {
+        let mut object = format!(
+            "<< /Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        object.extend_from_slice(data);
+        object.extend_from_slice(b"\nendstream");
+        object
+    };
+    let page = || PageSpec {
+        extra_dict: "",
+        extra_resources: "/XObject << /Im0 60 0 R /Im1 61 0 R >>",
+        content: "0.9 0.1 0.1 rg 0 0 612 792 re f q 100 0 0 100 0 692 cm /Im0 Do Q \
+                  q 1 0 0 1 300 300 cm /Im1 Do Q"
+            .to_owned(),
+        inherit_media_box: false,
+    };
+    let pages: Vec<PageSpec<'_>> = (0..PAGES).map(|_| page()).collect();
+    let pdf = build_flate_pdf(
+        &pages,
+        "",
+        &[
+            (60, image(60_000, b"1234")),
+            (61, image(SIDE, &[0x55].repeat(SIDE * SIDE))),
+        ],
+        "",
+        "",
+    );
+
+    let mut sess = WathaeqSession::new();
+    sess.open(LocalFormat::Pdf, &pdf).unwrap();
+    let summary = sess.pdf_inspect().unwrap();
+    assert!(summary.partial_reasons.contains(&PartialReason::ImageLimit));
+    let fonts = maktab_wasm::fonts::FontStore::new();
+    let surface_limits = maktab_wasm::limits::Limits::for_engine(WebEngine::Wathaeq);
+    // Asked twice: what is empty stays so, and nothing is copied again.
+    for _ in 0..2 {
+        let mut drawn = Vec::new();
+        for page in &summary.pages {
+            let request = PdfTileRequest {
+                key: TileKey {
+                    slot: page.slot,
+                    rev: 0,
+                    scale_q: Viewport::UNIT_SCALE,
+                    rotation: page.effective_rotation(),
+                    crop: page.crop,
+                    x: 0,
+                    y: 0,
+                    options: 0,
+                    font_epoch: 1,
+                },
+                region: RegionPx {
+                    left: 0,
+                    top: 0,
+                    width: 128,
+                    height: 128,
+                    bleed: 1,
+                },
+                view_rotation: 0,
+                canvas_x: 0,
+                canvas_y: 0,
+                thumbnail: false,
+            };
+            let tile = sess
+                .pdf_render_tile(&request, &surface_limits, &fonts)
+                .unwrap();
+            assert!(tile.partial);
+            let at = |x: usize, y: usize| {
+                let i = y * tile.stride as usize + x * 4;
+                [tile.data[i], tile.data[i + 1], tile.data[i + 2]]
+            };
+            let (picture, paper) = (at(50, 50), at(120, 120));
+            if paper == [255; 3] {
+                assert_eq!(picture, paper, "nothing of the page is there");
+                drawn.push(false);
+            } else {
+                assert!(paper[0] > 200 && paper[1] < 60, "{paper:?}");
+                assert!(picture.iter().all(|c| c.abs_diff(0xD6) < 4), "{picture:?}");
+                drawn.push(true);
+            }
+        }
+        let expected: Vec<bool> = (0..PAGES).map(|i| i < room).collect();
+        assert_eq!(drawn, expected);
+    }
+    for i in 0..PAGES {
+        let reasons = sess.pdf_page_meta(i as u32).unwrap().partial_reasons;
+        assert!(reasons.contains(&PartialReason::ImageLimit), "page {i}");
+    }
+}
+
 #[test]
 fn region_renderer_rejects_checked_overflow_oversized_tiles_and_respects_cancel() {
     let pdf_bytes = build_flate_pdf(
