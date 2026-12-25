@@ -217,3 +217,34 @@ export async function longNamesKeepTheirStart(page: Page, row: string) {
     }
   }
 }
+
+/** The long name of the open file keeps its beginning in the top bar, and `extension` too,
+ * in both languages of the interface. */
+export async function titleKeepsItsStart(page: Page, name: string, extension: string) {
+  for (let round = 0; round < 2; round += 1) {
+    const lang = await page.evaluate(() => document.documentElement.lang);
+    const seen = await page.locator("#docFilename bdi").evaluate((el, ext) => {
+      const [stem, end] = [...el.children] as HTMLElement[];
+      const title = document.querySelector("#tbDocTitle")!.getBoundingClientRect();
+      const inside = (part: { getBoundingClientRect(): DOMRect }) => {
+        const at = part.getBoundingClientRect();
+        return at.width > 0 && at.left >= title.left - 1 && at.right <= title.right + 1;
+      };
+      const first = document.createRange();
+      const letters = document.createTreeWalker(stem!, NodeFilter.SHOW_TEXT).nextNode()!;
+      first.setStart(letters, 0);
+      first.setEnd(letters, 1);
+      return {
+        name: el.textContent,
+        cut: stem!.scrollWidth > stem!.clientWidth,
+        dots: getComputedStyle(stem!).textOverflow,
+        start: inside(first),
+        extension: end!.textContent,
+        end: ext === "" || inside(end!),
+      };
+    }, extension);
+    assert.deepEqual(seen, { name, cut: true, dots: "ellipsis", start: true, extension, end: true }, lang + " interface");
+    await page.locator("#langToggle").click();
+    await page.waitForFunction(was => document.documentElement.lang !== was, lang);
+  }
+}

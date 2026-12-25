@@ -125,6 +125,23 @@ pub fn sanitize_display_filename(input: &str) -> String {
     cleaned
 }
 
+/// A file name as the part that may be cut when there is no room, and the extension that
+/// always shows. A name that starts right to left stays whole: letters of the other
+/// direction before its extension would change places with it if the two were apart.
+pub fn split_filename(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot)
+            if dot > 0
+                && (2..=8).contains(&(name.len() - dot))
+                && name[dot + 1..].chars().all(|ch| ch.is_ascii_alphanumeric())
+                && !crate::overlay::is_rtl_text(name) =>
+        {
+            name.split_at(dot)
+        }
+        _ => (name, ""),
+    }
+}
+
 /// UI counters use Western digits in both locales. Document text is untouched.
 pub fn format_localized_count(_locale: Locale, value: usize) -> String {
     value.to_string()

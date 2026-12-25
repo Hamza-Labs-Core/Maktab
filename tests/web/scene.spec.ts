@@ -28,7 +28,7 @@ import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
   digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
-  textStaysInSight, typeOver, waitNum,
+  textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -550,6 +550,25 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const place of ["#pdfViewport", "#rosoomOutlineList button", "#rosoomAddRect"]) {
       await digitsKeepTheFile(page, place, "ports.drawio", open);
     }
+  });
+
+  test(name + " a long file name in the top bar is cut at its end and keeps its extension, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    for (const [file, extension] of [
+      ["Northern region customer request for vendor services and storage yard, final-dark.drawio", ".drawio"],
+      ["طلب خدمات الموردين لساحة التخزين في المنطقة الشمالية النسخة النهائية المعتمدة من الإدارة.drawio", ""],
+    ] as const) {
+      await page.locator("#fileInput").setInputFiles({
+        name: file, mimeType: "application/vnd.jgraph.mxfile", buffer: portsDrawio,
+      });
+      await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+      await titleKeepsItsStart(page, file, extension);
+      await closeDoc(page);
+    }
+    assert.deepEqual(errors, []);
   });
 
   test(name + " a long name in the diagram's list is cut at its end, in both languages", async t => {

@@ -368,6 +368,24 @@ a.tb-dropdown-item:hover {
   unicode-bidi: isolate;
 }
 
+/* The name is cut at the end of its own direction, and before its extension. */
+#docFilename bdi {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  white-space: pre;
+}
+
+#docFilename bdi > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#docFilename bdi > :last-child {
+  flex: none;
+}
+
 .tb-doc-title.has-file {
   color: var(--ink-primary);
 }

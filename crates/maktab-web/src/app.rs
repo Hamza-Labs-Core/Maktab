@@ -27,7 +27,9 @@ use crate::jadawel::views::{
     focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
 };
 use crate::jadawel::{a1_address, local_civil_date};
-use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
+use crate::locale::{
+    format_localized_count, sanitize_display_filename, split_filename, Locale, LocaleStrings,
+};
 use crate::nosos::document::Notice;
 use crate::nosos::semantics::{self, Mode};
 use crate::nosos::toolbar::RichToolbar;
@@ -3487,6 +3489,14 @@ pub fn AppShell() -> impl IntoView {
         let _ = el.set_attribute("data-engine-saved", &engine_saved.get().to_string());
     });
 
+    // The name of the open file, or only its extension, which is never cut off.
+    let shown_name = move |extension: bool| {
+        let name = filename
+            .get()
+            .unwrap_or_else(|| strings.get().untitled_file);
+        let (stem, end) = split_filename(&name);
+        if extension { end } else { stem }.to_owned()
+    };
     // One text of the catalog in the current language.
     let tr =
         move |pick: fn(&LocaleStrings) -> &String| live(move || strings.with(|s| pick(s).clone()));
@@ -3580,7 +3590,7 @@ pub fn AppShell() -> impl IntoView {
                 </nav>
                 <span class="tb-divider" aria-hidden="true"></span>
                 <span class="tb-doc-title" class:has-file=live(is_editor_open) id="tbDocTitle">
-                    <span id="docFilename"><bdi>{live(move || filename.get().unwrap_or_else(|| strings.get().untitled_file))}</bdi></span>
+                    <span id="docFilename"><bdi><span>{live(move || shown_name(false))}</span><span>{live(move || shown_name(true))}</span></bdi></span>
                 </span>
                 <span
                     class="state-icon mode-chip"

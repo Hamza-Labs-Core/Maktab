@@ -190,6 +190,10 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const id of ["btnSaveTop", "btnCloseDoc", "modeChip", "nextFile", "queueState"]) {
         assert.ok(icons.includes(id), id + " should be an icon with a tooltip");
       }
+      // The state is a picture, not words, and Save has something to save now.
+      assert.equal(await page.locator("#modeChip > svg:only-child").count(), 1);
+      assert.equal(await page.locator("#modeChip").textContent(), "");
+      assert.ok(await page.locator("#btnSaveTop").isEnabled());
       const dir = lang === "ar" ? "rtl" : "ltr";
       await page.locator('html[lang="' + lang + '"][dir="' + dir + '"]').waitFor();
       for (const zoom of [1, 2]) {

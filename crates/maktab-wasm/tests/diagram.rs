@@ -13,7 +13,7 @@ use maktab_protocol::web::scene::{
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::rosoom::RosoomSession;
-use support::base_pack;
+use support::drawn_base_pack;
 
 struct RosoomHarness {
     dispatcher: Dispatcher<RosoomSession>,
@@ -44,7 +44,7 @@ impl RosoomHarness {
             .0,
             Reply::Ready(_)
         ));
-        let pack = base_pack();
+        let pack = drawn_base_pack();
         assert_eq!(
             h.send(Request::Install(pack.key), Some(&pack.compressed)).0,
             Reply::Installed(pack.key.id)
@@ -737,19 +737,43 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
             _ => panic!("expected pixels"),
         }
     };
+    let edit = |h: &mut RosoomHarness, target| {
+        let (reply, _) = h.send(Request::Scene(SceneRequest::EditText(target)), None);
+        match reply {
+            Reply::Scene(SceneReply::TextStyle(style)) => style,
+            other => panic!("expected a style, got {other:?}"),
+        }
+    };
     let whole = paint(&mut h);
-    for target in [node, edge] {
-        let (reply, _) = h.send(Request::Scene(SceneRequest::EditText(Some(target))), None);
-        let Reply::Scene(SceneReply::TextStyle(Some(style))) = reply else {
-            panic!("expected a style, got {reply:?}");
-        };
+
+    // The same page with the label deleted: the label is in the picture.
+    h.apply(
+        4,
+        SceneOp::Type(TypedText {
+            place: TextPlace::On(node),
+            base: text_sum("Start"),
+            start: 0,
+            end: 5,
+            text: String::new(),
+            rtl: None,
+            join: false,
+        }),
+    );
+    assert_eq!(h.inspect().pages[0].nodes[0].label, "");
+    let bare = paint(&mut h);
+    assert!(bare != whole, "the page shows its labels");
+    h.apply(5, SceneOp::Undo);
+    assert!(paint(&mut h) == whole);
+
+    // Only the text the caret is in is left out; the connector has none yet.
+    for (target, picture) in [(node, &bare), (edge, &whole)] {
+        let style = edit(&mut h, Some(target)).expect("a style");
         assert_eq!(style.target, target);
         assert!(style.middle && style.size() > 0.0);
-        // Only the text the caret is in is left out; the connector had none.
-        assert_eq!(paint(&mut h) == whole, target == edge);
+        assert!(paint(&mut h) == *picture, "{target:?}");
     }
-    h.send(Request::Scene(SceneRequest::EditText(None)), None);
-    assert_eq!(paint(&mut h), whole);
+    assert_eq!(edit(&mut h, None), None);
+    assert!(paint(&mut h) == whole, "it is back");
 
     let typing = |target, now: &str, text: &str, join| {
         SceneOp::Type(TypedText {
@@ -762,22 +786,29 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
             join,
         })
     };
-    h.apply(4, typing(node, "Start", " he", false));
-    h.apply(5, typing(node, "Start he", "re", true));
+    h.apply(6, typing(node, "Start", " he", false));
+    h.apply(7, typing(node, "Start he", "re", true));
     assert_eq!(h.inspect().pages[0].nodes[0].label, "Start here");
     assert!(matches!(
-        h.apply(6, typing(node, "Start", "x", true)),
+        h.apply(8, typing(node, "Start", "x", true)),
         Reply::Failed {
             code: WebErrorCode::Conflict,
             ..
         }
     ));
-    h.apply(7, typing(edge, "", "yes", false));
+    let unnamed = paint(&mut h);
+    h.apply(9, typing(edge, "", "yes", false));
     assert_eq!(h.inspect().pages[0].edges[0].label, "yes");
-    h.apply(8, SceneOp::Undo);
+    let named = paint(&mut h);
+    assert!(named != unnamed, "the connector shows its label");
+    edit(&mut h, Some(edge));
+    assert!(paint(&mut h) == unnamed, "all of it is left out");
+    edit(&mut h, None);
+    assert!(paint(&mut h) == named, "it is back");
+    h.apply(10, SceneOp::Undo);
     let page = &h.inspect().pages[0];
     assert_eq!(page.edges[0].label, "");
     assert_eq!(page.nodes[0].label, "Start here", "a step of its own");
-    h.apply(9, SceneOp::Undo);
+    h.apply(11, SceneOp::Undo);
     assert_eq!(h.inspect().pages[0].nodes[0].label, "Start");
 }

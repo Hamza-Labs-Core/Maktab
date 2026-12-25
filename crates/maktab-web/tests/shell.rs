@@ -16,7 +16,7 @@ use maktab_web::commands::{
 use maktab_web::files::{LocalSource, PickerMode};
 use maktab_web::locale::{
     format_localized_count, isolate_bidi_text, resolve_locale, sanitize_display_filename,
-    verify_locale_key_parity, Direction, Locale, LocaleStrings,
+    split_filename, verify_locale_key_parity, Direction, Locale, LocaleStrings,
 };
 use maktab_web::regions::{resolve_handoff_url, validate_navigation_target, REGIONAL_TARGETS};
 use maktab_web::session::{InMemorySessionPort, Route, SessionSupervisor};
@@ -588,4 +588,22 @@ fn edited_sheets_and_pdfs_and_unfinished_work_ask_before_they_are_replaced() {
     assert!(!sup.has_unsaved_work());
     sup.request_close().unwrap();
     assert_eq!(sup.state().route, Route::Home);
+}
+
+#[test]
+fn a_long_file_name_is_cut_before_its_extension() {
+    for (name, stem, extension) in [
+        ("Vendor plan-dark.drawio", "Vendor plan-dark", ".drawio"),
+        ("v1.2 Yard.docx", "v1.2 Yard", ".docx"),
+        ("Report تقرير.pdf", "Report تقرير", ".pdf"),
+        // Taken apart, "Q4" and the extension would change places.
+        ("تقرير Q4.docx", "تقرير Q4.docx", ""),
+        ("README", "README", ""),
+        (".gitignore", ".gitignore", ""),
+        ("ends.", "ends.", ""),
+        ("Mr. Smith to Ms. Jones", "Mr. Smith to Ms. Jones", ""),
+        ("name.averylongextension", "name.averylongextension", ""),
+    ] {
+        assert_eq!(split_filename(name), (stem, extension));
+    }
 }

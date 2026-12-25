@@ -23,6 +23,37 @@ fn be32(out: &mut Vec<u8>, v: u32) {
 /// Minimal valid TrueType font mapping `first..=last` to consecutive glyphs with one
 /// fixed advance. It has `cmap`, `head`, `hhea`, `hmtx` and `maxp` only.
 pub fn synthetic_font(first: char, last: char, advance: u16) -> Vec<u8> {
+    build_font(first, last, advance, false)
+}
+
+/// The same font, in which every character except the space is a solid box. Text set
+/// in [`synthetic_font`] leaves no mark on a picture, because its glyphs have no shape.
+pub fn drawn_font(first: char, last: char, advance: u16) -> Vec<u8> {
+    build_font(first, last, advance, true)
+}
+
+/// `loca` and `glyf` for glyphs that are boxes, except `.notdef` and the space.
+fn boxes(first: char, glyphs: u16) -> (Vec<u8>, Vec<u8>) {
+    let (mut loca, mut glyf) = (Vec::new(), Vec::new());
+    be16(&mut loca, 0);
+    for glyph in 0..glyphs {
+        let ch = (first as u32 + u32::from(glyph)).checked_sub(1);
+        if glyph != 0 && ch != Some(' ' as u32) {
+            // One contour, its bounds, its last point and no instructions.
+            for v in [1i16, 100, 0, 400, 700, 3, 0] {
+                glyf.extend_from_slice(&v.to_be_bytes());
+            }
+            glyf.extend_from_slice(&[1; 4]); // four points on the curve
+            for step in [100i16, 300, 0, -300, 0, 0, 700, 0] {
+                glyf.extend_from_slice(&step.to_be_bytes());
+            }
+        }
+        be16(&mut loca, (glyf.len() / 2) as u16);
+    }
+    (loca, glyf)
+}
+
+fn build_font(first: char, last: char, advance: u16, drawn: bool) -> Vec<u8> {
     let glyphs = (last as u32 - first as u32 + 2) as u16;
 
     let mut cmap = Vec::new();
@@ -80,13 +111,18 @@ pub fn synthetic_font(first: char, last: char, advance: u16) -> Vec<u8> {
     be32(&mut maxp, 0x0000_5000);
     be16(&mut maxp, glyphs);
 
-    let tables: [(&[u8; 4], Vec<u8>); 5] = [
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
         (b"cmap", cmap),
         (b"head", head),
         (b"hhea", hhea),
         (b"hmtx", hmtx),
         (b"maxp", maxp),
     ];
+    if drawn {
+        let (loca, glyf) = boxes(first, glyphs);
+        tables.extend([(b"loca", loca), (b"glyf", glyf)]);
+        tables.sort_by_key(|(tag, _)| **tag);
+    }
     let mut out = Vec::new();
     be32(&mut out, 0x0001_0000);
     be16(&mut out, tables.len() as u16);
@@ -112,6 +148,14 @@ pub fn latin_font() -> Vec<u8> {
 
 pub fn arabic_font() -> Vec<u8> {
     synthetic_font('\u{0600}', '\u{06FF}', 600)
+}
+
+pub fn drawn_latin_font() -> Vec<u8> {
+    drawn_font(' ', '~', 500)
+}
+
+pub fn drawn_arabic_font() -> Vec<u8> {
+    drawn_font('\u{0600}', '\u{06FF}', 600)
 }
 
 pub fn symbols_font() -> Vec<u8> {
@@ -191,6 +235,19 @@ pub fn base_pack() -> BuiltPack {
         &[
             face(FaceFamily::Carlito, latin_font()),
             face(FaceFamily::NotoNaskhArabic, arabic_font()),
+        ],
+    )
+}
+
+/// The Base pack for tests that look for text in a picture. The engines keep the first
+/// face registered in a process, so a test file uses this pack throughout or not at all.
+pub fn drawn_base_pack() -> BuiltPack {
+    pack(
+        PackId::Base,
+        1,
+        &[
+            face(FaceFamily::Carlito, drawn_latin_font()),
+            face(FaceFamily::NotoNaskhArabic, drawn_arabic_font()),
         ],
     )
 }

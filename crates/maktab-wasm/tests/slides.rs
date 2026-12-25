@@ -14,7 +14,7 @@ use maktab_protocol::web::scene::{
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::shara2e7::Shara2e7Session;
-use support::base_pack;
+use support::drawn_base_pack;
 
 struct Shara2e7Harness {
     dispatcher: Dispatcher<Shara2e7Session>,
@@ -45,7 +45,7 @@ impl Shara2e7Harness {
             .0,
             Reply::Ready(_)
         ));
-        let pack = base_pack();
+        let pack = drawn_base_pack();
         assert_eq!(
             h.send(Request::Install(pack.key), Some(&pack.compressed)).0,
             Reply::Installed(pack.key.id)
@@ -770,6 +770,19 @@ fn the_slide_is_drawn_without_the_text_the_caret_is_in() {
     let whole = slide_pixels(&mut h, slide, false);
     let small = slide_pixels(&mut h, slide, true);
     let target = SceneTarget::Shape { slide, shape };
+
+    // The same slide with the text deleted: the text is in both pictures.
+    let wipe = typing(TextPlace::On(target), "Plan", 0..4, "", false);
+    assert!(matches!(h.apply(2, wipe), Reply::Applied { .. }));
+    let bare = slide_pixels(&mut h, slide, false);
+    assert!(bare != whole, "the slide shows its text");
+    assert!(
+        slide_pixels(&mut h, slide, true) != small,
+        "so does its preview"
+    );
+    assert!(matches!(h.apply(3, SceneOp::Undo), Reply::Applied { .. }));
+    assert!(slide_pixels(&mut h, slide, false) == whole);
+
     let style = text_style(&mut h, Some(target)).expect("a style");
     assert_eq!(style.target, target);
     assert_eq!(
@@ -777,12 +790,18 @@ fn the_slide_is_drawn_without_the_text_the_caret_is_in() {
         SceneRect::new(120.0, 120.0, 400.0, 160.0).unwrap()
     );
     assert!(style.size() > 0.0 && !style.rtl);
-    assert_ne!(slide_pixels(&mut h, slide, false), whole);
-    assert_eq!(slide_pixels(&mut h, slide, true), small, "previews keep it");
+    assert!(
+        slide_pixels(&mut h, slide, false) == bare,
+        "all of the text and nothing else is left out"
+    );
+    assert!(
+        slide_pixels(&mut h, slide, true) == small,
+        "previews keep it"
+    );
     assert_eq!(shape_text(&mut h, slide), "Plan", "it is only not drawn");
 
     assert_eq!(text_style(&mut h, None), None);
-    assert_eq!(slide_pixels(&mut h, slide, false), whole);
+    assert!(slide_pixels(&mut h, slide, false) == whole, "it is back");
 }
 
 #[test]
@@ -790,8 +809,8 @@ fn the_worker_hands_over_only_the_fonts_it_draws_with() {
     let (mut h, _, _) = deck_with_text();
     let mut ask = |family| h.send(Request::Scene(SceneRequest::Face(family)), None);
     for (family, file) in [
-        (FaceFamily::Carlito, support::latin_font()),
-        (FaceFamily::NotoNaskhArabic, support::arabic_font()),
+        (FaceFamily::Carlito, support::drawn_latin_font()),
+        (FaceFamily::NotoNaskhArabic, support::drawn_arabic_font()),
     ] {
         let (reply, payload) = ask(family);
         assert_eq!(
