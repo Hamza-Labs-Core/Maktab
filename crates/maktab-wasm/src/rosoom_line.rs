@@ -1,14 +1,55 @@
 //! What can be taken hold of on a connector of a diagram, told as Rosoom itself shows it.
 
 use maktab_protocol::web::line::{
-    LineEnd, LineEndPlace, LinePart, LineParts, LinkPoint, LinkShape, MAX_LINE_PLACES,
+    LineEnd, LineEndPlace, LinePart, LineParts, LineRoute, LinkPoint, LinkShape, MAX_LINE_PLACES,
     MAX_LINK_POINTS,
 };
 use maktab_protocol::web::scene::{ScenePoint, MAX_SUMMARY_NODES};
-use rosoom_core::edit::{DiagramNode, DiagramPage, Grip, Port, Terminal};
+use rosoom_core::edit::{
+    DiagramNode, DiagramPage, DiagramSession, Grip, Port, RouteKind, Terminal,
+};
 use std::collections::{HashMap, HashSet};
 
 type Point = (f32, f32);
+
+pub(crate) fn to_kind(route: LineRoute) -> RouteKind {
+    match route {
+        LineRoute::Straight => RouteKind::Straight,
+        LineRoute::RightAngled => RouteKind::RightAngled,
+        LineRoute::Curved => RouteKind::Curved,
+    }
+}
+
+/// Is the page itself so dark that the dark ink of a plain line is hard to see on it?
+fn is_dark(page: &DiagramPage) -> bool {
+    let color = page.background.as_deref().and_then(|c| c.strip_prefix('#'));
+    color
+        .filter(|c| c.len() == 6)
+        .and_then(|c| u32::from_str_radix(c, 16).ok())
+        .is_some_and(|c| {
+            let [_, r, g, b] = c.to_be_bytes().map(u32::from);
+            r * 3 + g * 6 + b < 1000
+        })
+}
+
+/// A new connector with the look Rosoom gives it. A curve has a bright colour of its own,
+/// and on a dark page the other kinds take that over from it.
+pub(crate) fn connect(
+    session: &mut DiagramSession,
+    page: usize,
+    [from, to]: [Terminal; 2],
+    kind: RouteKind,
+    label: &str,
+) -> anyhow::Result<u64> {
+    let dark = session.pages().get(page).filter(|p| is_dark(p));
+    let bright = dark
+        .filter(|_| kind != RouteKind::Curved)
+        .map(|p| p.draft(0, from, to, RouteKind::Curved).look());
+    session.draw_like(bright);
+    let made = session.connect(page, 0, from, to, kind, label);
+    session.draw_like(None);
+    made
+}
 
 pub(crate) fn to_grip(part: LinePart) -> Grip {
     match part {

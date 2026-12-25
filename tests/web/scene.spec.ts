@@ -33,7 +33,7 @@ import {
 } from "./scene-kit.ts";
 import {
   aDragGivenUpLeavesNothing, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
-  otherPixels, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio,
+  otherPixels, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio, aNewConnectorIsClearOnADarkPage,
 } from "./drag-kit.ts";
 import { aHandleGivenUpOrBrokenIsBack, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame } from "./line-kit.ts";
 
@@ -1586,6 +1586,17 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator(`#rosoomEditor[data-rosoom-rev="${rev + 2}"]`).waitFor();
     await waitNum(page, box, "data-node-x", x + 40);
     await waitNum(page, box, "data-node-y", y + 30);
+  });
+
+  test(name + " a new connector is clear on a dark page while it is drawn and after it", async t => {
+    const { page, load, errors } = await openPorts(t);
+    for (const [lang, file] of [["en", "Contract_approval"], ["ar", "اعتماد_العقود"]] as const) {
+      await setLang(page, lang);
+      await closeDoc(page);
+      await load(readFileSync(new URL(`./fixtures/desktop/${file}-dark.drawio`, import.meta.url)), 9);
+      await aNewConnectorIsClearOnADarkPage(page, "#1C1F24");
+    }
+    assert.deepEqual(errors, []);
   });
 
   for (const lang of ["en", "ar"]) {

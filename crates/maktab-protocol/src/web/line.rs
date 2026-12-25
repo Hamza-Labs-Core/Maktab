@@ -2,7 +2,7 @@
 //! the middles between them, with the shapes an end can go to.
 
 use super::frame::{Reader, Writer};
-use super::scene::{canonical_f32_bits, ScenePoint, MAX_SUMMARY_NODES};
+use super::scene::{canonical_f32_bits, PortRef, ScenePoint, MAX_SUMMARY_NODES};
 use super::WebErrorCode;
 use alloc::vec::Vec;
 
@@ -12,6 +12,36 @@ pub const MAX_LINE_PLACES: usize = 512;
 pub const MAX_LINK_POINTS: usize = 16;
 /// `near` of [`super::scene::SceneOp::Bend`] counts in these parts of a page unit.
 pub const NEAR_PARTS: f32 = 64.0;
+
+/// How a new connector runs. The numbers on the wire are those of the yes or no that said
+/// whether it has right angles, with one more for a curve.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum LineRoute {
+    Straight = 0,
+    RightAngled = 1,
+    Curved = 2,
+}
+
+impl LineRoute {
+    /// As Rosoom itself draws a new connector: a curve, and around the shape when both of
+    /// its ends are there.
+    pub fn between(from: PortRef, to: PortRef) -> Self {
+        if from.node == to.node {
+            Self::RightAngled
+        } else {
+            Self::Curved
+        }
+    }
+
+    pub(super) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        match r.u8()? {
+            0 => Ok(Self::Straight),
+            1 => Ok(Self::RightAngled),
+            2 => Ok(Self::Curved),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
 
 /// A part of a connector between its ends.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

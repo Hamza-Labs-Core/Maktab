@@ -22,12 +22,15 @@ use maktab_protocol::web::patch::{
 };
 use maktab_protocol::web::scene::{
     text_sum, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
-    DiagramSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect,
-    SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide, TextStand, TextStyle, TypeJoin,
-    MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
+    DiagramSummary, PortRef, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort,
+    SceneRect, SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide, TextStand, TextStyle,
+    TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES,
+    MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use rosoom_core::edit::{DiagramPage, DiagramSession, Lettering, NodeKind, Port, Terminal};
+use rosoom_core::edit::{
+    DiagramPage, DiagramSession, Lettering, NodeKind, Port, RouteKind, Terminal,
+};
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Align, Anchor, Box2, Document, Item, SvgFonts, TextBox, Transform};
@@ -422,19 +425,16 @@ fn drag(session: &mut DiagramSession, op: &SceneOp) -> Result<u64, WebErrorCode>
         SceneOp::Connect {
             from,
             to,
-            orthogonal,
+            route,
             label,
         } => {
             if from.page != to.page {
                 return Err(WebErrorCode::Conflict);
             }
-            session.add_edge(
-                from.page as usize,
-                (from.node, to_port(from.port)),
-                (to.node, to_port(to.port)),
-                *orthogonal,
-                label.clone(),
-            )
+            let end = |at: &PortRef| Terminal::Node(at.node, to_port(at.port));
+            let kind = rosoom_line::to_kind(*route);
+            let ends = [end(from), end(to)];
+            rosoom_line::connect(session, from.page as usize, ends, kind, label)
         }
         _ => return Err(WebErrorCode::Unsupported),
     }
@@ -452,10 +452,11 @@ fn tried(session: &DiagramSession, trial: &SceneTrial) -> Result<DiagramSession,
         // The very connector that is made when it reaches a shape, with a free end until then.
         SceneTrial::Line { from, to } => {
             let page = from.page as usize;
-            let start = (from.node, to_port(from.port));
-            let end = Terminal::Point(to.x(), to.y());
-            copy.add_edge(page, start, start, true, "")
-                .and_then(|edge| copy.set_terminal(page, edge, false, end))
+            let ends = [
+                Terminal::Node(from.node, to_port(from.port)),
+                Terminal::Point(to.x(), to.y()),
+            ];
+            rosoom_line::connect(&mut copy, page, ends, RouteKind::Curved, "")
                 .map_err(|e| map_rosoom_err(&e))?;
         }
     }
@@ -606,7 +607,7 @@ impl RosoomSession {
                             buf.extend_from_slice(&label.id.to_le_bytes());
                             hash_text(&mut buf, &label.text);
                         }
-                        buf.push(u8::from(edge.orthogonal));
+                        buf.push(u8::from(edge.orthogonal) | u8::from(edge.curved) << 1);
                         buf.extend_from_slice(&(edge.label.len() as u32).to_le_bytes());
                         buf.extend_from_slice(edge.label.as_bytes());
                         buf.push(match edge.rtl {

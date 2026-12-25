@@ -680,7 +680,7 @@ fn an_unfinished_connector_is_the_finished_one_with_a_free_end() {
     let done = SceneOp::Connect {
         from,
         to: port(1, ScenePort::South),
-        orthogonal: true,
+        route: LineRoute::Curved,
         label: String::new(),
     };
     fingerprint(h.apply(1, done), "connect");
@@ -693,6 +693,90 @@ fn an_unfinished_connector_is_the_finished_one_with_a_free_end() {
     };
     fingerprint(h.apply(2, free), "free");
     assert!(page_pixels(&mut h) == open);
+}
+
+fn contrast(a: &[u8], b: &[u8]) -> f32 {
+    let light = |c: &[u8]| {
+        let part = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2]) + 0.05
+    };
+    light(a).max(light(b)) / light(a).min(light(b))
+}
+
+/// A new connector is the curve that the app draws, and around its shape when it comes back
+/// to it. On a dark page it is clear against the page while it is drawn and after it.
+#[test]
+fn a_new_connector_is_a_curve_that_is_clear_on_a_dark_page() {
+    for dark in [true, false] {
+        let mut xml = one_line("curved=1;html=1;strokeColor=#06B6D4;", &[]);
+        if dark {
+            let page = "<mxGraphModel background=\"#1C1F24\"";
+            xml = xml.replacen("<mxGraphModel", page, 1);
+        }
+        let mut h = open_to_edit(&xml);
+        let ids: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+        let port = |i: usize, port| PortRef {
+            page: 0,
+            node: ids[i],
+            port,
+        };
+        let new = |from, to| SceneOp::Connect {
+            from,
+            to,
+            route: LineRoute::between(from, to),
+            label: String::new(),
+        };
+        let from = port(2, ScenePort::East);
+        let rest = page_pixels(&mut h);
+        let is_clear = |now: &[u8], what: &str| {
+            let changed = now.chunks(4).zip(rest.chunks(4)).filter(|(a, b)| a != b);
+            let clear = changed.filter(|(a, b)| contrast(a, b) >= 3.0).count();
+            assert!(!dark || clear > 60, "{what}: {clear} clear pixels");
+        };
+        let to = at(330.0, 120.0);
+        let rev = h.dispatcher.rev();
+        let open = tried_pixels(&mut h, rev, SceneTrial::Line { from, to }).unwrap();
+        is_clear(&open, "in the hand");
+
+        let curve = new(from, port(1, ScenePort::South));
+        let around = new(port(1, ScenePort::North), port(1, ScenePort::East));
+        for (id, op, curved) in [(1, curve, true), (3, around, false)] {
+            let what = format!("dark {dark}, curved {curved}");
+            let rev = h.dispatcher.rev();
+            let tried = tried_pixels(&mut h, rev, SceneTrial::Edit(op.clone())).expect(&what);
+            fingerprint(h.apply(id, op), &what);
+            assert!(page_pixels(&mut h) == tried, "{what}: it is what was shown");
+            is_clear(&tried, &what);
+            let made = h.inspect().pages[0].edges.last().unwrap().clone();
+            let bright = curved || dark;
+            assert_eq!(made.look.outline == Some([6, 182, 212]), bright, "{what}");
+            assert_eq!(made.orthogonal, !curved, "{what}");
+            let request = Request::Scene(SceneRequest::LineParts {
+                page: 0,
+                edge: made.id,
+            });
+            let Reply::Scene(SceneReply::LineParts(Some(parts))) = h.send(request, None).0 else {
+                panic!("{what}: the connector is not told");
+            };
+            assert_eq!(parts.curved, curved, "{what}");
+
+            let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Drawio), None)
+            else {
+                panic!("{what}: no file");
+            };
+            let mut opened = open_to_edit(&String::from_utf8(saved).unwrap());
+            assert!(page_pixels(&mut opened) == tried, "{what}: opened again");
+            fingerprint(h.apply(id + 1, SceneOp::Undo), &what);
+            assert!(page_pixels(&mut h) == rest, "{what}: one step");
+        }
+    }
 }
 
 /// `near` keeps parts of a unit, so a bend settles in the page exactly where it does here.

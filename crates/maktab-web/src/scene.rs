@@ -9,6 +9,7 @@ use crate::commands::{StepKey, StepLine};
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
 use crate::rosoom::line::LineHandle;
+use maktab_protocol::web::line::LineRoute;
 use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
     is_near_line, text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect,
@@ -1322,7 +1323,6 @@ impl Gesture {
         self,
         current_rev: u32,
         to: PortRef,
-        orthogonal: bool,
     ) -> Result<Option<SceneOp>, WebErrorCode> {
         if !self.started {
             return Ok(None);
@@ -1339,7 +1339,7 @@ impl Gesture {
         Ok(Some(SceneOp::Connect {
             from,
             to,
-            orthogonal,
+            route: LineRoute::between(from, to),
             label: String::new(),
         }))
     }

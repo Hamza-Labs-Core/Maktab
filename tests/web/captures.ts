@@ -393,6 +393,19 @@ async function main() {
           await page.keyboard.press("Escape");
           await page.mouse.up();
         }
+        // The same connector once it is on a shape.
+        const all = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
+        await all.last().click();
+        const last = (await page.locator("#rosoomSelectionOverlay").boundingBox())!;
+        await all.nth(1).click();
+        const port = (await page.locator("#rosoomPortEast").boundingBox())!;
+        await holdAndMove(page, "#rosoomPortEast", [
+          last.x + last.width / 2 - port.x - port.width / 2, last.y + 4 - port.y - port.height / 2,
+        ]);
+        await page.mouse.up();
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: join(outDir, `web-rosoom-connected-${tag}.png`) });
+        await page.locator("#rosoomUndo:enabled").click();
         await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
         await page.locator('#rosoomOutlineList [data-target-kind="node"] button[aria-pressed="true"]').first().waitFor();
         await page.waitForTimeout(350);

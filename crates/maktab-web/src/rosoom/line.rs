@@ -305,18 +305,19 @@ impl RosoomEditorState {
         let (bends, rest): (Vec<_>, Vec<_>) = line
             .grips
             .iter()
+            .copied()
             .partition(|(part, _)| matches!(part, LinePart::Bend(_)));
         let mut parts = Vec::new();
         for (part, at) in bends.into_iter().chain(rest) {
-            let handle = LineHandle::Part(*part);
+            let handle = LineHandle::Part(part);
             if matches!(part, LinePart::Bend(_))
                 || self.line.focus == Some(handle)
                 || taken
                     .iter()
-                    .all(|other| apart(*other, *at) * zoom >= APART_PX)
+                    .all(|other| apart(*other, at) * zoom >= APART_PX)
             {
-                taken.push(*at);
-                parts.push((along(*part), mark(handle, *at, look_of(*part))));
+                taken.push(at);
+                parts.push((along(part), mark(handle, at, look_of(part))));
             }
         }
         parts.sort_by_key(|(place, _)| *place);

@@ -889,7 +889,6 @@ impl RosoomEditorState {
                                 node: target_node_id,
                                 port,
                             },
-                            true,
                         );
                     }
                 }

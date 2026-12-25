@@ -529,8 +529,7 @@ pub fn RosoomEditorView(
                                 port: ScenePort::West,
                             };
                             if let Some(p) = st.active_page_summary() {
-                                pending_op =
-                                    build_connect_op(p, from, to, true, String::new()).ok();
+                                pending_op = build_connect_op(p, from, to, String::new()).ok();
                             }
                         } else {
                             st.connect_from = Some(PortRef {

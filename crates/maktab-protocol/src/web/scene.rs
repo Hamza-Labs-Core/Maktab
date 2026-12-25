@@ -10,7 +10,7 @@
 //! boundary by construction.
 
 use super::frame::{FrameMeta, PixelMode, Reader, Writer};
-use super::line::{LineEnd, LinePart, LineParts};
+use super::line::{LineEnd, LinePart, LineParts, LineRoute};
 use super::look::{read_option, write_option, DiagramLook, Look, LookChange, LookRun};
 use super::pack::FaceFamily;
 use super::{LocalFormat, WebErrorCode};
@@ -730,7 +730,7 @@ pub enum SceneOp {
     Connect {
         from: PortRef,
         to: PortRef,
-        orthogonal: bool,
+        route: LineRoute,
         label: String,
     },
     BringToFront {
@@ -932,13 +932,13 @@ impl SceneOp {
             Self::Connect {
                 from,
                 to,
-                orthogonal,
+                route,
                 label,
             } => {
                 w.u8(7);
                 from.write(w);
                 to.write(w);
-                w.bool(*orthogonal);
+                w.u8(*route as u8);
                 w.str(label);
             }
             Self::BringToFront { target } => {
@@ -1092,7 +1092,7 @@ impl SceneOp {
             7 => Self::Connect {
                 from: PortRef::read(r)?,
                 to: PortRef::read(r)?,
-                orthogonal: r.bool()?,
+                route: LineRoute::read(r)?,
                 label: r.string(MAX_SCENE_LABEL_BYTES)?,
             },
             8 => Self::BringToFront {
@@ -2903,7 +2903,7 @@ mod tests {
                     node: 3,
                     port: ScenePort::West,
                 },
-                orthogonal: true,
+                route: LineRoute::RightAngled,
                 label: "تدفق".into(),
             },
             SceneOp::MoveSlide {
@@ -2989,7 +2989,7 @@ mod tests {
             SceneTrial::Edit(SceneOp::Connect {
                 from: port(7, ScenePort::East),
                 to: port(8, ScenePort::North),
-                orthogonal: true,
+                route: LineRoute::Curved,
                 label: String::new(),
             }),
             SceneTrial::Line {

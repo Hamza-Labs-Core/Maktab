@@ -10,6 +10,7 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
+use maktab_protocol::web::line::LineRoute;
 use maktab_protocol::web::look::{DiagramLook, Letters, LookChange};
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
@@ -183,7 +184,7 @@ fn diagram_create_edit_connect_rotate_label_undo_save_and_reopen() {
                     node: n2,
                     port: ScenePort::West,
                 },
-                orthogonal: true,
+                route: LineRoute::RightAngled,
                 label: "تدفق".into(),
             }
         ),
@@ -886,7 +887,7 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
         SceneOp::Connect {
             from: port(nodes[0], ScenePort::East),
             to: port(nodes[1], ScenePort::West),
-            orthogonal: false,
+            route: LineRoute::Straight,
             label: String::new(),
         },
     );
@@ -2782,7 +2783,7 @@ fn a_drag_is_drawn_as_it_will_be_and_leaves_no_trace() {
         SceneOp::Connect {
             from: port(2, ScenePort::East),
             to: port(1, ScenePort::South),
-            orthogonal: true,
+            route: LineRoute::Curved,
             label: String::new(),
         },
     ];

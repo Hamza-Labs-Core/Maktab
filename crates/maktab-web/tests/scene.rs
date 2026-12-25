@@ -3,6 +3,7 @@
 //! stable IDs, deleted target orphaning, and simplified/flattened save guards.
 #![cfg(not(target_arch = "wasm32"))]
 
+use maktab_protocol::web::line::LineRoute;
 use maktab_protocol::web::look::{DiagramLook, FontName, Letters, Look, LookChange};
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
@@ -262,7 +263,8 @@ fn pointer_drag_resize_rotate_and_port_connect_gestures_commit_single_revision_b
     let connect_op = state.finish_drag().unwrap().unwrap();
     assert!(matches!(
         connect_op,
-        SceneOp::Connect { from, to, .. } if from.node == 101 && to.node == 102
+        SceneOp::Connect { from, to, route: LineRoute::Curved, .. }
+            if from.node == 101 && to.node == 102
     ));
 
     // Cancel clears ghost without emitting any edit.
@@ -323,7 +325,6 @@ fn rosoom_outline_stable_ids_deleted_targets_and_simplified_overwrite_guard() {
             node: 102,
             port: ScenePort::West,
         },
-        true,
         "رابط".to_owned(),
     )
     .is_ok());
@@ -340,7 +341,6 @@ fn rosoom_outline_stable_ids_deleted_targets_and_simplified_overwrite_guard() {
                 node: 999,
                 port: ScenePort::West,
             },
-            true,
             String::new(),
         ),
         Err(WebErrorCode::Conflict)
