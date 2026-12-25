@@ -162,7 +162,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                     frame,
                 } => self.pictures.push((slide, thumbnail, frame.w)),
                 HostAction::Draw { .. } => self.windows += 1,
-                HostAction::SharpenSlide { ms } => {
+                HostAction::Sharpen { ms } => {
                     self.sharpen_at = Some(NOW.get() + u64::from(ms));
                 }
                 HostAction::SceneTextDrawn => self.text_drawn.push(self.pictures.len()),
@@ -267,7 +267,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
         while let Some(at) = self.sharpen_at.filter(|at| *at <= end) {
             self.sharpen_at = None;
             NOW.set(at);
-            let actions = self.sup.sharpen_slide();
+            let actions = self.sup.sharpen();
             self.perform(actions);
         }
         NOW.set(end);

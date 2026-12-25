@@ -14,7 +14,7 @@
 //! journal, and the replay must reproduce every acknowledged revision and fingerprint.
 
 use crate::compositor::{
-    plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES, MAX_SURFACE_PX,
+    plan_grid, plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES, MAX_SURFACE_PX,
 };
 use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
 use maktab_protocol::web::frame::{
@@ -30,8 +30,8 @@ use maktab_protocol::web::pdf::{
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
 };
 use maktab_protocol::web::scene::{
-    DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget,
-    SceneTrial, SlideDetail, TextStyle,
+    DeckSummary, DiagramSummary, Redraw, Redrawn, RedrawnArea, SceneOp, ScenePoint, SceneReply,
+    SceneRequest, SceneTarget, SceneTrial, SlideDetail, TextStyle,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
@@ -188,6 +188,21 @@ pub enum HostAction {
         dx: i32,
         dy: i32,
     },
+    /// Draw it at this offset of the sharp picture, which is as large as
+    /// [`WorkerSupervisor::sharp`]. With the `last` part it is shown in place of what
+    /// [`HostAction::Draw`] drew, until that draws again.
+    DrawSharp {
+        frame: FrameMeta,
+        dx: i32,
+        dy: i32,
+        last: bool,
+    },
+    /// Put these areas of the payload in the sharp picture on screen. What
+    /// [`HostAction::Draw`] drew is an old picture then.
+    PatchSharp {
+        frame: FrameMeta,
+        areas: Vec<RedrawnArea>,
+    },
     /// Close the payload of the message being handled without drawing it.
     Discard,
     /// Project a semantic patch into the DOM as text nodes.
@@ -316,9 +331,10 @@ pub enum HostAction {
         thumbnail: bool,
         frame: FrameMeta,
     },
-    /// The slide on screen was drawn smaller than asked, as it was too much work. Call
-    /// [`WorkerSupervisor::sharpen_slide`] in `ms`, unless this is said again before that.
-    SharpenSlide {
+    /// The slide on screen was drawn smaller than asked, as it was too much work, or the
+    /// diagram on screen has fewer pixels than the screen. Call
+    /// [`WorkerSupervisor::sharpen`] in `ms`, unless this is said again before that.
+    Sharpen {
         ms: u32,
     },
 }
@@ -326,6 +342,9 @@ pub enum HostAction {
 /// The worker tries a slide in its full size again once nobody changed it for 5 seconds. Its
 /// clock starts before the picture is here.
 const SHARPEN_MS: u32 = 5_200;
+
+/// A diagram that did not change for so long rests.
+const REST_MS: u32 = 150;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Pending {
@@ -335,6 +354,16 @@ enum Pending {
     Replay(usize),
     Edit,
     Paint(Viewport),
+    /// A part of the sharp picture with the number `of`.
+    Sharp {
+        tile: Viewport,
+        of: u32,
+    },
+    /// The sharp picture on screen as this one, which is numbered as `of` says too.
+    Redraw {
+        picture: u32,
+        of: u32,
+    },
     Describe,
     Caret {
         ask: u32,
@@ -537,6 +566,25 @@ pub struct WorkerSupervisor {
     failed_saves: Vec<LocalFormat>,
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
+    /// A diagram that rests is drawn like this too, where the screen has more pixels than
+    /// `viewport`.
+    sharp: Option<Viewport>,
+    /// Counts what was in it, as the same can come back while a part is on its way.
+    sharp_count: u32,
+    /// What is still to be asked for of it. One part is asked for at a time.
+    sharp_tiles: VecDeque<Viewport>,
+    sharp_asked: bool,
+    /// The number of the last sharp picture that was asked for.
+    pictures: u32,
+    /// The one on screen, in which only what changes is drawn.
+    sharp_shown: Option<u32>,
+    /// What changed since the last [`HostAction::Draw`] is in the sharp picture only.
+    usual_is_old: bool,
+    /// The shell could not draw a part of one, for once.
+    sharp_failed: bool,
+    /// The worker failed on one, or the shell did so twice. This document gets no more of
+    /// them, as it can do without.
+    no_sharp: bool,
     painting: bool,
     /// The diagram is drawn as this drag would leave it. The document knows nothing of it.
     trial: Option<SceneTrial>,
@@ -628,6 +676,15 @@ impl WorkerSupervisor {
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
+            sharp: None,
+            sharp_count: 0,
+            sharp_tiles: VecDeque::new(),
+            sharp_asked: false,
+            pictures: 0,
+            sharp_shown: None,
+            usual_is_old: false,
+            sharp_failed: false,
+            no_sharp: false,
             trial: None,
             trial_again: false,
             landing: false,
@@ -762,10 +819,16 @@ impl WorkerSupervisor {
         });
         if let Some((pending, ms)) = pending {
             self.pending.insert(request, pending);
+            // It waits for a part of a sharp picture first, which has its own time.
+            let first = if self.sharp_asked {
+                EDIT_WATCHDOG_MS
+            } else {
+                0
+            };
             out.push(HostAction::Watch {
                 generation: self.generation,
                 request,
-                ms: ms.saturating_add(self.owed),
+                ms: ms.saturating_add(self.owed).saturating_add(first),
             });
         }
         Ok(request)
@@ -798,6 +861,9 @@ impl WorkerSupervisor {
         self.late.clear();
         self.is_soft = false;
         self.sharpened = None;
+        self.sharp_tiles.clear();
+        self.sharp_asked = false;
+        self.sharp_shown = None;
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
@@ -837,7 +903,7 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
-        self.lose_sent_saves(&mut out);
+        self.lose_sent_saves(&mut out, false);
         self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.asking = None;
         self.source = Some(source);
@@ -850,9 +916,12 @@ impl WorkerSupervisor {
         self.shown_slide = None;
         // The first page drawn of a new document clears what an old one left.
         self.text_left = Some(None);
+        self.usual_is_old = false;
         self.meta = None;
         self.fingerprint = [0; 32];
         self.recovering = false;
+        self.sharp_failed = false;
+        self.no_sharp = false;
         self.restarts_in_episode = 0;
         self.auto_restarts = 0;
         self.spawn(&mut out);
@@ -1102,7 +1171,7 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
-        self.invalidate(out);
+        self.invalidate(out, false);
         self.drafts.extend(self.queued.drain(..));
         self.drop_waiting_export(out, WebErrorCode::Trap);
         self.stage = Stage::Failed;
@@ -1114,19 +1183,23 @@ impl WorkerSupervisor {
     /// Forget everything tied to the current generation. In-flight and queued edits
     /// become pending drafts, because their acknowledgement can no longer arrive.
     /// Typing on a slide or diagram stays queued and is sent again by itself: each edit
-    /// names the text it was made to, so it can only be applied where it belongs.
-    fn invalidate(&mut self, out: &mut Vec<HostAction>) {
-        self.lose_sent_saves(out);
+    /// names the text it was made to, so it can only be applied where it belongs. With
+    /// `resend` that is so for all of them.
+    fn invalidate(&mut self, out: &mut Vec<HostAction>, resend: bool) {
+        self.lose_sent_saves(out, resend);
         self.pending.clear();
         if let Some(edit) = self.in_flight.take() {
             self.journal.release(edit.reserved);
             self.queued.push_front(edit.op);
         }
         let typed = |op: &Op| matches!(op.command, Command::SceneOp(SceneOp::Type(_)));
-        if !self.queued.iter().all(typed) {
+        if !resend && !self.queued.iter().all(typed) {
             self.drafts.extend(self.queued.drain(..));
         }
         self.ledger.abandon();
+        self.sharp_tiles.clear();
+        self.sharp_asked = false;
+        self.sharp_shown = None;
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
@@ -1154,9 +1227,11 @@ impl WorkerSupervisor {
     }
 
     fn fail(&mut self, out: &mut Vec<HostAction>, fault: Fault) {
-        let restart = self.restarts_in_episode == 0
-            && self.auto_restarts < MAX_AUTO_RESTARTS
-            && self.source.is_some();
+        // A picture that nobody asked for does not use up what the document has.
+        let spare = std::mem::take(&mut self.sharp_asked);
+        self.no_sharp |= spare;
+        let counts = self.restarts_in_episode == 0 && self.auto_restarts < MAX_AUTO_RESTARTS;
+        let restart = (spare || counts) && self.source.is_some();
         {
             let _guard = self.context(self.next_request, None).span().entered();
             tracing::error!(
@@ -1180,9 +1255,12 @@ impl WorkerSupervisor {
         out.push(HostAction::Terminate {
             generation: self.generation,
         });
-        self.invalidate(out);
-        self.restarts_in_episode += 1;
-        self.auto_restarts += 1;
+        // The edits behind it had no part in that, and the worker did not come to them.
+        self.invalidate(out, spare);
+        if !spare {
+            self.restarts_in_episode += 1;
+            self.auto_restarts += 1;
+        }
         self.recovering = true;
         self.spawn(out);
     }
@@ -1256,7 +1334,7 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
-        self.invalidate(&mut out);
+        self.invalidate(&mut out, false);
         self.queued.clear();
         self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.stage = Stage::Idle;
@@ -1477,6 +1555,172 @@ impl WorkerSupervisor {
         self.viewport
     }
 
+    /// How large and where the sharp picture of a diagram is, if there is to be one.
+    pub fn sharp(&self) -> Option<Viewport> {
+        self.sharp
+    }
+
+    /// Whether only the sharp picture shows the diagram as it is.
+    pub fn usual_is_old(&self) -> bool {
+        self.usual_is_old
+    }
+
+    /// The sharp picture has another place or is gone, and nothing draws the usual one.
+    fn is_behind(&self) -> bool {
+        self.usual_is_old && self.sharp_shown.is_none()
+    }
+
+    /// Draw a diagram that rests like this too, or only as [`Self::set_viewport`] says, which
+    /// is to be called next.
+    pub fn set_sharp(&mut self, sharp: Option<Viewport>) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.sharp != sharp {
+            self.sharp = sharp;
+            self.sharp_shown = None;
+            self.sharp_count = self.sharp_count.wrapping_add(1);
+            self.rests(&mut out);
+        }
+        out
+    }
+
+    /// The shell gave back the canvas of the sharp picture, or `failed` to draw a part of it.
+    /// It is drawn anew when the diagram rests after its next picture, but not time and again
+    /// for nothing.
+    pub fn drop_sharp(&mut self, failed: bool) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        self.no_sharp |= failed && std::mem::replace(&mut self.sharp_failed, true);
+        self.sharp_tiles.clear();
+        self.sharp_count = self.sharp_count.wrapping_add(1);
+        self.sharp_shown = None;
+        if self.usual_is_old {
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
+    /// The diagram on screen may stay as it is for a while.
+    fn rests(&self, out: &mut Vec<HostAction>) {
+        let wanted = self.sharp.is_some() && self.sharp_shown.is_none() && !self.no_sharp;
+        if self.engine == WebEngine::Rosoom && wanted {
+            out.push(HostAction::Sharpen { ms: REST_MS });
+        }
+    }
+
+    /// Nothing changes the diagram, and what is on screen shows it as it is.
+    fn is_at_rest(&self) -> bool {
+        self.stage == Stage::Ready
+            && self.visible
+            && self.is_idle()
+            && self.trial.is_none()
+            && !self.is_painting()
+    }
+
+    fn next_sharp(&mut self, out: &mut Vec<HostAction>) {
+        let Some(tile) = self.sharp_tiles.pop_front() else {
+            return;
+        };
+        let view = Viewport {
+            font_epoch: self.font_epoch,
+            ..tile
+        };
+        let request = SceneRequest::RenderTile {
+            page: self.scene_page,
+            view,
+            picture: self.pictures,
+        };
+        let sharp = Pending::Sharp {
+            tile,
+            of: self.sharp_count,
+        };
+        let sent = self.send(
+            out,
+            Request::Scene(request),
+            None,
+            Some((sharp, EDIT_WATCHDOG_MS)),
+        );
+        self.sharp_asked = sent.is_ok();
+    }
+
+    /// The sharp picture stays on screen, and gets what is not the same in it any more.
+    fn redraw(&mut self, out: &mut Vec<HostAction>, base: u32, view: Viewport) {
+        self.pictures = self.pictures.wrapping_add(1);
+        let request = SceneRequest::Redraw(Box::new(Redraw {
+            page: self.scene_page,
+            view: Viewport {
+                font_epoch: self.font_epoch,
+                ..view
+            },
+            base,
+            picture: self.pictures,
+            trial: self.trial.clone().map(Box::new),
+        }));
+        let redraw = Pending::Redraw {
+            picture: self.pictures,
+            of: self.sharp_count,
+        };
+        let sent = self.send(
+            out,
+            Request::Scene(request),
+            None,
+            Some((redraw, EDIT_WATCHDOG_MS)),
+        );
+        self.painting = sent.is_ok();
+        self.sharp_asked = sent.is_ok();
+    }
+
+    /// What changed in the sharp picture, or `None` when all of it is drawn again: the usual
+    /// picture first, and a sharp one when the diagram rests.
+    fn on_redrawn(
+        &mut self,
+        out: &mut Vec<HostAction>,
+        redrawn: Option<Redrawn>,
+        picture: u32,
+        asked: (u32, u32, u32),
+    ) {
+        self.painting = false;
+        self.sharp_asked = false;
+        let Some(Redrawn { frame, areas }) = redrawn else {
+            self.sharp_shown = None;
+            return self.schedule_paint(out);
+        };
+        let size = self.sharp.map_or((0, 0), |sharp| (sharp.w, sharp.h));
+        let same = asked.2 == self.sharp_count;
+        let fits = |frame: &FrameMeta| {
+            let of = (frame.w, frame.h);
+            !same || areas.iter().all(|area| area.fits(size, of))
+        };
+        if let Some(frame) = &frame {
+            if !fits(frame) || self.ledger.admit(frame).is_err() {
+                out.push(HostAction::Discard);
+                return self.fail(out, Fault::Transfer);
+            }
+        }
+        // As for the usual picture: a drag is always ahead of it.
+        let ahead = !self.paint_dirty || self.trial.is_some() || self.landing;
+        let current =
+            self.sharp_shown.is_some() && asked == (self.rev, self.view, self.sharp_count) && ahead;
+        if current {
+            // Before the shell draws it, as it may say that it could not.
+            self.sharp_shown = Some(picture);
+        }
+        if let Some(frame) = frame {
+            self.usual_is_old |= current;
+            out.push(if current {
+                HostAction::PatchSharp { frame, areas }
+            } else {
+                HostAction::Discard
+            });
+            if self.ledger.settle(frame.lease, current) {
+                let _ = self.send(out, Request::Release(frame.lease), None, None);
+            }
+        }
+        if !current || self.paint_dirty {
+            self.schedule_paint(out);
+        } else {
+            self.text_is_drawn(out);
+        }
+    }
+
     /// The visible viewport changed. Requests for older views are collapsed.
     /// Wathaeq renders strictly via bounded `PdfRequest::RenderTile` and ignores full-view paint.
     pub fn set_viewport(&mut self, viewport: Viewport) -> Vec<HostAction> {
@@ -1484,7 +1728,7 @@ impl WorkerSupervisor {
         if self.engine == WebEngine::Wathaeq {
             return out;
         }
-        if self.viewport != Some(viewport) {
+        if self.viewport != Some(viewport) || self.is_behind() {
             self.viewport = Some(viewport);
             // A slide has its own size, and the page scales it to the room there is.
             if self.shown_slide.is_none() {
@@ -1515,7 +1759,7 @@ impl WorkerSupervisor {
             return out;
         }
         let page_changed = self.scene_page != page;
-        let view_changed = self.viewport != Some(viewport);
+        let view_changed = self.viewport != Some(viewport) || self.is_behind();
         if page_changed || view_changed {
             self.scene_page = page;
             self.viewport = Some(viewport);
@@ -1591,6 +1835,12 @@ impl WorkerSupervisor {
             return;
         };
         self.paint_dirty = false;
+        if let (Some(base), Some(sharp)) = (self.sharp_shown, self.sharp) {
+            // Another page has nothing in common with it.
+            if self.scene_page == self.worker_page {
+                return self.redraw(out, base, sharp);
+            }
+        }
         let cap = self.caps.map_or(MAX_SURFACE_PX, |caps| {
             caps.max_surface_px.min(MAX_SURFACE_PX)
         });
@@ -1815,15 +2065,21 @@ impl WorkerSupervisor {
         out.push(HostAction::ExportFailed(code));
     }
 
-    /// The worker that was to answer these saves is gone.
-    fn lose_sent_saves(&mut self, out: &mut Vec<HostAction>) {
+    /// The worker that was to answer these saves is gone. The next one gets them before
+    /// those that wait already, if they are to be sent again.
+    fn lose_sent_saves(&mut self, out: &mut Vec<HostAction>, resend: bool) {
         let sent = |pending: &Pending| match pending {
-            Pending::Export(format) | Pending::SceneLosses { format, .. } => Some(*format),
+            Pending::Export(format) => Some((*format, None)),
+            Pending::SceneLosses { format, rtl } => Some((*format, Some(*rtl))),
             _ => None,
         };
         let lost: Vec<_> = self.pending.values().filter_map(sent).collect();
-        for format in lost {
-            self.save_failed(out, format, WebErrorCode::Trap);
+        for (format, ask) in lost.into_iter().rev() {
+            if resend {
+                self.wait_to_save(format, ask, true);
+            } else {
+                self.save_failed(out, format, WebErrorCode::Trap);
+            }
         }
     }
 
@@ -2367,9 +2623,24 @@ impl WorkerSupervisor {
     }
 
     /// Nobody changed the slide for a while. If it was drawn smaller than asked, it may fit in
-    /// its full size by now: ask for it once more, and only once until the next change.
-    pub fn sharpen_slide(&mut self) -> Vec<HostAction> {
+    /// its full size by now: ask for it once more, and only once until the next change. A
+    /// diagram is drawn with all pixels of the screen now, part by part.
+    pub fn sharpen(&mut self) -> Vec<HostAction> {
         let mut out = Vec::new();
+        if self.engine == WebEngine::Rosoom {
+            if self.no_sharp {
+                return out;
+            }
+            if self.stage == Stage::Ready && (self.sharp_asked || !self.is_idle()) {
+                // An edit that is refused draws nothing that would end in another try.
+                self.rests(&mut out);
+            } else if self.is_at_rest() && self.sharp_shown.is_none() {
+                self.pictures = self.pictures.wrapping_add(1);
+                self.sharp_tiles = self.sharp.map(plan_grid).unwrap_or_default().into();
+                self.next_sharp(&mut out);
+            }
+            return out;
+        }
         // A picture that is on its way, or comes after an edit, says for itself how it is.
         let rests = self.stage == Stage::Ready && self.visible && self.is_idle();
         if self.is_soft && rests && !self.is_painting() && self.shown_slide.is_some() {
@@ -2704,6 +2975,36 @@ impl WorkerSupervisor {
             (Pending::Paint(tile), Reply::Frame(frame)) => {
                 self.on_frame(&mut out, tile, frame, envelope.rev, envelope.view);
             }
+            (Pending::Sharp { tile, of }, Reply::Frame(frame)) => {
+                let asked = (envelope.rev, envelope.view, of);
+                self.on_sharp(&mut out, tile, frame, asked);
+            }
+            (Pending::Redraw { picture, of }, Reply::Scene(SceneReply::Redrawn(redrawn))) => {
+                let asked = (envelope.rev, envelope.view, of);
+                self.on_redrawn(&mut out, redrawn, picture, asked);
+            }
+            (Pending::Redraw { .. }, Reply::NeedPack(_) | Reply::Failed { .. }) => {
+                self.painting = false;
+                self.sharp_asked = false;
+                // A drag that cannot be done leaves what is on screen. Without one there is
+                // something to show, and the usual picture does that. The sharp one may have
+                // got another place meanwhile, and be gone already.
+                let again = match self.trial {
+                    Some(_) => !std::mem::replace(&mut self.trial_again, true),
+                    None => {
+                        self.sharp_shown = None;
+                        true
+                    }
+                };
+                if std::mem::take(&mut self.paint_dirty) || again {
+                    self.schedule_paint(&mut out);
+                }
+            }
+            // What is on screen stays.
+            (Pending::Sharp { .. }, Reply::NeedPack(_) | Reply::Failed { .. }) => {
+                self.sharp_asked = false;
+                self.sharp_tiles.clear();
+            }
             (Pending::Paint(_), Reply::NeedPack(id)) => {
                 self.painting = false;
                 self.tiles.clear();
@@ -2938,7 +3239,7 @@ impl WorkerSupervisor {
                             self.paint_dirty = false;
                             self.is_soft = frame.w.max(frame.h) < render.long_edge;
                             if self.is_soft && self.sharpened != Some((self.rev, self.view)) {
-                                out.push(HostAction::SharpenSlide { ms: SHARPEN_MS });
+                                out.push(HostAction::Sharpen { ms: SHARPEN_MS });
                             }
                             self.text_is_drawn(&mut out);
                         } else {
@@ -3046,6 +3347,49 @@ impl WorkerSupervisor {
         self.want_pack(out, PackId::Base);
     }
 
+    /// A part of the sharp picture. All parts are of the same revision and place, or none of
+    /// them is shown.
+    fn on_sharp(
+        &mut self,
+        out: &mut Vec<HostAction>,
+        tile: Viewport,
+        frame: FrameMeta,
+        asked: (u32, u32, u32),
+    ) {
+        let fits = (frame.x, frame.y, frame.w, frame.h) == (tile.x, tile.y, tile.w, tile.h);
+        if !fits || self.ledger.admit(&frame).is_err() {
+            out.push(HostAction::Discard);
+            return self.fail(out, Fault::Transfer);
+        }
+        self.sharp_asked = false;
+        let current = self.is_at_rest() && asked == (self.rev, self.view, self.sharp_count);
+        // With something left out it is no better than what is on screen.
+        let shown = self.sharp.filter(|_| current && !frame.partial);
+        let drawn = shown.is_some();
+        if let Some(of) = shown {
+            out.push(HostAction::DrawSharp {
+                frame,
+                dx: tile.x.saturating_sub(of.x),
+                dy: tile.y.saturating_sub(of.y),
+                last: self.sharp_tiles.is_empty(),
+            });
+            if self.sharp_tiles.is_empty() {
+                self.sharp_shown = Some(self.pictures);
+            }
+        } else {
+            out.push(HostAction::Discard);
+            self.sharp_tiles.clear();
+        }
+        if self.ledger.settle(frame.lease, drawn) {
+            let _ = self.send(out, Request::Release(frame.lease), None, None);
+        }
+        if drawn {
+            self.next_sharp(out);
+        } else if !current {
+            self.rests(out);
+        }
+    }
+
     fn on_frame(
         &mut self,
         out: &mut Vec<HostAction>,
@@ -3072,6 +3416,9 @@ impl WorkerSupervisor {
             .filter(|_| view == self.view && (typing || rev == self.rev && ahead));
         match current {
             Some(viewport) => {
+                // It takes the place of the sharp one.
+                self.sharp_shown = None;
+                self.usual_is_old = false;
                 out.push(HostAction::Draw {
                     frame,
                     dx: frame.x.saturating_sub(viewport.x),
@@ -3097,6 +3444,9 @@ impl WorkerSupervisor {
             self.next_tile(out);
         } else {
             self.text_is_drawn(out);
+            if !frame.partial {
+                self.rests(out);
+            }
         }
     }
 

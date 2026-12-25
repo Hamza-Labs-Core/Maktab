@@ -1,5 +1,5 @@
 /**
- * Shared pieces of the tests of diagrams, scene, scene-drag and scene-look: the files, the
+ * Shared pieces of the tests of diagrams, scene, scene-drag, scene-look and scene-sharp: the files, the
  * staged gateway behind a local transport, and helpers for the page of the editor.
  */
 
@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
-import { type Browser, type Download, type Page, type BrowserType } from "playwright";
+import { type Browser, type BrowserContextOptions, type Download, type Page, type BrowserType } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
 import { num } from "./scene-kit.ts";
 
@@ -120,12 +120,13 @@ export async function serve(t: TestContext) {
   return { state, origin: "http://127.0.0.1:" + address.port };
 }
 
-export async function openApp(browser: Browser, origin: string, forceRgba = false) {
+export async function openApp(browser: Browser, origin: string, forceRgba = false, screen: BrowserContextOptions = {}) {
   const context = await browser.newContext({
     locale: "en-US",
     viewport: { width: 1440, height: 1100 },
     reducedMotion: "reduce",
     acceptDownloads: true,
+    ...screen,
   });
   const page = await context.newPage();
   const log: string[] = [];
