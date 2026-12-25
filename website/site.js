@@ -989,7 +989,7 @@
     // The home page opens in the chosen language from now on. See head_script in apps.py.
     const remember = () => safeStorageSet("maktab_lang", fixedLang === "ar" ? "en" : "ar");
     langBtn.addEventListener("click", remember);
-    langBtn.addEventListener("auxclick", remember);
+    langBtn.addEventListener("auxclick", (e) => { if (e.button === 1) remember(); });
   }
 
   const themeBtn = document.getElementById("theme-toggle");

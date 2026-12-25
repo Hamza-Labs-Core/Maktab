@@ -721,6 +721,27 @@ def check_chosen_language(browser, base: str) -> None:
         opens(page, other + "?lang=" + ("ar" if chosen == "en" else "en"), other)
         opens(page, here + "?lang=" + ("ar" if chosen == "en" else "en"), other)
         opens(page, here, here)
+        # A click on the site itself leads where it says: the Maktab name, in the language of the page.
+        for path in ("help/", "downloads/"):
+            page.goto(base + other + path, wait_until="load")
+            page.click(".site-header .brand")
+            page.wait_for_url(base + other, timeout=5000)
+            page.wait_for_timeout(150)
+            assert page.url == base + other, (chosen, path, page.url)
+        # So does a link on an app site. From anywhere else, the choice counts.
+        for site, at in (("https://nosos.hamzalabs.dev/", other), ("https://example.com/", here), ("https://nosos.hamzalabs.dev.example.com/", here)):
+            page.goto(base + other, referer=site, wait_until="load")
+            page.wait_for_url(base + at, timeout=5000)
+            page.wait_for_timeout(150)
+            assert page.url == base + at, (chosen, site, page.url)
+        opens(page, here, here)
+    # A menu on the language link is not a choice. Opening it in a new tab is.
+    saved = "localStorage.getItem('maktab_lang')"
+    before = page.evaluate(saved)
+    page.click("#lang-toggle", button="right")
+    assert page.evaluate(saved) == before, "a right-click is not a choice"
+    page.click("#lang-toggle", button="middle")
+    assert page.evaluate(saved) != before, "the middle button opens the other language"
     ctx.close()
 
 

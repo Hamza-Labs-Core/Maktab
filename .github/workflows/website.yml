@@ -78,7 +78,7 @@ jobs:
       - name: Check the pages without them
         if: steps.check.outcome == 'failure'
         env:
-          SITE_TROUBLED: Web ${{ steps.kept.outputs.troubled }}
+          SITE_TROUBLED: Web ${{ steps.kept.outputs.troubled || steps.build.outputs.troubled }}
         run: python -B scripts/site/check.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.build.outputs.sites != '[]'

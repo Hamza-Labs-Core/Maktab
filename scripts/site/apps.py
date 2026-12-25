@@ -162,7 +162,8 @@ def mb_str(byte_count: int) -> str:
 
 def head_script(fixed_lang: str | None, moved: str | None = None, home: bool = False) -> str:
     """moved is where the other language is, for the old addresses with ?lang=. A home page also
-    opens in the language that this visitor chose with the language link. Nobody else is sent on."""
+    opens in the language that this visitor chose with the language link. Nobody else is sent on, and nobody who
+    comes from one of our pages: those links lead to the page in their own language."""
     theme_init = (
         "var q=p.get('theme');var s=localStorage.getItem('maktab_theme');"
         "var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:"
@@ -172,10 +173,11 @@ def head_script(fixed_lang: str | None, moved: str | None = None, home: bool = F
     )
     if fixed_lang:
         other = "en" if fixed_lang == "ar" else "ar"
-        chosen = f"||(!l&&localStorage.getItem('maktab_lang')==='{other}')" if home else ""
+        ours = f"/^https:\\/\\/({'|'.join(STANDALONE_SLUGS)})\\.hamzalabs\\.dev\\//.test(d)||d.indexOf(location.origin+'/')===0"
+        chosen = f"||(!l&&!({ours})&&localStorage.getItem('maktab_lang')==='{other}')" if home else ""
         # ?lang= stays in the address, so a choice does not send the visitor back. site.js removes it.
         go = (
-            f"var l=p.get('lang');if(l==='{other}'{chosen}){{var r=p.toString();"
+            f"var l=p.get('lang'),d=document.referrer;if(l==='{other}'{chosen}){{var r=p.toString();"
             f"location.replace('{moved}'+(r?'?'+r:'')+location.hash);}}"
         ) if moved else ""
         return f"<script>(function(){{try{{var p=new URLSearchParams(location.search);{go}{theme_init}}}catch(e){{}}}})();</script>"

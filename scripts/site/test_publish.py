@@ -98,8 +98,10 @@ class Case(unittest.TestCase):
 
 
 class Releases(Case):
+    seen: dict = {}
+
     def stays(self, reason: str):
-        data, problems, back = downloads.resolve(self.data)
+        data, problems, back, _ = downloads.resolve(self.data, self.seen)
         self.assertEqual(back, {})
         self.assertEqual(data["apps"]["Nosos"], self.data["apps"]["Nosos"])
         self.assertEqual(len(problems), 1, problems)
@@ -111,7 +113,7 @@ class Releases(Case):
         for repo in [*APPS, SETUP]:
             old = (self.data["apps"].get(repo) or self.data["setup"])["tag"]
             self.web.publish(repo, bump(old))
-        data, problems, _ = downloads.resolve(self.data)
+        data, problems, *_ = downloads.resolve(self.data)
         self.assertEqual(problems, [])
         self.assertTrue(downloads.valid(data))
         for repo, entry in [*data["apps"].items(), (SETUP, data["setup"])]:
@@ -194,7 +196,7 @@ class Releases(Case):
         return old
 
     def goes_back(self, tag: str) -> list[str]:
-        data, problems, back = downloads.resolve(self.data)
+        data, problems, back, _ = downloads.resolve(self.data, self.seen)
         self.assertEqual(data["apps"]["Nosos"]["tag"], tag)
         self.assertEqual(back, {"Nosos": self.tag})
         self.assertTrue(downloads.valid(data))
@@ -218,11 +220,57 @@ class Releases(Case):
         self.web.publish("Nosos", self.new)["assets"].remove(self.web.asset("Nosos", "macos"))
         self.assertRegex(self.goes_back(old)[0], "went back")
 
-    def test_release_without_its_files_goes_back(self):
+    def lose(self, listed: bool) -> str:
+        """The macOS file of the version on offer does not answer."""
+        url = self.data["apps"]["Nosos"]["files"]["macos"]["url"]
+        del self.web.sizes[url]
+        name = url.rsplit("/", 1)[-1]
+        if not listed:
+            release = self.web.history["Nosos"][self.tag]
+            release["assets"] = [a for a in release["assets"] if a["name"] != name]
+        return f"{self.tag} {name}"
+
+    def test_lost_file_goes_back_only_the_second_time(self):
         old = self.withdraw("prerelease")
         self.web.history["Nosos"][self.tag]["prerelease"] = False
-        del self.web.sizes[self.data["apps"]["Nosos"]["files"]["macos"]["url"]]
+        sighting = self.lose(listed=False)
+        self.stays("The next run goes back")
+        self.assertEqual(downloads.resolve(self.data).lost, {"Nosos": sighting})
+        for other in (sighting.replace("macos", "linux"), sighting.replace(self.tag, old, 1)):
+            self.seen = {"Nosos": other}  # Something else was gone then.
+            self.stays("The next run goes back")
+        self.seen = {"Nosos": sighting}
         self.assertEqual(self.goes_back(old), [])
+        self.assertEqual(downloads.resolve(self.data, self.seen).lost, {})
+
+    def test_dead_download_that_github_lists_changes_nothing(self):
+        for older_is_latest in (False, True):
+            with self.subTest(older_is_latest):
+                self.setUp()
+                if older_is_latest:
+                    self.web.publish("Nosos", bump(self.tag, -1))
+                self.seen = {"Nosos": self.lose(listed=True)}
+                self.stays("GitHub lists it" if older_is_latest else "does not answer: 404")
+                self.assertEqual(downloads.resolve(self.data, self.seen).lost, {})
+
+    def test_file_that_is_being_replaced(self):
+        self.web.publish("Nosos", bump(self.tag, -1))
+        self.web.back_to("Nosos", self.tag)
+        url = self.data["apps"]["Nosos"]["files"]["macos"]["url"]
+        size, assets = self.web.sizes[url], list(self.web.releases["Nosos"]["assets"])
+        self.lose(listed=False)
+        self.stays("has no")
+        self.seen = downloads.resolve(self.data).lost
+        self.assertTrue(self.seen)
+        # An error in between forgets nothing, and is not a second sighting.
+        self.web.down["api.github.com/repos/Hamza-Labs-Core/Nosos"] = 503
+        self.stays("503")
+        self.assertEqual(downloads.resolve(self.data, self.seen).lost, self.seen)
+        self.web.down.clear()
+        # The new file is there.
+        self.web.sizes[url], self.web.releases["Nosos"]["assets"] = size, assets
+        data, problems, back, lost = downloads.resolve(self.data, self.seen)
+        self.assertEqual((data["apps"]["Nosos"]["tag"], problems, back, lost), (self.tag, [], {}, {}))
 
     def test_an_error_is_not_a_withdrawal(self):
         for how in ("deleted", "prerelease"):
@@ -260,7 +308,7 @@ class Releases(Case):
 
     def test_github_is_down(self):
         self.web.down["github.com"] = 503
-        data, problems, _ = downloads.resolve(self.data)
+        data, problems, *_ = downloads.resolve(self.data)
         self.assertEqual(data, self.data)
         self.assertEqual(len(problems), 7)
 
@@ -477,6 +525,30 @@ class Sites(Case):
         self.forget(*committed)
         sites, problems, _ = publish.prepare()
         self.assertEqual((sites, problems, offered()), (list(publish.FOLDERS), [], (self.tag, self.tag)))
+
+    def test_lost_file_is_remembered_between_runs(self):
+        self.deploy(publish.prepare().sites)
+        before = bump(self.tag, -1)
+        self.web.publish("Nosos", before)
+        self.web.back_to("Nosos", self.tag)
+        self.new_guide("Nosos", before, lambda files: files)
+        name = self.data["apps"]["Nosos"]["files"]["macos"]["url"].rsplit("/", 1)[-1]
+        release = self.web.releases["Nosos"]
+        release["assets"] = [a for a in release["assets"] if a["name"] != name]
+        del self.web.sizes[self.data["apps"]["Nosos"]["files"]["macos"]["url"]]
+        sites, problems, _ = publish.prepare()
+        self.assertEqual((sites, len(problems)), (list(publish.FOLDERS), 1))
+        self.assertEqual(downloads.read()["apps"]["Nosos"]["tag"], self.tag)
+
+        # That publish stopped halfway, so the next run is the first one again.
+        self.deploy(sites[:3])
+        publish.prepare()
+        self.assertEqual(downloads.read()["apps"]["Nosos"]["tag"], self.tag)
+        self.deploy(sites)
+        sites, problems, _ = publish.prepare()
+        self.assertEqual(sites, list(publish.FOLDERS))
+        self.assertRegex(problems[0], f"^Nosos went back to {before}")
+        self.assertEqual((downloads.read()["apps"]["Nosos"]["tag"], guides.record()["nosos"]["ref"]), (before, before))
 
     def test_nothing_is_published_when_a_live_site_does_not_say_what_it_has(self):
         sites = publish.prepare().sites

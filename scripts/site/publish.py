@@ -9,7 +9,8 @@ also carries state.json: a digest of its files, the releases it offers, the comm
 its guides, and when each page last said something new, which is the date in the sitemap.
 A build starts from the newest of those, so it never goes back to an older version, also
 when GitHub does not answer. The exception is a release that was withdrawn on GitHub: the app goes back, and state.json remembers the withdrawn version so
-that the older values of the repository do not bring it back. A new release is used only
+that the older values of the repository do not bring it back. It also remembers a file that
+was gone from a release, because only the second run that sees it goes back. A new release is used only
 when it is complete and its guide is right. Otherwise the app keeps its version and its
 guide, and the run fails after the rest is published. When a live site does not say what
 it offers, nothing is published.
@@ -71,6 +72,8 @@ def live_state(site: str) -> dict | None:
         for slug, entry in state["guides"].items():
             right = right and slug in {a.lower() for a in APPS} and guide_version(entry)
             right = right and all(re.fullmatch(r"[0-9a-f]{40}", entry[k]) for k in ("commit", "tree"))
+        for repo, sighting in state.get("lost", {}).items():
+            right = right and repo in REPOS and version(sighting.split(" ")[0])
         # A site that was published before the sitemaps has no dates yet.
         for mark, date in state.get("pages", {}).values():
             right = right and re.fullmatch(r"[0-9a-f]{64}", mark) and datetime.date.fromisoformat(date)
@@ -174,8 +177,11 @@ class Result(NamedTuple):
 def prepare(everything: bool = False, hold: set[str] = frozenset()) -> Result:
     """Build every site."""
     live = {site: live_state(site) for site in FOLDERS}
-    base, records, gone = newest_known([s for s in live.values() if s])
-    data, problems, back = downloads.resolve(base)
+    states = [s for s in live.values() if s]
+    base, records, gone = newest_known(states)
+    # Only what every site has, so that a publish that stopped halfway does not count.
+    sights = [set(s.get("lost", {}).items()) for s in states]
+    data, problems, back, lost = downloads.resolve(base, dict(set.intersection(*sights)) if sights else {})
     problems += take_guides(data, records, base, back, hold)
     downloads.write(data)
     for repo, tag in back.items():
@@ -187,8 +193,8 @@ def prepare(everything: bool = False, hold: set[str] = frozenset()) -> Result:
     changed = []
     for site, state in live.items():
         dated = date_pages(site, state)
-        now = {"format": FORMAT, "digest": digest(site), "downloads": data, "guides": guides.record(), "withdrawn": withdrawn, "pages": dated}
-        if everything or not state or any(state[k] != now[k] for k in ("digest", "withdrawn")):
+        now = {"format": FORMAT, "digest": digest(site), "downloads": data, "guides": guides.record(), "withdrawn": withdrawn, "lost": lost, "pages": dated}
+        if everything or not state or any(state.get(k, {}) != now[k] for k in ("digest", "withdrawn", "lost")):
             changed.append(site)
         state_file(site).write_text(json.dumps(now, indent=1) + "\n", encoding="utf-8", newline="\n")
     return Result(changed, problems, [app for app in APPS if guides.record().get(app.lower()) != records.get(app.lower())])
