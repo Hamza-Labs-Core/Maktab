@@ -31,7 +31,9 @@ from nosos_fonts import NOSOS, fetch  # noqa: E402
 APPS = ["Nosos", "Jadawel", "Shara2e7", "Wathaeq", "Rosoom"]
 OWNER = "https://github.com/Hamza-Labs-Core/"
 PIN = re.compile(r'(git = "' + re.escape(OWNER) + r'(\w+)"[^\n}]*?rev = ")([0-9a-f]{40})(")')
-KIT = re.compile(r'(git = "' + re.escape(OWNER) + r'Maktab-Kit"[^\n}]*?rev = ")([0-9a-f]{40})(")')
+KIT_NAME = "maktab-kit"
+KIT = re.compile(r'(git = "' + re.escape(OWNER) + r'Maktab-Kit"[^\n}]*?)\b((?:tag|rev) = "[^"\n]+")')
+CRATE = re.compile(r'^([\w-]+) = \{[^\n}]*git = "' + re.escape(OWNER) + r'(\w+)"', re.MULTILINE)
 # The checksums of the fonts that the web takes from Nosos.
 PACK = "workers/edge-gateway/scripts/build-pack.ts"
 FACE = re.compile(r'(file: "([^"]+)"[^}]*?sha256: ")([0-9a-f]{64})(")')
@@ -89,19 +91,74 @@ def font_sums(commit: str) -> dict[str, str]:
     return sums
 
 
+def read_manifest(app: str, path: str, commit: str) -> dict:
+    return tomllib.loads(base64.b64decode(api(app, f"contents/{path}?ref={commit}")["content"]).decode())
+
+
+def source(app: str, commit: str, kit: object) -> str:
+    """How a manifest names Maktab Kit: `tag = "v0.9.42"`, or a commit as `rev`. For Cargo a tag
+    and its commit are two sources, so it has to be written in the same way everywhere."""
+    names = {key: kit[key] for key in ("tag", "rev", "branch") if key in kit} if isinstance(kit, dict) else {}
+    if len(names) != 1 or "branch" in names or not re.fullmatch(r"[\w.-]+", str(*names.values())):
+        raise Problem(f"{app} {commit[:8]} names no tag or commit of Maktab Kit")
+    return "".join(f'{key} = "{value}"' for key, value in names.items())
+
+
 def kit_of(commit: str) -> str:
-    """The commit of Maktab Kit that Nosos uses, or nothing if it uses none."""
+    """How Nosos names the Maktab Kit that it uses, or nothing if it uses none."""
     try:
-        manifest = tomllib.loads(base64.b64decode(api("Nosos", f"contents/Cargo.toml?ref={commit}")["content"]).decode())
-        kit = manifest.get("workspace", {}).get("dependencies", {}).get("maktab-kit") or manifest.get("dependencies", {}).get("maktab-kit")
-        if not kit:
-            return ""
-        found = api("Maktab-Kit", f"commits/{kit.get('rev') or kit['tag']}")["sha"]
+        manifest = read_manifest("Nosos", "Cargo.toml", commit)
+        kit = manifest.get("workspace", {}).get("dependencies", {}).get(KIT_NAME) or manifest.get("dependencies", {}).get(KIT_NAME)
     except (AttributeError, KeyError, TypeError, ValueError) as e:
         raise Problem(f"unexpected answer about the Maktab Kit of Nosos {commit[:8]}: {e}") from e
-    if not re.fullmatch("[0-9a-f]{40}", found):
-        raise Problem(f"Nosos {commit[:8]} names no commit of Maktab Kit")
-    return found
+    return source("Nosos", commit, kit) if kit else ""
+
+
+def kits_in_web(app: str, commit: str, crates: set[str]) -> set[str]:
+    """How an app names Maktab Kit in the crates that the web uses, and in those that they use.
+    What only its desktop window uses does not come to the web."""
+    try:
+        tree = api(app, f"git/trees/{commit}?recursive=1")
+        if tree.get("truncated"):
+            raise Problem(f"{app} {commit[:8]} has too many files to look for Maktab Kit")
+        paths = [file["path"] for file in tree["tree"] if file["path"].split("/")[-1] == "Cargo.toml"]
+        found = {path: read_manifest(app, path, commit) for path in paths}
+        shared = found.get("Cargo.toml", {}).get("workspace", {}).get("dependencies", {})
+        packages = {manifest["package"]["name"]: manifest for manifest in found.values() if "package" in manifest}
+        if gone := sorted(crates - set(packages)):
+            raise Problem(f"{app} {commit[:8]} has no {', '.join(gone)}, which the web uses")
+        kits, seen, todo = set(), set(), list(crates)
+        while todo:
+            name = todo.pop()
+            if name in seen or name not in packages:
+                continue
+            seen.add(name)
+            manifest = packages[name]
+            for part in [manifest, *manifest.get("target", {}).values()]:
+                for key, value in {**part.get("build-dependencies", {}), **part.get("dependencies", {})}.items():
+                    if isinstance(value, dict) and value.get("workspace"):
+                        value = shared[key]
+                    name = value.get("package", key) if isinstance(value, dict) else key
+                    if name == KIT_NAME:
+                        kits.add(source(app, commit, value))
+                    todo.append(name)
+        return kits
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+        raise Problem(f"unexpected answer about the Maktab Kit of {app} {commit[:8]}: {e}") from e
+
+
+def check_kits(app: str, texts: list[str]) -> None:
+    """Cargo allows only one Maktab Kit in a build. `texts` are the manifests after the move."""
+    kits = {"the web itself": {names for text in texts for _, names in KIT.findall(text)}}
+    for other, commit in pins(texts).items():
+        crates = {name for text in texts for name, owner in CRATE.findall(text) if owner == other}
+        kits[f"{other} {commit[:8]}"] = kits_in_web(other, commit, crates)
+    if len(set().union(*kits.values())) > 1:
+        users = ", ".join(f"{user}: {' and '.join(sorted(names))}" for user, names in kits.items() if names)
+        raise Problem(
+            f"{app} cannot move alone. Cargo allows only one Maktab Kit, and there would be several ({users}). Once these "
+            "apps have releases with the same Maktab Kit, move them by hand in one pull request"
+        )
 
 
 def move(app: str, commit: str, sums: dict[str, str], kit: str) -> None:
@@ -131,10 +188,11 @@ def move(app: str, commit: str, sums: dict[str, str], kit: str) -> None:
                 continue
             if not kit:
                 raise Problem(f"Nosos {commit[:8]} names no Maktab Kit, but {path.relative_to(ROOT).as_posix()} uses it")
-            moved, count = KIT.subn(rf"\g<1>{kit}\g<3>", text.decode())
+            moved, count = KIT.subn(lambda line: line[1] + kit, text.decode())
             if count != wanted:
-                raise Problem(f"{path.relative_to(ROOT).as_posix()} names Maktab Kit without a commit, so it cannot move")
+                raise Problem(f"{path.relative_to(ROOT).as_posix()} names Maktab Kit without a tag or commit, so it cannot move")
             texts[path] = moved.encode()
+    check_kits(app, [(texts.get(path) or path.read_bytes()).decode() for path in manifests()])
     for path, text in texts.items():
         path.write_bytes(text)
 
@@ -360,7 +418,7 @@ def update(app: str, at_once: bool = False) -> None:
     )
     if app == "Nosos":
         body += (
-            f"\n\nThe checksums of the fonts in `{PACK}` and the commit of Maktab Kit, where the web uses it, are those "
+            f"\n\nThe checksums of the fonts in `{PACK}` and the tag of Maktab Kit, where the web uses it, are those "
             "of this Nosos release. A font that is new in Nosos has to be added by hand."
         )
     if open_ones := pull_requests(branch, "open"):

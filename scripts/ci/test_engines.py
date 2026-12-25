@@ -52,6 +52,8 @@ class Updates(unittest.TestCase):
         self.commit(self.origin, "start", "person@example.com")
         subprocess.run(["git", "clone", "--quiet", self.origin, self.root], check=True)
         self.releases = {app: ("v0.1.1", PINNED[app]) for app in APPS}
+        # The Maktab Kit that an app brings to the web, by app and commit.
+        self.in_web, self.kind = {}, "tag"
         self.prs, self.started, self.may_open, self.runs, self.later = [], [], True, True, 0
         real = engines.run
         for name, value in dict(
@@ -67,6 +69,7 @@ class Updates(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
+    # The Maktab Kit that Nosos names. The other apps name an old one, for their desktop only.
     KITS = {NEW: "v0.9.42", NEWER: "v0.9.43"}
 
     def fetch(self, source: str, commit: str, folder: Path) -> None:
@@ -79,11 +82,21 @@ class Updates(unittest.TestCase):
         (fonts / "Other.ttf").write_text("not used by the web")
 
     def api(self, app: str, path: str) -> dict:
-        if app == "Maktab-Kit":
-            return {"sha": hashlib.sha1(path.removeprefix("commits/").encode()).hexdigest()}
-        self.assertEqual(app, "Nosos")
-        kit = self.KITS.get(path.split("?ref=")[1])
-        text = f'[workspace.dependencies]\nmaktab-kit={{git="{OWNER}Maktab-Kit",tag = "{kit}"}}\n' if kit else "[workspace]\n"
+        """The manifests of an app. Its web crates are core and render, and core uses text."""
+        if path.startswith("git/trees/"):
+            return {"tree": [{"path": f"{folder}Cargo.toml"} for folder in ("", "core/", "render/", "text/", "slint/")]}
+        file, commit = path.removeprefix("contents/").split("?ref=")
+        in_web = self.in_web.get((app, commit))
+        kit = in_web or (self.KITS.get(commit) if app == "Nosos" else "v0.7.0")
+        part = file.removesuffix("Cargo.toml").strip("/")
+        uses = {"core": "{0}-text.workspace = true", "render": '{0}-core = {{ path = "../core" }}', "slint": "maktab-kit.workspace = true",
+                "text": "maktab-kit = {{ workspace = true, features = [] }}" if in_web else ""}
+        if part:
+            text = f'[package]\nname = "{app.lower()}-{part}"\n[dependencies]\n{uses[part].format(app.lower())}\n'
+        else:
+            text = f'[workspace.dependencies]\n{app.lower()}-text = {{ path = "text" }}\n'
+            if kit:
+                text += f'maktab-kit={{git="{OWNER}Maktab-Kit",{self.kind} = "{kit}"}}\n'
         return {"content": base64.b64encode(text.encode()).decode()}
 
     def git(self, where: Path, *command: str) -> str:
@@ -412,7 +425,7 @@ class Updates(unittest.TestCase):
         guides.write_text(f'{{"ref": "v0.1.1", "commit": "{NOSOS}"}}\n', encoding="utf-8")
         if kit:
             with (self.origin / "Cargo.toml").open("a", encoding="utf-8") as file:
-                file.write(f'# The rules for keys.\nmaktab-kit = {{ git = "{OWNER}Maktab-Kit", rev = "{kit}", features = ["caret"] }}\n')
+                file.write(f'# The rules for keys.\nmaktab-kit = {{ git = "{OWNER}Maktab-Kit", tag = "{kit}", features = ["caret"] }}\n')
         self.commit(self.origin, "files", "person@example.com")
         self.git(self.root, "fetch", "--quiet", "origin")
         self.git(self.root, "checkout", "--quiet", "--detach", "origin/main")
@@ -437,17 +450,59 @@ class Updates(unittest.TestCase):
         self.assertEqual(changed, ["Cargo.toml", "fetch.sh", PACK])
         self.assertNotIn("maktab-kit", self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
 
-    def test_maktab_kit_moves_to_the_commit_that_nosos_uses(self):
-        self.nosos_files(kit="e" * 40)
+    def test_maktab_kit_moves_to_the_tag_that_nosos_uses(self):
+        self.nosos_files(kit="v0.9.41")
         for release in [("v0.1.2", NEW), ("v0.1.3", NEWER)]:
             self.releases["Nosos"] = release
             self.update("Nosos")
-            wanted = hashlib.sha1(self.KITS[release[1]].encode()).hexdigest()
-            self.assertIn(f'Maktab-Kit", rev = "{wanted}", features', self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
+            self.assertIn(f'Maktab-Kit", tag = "{self.KITS[release[1]]}", features', self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
         # No other app moves it.
         self.releases["Jadawel"] = ("v0.1.2", NEW)
         self.update()
-        self.assertIn("e" * 40, self.git(self.origin, "show", f"{self.BRANCH}:Cargo.toml"))
+        self.assertIn('tag = "v0.9.41"', self.git(self.origin, "show", f"{self.BRANCH}:Cargo.toml"))
+
+    def test_maktab_kit_is_named_as_nosos_names_it(self):
+        """For Cargo, a tag and its commit are two different sources."""
+        self.nosos_files(kit="v0.9.41")
+        self.kind = "rev"
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.update("Nosos")
+        self.assertIn('Maktab-Kit", rev = "v0.9.42", features', self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
+
+    def test_a_maktab_kit_from_a_branch_moves_nothing(self):
+        self.nosos_files(kit="v0.9.41")
+        self.kind = "branch"
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.refuses("Nosos bbbbbbbb names no tag or commit of Maktab Kit")
+
+    def test_nosos_waits_while_another_engine_has_an_older_maktab_kit(self):
+        self.nosos_files(kit="v0.9.41")
+        shara = PINNED["Shara2e7"]
+        self.in_web["Shara2e7", shara] = "v0.9.41"
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.refuses(rf'Nosos cannot move alone.*the web itself: tag = "v0\.9\.42", Shara2e7 {shara[:8]}: tag = "v0\.9\.41"')
+        # A person moved Shara2e7 on main, with the same Maktab Kit.
+        self.in_web["Shara2e7", NEW] = "v0.9.42"
+        self.on_main("Cargo.toml", lambda text: text.replace(shara, NEW))
+        self.update("Nosos")
+        self.assertEqual(self.pinned("automation/engine-nosos")["Nosos"], NEW)
+
+    def test_another_engine_waits_for_nosos_with_a_newer_maktab_kit(self):
+        self.nosos_files(kit="v0.9.42")
+        self.in_web |= {("Shara2e7", PINNED["Shara2e7"]): "v0.9.42", ("Shara2e7", NEW): "v0.9.42", ("Shara2e7", NEWER): "v0.9.43"}
+        self.releases["Shara2e7"] = ("v0.1.2", NEW)
+        self.update("Shara2e7")
+        self.assertEqual(self.pinned("automation/engine-shara2e7")["Shara2e7"], NEW)
+        self.releases["Shara2e7"] = ("v0.1.3", NEWER)
+        with self.assertRaisesRegex(Problem, r'Shara2e7 cannot move alone.*tag = "v0\.9\.42".*tag = "v0\.9\.43"'):
+            self.update("Shara2e7")
+        self.assertEqual(self.pinned("automation/engine-shara2e7")["Shara2e7"], NEW)
+
+    def test_an_engine_without_a_crate_of_the_web_moves_nothing(self):
+        self.nosos_files()
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.on_main("Cargo.toml", lambda text: text.replace("nosos-render =", "nosos-gone ="))
+        self.refuses("has no nosos-gone, which the web uses")
 
     def refuses(self, why: str) -> None:
         """Nosos cannot move, says why, and leaves everything as it was."""
@@ -489,26 +544,25 @@ class Updates(unittest.TestCase):
         self.refuses("names a font without a checksum")
 
     def test_a_nosos_without_maktab_kit_moves_nothing_where_the_web_uses_it(self):
-        self.nosos_files(kit="e" * 40)
+        self.nosos_files(kit="v0.9.41")
         self.releases["Nosos"] = ("v0.1.4", NEWEST)
         self.refuses(r"names no Maktab Kit, but Cargo\.toml uses it")
 
-    def test_a_maktab_kit_without_a_commit_moves_nothing(self):
-        self.nosos_files(kit="e" * 40)
+    def test_a_maktab_kit_without_a_tag_moves_nothing(self):
+        self.nosos_files(kit="v0.9.41")
         self.releases["Nosos"] = ("v0.1.2", NEW)
-        self.on_main("Cargo.toml", lambda text: text.replace(f'rev = "{"e" * 40}"', 'tag = "v0.9.41"'))
-        self.refuses("names Maktab Kit without a commit")
+        self.on_main("Cargo.toml", lambda text: text.replace('tag = "v0.9.41"', 'branch = "main"'))
+        self.refuses("names Maktab Kit without a tag or commit")
 
     def test_the_same_maktab_kit_as_before_is_no_error(self):
-        kit = hashlib.sha1(self.KITS[NEW].encode()).hexdigest()
-        self.nosos_files(kit=kit)
+        self.nosos_files(kit=self.KITS[NEW])
         self.releases["Nosos"] = ("v0.1.2", NEW)
         self.update("Nosos")
         self.assertEqual(self.pinned("automation/engine-nosos")["Nosos"], NEW)
-        self.assertIn(kit, self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
+        self.assertIn(self.KITS[NEW], self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
 
     def test_another_app_moves_after_nosos_could_not(self):
-        self.nosos_files(kit="e" * 40)
+        self.nosos_files(kit="v0.9.41")
         self.releases |= {"Nosos": ("v0.1.4", NEWEST), "Jadawel": ("v0.1.2", NEW)}
         self.refuses("names no Maktab Kit")
         self.update()
