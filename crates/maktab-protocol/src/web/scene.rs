@@ -2386,6 +2386,7 @@ mod tests {
     fn the_looks_of_a_diagram_arrive_and_equal_ones_take_one_byte() {
         let look = DiagramLook {
             color: [1, 2, 3],
+            auto_color: true,
             fill: Some([4, 5, 6]),
             outline: Some([7, 8, 9]),
             width: 150,
@@ -2457,8 +2458,8 @@ mod tests {
         }
         let one = size(reply([look, look, look])) - size(reply([plain; 3]));
         let two = size(reply([look, look, line])) - size(reply([look; 3]));
-        // Two colours that may be missing, one that may not, a number and two marks.
-        assert_eq!((one, two), (3 + 4 + 4 + 4 + 2, 3 + 1 + 4 + 4 + 2));
+        // Two colours that may be missing, one that may not, a number and three marks.
+        assert_eq!((one, two), (3 + 4 + 4 + 4 + 3, 3 + 1 + 4 + 4 + 3));
     }
 
     fn roundtrip_reply(body: Reply) -> Reply {

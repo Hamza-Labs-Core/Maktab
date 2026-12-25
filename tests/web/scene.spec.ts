@@ -1562,6 +1562,47 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  test(name + " text without its own color on a dark page is Automatic until a color is chosen, black too", async t => {
+    const { page, errors, load } = await openPorts(t);
+    await closeDoc(page);
+    const dark = portsDrawio.toString("utf8").replace("<mxGraphModel ", '<mxGraphModel background="#1C1F24" ');
+    await load(Buffer.from(dark));
+    const state = page.locator("#shapeTextColorState");
+    const says = (words: string) => page.waitForFunction(words =>
+      document.getElementById("shapeTextColorState")?.textContent === words, words);
+    for (const lang of ["ar", "en"] as const) {
+      if (await page.evaluate(() => document.documentElement.lang) !== lang) {
+        await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+      }
+      await page.locator(`html[lang="${lang}"]`).waitFor();
+      await says(WORDS[lang]!.shapeColorAuto!);
+      assert.ok(await state.isVisible());
+    }
+    const auto = WORDS.en!.shapeColorAuto!;
+    // A list of colors says nothing when the color it had is chosen, so it cannot have black.
+    assert.notEqual(await page.locator("#shapeTextColor").inputValue(), "#000000");
+    const was = await diagramRev(page);
+    await paint(page, "shapeTextColor", "#000000");
+    await says("");
+    await holds(page, "shapeTextColor", "#000000");
+    await isDiagramRev(page, was + 1);
+    await page.locator("#rosoomUndo:enabled").click();
+    await says(auto);
+    await isDiagramRev(page, was + 2);
+    await page.locator("#rosoomRedo:enabled").click();
+    await says("");
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    const saved = await readDownload(file);
+    assert.equal(saved.toString("utf8").split("fontColor=#000000").length, 2);
+    await closeDoc(page);
+    await load(saved);
+    await holds(page, "shapeTextColor", "#000000");
+    await says("");
+    await page.locator(SCENE.list).nth(1).click();
+    await says(auto);
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " a shape of a diagram gets its look while its text is typed or composed, and is moved right after", async t => {
     const { page, errors } = await openPorts(t);
     await page.evaluate(() => {

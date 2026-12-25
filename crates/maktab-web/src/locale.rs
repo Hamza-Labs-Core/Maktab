@@ -506,6 +506,7 @@ pub struct Texts {
     pub shape_italic_note: String,
     pub shape_mixed: String,
     pub shape_none: String,
+    pub shape_color_auto: String,
     pub shape_font_mixed_note: String,
     pub shape_fill_picture: String,
     pub shape_fill_gradient: String,

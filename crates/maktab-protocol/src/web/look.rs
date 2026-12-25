@@ -94,13 +94,16 @@ pub enum LookChange {
 pub struct DiagramLook {
     /// Of the text. Black for a connector: the colour of its label is not told.
     pub color: Rgb,
+    /// The text has no colour of its own. It is black, or white where the page is dark, so
+    /// `color` does not tell how it looks.
+    pub auto_color: bool,
     pub fill: Option<Rgb>,
     /// The outline of a shape, or the line of a connector. `None`: it is not drawn.
     pub outline: Option<Rgb>,
     /// In hundredths of the unit draw.io shows, also while there is no outline.
     pub width: u32,
     pub dashed: bool,
-    /// It is locked, or its layer is.
+    /// It cannot be changed: it, its layer or what it is in is locked or hidden.
     pub locked: bool,
 }
 
@@ -108,7 +111,10 @@ impl DiagramLook {
     /// How it looks after `change`.
     pub fn with(mut self, change: &LookChange) -> Self {
         match change {
-            LookChange::Color(color) => self.color = *color,
+            LookChange::Color(color) => {
+                self.color = *color;
+                self.auto_color = false;
+            }
             LookChange::Fill(color) => self.fill = *color,
             LookChange::Outline(color) => {
                 self.outline = *color;
@@ -140,6 +146,7 @@ impl DiagramLook {
 
     pub(crate) fn write(&self, w: &mut Writer) {
         write_rgb(w, self.color);
+        w.bool(self.auto_color);
         write_option(w, self.fill, write_rgb);
         write_option(w, self.outline, write_rgb);
         w.u32(self.width);
@@ -150,6 +157,7 @@ impl DiagramLook {
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
         Ok(Self {
             color: read_rgb(r)?,
+            auto_color: r.bool()?,
             fill: read_option(r, read_rgb)?,
             outline: read_option(r, read_rgb)?,
             width: r.u32()?,

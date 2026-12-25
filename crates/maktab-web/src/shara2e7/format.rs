@@ -99,6 +99,8 @@ impl Field {
     /// What the control holds for `look`, the look of an object in a diagram.
     pub fn diagram_value(self, look: &DiagramLook) -> String {
         match self {
+            // Not quite black: a list of colours tells only of another one than it had.
+            Self::Color if look.auto_color => hex(NO_COLOR),
             Self::Color => hex(look.color),
             Self::Fill => hex(look.fill.unwrap_or(NO_FILL)),
             Self::Outline => hex(look.outline.unwrap_or(NEW_OUTLINE)),
@@ -343,6 +345,16 @@ mod tests {
             let change = field.change(value).expect("a value of its own");
             assert_eq!(look.with(&change), look, "{field:?}");
         }
+        // Text without a colour of its own is not black, so black is a change.
+        let auto = DiagramLook {
+            color: [0; 3],
+            auto_color: true,
+            ..look
+        };
+        assert_ne!(Field::Color.diagram_value(&auto), "#000000");
+        let black = auto.with(&LookChange::Color([0; 3]));
+        assert_ne!(black, auto);
+        assert_eq!(Field::Color.diagram_value(&black), "#000000");
         let fields = |kind, look| Field::DIAGRAM.map(|field| field.is_for(kind, look));
         assert_eq!(fields(Some(Ellipse), &look), [true; 4]);
         assert_eq!(fields(Some(TextBox), &look), [true, false, false, false]);

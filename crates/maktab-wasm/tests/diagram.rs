@@ -1054,6 +1054,62 @@ fn a_look_in_a_diagram_is_one_step_and_is_saved() {
     assert_eq!((bare.outline, bare.width), (None, 425));
 }
 
+/// Text without a colour of its own is black on a light page and white on a dark one. Black
+/// that somebody chose is another thing, and is in the file.
+#[test]
+fn black_is_a_choice_for_text_without_a_colour_of_its_own() {
+    let export = |h: &mut RosoomHarness| {
+        let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
+        let Payload::Bytes(saved) = saved else {
+            panic!("expected drawio bytes");
+        };
+        saved
+    };
+    let open = |bytes: &[u8]| {
+        let mut h = RosoomHarness::ready();
+        assert!(matches!(open_bytes(&mut h, bytes), Reply::Opened(_)));
+        h
+    };
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let light = String::from_utf8(ports()).unwrap();
+    let dark = light.replace("<mxGraphModel ", r##"<mxGraphModel background="#1C1F24" "##);
+    assert_ne!(light, dark);
+    for xml in [light, dark] {
+        let mut h = open(xml.as_bytes());
+        let auto = |h: &mut RosoomHarness| {
+            let (looks, _) = looks(h);
+            [looks[0].auto_color, looks[1].auto_color]
+        };
+        assert_eq!(auto(&mut h), [true, true]);
+        let node = SceneTarget::Node {
+            page: 0,
+            node: h.inspect().pages[0].nodes[0].id,
+        };
+        let black = || SceneOp::Format {
+            target: node,
+            change: LookChange::Color([0; 3]),
+        };
+        let on = fingerprint(h.apply(1, black()));
+        assert_eq!(auto(&mut h), [false, true]);
+        let saved = export(&mut h);
+        let text = std::str::from_utf8(&saved).unwrap();
+        assert_eq!(text.matches("fontColor=#000000").count(), 1, "{text}");
+        assert_eq!(auto(&mut open(&saved)), [false, true]);
+        // Black once more is no step, so one Undo takes the choice back.
+        assert_eq!(fingerprint(h.apply(2, black())), on);
+        assert_ne!(fingerprint(h.apply(3, SceneOp::Undo)), on);
+        assert_eq!(auto(&mut h), [true, true]);
+        let text = export(&mut h);
+        assert!(!String::from_utf8(text)
+            .unwrap()
+            .contains("fontColor=#000000"));
+        assert_eq!(fingerprint(h.apply(4, SceneOp::Redo)), on);
+    }
+}
+
 #[test]
 fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
     let refused = |h: &mut RosoomHarness, target, change: LookChange, wanted| {
@@ -1100,6 +1156,56 @@ fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
         node: u64::MAX,
     };
     refused(&mut h, gone, LookChange::Fill(None), WebErrorCode::Conflict);
+
+    // In something that is locked or hidden. Nothing says so on the shape itself.
+    for (style, attribute) in [("locked=1;", ""), ("", r#"visible="0""#)] {
+        let shape = |id: &str, parent: &str, style: &str, attribute: &str| {
+            format!(
+                r#"<mxCell id="{id}" value="{id}" style="html=0;{style}" vertex="1" parent="{parent}" {attribute}><mxGeometry x="20" y="40" width="80" height="40" as="geometry"/></mxCell>"#
+            )
+        };
+        let line = r#"<mxCell id="line" edge="1" parent="box"><mxGeometry relative="1" as="geometry"><mxPoint x="10" y="10" as="sourcePoint"/><mxPoint x="90" y="10" as="targetPoint"/></mxGeometry></mxCell>"#;
+        let cells = [
+            shape("box", "1", &format!("swimlane;{style}"), attribute),
+            shape("inside", "box", "", ""),
+            line.to_owned(),
+            shape("free", "1", "", ""),
+        ];
+        let mut h = RosoomHarness::ready();
+        let xml = model(&cells.concat());
+        assert!(matches!(
+            open_bytes(&mut h, xml.as_bytes()),
+            Reply::Opened(_)
+        ));
+        let page = h.inspect().pages.remove(0);
+        let named = |label: &str| {
+            page.nodes
+                .iter()
+                .find(|n| n.label == label)
+                .expect("a shape")
+        };
+        assert!(!named("free").look.locked);
+        let inside = named("inside");
+        assert!(
+            inside.look.locked && page.edges[0].look.locked,
+            "{style}{attribute}"
+        );
+        let node = SceneTarget::Node {
+            page: 0,
+            node: inside.id,
+        };
+        let edge = SceneTarget::Edge {
+            page: 0,
+            edge: page.edges[0].id,
+        };
+        for (target, change) in [
+            (node, LookChange::Fill(Some([1; 3]))),
+            (node, LookChange::Color([0; 3])),
+            (edge, LookChange::Outline(Some([1; 3]))),
+        ] {
+            refused(&mut h, target, change, WebErrorCode::Permission);
+        }
+    }
 
     // On a locked layer.
     let xml = String::from_utf8(ports()).unwrap();

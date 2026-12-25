@@ -7,7 +7,7 @@ use crate::rosoom::{from_node_kind, map_rosoom_err};
 use maktab_protocol::web::look::{DiagramLook, LookChange, Rgb, NEW_LINE_WIDTH};
 use maktab_protocol::web::scene::{DiagramNodeKind, SceneTarget};
 use maktab_protocol::web::WebErrorCode;
-use rosoom_core::edit::{DiagramEdge, DiagramNode, DiagramPage, DiagramSession};
+use rosoom_core::edit::{DiagramEdge, DiagramNode, DiagramSession};
 use rosoom_core::Color;
 
 const PLAIN: Color = [0, 0, 0, 255];
@@ -39,32 +39,31 @@ fn unit(width: u32) -> f32 {
     width as f32 / 100.0
 }
 
-fn is_locked(page: &DiagramPage, layer: usize) -> bool {
-    !page.layers.get(layer).is_some_and(|layer| layer.editable())
-}
-
-pub(crate) fn of_node(page: &DiagramPage, node: &DiagramNode) -> DiagramLook {
+/// `open`: neither it, its layer nor what it is in is locked or hidden.
+pub(crate) fn of_node(node: &DiagramNode, open: bool) -> DiagramLook {
     // The engine draws neither for a text box.
     let has_shape = from_node_kind(node.kind) != DiagramNodeKind::TextBox;
     DiagramLook {
         color: rgb(node.text_color),
+        auto_color: node.plain_ink(),
         fill: node.fill.filter(|fill| has_shape && fill[3] > 0).map(rgb),
         outline: drawn(node.stroke, node.stroke_width).filter(|_| has_shape),
         width: hundredths(node.stroke_width),
         dashed: false,
-        locked: node.locked || is_locked(page, node.layer),
+        locked: !open,
     }
 }
 
-pub(crate) fn of_edge(page: &DiagramPage, edge: &DiagramEdge) -> DiagramLook {
+pub(crate) fn of_edge(edge: &DiagramEdge, open: bool) -> DiagramLook {
     let line = &edge.stroke;
     DiagramLook {
         color: [0; 3],
+        auto_color: false,
         fill: None,
         outline: drawn(line.color, line.width),
         width: hundredths(line.width),
         dashed: !line.dash.is_empty(),
-        locked: edge.locked || is_locked(page, edge.layer),
+        locked: !open,
     }
 }
 
@@ -99,7 +98,9 @@ pub(crate) fn format(
             let node = page.nodes.iter().find(|node| node.id == id);
             let node = node.ok_or(WebErrorCode::Conflict)?;
             let kind = Some(from_node_kind(node.kind));
-            if !is_new(of_node(page, node), kind, change)? {
+            let mut open = vec![id];
+            page.retain_open(&mut open);
+            if !is_new(of_node(node, !open.is_empty()), kind, change)? {
                 return Ok(());
             }
             let (ink, fill, line) = (node.text_color, node.fill, node.stroke);
@@ -130,7 +131,8 @@ pub(crate) fn format(
             let page = session.pages().get(at).ok_or(WebErrorCode::Conflict)?;
             let edge = page.edges.iter().find(|edge| edge.id == id);
             let edge = edge.ok_or(WebErrorCode::Conflict)?;
-            if !is_new(of_edge(page, edge), None, change)? {
+            let open = page.open_lines().contains(&id);
+            if !is_new(of_edge(edge, open), None, change)? {
                 return Ok(());
             }
             let (color, width) = (edge.stroke.color, edge.stroke.width);
@@ -164,6 +166,7 @@ pub(crate) fn hash_node(buf: &mut Vec<u8>, node: &DiagramNode) {
     buf.extend_from_slice(&node.stroke);
     buf.extend_from_slice(&node.stroke_width.to_bits().to_le_bytes());
     buf.extend_from_slice(&node.text_color);
+    buf.push(u8::from(node.plain_ink()));
 }
 
 pub(crate) fn hash_edge(buf: &mut Vec<u8>, edge: &DiagramEdge) {

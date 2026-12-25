@@ -532,13 +532,14 @@ pub(crate) fn sync_diagram(d: &Document, st: &RosoomEditorState, s: &LocaleStrin
         let on = can_edit && selected.is_some_and(|(kind, look)| field.is_for(kind, &look));
         set_flag(&el, "disabled", !on && !typing);
         if let Some(state) = by_id(&format!("{}State", field.id())) {
-            let none = selected.is_some_and(|(_, look)| match field {
-                Field::Fill => look.fill.is_none(),
-                Field::Outline => look.outline.is_none(),
-                _ => false,
-            });
-            set_text(&state, if none { &s.shape_none } else { "" });
-            set_flag(&el, "data-unset", none);
+            let words: &str = match (field, selected.map(|(_, look)| look)) {
+                (Field::Color, Some(look)) if look.auto_color => &s.shape_color_auto,
+                (Field::Fill, Some(look)) if look.fill.is_none() => &s.shape_none,
+                (Field::Outline, Some(look)) if look.outline.is_none() => &s.shape_none,
+                _ => "",
+            };
+            set_text(&state, words);
+            set_flag(&el, "data-unset", !words.is_empty());
         }
         if !typing {
             let value = selected.map(|(_, look)| field.diagram_value(&look));
