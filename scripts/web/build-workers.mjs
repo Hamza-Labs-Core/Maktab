@@ -15,10 +15,12 @@ const out = process.argv[2];
 if (!out) throw Error("Expected an output directory");
 mkdirSync(out, { recursive: true });
 const run = (command, args) => execFileSync(command, args, { stdio: "inherit" });
-// Whoever types in a document waits for its page to be drawn at every letter. What draws
-// letters is built for speed, not for size as everything else is.
+// Whoever types in a document waits for its page to be drawn at every letter, and whoever drags
+// in a diagram at every step. What draws them is built for speed, not for size as everything
+// else is.
 const FAST = {
   nosos: ["nosos-render", "nosos-text", "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser"],
+  rosoom: ["rosoom-render", "nosos-text", "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser"],
 };
 const wasm = "target/wasm32-unknown-unknown/wasm-release/maktab-wasm.wasm";
 
