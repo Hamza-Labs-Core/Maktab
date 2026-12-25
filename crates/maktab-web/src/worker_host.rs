@@ -48,8 +48,8 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
-    Event, FontFace, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, ResizeObserver,
-    Worker, WorkerOptions, WorkerType,
+    Event, FontFace, HtmlCanvasElement, ImageBitmap, MediaQueryList, MessageEvent, MessagePort,
+    ResizeObserver, Worker, WorkerOptions, WorkerType,
 };
 use zeroize::Zeroize;
 
@@ -344,6 +344,10 @@ struct Inner {
     pdf_drawn: bool,
     /// Canvas pixels for each CSS pixel, as the canvas was last measured.
     canvas_ratio: Option<f64>,
+    /// Pixels of the screen for each CSS pixel, as they were then.
+    screen_ratio: Option<f64>,
+    /// Tells when the screen has another number of them.
+    screen_query: Option<MediaQueryList>,
     /// The most pixels for a diagram that rests. Less once the browser refused so many.
     most_sharp: u32,
     pdf_cache_rev: Option<u32>,
@@ -692,6 +696,8 @@ impl EngineHost {
             pdf_canvas: None,
             pdf_drawn: false,
             canvas_ratio: None,
+            screen_ratio: None,
+            screen_query: None,
             most_sharp: compositor::MAX_SHARP_PX,
             pdf_cache_rev: None,
             last_view: EngineView::default(),
@@ -716,6 +722,10 @@ impl EngineHost {
             let visible = web_sys::window()
                 .and_then(|window| window.document())
                 .is_none_or(|document| !document.hidden());
+            if visible && host.is_on_another_screen() {
+                // Before it draws, or it would draw twice.
+                host.measure();
+            }
             let actions = host.with_supervisor(|supervisor| supervisor.set_visible(visible));
             host.run(actions, None);
             if !visible {
@@ -758,13 +768,17 @@ impl EngineHost {
             return;
         };
         let query = format!("(resolution: {}dppx)", window.device_pixel_ratio());
-        let Ok(Some(query)) = window.match_media(&query) else {
+        let query = window.match_media(&query).ok().flatten();
+        let before = std::mem::replace(&mut self.0.borrow_mut().screen_query, query.clone());
+        if let Some(before) = before {
+            // It would tell again when the window comes back.
+            before.set_onchange(None);
+        }
+        let Some(query) = query else {
             return;
         };
-        let (weak, asked) = (self.weak(), query.clone());
+        let weak = self.weak();
         let moved = Closure::once_into_js(move || {
-            // It would tell again when the window comes back.
-            asked.set_onchange(None);
             if let Some(inner) = weak.upgrade() {
                 let host = EngineHost(inner);
                 host.measure();
@@ -772,6 +786,18 @@ impl EngineHost {
             }
         });
         query.set_onchange(Some(moved.unchecked_ref()));
+    }
+
+    /// Whether the screen has other pixels than when it was measured, and the browser did not
+    /// say so: it may not know the query, or not find an odd number like 1.100000023 again.
+    fn is_on_another_screen(&self) -> bool {
+        let now = web_sys::window().map(|window| window.device_pixel_ratio());
+        let before = self.0.borrow().screen_ratio;
+        let is_another = before.is_some() && before != now;
+        if is_another {
+            self.watch_screen();
+        }
+        is_another
     }
 
     fn weak(&self) -> Weak<RefCell<Inner>> {
@@ -1331,7 +1357,7 @@ impl EngineHost {
                 {
                     let host = EngineHost(inner);
                     let engine = host.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
-                    if engine == Some(WebEngine::Rosoom) {
+                    if host.is_on_another_screen() || engine == Some(WebEngine::Rosoom) {
                         // Nothing says so when the canvas moved and is as large as before.
                         host.measure();
                     }
@@ -1949,6 +1975,7 @@ impl EngineHost {
         // Before anything is measured: a fitted page has another canvas.
         self.place_picture();
         let raw_ratio = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
+        self.0.borrow_mut().screen_ratio = Some(raw_ratio);
         if engine == Some(WebEngine::Rosoom) {
             align_stage(raw_ratio);
         }

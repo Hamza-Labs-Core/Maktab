@@ -390,6 +390,23 @@ for (const engine of [chromium, firefox, webkit]) for (const [ratio, width, heig
   });
 }
 
+type Sizes = { deaf: boolean; observers: number; resizes: number };
+
+/** Lets `screens` keep from the page that something has another size. */
+const hearSizes = (page: Page) => page.evaluate(() => {
+  const all = window as unknown as Sizes;
+  all.observers = 0;
+  window.ResizeObserver = class extends ResizeObserver {
+    constructor(tell: ResizeObserverCallback) {
+      super((entries, observer) => {
+        if (all.deaf) all.resizes += 1;
+        else tell(entries, observer);
+      });
+      all.observers += 1;
+    }
+  };
+});
+
 /** Puts the window on a screen with other pixels. Its size in CSS pixels does not change.
  *
  * Only Chromium can do this. It tells a page so with the `change` of its `resolution` query, but
@@ -398,16 +415,22 @@ for (const engine of [chromium, firefox, webkit]) for (const [ratio, width, heig
  * the event is its own, and nothing in the page is called from here. */
 async function screens(page: Page, t: TestContext, height: number) {
   const cdp = await page.context().newCDPSession(page);
-  await page.evaluate(() => {
-    const all = window as unknown as { resizes: number };
+  // From here on the page hears of no other size, so that only the `change` can tell it.
+  assert.ok(await page.evaluate(() => {
+    const all = window as unknown as Sizes;
     all.resizes = 0;
-    window.addEventListener("resize", () => { all.resizes += 1; });
-  });
+    all.deaf = true;
+    window.addEventListener("resize", event => {
+      all.resizes += 1;
+      event.stopImmediatePropagation();
+    }, { capture: true });
+    return all.observers > 0;
+  }), "`hearSizes` is to be called before a file is opened");
   return async (deviceScaleFactor: number) => {
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1920, height, deviceScaleFactor, mobile: false });
     await cdp.send("Page.captureScreenshot", { clip: { x: 0, y: 0, width: 8, height: 8, scale: 1 } });
-    const now = await page.evaluate(() => [devicePixelRatio, innerWidth, innerHeight, (window as unknown as { resizes: number }).resizes]);
-    t.diagnostic(`now ${now[0]} pixels to a CSS pixel in ${now[1]}x${now[2]}, with ${now[3]} resize events so far`);
+    const now = await page.evaluate(() => [devicePixelRatio, innerWidth, innerHeight, (window as unknown as Sizes).resizes]);
+    t.diagnostic(`now ${now[0]} pixels to a CSS pixel in ${now[1]}x${now[2]}, with ${now[3]} resize events so far, kept from the page`);
     assert.deepEqual(now.slice(0, 3), [deviceScaleFactor, 1920, height]);
   };
 }
@@ -415,8 +438,44 @@ async function screens(page: Page, t: TestContext, height: number) {
 const noSharp = (page: Page) =>
   page.waitForFunction(() => document.querySelector<HTMLCanvasElement>("#engineSharp")!.width === 0);
 
+for (const engine of [chromium, firefox, webkit]) {
+  test(engine.name() + " finds out by itself that the screen has other pixels when the browser does not say so", async t => {
+    const { page, errors } = await openOn(t, engine, { height: 1200, deviceScaleFactor: 1 });
+    assert.equal(await page.locator(SHARP).count(), 0, "the usual picture has every pixel");
+    /** There is only another number, and no event comes with it. */
+    const quietly = (ratio: number) => page.evaluate(ratio => {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: ratio });
+    }, ratio);
+    const isDrawnFor = (ratio: number) => page.waitForFunction(ratio => {
+      const [sharp, usual] = ["engineSharp", "engineCanvas"].map(id => document.getElementById(id) as HTMLCanvasElement);
+      const every = Math.round(usual!.getBoundingClientRect().width * ratio);
+      return ratio === 1 ? usual!.width === every && sharp!.width === 0 : !sharp!.hidden && sharp!.width === every;
+    }, ratio);
+
+    // Somebody comes back to the tab.
+    await quietly(2);
+    await page.evaluate(comeBack);
+    await isDrawnFor(2);
+    await hasEveryPixel(page, t);
+
+    // It is another one before the sharp picture is begun.
+    await page.evaluate(() => {
+      const { setTimeout: wait } = window;
+      window.setTimeout = ((tell: () => void, ms?: number, ...rest: unknown[]) => wait(() => {
+        // The rest before a sharp picture.
+        if (ms === 150) Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 3 });
+        tell();
+      }, ms, ...rest)) as typeof window.setTimeout;
+    });
+    await page.evaluate(comeBack);
+    await isDrawnFor(3);
+    await hasEveryPixel(page, t);
+    assert.deepEqual(errors, []);
+  });
+}
+
 test("chromium a window that goes from a usual screen to a 4K and an 8K one gets sharp, and back", async t => {
-  const { page, errors } = await openOn(t, chromium, { height: 1200, deviceScaleFactor: 1 });
+  const { page, errors } = await openOn(t, chromium, { height: 1200, deviceScaleFactor: 1 }, hearSizes);
   const screen = await screens(page, t, 1200);
   assert.equal(await page.locator(SHARP).count(), 0, "the usual picture has every pixel");
   let before = 0;
@@ -436,7 +495,7 @@ test("chromium a window that goes from a usual screen to a 4K and an 8K one gets
 });
 
 test("chromium a diagram on an 8K screen, and the window goes to another screen", async t => {
-  const { page, errors } = await openOn(t, chromium, EIGHT_K);
+  const { page, errors } = await openOn(t, chromium, EIGHT_K, hearSizes);
   await page.locator(SHARP).waitFor({ state: "attached" });
   await writeTimes(page, t, "8K");
   await hasEveryPixel(page, t);
