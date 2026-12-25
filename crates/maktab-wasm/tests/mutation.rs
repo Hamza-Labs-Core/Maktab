@@ -156,7 +156,9 @@ impl Tables {
     }
 }
 
-const SAMPLED: [char; 24] = [
+/// Characters to look up. Every font has at least one of them: letters, or for a font
+/// of signs `ELEMENT OF`.
+const SAMPLED: [char; 25] = [
     '\0',
     ' ',
     'A',
@@ -170,6 +172,7 @@ const SAMPLED: [char; 24] = [
     '\u{0644}',
     '\u{06FF}',
     '\u{200F}',
+    '\u{2208}',
     '\u{2600}',
     '\u{D7FF}',
     '\u{E000}',

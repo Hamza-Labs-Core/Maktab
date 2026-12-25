@@ -8,7 +8,7 @@
 use maktab_protocol::web::frame::{
     marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit, Typed,
 };
-use maktab_protocol::web::patch::{Affinity, TextPoint};
+use maktab_protocol::web::patch::{Affinity, PatchStatus, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_web::commands::shortcut_key;
 use maktab_web::commands::{is_command_enabled, CommandId};
@@ -1255,4 +1255,52 @@ fn bold_switched_where_there_is_no_word_waits_for_the_text_typed_next() {
     // The marker stays the marker: the typed letter is text, and bold.
     assert_eq!(doc.marks((5, 5)), marks::BOLD);
     assert_eq!(doc.marks((4, 5)), marks::BOLD);
+}
+
+/// Backspace and Ctrl+Backspace delete what nobody selected, so a picture there stays. A
+/// selection goes with all that is in it.
+#[test]
+fn a_deletion_says_whether_something_was_selected() {
+    let erase = |start, end| {
+        Command::Doc(DocEdit::Erase {
+            block: 1,
+            start,
+            end,
+        })
+    };
+    let mut doc = placed(3, 1, 8, "See the box");
+    doc.before_input(true);
+    assert_eq!(edits(&doc.input("See box", (4, 4))), [erase(4, 8)]);
+    assert_eq!(doc.surface().unwrap().select, (4, 4));
+    settle(&mut doc, "See box");
+    // The same change with a selection, and one the browser announced nothing about.
+    doc.before_input(false);
+    assert_eq!(edits(&doc.input("box", (0, 0))), [text(1, 0, 4, "")]);
+    settle(&mut doc, "box");
+    // Text put in place of something is typing, whatever was announced.
+    doc.before_input(true);
+    assert_eq!(edits(&doc.input("fox", (1, 1))), [text(1, 0, 1, "f")]);
+    settle(&mut doc, "fox");
+    assert_eq!(edits(&doc.input("fo", (2, 2))), [text(1, 2, 3, "")]);
+}
+
+#[test]
+fn a_document_that_is_only_read_and_a_refused_save_say_why() {
+    for locale in [Locale::En, Locale::Ar] {
+        let s = LocaleStrings::load(locale);
+        let texts = [
+            semantics::reading_text(None, &s),
+            semantics::reading_text(Some(PatchStatus::Signed), &s),
+            semantics::reading_text(Some(PatchStatus::Restricted), &s),
+            semantics::refusal_text(WebErrorCode::UnsafeExport, &s),
+            semantics::refusal_text(WebErrorCode::Limit, &s),
+            semantics::refusal_text(WebErrorCode::BadFrame, &s),
+        ];
+        assert_eq!(texts[0], s.rich_mode_reading);
+        assert_eq!(texts[5], s.save_failed);
+        for (index, text) in texts.iter().enumerate() {
+            assert!(!text.is_empty());
+            assert!(!texts[..index].contains(text), "{text}");
+        }
+    }
 }

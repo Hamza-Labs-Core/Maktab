@@ -43,6 +43,7 @@ fn fonts() -> FontStore {
         &[
             face(FaceFamily::Carlito, read("Carlito-Regular.ttf")),
             face(FaceFamily::NotoNaskhArabic, read("NotoNaskhArabic.ttf")),
+            face(FaceFamily::NososSymbols, read("NososSymbols.ttf")),
         ],
     );
     let mut store = FontStore::new();
@@ -280,6 +281,19 @@ fn a_two_page_docx_opens_editable_with_paragraph_semantics_in_reading_order() {
         .unwrap();
     assert_eq!(tail.upserts.len(), 2);
     assert_eq!(tail.status, PatchStatus::Complete);
+}
+
+/// A sign no other face has is drawn as itself. Without the face for signs every one
+/// of them is the same empty box.
+#[test]
+fn signs_outside_the_text_faces_are_drawn_from_the_face_for_signs() {
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    let painted = |text: &str| {
+        let (mut adapter, fonts) = opened(&docx(&paragraph(text, false)));
+        adapter.paint(view(0, 1), &limits, &fonts).unwrap()
+    };
+    assert_ne!(painted("\u{2208}"), painted("\u{2209}"));
+    assert_ne!(painted("\u{21D2}"), painted("\u{21D4}"));
 }
 
 #[test]
@@ -541,7 +555,7 @@ fn an_untouched_file_exports_its_original_bytes_and_other_formats_are_refused() 
 }
 
 #[test]
-fn tracked_changes_open_in_reading_mode_and_are_never_flattened() {
+fn tracked_changes_are_edited_around_and_never_flattened() {
     let body = format!(
         "{}<w:p><w:r><w:t>kept </w:t></w:r>\
          <w:ins w:id=\"1\" w:author=\"a\" w:date=\"2026-01-01T00:00:00Z\"><w:r><w:t>inserted</w:t></w:r></w:ins>\
@@ -550,8 +564,322 @@ fn tracked_changes_open_in_reading_mode_and_are_never_flattened() {
         paragraph("First", false)
     );
     let bytes = docx(&body);
+    // Every run of the second paragraph, with the tracked change it belongs to.
+    let changes = |bytes: &[u8]| {
+        let doc = nosos_core::parse(bytes).unwrap();
+        assert!(doc.has_revisions);
+        let Some(nosos_core::Block::Paragraph(paragraph)) = doc.blocks.get(1) else {
+            panic!("the second block is a paragraph")
+        };
+        paragraph
+            .runs
+            .iter()
+            .map(|run| (run.text.clone(), run.format.change.clone()))
+            .collect::<Vec<_>>()
+    };
+    let before = changes(&bytes);
+    assert!(before.contains(&("inserted".into(), Some(nosos_core::Change::Insertion))));
+    assert!(before.contains(&("deleted".into(), Some(nosos_core::Change::Deletion))));
+
     let mut adapter = NososAdapter::new(clock);
-    let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
+    assert!(adapter.open(LocalFormat::Docx, &bytes).unwrap().editable);
+    // Until something changes the export is the file as it came.
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    let fonts = fonts();
+    adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).unwrap();
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    let mut reopened = NososAdapter::new(clock);
+    assert!(reopened.open(LocalFormat::Docx, &saved).unwrap().editable);
+    assert_eq!(reopened.paragraph_text(0).unwrap(), "xFirst");
+    assert_eq!(changes(&saved), before);
+}
+
+/// The parts of a ZIP archive, stored or deflated, by its directory.
+fn unzip(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let short = |at: usize| usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()));
+    let long = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let end = bytes
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")
+        .unwrap();
+    let mut at = long(end + 16);
+    (0..short(end + 10))
+        .map(|_| {
+            assert_eq!(&bytes[at..at + 4], b"PK\x01\x02");
+            let (method, size, name_len) = (short(at + 10), long(at + 20), short(at + 28));
+            let name = String::from_utf8(bytes[at + 46..at + 46 + name_len].to_vec()).unwrap();
+            let local = long(at + 42);
+            at += 46 + name_len + short(at + 30) + short(at + 32);
+            let from = local + 30 + short(local + 26) + short(local + 28);
+            let raw = &bytes[from..from + size];
+            let data = match method {
+                0 => raw.to_vec(),
+                8 => miniz_oxide::inflate::decompress_to_vec(raw).unwrap(),
+                other => panic!("method {other}"),
+            };
+            (name, data)
+        })
+        .collect()
+}
+
+/// A part a document refers to as `rId7`: its path, relationship and content type.
+type Related = (&'static str, &'static str, &'static str, Vec<u8>);
+
+/// A DOCX package with one related part, as Word writes it.
+fn docx_related(body: &str, related: Option<&Related>) -> Vec<u8> {
+    docx_parts(body, related.map(std::slice::from_ref).unwrap_or_default())
+}
+
+/// A DOCX package with parts the document refers to as `rId7`, `rId8` and so on.
+fn docx_parts(body: &str, parts: &[Related]) -> Vec<u8> {
+    const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+    const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let (mut kind, mut link) = (String::new(), String::new());
+    for (id, (path, relation, content, data)) in (7..).zip(parts) {
+        kind += &format!("<Override PartName=\"/word/{path}\" ContentType=\"{content}\"/>");
+        link +=
+            &format!("<Relationship Id=\"rId{id}\" Type=\"{REL}/{relation}\" Target=\"{path}\"/>");
+        entries.push((format!("word/{path}"), data.clone()));
+    }
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+    let texts = [
+        (
+            "[Content_Types].xml",
+            format!(
+                "<Types xmlns=\"{TYPES}\"><Default Extension=\"rels\" \
+                 ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+                 <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+                 <Override PartName=\"/word/document.xml\" ContentType=\"{main}\"/>{kind}</Types>"
+            ),
+        ),
+        (
+            "_rels/.rels",
+            format!(
+                "<Relationships xmlns=\"{RELS}\"><Relationship Id=\"rId1\" \
+                 Type=\"{REL}/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!("<Relationships xmlns=\"{RELS}\">{link}</Relationships>"),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                "<w:document xmlns:w=\"{W}\" xmlns:r=\"{REL}\"><w:body>{body}</w:body></w:document>"
+            ),
+        ),
+    ];
+    entries.extend(texts.map(|(name, text)| (name.to_owned(), text.into_bytes())));
+    let all: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    zip_with(&all, None)
+}
+
+/// A drawing of the picture `rId7`, in the line or floating on the page.
+fn drawing(floating: bool) -> String {
+    let (tag, place) = if floating {
+        (
+            "wp:anchor",
+            "<wp:positionH relativeFrom=\"page\"><wp:posOffset>914400</wp:posOffset></wp:positionH>\
+             <wp:positionV relativeFrom=\"page\"><wp:posOffset>914400</wp:posOffset></wp:positionV>",
+        )
+    } else {
+        ("wp:inline", "")
+    };
+    format!(
+        "<w:r><w:drawing><{tag} \
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">\
+         {place}<wp:extent cx=\"914400\" cy=\"914400\"/>\
+         <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+         <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:blipFill><a:blip r:embed=\"rId7\"/></pic:blipFill>\
+         </pic:pic></a:graphicData></a:graphic></{tag}></w:drawing></w:r>"
+    )
+}
+
+#[test]
+fn text_typed_beside_what_the_page_only_shows_is_saved_and_all_of_it_stays() {
+    let mark = "w:author=\"a\" w:date=\"2026-01-01T00:00:00Z\"";
+    let story = |root: &str, inside: &str| {
+        format!("<w:{root} xmlns:w=\"{W}\">{inside}</w:{root}>").into_bytes()
+    };
+    let words = |name: &str| format!("<w:p><w:r><w:t>Words of the {name}</w:t></w:r></w:p>");
+    let picture = || {
+        (
+            "media/image1.png",
+            "image",
+            "image/png",
+            png_declaring(8, 8),
+        )
+    };
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+    let content = |name: &str| -> &'static str { format!("{main}{name}+xml").leak() };
+    let section = |tag: &str| {
+        format!(
+            "<w:sectPr><w:{tag}Reference w:type=\"default\" r:id=\"rId7\"/>\
+             <w:pgSz w:w=\"12240\" w:h=\"15840\"/></w:sectPr>"
+        )
+    };
+    // What stands right after the word "Text", what follows the paragraph, the part it
+    // refers to, and what must still be in the body afterwards, word for word.
+    let insertion = format!("<w:ins w:id=\"1\" {mark}><w:r><w:t>inserted</w:t></w:r></w:ins>");
+    let deletion =
+        format!("<w:del w:id=\"2\" {mark}><w:r><w:delText>deleted</w:delText></w:r></w:del>");
+    let comment = "<w:r><w:commentReference w:id=\"1\"/></w:r>".to_owned();
+    let footnote = "<w:r><w:footnoteReference w:id=\"1\"/></w:r>".to_owned();
+    let endnote = "<w:r><w:endnoteReference w:id=\"1\"/></w:r>".to_owned();
+    let kinds: Vec<(&str, String, String, Option<Related>)> = vec![
+        ("a tracked insertion", insertion, String::new(), None),
+        ("a tracked deletion", deletion, String::new(), None),
+        ("a picture", drawing(false), String::new(), Some(picture())),
+        (
+            "a floating picture",
+            drawing(true),
+            String::new(),
+            Some(picture()),
+        ),
+        (
+            "a header",
+            String::new(),
+            section("header"),
+            Some((
+                "header1.xml",
+                "header",
+                content("header"),
+                story("hdr", &words("header")),
+            )),
+        ),
+        (
+            "a footer",
+            String::new(),
+            section("footer"),
+            Some((
+                "footer1.xml",
+                "footer",
+                content("footer"),
+                story("ftr", &words("footer")),
+            )),
+        ),
+        (
+            "a footnote",
+            footnote,
+            String::new(),
+            Some((
+                "footnotes.xml",
+                "footnotes",
+                content("footnotes"),
+                story(
+                    "footnotes",
+                    &format!("<w:footnote w:id=\"1\">{}</w:footnote>", words("footnote")),
+                ),
+            )),
+        ),
+        (
+            "an endnote",
+            endnote,
+            String::new(),
+            Some((
+                "endnotes.xml",
+                "endnotes",
+                content("endnotes"),
+                story(
+                    "endnotes",
+                    &format!("<w:endnote w:id=\"1\">{}</w:endnote>", words("endnote")),
+                ),
+            )),
+        ),
+        (
+            "a comment",
+            comment,
+            String::new(),
+            Some((
+                "comments.xml",
+                "comments",
+                content("comments"),
+                story(
+                    "comments",
+                    &format!(
+                        "<w:comment w:id=\"1\" {mark}>{}</w:comment>",
+                        words("comment")
+                    ),
+                ),
+            )),
+        ),
+    ];
+    let fonts = fonts();
+    for (name, inside, after, related) in &kinds {
+        let body = format!(
+            "<w:p><w:r><w:t>Text</w:t></w:r>{inside}<w:r><w:t>Tail</w:t></w:r></w:p>{after}"
+        );
+        let bytes = docx_related(&body, related.as_ref());
+        let mut adapter = NososAdapter::new(clock);
+        let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
+        assert!(meta.editable, "{name}");
+        // Typed right beside it, and at the end of the paragraph.
+        adapter
+            .apply(&replace(1, 0, 4, 4, "BESIDE"), &fonts)
+            .unwrap();
+        let end = adapter.paragraph_text(0).unwrap().len() as u32;
+        adapter
+            .apply(&replace(2, 0, end, end, "END"), &fonts)
+            .unwrap();
+        let saved = adapter
+            .export(LocalFormat::Docx)
+            .unwrap_or_else(|code| panic!("{name}: {code:?}"));
+
+        let (old, new) = (unzip(&bytes), unzip(&saved));
+        let xml = String::from_utf8(new["word/document.xml"].clone()).unwrap();
+        assert!(
+            xml.contains("BESIDE") && xml.contains("END"),
+            "{name}: {xml}"
+        );
+        assert!(xml.contains(inside.as_str()), "{name}: {xml}");
+        assert!(xml.contains(after.as_str()), "{name}: {xml}");
+        // Every other part is the same, byte for byte, and none is gone.
+        for (part, data) in &old {
+            if part != "word/document.xml" {
+                assert_eq!(new.get(part), Some(data), "{name}: {part}");
+            }
+        }
+        // It opens again for editing, with the text.
+        let mut reopened = NososAdapter::new(clock);
+        assert!(
+            reopened.open(LocalFormat::Docx, &saved).unwrap().editable,
+            "{name}"
+        );
+        assert_eq!(
+            reopened.paragraph_text(0),
+            adapter.paragraph_text(0),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_odt_opens_in_reading_mode_and_keeps_its_bytes() {
+    let content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+        xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">\
+        <office:body><office:text><text:p>First</text:p><text:p>Second</text:p></office:text>\
+        </office:body></office:document-content>";
+    let bytes = zip_with(
+        &[
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.text".as_slice(),
+            ),
+            ("content.xml", content.as_bytes()),
+        ],
+        None,
+    );
+    let mut adapter = NososAdapter::new(clock);
+    let meta = adapter.open(LocalFormat::Odt, &bytes).unwrap();
     assert!(!meta.editable);
     let fonts = fonts();
     let before = adapter.fingerprint();
@@ -576,7 +904,7 @@ fn tracked_changes_open_in_reading_mode_and_are_never_flattened() {
     let limits = Limits::for_engine(WebEngine::Nosos);
     assert!(adapter.paint(view(0, 1), &limits, &fonts).is_ok());
     // The only export is the file as it came.
-    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    assert_eq!(adapter.export(LocalFormat::Odt).unwrap(), bytes);
 }
 
 #[test]
@@ -785,8 +1113,8 @@ fn a_picture_the_renderer_leaves_out_makes_the_frame_partial() {
     let bytes = oversized_picture();
     let mut adapter = NososAdapter::new(clock);
     let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
-    // A picture cannot be written back yet, so the document is read only.
-    assert!(!meta.editable);
+    // The picture stays in the file as it is, so the text around it is edited.
+    assert!(meta.editable);
     let fonts = fonts();
     let limits = Limits::for_engine(WebEngine::Nosos);
     let surface = adapter.paint(view(0, 1), &limits, &fonts).unwrap();
@@ -799,9 +1127,24 @@ fn a_picture_the_renderer_leaves_out_makes_the_frame_partial() {
         .iter()
         .any(|px| px[0] < 96 && px[1] < 96 && px[2] < 96));
     let patch = adapter.describe(all(256), &fonts).unwrap();
-    assert_eq!(patch.status, PatchStatus::ReadOnly);
+    assert_eq!(patch.status, PatchStatus::Complete);
     assert_eq!(patch.upserts[0].text, "Text above a picture");
     assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    // An edit keeps it.
+    adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).unwrap();
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    let kept = nosos_core::parse(&saved).unwrap();
+    let pictures = kept
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            nosos_core::Block::Paragraph(paragraph) => Some(&paragraph.runs),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|run| run.picture.as_ref()?.data.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(pictures, [png_declaring(4097, 1).as_slice()]);
     // A whole document paints whole.
     let (mut whole, fonts) = opened(&two_pages());
     assert!(!whole.paint(view(0, 1), &limits, &fonts).unwrap().partial);
@@ -1083,33 +1426,38 @@ fn a_new_document_is_a_docx_from_its_first_keystroke() {
 }
 
 /// Caret stops of the mixed line: byte offset and x, in document pixels.
+///
+/// Since Nosos 0.1.64 the Arabic letters are drawn a little smaller here, at 0.915 of
+/// their size, so that they fit the line of the font the file asks for, as in Word. The
+/// Latin letters are as they were.
 const GOLDEN_CARETS: &[(u32, i32)] = &[
     (0, 744),
     (4, 737),
-    (8, 726),
-    (14, 719),
-    (18, 712),
-    (19, 682),
-    (20, 691),
-    (21, 700),
-    (22, 682),
-    (23, 656),
-    (25, 663),
-    (27, 670),
-    (28, 656),
-    (29, 652),
-    (33, 644),
+    (8, 728),
+    (14, 722),
+    (18, 715),
+    (19, 684),
+    (20, 694),
+    (21, 702),
+    (22, 684),
+    (23, 660),
+    (25, 666),
+    (27, 673),
+    (28, 660),
+    (29, 656),
+    (33, 648),
 ];
 /// Dark pixels of the mixed line at pixel ratio 1 and 2.
-const GOLDEN_INK: (usize, usize) = (128, 727);
+const GOLDEN_INK: (usize, usize) = (132, 682);
 
-/// Dark pixels inside `bounds` scaled by `scale`, and the first row that has one.
+/// Dark pixels inside `bounds` scaled by `scale`, the first row that has any ink, and the
+/// picture in characters, to see what is wrong when a check of it fails.
 fn ink(
     adapter: &mut NososAdapter,
     fonts: &FontStore,
     bounds: [i32; 4],
     scale: u32,
-) -> (usize, u32) {
+) -> (usize, u32, String) {
     let limits = Limits::for_engine(WebEngine::Nosos);
     let view = Viewport {
         x: 0,
@@ -1124,16 +1472,63 @@ fn ink(
     let pixels = surface.data.as_chunks::<4>().0;
     let scale = scale as i32;
     let (mut count, mut first) = (0, u32::MAX);
-    for y in bounds[1] * scale..(bounds[1] + bounds[3]) * scale {
+    let mut picture = String::new();
+    for y in (bounds[1] - 6) * scale..(bounds[1] + bounds[3] + 6) * scale {
         for x in bounds[0] * scale..(bounds[0] + bounds[2]) * scale {
             let px = pixels[(y as u32 * surface.w + x as u32) as usize];
-            if px[0] < 96 && px[1] < 96 && px[2] < 96 {
-                count += 1;
-                first = first.min(y as u32);
+            let dark = px[0] < 96 && px[1] < 96 && px[2] < 96;
+            picture.push(match px[0] {
+                _ if dark => '#',
+                0..160 => '+',
+                160..240 => '.',
+                _ => ' ',
+            });
+            if (bounds[1] * scale..(bounds[1] + bounds[3]) * scale).contains(&y) {
+                count += usize::from(dark);
+                // Where the ink starts is where anything at all is drawn. A thin mark over
+                // a letter is only grey at one ratio, so the first dark row is a different
+                // part of the letter there. How much is dark is counted beside it.
+                if px[0] < 240 {
+                    first = first.min(y as u32);
+                }
             }
         }
+        picture.push('\n');
     }
-    (count, first)
+    (count, first, picture)
+}
+
+/// The desktop app shows the pages of `nosos-core` as `nosos-render` draws them. The web
+/// shows the same pages, pixel for pixel, at both pixel ratios.
+#[test]
+fn a_page_is_the_picture_the_engine_draws_by_itself() {
+    let bytes = two_pages();
+    let (mut adapter, fonts) = opened(&bytes);
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    for scale in [1, 2] {
+        let view = Viewport {
+            x: 0,
+            y: 0,
+            w: 816 * scale,
+            h: 1056 * scale,
+            scale: scale * Viewport::UNIT_SCALE,
+            font_epoch: 0,
+        };
+        let surface = adapter.paint(view, &limits, &fonts).unwrap();
+        let session = nosos_core::edit::EditSession::open(&bytes).unwrap();
+        let (pages, _) = nosos_core::layout_for_editing(session.document()).unwrap();
+        let drawn = nosos_render::render_checked(
+            &pages[0],
+            scale as f32 * 96.0 / 72.0,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            (drawn.pixmap.width(), drawn.pixmap.height()),
+            (surface.w, surface.h)
+        );
+        assert!(drawn.pixmap.data() == surface.data, "at scale {scale}");
+    }
 }
 
 #[test]
@@ -1183,17 +1578,23 @@ fn the_mixed_line_matches_its_golden_clusters_at_both_pixel_ratios() {
     // Twice the pixel ratio is the same line at twice the size: the ink starts on the
     // same row, several times as much of it (thin strokes that are only grey at one
     // ratio are solid at two), and carets do not move.
-    let (ink1, top1) = ink(&mut adapter, &fonts, line.bounds, 1);
-    let (ink2, top2) = ink(&mut adapter, &fonts, line.bounds, 2);
-    assert!(ink1 > 50, "{ink1}");
-    assert!(ink2 > ink1 * 3 && ink2 < ink1 * 8, "{ink1} {ink2}");
-    assert!(top2.abs_diff(top1 * 2) <= 3, "{top1} {top2}");
+    let (ink1, top1, small) = ink(&mut adapter, &fonts, line.bounds, 1);
+    let (ink2, top2, large) = ink(&mut adapter, &fonts, line.bounds, 2);
+    let seen = format!(
+        "ink {ink1} {ink2}, from {top1} {top2}, in {:?}, carets {carets:?}\n{small}\n{large}",
+        line.bounds
+    );
+    assert!(ink1 > 50, "{seen}");
+    assert!(ink2 > ink1 * 3 && ink2 < ink1 * 8, "{seen}");
+    // A row of the small picture is two rows of the large one, so the ink starts in one
+    // of those two. That is closer than the three rows the first dark row was held to.
+    assert!((top1 * 2..=top1 * 2 + 1).contains(&top2), "{seen}");
     assert_eq!(caret_at(&adapter, &fonts, 0, 14).caret[0], x(14));
 
     assert_eq!(
         (carets.as_slice(), (ink1, ink2)),
         (GOLDEN_CARETS, GOLDEN_INK),
-        "caret stops and ink"
+        "caret stops and ink: {seen}"
     );
 }
 
@@ -1389,6 +1790,56 @@ fn a_caret_says_how_its_paragraph_is_formatted() {
         .unwrap();
     let arabic = caret_at(&adapter, &fonts, 0, 0);
     assert!(arabic.runs.iter().all(|run| run.marks & marks::BOLD != 0));
+}
+
+/// Bold taken away is written where the style of the paragraph would bring it back, for
+/// Latin letters and for Arabic ones, and not where the text is plain by itself.
+#[test]
+fn bold_taken_away_stays_away_in_a_bold_style() {
+    let styles = format!(
+        "<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:styleId=\"Strong1\">\
+         <w:name w:val=\"Strong1\"/><w:rPr><w:b/><w:bCs/><w:i/><w:iCs/></w:rPr></w:style></w:styles>"
+    );
+    let styled =
+        "<w:p><w:pPr><w:pStyle w:val=\"Strong1\"/></w:pPr><w:r><w:t>Latin</w:t></w:r></w:p>";
+    let related: Related = (
+        "styles.xml",
+        "styles",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        styles.into_bytes(),
+    );
+    let body = format!("{styled}{}", paragraph("Plain", false));
+    let (mut adapter, fonts) = opened(&docx_related(&body, Some(&related)));
+    let both = marks::BOLD | marks::ITALIC;
+    assert_eq!(caret_at(&adapter, &fonts, 0, 0).runs[0].marks, both);
+    for block in [0, 1] {
+        let patch = FormatPatch {
+            bold: Some(false),
+            italic: Some(false),
+            underline: Some(false),
+        };
+        let edit = DocEdit::Format {
+            block,
+            start: 0,
+            end: 5,
+            patch,
+        };
+        adapter.apply(&doc(block as u8 + 1, edit), &fonts).unwrap();
+    }
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+    let (styled, plain) = xml.split_once("</w:p>").unwrap();
+    for off in ["b", "bCs", "i", "iCs"] {
+        assert!(styled.contains(&format!("<w:{off} w:val=\"0\"/>")), "{xml}");
+    }
+    assert!(
+        !plain.contains("<w:b ") && !plain.contains("<w:b/>"),
+        "{xml}"
+    );
+    let (adapter, fonts) = opened(&saved);
+    for block in [0, 1] {
+        assert_eq!(caret_at(&adapter, &fonts, block, 0).runs[0].marks, 0);
+    }
 }
 
 fn list_item(text: &str, level: u8) -> String {
@@ -1610,5 +2061,623 @@ fn a_list_item_changes_level_and_leaves_its_list_as_one_undo_step_each() {
     ] {
         assert!(adapter.apply(&doc(5, edit), &fonts).is_err(), "{edit:?}");
         assert_eq!(adapter.fingerprint(), before, "{edit:?}");
+    }
+}
+
+/// The main part of a saved file.
+fn main_xml(bytes: &[u8]) -> String {
+    String::from_utf8(unzip(bytes)["word/document.xml"].clone()).unwrap()
+}
+
+fn erase(id: u8, block: u32, start: usize, end: usize) -> Op {
+    let (start, end) = (start as u32, end as u32);
+    doc(id, DocEdit::Erase { block, start, end })
+}
+
+/// Bytes `start..end` of `wanted` in body paragraph `block`.
+fn find(adapter: &NososAdapter, block: u32, wanted: &str) -> (usize, usize) {
+    let text = adapter.paragraph_text(block).unwrap();
+    let start = text
+        .find(wanted)
+        .unwrap_or_else(|| panic!("no {wanted:?} in {text:?}"));
+    (start, start + wanted.len())
+}
+
+/// Every part except the document itself is the same, byte for byte, and none is gone.
+fn same_parts(what: &str, before: &[u8], after: &[u8]) {
+    let (before, after) = (unzip(before), unzip(after));
+    let names = |parts: &std::collections::BTreeMap<String, Vec<u8>>| {
+        parts.keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(names(&before), names(&after), "{what}");
+    for (name, data) in &before {
+        if name != "word/document.xml" {
+            assert!(after[name] == *data, "{what}: {name} changed");
+        }
+    }
+}
+
+/// The text of a file by what tracked changes say of it: text that is just there, text
+/// they inserted and text they deleted.
+fn by_change(bytes: &[u8]) -> [String; 3] {
+    let mut texts = <[String; 3]>::default();
+    for block in &nosos_core::parse(bytes).unwrap().blocks {
+        let nosos_core::Block::Paragraph(paragraph) = block else {
+            continue;
+        };
+        for run in &paragraph.runs {
+            let kind = match run.format.change {
+                None | Some(nosos_core::Change::Comment) => 0,
+                Some(nosos_core::Change::Insertion) => 1,
+                Some(nosos_core::Change::Deletion) => 2,
+            };
+            texts[kind].push_str(&run.text);
+        }
+    }
+    texts
+}
+
+/// Word's "Restrict editing" and a digital signature are kept: the file is read, no edit
+/// is taken, and what is saved is the file as it came. The desktop app opens a restricted
+/// file the same way.
+#[test]
+fn a_restricted_and_a_signed_file_are_only_read_and_say_why() {
+    let body = paragraph("Agreed text", false);
+    let settings = |protection: &str| -> Related {
+        (
+            "settings.xml",
+            "settings",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+            format!("<w:settings xmlns:w=\"{W}\">{protection}</w:settings>").into_bytes(),
+        )
+    };
+    let on = "<w:documentProtection w:edit=\"readOnly\" w:enforcement=\"1\"/>";
+    let off = "<w:documentProtection w:edit=\"readOnly\" w:enforcement=\"0\"/>";
+    let mut parts = unzip(&docx(&body));
+    parts.insert(
+        "_xmlsignatures/sig1.xml".into(),
+        b"<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/>".to_vec(),
+    );
+    let parts: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    let signed = zip_with(&parts, None);
+    for (bytes, reason) in [
+        (signed, PatchStatus::Signed),
+        (
+            docx_related(&body, Some(&settings(on))),
+            PatchStatus::Restricted,
+        ),
+    ] {
+        let mut adapter = NososAdapter::new(clock);
+        let fonts = fonts();
+        assert!(!adapter.open(LocalFormat::Docx, &bytes).unwrap().editable);
+        assert_eq!(adapter.describe(all(9), &fonts).unwrap().status, reason);
+        assert_eq!(
+            adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).err(),
+            Some(WebErrorCode::Unsupported)
+        );
+        assert_eq!(adapter.paragraph_text(0).unwrap(), "Agreed text");
+        assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    }
+    // A restriction that is written down and switched off holds nobody back.
+    let (mut adapter, fonts) = opened(&docx_related(&body, Some(&settings(off))));
+    adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).unwrap();
+}
+
+/// A file whose root gives the prefix `w` to something else is a valid one. The engine
+/// does not write into it. It says so, and the text and the original stay.
+#[test]
+fn a_file_the_writer_refuses_says_so_and_loses_nothing() {
+    let mut parts = unzip(&docx(&paragraph("Written elsewhere", false)));
+    let xml = String::from_utf8(parts["word/document.xml"].clone()).unwrap();
+    let xml = xml
+        .replace("<w:", "<x:")
+        .replace("</w:", "</x:")
+        .replace("xmlns:w=", "xmlns:w=\"urn:example:other\" xmlns:x=");
+    parts.insert("word/document.xml".into(), xml.into_bytes());
+    let parts: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    let bytes = zip_with(&parts, None);
+    let (mut adapter, fonts) = opened(&bytes);
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    adapter
+        .apply(&replace(1, 0, 0, 0, "New: "), &fonts)
+        .unwrap();
+    assert_eq!(
+        adapter.export(LocalFormat::Docx),
+        Err(WebErrorCode::UnsafeExport)
+    );
+    assert_eq!(adapter.paragraph_text(0).unwrap(), "New: Written elsewhere");
+    adapter.apply(&doc(2, DocEdit::Undo), &fonts).unwrap();
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+}
+
+/// Ctrl+Backspace takes words nobody selected. An old text box that stands between them
+/// is not one of them, as in the desktop app.
+#[test]
+fn deleting_words_and_letters_leaves_the_text_box_between_them() {
+    let shape = "<w:pict><v:shape xmlns:v=\"urn:schemas-microsoft-com:vml\" \
+         style=\"width:100pt;height:50pt\"><v:textbox><w:txbxContent><w:p><w:r>\
+         <w:t>In the box</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict>";
+    for (first, last) in [
+        ("See", "below"),
+        (
+            "\u{627}\u{646}\u{638}\u{631}",
+            "\u{623}\u{62F}\u{646}\u{627}\u{647}",
+        ),
+    ] {
+        let run = |text: &str| format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
+        let bytes = docx(&format!(
+            "<w:p>{}<w:r>{shape}</w:r>{}</w:p>",
+            run(&format!("{first} ")),
+            run(&format!(" {last}"))
+        ));
+        // Back over the word before the caret, over one letter, and on over one.
+        let whole = format!("{first}  ").len();
+        for (start, end) in [(0, whole), (whole - 1, whole), (whole - 2, whole - 1)] {
+            let (mut adapter, fonts) = opened(&bytes);
+            let what = format!("{first}, {start}..{end}");
+            let mut left = adapter.paragraph_text(0).unwrap();
+            assert_eq!(left, format!("{first}  {last}"), "{what}");
+            adapter.apply(&erase(1, 0, start, end), &fonts).unwrap();
+            left.replace_range(start..end, "");
+            assert_eq!(adapter.paragraph_text(0).unwrap(), left, "{what}");
+            let saved = adapter.export(LocalFormat::Docx).unwrap();
+            assert!(
+                main_xml(&saved).contains(shape),
+                "{what}: {}",
+                main_xml(&saved)
+            );
+            let (reopened, _) = opened(&saved);
+            assert_eq!(reopened.paragraph_text(0).unwrap(), left, "{what}");
+            // One undo step, and the file is what it was.
+            adapter.apply(&doc(2, DocEdit::Undo), &fonts).unwrap();
+            assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes, "{what}");
+        }
+    }
+    // A place inside a letter and a stretch past the end are refused.
+    let (mut adapter, fonts) = opened(&two_pages());
+    for (start, end) in [(0, 2), (0, 9999)] {
+        assert_eq!(
+            adapter.apply(&erase(1, 0, start, end), &fonts).err(),
+            Some(WebErrorCode::Conflict)
+        );
+    }
+}
+
+#[test]
+fn bold_taken_back_leaves_the_file_byte_for_byte() {
+    let bytes = two_pages();
+    let (mut adapter, fonts) = opened(&bytes);
+    for block in [0, 1] {
+        let end = adapter.paragraph_text(block).unwrap().len() as u32;
+        let edit = DocEdit::Format {
+            block,
+            start: 0,
+            end,
+            patch: BOLD,
+        };
+        adapter.apply(&doc(1, edit), &fonts).unwrap();
+        assert_ne!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+        adapter.apply(&doc(2, DocEdit::Undo), &fonts).unwrap();
+        assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    }
+}
+
+/// Clear formatting on Arabic letters, which have switches of their own (`bCs`, `iCs`),
+/// set on the letters or by the style of the paragraph.
+#[test]
+fn clearing_the_format_of_arabic_text_leaves_it_plain_and_right_to_left() {
+    let styles = format!(
+        "<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:styleId=\"Strong1\">\
+         <w:name w:val=\"Strong1\"/><w:rPr><w:b/><w:bCs/><w:i/><w:iCs/></w:rPr></w:style></w:styles>"
+    );
+    let related: Related = (
+        "styles.xml",
+        "styles",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        styles.into_bytes(),
+    );
+    let text = "\u{646}\u{635} \u{639}\u{631}\u{628}\u{64A}";
+    let body = format!(
+        "<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:b/><w:bCs/><w:i/><w:iCs/><w:u w:val=\"single\"/>\
+         <w:rtl/></w:rPr><w:t>{text}</w:t></w:r></w:p>\
+         <w:p><w:pPr><w:pStyle w:val=\"Strong1\"/><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr>\
+         <w:t>{text}</w:t></w:r></w:p>"
+    );
+    let bytes = docx_related(&body, Some(&related));
+    let (mut adapter, fonts) = opened(&bytes);
+    for block in [0, 1] {
+        let before = caret_at(&adapter, &fonts, block, 0);
+        assert!(before.runs[0].marks & marks::BOLD != 0, "{:?}", before.runs);
+        let edit = DocEdit::Format {
+            block,
+            start: 0,
+            end: text.len() as u32,
+            patch: FormatPatch {
+                bold: Some(false),
+                italic: Some(false),
+                underline: Some(false),
+            },
+        };
+        adapter.apply(&doc(block as u8 + 1, edit), &fonts).unwrap();
+    }
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    same_parts("cleared", &bytes, &saved);
+    let xml = main_xml(&saved);
+    assert_eq!(xml.matches("<w:rtl/>").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<w:bidi/>").count(), 2, "{xml}");
+    let (reopened, fonts) = opened(&saved);
+    for block in [0, 1] {
+        let caret = caret_at(&reopened, &fonts, block, 0);
+        assert_eq!(caret.text, text);
+        assert!(caret.rtl);
+        assert!(caret.runs.iter().all(|run| run.marks == 0), "{xml}");
+    }
+}
+
+/// Text around and inside what a review, a note or a picture put in a paragraph.
+struct Sample {
+    before: &'static str,
+    inside: &'static str,
+    gone: &'static str,
+    after: &'static str,
+}
+
+const SAMPLES: [Sample; 2] = [
+    Sample {
+        before: "First second",
+        inside: "inserted",
+        gone: "deleted",
+        after: "third fourth",
+    },
+    Sample {
+        before: "\u{627}\u{644}\u{623}\u{648}\u{644} \u{627}\u{644}\u{62B}\u{627}\u{646}\u{64A}",
+        inside: "\u{645}\u{636}\u{627}\u{641}",
+        gone: "\u{645}\u{62D}\u{630}\u{648}\u{641}",
+        after:
+            "\u{627}\u{644}\u{62B}\u{627}\u{644}\u{62B} \u{627}\u{644}\u{631}\u{627}\u{628}\u{639}",
+    },
+];
+
+/// The byte after the second letter of `text`.
+fn second(text: &str) -> usize {
+    text.char_indices().nth(2).unwrap().0
+}
+
+/// See [`guests`].
+type Guest = (&'static str, String, Vec<Related>, Vec<&'static str>);
+
+/// Everything a paragraph can hold that the page only shows: its name, its markup, the
+/// part it refers to and the marks that must be there once afterwards.
+fn guests(sample: &Sample) -> Vec<Guest> {
+    let mark = "w:author=\"a\" w:date=\"2026-01-01T00:00:00Z\"";
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+    let story = |name: &'static str, item: &str| -> Related {
+        let words = "<w:p><w:r><w:t>Words beside the text</w:t></w:r></w:p>";
+        (
+            format!("{name}.xml").leak(),
+            name,
+            format!("{main}{name}+xml").leak(),
+            format!("<w:{name} xmlns:w=\"{W}\"><w:{item} w:id=\"1\">{words}</w:{item}></w:{name}>")
+                .into_bytes(),
+        )
+    };
+    let picture = || {
+        (
+            "media/image1.png",
+            "image",
+            "image/png",
+            png_declaring(8, 8),
+        )
+    };
+    let (inside, gone) = (sample.inside, sample.gone);
+    vec![
+        (
+            "tracked changes",
+            format!(
+                "<w:ins w:id=\"1\" {mark}><w:r><w:t>{inside}</w:t></w:r></w:ins>\
+                 <w:del w:id=\"2\" {mark}><w:r><w:delText>{gone}</w:delText></w:r></w:del>"
+            ),
+            vec![],
+            vec![],
+        ),
+        (
+            "a footnote",
+            "<w:r><w:footnoteReference w:id=\"1\"/></w:r>".to_owned(),
+            vec![story("footnotes", "footnote")],
+            vec!["<w:footnoteReference "],
+        ),
+        (
+            "a comment on a stretch of text",
+            format!(
+                "<w:commentRangeStart w:id=\"1\"/><w:r><w:t>{inside}</w:t></w:r>\
+                 <w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>"
+            ),
+            vec![story("comments", "comment")],
+            vec![
+                "<w:commentRangeStart ",
+                "<w:commentRangeEnd ",
+                "<w:commentReference ",
+            ],
+        ),
+        (
+            "a picture",
+            drawing(false),
+            vec![picture()],
+            vec!["<w:drawing>"],
+        ),
+        (
+            "a floating picture",
+            drawing(true),
+            vec![picture()],
+            vec!["<w:drawing>"],
+        ),
+    ]
+}
+
+fn hosting(sample: &Sample, guest: &str, parts: &[Related]) -> Vec<u8> {
+    let run = |text: &str| format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
+    let body = format!(
+        "<w:p>{}{guest}{}</w:p>{}",
+        run(sample.before),
+        run(sample.after),
+        paragraph("Next", false)
+    );
+    docx_parts(&body, parts)
+}
+
+#[test]
+fn text_typed_inside_inserted_and_inside_deleted_text_keeps_both_changes() {
+    for sample in &SAMPLES {
+        let (_, guest, parts, _) = guests(sample).swap_remove(0);
+        let bytes = hosting(sample, &guest, &parts);
+        let old = by_change(&bytes);
+        assert_eq!(
+            (old[1].as_str(), old[2].as_str()),
+            (sample.inside, sample.gone)
+        );
+        for word in [sample.inside, sample.gone] {
+            let (mut adapter, fonts) = opened(&bytes);
+            let at = find(&adapter, 0, word).0 + second(word);
+            adapter
+                .apply(&replace(1, 0, at as u32, at as u32, "XY"), &fonts)
+                .unwrap();
+            let saved = adapter.export(LocalFormat::Docx).unwrap();
+            let new = by_change(&saved);
+            assert_eq!(new[1].replace("XY", ""), sample.inside, "in {word}");
+            // Text typed into deleted text is new: it is not deleted with it.
+            assert_eq!(new[2], sample.gone, "in {word}");
+            assert_eq!(new.concat().matches("XY").count(), 1, "in {word}: {new:?}");
+            assert_eq!(new[0].replace("XY", ""), old[0], "in {word}");
+            let (reopened, _) = opened(&saved);
+            assert_eq!(reopened.paragraph_text(0), adapter.paragraph_text(0));
+        }
+    }
+}
+
+/// A selection over a note mark, a comment or a picture goes with what is in it, as in
+/// Word, and with nothing else. Text a review already deleted stays.
+#[test]
+fn deleting_a_selection_over_a_mark_takes_only_what_was_selected() {
+    for sample in &SAMPLES {
+        for (name, guest, parts, _) in guests(sample) {
+            let what = format!("{name}, {}", sample.before);
+            let bytes = hosting(sample, &guest, &parts);
+            let (mut adapter, fonts) = opened(&bytes);
+            let (head, from) = sample.before.split_once(' ').unwrap();
+            let (to, tail) = sample.after.split_once(' ').unwrap();
+            let start = find(&adapter, 0, from).0;
+            let end = find(&adapter, 0, to).1;
+            adapter
+                .apply(&replace(1, 0, start as u32, end as u32, ""), &fonts)
+                .unwrap();
+            let kept = if name == "tracked changes" {
+                sample.gone
+            } else {
+                ""
+            };
+            assert_eq!(
+                adapter.paragraph_text(0).unwrap(),
+                format!("{head} {kept} {tail}"),
+                "{what}"
+            );
+            let saved = adapter.export(LocalFormat::Docx).unwrap();
+            let (reopened, _) = opened(&saved);
+            for block in [0, 1] {
+                assert_eq!(
+                    reopened.paragraph_text(block),
+                    adapter.paragraph_text(block),
+                    "{what}"
+                );
+            }
+            assert_eq!(by_change(&saved)[2], kept, "{what}");
+            // A comment never keeps one end without the other.
+            let xml = main_xml(&saved);
+            let ends = ["<w:commentRangeStart ", "<w:commentRangeEnd "];
+            let [starts, ends] = ends.map(|end| xml.matches(end).count());
+            assert_eq!(starts, ends, "{what}: {xml}");
+            adapter.apply(&doc(2, DocEdit::Undo), &fonts).unwrap();
+            assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes, "{what}");
+        }
+    }
+}
+
+#[test]
+fn enter_join_and_bold_keep_what_stands_in_the_paragraph() {
+    for sample in &SAMPLES {
+        for (name, guest, parts, once) in guests(sample) {
+            let bytes = hosting(sample, &guest, &parts);
+            let old = by_change(&bytes);
+            let (mut adapter, fonts) = opened(&bytes);
+            let text = adapter.paragraph_text(0).unwrap();
+            let check = |adapter: &NososAdapter, step: &str| {
+                let what = format!("{step} beside {name}, {}", sample.before);
+                let saved = adapter
+                    .export(LocalFormat::Docx)
+                    .unwrap_or_else(|code| panic!("{what}: {code:?}"));
+                same_parts(&what, &bytes, &saved);
+                let xml = main_xml(&saved);
+                for mark in &once {
+                    assert_eq!(xml.matches(mark).count(), 1, "{what}: {mark} in {xml}");
+                }
+                assert_eq!(by_change(&saved), old, "{what}");
+                let (reopened, _) = opened(&saved);
+                assert_eq!(reopened.block_count(), adapter.block_count(), "{what}");
+                for block in 0..adapter.block_count() as u32 {
+                    assert_eq!(
+                        reopened.paragraph_text(block),
+                        adapter.paragraph_text(block),
+                        "{what}"
+                    );
+                }
+            };
+            // Before it, inside it when it has text, and after it.
+            let mut places = vec![second(sample.before)];
+            for word in [sample.inside, sample.gone] {
+                if let Some(at) = text.find(word) {
+                    places.push(at + second(word));
+                }
+            }
+            places.push(text.len() - sample.after.len() + second(sample.after));
+            for at in places {
+                let split = DocEdit::Split {
+                    block: 0,
+                    offset: at as u32,
+                };
+                adapter.apply(&doc(1, split), &fonts).unwrap();
+                assert_eq!(adapter.paragraph_text(0).unwrap(), text[..at]);
+                assert_eq!(adapter.paragraph_text(1).unwrap(), text[at..]);
+                check(&adapter, &format!("Enter at {at}"));
+                adapter
+                    .apply(&doc(2, DocEdit::MergePrevious { block: 1 }), &fonts)
+                    .unwrap();
+                assert_eq!(adapter.paragraph_text(0).unwrap(), text);
+                check(&adapter, &format!("join at {at}"));
+            }
+            let bold = DocEdit::Format {
+                block: 0,
+                start: 0,
+                end: text.len() as u32,
+                patch: BOLD,
+            };
+            adapter.apply(&doc(3, bold), &fonts).unwrap();
+            check(&adapter, "bold");
+        }
+    }
+}
+
+#[test]
+fn headers_of_first_and_even_pages_stay_with_their_sections() {
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+    let header = |path: &'static str, text: &str| -> Related {
+        (
+            path,
+            "header",
+            format!("{main}header+xml").leak(),
+            format!("<w:hdr xmlns:w=\"{W}\"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>")
+                .into_bytes(),
+        )
+    };
+    let parts = [
+        header("header1.xml", "First page"),
+        header("header2.xml", "Even pages"),
+        header("header3.xml", "Other pages"),
+        header(
+            "header4.xml",
+            "\u{627}\u{644}\u{642}\u{633}\u{645} \u{627}\u{644}\u{62B}\u{627}\u{646}\u{64A}",
+        ),
+        (
+            "settings.xml",
+            "settings",
+            format!("{main}settings+xml").leak(),
+            format!("<w:settings xmlns:w=\"{W}\"><w:evenAndOddHeaders/></w:settings>").into_bytes(),
+        ),
+    ];
+    let page = "<w:pgSz w:w=\"12240\" w:h=\"15840\"/>";
+    let one = format!(
+        "<w:sectPr><w:headerReference w:type=\"first\" r:id=\"rId7\"/>\
+         <w:headerReference w:type=\"even\" r:id=\"rId8\"/>\
+         <w:headerReference w:type=\"default\" r:id=\"rId9\"/>{page}<w:titlePg/></w:sectPr>"
+    );
+    let two = format!(
+        "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId10\"/>{page}</w:sectPr>"
+    );
+    let body = format!(
+        "{}<w:p><w:pPr>{one}</w:pPr><w:r><w:t>End of one</w:t></w:r></w:p>{}{two}",
+        paragraph("Part one", false),
+        paragraph("\u{627}\u{644}\u{62C}\u{632}\u{621}", true)
+    );
+    let bytes = docx_parts(&body, &parts);
+    let (mut adapter, fonts) = opened(&bytes);
+    let check = |adapter: &NososAdapter, what: &str| {
+        let saved = adapter.export(LocalFormat::Docx).unwrap();
+        same_parts(what, &bytes, &saved);
+        let xml = main_xml(&saved);
+        assert!(xml.contains(&one) && xml.contains(&two), "{what}: {xml}");
+        assert!(xml.find(&one) < xml.find(&two), "{what}: {xml}");
+        assert_eq!(xml.matches("<w:sectPr").count(), 2, "{what}: {xml}");
+    };
+    // Typed in each section, and in the paragraph that ends the first one.
+    for block in 0..3 {
+        adapter
+            .apply(&replace(1, block, 0, 0, "New "), &fonts)
+            .unwrap();
+        check(&adapter, &format!("typed in {block}"));
+    }
+    // Enter in the last paragraph of a section: the section still ends once.
+    for (block, offset) in [(1, 4), (0, 4)] {
+        adapter
+            .apply(&doc(2, DocEdit::Split { block, offset }), &fonts)
+            .unwrap();
+        check(&adapter, &format!("Enter in {block}"));
+    }
+}
+
+#[test]
+fn a_picture_in_a_table_stays_when_the_text_around_the_table_changes() {
+    let table = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:p>\
+         <w:r><w:t>Beside</w:t></w:r>{}</w:p></w:tc></w:tr></w:tbl>",
+        drawing(false)
+    );
+    for rtl in [false, true] {
+        let word = if rtl { "\u{646}\u{635}" } else { "Text" };
+        let body = format!("{}{table}{}", paragraph(word, rtl), paragraph(word, rtl));
+        let related: Related = (
+            "media/image1.png",
+            "image",
+            "image/png",
+            png_declaring(8, 8),
+        );
+        let bytes = docx_related(&body, Some(&related));
+        let (mut adapter, fonts) = opened(&bytes);
+        let end = word.len() as u32;
+        for block in [0, 2] {
+            adapter
+                .apply(&replace(1, block, end, end, " more"), &fonts)
+                .unwrap();
+            let bold = DocEdit::Format {
+                block,
+                start: 0,
+                end,
+                patch: BOLD,
+            };
+            adapter.apply(&doc(2, bold), &fonts).unwrap();
+        }
+        let split = DocEdit::Split {
+            block: 0,
+            offset: end,
+        };
+        adapter.apply(&doc(3, split), &fonts).unwrap();
+        let saved = adapter.export(LocalFormat::Docx).unwrap();
+        same_parts(word, &bytes, &saved);
+        assert!(main_xml(&saved).contains(&table), "{}", main_xml(&saved));
+        let (reopened, _) = opened(&saved);
+        assert_eq!(reopened.paragraph_text(3).unwrap(), format!("{word} more"));
     }
 }
