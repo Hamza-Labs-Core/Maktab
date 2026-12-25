@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # web.yml waits for these tests before it publishes the preview of the same commit.
+  workflow_call:
 
 permissions:
   contents: read

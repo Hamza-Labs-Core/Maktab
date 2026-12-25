@@ -2,7 +2,7 @@
   "schema": 1,
   "release": "0.2.0-s01-02",
   "protocolVersion": 1,
-  "host": "maktab.hamzalabs.dev",
+  "host": "app.maktab.hamzalabs.dev",
   "assets": {
     "/": {
       "contentType": "text/html; charset=utf-8",

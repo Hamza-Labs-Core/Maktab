@@ -16,7 +16,7 @@
 
 | Layer | Locked Choice |
 |---|---|
-| **Global Static Shell** | `maktab.hamzalabs.dev` on **Cloudflare Workers (Static Assets)** — zero user data |
+| **Global Static Shell** | `app.maktab.hamzalabs.dev` (public preview) on **Cloudflare Workers (Static Assets)** — zero user data |
 | **Regional Data Planes** | `me.maktab.hamzalabs.dev` (**100% KSA-resident**: Riyadh primary + Jeddah DR + KSA-local S3) · `eu.maktab.hamzalabs.dev` (Frankfurt + EU R2) · `us.maktab.hamzalabs.dev` (US East + R2) · future `ae.` |
 | **MVP → Growth Cloud** | **CranL Pro/Enterprise** (portable Docker Rust `axum` + Managed Postgres + Redis) + **Cloudflare R2** (`eu.`/`us.`) + **KSA-local S3** (`me.`) → 1:1 portable to **OCI Riyadh/Jeddah / GCP Dammam / Azure UAE** for regulated enterprise |
 | **Web Frontend** | **Leptos** native DOM UI (Arabic RTL/IME/a11y) + 5 lazy single-threaded Rust/WASM Web Workers + `OffscreenCanvas` |

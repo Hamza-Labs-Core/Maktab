@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { WEBSITE_URL, checkShell, checkWebsite } from "../scripts/check-live.ts";
 import { minifyCss, stageRelease } from "../scripts/stage-release.ts";
 import { BASE_FACES, sealPack } from "../scripts/build-pack.ts";
 import { brotliDecompressSync } from "node:zlib";
@@ -60,6 +61,7 @@ function assertSecurityHeaders(res: Response): void {
   assert.equal(res.headers.get("Content-Security-Policy"), STRICT_CSP);
   assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
   assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(res.headers.get("X-Robots-Tag"), "noindex");
 }
 
 describe("maktab edge-gateway anonymous static host", () => {
@@ -176,8 +178,9 @@ describe("maktab edge-gateway anonymous static host", () => {
     for (const badUrl of [
       "https://evil.example/",
       "https://me.maktab.hamzalabs.dev/",
-      "http://maktab.hamzalabs.dev/",
-      "https://maktab.hamzalabs.dev:8443/",
+      "https://maktab.hamzalabs.dev/",
+      `http://${CANONICAL_HOST}/`,
+      `https://${CANONICAL_HOST}:8443/`,
     ]) {
       const res = await handleRequest(new Request(badUrl), env);
       assert.equal(res.status, 403, badUrl);
@@ -326,6 +329,66 @@ it("stages a fully pinned launcher, measures every byte source and keeps the pre
     second.launcher.push("/assets/nosos.123456789abc.wasm");
     writeFileSync(join(dir, "manifest.json"), JSON.stringify(second));
     assert.throws(() => stagedLauncher(dir), /Unexpected eager/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("checks the published preview against the staged files, and the website's own address", async () => {
+  const root = mkdtempSync(join(tmpdir(), "maktab-"));
+  const dir = join(root, "public");
+  try {
+    writeFileSync(join(root, "maktab-web.js"), "export default function init() {}");
+    writeFileSync(join(root, "maktab-web_bg.wasm"), Buffer.from("0061736d01000000", "hex"));
+    const manifest = stageRelease(root, dir);
+    const served: string[] = [];
+    const get = (url: string) => {
+      served.push(new URL(url).pathname);
+      return handleRequest(new Request(url), { MANIFEST: manifest, ASSETS: { async fetch(req) {
+        return new Response(readFileSync(join(dir, new URL(req.url).pathname)));
+      } } });
+    };
+    assert.deepEqual(await checkShell(dir, get), []);
+    assert.deepEqual(served, Object.keys(manifest.assets));
+
+    // Each kind of wrong answer is reported for the asset that has it.
+    const style = manifest.launcher.find(path => path.includes("/style."))!;
+    const problems = (change: (good: Response) => Response) => checkShell(dir, async url => {
+      const good = await get(url);
+      return new URL(url).pathname === style ? change(good) : good;
+    });
+    const without = (name: string) => (good: Response) => {
+      good.headers.delete(name);
+      return good;
+    };
+    for (const [change, found] of [
+      [(good: Response) => new Response("other", good), "SHA-256"],
+      [(good: Response) => new Response(good.body, { status: 404, headers: good.headers }), "status"],
+      [without("content-type"), "content-type"],
+      [without("cache-control"), "cache-control"],
+      [without("content-security-policy"), "content-security-policy"],
+      [without("referrer-policy"), "referrer-policy"],
+      [without("x-content-type-options"), "x-content-type-options"],
+      [without("x-robots-tag"), "x-robots-tag"],
+    ] as const) {
+      const reported = await problems(change);
+      assert.equal(reported.length, 1, reported.join("\n"));
+      assert.ok(reported[0].startsWith(`${style}: ${found} is `), reported[0]);
+    }
+    const offline = await checkShell(dir, async () => { throw Error("no such host"); });
+    assert.equal(offline.length, Object.keys(manifest.assets).length);
+
+    // The website passes; the preview, an error or no answer at its address does not.
+    const website = readFileSync(new URL("../../../website/index.html", import.meta.url), "utf8");
+    const answer = (body: string, status = 200) => async (url: string) => {
+      assert.equal(url, WEBSITE_URL);
+      return new Response(body, { status });
+    };
+    assert.deepEqual(await checkWebsite(website, answer(website)), []);
+    for (const bad of [answer(readFileSync(join(dir, "index.html"), "utf8")), answer(website, 500),
+      async () => { throw Error("no answer"); }]) {
+      assert.equal((await checkWebsite(website, bad)).length, 1);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
