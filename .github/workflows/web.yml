@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # engines.yml starts these checks for a new engine version.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -136,13 +138,18 @@ jobs:
           done
       - name: Build the five independent engine workers
         run: node scripts/web/build-workers.mjs target/worker-bindgen
+      - name: Show which engines were built
+        run: python3 -B scripts/ci/engines.py built
+      - name: Find the Nosos commit that the web uses
+        id: nosos
+        run: python3 -B scripts/ci/engines.py commit Nosos >> "$GITHUB_OUTPUT"
       # The public Base pack is built from the fonts nosos-text ships, pinned by commit
-      # here and by SHA-256 in build-pack.ts, so web and native lay out with one set.
+      # in Cargo.toml and by SHA-256 in build-pack.ts, so web and native lay out with one set.
       - name: Fetch the pinned public document fonts
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
+          ref: ${{ steps.nosos.outputs.commit }}
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
@@ -303,11 +310,14 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      - name: Find the Nosos commit that the web uses
+        id: nosos
+        run: python3 -B scripts/ci/engines.py commit Nosos >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned public document fonts
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
+          ref: ${{ steps.nosos.outputs.commit }}
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false

@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # engines.yml starts these checks for a new engine version.
+  workflow_dispatch:
 
 permissions:
   contents: read

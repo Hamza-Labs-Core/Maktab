@@ -6,6 +6,8 @@ on:
     branches: [main]
   # web.yml waits for these tests before it publishes the preview of the same commit.
   workflow_call:
+  # engines.yml starts these checks for a new engine version.
+  workflow_dispatch:
 
 permissions:
   contents: read
