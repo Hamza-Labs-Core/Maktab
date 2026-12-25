@@ -49,19 +49,20 @@ class Fetch(unittest.TestCase):
                 return subprocess.run(["git", "-C", source, *who, *command], check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
 
             (source / "nosos-text/fonts").mkdir(parents=True)
+            (source / "nosos-text/src").mkdir()
             git("init", "--quiet", "--initial-branch=main")
             git("config", "uploadpack.allowFilter", "true")
             git("config", "uploadpack.allowAnySHA1InWant", "true")
             commits = []
             for words in ("old", "new"):
                 (source / "nosos-text/fonts/a.ttf").write_text(words)
-                (source / "nosos-text/code.rs").write_text(words)
+                (source / "nosos-text/src/code.rs").write_text(words)
                 git("add", "--all")
                 git("commit", "--quiet", "-m", words)
                 commits.append(git("rev-parse", "HEAD"))
             fetch(source.as_uri(), commits[0], fonts)
             self.assertEqual((fonts / "nosos-text/fonts/a.ttf").read_text(), "old")
-            self.assertFalse((fonts / "nosos-text/code.rs").exists())
+            self.assertFalse((fonts / "nosos-text/src/code.rs").exists())
             with self.assertRaises(subprocess.CalledProcessError):
                 fetch(source.as_uri(), OTHER, Path(folder, "none"))
 
