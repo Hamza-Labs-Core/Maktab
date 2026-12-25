@@ -3182,8 +3182,9 @@ pub fn AppShell() -> impl IntoView {
     });
     let ingest = keep(move |files: Vec<Candidate>| {
         if busy.get_untracked() {
-            // Their turn comes when that is done.
-            chosen_meanwhile.write_value().extend(files);
+            // Their turn comes when that is done. What was chosen last is what is wanted now:
+            // it opens, and the others are listed as waiting.
+            chosen_meanwhile.write_value().splice(0..0, files);
             return;
         }
         if !enabled(CommandId::OpenFile) || files.is_empty() {
@@ -3197,6 +3198,8 @@ pub fn AppShell() -> impl IntoView {
                 .map_or(0, |s| s.original_bytes.len() as u64);
             let reserved = queue.with_value(|q| q.iter().map(Candidate::size).sum::<u64>());
             let mut remaining = DEFAULT_SESSION_MEMORY_ALLOWANCE.saturating_sub(active + reserved);
+            // The first of these files opens, not one that has waited since before.
+            let first = queue.read_value().len();
             let mut admitted = false;
             for file in files {
                 if queue.read_value().len() >= MAX_QUEUE {
@@ -3210,7 +3213,7 @@ pub fn AppShell() -> impl IntoView {
             }
             busy.set(false);
             if admitted && enabled(CommandId::OpenFile) {
-                activate(0);
+                activate(first);
             } else if admitted {
                 sync();
             } else {

@@ -340,6 +340,32 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await page.locator("#queuedFiles").count(), 0, "nothing is left over");
     });
 
+    test(`${name} ${lang} of files chosen one after the other while one is read the newest opens and the others are listed`, async t => {
+      const { page } = await start(t, engine, paragraph(word, rtl), lang);
+      await closeDocument(page);
+      const file = (name: string, text: string) => ({ name, mimeType: docxType, buffer: docx(paragraph(text, rtl)) });
+      const choose = (...files: ReturnType<typeof file>[]) => page.locator("#fileInput").setInputFiles(files);
+      const reads = await holdReads(page);
+      await choose(file("first.docx", word), file("beside.docx", word));
+      await reads.held();
+      await choose(file("second.docx", `${word} 2`));
+      await choose(file("third.docx", other[lang]));
+      await reads.release();
+      await page.waitForFunction(() => document.querySelector("#docFilename")?.textContent?.includes("third"));
+      await nodeIs(page, 0, other[lang]);
+      const waiting = (name: string) => page.locator("#queuedFiles").getByRole("button", { name, exact: true });
+      await waiting("beside.docx").waitFor();
+      await waiting("second.docx").waitFor();
+      assert.equal(await page.locator("#queuedFiles [data-queued-idx]").count(), 2, "no other file waits");
+      // It is there to be opened.
+      await rich(page, { rev: "0" });
+      await waiting("second.docx").click();
+      await page.waitForFunction(() => document.querySelector("#docFilename")?.textContent?.includes("second"));
+      await nodeIs(page, 0, `${word} 2`);
+      await waiting("second.docx").waitFor({ state: "detached" });
+      await waiting("beside.docx").waitFor();
+    });
+
     test(`${name} ${lang} typing far ahead of a slow engine keeps every key in its order`, async t => {
       const { page } = await start(t, engine, paragraph("", rtl) + paragraph(word, rtl), lang);
       await overlay(page).focus();
