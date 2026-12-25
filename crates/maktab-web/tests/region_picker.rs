@@ -9,8 +9,8 @@ use maktab_web::region_picker::{
 
 #[test]
 fn route_inventory_pins_three_hosts_and_forbids_me_r2_traffic() {
-    assert_eq!(EDGE_ROUTE_INVENTORY.shell_host, "maktab.hamzalabs.dev");
-    assert_eq!(STATIC_SHELL_HOST, "maktab.hamzalabs.dev");
+    assert_eq!(EDGE_ROUTE_INVENTORY.shell_host, "app.maktab.hamzalabs.dev");
+    assert_eq!(STATIC_SHELL_HOST, "app.maktab.hamzalabs.dev");
     assert_eq!(
         EDGE_ROUTE_INVENTORY.blob_hosts,
         [

@@ -82,7 +82,6 @@ fn set_text(el: &Element, text: &str) {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PaletteAction {
     Command(CommandId),
-    LaunchSign,
     NextQueuedFile,
     RetryDownload,
 }
@@ -491,8 +490,6 @@ pub fn SideRailView(strings: Memo<LocaleStrings>) -> impl IntoView {
     }
 }
 
-const SVG_APP_SIGN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-6 5-10 7-10 1.5 0 1 6 3 6 1.5 0 3-4 4.5-4 1 0 1.5 2 3.5 2"/><line x1="3" y1="20" x2="21" y2="20"/></svg>"#;
-
 struct AppCardSpec {
     data_app: &'static str,
     tip_id: &'static str,
@@ -502,7 +499,7 @@ struct AppCardSpec {
     launch_engine: WebEngine,
 }
 
-const APP_CARDS: [AppCardSpec; 6] = [
+const APP_CARDS: [AppCardSpec; 5] = [
     AppCardSpec {
         data_app: "wathaeq",
         tip_id: "tip-app-wathaeq",
@@ -543,14 +540,6 @@ const APP_CARDS: [AppCardSpec; 6] = [
         active_engine: Some(WebEngine::Rosoom),
         launch_engine: WebEngine::Rosoom,
     },
-    AppCardSpec {
-        data_app: "sign",
-        tip_id: "tip-app-sign",
-        key: None,
-        svg: SVG_APP_SIGN,
-        active_engine: None,
-        launch_engine: WebEngine::Wathaeq,
-    },
 ];
 
 #[component]
@@ -577,6 +566,9 @@ pub fn AppGridView(
             return;
         };
         let host_el: Element = host.into();
+
+        let note = mk(&d, "p", "preview-note", "previewNote");
+        let _ = host_el.append_child(&note);
 
         let header = mk(&d, "div", "section-header", "");
         let heading = mk(&d, "span", "section-label", "");
@@ -641,6 +633,7 @@ pub fn AppGridView(
                 Route::Local(engine) => Some(engine),
                 Route::Home | Route::RegionChoice => None,
             };
+            set_text(&note, &s.preview_note);
             set_text(&heading, &s.apps_heading);
             let _ = grid.class_list().toggle_with_force("doc-open", doc_open);
 
@@ -650,7 +643,6 @@ pub fn AppGridView(
                 format!("{} · {}", s.app_jadawel, s.type_jadawel),
                 format!("{} · {}", s.app_shara2e7, s.type_shara2e7),
                 format!("{} · {}", s.app_rosoom, s.type_rosoom),
-                format!("{} · {}", s.app_sign, s.type_sign),
             ];
             for (idx, (btn, tip_txt, active_engine, key)) in cards.iter().enumerate() {
                 let is_active = active_engine.is_some() && active == *active_engine;

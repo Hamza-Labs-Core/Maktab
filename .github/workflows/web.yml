@@ -371,3 +371,99 @@ jobs:
       - run: cargo clippy -p maktab-wasm --features shara2e7 --all-targets -- -D warnings
       - name: Test the worker crate with the Shara2e7 engine
         run: cargo test -p maktab-wasm --features shara2e7
+
+  # The edge tests of this same commit, so that publishing can wait for them. edge.yml
+  # still runs them on its own for every pull request and every push.
+  edge-tests:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/edge.yml
+
+  # Packs the staged files the way publishing does, without an account or secrets, so a
+  # pull request shows a broken configuration before it is merged.
+  web-preview-dry-run:
+    needs: web-shell-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: staged-web-shell
+          path: workers/edge-gateway/public
+      - name: Pack the preview without publishing it
+        run: npx --yes wrangler@4.76.0 deploy --dry-run --config workers/edge-gateway/wrangler.shell.toml
+
+  # Publishes https://app.maktab.hamzalabs.dev from the files the jobs above tested. The
+  # owner authorized this for the static preview only (see wrangler.shell.toml).
+  publish-web-preview:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Hamza-Labs-Core/Maktab'
+    needs:
+      - edge-gateway-and-web-tests
+      - wasm-shell-budget
+      - web-shell-build
+      - web-browser-tests
+      - shared-nosos
+      - web-captures
+      - nosos-engine
+      - wathaeq-engine
+      - jadawel-engine
+      - rosoom-engine
+      - shara2e7-engine
+      - edge-tests
+      - web-preview-dry-run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # One publish at a time. Every waiting publish keeps its place: by default a late older
+    # commit would replace a newer one in the queue.
+    concurrency:
+      group: maktab-web-preview
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Leave publishing to the newer commit when main has moved on
+        id: main
+        run: |
+          remote="$(git ls-remote --exit-code origin refs/heads/main)"
+          head="${remote%%[[:space:]]*}"
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "newest=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Not published: main is at $head, which publishes itself once its tests pass."
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Take the staged files the tests used
+        if: steps.main.outputs.newest == 'true'
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: staged-web-shell
+          path: workers/edge-gateway/public
+      - name: Check organization access
+        if: steps.main.outputs.newest == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Allow Maktab to use CLOUDFLARE_API_TOKEN}"
+          : "${CLOUDFLARE_ACCOUNT_ID:?Allow Maktab to use CLOUDFLARE_ACCOUNT_ID}"
+      - name: Publish to Cloudflare Workers
+        if: steps.main.outputs.newest == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.76.0"
+          command: deploy --config workers/edge-gateway/wrangler.shell.toml
+      - name: Check the live preview and the website
+        if: steps.main.outputs.newest == 'true'
+        run: node --experimental-strip-types workers/edge-gateway/scripts/check-live.ts workers/edge-gateway/public website/index.html
