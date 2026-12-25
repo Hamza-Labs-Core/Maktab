@@ -33,6 +33,9 @@ OWNER = "https://github.com/Hamza-Labs-Core/"
 PIN = re.compile(r'(git = "' + re.escape(OWNER) + r'(\w+)"[^\n}]*?rev = ")([0-9a-f]{40})(")')
 KIT_NAME = "maktab-kit"
 KIT = re.compile(r'(git = "' + re.escape(OWNER) + r'Maktab-Kit"[^\n}]*?)\b((?:tag|rev) = "[^"\n]+")')
+# The test that says which tag and commit of Maktab Kit the web uses. Nothing to do before it does.
+GUARD = "crates/maktab-wasm/tests/fonts.rs"
+GUARD_TAG, GUARD_COMMIT = (re.compile(rf'(const KIT_{name}: &str = ")([^"\n]+)(")') for name in ("TAG", "COMMIT"))
 CRATE = re.compile(r'^([\w-]+) = \{[^\n}]*git = "' + re.escape(OWNER) + r'(\w+)"', re.MULTILINE)
 # The checksums of the fonts that the web takes from Nosos.
 PACK = "workers/edge-gateway/scripts/build-pack.ts"
@@ -147,18 +150,52 @@ def kits_in_web(app: str, commit: str, crates: set[str]) -> set[str]:
         raise Problem(f"unexpected answer about the Maktab Kit of {app} {commit[:8]}: {e}") from e
 
 
+def locked(app: str, commit: str, names: str) -> str:
+    """The commit of Maktab Kit in the lock file of an app that names it like this."""
+    try:
+        wanted = f"git+{OWNER}Maktab-Kit?{names.replace(' = ', '=').replace(chr(34), '')}#"
+        packages = read_manifest(app, "Cargo.lock", commit)["package"]
+        found = {package["source"].removeprefix(wanted) for package in packages
+                 if package["name"] == KIT_NAME and package.get("source", "").startswith(wanted)}
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+        raise Problem(f"unexpected answer about the lock file of {app} {commit[:8]}: {e}") from e
+    if len(found) != 1 or not re.fullmatch("[0-9a-f]{40}", *found):
+        raise Problem(f"{app} {commit[:8]} does not lock Maktab Kit at {names}")
+    return found.pop()
+
+
 def check_kits(app: str, texts: list[str]) -> None:
-    """Cargo allows only one Maktab Kit in a build. `texts` are the manifests after the move."""
-    kits = {"the web itself": {names for text in texts for _, names in KIT.findall(text)}}
-    for other, commit in pins(texts).items():
-        crates = {name for text in texts for name, owner in CRATE.findall(text) if owner == other}
-        kits[f"{other} {commit[:8]}"] = kits_in_web(other, commit, crates)
-    if len(set().union(*kits.values())) > 1:
-        users = ", ".join(f"{user}: {' and '.join(sorted(names))}" for user, names in kits.items() if names)
+    """Cargo allows only one Maktab Kit in a build, and a tag must still be the commit that the
+    apps were built with. `texts` are the manifests after the move."""
+    web = {names for text in texts for _, names in KIT.findall(text)}
+    commits = pins(texts)
+
+    def kits(of: str) -> set[str]:
+        return kits_in_web(of, commits[of], {name for text in texts for name, owner in CRATE.findall(text) if owner == of})
+
+    # Our own line is always as Nosos names it.
+    mine = kits(app) | (web if app == "Nosos" else set())
+    if not mine:
+        # It changes nothing about Maktab Kit, so it does not wait for those that do.
+        return
+    users = {app: mine} | {other: names for other in APPS if other != app and (names := kits(other))}
+    if web:
+        users.setdefault("Nosos", web)
+    if len(set().union(*users.values())) > 1:
+        others = " and ".join(other for other, names in users.items() if names != mine) or app
+        said = ", ".join(f"{user}: {' and '.join(sorted(names))}" for user, names in users.items())
         raise Problem(
-            f"{app} cannot move alone. Cargo allows only one Maktab Kit, and there would be several ({users}). Once these "
-            "apps have releases with the same Maktab Kit, move them by hand in one pull request"
+            f"{app} waits for {others}. Cargo allows only one Maktab Kit in the web, and they use different ones ({said}). "
+            "Once all have releases with the same one, move them together by hand in one pull request"
         )
+    names = mine.pop()
+    try:
+        now = api("Maktab-Kit", f"commits/{names.split(chr(34))[1]}")["sha"]
+    except (KeyError, TypeError) as e:
+        raise Problem(f"unexpected answer about Maktab Kit at {names}: {e}") from e
+    for user in users:
+        if (then := locked(user, commits[user], names)) != now:
+            raise Problem(f"Maktab Kit at {names} is {str(now)[:8]} now, but {user} was built with {then[:8]}. Somebody moved the tag")
 
 
 def move(app: str, commit: str, sums: dict[str, str], kit: str) -> None:
@@ -192,6 +229,12 @@ def move(app: str, commit: str, sums: dict[str, str], kit: str) -> None:
             if count != wanted:
                 raise Problem(f"{path.relative_to(ROOT).as_posix()} names Maktab Kit without a tag or commit, so it cannot move")
             texts[path] = moved.encode()
+            guard = ROOT / GUARD
+            if guard.exists():
+                said = (texts.get(guard) or guard.read_bytes()).decode()
+                if kit.startswith("tag"):
+                    said = GUARD_TAG.sub(lambda line: line[1] + kit.split('"')[1] + line[3], said)
+                texts[guard] = GUARD_COMMIT.sub(lambda line: line[1] + locked(app, commit, kit) + line[3], said).encode()
     check_kits(app, [(texts.get(path) or path.read_bytes()).decode() for path in manifests()])
     for path, text in texts.items():
         path.write_bytes(text)

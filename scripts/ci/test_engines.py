@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 import engines
-from engines import APPS, BOT, CHECKS, DAY, OWNER, PACK, STOP, Problem
+from engines import APPS, BOT, CHECKS, DAY, GUARD, OWNER, PACK, STOP, Problem
 
 REPO = Path(__file__).resolve().parents[2]
 NEW, NEWER, NEWEST = "b" * 40, "c" * 40, "d" * 40
@@ -21,6 +21,10 @@ NEW, NEWER, NEWEST = "b" * 40, "c" * 40, "d" * 40
 PINNED = {app: str(number) * 40 for number, app in enumerate(APPS)}
 OLD, NOSOS = PINNED["Jadawel"], PINNED["Nosos"]
 ORDER = [NEW, NEWER, NEWEST]
+
+
+def kit_commit(tag: str) -> str:
+    return hashlib.sha1(tag.encode()).hexdigest()
 
 
 def manifest(commit: str = "") -> str:
@@ -54,6 +58,8 @@ class Updates(unittest.TestCase):
         self.releases = {app: ("v0.1.1", PINNED[app]) for app in APPS}
         # The Maktab Kit that an app brings to the web, by app and commit.
         self.in_web, self.kind = {}, "tag"
+        # Tags of Maktab Kit that somebody moved.
+        self.moved_tags = {}
         self.prs, self.started, self.may_open, self.runs, self.later = [], [], True, True, 0
         real = engines.run
         for name, value in dict(
@@ -70,7 +76,7 @@ class Updates(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     # The Maktab Kit that Nosos names. The other apps name an old one, for their desktop only.
-    KITS = {NEW: "v0.9.42", NEWER: "v0.9.43"}
+    KITS = {NOSOS: "v0.9.42", NEW: "v0.9.42", NEWER: "v0.9.43"}
 
     def fetch(self, source: str, commit: str, folder: Path) -> None:
         """The fonts of Nosos: one is new with each commit, one never changes."""
@@ -83,11 +89,19 @@ class Updates(unittest.TestCase):
 
     def api(self, app: str, path: str) -> dict:
         """The manifests of an app. Its web crates are core and render, and core uses text."""
+        if app == "Maktab-Kit":
+            tag = path.removeprefix("commits/")
+            return {"sha": self.moved_tags.get(tag) or kit_commit(tag)}
         if path.startswith("git/trees/"):
             return {"tree": [{"path": f"{folder}Cargo.toml"} for folder in ("", "core/", "render/", "text/", "slint/")]}
         file, commit = path.removeprefix("contents/").split("?ref=")
         in_web = self.in_web.get((app, commit))
         kit = in_web or (self.KITS.get(commit) if app == "Nosos" else "v0.7.0")
+        if file == "Cargo.lock":
+            text = '[[package]]\nname = "other"\n'
+            if kit:
+                text += f'[[package]]\nname = "maktab-kit"\nsource = "git+{OWNER}Maktab-Kit?{self.kind}={kit}#{kit_commit(kit)}"\n'
+            return {"content": base64.b64encode(text.encode()).decode()}
         part = file.removesuffix("Cargo.toml").strip("/")
         uses = {"core": "{0}-text.workspace = true", "render": '{0}-core = {{ path = "../core" }}', "slint": "maktab-kit.workspace = true",
                 "text": "maktab-kit = {{ workspace = true, features = [] }}" if in_web else ""}
@@ -426,6 +440,9 @@ class Updates(unittest.TestCase):
         if kit:
             with (self.origin / "Cargo.toml").open("a", encoding="utf-8") as file:
                 file.write(f'# The rules for keys.\nmaktab-kit = {{ git = "{OWNER}Maktab-Kit", tag = "{kit}", features = ["caret"] }}\n')
+            guard = self.origin / GUARD
+            guard.parent.mkdir(parents=True)
+            guard.write_text(f'const KIT_TAG: &str = "{kit}";\nconst KIT_COMMIT: &str = "{kit_commit(kit)}";\n', encoding="utf-8")
         self.commit(self.origin, "files", "person@example.com")
         self.git(self.root, "fetch", "--quiet", "origin")
         self.git(self.root, "checkout", "--quiet", "--detach", "origin/main")
@@ -455,7 +472,10 @@ class Updates(unittest.TestCase):
         for release in [("v0.1.2", NEW), ("v0.1.3", NEWER)]:
             self.releases["Nosos"] = release
             self.update("Nosos")
-            self.assertIn(f'Maktab-Kit", tag = "{self.KITS[release[1]]}", features', self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
+            tag = self.KITS[release[1]]
+            self.assertEqual(self.git(self.origin, "show", f"automation/engine-nosos:{GUARD}"),
+                             f'const KIT_TAG: &str = "{tag}";\nconst KIT_COMMIT: &str = "{kit_commit(tag)}";')
+            self.assertIn(f'Maktab-Kit", tag = "{tag}", features', self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
         # No other app moves it.
         self.releases["Jadawel"] = ("v0.1.2", NEW)
         self.update()
@@ -480,7 +500,11 @@ class Updates(unittest.TestCase):
         shara = PINNED["Shara2e7"]
         self.in_web["Shara2e7", shara] = "v0.9.41"
         self.releases["Nosos"] = ("v0.1.2", NEW)
-        self.refuses(rf'Nosos cannot move alone.*the web itself: tag = "v0\.9\.42", Shara2e7 {shara[:8]}: tag = "v0\.9\.41"')
+        self.refuses(r'Nosos waits for Shara2e7\..*Nosos: tag = "v0\.9\.42", Shara2e7: tag = "v0\.9\.41"')
+        # An app that has nothing to do with it does not wait.
+        self.releases["Jadawel"] = ("v0.1.2", NEW)
+        self.update()
+        self.assertEqual(self.pinned(self.BRANCH)["Jadawel"], NEW)
         # A person moved Shara2e7 on main, with the same Maktab Kit.
         self.in_web["Shara2e7", NEW] = "v0.9.42"
         self.on_main("Cargo.toml", lambda text: text.replace(shara, NEW))
@@ -494,9 +518,38 @@ class Updates(unittest.TestCase):
         self.update("Shara2e7")
         self.assertEqual(self.pinned("automation/engine-shara2e7")["Shara2e7"], NEW)
         self.releases["Shara2e7"] = ("v0.1.3", NEWER)
-        with self.assertRaisesRegex(Problem, r'Shara2e7 cannot move alone.*tag = "v0\.9\.42".*tag = "v0\.9\.43"'):
+        with self.assertRaisesRegex(Problem, r'Shara2e7 waits for Nosos\..*tag = "v0\.9\.43".*tag = "v0\.9\.42"'):
             self.update("Shara2e7")
         self.assertEqual(self.pinned("automation/engine-shara2e7")["Shara2e7"], NEW)
+
+    def test_a_tag_of_maktab_kit_that_somebody_moved_moves_nothing(self):
+        self.nosos_files(kit="v0.9.41")
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.moved_tags["v0.9.42"] = "f" * 40
+        self.refuses(rf'v0\.9\.42" is ffffffff now, but Nosos was built with {kit_commit("v0.9.42")[:8]}')
+
+    def test_a_lock_file_without_that_maktab_kit_moves_nothing(self):
+        self.nosos_files(kit="v0.9.41")
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        real = self.api
+
+        def other_lock(app: str, path: str) -> dict:
+            answer = real(app, path)
+            if "Cargo.lock" in path:
+                text = base64.b64decode(answer["content"]).replace(b"tag=v0.9.42", b"tag=v0.9.40")
+                answer = {"content": base64.b64encode(text).decode()}
+            return answer
+
+        with mock.patch.object(engines, "api", other_lock):
+            self.refuses("Nosos bbbbbbbb does not lock Maktab Kit at")
+
+    def test_the_line_and_the_test_of_maktab_kit_can_be_read(self):
+        """In the files of this repository: neither is there, or both are and fit together."""
+        lines = engines.KIT.findall((REPO / "crates/maktab-wasm/Cargo.toml").read_text(encoding="utf-8"))
+        guard = (REPO / GUARD).read_text(encoding="utf-8")
+        tags = [found[1] for found in engines.GUARD_TAG.findall(guard)]
+        self.assertEqual([names for _, names in lines], [f'tag = "{tag}"' for tag in tags])
+        self.assertEqual(len(engines.GUARD_COMMIT.findall(guard)), len(tags))
 
     def test_an_engine_without_a_crate_of_the_web_moves_nothing(self):
         self.nosos_files()
