@@ -1349,6 +1349,46 @@ fn a_save_asks_before_it_leaves_out_an_entry() {
 }
 
 #[test]
+fn a_question_that_ends_without_an_answer_says_that_nothing_was_saved() {
+    use SheetEffect::Held;
+    let at = CellRef::new(1, 4, 0);
+    let asked = || {
+        let mut k = set_aside();
+        assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+        assert_eq!(k.grid.not_saved(), None);
+        k
+    };
+    let entry = |k: &Keyboard| k.grid.not_saved().map(|missed| missed.entry);
+
+    // They go back to the entry, or discard it, instead of answering.
+    let mut k = asked();
+    k.grid.edit_refused(&mut k.formula, k.date);
+    assert_eq!(entry(&k), Some(Some(at)));
+    let mut k = asked();
+    k.grid.dismiss_refused();
+    assert_eq!(entry(&k), Some(Some(at)));
+
+    // The same save again is the same question. Another one takes its place, and a CSV copy
+    // does not make up for the workbook.
+    let mut k = asked();
+    assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+    assert_eq!(k.grid.not_saved(), None);
+    assert_eq!(k.send(SheetInput::ExportCsv(SheetId(1))), [Held]);
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [SheetEffect::ExportCsv(SheetId(1))]
+    );
+    k.grid.on_saved(LocalFormat::Csv);
+    assert_eq!(entry(&k), Some(Some(at)));
+
+    // An answer is no reason for the notice.
+    let mut k = asked();
+    k.grid.do_not_save();
+    k.grid.dismiss_refused();
+    assert_eq!(k.grid.not_saved(), None);
+}
+
+#[test]
 fn an_entry_refused_after_the_user_agreed_stops_the_save_again() {
     use SheetEffect::{FocusGrid, Held, Sync};
     let mut k = set_aside();

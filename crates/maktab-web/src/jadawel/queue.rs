@@ -959,7 +959,11 @@ impl JadawelGridState {
                 if self.left_out(&input).is_empty() {
                     save_now(&input, out);
                 } else {
-                    // Nothing the user typed is left out before they agree to it.
+                    // Nothing the user typed is left out before they agree to it. There is
+                    // one question at a time.
+                    if self.queue.asked_save.as_ref() != Some(&input) {
+                        self.end_question(self.asks_to_leave_out().first().copied());
+                    }
                     self.queue.asked_save = Some(input);
                 }
             }
@@ -1148,8 +1152,6 @@ impl JadawelGridState {
             ..Dropped::default()
         };
         let mut not_saved: Option<LocalFormat> = None;
-        // One from before that the user has not seen yet.
-        let missed = self.queue.not_saved.map(|missed| missed.format);
         self.queue.steps.retain(|step| {
             let kind = match step {
                 Step::Input(SheetInput::Key(k) | SheetInput::Command(k)) => k.history_or_fill(),
@@ -1175,12 +1177,29 @@ impl JadawelGridState {
         });
         if let Some(format) = not_saved {
             dropped.save = true;
-            let format = missed
-                .filter(|format| *format != LocalFormat::Csv)
-                .unwrap_or(format);
-            self.queue.not_saved = Some(NotSaved { entry, format });
+            self.tell_not_saved(entry, format);
         }
         dropped
+    }
+
+    /// Show that a save was not made. A workbook that was missed before, and that the user
+    /// has not seen yet, is not made up for by a CSV copy.
+    fn tell_not_saved(&mut self, entry: Option<CellRef>, format: LocalFormat) {
+        self.notice_room = None;
+        let format = self
+            .queue
+            .not_saved
+            .map(|missed| missed.format)
+            .filter(|format| *format != LocalFormat::Csv)
+            .unwrap_or(format);
+        self.queue.not_saved = Some(NotSaved { entry, format });
+    }
+
+    /// The question ends without an answer: the save it was about was not made.
+    fn end_question(&mut self, entry: Option<CellRef>) {
+        if let Some(format) = self.queue.asked_save.take().and_then(|save| save.saves()) {
+            self.tell_not_saved(entry, format);
+        }
     }
 
     /// The save that was dropped and that the user has not seen or made up for yet.
@@ -1283,9 +1302,10 @@ impl JadawelGridState {
     }
 
     pub fn dismiss_refused(&mut self) {
+        let entry = self.refused_entry().map(|(at, _)| *at);
         self.queue.refused.pop_front();
         if self.asks_to_leave_out().is_empty() {
-            self.queue.asked_save = None;
+            self.end_question(entry);
         }
     }
 
@@ -1309,7 +1329,7 @@ impl JadawelGridState {
             return out;
         }
         self.queue.refused.pop_front();
-        self.queue.asked_save = None;
+        self.end_question(Some(at));
         // The editor comes after the move, so it opens on the refused cell.
         formula.begin_edit(Some(&raw), true);
         out.push(SheetEffect::FocusEditor);
