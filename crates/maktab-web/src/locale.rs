@@ -191,6 +191,7 @@ pub struct LocaleStrings {
     pub drop_lead: String,
     pub drop_accent: String,
     pub back_to_launcher: String,
+    pub preview_note: String,
     pub apps_heading: String,
     pub app_wathaeq: String,
     pub type_wathaeq: String,

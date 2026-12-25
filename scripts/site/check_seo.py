@@ -11,6 +11,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
+import sys
 from urllib.parse import urljoin, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -218,7 +219,8 @@ def check_site(host: str, folder: Path, found: dict) -> None:
         check_links(f"https://{host}/any/where", page, found)
 
 
-def main() -> None:
+def main(only: tuple[str, ...] = ()) -> None:
+    """only: names of apps, to hear just what is wrong with their guides."""
     found, data = pages(), downloads.read()
     problems = []
     for url, (page, text) in found.items():
@@ -230,15 +232,18 @@ def main() -> None:
     for what, get in (("title", lambda p: p.title), ("description", lambda p: p.meta["description"])):
         for text, times in Counter(get(p) for p, _ in found.values()).items():
             if times > 1:
-                problems.append(f"{times} pages have the {what} {text!r}")
+                where = [url for url, (p, _) in found.items() if get(p) == text]
+                problems.append(f"{', '.join(where)}: {times} pages have the {what} {text!r}")
     for host, folder in FOLDERS.items():
         try:
             check_site(host, folder, found)
         except (AssertionError, KeyError) as e:
             problems.append(f"{host}: {type(e).__name__} {e}")
+    if only:
+        problems = [p for p in problems if any(re.search(rf"https://{slug}\.hamzalabs\.dev/(ar/)?guide/", p) for slug in only)]
     assert not problems, f"{len(problems)} problems:\n" + "\n".join(problems[:40])
     print(f"SEARCH CHECKS PASSED: {len(found)} pages")
 
 
 if __name__ == "__main__":
-    main()
+    main(tuple(sys.argv[1:]))

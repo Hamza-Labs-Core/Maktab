@@ -671,6 +671,13 @@
     });
   }
 
+  if (langBtn && fixedLang) {
+    // The home page opens in the chosen language from now on. See head_script in apps.py.
+    const remember = () => safeStorageSet("maktab_lang", fixedLang === "ar" ? "en" : "ar");
+    langBtn.addEventListener("click", remember);
+    langBtn.addEventListener("auxclick", remember);
+  }
+
   const themeBtn = document.getElementById("theme-toggle");
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {

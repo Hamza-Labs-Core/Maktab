@@ -95,7 +95,8 @@ for (const engine of [chromium, firefox, webkit]) {
     traces.set(page, { errors, log });
     watchLifecycle(page, engine.name() + " browser.spec");
     page.on("request", request => {
-      if (new URL(request.url()).origin !== origin) external.push(request.url());
+      // A file could leave only in a request to another origin or in one that sends a body.
+      if (new URL(request.url()).origin !== origin || request.method() !== "GET") external.push(request.url());
     });
     await page.addInitScript(() => {
       // Exercise the real FileList / Blob paths even on secure Chromium.
@@ -157,6 +158,9 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const id of ["btnSaveTop", "btnKeepTop", "stateNoSignIn", "stateNotUploaded", "nosos"]) {
         assert.ok(icons.includes(id), id + " should be an icon with a tooltip");
       }
+      const note = JSON.parse(readFileSync(new URL("../../crates/maktab-web/locales/" + lang + ".json", import.meta.url), "utf8")).previewNote;
+      assert.ok(await page.getByText(note, { exact: true }).isVisible());
+      assert.equal(await page.locator('[data-app="sign"]').count(), 0);
       // Hover shows the tooltip, with the shortcut.
       await page.locator("#btnKeepTop").hover();
       await page.locator("#tip-keep-top.open").waitFor();

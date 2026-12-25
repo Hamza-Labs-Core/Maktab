@@ -12,6 +12,7 @@ Run `python scripts/site/apps.py` after changing copy, CSS, JS, screenshots, or 
   - `/bareed/` (`website/bareed/index.html`) — Bareed overview linking onward to `bareed.hamzalabs.dev`
   - `/404.html` and `/en/404.html` — shown for an address that does not exist
   - Old addresses with `?lang=en` or `?lang=ar` go to the page in that language
+  - The language link remembers the choice in the browser. For someone who chose, `/` and `/en/` open in that language, because the apps link to `/`. Nobody else is sent on, search engines included
 - `sites/<app>/` (`nosos`, `jadawel`, `shara2e7`, `rosoom`, `wathaeq`):
   - `/` (`sites/<app>/index.html`) — English app site at `https://<app>.hamzalabs.dev/`
   - `/ar/` (`sites/<app>/ar/index.html`) — Arabic app site at `https://<app>.hamzalabs.dev/ar/`
@@ -26,8 +27,11 @@ The live sites follow the newest releases by themselves. No commit is needed.
 
 - `.github/workflows/website.yml` runs every hour, on a push to `main` that changes `website/` or `sites/`, and by hand. It runs `scripts/site/publish.py`, which reads the newest release of each app and of Maktab Setup, builds the sites, and publishes only the sites that changed. By hand, it publishes all of them.
 - A release counts when it is published, is not a draft or a pre-release, has every file, every file answers, and every checksum agrees with `SHA256SUMS` or `release.json` and with GitHub. Otherwise the sites keep the version they have, and the run fails after publishing the rest, so that someone looks.
-- A site never goes back to an older version. Each site publishes `state.json` (`/guide/assets/state.json` for Bareed) with the versions it has. It is never committed.
-- The guide of the new version comes along. A guide that breaks a check stays behind; the downloads do not wait for it.
+- A site does not go back to an older version just because the latest release is older. It goes back when GitHub clearly says that the version on offer was withdrawn: deleted, turned into a draft or a pre-release, or left without its files. Then the newest complete older release is offered, with its guide. An error, a rate limit or a timeout changes nothing.
+- An app that has trouble keeps its version and never holds back the others. Each site publishes `state.json` (`/guide/assets/state.json` for Bareed) with the versions it has and the ones that were withdrawn. It is never committed.
+- A version and its guide go together. When the guide of a new release is missing or breaks a check, the app keeps its version and its guide, and the run fails after publishing the rest.
+- To go back by hand: on GitHub, edit the bad release and tick "Set as a pre-release" (or delete the release). Then run "Publish website" by hand, or wait for the next hourly run. The app goes back to the newest complete older release. To offer it again, untick it and run the workflow again. Changing `website/downloads.json` is not enough, because the live sites know the newer version.
+- Do not re-run only the failed jobs of an old run. Its stored files can be older than the sites, so it refuses. Choose "Re-run all jobs", or run the workflow again.
 - `website/downloads.json` in the repository is what a build starts from. The downloads workflow refreshes it every 6 hours in a pull request.
 - Pictures and descriptions of features do not change by themselves. A person updates them in a pull request.
 - Test these rules: `python scripts/site/test_publish.py`

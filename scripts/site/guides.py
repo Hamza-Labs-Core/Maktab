@@ -227,6 +227,15 @@ def slugify(heading: str) -> str:
 # A page keeps one address, also when an older release has it under another file name.
 SAME_PAGE = {"fixing-problems": "fix-problems"}
 
+# Links to a heading that has another name now, or is gone, still lead to its place:
+# (app, page) -> old address: the address now, or "" for the top of the page.
+MOVED = {
+    ("jadawel", "sort-filter-and-charts"): {
+        "show-only-some-values": "show-only-some-rows", "إظهار-بعض-القيم-فقط": "إظهار-بعض-الصفوف-فقط",
+    },
+    ("wathaeq", "not-supported-yet"): {"other": "", "أخرى": ""},
+}
+
 
 class Page:
     def __init__(self, name: str, source: str):
@@ -408,6 +417,7 @@ class Renderer:
                 self.heading, self.tables = text, 0
                 label = escape(TEXT[self.lang]["anchor"].format(text))
                 mark = f' <a class="guide-anchor" href="#{escape(anchor)}" aria-label="{label}">#</a>' if level > 1 else ""
+                out.append(self.moved(level, anchor))
                 out.append(f'<h{level} id="{escape(anchor)}">{self.inline(node[2])}{mark}</h{level}>')
             elif kind == "p":
                 m = INLINE.fullmatch(node[1])
@@ -436,7 +446,17 @@ class Renderer:
                 self.tables += 1
                 label = escape(self.heading + (f" ({self.tables})" if self.tables > 1 else ""))
                 out.append(f'<div class="guide-table" tabindex="0" role="region" aria-label="{label}"><table><thead><tr>{head}</tr></thead><tbody>\n{rows}</tbody></table></div>')
-        return "\n".join(out)
+        return "\n".join(x for x in out if x)
+
+    def moved(self, level: int, anchor: str) -> str:
+        """The old addresses of a heading. One that has no heading left is at the top."""
+        now = {a for _, a, _ in self.page.heads}
+        return "".join(
+            f'<span class="guide-moved" id="{escape(old)}"></span>'
+            for old, new in MOVED.get((self.guide.slug, self.page.slug), {}).items()
+            if old not in now and bool(re.search("[a-z]", old)) == (self.lang == "en")
+            and (new == anchor or level == 1 and new not in now)
+        )
 
     def body(self) -> str:
         return self.blocks(self.page.nodes, iter(self.page.heads))
