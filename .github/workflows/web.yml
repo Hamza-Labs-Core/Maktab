@@ -119,6 +119,9 @@ jobs:
             fi
             if [ "$engine" != wathaeq ]; then
               FORBIDDEN+=(wathaeq-core wathaeq-render)
+            else
+              # Only needed to write text into a page, which the web does not do.
+              FORBIDDEN+=(harfrust)
             fi
             if [ "$engine" != jadawel ]; then
               FORBIDDEN+=(jadawel-core jadawel-render)
@@ -146,6 +149,11 @@ jobs:
               fi
             done
           done
+          FEATURES="$(cargo tree -p maktab-wasm --features wathaeq --target wasm32-unknown-unknown -e features)"
+          if grep -F '"write-text"' <<< "$FEATURES"; then
+            echo "The wathaeq worker must be built without write-text" >&2
+            exit 1
+          fi
           for pair in nosos,jadawel rosoom,shara2e7; do
             if cargo check -p maktab-wasm --features "$pair" --target wasm32-unknown-unknown 2> target/union-features.log; then
               echo "A worker build with two engines ($pair) must be rejected" >&2
@@ -241,7 +249,7 @@ jobs:
         env:
           FILTER: ${{ matrix.filter }}
         run: |
-          node --test --test-timeout=420000 --test-concurrency=2 --experimental-strip-types "$FILTER" tests/web/browser.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/nosos-typing.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/collab-journal.spec.ts
+          node --test --test-timeout=420000 --test-concurrency=2 --experimental-strip-types "$FILTER" tests/web/browser.spec.ts tests/web/frames.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/nosos-typing.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/collab-journal.spec.ts
 
   shared-nosos:
     runs-on: ubuntu-24.04

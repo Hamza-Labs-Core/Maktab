@@ -7,17 +7,18 @@
 
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
-use crate::jadawel::queue::{is_cell_block, SheetEffect, SheetInput, SheetKey};
+use crate::jadawel::queue::{is_cell_block, RefusedWhy, SheetEffect, SheetInput, SheetKey};
 use crate::jadawel::semantics::{
-    cell_dom_id, cell_state_label, project_accessible_rows_with_selection,
+    cell_dom_id, cell_state_label, project_accessible_rows_with_selection, sheet_leave_out,
+    sheet_not_saved,
 };
 use crate::jadawel::{a1_address, local_civil_date, parse_a1_jump};
-use crate::locale::{Locale, LocaleStrings};
+use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use leptos::html::Section;
 use leptos::prelude::*;
 use maktab_protocol::web::sheet::{CellValueState, SheetId};
 use maktab_protocol::web::LocalFormat;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
@@ -26,7 +27,7 @@ use web_sys::{
     KeyboardEvent, MouseEvent,
 };
 
-type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
+type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>, bool);
 
 #[derive(Default)]
 struct Listeners {
@@ -35,19 +36,38 @@ struct Listeners {
 
 impl Listeners {
     fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
-        self.add(el, ev, Closure::new(f));
+        self.add(el, ev, Closure::new(f), false);
+    }
+
+    /// Before any listener of what is inside `el`.
+    fn on_capture(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
+        self.add(el, ev, Closure::new(f), true);
     }
 
     /// The part that is the same for every listener, built once.
-    fn add(&mut self, el: &Element, ev: &'static str, cb: Closure<dyn FnMut(Event)>) {
+    fn add(
+        &mut self,
+        el: &Element,
+        ev: &'static str,
+        cb: Closure<dyn FnMut(Event)>,
+        capture: bool,
+    ) {
         let target: EventTarget = el.clone().into();
-        let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
-        self.entries.push((target, ev, cb));
+        let _ = target.add_event_listener_with_callback_and_bool(
+            ev,
+            cb.as_ref().unchecked_ref(),
+            capture,
+        );
+        self.entries.push((target, ev, cb, capture));
     }
 
     fn clear(&mut self) {
-        for (target, ev, cb) in self.entries.drain(..) {
-            let _ = target.remove_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
+        for (target, ev, cb, capture) in self.entries.drain(..) {
+            let _ = target.remove_event_listener_with_callback_and_bool(
+                ev,
+                cb.as_ref().unchecked_ref(),
+                capture,
+            );
         }
     }
 }
@@ -117,18 +137,23 @@ pub fn sheet_key(ev: &KeyboardEvent) -> SheetKey {
     }
 }
 
-/// A Mac, where Option types characters.
-fn is_mac() -> bool {
-    thread_local! {
-        static MAC: bool = web_sys::window()
-            .and_then(|w| w.navigator().platform().ok())
-            .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP"));
-    }
-    MAC.with(|mac| *mac)
+/// A Mac, where Option types characters. Asked anew each time: an answer that is kept would
+/// depend on who asked first.
+pub(crate) fn is_mac() -> bool {
+    web_sys::window()
+        .and_then(|w| w.navigator().platform().ok())
+        .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP"))
 }
 
 fn doc() -> Option<Document> {
     web_sys::window()?.document()
+}
+
+/// Whether the focus is on `el` or on something in it.
+fn has_focus(el: &Element) -> bool {
+    doc()
+        .and_then(|d| d.active_element())
+        .is_some_and(|active| el.contains(Some(&active)))
 }
 
 fn mk(d: &Document, tag: &str, class: &str, id: &str) -> Element {
@@ -341,7 +366,11 @@ pub fn JadawelWorkspaceView(
         attr(&formula_input, "spellcheck", "false");
         let state_badge = mk(&d, "span", "sheet-state-pill", "sheetValueStateBadge");
         let _ = formula_wrap.append_child(&fx_badge);
-        let _ = formula_wrap.append_child(&formula_input);
+        // The cell editor lies on the formula bar: both hold the same text, and the sheet
+        // stays where it is when one opens.
+        let formula_field = mk(&d, "div", "sheet-formula-field", "");
+        let _ = formula_field.append_child(&formula_input);
+        let _ = formula_wrap.append_child(&formula_field);
         let _ = formula_wrap.append_child(&state_badge);
         let _ = ws.append_child(&formula_wrap);
 
@@ -363,6 +392,11 @@ pub fn JadawelWorkspaceView(
             "sheetIncompleteBanner",
             "status",
         );
+        // The first edit exchanges the one for the other. They lie on one place, which is as
+        // high as the higher of them from the start, so the sheet below does not move.
+        let values_notice = mk(&d, "div", "sheet-values-notice", "");
+        let _ = values_notice.append_child(&b_cache);
+        let _ = values_notice.append_child(&b_incomp);
         let (b_prot, s_prot) = mk_simple_banner("pdf-banner", "sheetProtectedBanner", "status");
         let (b_trunc, s_trunc) = mk_simple_banner(
             "pdf-banner pdf-banner-error",
@@ -389,15 +423,49 @@ pub fn JadawelWorkspaceView(
         let refused_prefix = d.create_text_node("");
         let refused_addr = mk(&d, "bdi", "", "");
         attr(&refused_addr, "dir", "ltr");
+        let refused_on = d.create_text_node(" · ");
+        let refused_sheet = mk(&d, "bdi", "", "sheetRefusedSheet");
         let refused_sep = d.create_text_node(" · ");
         let refused_text = mk(&d, "bdi", "", "sheetRefusedText");
         let _ = refused_span.append_child(&refused_prefix);
         let _ = refused_span.append_child(&refused_addr);
+        let _ = refused_span.append_child(&refused_on);
+        let _ = refused_span.append_child(&refused_sheet);
         let _ = refused_span.append_child(&refused_sep);
         let _ = refused_span.append_child(&refused_text);
+        let refused_count = mk(&d, "div", "", "sheetRefusedCount");
+        let _ = refused_span.append_child(&refused_count);
         let _ = b_refused.append_child(&refused_span);
 
+        let (b_not_saved, s_not_saved) = mk_simple_banner(
+            "pdf-banner pdf-banner-error",
+            "sheetNotSavedBanner",
+            "alert",
+        );
+        let seen_btn = mk(&d, "button", "btn btn-ghost btn-xs", "sheetDismissNotSaved");
+        set_text(&seen_btn, "×");
+        let _ = b_not_saved.append_child(&seen_btn);
+
         let _ = ws.append_child(&banners);
+
+        // --- The question before a save that leaves something out (detached until needed) ---
+        let leave_dialog = mk(&d, "div", "confirm-dialog", "sheetLeaveOutDialog");
+        attr(&leave_dialog, "role", "alertdialog");
+        attr(&leave_dialog, "aria-labelledby", "sheetLeaveOutTitle");
+        attr(&leave_dialog, "aria-describedby", "sheetLeaveOutBody");
+        let leave_copy = mk(&d, "div", "recovery-copy", "");
+        let leave_title = mk(&d, "span", "recovery-title", "sheetLeaveOutTitle");
+        let leave_body = mk(&d, "span", "recovery-hint", "sheetLeaveOutBody");
+        let _ = leave_copy.append_child(&leave_title);
+        let _ = leave_copy.append_child(&leave_body);
+        let leave_row = mk(&d, "div", "pdf-dialog-row", "");
+        let _ = leave_dialog.append_child(&leave_copy);
+        let _ = leave_dialog.append_child(&leave_row);
+        // Reads the question out when the focus does not move to it.
+        let leave_live = mk(&d, "div", "visually-hidden", "sheetLeaveOutLive");
+        attr(&leave_live, "aria-live", "assertive");
+        attr(&leave_live, "aria-atomic", "true");
+        let _ = ws.append_child(&leave_live);
 
         // --- CSV confirm dialog (detached until needed) ---
         let csv_dialog = mk(&d, "div", "confirm-dialog", "sheetCsvConfirmDialog");
@@ -430,7 +498,7 @@ pub fn JadawelWorkspaceView(
         attr(&inline_input, "autocomplete", "off");
         attr(&inline_input, "spellcheck", "false");
         let _ = inline_wrap.append_child(&inline_input);
-        let _ = ws.append_child(&inline_wrap);
+        let _ = formula_field.append_child(&inline_wrap);
 
         // --- Tabs row ---
         let tabs_row = mk(&d, "div", "sheet-tabs-row", "sheetTabs");
@@ -445,6 +513,9 @@ pub fn JadawelWorkspaceView(
         let mut reapply_btn_slot = None;
         let mut edit_ref_btn_slot = None;
         let mut dismiss_ref_btn_slot = None;
+        let mut leave_buttons = None;
+        // Whether the user did something else since they last asked for a save.
+        let moved_on = Rc::new(Cell::new(false));
         let mut csv_cancel_slot = None;
         let mut csv_confirm_slot = None;
 
@@ -530,6 +601,39 @@ pub fn JadawelWorkspaceView(
             bag.on(&dismiss, "click", move |_| {
                 sheet_grid.update(|grid| grid.cache_banner_dismissed = true);
                 focus_by_id("jadawelGrid");
+            });
+            bag.on(&seen_btn, "click", move |_| {
+                sheet_grid.update(JadawelGridState::dismiss_not_saved);
+                focus_by_id("jadawelGrid");
+            });
+            // Before the key or the click does anything: it can be the one that saves.
+            if let Some(page) = d.document_element() {
+                let moved = moved_on.clone();
+                bag.on_capture(&page, "keydown", move |ev| {
+                    let counts = ev.dyn_ref::<KeyboardEvent>().is_some_and(|key| {
+                        // A key held down since the save is not something new.
+                        !key.repeat()
+                            && !matches!(
+                                key.key().as_str(),
+                                "Control" | "Meta" | "Shift" | "Alt" | "AltGraph"
+                            )
+                    });
+                    if counts {
+                        moved.set(true);
+                    }
+                });
+                let moved = moved_on.clone();
+                bag.on_capture(&page, "pointerdown", move |_| moved.set(true));
+            }
+            bag.on(&leave_dialog, "keydown", move |ev| {
+                if ev
+                    .dyn_ref::<KeyboardEvent>()
+                    .is_some_and(|key| key.key() == "Escape")
+                {
+                    ev.prevent_default();
+                    sheet_grid.update(JadawelGridState::do_not_save);
+                    focus_by_id("jadawelGrid");
+                }
             });
             bag.on(&xlsx_btn, "click", move |_| {
                 emit_input(SheetInput::Save(LocalFormat::Xlsx));
@@ -618,6 +722,35 @@ pub fn JadawelWorkspaceView(
             let _ = b_refused.append_child(&dismiss_ref_btn);
             edit_ref_btn_slot = Some(edit_ref_btn);
             dismiss_ref_btn_slot = Some(dismiss_ref_btn);
+
+            let leave_cancel = mk_btn(
+                &d,
+                bag,
+                "btn btn-secondary btn-xs",
+                "sheetLeaveOutCancel",
+                move || {
+                    sheet_grid.update(JadawelGridState::do_not_save);
+                    focus_by_id("jadawelGrid");
+                },
+            );
+            let leave_confirm = mk_btn(
+                &d,
+                bag,
+                "btn btn-primary btn-xs",
+                "sheetLeaveOutConfirm",
+                move || {
+                    focus_by_id("jadawelGrid");
+                    let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+                        g.agree_to_leave_out(f, local_civil_date())
+                    });
+                    run_fx(effects);
+                    // If the worker has stopped by now, the save is taken back and that is said.
+                    settle();
+                },
+            );
+            let _ = leave_row.append_child(&leave_cancel);
+            let _ = leave_row.append_child(&leave_confirm);
+            leave_buttons = Some((leave_cancel, leave_confirm));
 
             let csv_cancel = mk_btn(
                 &d,
@@ -847,6 +980,7 @@ pub fn JadawelWorkspaceView(
         let reapply_btn = reapply_btn_slot.expect("reapply button");
         let edit_ref_btn = edit_ref_btn_slot.expect("edit refused button");
         let dismiss_ref_btn = dismiss_ref_btn_slot.expect("dismiss refused button");
+        let (leave_cancel, leave_confirm) = leave_buttons.expect("leave out buttons");
         let csv_cancel = csv_cancel_slot.expect("csv cancel button");
         let csv_confirm = csv_confirm_slot.expect("csv confirm button");
 
@@ -868,7 +1002,6 @@ pub fn JadawelWorkspaceView(
             let grid_el = grid_el.clone();
             let inline_input = inline_input.clone();
             let tabs_row = tabs_row.clone();
-            let refused_prefix = refused_prefix.clone();
             Effect::new(move |_| {
                 strings.with(|s| {
                     attr(&ws, "aria-label", &s.sheet_workspace_label);
@@ -901,15 +1034,12 @@ pub fn JadawelWorkspaceView(
                     );
                     attr(&formula_input, "aria-label", &s.sheet_formula_bar_label);
                     attr(&formula_input, "placeholder", &s.sheet_formula_placeholder);
-                    attr(
-                        &dismiss,
-                        "aria-label",
-                        if locale.get() == Locale::Ar {
-                            "إخفاء التنبيه"
-                        } else {
-                            "Dismiss notice"
-                        },
-                    );
+                    let dismiss_label = if locale.get() == Locale::Ar {
+                        "إخفاء التنبيه"
+                    } else {
+                        "Dismiss notice"
+                    };
+                    attr(&dismiss, "aria-label", dismiss_label);
                     set_text(&s_cache, &s.sheet_cache_only_banner);
                     set_text(&s_incomp, &s.sheet_incomplete_banner);
                     set_text(&s_prot, &s.sheet_protected_banner);
@@ -918,12 +1048,12 @@ pub fn JadawelWorkspaceView(
                     set_text(&s_conf, &s.sheet_conflict_banner);
                     set_text(&s_draft, &s.sheet_draft_candidate);
                     set_text(&reapply_btn, &s.sheet_reapply_draft);
-                    let prefix = format!("{} ", s.sheet_refused_entry);
-                    if refused_prefix.text_content().as_deref() != Some(prefix.as_str()) {
-                        refused_prefix.set_text_content(Some(&prefix));
-                    }
                     set_text(&edit_ref_btn, &s.sheet_edit_refused);
                     set_text(&dismiss_ref_btn, &s.sheet_dismiss_refused);
+                    attr(&seen_btn, "aria-label", dismiss_label);
+                    set_text(&leave_title, &s.sheet_leave_out_title);
+                    set_text(&leave_cancel, &s.pdf_password_cancel);
+                    set_text(&leave_confirm, &s.sheet_leave_out_btn);
                     set_text(&csv_title, &s.sheet_csv_confirm_title);
                     set_text(&csv_body, &s.sheet_csv_confirm_body);
                     set_text(&csv_cancel, &s.pdf_password_cancel);
@@ -1007,6 +1137,9 @@ pub fn JadawelWorkspaceView(
             let grid_el = grid_el.clone();
             let tabs_row = tabs_row.clone();
             let live_chip = live_chip.clone();
+            // The saves and questions seen so far, and the question as it was read out.
+            let (saves, questions) = (Cell::new(0), Cell::new(0));
+            let told = RefCell::new(String::new());
             Effect::new(move |_| {
                 let loc = locale.get();
                 let Some(d) = doc() else {
@@ -1089,8 +1222,20 @@ pub fn JadawelWorkspaceView(
                     set_flag(&formula_input, "readonly", !editable);
                     set_text(&state_badge, cell_state_label(loc, active_state));
 
-                    sync_attached(&banners, &b_cache, cache_only && !g.cache_banner_dismissed);
-                    sync_attached(&banners, &b_incomp, incomplete);
+                    // The first edit ends this notice. Its room stays for a while.
+                    let has_room = cache_only && !g.cache_banner_dismissed || g.keeps_notice_room();
+                    set_flag(&b_cache, "hidden", !has_room);
+                    let _ = b_cache
+                        .class_list()
+                        .toggle_with_force("past", !cache_only || incomplete);
+                    let _ = b_incomp.class_list().toggle_with_force("past", !incomplete);
+                    // Always the first of the notices.
+                    if !(has_room || incomplete) {
+                        values_notice.remove();
+                    } else if values_notice.parent_element().is_none() {
+                        let _ =
+                            banners.insert_before(&values_notice, banners.first_child().as_ref());
+                    }
                     sync_attached(&banners, &b_prot, protected);
                     sync_attached(&banners, &b_trunc, truncated);
                     sync_attached(&banners, &b_ext, has_ext);
@@ -1099,11 +1244,98 @@ pub fn JadawelWorkspaceView(
                     if let Some((at, raw)) = g.refused_entry() {
                         set_text(&refused_addr, &a1_address(at.row.0, at.col.0));
                         set_text(&refused_text, raw);
+                        let sheet = g
+                            .summary
+                            .as_ref()
+                            .and_then(|s| s.sheets.iter().find(|tab| tab.id == at.sheet))
+                            .map_or("", |tab| tab.name.as_str());
+                        set_text(&refused_sheet, sheet);
+                        let count = g.refused_count();
+                        strings.with(|s| {
+                            let why = match g.refused_why() {
+                                Some(RefusedWhy::CellHoldsSomething) => &s.sheet_refused_cell_holds,
+                                _ => &s.sheet_refused_entry,
+                            };
+                            let prefix = format!("{why} ");
+                            if refused_prefix.text_content().as_deref() != Some(prefix.as_str()) {
+                                refused_prefix.set_text_content(Some(&prefix));
+                            }
+                            let several = if count > 1 {
+                                s.sheet_refused_count
+                                    .replace("{n}", &format_localized_count(loc, count))
+                            } else {
+                                String::new()
+                            };
+                            set_text(&refused_count, &several);
+                        });
                         sync_attached(&banners, &b_refused, true);
                     } else {
                         sync_attached(&banners, &b_refused, false);
                     }
 
+                    let sheets = g.summary.as_ref().map_or(&[][..], |s| s.sheets.as_slice());
+                    let not_saved = g.not_saved();
+                    if let Some(missed) = not_saved {
+                        strings.with(|s| {
+                            let text = sheet_not_saved(s, missed.entry, missed.discarded, sheets);
+                            set_text(&s_not_saved, &text);
+                        });
+                    }
+                    sync_attached(&banners, &b_not_saved, not_saved.is_some());
+
+                    let left_out = g.asks_to_leave_out();
+                    let asks = !left_out.is_empty();
+                    if g.saves_asked() != saves.replace(g.saves_asked()) {
+                        moved_on.set(false);
+                    }
+                    let asked = g.questions_asked() != questions.replace(g.questions_asked());
+                    sync_before(&ws, &leave_dialog, &grid_el, asks);
+                    // The question, and how to get to it for whoever is somewhere else.
+                    let (question, from_afar) = if asks {
+                        strings.with(|s| {
+                            let body = sheet_leave_out(s, loc, &left_out, sheets);
+                            set_text(&leave_body, &body);
+                            let question = format!("{} {body}", s.sheet_leave_out_title);
+                            let keys = if is_mac() { "Cmd+S" } else { "Ctrl+S" };
+                            let how = s.sheet_leave_out_how.replace("{keys}", keys);
+                            let from_afar = format!("{question}. {how}");
+                            (question, from_afar)
+                        })
+                    } else {
+                        (String::new(), String::new())
+                    };
+                    let is_news = question != *told.borrow();
+                    told.replace(question.clone());
+                    if asks && asked {
+                        // Empty first: the same text again would not be read out.
+                        set_text(&leave_live, "");
+                        let (dialog, live) = (leave_dialog.clone(), leave_live.clone());
+                        let moved_on = moved_on.clone();
+                        // Not from in here, where the sheet's state is being read.
+                        set_timeout(
+                            move || {
+                                if dialog.parent_element().is_none() {
+                                    return;
+                                }
+                                // Whoever went on with something else stays there. Saving
+                                // again brings them to the question.
+                                if has_focus(&dialog) {
+                                    set_text(&live, &question);
+                                } else if moved_on.get()
+                                    || sheet_formula.with_untracked(|f| f.editing)
+                                {
+                                    set_text(&live, &from_afar);
+                                } else {
+                                    focus_by_id("sheetLeaveOutCancel");
+                                }
+                            },
+                            std::time::Duration::ZERO,
+                        );
+                    } else if is_news {
+                        // Another entry was not made while the question is open, or it ended.
+                        let is_there = has_focus(&leave_dialog);
+                        set_text(&leave_live, if is_there { &question } else { &from_afar });
+                    }
                     sync_before(&ws, &csv_dialog, &grid_el, g.pending_csv_confirm.is_some());
 
                     attr(&grid_el, "dir", if rtl { "rtl" } else { "ltr" });

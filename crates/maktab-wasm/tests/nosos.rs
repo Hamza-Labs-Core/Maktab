@@ -20,7 +20,7 @@ use maktab_wasm::fonts::FontStore;
 use maktab_wasm::limits::Limits;
 use maktab_wasm::nosos::NososAdapter;
 use std::path::Path;
-use support::{face, pack};
+use support::{face, pack, unzip};
 
 const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 /// "Muhammadun ABC 123" with Arabic-Indic digits and an emoji, as the story types it.
@@ -593,34 +593,6 @@ fn tracked_changes_are_edited_around_and_never_flattened() {
     assert!(reopened.open(LocalFormat::Docx, &saved).unwrap().editable);
     assert_eq!(reopened.paragraph_text(0).unwrap(), "xFirst");
     assert_eq!(changes(&saved), before);
-}
-
-/// The parts of a ZIP archive, stored or deflated, by its directory.
-fn unzip(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
-    let short = |at: usize| usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()));
-    let long = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
-    let end = bytes
-        .windows(4)
-        .rposition(|window| window == b"PK\x05\x06")
-        .unwrap();
-    let mut at = long(end + 16);
-    (0..short(end + 10))
-        .map(|_| {
-            assert_eq!(&bytes[at..at + 4], b"PK\x01\x02");
-            let (method, size, name_len) = (short(at + 10), long(at + 20), short(at + 28));
-            let name = String::from_utf8(bytes[at + 46..at + 46 + name_len].to_vec()).unwrap();
-            let local = long(at + 42);
-            at += 46 + name_len + short(at + 30) + short(at + 32);
-            let from = local + 30 + short(local + 26) + short(local + 28);
-            let raw = &bytes[from..from + size];
-            let data = match method {
-                0 => raw.to_vec(),
-                8 => miniz_oxide::inflate::decompress_to_vec(raw).unwrap(),
-                other => panic!("method {other}"),
-            };
-            (name, data)
-        })
-        .collect()
 }
 
 /// A part a document refers to as `rId7`: its path, relationship and content type.
@@ -3848,4 +3820,377 @@ fn several_list_items_change_level_as_one_step_and_stay_selected() {
     page.ask(CaretAsk::Changed(selection.focus));
     assert_eq!(page.selection().anchor.block, 0);
     assert_eq!(page.selection().focus.block, 1);
+}
+
+/// A paragraph of several pages has a caret like any other, in the body and in a cell, and
+/// takes the next letter where the text before it ended.
+#[test]
+fn a_very_long_paragraph_is_typed_in() {
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let long = format!("{word} ").repeat(100_000 / (word.len() + 1));
+        let end = long.len() as u32;
+        let letter = |block| {
+            Command::Text(TextEdit {
+                block,
+                start: end,
+                end,
+                text: "x".into(),
+            })
+        };
+        let mut page = Page::new(&[paragraph("", rtl), table()].concat());
+        page.span(SpanChange::Replace(format!("{word}\n{long}")))
+            .unwrap();
+        let view = page.ask(CaretAsk::Changed(at(1, end)));
+        assert_eq!((view.caret.point.block, view.caret.point.byte), (1, end));
+        assert_eq!(view.caret.text, long);
+        page.apply(letter(1)).unwrap();
+        // The caret is seen where the text ends, many pages below its start.
+        page.show(None, (1, 0), (1, 0));
+        let top = page.at.caret.caret[1];
+        page.show(None, (1, end + 1), (1, end + 1));
+        assert_eq!(page.at.caret.text, format!("{long}x"));
+        assert!(page.at.caret.caret[1] > top + 5_000);
+
+        let cell = CellAt {
+            block: 2,
+            row: 1,
+            col: 0,
+        };
+        let within = |command| Command::Within(cell, Box::new(command));
+        page.apply(within(Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (0, 0),
+            change: SpanChange::Replace(format!("{word}\n{long}\n")),
+        })))
+        .unwrap();
+        page.apply(within(letter(1))).unwrap();
+        page.show(Some(cell), (1, 0), (1, 0));
+        let top = page.at.caret.caret[1];
+        page.show(Some(cell), (1, end + 1), (1, end + 1));
+        assert_eq!(page.at.caret.text, format!("{long}x"));
+        assert!(page.at.caret.caret[1] > top + 5_000);
+    }
+}
+
+/// Several lines over a selection of list items end behind the number of the last new one,
+/// wherever the shell takes the caret to be.
+#[test]
+fn a_text_over_list_items_says_where_it_ends() {
+    let items = ["Alpha", "Beta", "Gamma"].map(|text| list_item(text, 0));
+    let mut page = Page::new(&items.concat());
+    let (start, end) = (page.text(0).len() as u32, page.text(2).len() as u32);
+    // Made upwards: it ends in the first item.
+    page.show(None, (2, end), (0, start));
+    page.span(SpanChange::Replace("One\nTwo".into())).unwrap();
+    assert_eq!(page.adapter.block_count(), 2);
+    let text = page.text(1);
+    assert!(text.ends_with("Two") && text.len() > 3, "{text}");
+    let caret = page.ask(CaretAsk::Changed(at(1, 3))).caret.point;
+    assert_eq!((caret.block, caret.byte as usize), (1, text.len()));
+}
+
+/// A paragraph that is there but cannot be laid out answers so, and not that it is gone: for
+/// one that is gone the shell looks for another place, and types there. Keys lead out of it.
+#[test]
+fn a_paragraph_without_lines_is_not_taken_for_one_that_is_gone() {
+    // The script changes at every word, more often than a paragraph may.
+    let mixed = "\u{628} a ".repeat(100_000 / 5);
+    let end = mixed.len() as u32;
+    let cell = CellAt {
+        block: 1,
+        row: 0,
+        col: 0,
+    };
+    let body = [paragraph("River", false), table()].concat();
+    for cell in [None, Some(cell)] {
+        let mut page = Page::new(&body);
+        // Behind the first word of the body, or of the first cell.
+        let edit = Command::Span(SpanEdit {
+            from: (0, 5),
+            to: (0, 5),
+            change: SpanChange::Replace(format!("\n{mixed}\nAfter")),
+        });
+        page.apply(match cell {
+            Some(cell) => Command::Within(cell, Box::new(edit)),
+            None => edit,
+        })
+        .unwrap();
+        let here = Selection {
+            anchor: at(1, end),
+            focus: at(1, end),
+        };
+        // The text that was put in ends behind the last word, which is drawn below the first.
+        let first = Selection {
+            anchor: at(0, 0),
+            focus: at(0, 0),
+        };
+        let top = ask(&mut page.adapter, &page.fonts, cell, CaretAsk::Show(first)).unwrap();
+        let what = CaretAsk::Changed(at(2, 5));
+        let last = ask(&mut page.adapter, &page.fonts, cell, what)
+            .unwrap()
+            .caret;
+        assert_eq!((last.point.block, last.point.byte), (2, 5));
+        assert!(last.text.starts_with("After") && last.caret[1] > top.caret.caret[1]);
+        // The paragraph between them has no line, also when it is what was put in last.
+        let answer = ask(&mut page.adapter, &page.fonts, cell, CaretAsk::Show(here));
+        assert_eq!(answer.err(), Some(WebErrorCode::Limit), "{cell:?}");
+        let edit = Command::Span(SpanEdit {
+            from: (2, 5),
+            to: (2, 5),
+            change: SpanChange::Replace(format!("\n{mixed}")),
+        });
+        page.apply(match cell {
+            Some(cell) => Command::Within(cell, Box::new(edit)),
+            None => edit,
+        })
+        .unwrap();
+        let what = CaretAsk::Changed(at(3, end));
+        let answer = ask(&mut page.adapter, &page.fonts, cell, what);
+        assert_eq!(answer.err(), Some(WebErrorCode::Limit), "{cell:?}");
+        for (motion, block) in [
+            (Motion::Up, 0),
+            (Motion::WordBack, 0),
+            (Motion::Down, 2),
+            (Motion::WordOn, 2),
+        ] {
+            let what = CaretAsk::Move {
+                selection: here,
+                motion,
+                extend: false,
+                trail: Trail::default(),
+                page: 500,
+            };
+            let view = ask(&mut page.adapter, &page.fonts, cell, what).unwrap();
+            assert_eq!((view.cell, view.caret.point.block), (cell, block));
+        }
+    }
+}
+
+/// Tab goes on from a paragraph without lines as from any other: only from the last cell does
+/// it stay in the cell, which adds a row.
+#[test]
+fn tab_leaves_a_cell_from_a_paragraph_without_lines() {
+    let mixed = "\u{628} a ".repeat(100_000 / 5);
+    let cell = |row, col| CellAt { block: 1, row, col };
+    let body = [paragraph("River", false), table()].concat();
+    let mut page = Page::new(&body);
+    let put = |page: &mut Page, at, text: &str| {
+        let edit = Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (0, 0),
+            change: SpanChange::Replace(text.to_owned()),
+        });
+        page.apply(Command::Within(at, Box::new(edit))).unwrap();
+    };
+    let tab = |page: &mut Page, from, motion| {
+        let here = Selection {
+            anchor: at(0, 0),
+            focus: at(0, 0),
+        };
+        let shown = ask(
+            &mut page.adapter,
+            &page.fonts,
+            Some(from),
+            CaretAsk::Show(here),
+        );
+        assert_eq!(shown.err(), Some(WebErrorCode::Limit));
+        let what = CaretAsk::Move {
+            selection: here,
+            motion,
+            extend: false,
+            trail: Trail::default(),
+            page: 500,
+        };
+        let view = ask(&mut page.adapter, &page.fonts, Some(from), what);
+        view.map(|view| (view.cell.unwrap(), view.caret.point.block))
+    };
+    let next = Motion::NextCell;
+    let back = Motion::PreviousCell;
+    // Another paragraph follows in the same cell.
+    let both = format!("{mixed}\nAfter ");
+    put(&mut page, cell(0, 0), &both);
+    assert_eq!(tab(&mut page, cell(0, 0), next), Ok((cell(0, 1), 0)));
+    assert_eq!(tab(&mut page, cell(0, 0), back), Ok((cell(0, 0), 1)));
+    put(&mut page, cell(1, 1), &both);
+    assert_eq!(tab(&mut page, cell(1, 1), next), Ok((cell(1, 1), 1)));
+    assert_eq!(tab(&mut page, cell(1, 1), back), Ok((cell(1, 0), 0)));
+    page.apply(Command::Doc(DocEdit::AddRow { block: 1 }))
+        .unwrap();
+    assert_eq!(tab(&mut page, cell(1, 1), next), Ok((cell(2, 0), 0)));
+    // The last cell has nothing else: the caret does not leave the table.
+    put(&mut page, cell(2, 1), &mixed);
+    assert!(tab(&mut page, cell(2, 1), next).is_err());
+    assert_eq!(tab(&mut page, cell(2, 1), back), Ok((cell(2, 0), 0)));
+}
+
+/// The look of the text of a body paragraph in the saved file: size, colour and bold.
+fn looks(page: &mut Page, block: usize) -> (String, Option<f32>, Option<[u8; 3]>, bool) {
+    let saved = page.adapter.export(LocalFormat::Docx).unwrap();
+    let doc = nosos_core::parse(&saved).unwrap();
+    let nosos_core::Block::Paragraph(paragraph) = &doc.blocks[block] else {
+        panic!("a paragraph");
+    };
+    let text = |run: &&nosos_core::Run| !run.format.generated_marker && !run.text.is_empty();
+    let runs: Vec<_> = paragraph.runs.iter().filter(text).collect();
+    let format = &runs[0].format;
+    let same = |run: &&nosos_core::Run| {
+        (run.format.size, run.format.color, run.format.bold)
+            == (format.size, format.color, format.bold)
+    };
+    assert!(runs.iter().all(same), "one look");
+    let words = runs.iter().map(|run| run.text.as_str()).collect();
+    (words, format.size, format.color, format.bold)
+}
+
+fn type_word(page: &mut Page, block: u32, start: u32) {
+    let letter = |start: u32, text: &str, join| {
+        Command::Type(Typed {
+            edit: TextEdit {
+                block,
+                start,
+                end: start,
+                text: text.to_owned(),
+            },
+            join,
+            format: FormatPatch::default(),
+        })
+    };
+    page.apply(letter(start, "N", false)).unwrap();
+    page.apply(letter(start + 1, "ext", true)).unwrap();
+}
+
+/// Enter at the end of a paragraph goes on with the look of its text, as in Word and in the
+/// desktop app, unless a style names another one.
+#[test]
+fn text_typed_after_enter_looks_like_the_text_before_it() {
+    let look = "<w:rPr><w:color w:val=\"1F4E79\"/><w:sz w:val=\"36\"/></w:rPr>";
+    let blue = (Some(18.0), Some([0x1F, 0x4E, 0x79]), false);
+    let dressed = |ppr: &str| format!("<w:p>{ppr}<w:r>{look}<w:t>Quote</w:t></w:r></w:p>");
+    let item = "<w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>";
+    for ppr in ["", item] {
+        let mut page = Page::new(&dressed(ppr));
+        let end = page.text(0).len() as u32;
+        let enter = |block, offset| Command::Doc(DocEdit::Split { block, offset });
+        page.apply(enter(0, end)).unwrap();
+        let start = page.text(1).len() as u32;
+        type_word(&mut page, 1, start);
+        assert_eq!(
+            looks(&mut page, 1),
+            ("Next".to_owned(), blue.0, blue.1, blue.2)
+        );
+        // The word is one step to undo, however its letters came.
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!(page.text(1).len() as u32, start);
+    }
+
+    // Two times Enter goes on with it too.
+    let mut page = Page::new(&dressed(""));
+    for (block, offset) in [(0, 5), (1, 0)] {
+        page.apply(Command::Doc(DocEdit::Split { block, offset }))
+            .unwrap();
+    }
+    type_word(&mut page, 2, 0);
+    assert_eq!(looks(&mut page, 2).2, blue.1);
+
+    // Elsewhere the text is as it is there.
+    let body = [dressed(""), paragraph("", false)].concat();
+    let mut page = Page::new(&body);
+    page.apply(Command::Doc(DocEdit::Split {
+        block: 0,
+        offset: 5,
+    }))
+    .unwrap();
+    type_word(&mut page, 2, 0);
+    assert_eq!(looks(&mut page, 2).2, None);
+
+    // A heading goes on with the style it names.
+    let styles = format!(
+        "<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+         <w:name w:val=\"Normal\"/></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading1\">\
+         <w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+         <w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr></w:style></w:styles>"
+    );
+    let related: Related = (
+        "styles.xml",
+        "styles",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        styles.into_bytes(),
+    );
+    let heading = "<w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>";
+    let (adapter, fonts) = opened(&docx_related(&dressed(heading), Some(&related)));
+    let mut page = Page::of(adapter, fonts);
+    page.apply(Command::Doc(DocEdit::Split {
+        block: 0,
+        offset: 5,
+    }))
+    .unwrap();
+    type_word(&mut page, 1, 0);
+    let (words, size, color, bold) = looks(&mut page, 1);
+    assert_eq!((words.as_str(), color, bold), ("Next", None, false));
+    assert_ne!(size, Some(18.0));
+}
+
+/// Beside a page that is a little narrower than the view there is no strip of the workspace.
+#[test]
+fn the_paper_goes_up_to_the_edge_of_a_view_made_for_a_wider_one() {
+    const WORKSPACE: [u8; 4] = [229, 231, 235, 255];
+    let mut page = Page::new(&paragraph("River", false));
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    let mut row = |w: u32| {
+        let view = Viewport {
+            w,
+            h: 8,
+            ..view(0, 1)
+        };
+        let surface = page.adapter.paint(view, &limits, &page.fonts).unwrap();
+        surface.data.as_chunks::<4>().0[..w as usize].to_vec()
+    };
+    let wide = row(1200);
+    let paper = wide.iter().position(|pixel| *pixel == WORKSPACE).unwrap();
+    assert_eq!(wide[0], [255; 4]);
+    assert!(row(paper as u32 + 26)
+        .iter()
+        .all(|pixel| *pixel == [255; 4]));
+    // A wider rest is the workspace, as before.
+    assert_eq!(row(paper as u32 + 60)[paper], WORKSPACE);
+}
+
+/// Letters that went to the engine together are undone as when each goes alone: with the word
+/// they belong to, and not with the text that took the place of a selection.
+#[test]
+fn letters_sent_together_are_undone_like_letters_sent_alone() {
+    let letters = |start: u32, text: &str, join| {
+        Command::Type(Typed {
+            edit: TextEdit {
+                block: 0,
+                start,
+                end: start,
+                text: text.to_owned(),
+            },
+            join,
+            format: FormatPatch::default(),
+        })
+    };
+    let together = [letters(1, "bc", false), letters(3, "d", true)];
+    let alone = [
+        letters(1, "b", false),
+        letters(2, "c", true),
+        letters(3, "d", true),
+    ];
+    for sent in [together.to_vec(), alone.to_vec()] {
+        let mut page = Page::new(&[paragraph("Old", false), paragraph("text", false)].concat());
+        page.show(None, (0, 0), (1, 4));
+        page.span(SpanChange::Replace("a".to_owned())).unwrap();
+        for command in sent {
+            page.apply(command).unwrap();
+        }
+        assert_eq!(page.text(0), "abcd");
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!(page.text(0), "a");
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!((page.text(0), page.text(1)), ("Old".into(), "text".into()));
+        page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+        page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+        assert_eq!(page.text(0), "abcd");
+    }
 }

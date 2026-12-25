@@ -8,7 +8,7 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::scene::{SceneOp, SceneTarget};
-use maktab_protocol::web::{WebEngine, WebErrorCode};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, EngineSession, Inbound, Payload};
 use maktab_web::recovery::DocSource;
 use maktab_web::scene::TextDraft;
@@ -30,6 +30,11 @@ pub trait Editor {
     fn unsaved_kind(&self) -> &'static str;
     /// The text of the selected item, as the document holds it.
     fn in_document(&self) -> String;
+}
+
+thread_local! {
+    /// The time, in milliseconds. It stands still until a test moves it.
+    pub static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 enum Mail {
@@ -54,8 +59,20 @@ pub struct Shell<E: EngineSession, S> {
     pub hold: bool,
     /// The pictures of slides that were shown: which slide, a small one or not, how wide.
     pub pictures: Vec<(u64, bool, u32)>,
+    /// How often a part of the window was drawn, in the size of the window.
+    pub windows: usize,
+    /// How many pictures there were each time a text that was left was called drawn.
+    pub text_drawn: Vec<usize>,
     /// What the shell was told a save would lose.
     pub losses: Vec<String>,
+    /// What the user says when asked about them, if anything.
+    pub agrees: Option<bool>,
+    /// The files that were written, in order.
+    pub saved: Vec<LocalFormat>,
+    /// How many saves were reported as failed.
+    pub lost: usize,
+    /// When a slide that came too small is asked for once more.
+    sharpen_at: Option<u64>,
     /// Edits the worker of now was given, replayed ones too.
     applied: usize,
 }
@@ -78,7 +95,13 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
             mail: VecDeque::new(),
             hold: false,
             pictures: Vec::new(),
+            windows: 0,
+            text_drawn: Vec::new(),
             losses: Vec::new(),
+            agrees: None,
+            saved: Vec::new(),
+            lost: 0,
+            sharpen_at: None,
             applied: 0,
         };
         let view = Viewport {
@@ -112,8 +135,9 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
         while let Some(action) = queue.pop_front() {
             match action {
                 HostAction::Spawn { generation, .. } => {
-                    let worker =
+                    let mut worker =
                         Dispatcher::new(self.engine, release_tag(WEB_RELEASE), E::default());
+                    worker.set_clock(|| NOW.get());
                     self.worker = Some((generation, worker));
                     self.applied = 0;
                     self.mail.push_back(Mail::Booted(generation));
@@ -134,7 +158,22 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                     thumbnail,
                     frame,
                 } => self.pictures.push((slide, thumbnail, frame.w)),
-                HostAction::SceneLosses { losses, .. } => self.losses.push(losses),
+                HostAction::Draw { .. } => self.windows += 1,
+                HostAction::SharpenSlide { ms } => {
+                    self.sharpen_at = Some(NOW.get() + u64::from(ms));
+                }
+                HostAction::SceneTextDrawn => self.text_drawn.push(self.pictures.len()),
+                HostAction::SceneLosses { format, losses } => {
+                    self.losses.push(losses);
+                    let more = match self.agrees {
+                        Some(true) => self.sup.export_when_idle(format).expect("it is saved"),
+                        Some(false) => self.sup.decline_save(),
+                        None => Vec::new(),
+                    };
+                    self.run(more);
+                }
+                HostAction::Exported { format, .. } => self.saved.push(format),
+                HostAction::ExportFailed(_) => self.lost += 1,
                 HostAction::Status(EngineStatus::Recovering) => {
                     let held = !self.sup.drafts().is_empty();
                     self.editor.restarted(held);
@@ -212,6 +251,18 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
         }
     }
 
+    /// Nobody does anything for so long. What the page set a time for happens.
+    pub fn pass(&mut self, ms: u64) {
+        let end = NOW.get() + ms;
+        while let Some(at) = self.sharpen_at.filter(|at| *at <= end) {
+            self.sharpen_at = None;
+            NOW.set(at);
+            let actions = self.sup.sharpen_slide();
+            self.perform(actions);
+        }
+        NOW.set(end);
+    }
+
     pub fn edit(&mut self, op: SceneOp) {
         let actions = self
             .sup
@@ -261,7 +312,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
     }
 
     /// The worker breaks, with everything on its way to it.
-    fn break_worker(&mut self) {
+    pub fn break_worker(&mut self) {
         self.mail.clear();
         self.hold = false;
         let generation = self.sup.generation();

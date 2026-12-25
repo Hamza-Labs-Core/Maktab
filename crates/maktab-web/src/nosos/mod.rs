@@ -17,7 +17,7 @@ pub use wired::{DraftReview, RichEditor, RichOverlay};
 #[cfg(target_arch = "wasm32")]
 mod wired {
     use super::document::{
-        key_of, motion_of, Intent, Key, Notice, Reach, RichDocument, Step, Surface,
+        key_of, motion_of, only_history, Intent, Key, Notice, Reach, RichDocument, Step, Surface,
     };
     use super::semantics;
     use crate::commands::shortcut_key;
@@ -431,6 +431,14 @@ mod wired {
                     );
                 }
             }
+            if let (Some(area), None, false) =
+                (self.area.get_untracked(), surface.as_ref(), composing)
+            {
+                // What was typed is held or kept by now. Left here it would come twice.
+                if !area.value().is_empty() {
+                    area.set_value("");
+                }
+            }
             if let (Some(surface), true) = (surface.as_ref(), self.follow.get_value()) {
                 let host = self.host.get_value();
                 let to = semantics::scroll_into_view(surface.caret, host.scroll(), view_height());
@@ -532,32 +540,51 @@ mod wired {
                     _ => {
                         // Its answers do not come any more.
                         self.forget_copy();
-                        doc.suspend()
+                        if view.status.is_terminal() {
+                            doc.stop()
+                        } else {
+                            doc.suspend()
+                        }
                     }
                 }
             };
             self.apply(step);
         }
 
-        /// One event of the engine about the document.
-        pub fn event(&self, event: &EngineEvent) {
+        /// One event of the engine about the document. True when it says that an edit was
+        /// refused and something is lost with it: there may only be nothing to undo.
+        pub fn event(&self, event: &EngineEvent) -> bool {
+            let mut lost_one = false;
             let step = match event {
                 EngineEvent::View(ask, view) => {
                     // What the browser selected since is newer than this answer.
                     self.on_selection();
                     self.doc.write_value().viewed(*ask, (**view).clone())
                 }
-                EngineEvent::ViewFailed(TAKE, _) => return self.on_taken(None),
-                EngineEvent::Copied(TAKE, text) => return self.on_taken(Some(text)),
-                EngineEvent::ViewFailed(COPY, _) => return self.on_copied(None),
-                EngineEvent::Copied(_, text) => return self.on_copied(Some(text)),
+                EngineEvent::ViewFailed(TAKE, _) => {
+                    self.on_taken(None);
+                    return false;
+                }
+                EngineEvent::Copied(TAKE, text) => {
+                    self.on_taken(Some(text));
+                    return false;
+                }
+                EngineEvent::ViewFailed(COPY, _) => {
+                    self.on_copied(None);
+                    return false;
+                }
+                EngineEvent::Copied(_, text) => {
+                    self.on_copied(Some(text));
+                    return false;
+                }
                 EngineEvent::ViewFailed(ask, code) => self.doc.write_value().failed(*ask, *code),
                 EngineEvent::Advanced { idle } => self.doc.write_value().advanced(*idle),
                 EngineEvent::Rejected(code) => {
                     let lost = self.host.get_value().take_refused_edits();
+                    lost_one = *code != WebErrorCode::Conflict || !only_history(&lost);
                     self.doc.write_value().rejected(*code, &lost)
                 }
-                EngineEvent::Exported(_) | EngineEvent::ExportFailed(_) => return,
+                EngineEvent::Exported(_) | EngineEvent::ExportFailed(_) => return false,
             };
             self.apply(step);
             match event {
@@ -565,6 +592,7 @@ mod wired {
                 EngineEvent::Advanced { .. } => self.preview(),
                 _ => {}
             }
+            lost_one
         }
 
         /// Get the text of a selection that is not all in the input element.
@@ -784,7 +812,10 @@ mod wired {
             self.touch.update_value(|touch| touch.id = None);
             if touch.selects {
                 self.on_drop();
+                // The word under the finger is asked for already, or waits for its turn.
+                self.by_pointer.set_value(true);
                 self.focus();
+                self.by_pointer.set_value(false);
             } else if touch.moved && js_sys::Date::now() - touch.at < 60.0 {
                 self.glide(touch.turn, touch.speed.clamp(-6.0, 6.0) * 16.0);
             }
@@ -913,6 +944,26 @@ mod wired {
                 let options = FocusOptions::new();
                 options.set_prevent_scroll(true);
                 let _ = area.focus_with_options(&options);
+            }
+        }
+
+        /// A document that has just opened is ready to type in, as in Word, unless the
+        /// keyboard went to something else since. `opener` is what had it then. On a phone that
+        /// would bring the keys up over the page: there it waits for a tap.
+        pub fn greet(&self, opener: Option<&Element>) {
+            let by_finger = window()
+                .match_media("(pointer: coarse)")
+                .ok()
+                .flatten()
+                .is_some_and(|query| query.matches());
+            let taken = document().active_element().is_some_and(|el| {
+                let body = el.tag_name().eq_ignore_ascii_case("body");
+                // What is not shown any more, such as a card of the start page, has it no more.
+                let shown = el.get_bounding_client_rect().width() > 0.0;
+                !body && shown && opener != Some(&el)
+            });
+            if !by_finger && !taken {
+                self.focus();
             }
         }
 

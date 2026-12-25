@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { Page } from "playwright";
+import { neverEmpty, watchFrames } from "./frames.ts";
 
 /** One rounded number the selection box carries, such as `data-node-x`. */
 export async function num(page: Page, selector: string, attr: string): Promise<number> {
@@ -72,6 +74,7 @@ export async function handleNames(page: Page, overlay: string) {
 
 /** How much ink the text of the first four shapes has on the page the engine drew. */
 export async function inkOfFour(page: Page, list: string, box: string) {
+  await pictureIsDone(page);
   const ink: number[] = [];
   for (let i = 0; i < 4; i += 1) {
     await page.locator(list).nth(i).click();
@@ -79,7 +82,8 @@ export async function inkOfFour(page: Page, list: string, box: string) {
       ([sel, i]) => document.querySelectorAll(sel as string)[i as number]?.getAttribute("aria-pressed") === "true",
       [list, i] as const);
     await page.locator(box).waitFor();
-    await twoFrames(page);
+    // The page of a diagram can get another size with the selection, and is drawn again.
+    await pictureIsDone(page);
     ink.push(await page.evaluate(sel => {
       const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
       const [on, at] = [canvas.getBoundingClientRect(), document.querySelector(sel)!.getBoundingClientRect()];
@@ -95,6 +99,26 @@ export async function inkOfFour(page: Page, list: string, box: string) {
   }
   assert.ok(ink.every(sum => sum > 100), "every text is drawn: " + ink);
   return ink as [number, number, number, number];
+}
+
+/** The canvas has the finished picture of the open file: the same one five times in a row.
+ * What a file is called and what it has is known before its picture comes. The page empties the
+ * canvas when it opens a file and counts the pictures of each file from 0, so a picture that
+ * is there is never one of the file before. */
+async function pictureIsDone(page: Page) {
+  await page.evaluate(() => { (window as any).donePicture = { last: "", times: 0 }; });
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const seen = (window as any).donePicture as { last: string; times: number };
+    const now = `${canvas.width}x${canvas.height} ${canvas.toDataURL()}`;
+    seen.times = now === seen.last ? seen.times + 1 : 1;
+    seen.last = now;
+    if (seen.times < 5) return false;
+    if (!document.querySelector('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])')) return false;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    for (let p = 3; p < data.length; p += 4) if (data[p] === 255) return true;
+    return false;
+  }, null, { polling: 100 });
 }
 
 /** Four boxes hold the same words: Latin and Latin in bold, Arabic and Arabic in bold. The
@@ -450,6 +474,145 @@ export async function holdWorker(page: Page): Promise<() => Promise<number>> {
     };
   });
   return () => page.evaluate(() => (window as unknown as { __release: () => number }).__release());
+}
+
+/**
+ * The document gives a list other marks than were typed: it numbers the rows anew and
+ * takes what is left of a bullet away. The caret and what is selected stay with their
+ * letters, also when more was typed or a word was composed before the document answered,
+ * and the saved file has all of it. `open` shows a file with one label, given as HTML,
+ * and `save` finishes the text and returns the file with its markup readable.
+ */
+export async function theCaretStaysInAList(
+  page: Page,
+  open: (html: string | Buffer) => Promise<void>,
+  save: () => Promise<{ file: Buffer; markup: string }>,
+  [one, two, three, four]: readonly [string, string, string, string],
+  [before, after, composed]: readonly [string, string, string],
+) {
+  const field = page.locator("#sceneText");
+  const engine = page.locator("#enginePanel");
+  const list = (kind: "ul" | "ol") =>
+    `<${kind}>${[one, two, three, four].map(row => `<li>${row}</li>`).join("")}</${kind}>`;
+  /** `|` is the caret, and two of them are the ends of what is selected. */
+  const read = (marked: string) => {
+    const parts = marked.split("|");
+    const start = parts[0]!.length;
+    return { text: parts.join(""), start, end: parts.length > 2 ? start + parts[1]!.length : start };
+  };
+  const now = () => field.evaluate(el => {
+    const { value, selectionStart, selectionEnd } = el as HTMLTextAreaElement;
+    return { text: value, start: selectionStart, end: selectionEnd };
+  });
+  const put = async (marked: string) => {
+    const want = read(marked);
+    assert.equal(await field.inputValue(), want.text);
+    await field.evaluate((el, [start, end]) => (el as HTMLTextAreaElement).setSelectionRange(start!, end!), [want.start, want.end]);
+  };
+  const shows = async (marked: string, what: string) => {
+    const want = read(marked);
+    await page.waitForFunction(
+      text => document.querySelector<HTMLTextAreaElement>("#sceneText")?.value === text, want.text,
+    ).catch(async err => {
+      throw new Error(`${what}: ${JSON.stringify(await now())} instead of ${JSON.stringify(want)}`, { cause: err });
+    });
+    assert.deepEqual(await now(), want, what);
+  };
+  const edit = async (html: string) => {
+    await open(html);
+    await openText(page);
+  };
+  /** The saved file has these rows, and shows `text` when it is opened again. */
+  const saved = async (text: string, rows: string[], loose: string[] = []) => {
+    const { file, markup } = await save();
+    for (const row of rows) assert.ok(markup.includes(`<li>${row}</li>`), `${row} is no row of the list in ${markup}`);
+    assert.equal(markup.split("<li>").length - 1, rows.length, markup);
+    for (const row of loose) assert.ok(markup.includes(row) && !markup.includes(`<li>${row}`), `${row} in ${markup}`);
+    assert.doesNotMatch(markup, /•/, "no bullet is left as a letter");
+    await open(file);
+    assert.equal(await (await openText(page)).inputValue(), text);
+    await page.keyboard.press("Escape");
+  };
+
+  // Backspace before a word takes the space of its bullet, and the document the bullet.
+  await edit(list("ul"));
+  await put(`• ${one}\n• |${two}\n• ${three}\n• ${four}`);
+  await page.keyboard.press("Backspace");
+  await shows(`• ${one}\n|${two}\n• ${three}\n• ${four}`, "the bullet is gone");
+  await page.keyboard.type(before + "xy");
+  await shows(`• ${one}\n${before}xy|${two}\n• ${three}\n• ${four}`, "typing goes on there");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await shows(`• ${one}\n${before}|${two}\n• ${three}\n• ${four}`, "Backspace takes letters there");
+  await saved(`• ${one}\n${before}${two}\n• ${three}\n• ${four}`, [one, three, four], [before + two]);
+
+  // A row in the middle is deleted: the ones after it get other numbers.
+  const old = `1. ${one}\n|2. ${two}\n|3. ${three}\n4. ${four}`;
+  await edit(list("ol"));
+  await put(old);
+  await page.keyboard.press("Delete");
+  await shows(`1. ${one}\n|2. ${three}\n3. ${four}`, "the numbers follow");
+  await page.keyboard.press("End");
+  await page.keyboard.type(after);
+  await shows(`1. ${one}\n2. ${three}${after}|\n3. ${four}`, "typing goes on there");
+  await saved(`1. ${one}\n2. ${three}${after}\n3. ${four}`, [one, three + after, four]);
+
+  // The document answers late: more was typed by then, and is selected.
+  await edit(list("ol"));
+  await put(old);
+  let release = await holdWorker(page);
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("End");
+  await page.keyboard.type(after);
+  await page.keyboard.press("Shift+Home");
+  await shows(`1. ${one}\n|3. ${three}${after}|\n4. ${four}`, "before the answer");
+  assert.ok((await release()) > 0, "the deletion was held back");
+  await shows(`1. ${one}\n|2. ${three}${after}|\n3. ${four}`, "what is selected stays selected");
+  await page.keyboard.press("End");
+  await page.keyboard.type(after);
+  await shows(`1. ${one}\n2. ${three}${after}${after}|\n3. ${four}`, "typing goes on after it");
+  await saved(`1. ${one}\n2. ${three}${after}${after}\n3. ${four}`, [one, three + after + after, four]);
+
+  // The text was left before the answer.
+  await edit(list("ol"));
+  await put(old);
+  release = await holdWorker(page);
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("End");
+  await page.keyboard.type(after);
+  await page.keyboard.press("Enter");
+  await field.waitFor({ state: "hidden" });
+  assert.ok((await release()) > 0, "the deletion was held back");
+  await saved(`1. ${one}\n2. ${three}${after}\n3. ${four}`, [one, three + after, four]);
+
+  // A word is being composed: the field is left to the input method until it is done.
+  await edit(list("ol"));
+  await put(old);
+  release = await holdWorker(page);
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("End");
+  const compose = (kind: string, word: string, was: string) => field.evaluate((el, [kind, word, was]) => {
+    const area = el as HTMLTextAreaElement;
+    const end = area.selectionEnd;
+    area.setRangeText(word!, end - was!.length, end, "end");
+    area.dispatchEvent(kind === "input"
+      ? new InputEvent("input", { bubbles: true, isComposing: true })
+      : new CompositionEvent(kind!, { bubbles: true, data: word! }));
+  }, [kind, word, was] as const);
+  await compose("compositionstart", "", "");
+  await compose("input", composed.slice(0, 1), "");
+  const rev = Number(await engine.getAttribute("data-engine-rev"));
+  assert.ok((await release()) > 0, "the deletion was held back");
+  await page.waitForFunction(
+    rev => Number(document.querySelector<HTMLElement>("#enginePanel")?.dataset.engineRev) > rev, rev);
+  await page.waitForTimeout(300);
+  await shows(`1. ${one}\n3. ${three}${composed.slice(0, 1)}|\n4. ${four}`, "the shell leaves the word alone");
+  await compose("input", composed, composed.slice(0, 1));
+  await compose("compositionend", composed, composed);
+  await shows(`1. ${one}\n2. ${three}${composed}|\n3. ${four}`, "the word is done");
+  await page.keyboard.type(after);
+  await shows(`1. ${one}\n2. ${three}${composed}${after}|\n3. ${four}`, "typing goes on after the word");
+  await saved(`1. ${one}\n2. ${three}${composed}${after}\n3. ${four}`, [one, three + composed + after, four]);
 }
 
 /**
@@ -1293,4 +1456,420 @@ export async function aRefusedTextMovesWithItsShape(page: Page, scene: SceneUnde
   await text.waitFor({ state: "hidden" });
   await page.locator(`#${scene.app}Undo:enabled`).click();
   await back(start);
+}
+
+/** The picture of the page the engine drew, once it is the same five times in a row. */
+async function keepPicture(page: Page, name: string) {
+  await page.evaluate(() => { (window as any).samePicture = { last: "", times: 0 }; });
+  await page.waitForFunction(name => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const seen = (window as any).samePicture as { last: string; times: number };
+    const now = `${canvas.width}x${canvas.height} ${canvas.toDataURL()}`;
+    seen.times = now === seen.last ? seen.times + 1 : 1;
+    seen.last = now;
+    if (seen.times < 5) return false;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    ((window as any).pictures ??= {})[name] = { w: canvas.width, h: canvas.height, data };
+    return true;
+  }, name, { polling: 100 });
+}
+
+/** How the picture is now, next to the one kept as `name`. The part around `box`, in parts
+ * of the picture, is left out: that is where the text changed. */
+async function besideKept(page: Page, name: string, box?: number[]) {
+  return page.evaluate(([name, box]) => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const [w, h] = [canvas.width, canvas.height];
+    const old = (window as any).pictures[name as string] as { w: number; h: number; data: Uint8ClampedArray };
+    const seen = { size: [w, h], was: [old.w, old.h], other: 0, inText: 0, first: null as number[] | null, colours: 0 };
+    if (w !== old.w || h !== old.h) return seen;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, w, h);
+    const [left, top, right, bottom] = (box as number[] | undefined) ?? [2, 2, 2, 2];
+    const colours = new Set<number>();
+    for (let i = 0; i < data.length; i += 4) {
+      const [x, y] = [(i / 4) % w, Math.floor(i / 4 / w)];
+      const same = [0, 1, 2, 3].every(c => data[i + c] === old.data[i + c]);
+      if (x >= left! * w && x <= right! * w && y >= top! * h && y <= bottom! * h) {
+        if (!same) seen.inText += 1;
+        continue;
+      }
+      colours.add((data[i]! << 16) | (data[i + 1]! << 8) | data[i + 2]!);
+      if (same) continue;
+      seen.other += 1;
+      seen.first ??= [x, y];
+    }
+    seen.colours = colours.size;
+    return seen;
+  }, [name, box] as const);
+}
+
+/** However typing ends, the page is drawn again in the size and place it had: nothing but
+ * the text is different. `empty` is a place on the page with nothing on it, in parts of the
+ * page. `sized` says how many pixels the picture has to have now. */
+export async function thePictureKeepsItsSize(
+  page: Page,
+  scene: { list: string; box: string; app: string },
+  empty: [number, number],
+  sized: () => Promise<number[]>,
+  zoom?: () => Promise<unknown>,
+) {
+  const select = async () => {
+    const first = page.locator(scene.list).first();
+    if (await first.getAttribute("aria-pressed") !== "true") await first.click();
+    await page.locator(scene.box).waitFor();
+  };
+  const type = async (how: string, leave: () => Promise<unknown>, enter = () => openText(page) as Promise<unknown>) => {
+    await select();
+    await wholePage(page);
+    await keepPicture(page, how);
+    const room = await page.evaluate(sel => {
+      const on = document.querySelector("#engineCanvas")!.getBoundingClientRect();
+      const at = document.querySelector(sel)!.getBoundingClientRect();
+      return [
+        (at.left - on.left - 20) / on.width, (at.top - on.top - 40) / on.height,
+        (at.right - on.left + 20) / on.width, (at.bottom - on.top + 70) / on.height,
+      ];
+    }, scene.box);
+    await enter();
+    await page.locator("#sceneText:focus").waitFor();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" abc");
+    await leave();
+    await page.locator("#sceneText").waitFor({ state: "hidden" });
+    // The copy of the field goes away once the page has the text.
+    await page.locator(".scene-text-left").waitFor({ state: "detached" });
+    // At once, and also when nothing more is drawn.
+    for (const when of ["at once", "later"]) {
+      const seen = await besideKept(page, how, room);
+      const said = `${how}, ${when}: ${JSON.stringify(seen)}`;
+      assert.deepEqual(seen.size, await sized(), said);
+      assert.equal(seen.other, 0, said);
+      assert.ok(seen.inText > 20, "the typed letters are there: " + said);
+      assert.ok(seen.colours > 2, "there is more on the page than the text: " + said);
+      await keepPicture(page, how + " after");
+    }
+  };
+  const escape = () => page.keyboard.press("Escape");
+
+  await type("Escape", escape, async () => {
+    const at = (await page.locator(scene.box).boundingBox())!;
+    await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
+  });
+  const save = () => Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+  // The first saved copy puts a button to download it again above the page. While the button
+  // takes no room, nothing but the text may be different after that save either.
+  await page.evaluate(() => {
+    const sheet = document.styleSheets[0]!;
+    sheet.insertRule("#retryDownload { position: absolute !important; pointer-events: none; }", sheet.cssRules.length);
+  });
+  await type("the first Save", save);
+  await page.locator("#retryDownload").waitFor();
+  await page.evaluate(() => {
+    const sheet = document.styleSheets[0]!;
+    sheet.deleteRule(sheet.cssRules.length - 1);
+  });
+  // A diagram or slide fills the room that is left, so its picture is smaller from then on.
+  await twoFrames(page);
+  const smaller = await sized();
+  await page.waitForFunction(([w, h]) => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    return canvas.width === w && canvas.height === h;
+  }, smaller);
+  await type("Save", save);
+  await type("a click elsewhere", async () => {
+    const on = (await page.locator("#engineCanvas").boundingBox())!;
+    await page.mouse.click(on.x + on.width * empty[0], on.y + on.height * empty[1]);
+  });
+
+  // A window of another size, and back again.
+  const before = page.viewportSize()!;
+  await select();
+  await wholePage(page);
+  await keepPicture(page, "the window");
+  await watchFrames(page);
+  const resize = async (size: { width: number; height: number }) => {
+    await page.setViewportSize(size);
+    await twoFrames(page);
+    const want = await sized();
+    await page.waitForFunction(([w, h]) => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      return canvas.width === w && canvas.height === h;
+    }, want);
+  };
+  await resize({ width: before.width - 160, height: before.height - 60 });
+  await type("Escape in a smaller window", escape);
+  await page.locator(`#${scene.app}Undo:enabled`).click();
+  await resize(before);
+  await wholePage(page);
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const old = (window as any).pictures["the window"] as { w: number; h: number; data: Uint8ClampedArray };
+    if (canvas.width !== old.w || canvas.height !== old.h) return false;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, old.w, old.h);
+    return data.every((v, i) => v === old.data[i]);
+  }).catch(async cause => {
+    throw new Error("back in the first window: " + JSON.stringify(await besideKept(page, "the window")), { cause });
+  });
+  await neverEmpty(page, "a window of another size and back");
+
+  if (zoom) {
+    await zoom();
+    await type("Escape at another zoom", escape);
+  }
+  // The browser's own zoom: fewer and larger CSS pixels.
+  await page.evaluate(() => Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.25 }));
+  await resize({ width: before.width / 1.25, height: before.height / 1.25 });
+  await type("Escape with the browser zoomed in", escape);
+}
+
+/** From now on, note for each Undo or Redo key whether the page took it. */
+export async function watchStepKeys(page: Page) {
+  await page.evaluate(() => {
+    const taken: boolean[] = [];
+    Object.assign(window, { __stepKeys: taken });
+    // Added after the page's own listener, so it hears of a key after that one.
+    window.addEventListener("keydown", ev => {
+      if (/^Key[ZY]$/.test(ev.code)) taken.push(ev.defaultPrevented);
+    });
+  });
+}
+
+/** Press `keys`. With `taken` the page has to use them, else they stay with the browser. "ئ"
+ * and "غ" are the keys marked Z and Y under an Arabic layout, with Ctrl. */
+export async function pressStep(page: Page, keys: string, taken = true) {
+  await page.evaluate(() => { (window as unknown as { __stepKeys: boolean[] }).__stepKeys.length = 0; });
+  const code = ({ "ئ": "KeyZ", "غ": "KeyY" } as Record<string, string>)[keys];
+  if (code) {
+    await page.evaluate(([key, code]) => (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key, code, ctrlKey: true, bubbles: true, cancelable: true })), [keys, code] as const);
+  } else {
+    await page.keyboard.press(keys);
+  }
+  await page.waitForFunction(() => (window as unknown as { __stepKeys: boolean[] }).__stepKeys.length > 0);
+  const list = await page.evaluate(() => (window as unknown as { __stepKeys: boolean[] }).__stepKeys);
+  const focus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+  assert.deepEqual(list, [taken], `${keys} with the focus on ${focus}`);
+}
+
+/** The buttons `undo` and `redo` name their keys, and the page its name `area`, in both languages. */
+export async function stepButtonsNameTheirKeys(page: Page, undo: string, redo: string, area: string) {
+  const mac = await page.evaluate(() => /^(Mac|iP)/.test(navigator.platform));
+  for (const lang of ["ar", "en"] as const) {
+    if (await page.evaluate(() => document.documentElement.lang) !== lang) {
+      await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+    }
+    await page.locator(`html[lang="${lang}"]`).waitFor();
+    const words = JSON.parse(readFileSync(`crates/maktab-web/locales/${lang}.json`, "utf8")) as Record<string, string>;
+    for (const [id, name, keys, all] of [
+      [undo, words.pdfUndo, mac ? "⌘Z" : "Ctrl+Z", "Control+Z Meta+Z"],
+      [redo, words.pdfRedo, mac ? "⇧⌘Z" : "Ctrl+Y", "Control+Y Control+Shift+Z Meta+Shift+Z"],
+    ] as const) {
+      const want = `${name} (\u2066${keys}\u2069)`;
+      await page.locator(`#tip-${id} .tip-text`).getByText(want, { exact: true }).waitFor({ state: "attached" });
+      assert.equal(await page.locator("#" + id).getAttribute("aria-label"), want);
+      assert.equal(await page.locator("#" + id).getAttribute("aria-keyshortcuts"), all);
+    }
+    assert.ok(words[area]);
+    await page.getByRole("group", { name: words[area], exact: true }).and(page.locator("#pdfViewport")).waitFor();
+  }
+}
+
+/** Undo and Redo by the keys in a deck or a diagram that was just opened, with a shape
+ * selected: from each of `places`, and never out of a field that is typed in. */
+export async function theKeysUndoAndRedo(page: Page, editor: {
+  undo: string, redo: string, rev: () => Promise<number>, isRev: (rev: number) => Promise<unknown>,
+  /** The name of the page, and the button that deletes a shape. */
+  area: string, remove: string,
+  /** The list of shapes, and buttons and controls that can have the focus. */
+  places: string[],
+  /** A field for a number, and fields for text. */
+  size: string, typed: string[],
+}) {
+  const start = await page.locator("#shapeFill").inputValue();
+  const other = "#fff0c0";
+  assert.notEqual(start, other);
+  let rev = await editor.rev();
+  const fillIs = async (want: string) => {
+    await page.waitForFunction(want =>
+      (document.getElementById("shapeFill") as HTMLInputElement | null)?.value === want, want);
+    await editor.isRev(rev);
+  };
+  const choose = async (color: string) => {
+    await page.locator("#shapeFill").fill(color);
+    await page.locator("#shapeFill").dispatchEvent("change");
+    rev += 1;
+  };
+  const paint = async (color = other) => {
+    await choose(color);
+    await fillIs(color);
+  };
+  const step = async (keys: string, want: string) => {
+    await pressStep(page, keys);
+    rev += 1;
+    await fillIs(want);
+  };
+  await watchStepKeys(page);
+  await stepButtonsNameTheirKeys(page, editor.undo, editor.redo, editor.area);
+  // Nothing to take back yet: nothing happens, also not in the browser.
+  await page.locator("#pdfViewport").focus();
+  await pressStep(page, "Control+z");
+  await fillIs(start);
+
+  // Right after the very first edit the button is still off, and the key counts all the same.
+  const first = await holdWorker(page);
+  await choose(other);
+  assert.ok(await page.locator("#" + editor.undo).isDisabled());
+  await pressStep(page, "Control+z");
+  await first();
+  rev += 1;
+  await fillIs(start);
+
+  // A text is one step once it is left, with Escape or with a click elsewhere.
+  const item = page.locator(editor.places[0]!).first();
+  const name = await item.textContent();
+  for (const leave of ["Escape", "click"]) {
+    await openText(page);
+    await page.keyboard.type("zz yy");
+    await item.getByText("zz yy").waitFor();
+    if (leave === "Escape") {
+      await page.keyboard.press("Escape");
+    } else {
+      const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+      await page.mouse.click(canvas.x + canvas.width - 8, canvas.y + canvas.height - 8);
+    }
+    await page.locator("#sceneText").waitFor({ state: "hidden" });
+    await pressStep(page, "Control+z");
+    await page.locator(`#${editor.redo}:enabled`).waitFor();
+    await page.locator(`#${editor.undo}:disabled`).waitFor();
+    await page.waitForFunction(([sel, name]) => document.querySelector(sel!)?.textContent === name, [editor.places[0], name] as const);
+    await item.click();
+    await page.locator("#shapeFill:enabled").waitFor();
+    rev = await editor.rev();
+    await fillIs(start);
+  }
+
+  // A button that turns itself off with a click does not keep the keys to itself.
+  await paint();
+  await page.locator("#shapeNoFill").click();
+  rev += 1;
+  await editor.isRev(rev);
+  await page.locator("#shapeNoFill:disabled").waitFor();
+  await step("Control+z", other);
+  await step("Control+z", start);
+  const count = await page.locator(editor.places[0]!).count();
+  const counts = async (want: number) => {
+    await page.waitForFunction(([sel, want]) => document.querySelectorAll(sel as string).length === want, [editor.places[0], want] as const);
+    await editor.isRev(rev);
+  };
+  await page.locator(editor.remove).click();
+  rev += 1;
+  await counts(count - 1);
+  await page.locator(editor.remove + ":disabled").waitFor();
+  await pressStep(page, "Control+z");
+  rev += 1;
+  await counts(count);
+  await item.click();
+  await page.locator("#shapeFill:enabled").waitFor();
+  await fillIs(start);
+
+  // Quick presses all count, by the keys and with the buttons. One too many is forgotten.
+  const last = "#405060";
+  for (const color of [other, "#102030", last]) await paint(color);
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Control+z");
+  rev += 3;
+  await fillIs(start);
+  let release = await holdWorker(page);
+  for (let i = 0; i < 3; i++) await pressStep(page, "Control+y");
+  await release();
+  rev += 3;
+  await fillIs(last);
+  release = await holdWorker(page);
+  for (let i = 0; i < 3; i++) await page.locator("#" + editor.undo).click();
+  await release();
+  rev += 3;
+  await fillIs(start);
+
+  // Undo and Redo in line are done in the order they were pressed.
+  release = await holdWorker(page);
+  for (const keys of ["Control+y", "Control+y", "Control+z", "Control+y"]) await pressStep(page, keys);
+  await release();
+  rev += 4;
+  await fillIs("#102030");
+  // Who starts to type does not mean the Undo in line for that.
+  release = await holdWorker(page);
+  for (let i = 0; i < 2; i++) await pressStep(page, "Control+z");
+  await openText(page);
+  await page.keyboard.type("qq");
+  await release();
+  await item.getByText("qq").waitFor();
+  await page.waitForFunction(want =>
+    (document.getElementById("shapeFill") as HTMLInputElement | null)?.value === want, other);
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator("#shapeFill").inputValue(), other);
+  await page.keyboard.press("Escape");
+  await page.locator("#sceneText").waitFor({ state: "hidden" });
+  for (let i = 0; i < 2; i++) await pressStep(page, "Control+z");
+  await page.locator(`#${editor.undo}:disabled`).waitFor();
+  await page.waitForFunction(([sel, name]) => document.querySelector(sel!)?.textContent === name, [editor.places[0], name] as const);
+  rev = await editor.rev();
+  await fillIs(start);
+
+  // The Undo button turns itself off with the last step. The keys work on after it.
+  await paint();
+  await page.locator(`#${editor.undo}:enabled`).focus();
+  await page.keyboard.press("Enter");
+  rev += 1;
+  await fillIs(start);
+  await page.locator("#pdfViewport:focus").waitFor();
+  await step("Control+y", other);
+  await step("Control+z", start);
+
+  for (const place of ["#pdfViewport", ...editor.places]) {
+    await paint();
+    const el = page.locator(place).first();
+    await el.focus();
+    assert.ok(await el.evaluate(el => el === document.activeElement), place);
+    await step("Control+z", start);
+    await step("Control+y", other);
+    await step("Control+z", start);
+  }
+  await page.locator("#pdfViewport").focus();
+  await step("Control+Shift+z", other);
+  await step("Meta+z", start);
+  await step("Meta+Shift+z", other);
+  await step("ئ", start);
+  await step("غ", other);
+
+  // A number that is half typed is the browser's to undo. One that is done is not.
+  await page.locator(editor.size).click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("7");
+  await pressStep(page, "Control+z", false);
+  await fillIs(other);
+  await page.keyboard.press("Escape");
+  await step("Control+z", start);
+  await step("Control+y", other);
+  // So are the words in the palette, and in any text.
+  await page.keyboard.press("Control+k");
+  await page.locator("#commandInput:focus").waitFor();
+  await page.keyboard.type("a");
+  await pressStep(page, "Control+z", false);
+  await page.keyboard.press("Escape");
+  await page.locator("#commandInput").waitFor({ state: "hidden" });
+  await fillIs(other);
+  const still = async () => {
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator("#shapeFill").inputValue(), other);
+  };
+  await openText(page);
+  await page.keyboard.type("ab");
+  await pressStep(page, "Control+z", false);
+  await still();
+  await page.keyboard.press("Escape");
+  for (const field of editor.typed) {
+    await page.locator(field).focus();
+    await page.keyboard.type("ab");
+    await pressStep(page, "Control+z", false);
+    await still();
+  }
 }

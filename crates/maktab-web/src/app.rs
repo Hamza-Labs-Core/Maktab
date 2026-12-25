@@ -8,12 +8,12 @@
 use crate::a11y::{FocusTarget, Landmark, LivePoliteness};
 use crate::audience_view::{opener_locale, request_fullscreen, AudienceView};
 use crate::browser::{
-    picker, picker_error, picker_result, save_to_handle, suggested_name, Candidate, Downloads,
-    MAX_QUEUE,
+    may_open_picker, picker, picker_error, picker_result, save_to_handle, suggested_name,
+    Candidate, Downloads, MAX_QUEUE,
 };
 use crate::commands::{
     dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_key, shortcut_label,
-    CommandId, KeyEventInput,
+    step_key, CommandId, KeyEventInput,
 };
 use crate::files::{sanitize_download_name, PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
@@ -21,9 +21,10 @@ use crate::graphemes::{typed_surface_change, GraphemeIndex, Snap};
 use crate::icons;
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
-use crate::jadawel::queue::{SheetEffect, SheetInput};
+use crate::jadawel::queue::{Dropped, SheetEffect, SheetInput};
 use crate::jadawel::semantics::{
-    announce_active_cell, announce_recalc_status, sheet_edit_refusal, sheet_save_refusal,
+    announce_active_cell, announce_recalc_status, sheet_dropped, sheet_edit_refusal,
+    sheet_save_refusal,
 };
 use crate::jadawel::views::{
     focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
@@ -44,11 +45,13 @@ use crate::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
-    drop_left_text, is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
-    SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
+    drop_left_text, is_in_scene_text, slide_size, InlineAudienceView, PresenterConsoleView,
+    RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
+use crate::shara2e7::format::is_letter_style;
+use crate::shara2e7::picture::shown_long_edge;
 use crate::shara2e7::presenter::{BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::nudge_shape;
 use crate::shara2e7::Shara2e7EditorState;
@@ -56,13 +59,14 @@ use crate::shell_views::{
     AppGridView, CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem,
     QueuedFilesView, SideRailView, StatusBarView, SuiteMenuView,
 };
+use crate::step_keys;
 use crate::suite::SuiteApp;
 use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
 use crate::wathaeq::search::WathaeqSearchState;
 use crate::wathaeq::semantics::{format_page_position, PdfSemanticsStore};
-use crate::wathaeq::viewer::{PageNavOutcome, SummaryFollowup, WathaeqViewerState};
+use crate::wathaeq::viewer::{PageFailed, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
 use crate::wathaeq::views::{PdfOverlayView, WathaeqViewActions, WathaeqViewerView};
 use crate::worker_host::{
     EngineEvent, EngineHost, EngineView, PdfHostEvent, SceneHostEvent, SheetHostEvent, CANVAS_ID,
@@ -355,11 +359,25 @@ pub fn AppShell() -> impl IntoView {
     // The revision the engine refused to write. It is not asked again for the same one,
     // unless someone presses Save.
     let export_refused = StoredValue::new_local(None::<u32>);
+    // How often in a row the worker stopped while it had a file to write. After the second
+    // time a file is written only for someone who asks: it would stop the editor again.
+    const MAX_EXPORT_STOPS: u32 = 2;
+    let export_stops = StoredValue::new_local(0u32);
     // The export that waits for a pause in the typing, and since when edits wait for it.
     let export_timer = StoredValue::new_local(None::<(TimeoutHandle, f64)>);
-    // Saving was asked for while the last edits were on their way into the file.
-    let save_wanted = RwSignal::new(false);
     let export_tick = RwSignal::new(0u32);
+    // A save was asked for while the document could not be written yet: the last edit, or
+    // the file the engine writes after it, is on its way. It goes on when that is there.
+    let save_waits = RwSignal::new(false);
+    let save_waited = StoredValue::new(false);
+    // What was kept beside the document when it was asked for. Text that comes to it later was
+    // typed before the save was made, and is not in the file.
+    let save_kept = StoredValue::new(None::<String>);
+    // A document that opens gets the keyboard once it can be typed in, unless something else
+    // took it since. This had it when it was opened.
+    let greeting = StoredValue::new_local(None::<Option<web_sys::Element>>);
+    // Saves that failed while a later one was still on its way. The user is told with it.
+    let failed_before = StoredValue::new(Vec::<LocalFormat>::new());
     let engine_saved = RwSignal::new(true);
     // Why the engine did not write the edited document, until it does.
     let save_refused = RwSignal::new(None::<WebErrorCode>);
@@ -539,6 +557,7 @@ pub fn AppShell() -> impl IntoView {
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);
             viewer.pan_by(0, 0);
+            viewer.page_failed = None;
             tiles = viewer.plan_active_tiles();
             viewer.append_thumbnails(&mut tiles);
             if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
@@ -630,6 +649,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::InspectFailed(_) => {
+                pdf_viewer.update_untracked(|v| v.steps.clear());
                 pdf_edit_pending.set(false);
             }
             PdfHostEvent::PageMeta { index, page } => {
@@ -687,9 +707,15 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::EditRejected(code) => {
+                pdf_viewer.update_untracked(|v| v.steps.clear());
                 pdf_edit_pending.set(false);
+                // The file would be without the change the save was to come after.
+                let save_lost = save_waits.get_untracked();
+                save_waits.set(false);
                 if code == WebErrorCode::Permission {
                     say(|s| &s.pdf_save_refused);
+                } else if save_lost {
+                    say(|s| &s.save_failed);
                 }
             }
             PdfHostEvent::UnlockFailed(_) => {
@@ -704,6 +730,9 @@ pub fn AppShell() -> impl IntoView {
             } => {
                 pdf_viewer
                     .update(|v| v.record_cache_stats(live_bytes, peak_bytes, hits, tiles_drawn));
+            }
+            PdfHostEvent::PageFailed { partly } => {
+                pdf_viewer.update(|v| v.page_failed = Some(PageFailed { partly }));
             }
             PdfHostEvent::TileDiscarded => {
                 pdf_viewer.update(WathaeqViewerState::record_stale_tile_discarded);
@@ -828,6 +857,9 @@ pub fn AppShell() -> impl IntoView {
             sync_sheet_viewport();
         }
     });
+    // The user is in another field, a dialog or a button, and stays there.
+    let focus_is_elsewhere =
+        move || !is_element_focused("jadawelGrid") && focused_sheet_field().is_none();
     let run_sheet_effects = move |effects: Vec<SheetEffect>| {
         let mut sync = false;
         let mut queue: std::collections::VecDeque<SheetEffect> = effects.into();
@@ -859,11 +891,13 @@ pub fn AppShell() -> impl IntoView {
                             .filter(|e| matches!(e, SheetEffect::Apply(_)))
                             .count();
                         let available_room = room.saturating_sub(queued_applies);
-                        let mut cancelled_export = false;
+                        let mut dropped = Dropped::default();
+                        let elsewhere = focus_is_elsewhere();
                         // Reconcile pending edit state immediately after a synchronous refusal
                         // and cancel any waiting export so Save/Export can never hang.
                         let follow_up = sheet_step(sheet_grid, sheet_formula, |g, f| {
-                            cancelled_export = g.on_refused(vec![edit]);
+                            dropped = g.on_refused(vec![edit]);
+                            g.set_focus_elsewhere(elsewhere);
                             g.set_edit_room(available_room);
                             let mut out = Vec::new();
                             if g.set_edit_state(f, pending, stalled) {
@@ -874,11 +908,13 @@ pub fn AppShell() -> impl IntoView {
                             out
                         });
                         announce_error(strings.with_untracked(|s| {
-                            if cancelled_export {
-                                s.sheet_export_refused.clone()
-                            } else {
-                                sheet_edit_refusal(s, code)
-                            }
+                            format!(
+                                "{} {}",
+                                sheet_edit_refusal(s, code),
+                                sheet_dropped(s, locale.get_untracked(), dropped)
+                            )
+                            .trim_end()
+                            .to_owned()
                         }));
                         queue.extend(follow_up);
                     }
@@ -910,6 +946,16 @@ pub fn AppShell() -> impl IntoView {
                     }
                 }
                 SheetEffect::Busy => say(|s| &s.sheet_busy),
+                SheetEffect::Dropped(dropped) => {
+                    // A save that was dropped has a notice of its own above the sheet.
+                    if dropped.steps() > 0 {
+                        announce_error(
+                            strings.with_untracked(|s| {
+                                sheet_dropped(s, locale.get_untracked(), dropped)
+                            }),
+                        );
+                    }
+                }
             }
         }
         if sync {
@@ -935,7 +981,9 @@ pub fn AppShell() -> impl IntoView {
                 }
                 sheet_grid.update(JadawelGridState::forget_requests);
                 sync_sheet_viewport();
+                let elsewhere = focus_is_elsewhere();
                 let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+                    g.set_focus_elsewhere(elsewhere);
                     let mut out = g.repeat_requests();
                     out.extend(g.run(f, local_civil_date()));
                     out
@@ -964,8 +1012,10 @@ pub fn AppShell() -> impl IntoView {
         sheet_answers.update_value(|n| *n = n.wrapping_add(1));
         let (pending, stalled) = engine_host.get_value().sheet_edit_state();
         let room = engine_host.get_value().sheet_edit_room();
+        let elsewhere = focus_is_elsewhere();
         let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
             let mut out = Vec::new();
+            g.set_focus_elsewhere(elsewhere);
             g.set_edit_room(room);
             if g.set_edit_state(f, pending, stalled) {
                 out.push(SheetEffect::Sync);
@@ -975,6 +1025,17 @@ pub fn AppShell() -> impl IntoView {
             out
         });
         run_sheet_effects(effects);
+        // A save cannot wait for a worker that stopped, or for a choice the user may not
+        // know about.
+        let (held, stopped) = engine_view.with_untracked(|v| (v.drafts, v.status.is_terminal()));
+        if (held || stopped) && sheet_grid.try_update(JadawelGridState::cancel_saves) == Some(true)
+        {
+            say(if held {
+                |s| &s.scene_edits_held
+            } else {
+                |s| &s.save_failed
+            });
+        }
         watch_sheet();
     };
     // A key in the cell editor or the formula bar.
@@ -1114,15 +1175,17 @@ pub fn AppShell() -> impl IntoView {
             }
             SheetHostEvent::EditRejected(code) => {
                 let refused = engine_host.get_value().take_refused_sheet_edits();
-                let cancelled_export = sheet_grid
+                let dropped = sheet_grid
                     .try_update(|g| g.on_refused(refused))
-                    .unwrap_or(false);
+                    .unwrap_or_default();
                 announce_error(strings.with_untracked(|s| {
-                    if cancelled_export && code != WebErrorCode::MergeSize {
-                        s.sheet_export_refused.clone()
-                    } else {
-                        sheet_edit_refusal(s, code)
-                    }
+                    format!(
+                        "{} {}",
+                        sheet_edit_refusal(s, code),
+                        sheet_dropped(s, locale.get_untracked(), dropped)
+                    )
+                    .trim_end()
+                    .to_owned()
                 }));
                 settle_sheet();
             }
@@ -1141,6 +1204,7 @@ pub fn AppShell() -> impl IntoView {
                 };
                 let name = crate::files::sanitize_download_name(stem, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    sheet_grid.update(|g| g.on_saved(format));
                     say_offered();
                 } else {
                     say(|s| &s.save_failed);
@@ -1169,6 +1233,17 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
+    // As sharp as the screen shows it, on the page or in front of the audience.
+    let slide_edge = move || {
+        let (presenting, size) =
+            shara2e7_state.with_untracked(|d| (d.presenter.is_presenting(), slide_size(d)));
+        audience_popup.with_value(|popup| shown_long_edge(presenting, size, popup.as_ref()))
+    };
+    let fit_slide = StoredValue::new_local(Box::new(move || {
+        if let Some(edge) = slide_edge() {
+            engine_host.get_value().slide_long_edge(edge);
+        }
+    }) as Box<dyn Fn()>);
     // Called from many places. Boxed, its code is there once.
     let presenter_sync = StoredValue::new_local(Box::new(move || {
         let (active, p_cur, p_next, blank_mode, at_end, presenting, loaded_detail) = shara2e7_state
@@ -1198,13 +1273,13 @@ pub fn AppShell() -> impl IntoView {
             } else if blanked {
                 host.send_audience_event(AudienceEvent::Blank);
             } else if let Some(cur) = p_cur {
-                host.scene_render_slide(cur, 1280, false);
+                host.scene_render_slide(cur, slide_edge().unwrap_or(1280), false);
             }
             if let Some(next) = p_next {
                 host.scene_render_slide(next, 320, true);
             }
         } else if let Some(sid) = active {
-            host.scene_render_slide(sid, 960, false);
+            host.scene_render_slide(sid, slide_edge().unwrap_or(960), false);
         }
     }) as Box<dyn Fn()>);
     let sync_presenter_host_slides = move || presenter_sync.with_value(|sync| sync());
@@ -1699,6 +1774,7 @@ pub fn AppShell() -> impl IntoView {
                 ..
             } => drop_left_text(&format!(":not([data-text^=\"{slide}.\"])")),
             SceneHostEvent::SlideFrame { .. } => {}
+            SceneHostEvent::SlideRoom => fit_slide.with_value(|fit| fit()),
             SceneHostEvent::TextDrawn => drop_left_text(""),
             SceneHostEvent::FontReady => {
                 // The field is measured again with its own font.
@@ -1759,16 +1835,17 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::Losses { format, losses } => {
-                let known = shara2e7_state.with_untracked(|st| st.accepted_losses == losses);
-                if !known {
+                // Empty when there is nothing to ask. No edit is on its way now, so the file
+                // is written as it was when this was answered.
+                if !losses.is_empty() {
                     let ask = text_now(strings, |s| &s.shara2e7_save_loses);
                     let ask = ask.replace("{list}", &losses);
                     let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
                     if yes != Some(true) {
                         leaves_texts_out.set_value(Vec::new());
+                        engine_host.get_value().decline_save();
                         return;
                     }
-                    shara2e7_state.update(|st| st.accepted_losses = losses);
                 }
                 if engine_host.get_value().export_when_idle(format).is_err() {
                     leaves_texts_out.set_value(Vec::new());
@@ -1800,14 +1877,35 @@ pub fn AppShell() -> impl IntoView {
                             st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
                         });
                     }
-                    say_offered();
+                    let mut failed = failed_before.get_value();
+                    failed.retain(|lost| *lost != format);
+                    if failed.is_empty() {
+                        say_offered();
+                    } else {
+                        let files: Vec<_> = failed
+                            .iter()
+                            .map(|format| format!("\u{2068}.{}\u{2069}", format.extension()))
+                            .collect();
+                        let why = text_now(strings, |s| &s.save_other_failed);
+                        announce_error(why.replace("{files}", &files.join(" · ")));
+                    }
                 } else {
                     say(|s| &s.save_failed);
+                }
+                if !engine_host.get_value().is_saving() {
+                    failed_before.set_value(Vec::new());
                 }
             }
             SceneHostEvent::ExportFailed(_) => {
                 leaves_texts_out.set_value(Vec::new());
                 announce_save_failed();
+                let host = engine_host.get_value();
+                let failed = host.take_failed_saves();
+                if host.is_saving() {
+                    failed_before.update_value(|before| before.extend(failed));
+                } else {
+                    failed_before.set_value(Vec::new());
+                }
             }
             SceneHostEvent::WorkerRestarted { held } => {
                 rosoom_state.update(|st| st.on_worker_restarted(held));
@@ -1885,7 +1983,10 @@ pub fn AppShell() -> impl IntoView {
         }
         leaves_texts_out.set_value(shara2e7_state.with_untracked(Shara2e7EditorState::stuck_texts));
         let host = engine_host.get_value();
-        let sent = if is_shara2e7_document.get_untracked() {
+        // A picture of a diagram is not the file that is edited on.
+        let keeps_diagram = is_rosoom_document.get_untracked()
+            && matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram);
+        let sent = if is_shara2e7_document.get_untracked() || keeps_diagram {
             // What the file would lose is said before it is written.
             host.losses_when_idle(format, locale.get_untracked() == Locale::Ar)
         } else {
@@ -1901,6 +2002,11 @@ pub fn AppShell() -> impl IntoView {
             rosoom_state.update(|st| st.select(target));
         }
     }) as Box<dyn Fn(Option<SceneTarget>)>);
+    let toggle_scene_target = StoredValue::new_local(Box::new(move |target: SceneTarget| {
+        if save_scene_text() {
+            rosoom_state.update(|st| st.toggle(target));
+        }
+    }) as Box<dyn Fn(SceneTarget)>);
     let select_diagram_page = StoredValue::new_local(Box::new(move |page: u32| -> bool {
         let saved = save_scene_text();
         rosoom_state
@@ -1954,6 +2060,7 @@ pub fn AppShell() -> impl IntoView {
             audience_popup: StoredValue<Option<web_sys::Window>, LocalStorage>,
             audience_handshake: StoredValue<Option<AudienceHandshake>, LocalStorage>,
             engine_host: StoredValue<EngineHost, LocalStorage>,
+            fit_slide: StoredValue<Box<dyn Fn()>, LocalStorage>,
         ) {
             let presenting = shara2e7_state.with_untracked(|d| d.presenter.is_presenting());
             if !presenting {
@@ -1969,6 +2076,8 @@ pub fn AppShell() -> impl IntoView {
                 engine_host.get_value().detach_audience_port();
                 shara2e7_state.update(|d| d.presenter.on_popup_closed(now_ms()));
             }
+            // The audience's window may be on another screen now, or fill it.
+            fit_slide.with_value(|fit| fit());
             present_elapsed_ms
                 .set(shara2e7_state.with_untracked(|d| d.presenter.elapsed_ms(now_ms())));
             set_timeout(
@@ -1979,11 +2088,13 @@ pub fn AppShell() -> impl IntoView {
                         audience_popup,
                         audience_handshake,
                         engine_host,
+                        fit_slide,
                     )
                 },
                 Duration::from_millis(500),
             );
         }
+        // Soon after the start: the console is laid out by then, and its size known.
         set_timeout(
             move || {
                 tick(
@@ -1992,9 +2103,10 @@ pub fn AppShell() -> impl IntoView {
                     audience_popup,
                     audience_handshake,
                     engine_host,
+                    fit_slide,
                 )
             },
-            Duration::from_millis(500),
+            Duration::from_millis(50),
         );
     };
     let open_audience_popup = move || -> Option<(String, web_sys::Window)> {
@@ -2156,6 +2268,15 @@ pub fn AppShell() -> impl IntoView {
     let sync = move || {
         let sup = supervisor.read_value();
         let st = sup.state();
+        // The document of now goes away. Whatever save has not ended is lost with it.
+        let session = sup.active_source().map(|_| st.session);
+        let save_lost =
+            engine_session.get_value().is_some() && engine_session.get_value() != session && {
+                let queued = sheet_grid.try_update(JadawelGridState::cancel_saves);
+                let waits = save_waits.get_untracked();
+                save_waits.set(false);
+                waits || queued == Some(true) || engine_host.get_value().is_saving()
+            };
         set_locale.set(st.locale);
         set_phase.set(st.phase);
         set_route.set(st.route);
@@ -2237,9 +2358,10 @@ pub fn AppShell() -> impl IntoView {
                     ime_draft.set(None);
                     export_pending.set_value(None);
                     export_refused.set_value(None);
-                    save_wanted.set(false);
+                    export_stops.set_value(0);
                     save_refused.set(None);
                     let rtl = st.locale == Locale::Ar;
+                    greeting.set_value(Some(document().active_element()));
                     let document = if source.original_bytes.is_empty() {
                         if source.format == LocalFormat::Docx {
                             // A new document is a real one from its first keystroke.
@@ -2286,7 +2408,7 @@ pub fn AppShell() -> impl IntoView {
                     ime_draft.set(None);
                     export_pending.set_value(None);
                     export_refused.set_value(None);
-                    save_wanted.set(false);
+                    export_stops.set_value(0);
                     save_refused.set(None);
                     pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
@@ -2302,7 +2424,21 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         }
+        if save_lost {
+            // After what is said about the document that is here now.
+            set_timeout(move || say(|s| &s.save_closed), std::time::Duration::ZERO);
+        }
     };
+    Effect::new(move |_| {
+        let view = engine_view.get();
+        if !view.rich || view.status != EngineStatus::Ready {
+            return;
+        }
+        if let Some(opener) = greeting.write_value().take() {
+            // After the page is on screen: what is not shown takes no keyboard.
+            request_animation_frame(move || rich.greet(opener.as_ref()));
+        }
+    });
     let engine_retry = move || engine_host.get_value().retry();
     let engine_recover = move || {
         let host = engine_host.get_value();
@@ -2444,11 +2580,15 @@ pub fn AppShell() -> impl IntoView {
             });
         }
         let settling = view.rich
-            && view.status == EngineStatus::Ready
-            && (view.busy
-                || rich.busy.get()
-                // Once the engine refused to write it there is nothing to wait for.
-                || (sup.engine_draft_stale() && save_refused.get().is_none()));
+            && if view.status == EngineStatus::Ready {
+                view.busy
+                    || rich.busy.get()
+                    // Once the engine refused to write it there is nothing to wait for.
+                    || (sup.engine_draft_stale() && save_refused.get().is_none())
+            } else {
+                // The file that is kept is without what still waits for the worker.
+                view.busy || view.drafts || rich.loose.get()
+            };
         if settling {
             Settling
         } else if ctx.can_export {
@@ -2496,7 +2636,9 @@ pub fn AppShell() -> impl IntoView {
             (sup.engine_draft_stale(), sup.state().rev)
         };
         if stale
-            && (asked || export_refused.get_value() != Some(rev))
+            && (asked
+                || (export_refused.get_value() != Some(rev)
+                    && export_stops.get_value() < MAX_EXPORT_STOPS))
             && engine_view.get_untracked().status == EngineStatus::Ready
             && engine_host.get_value().export_document()
         {
@@ -2517,8 +2659,8 @@ pub fn AppShell() -> impl IntoView {
         if !supervisor.read_value().engine_draft_stale() {
             return;
         }
-        if save_wanted.get_untracked() || now - since > LONGEST {
-            return ensure_export(save_wanted.get_untracked());
+        if save_waits.get_untracked() || now - since > LONGEST {
+            return ensure_export(save_waits.get_untracked());
         }
         let timer = set_timeout_with_handle(
             move || {
@@ -2533,9 +2675,7 @@ pub fn AppShell() -> impl IntoView {
     };
     let on_engine_event = move |event: EngineEvent| {
         // A plain note has its own text field: what the engine refuses of it is not lost.
-        if engine_view.with_untracked(|view| view.rich) {
-            rich.event(&event);
-        }
+        let harmless = engine_view.with_untracked(|view| view.rich) && !rich.event(&event);
         match event {
             EngineEvent::Advanced { .. } => {
                 // A sheet or PDF edit is held by the worker only: the document has
@@ -2556,22 +2696,40 @@ pub fn AppShell() -> impl IntoView {
                     set_is_dirty.set(supervisor.read_value().has_unsaved());
                 }
                 save_refused.set(None);
+                export_stops.set_value(0);
                 export_soon();
+            }
+            EngineEvent::Rejected(_) if save_waits.get_untracked() && !harmless => {
+                // The file would be without what the user typed before the save.
+                save_waits.set(false);
+                // After the notice about the edit, which would take its place.
+                let kept = rich.draft.with_untracked(Option::is_some);
+                let why = strings.with_untracked(|s| {
+                    let edit = if kept {
+                        &s.rich_untaken
+                    } else {
+                        &s.rich_rejected
+                    };
+                    format!("{edit} {}", s.save_failed)
+                });
+                set_timeout(move || announce_error(why), std::time::Duration::ZERO);
             }
             EngineEvent::ExportFailed(code) => {
                 let refused = export_pending.write_value().take();
                 // One that stopped while writing gets another try once it is back.
-                export_refused.set_value(refused.filter(|_| code != WebErrorCode::Trap));
-                let asked = save_wanted.get_untracked();
+                let stopped = code == WebErrorCode::Trap;
+                export_refused.set_value(refused.filter(|_| !stopped));
+                export_stops.update_value(|stops| *stops = if stopped { *stops + 1 } else { 0 });
+                let again = stopped && export_stops.get_value() < MAX_EXPORT_STOPS;
+                let asked = save_waits.get_untracked();
                 if asked {
-                    save_wanted.set(false);
+                    save_waits.set(false);
                 }
-                // A worker that stopped is started again and asked again. Anything else is
+                // A worker that stopped is started again and asked again, once. Anything else is
                 // said once and to everyone who saves, and stays beside the save button
                 // until a file is made.
                 let news = save_refused.get_untracked() != Some(code);
-                if code != WebErrorCode::Trap && engine_view.get_untracked().rich && (news || asked)
-                {
+                if !again && engine_view.get_untracked().rich && (news || asked) {
                     save_refused.set(Some(code));
                     announce_error(
                         strings.with_untracked(|s| semantics::refusal_text(code, s).to_owned()),
@@ -2623,6 +2781,19 @@ pub fn AppShell() -> impl IntoView {
         };
         let text =
             strings.with_untracked(|s| semantics::notice_text(notice, s, locale.get_untracked()));
+        if save_waits.get_untracked() && matches!(notice, Notice::Rejected | Notice::OverTable) {
+            // The page refused it itself. The file would be without it, as after a refusal of
+            // the engine.
+            save_waits.set(false);
+            return announce_error(strings.with_untracked(|s| {
+                let edit = if notice == Notice::OverTable {
+                    &s.rich_over_table
+                } else {
+                    &s.rich_rejected
+                };
+                format!("{edit} {}", s.save_failed)
+            }));
+        }
         if let Some(text) = text {
             // Said, not shown. A repeat differs by an invisible mark, so it is said again.
             let mark = if count % 2 == 0 { "" } else { "\u{200B}" };
@@ -3041,9 +3212,33 @@ pub fn AppShell() -> impl IntoView {
             _ => None,
         }
     };
-    let trigger_save_copy = move || {
-        if !enabled(CommandId::SaveCopy) {
+    // The save goes on by itself, or ends with a message.
+    let wait_to_save = move || {
+        save_kept.set_value(rich.draft.get_untracked());
+        save_waits.set(true);
+    };
+    // Saving is not possible now. Either it is in a moment, or the user is told why not.
+    let save_later = move || {
+        if supervisor.read_value().active_source().is_none()
+            || busy.get_untracked()
+            || has_dirty_prompt.get_untracked()
+            || matches!(phase.get_untracked(), Phase::Saving | Phase::Recovering)
+        {
             return;
+        }
+        if save_plan.get_untracked() == SavePlan::Unavailable {
+            wait_to_save();
+        } else if let Some(why) = untrack(save_reason) {
+            announce_error(why);
+        }
+    };
+    let trigger_save_copy = move || {
+        // A size or a font the user has not left yet belongs in the file.
+        crate::scene_format::finish_begun();
+        let waited = save_waited.get_value();
+        save_waited.set_value(false);
+        if !enabled(CommandId::SaveCopy) {
+            return save_later();
         }
         remember_focus();
         match save_plan.get_untracked() {
@@ -3058,6 +3253,7 @@ pub fn AppShell() -> impl IntoView {
                         )
                         .is_ok()
                     {
+                        sheet_grid.update(|g| g.on_saved(source.format));
                         say_offered();
                     } else {
                         say(|s| &s.save_failed);
@@ -3090,15 +3286,24 @@ pub fn AppShell() -> impl IntoView {
                 return;
             }
             SavePlan::Settling => {
-                save_wanted.set(true);
+                wait_to_save();
                 return ensure_export(true);
             }
             SavePlan::Refused(code) => {
-                announce_error(
-                    strings.with_untracked(|s| semantics::refusal_text(code, s).to_owned()),
-                );
+                // Tried once more, and saved if it goes. If not, the answer says why.
                 ensure_export(true);
+                if export_pending.get_value().is_some() {
+                    wait_to_save();
+                } else {
+                    announce_error(
+                        strings.with_untracked(|s| semantics::refusal_text(code, s).to_owned()),
+                    );
+                }
                 return;
+            }
+            // Edits from before a restart wait for a decision and are not in the file.
+            SavePlan::Session if engine_view.with_untracked(|v| v.rich && v.drafts) => {
+                return announce_save_failed();
             }
             SavePlan::Session => {}
             _ => return,
@@ -3106,8 +3311,12 @@ pub fn AppShell() -> impl IntoView {
         let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
             return;
         };
-        // Input and drop sources have no handle to prove a chosen file is distinct.
-        let selection = active_handle.get_value().and_then(|original| {
+        // Input and drop sources have no handle to prove a chosen file is distinct. A save
+        // that waited may come too late for a picker: then it is a download.
+        let handle = active_handle
+            .get_value()
+            .filter(|_| !waited || may_open_picker());
+        let selection = handle.and_then(|original| {
             picker("showSaveFilePicker", Some(&name)).map(|result| (original, result))
         });
         if let Some((original, result)) = selection {
@@ -3125,7 +3334,9 @@ pub fn AppShell() -> impl IntoView {
                 sync();
                 match result {
                     Err(SaveOutcome::RedirectedToCopy) => say(|s| &s.toast_redirected_copy),
-                    Err(SaveOutcome::Failed(_)) => say(|s| &s.save_failed),
+                    Err(SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => {
+                        say(|s| &s.save_failed);
+                    }
                     _ => {}
                 }
             });
@@ -3134,6 +3345,7 @@ pub fn AppShell() -> impl IntoView {
         let prepared = supervisor
             .write_value()
             .prepare_save(SaveDestination::DownloadFallback);
+        let refused = matches!(prepared, PreparedSave::Outcome(_));
         if let PreparedSave::DownloadOffered {
             ticket,
             filename,
@@ -3153,12 +3365,39 @@ pub fn AppShell() -> impl IntoView {
             supervisor.write_value().complete_save(ticket, outcome);
         }
         sync();
+        if refused {
+            say(|s| &s.save_failed);
+        }
     };
     Effect::new(move |_| {
-        if save_wanted.get() && matches!(save_plan.get(), SavePlan::Session | SavePlan::Original) {
-            save_wanted.set(false);
-            untrack(trigger_save_copy);
+        export_tick.track();
+        let ready = match save_plan.get() {
+            SavePlan::Unavailable | SavePlan::Settling => false,
+            // Asked once more already: the answer decides.
+            SavePlan::Refused(_) => export_pending.get_value().is_none(),
+            _ => true,
+        };
+        let kept = rich
+            .draft
+            .with(|kept| kept.is_some() && *kept != save_kept.get_value());
+        let (held, stopped) = engine_view.with(|v| (v.drafts, v.status.is_terminal()));
+        if !save_waits.get() || !(ready || kept || held || stopped) {
+            return;
         }
+        save_waits.set(false);
+        if kept {
+            // What was typed before the save found no place in the document.
+            let why = strings.with_untracked(|s| format!("{} {}", s.rich_untaken, s.save_failed));
+            // After the notice about the text, which would take its place.
+            set_timeout(move || announce_error(why), std::time::Duration::ZERO);
+            return;
+        }
+        if held || stopped {
+            // The file would miss the last edits, or nothing can write it.
+            return announce_save_failed();
+        }
+        save_waited.set_value(true);
+        spawn_local(async move { trigger_save_copy() });
     });
     let launch_named = move |engine, name: &'static str| {
         if !enabled(CommandId::LaunchEngine(engine)) {
@@ -3716,6 +3955,46 @@ pub fn AppShell() -> impl IntoView {
                 dark_paper.update(|dark| *dark = !*dark);
                 return;
             }
+            let key_str = ev.key();
+            let code = ev.code();
+            let pressed = KeyEventInput {
+                key: &key_str,
+                ctrl: ev.ctrl_key(),
+                meta: ev.meta_key(),
+                alt: ev.alt_key(),
+                shift: ev.shift_key(),
+                is_composing: composing,
+                in_editor: false,
+            };
+            if let Some(key) = step_key(pressed, &code) {
+                // The page of a slide, a diagram and a PDF has no undo of its own.
+                let repeats = ev.repeat();
+                if supervisor.read_value().command_context(false).modal_open {
+                    return;
+                }
+                if is_rosoom_document.get_untracked() {
+                    let can_edit = rosoom_state.with_untracked(RosoomEditorState::can_edit);
+                    step_keys::press(&ev, step_keys::DIAGRAM, key, can_edit, |on| {
+                        step_keys::asks(rosoom_state, key, on, repeats)
+                    });
+                } else if is_shara2e7_document.get_untracked() {
+                    let can_edit =
+                        shara2e7_state.with_untracked(Shara2e7EditorState::is_editing_mode);
+                    step_keys::press(&ev, step_keys::DECK, key, can_edit, |on| {
+                        step_keys::asks(shara2e7_state, key, on, repeats)
+                    });
+                } else {
+                    // Any other editor has no such buttons, and keys of its own.
+                    let can_edit = pdf_viewer.with_untracked(WathaeqViewerState::can_organize);
+                    step_keys::press(&ev, step_keys::PDF, key, can_edit, |on| {
+                        let waits = pdf_edit_pending.get_untracked();
+                        let now = pdf_viewer
+                            .try_update_untracked(|v| v.steps.asks(key, on, waits, repeats));
+                        now == Some(true)
+                    });
+                }
+                return;
+            }
             let in_editor = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
@@ -3740,9 +4019,12 @@ pub fn AppShell() -> impl IntoView {
                                 .flatten()
                                 .is_some())
                 });
-            let ctx = supervisor.read_value().command_context(composing);
-            let key_str = ev.key();
-            let code = ev.code();
+            // A document that cannot be saved now is not saved by the browser as a web page:
+            // the save waits, or says why there is none.
+            let ctx = crate::commands::CommandContext {
+                can_export: true,
+                ..supervisor.read_value().command_context(composing)
+            };
             // A shortcut letter is the same under an Arabic layout.
             let key = if ev.ctrl_key() || ev.meta_key() {
                 shortcut_key(&key_str, &code)
@@ -3751,12 +4033,8 @@ pub fn AppShell() -> impl IntoView {
             };
             let input = KeyEventInput {
                 key,
-                ctrl: ev.ctrl_key(),
-                meta: ev.meta_key(),
-                alt: ev.alt_key(),
-                shift: ev.shift_key(),
-                is_composing: composing,
                 in_editor,
+                ..pressed
             };
             if let Some(cmd) = dispatch_keyboard_shortcut(input, ctx) {
                 ev.prevent_default();
@@ -3803,16 +4081,21 @@ pub fn AppShell() -> impl IntoView {
             None => label,
         }
     };
-    // Register only while a local draft would be lost on navigation, or text that is not in
-    // the document yet.
-    let unsaved = Memo::new(move |_| {
-        let waits = engine_view.with(|view| view.rich && (view.drafts || rich.loose.get()));
-        is_dirty.get() || waits
+    // Entries that wait for the worker or for the user are in no draft of the file yet.
+    let sheet_unfinished = Memo::new(move |_| {
+        is_sheet_document.get()
+            && sheet_grid.with(|g| sheet_formula.with(|f| g.has_unfinished_input(f)))
     });
+    // Nor is text of a document that is not in it yet.
+    let rich_waits =
+        Memo::new(move |_| engine_view.with(|view| view.rich && (view.drafts || rich.loose.get())));
+    let would_lose =
+        Memo::new(move |_| is_dirty.get() || sheet_unfinished.get() || rich_waits.get());
+    // Register only while a local draft would be lost on navigation.
     Effect::new(move |_| {
-        if unsaved.get() {
+        if would_lose.get() {
             let handle = window_event_listener(ev::beforeunload, move |ev| {
-                if unsaved.get_untracked() {
+                if would_lose.get_untracked() {
                     ev.prevent_default();
                 }
             });
@@ -3842,11 +4125,25 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
+    // What the area with the page is, for a screen reader. It gets the focus in these editors.
+    let page_area = move || {
+        let which: fn(&LocaleStrings) -> &String = if is_rosoom_document.get() {
+            |s| &s.page_area_diagram
+        } else if is_shara2e7_document.get() {
+            |s| &s.page_area_slide
+        } else if is_pdf_document.get() {
+            |s| &s.page_area_pdf
+        } else {
+            return None;
+        };
+        Some(text_live(strings, which))
+    };
     let wathaeq_view_actions = WathaeqViewActions {
         handle_page_nav: StoredValue::new_local(Box::new(handle_page_nav)),
         render_pdf_tiles: StoredValue::new_local(Box::new(render_pdf_tiles)),
         run_pdf_search: StoredValue::new_local(Box::new(run_pdf_search)),
         apply_pdf_edit: StoredValue::new_local(Box::new(apply_pdf_edit)),
+        edit_pending: pdf_edit_pending,
         unlock_pdf: StoredValue::new_local(Box::new(move |input: UnlockInput| {
             let _ = engine_host.get_value().pdf_unlock(input);
         })),
@@ -4276,9 +4573,11 @@ pub fn AppShell() -> impl IntoView {
                                 on_op=apply_scene_op
                                 selection_waits=selection_waits
                                 on_select=select_scene_target
+                                on_toggle=toggle_scene_target
                                 on_select_page=select_diagram_page
                                 on_edit_text=edit_scene_text
                                 on_export=export_scene
+                                on_error=StoredValue::new_local(Box::new(announce_error) as Box<dyn Fn(String)>)
                             />
                         </Show>
                         <Show when=live(move || is_shara2e7_document.get() && !shara2e7_state.with(|d| d.presenter.is_presenting()))>
@@ -4295,6 +4594,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_save=StoredValue::new_local(Box::new(trigger_save_copy) as Box<dyn Fn()>)
                                 can_save=Signal::derive(save_enabled)
                                 on_start_present=start_presentation
+                                on_error=StoredValue::new_local(Box::new(announce_error) as Box<dyn Fn(String)>)
                             />
                         </Show>
                         <Show when=live(move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && !d.presenter.is_inline_fallback()))>
@@ -4361,6 +4661,8 @@ pub fn AppShell() -> impl IntoView {
                                 class:scene-canvas-stage=live(move || is_rosoom_document.get() || is_shara2e7_document.get())
                                 class:slide-stage=live(move || is_shara2e7_document.get())
                                 id="pdfViewport"
+                                role=live(move || page_area().map(|_| "group"))
+                                aria-label=live(page_area)
                                 class:pdf-zoomed=live(move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON))
                                 dir="ltr"
                                 tabindex=live(move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" })
@@ -4381,10 +4683,35 @@ pub fn AppShell() -> impl IntoView {
                                     scene_surface.press(&ev, save_scene_text);
                                 }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
+                                    let key = ev.key();
+                                    // Bold, italic and underlined, as in PowerPoint, also while
+                                    // typing. The browser has something else on these keys.
+                                    let diagram = is_rosoom_document.get_untracked();
+                                    if (diagram || is_shara2e7_document.get_untracked())
+                                        && (ev.ctrl_key() || ev.meta_key())
+                                        && !ev.alt_key() && !ev.shift_key()
+                                        && is_letter_style(shortcut_key(&key, &ev.code()))
+                                    {
+                                        ev.prevent_default();
+                                        let code = ev.code();
+                                        let style = shortcut_key(&key, &code);
+                                        let op = if ev.repeat() {
+                                            None
+                                        } else if diagram {
+                                            rosoom_state.with_untracked(|st| st.style_letters(style))
+                                        } else {
+                                            shara2e7_state.with_untracked(|d| {
+                                                d.style_letters(style).filter(|_| !d.presenter.is_presenting())
+                                            })
+                                        };
+                                        if let Some(op) = op {
+                                            apply_scene_op.with_value(|f| f(op));
+                                        }
+                                        return;
+                                    }
                                     if ev.is_composing() || is_in_scene_text(&ev) {
                                         return;
                                     }
-                                    let key = ev.key();
                                     let types = key.chars().count() == 1
                                         || matches!(key.as_str(), "Process" | "Dead");
                                     let moves = arrow_nudge_delta(&key, ev.shift_key()).is_some();

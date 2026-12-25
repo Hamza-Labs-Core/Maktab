@@ -8,10 +8,12 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
+use maktab_protocol::web::look::{FillKind, Look, LookChange};
 use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::scene::{
     text_sum, DeckSummary, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneReply, SceneRequest,
-    SceneTarget, SlideLayout, SlideShapeKind, TextPlace, TextStand, TextStyle, TypeJoin, TypedText,
+    SceneTarget, SlideLayout, SlideShapeKind, TextPlace, TextSide, TextStand, TextStyle, TypeJoin,
+    TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -20,8 +22,8 @@ use maktab_web::recovery::DocSource;
 use maktab_web::scene::TextDraft;
 use maktab_web::shara2e7::Shara2e7EditorState;
 use maktab_web::supervisor::{HostAction, WorkerSupervisor};
-use shell::{typed_text_outlives_its_worker, Editor, Shell};
-use support::drawn_base_pack;
+use shell::{typed_text_outlives_its_worker, Editor, Shell, NOW};
+use support::{drawn_base_pack, unzip};
 
 struct Shara2e7Harness {
     dispatcher: Dispatcher<Shara2e7Session>,
@@ -737,6 +739,357 @@ fn deck_with_text() -> (Shara2e7Harness, u64, u64) {
     (h, slide, shape)
 }
 
+/// How the last object of `slide` looks.
+fn shape_look(h: &mut Shara2e7Harness, slide: u64) -> Look {
+    let last = h.slide_detail(slide).shapes.pop().unwrap();
+    last.look.expect("an object with a look")
+}
+
+fn format(slide: u64, shape: u64, change: LookChange) -> SceneOp {
+    let target = SceneTarget::Shape { slide, shape };
+    SceneOp::Format { target, change }
+}
+
+/// Each choice changes only its own value, on the slide and in the saved file, and one
+/// Undo takes it back.
+#[test]
+fn every_choice_of_a_look_is_one_undo_step_and_is_saved() {
+    let (mut h, slide, shape) = deck_with_text();
+    let new = shape_look(&mut h, slide);
+    assert_eq!((new.size, new.sizes), (200, false));
+    assert_eq!((new.font.as_deref(), new.bold), (Some(""), Some(false)));
+    assert_eq!(new.side, Some(TextSide::Left));
+    assert_eq!((new.outline_width, new.outline), (113, Some([28, 32, 38])));
+    let mut id = 1;
+    let mut apply = |h: &mut Shara2e7Harness, op| {
+        id += 1;
+        match h.apply(id, op) {
+            Reply::Applied { patch, .. } => patch.fingerprint,
+            other => panic!("expected an applied edit, got {other:?}"),
+        }
+    };
+    let mut look = new;
+    apply(&mut h, SceneOp::Undo);
+    let mut state = apply(&mut h, SceneOp::Redo);
+    for (change, seen) in [
+        (LookChange::Font("Arial".into()), false),
+        (LookChange::ArabicFont("Amiri".into()), false),
+        (LookChange::Size(355), true),
+        // There is no bold font in this test, so letters that are bold and italic are drawn
+        // as the regular ones. That is why italic comes first.
+        (LookChange::Italic(true), true),
+        (LookChange::Bold(true), false),
+        (LookChange::Underline(true), true),
+        (LookChange::Color([200, 0, 40]), true),
+        (LookChange::Side(TextSide::Right), true),
+        (LookChange::Fill(None), true),
+        (LookChange::Fill(Some([240, 220, 10])), true),
+        (LookChange::Outline(None), true),
+        (LookChange::Outline(Some([0, 90, 200])), true),
+    ] {
+        let before = slide_pixels(&mut h, slide, false);
+        let next = look.with(&change);
+        let changed = apply(&mut h, format(slide, shape, change.clone()));
+        assert_ne!(changed, state, "{change:?}");
+        assert_eq!(shape_look(&mut h, slide), next, "{change:?}");
+        let after = slide_pixels(&mut h, slide, false);
+        if seen {
+            assert_ne!(before, after, "{change:?} is not seen");
+        }
+        // Chosen again it changes nothing and gets no step.
+        assert_eq!(apply(&mut h, format(slide, shape, change.clone())), changed);
+        assert_eq!(apply(&mut h, SceneOp::Undo), state, "{change:?}");
+        assert_eq!(shape_look(&mut h, slide), look, "{change:?}");
+        assert_eq!(slide_pixels(&mut h, slide, false), before, "{change:?}");
+        assert_eq!(apply(&mut h, SceneOp::Redo), changed, "{change:?}");
+        (look, state) = (next, changed);
+    }
+    assert_eq!(shape_text(&mut h, slide), "Plan");
+
+    let (_, saved) = h.send(Request::Export(LocalFormat::Pptx), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected a saved deck");
+    };
+    let mut again = Shara2e7Harness::ready();
+    let open = Request::Open {
+        format: LocalFormat::Pptx,
+        len: saved.len() as u32,
+    };
+    assert!(matches!(again.send(open, Some(&saved)).0, Reply::Opened(_)));
+    again.apply(1, SceneOp::BeginDeckEdit);
+    let slide = again.inspect().slides[0].id;
+    assert_eq!(shape_look(&mut again, slide), look);
+}
+
+/// The slide of a saved deck with one slide.
+fn saved_slide(h: &mut Shara2e7Harness) -> String {
+    let (_, saved) = h.send(Request::Export(LocalFormat::Pptx), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected a saved deck");
+    };
+    let mut parts = unzip(&saved);
+    parts.retain(|name, _| name.starts_with("ppt/slides/slide"));
+    assert_eq!(parts.len(), 1);
+    String::from_utf8(parts.into_values().next().unwrap()).unwrap()
+}
+
+/// The object with the name `name` in the text of a slide.
+fn object<'a>(slide: &'a str, name: &str) -> &'a str {
+    let at = slide.find(&format!("name=\"{name}\"")).expect(name);
+    let rest = &slide[at..];
+    &rest[..rest.find("</p:sp>").unwrap()]
+}
+
+fn state_after(h: &mut Shara2e7Harness, id: u8, op: SceneOp) -> [u8; 32] {
+    match h.apply(id, op) {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    }
+}
+
+/// "Larger" and "Smaller" move every part of a text by the same step, so a heading stays a
+/// heading. The same edits done again after a fault end in the same deck.
+#[test]
+fn a_step_in_size_keeps_large_and_small_text_apart() {
+    let steps = |h: &mut Shara2e7Harness, slide| {
+        let shape = h.slide_detail(slide).shapes[3].id;
+        let look = |h: &mut Shara2e7Harness| {
+            let look = h.slide_detail(slide).shapes[3].look.clone().unwrap();
+            (look.size, look.sizes)
+        };
+        let mut states = Vec::new();
+        let step = |larger| format(slide, shape, LookChange::SizeStep(larger));
+        assert_eq!(look(h), (180, true));
+        states.push(state_after(h, 2, step(true)));
+        assert_eq!(look(h), (200, true));
+        let xml = saved_slide(h);
+        let plain = object(&xml, "Plain");
+        assert!(
+            plain.contains("sz=\"4200\"") && plain.contains("sz=\"2000\""),
+            "{plain}"
+        );
+        // Back in one step, and again.
+        states.push(state_after(h, 3, SceneOp::Undo));
+        assert_eq!(look(h), (180, true));
+        states.push(state_after(h, 4, SceneOp::Redo));
+        assert_eq!(states[0], states[2]);
+        // The small part stops at the smallest size, and the heading goes on.
+        for id in 5..15 {
+            states.push(state_after(h, id, step(false)));
+        }
+        assert_eq!(look(h), (40, true));
+        let xml = saved_slide(h);
+        assert!(object(&xml, "Plain").contains("sz=\"2200\""));
+        states
+    };
+    let (mut h, slide) = editing("fills.pptx");
+    let first = steps(&mut h, slide);
+    let (mut again, slide) = editing("fills.pptx");
+    assert_eq!(steps(&mut again, slide), first);
+}
+
+/// A picture, a gradient and a pattern are told apart from a colour and from nothing, and a
+/// person can put a colour or nothing in their place, whatever the engine reads them as.
+#[test]
+fn a_fill_that_is_no_colour_is_named_and_can_be_replaced() {
+    let (mut h, slide) = editing("fills.pptx");
+    let looks = |h: &mut Shara2e7Harness| -> Vec<(u64, Look)> {
+        let shapes = h.slide_detail(slide).shapes;
+        shapes
+            .into_iter()
+            .map(|s| (s.id, s.look.unwrap()))
+            .collect()
+    };
+    let start = looks(&mut h);
+    let kinds: Vec<_> = start
+        .iter()
+        .map(|(_, look)| (look.fill_kind, look.fill))
+        .collect();
+    let plain = Some([0xEE, 0xF2, 0xFF]);
+    assert_eq!(
+        kinds,
+        [
+            (Some(FillKind::Picture), None),
+            (Some(FillKind::Gradient), None),
+            (Some(FillKind::Other), None),
+            (None, plain),
+            (None, None),
+            (None, None),
+        ]
+    );
+    // [which, the colour, what is there after it]. The first colour of the gradient and of
+    // the pattern are what the engine reads for them.
+    let mut id = 1;
+    let mut apply = |h: &mut Shara2e7Harness, op| {
+        id += 1;
+        state_after(h, id, op)
+    };
+    for (n, color, wanted) in [
+        (0, Some([1, 2, 3]), Some([1, 2, 3])),
+        (0, None, None),
+        (1, Some([0x25, 0x63, 0xEB]), Some([0x25, 0x63, 0xEA])),
+        (1, Some([0x25, 0x63, 0xEC]), Some([0x25, 0x63, 0xEC])),
+        (1, None, None),
+        (2, Some([0xAA, 0, 0]), Some([0xAA, 0, 1])),
+        (2, None, None),
+        (3, None, None),
+        (4, Some([9, 9, 9]), Some([9, 9, 9])),
+    ] {
+        let was = slide_pixels(&mut h, slide, false);
+        apply(&mut h, format(slide, start[n].0, LookChange::Fill(color)));
+        let look = looks(&mut h)[n].1.clone();
+        assert_eq!((look.fill_kind, look.fill), (None, wanted), "{n} {color:?}");
+        let xml = saved_slide(&mut h);
+        let name = ["Picture", "Gradient", "Pattern", "Plain", "None"][n];
+        for left in ["blipFill", "gradFill", "pattFill"] {
+            assert!(!object(&xml, name).contains(left), "{name}: {left}");
+        }
+        // The other objects are as they were.
+        let others = [
+            ("Picture", "blipFill"),
+            ("Gradient", "gradFill"),
+            ("Pattern", "pattFill"),
+        ];
+        for (_, (name, kept)) in others.into_iter().enumerate().filter(|(i, _)| *i != n) {
+            assert!(object(&xml, name).contains(kept), "{name}: {kept}");
+        }
+        // A pattern is not drawn, so without a fill it looks the same.
+        if (n, color) != (2, None) {
+            assert_ne!(slide_pixels(&mut h, slide, false), was, "{n} {color:?}");
+        }
+        // One Undo brings the picture or the gradient back.
+        apply(&mut h, SceneOp::Undo);
+        assert_eq!(looks(&mut h), start);
+    }
+    // First a colour, then nothing: the picture does not come back.
+    let picture = start[0].0;
+    apply(
+        &mut h,
+        format(slide, picture, LookChange::Fill(Some([1, 2, 3]))),
+    );
+    let none = apply(&mut h, format(slide, picture, LookChange::Fill(None)));
+    assert_eq!(looks(&mut h)[0].1.fill_kind, None);
+    assert!(!object(&saved_slide(&mut h), "Picture").contains("blipFill"));
+    // Nothing twice is still nothing, and no step.
+    let again = apply(&mut h, format(slide, picture, LookChange::Fill(None)));
+    assert_eq!(again, none);
+}
+
+/// Each shape that is not clear is drawn alone, which takes long for a large photo. So only a
+/// few are for one request. The others are told as a special fill until their turn comes.
+#[test]
+fn only_a_few_fills_are_looked_up_alone_for_one_request() {
+    let (mut h, slide) = editing("broken-photos.pptx");
+    let mut told = Vec::new();
+    for _ in 0..4 {
+        let kinds: Vec<_> = h
+            .slide_detail(slide)
+            .shapes
+            .into_iter()
+            .map(|shape| shape.look.unwrap().fill_kind)
+            .collect();
+        assert_eq!(kinds.len(), 12);
+        let known = [Some(FillKind::Picture), Some(FillKind::Other)];
+        assert!(kinds.iter().all(|kind| known.contains(kind)), "{kinds:?}");
+        told.push(kinds.iter().filter(|kind| **kind == known[0]).count());
+    }
+    assert_eq!(told, [4, 8, 12, 12]);
+}
+
+/// Another colour leaves the rest of an outline in the file: how wide it is, its dashes and
+/// its ends. One the engine would make wider is refused.
+#[test]
+fn a_new_outline_color_keeps_the_width_and_the_dashes() {
+    let (mut h, slide) = editing("fills.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    let color = LookChange::Outline(Some([200, 0, 40]));
+    state_after(&mut h, 2, format(slide, shapes[3].id, color.clone()));
+    let xml = saved_slide(&mut h);
+    let plain = object(&xml, "Plain");
+    for kept in [
+        "w=\"38100\"",
+        "cap=\"rnd\"",
+        "prstDash val=\"dash\"",
+        "type=\"oval\"",
+        "type=\"triangle\"",
+    ] {
+        assert!(plain.contains(kept), "{kept}: {plain}");
+    }
+    assert!(
+        plain.contains("C80028") && !plain.contains("accent1"),
+        "{plain}"
+    );
+
+    let thin = shapes[4].look.as_ref().unwrap();
+    assert!(thin.outline.is_some() && !thin.outline_takes_color());
+    assert!(matches!(
+        h.apply(3, format(slide, shapes[4].id, color)),
+        Reply::Failed {
+            code: WebErrorCode::Unsupported,
+            ..
+        }
+    ));
+    assert!(object(&saved_slide(&mut h), "None").contains("w=\"3175\""));
+}
+
+/// A font of its own can be taken away again: the file then names none, and the text goes
+/// by the theme.
+#[test]
+fn a_text_goes_back_to_the_font_of_its_theme() {
+    let (mut h, slide, shape) = deck_with_text();
+    let before = saved_slide(&mut h);
+    let theme = state_after(&mut h, 2, format(slide, shape, LookChange::Bold(true)));
+    for (id, name) in [(3, "Arial"), (5, "Georgia")] {
+        state_after(
+            &mut h,
+            id,
+            format(slide, shape, LookChange::Font(name.into())),
+        );
+        assert!(saved_slide(&mut h).contains(name));
+        let back = format(slide, shape, LookChange::Font(String::new()));
+        assert_eq!(state_after(&mut h, id + 1, back), theme);
+        assert_eq!(shape_look(&mut h, slide).font.as_deref(), Some(""));
+    }
+    let after = saved_slide(&mut h);
+    let fonts = |xml: &str| xml.matches("<a:latin").count();
+    assert_eq!(fonts(&after), fonts(&before));
+}
+
+/// Letters in a style of their own show as "not all the same", and one choice makes them
+/// alike without touching the rest of their style. An object without a look says so.
+#[test]
+fn a_look_tells_what_is_not_the_same_everywhere() {
+    let (mut h, slide, shape) = deck_with_text();
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    h.apply(2, format(slide, shape, LookChange::Italic(true)));
+    h.apply(3, typing(on, "Plan", 4..4, "\n", TypeJoin::New));
+    // A line without letters does not count, but its first letter gets the look.
+    h.apply(4, format(slide, shape, LookChange::Size(300)));
+    h.apply(5, typing(on, "Plan\n", 5..5, "Two", TypeJoin::New));
+    let look = shape_look(&mut h, slide);
+    assert_eq!((look.size, look.sizes), (300, false));
+    assert_eq!(look.italic, Some(true));
+    // Typing after a choice is a step of its own.
+    h.apply(6, SceneOp::Undo);
+    assert_eq!(shape_text(&mut h, slide), "Plan\n");
+    assert_eq!(shape_look(&mut h, slide).size, 300);
+
+    let (mut h, slide) = editing("fitted.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    for shape in &shapes {
+        assert_eq!(shape.look.is_some(), shape.editable);
+        if !shape.editable {
+            assert!(matches!(
+                h.apply(9, format(slide, shape.id, LookChange::Bold(true))),
+                Reply::Failed {
+                    code: WebErrorCode::Unsupported,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
 fn shape_text(h: &mut Shara2e7Harness, slide: u64) -> String {
     h.slide_detail(slide).shapes.last().unwrap().text.clone()
 }
@@ -851,6 +1204,12 @@ fn the_worker_hands_over_only_the_fonts_it_draws_with() {
     ));
 }
 
+thread_local! {
+    /// How many pixels the page of a slide covers. As in the browser, the page asks for its
+    /// slide in the size it has at that moment.
+    static PAGE_EDGE: std::cell::Cell<u32> = const { std::cell::Cell::new(320) };
+}
+
 impl Editor for Shara2e7EditorState {
     fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -859,7 +1218,7 @@ impl Editor for Shara2e7EditorState {
                 self.on_summary(summary);
                 if let Some(slide) = self.active_slide {
                     out.extend(sup.scene_slide_detail(slide));
-                    out.extend(sup.scene_render_slide(slide, 320, false));
+                    out.extend(sup.scene_render_slide(slide, PAGE_EDGE.get(), false));
                 }
             }
             HostAction::SceneSlideDetail { rev, detail } => self.on_slide_detail(detail, rev),
@@ -1518,6 +1877,45 @@ fn what_a_save_leaves_out_is_named_in_both_languages() {
     for name in ["fitted.pptx", "notes.pptx"] {
         assert_eq!(losses(&mut editing(name).0, false), "", "{name}");
     }
+
+    // Two slide numbers on one slide. Another text is no slide number.
+    let (mut h, slide) = editing("fields.pptx");
+    let shapes: Vec<u64> = h.slide_detail(slide).shapes.iter().map(|s| s.id).collect();
+    assert_eq!(shapes.len(), 2);
+    let target = |i: usize| SceneTarget::Shape {
+        slide,
+        shape: shapes[i],
+    };
+    let write = |i| typing(TextPlace::On(target(i)), "1", 1..1, "2", TypeJoin::New);
+    let mut id = 1;
+    let mut apply = |h: &mut Shara2e7Harness, op| {
+        id += 1;
+        let reply = h.apply(id, op);
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    };
+    let save = |h: &mut Shara2e7Harness| {
+        let (reply, payload) = h.send(Request::Export(LocalFormat::Pptx), None);
+        assert!(matches!(payload, Payload::Bytes(_)), "{reply:?}");
+    };
+    save(&mut h);
+    apply(&mut h, write(0));
+    let first = losses(&mut h, false);
+    assert!(first.ends_with("slide 1"), "{first}");
+    save(&mut h);
+    // Agreed to, in every language, also when it is taken back.
+    assert_eq!(losses(&mut h, false), "");
+    assert_eq!(losses(&mut h, true), "");
+    // The same kind on the same slide, and still something new.
+    apply(&mut h, write(1));
+    assert_eq!(losses(&mut h, false), first);
+    apply(&mut h, SceneOp::DeleteTarget { target: target(1) });
+    assert_eq!(losses(&mut h, false), "", "it went with its box");
+    apply(&mut h, SceneOp::Undo);
+    assert_eq!(losses(&mut h, false), first);
+    apply(&mut h, SceneOp::Undo);
+    assert_eq!(losses(&mut h, false), "");
+    apply(&mut h, SceneOp::Undo);
+    assert_eq!(losses(&mut h, false), "");
 }
 
 fn shell_with(name: &str) -> Shell<Shara2e7Session, Shara2e7EditorState> {
@@ -1600,6 +1998,239 @@ fn a_picture_of_a_slide_that_was_refused_or_not_sent_comes_later() {
     assert!(shell.pictures.is_empty());
 }
 
+/// The canvas has the size of the slide's picture. A picture in the size of the window would
+/// be drawn into a part of it, so there is none, and each change is drawn once.
+#[test]
+fn a_shown_slide_is_drawn_once_a_change_and_only_in_its_own_size() {
+    let mut shell = shell_with("fitted.pptx");
+    let detail = shell.editor.active_slide_detail().expect("the slide");
+    let (slide, shape) = (detail.id, detail.shapes[0].id);
+    shell.editor.select_shape(Some(shape));
+    let view = |w| Viewport {
+        x: 0,
+        y: 0,
+        w,
+        h: 240,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    };
+    let once = [(slide, false, 320)];
+    let fresh = |shell: &mut Shell<_, _>| {
+        shell.pictures.clear();
+        shell.text_drawn.clear();
+        shell.windows = 0;
+    };
+
+    fresh(&mut shell);
+    shell.enter_text();
+    assert_eq!(shell.pictures, once, "without the text");
+    for letter in ["a", "b", "c"] {
+        fresh(&mut shell);
+        shell.type_keys(letter);
+        assert_eq!(shell.pictures, once, "{letter}");
+        assert_eq!(shell.windows, 0);
+    }
+    fresh(&mut shell);
+    let actions = shell.sup.scene_edit_text(None);
+    shell.perform(actions);
+    assert_eq!(shell.pictures, once, "with the text");
+    assert_eq!(shell.text_drawn, [1], "the picture has the text");
+    assert_eq!(shell.windows, 0);
+
+    // The page scales the picture to a window of another size.
+    fresh(&mut shell);
+    let actions = shell.sup.set_viewport(view(500));
+    shell.perform(actions);
+    assert_eq!((shell.pictures.len(), shell.windows), (0, 0));
+
+    // A picture on its way is not shown if it has another size or still the text.
+    shell.hold = true;
+    let actions = shell.sup.scene_render_slide(slide, 640, false);
+    shell.perform(actions);
+    let actions = shell.sup.scene_render_slide(slide, 480, false);
+    shell.perform(actions);
+    shell.let_go();
+    assert_eq!(shell.pictures, [(slide, false, 480)]);
+    fresh(&mut shell);
+    shell.hold = true;
+    let actions = shell.sup.scene_render_slide(slide, 480, false);
+    shell.perform(actions);
+    let target = Some(SceneTarget::Shape { slide, shape });
+    let actions = shell.sup.scene_edit_text(target);
+    shell.perform(actions);
+    shell.let_go();
+    assert_eq!(shell.pictures, [(slide, false, 480)]);
+    assert_eq!(shell.windows, 0);
+
+    // The page is larger or the screen denser: asked for once, in the pixels it covers, and
+    // every change after that has this size.
+    for edge in [1440, 2048, 960] {
+        PAGE_EDGE.set(edge);
+        fresh(&mut shell);
+        for _ in 0..3 {
+            let actions = shell.sup.slide_long_edge(edge);
+            shell.perform(actions);
+        }
+        assert_eq!(shell.pictures, [(slide, false, edge)]);
+        fresh(&mut shell);
+        shell.type_keys("d");
+        assert_eq!(shell.pictures, [(slide, false, edge)]);
+    }
+}
+
+/// The size a slide comes in when 2048 pixels are asked for.
+fn size_on_a_dense_screen(h: &mut Shara2e7Harness, slide: u64) -> (u32, u32) {
+    let ask = SceneRequest::RenderSlide {
+        slide,
+        long_edge: 2048,
+        thumbnail: false,
+    };
+    let Reply::Frame(meta) = h.send(Request::Scene(ask), None).0 else {
+        panic!("expected a picture");
+    };
+    h.release(meta.lease);
+    (meta.w, meta.h)
+}
+
+/// A slide with 110 shapes as large as itself, and these shapes.
+fn very_full_slide() -> (Shara2e7Harness, u64, Vec<SceneTarget>) {
+    let (mut h, slide, _) = deck_with_text();
+    h.dispatcher.set_clock(|| NOW.get());
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
+    for n in 0..110 {
+        let add = SceneOp::AddSlideShape {
+            slide,
+            kind: SlideShapeKind::RoundRect,
+            bounds: SceneRect::new(0.0, 0.0, 960.0, 540.0).unwrap(),
+            text: String::new(),
+            rtl: false,
+        };
+        assert!(matches!(h.apply(100 + n, add), Reply::Applied { .. }));
+    }
+    let shapes = h.slide_detail(slide).shapes;
+    let shapes = (shapes.iter().skip(1))
+        .map(|s| SceneTarget::Shape { slide, shape: s.id })
+        .collect();
+    (h, slide, shapes)
+}
+
+/// The engine refuses a picture that is too much work. A slide full of large shapes is over
+/// that limit on a dense screen only, and was drawn before.
+#[test]
+fn a_very_full_slide_is_drawn_smaller_and_not_left_out() {
+    let (mut h, slide, shapes) = very_full_slide();
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+
+    // The full size would fit after these, but while somebody works on the slide it is not
+    // tried: a try can cost a whole drawing for each letter.
+    let small = SceneRect::new(10.0, 10.0, 20.0, 20.0).unwrap();
+    for (n, target) in shapes.iter().take(60).enumerate() {
+        let resize = SceneOp::Resize {
+            target: *target,
+            bounds: small,
+        };
+        assert!(matches!(
+            h.apply(2 + n as u8, resize),
+            Reply::Applied { .. }
+        ));
+    }
+    for _ in 0..3 {
+        NOW.set(NOW.get() + 4_000);
+        assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+    }
+    // After a pause it is.
+    NOW.set(NOW.get() + 5_000);
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
+}
+
+/// The worker keeps a very full slide small while somebody works on it. The last change may
+/// leave it small although it fits by then, and nobody else would ask for it again.
+#[test]
+fn a_slide_left_small_is_asked_for_once_more_after_a_pause() {
+    let mut shell = shell_with("fitted.pptx");
+    let slide = shell.editor.active_slide_detail().expect("the slide").id;
+    PAGE_EDGE.set(2048);
+    // Nothing is drawn for a window nobody sees, so the shapes are there quickly.
+    let see = |shell: &mut Shell<_, _>, visible| {
+        let actions = shell.sup.set_visible(visible);
+        shell.perform(actions);
+    };
+    let main = |shell: &mut Shell<Shara2e7Session, Shara2e7EditorState>| {
+        let all = std::mem::take(&mut shell.pictures);
+        let main = all.into_iter().filter(|p| !p.1).map(|p| p.2);
+        main.collect::<Vec<_>>()
+    };
+    see(&mut shell, false);
+    let full = SceneRect::new(0.0, 0.0, 960.0, 540.0).unwrap();
+    for _ in 0..110 {
+        shell.edit(SceneOp::AddSlideShape {
+            slide,
+            kind: SlideShapeKind::RoundRect,
+            bounds: full,
+            text: String::new(),
+            rtl: false,
+        });
+    }
+    let actions = shell.sup.scene_render_slide(slide, 2048, false);
+    shell.perform(actions);
+    main(&mut shell);
+    see(&mut shell, true);
+    assert_eq!(main(&mut shell).last(), Some(&1280), "it is too much work");
+
+    // It still is after a pause. That is tried once, and not again until something changes.
+    shell.pass(5_000);
+    assert!(main(&mut shell).is_empty(), "too early");
+    shell.pass(1_000);
+    assert_eq!(main(&mut shell), [1280]);
+    shell.pass(60_000);
+    assert!(main(&mut shell).is_empty(), "only once a change");
+
+    // It fits after these edits. The worker has just drawn it small, and does so again.
+    let shapes = shell.editor.active_slide_detail().expect("it").shapes.len();
+    assert!(shapes > 100, "{shapes}");
+    let last = shell.editor.active_slide_detail().expect("it").shapes[shapes - 1].id;
+    shell.edit(SceneOp::Resize {
+        target: SceneTarget::Shape { slide, shape: last },
+        bounds: SceneRect::new(0.0, 0.0, 959.0, 540.0).unwrap(),
+    });
+    assert_eq!(main(&mut shell).last(), Some(&1280));
+    let ids: Vec<_> = (shell.editor.active_slide_detail().expect("it").shapes)
+        .iter()
+        .map(|shape| shape.id)
+        .collect();
+    see(&mut shell, false);
+    for shape in ids.into_iter().rev().take(60) {
+        shell.edit(SceneOp::Resize {
+            target: SceneTarget::Shape { slide, shape },
+            bounds: SceneRect::new(10.0, 10.0, 20.0, 20.0).unwrap(),
+        });
+    }
+    main(&mut shell);
+    see(&mut shell, true);
+    assert_eq!(main(&mut shell).last(), Some(&1280), "small for now");
+    // Nothing is asked for here: the page does it by itself.
+    shell.pass(5_000);
+    assert!(main(&mut shell).is_empty(), "too early");
+    shell.pass(1_000);
+    assert_eq!(main(&mut shell), [2048], "sharp by itself");
+    shell.pass(60_000);
+    assert!(main(&mut shell).is_empty(), "and that was all");
+}
+
+#[test]
+fn a_full_slide_that_loses_much_is_sharp_at_once() {
+    let (mut h, slide, shapes) = very_full_slide();
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+    for (n, target) in shapes.iter().take(60).enumerate() {
+        let delete = SceneOp::DeleteTarget { target: *target };
+        assert!(matches!(
+            h.apply(2 + n as u8, delete),
+            Reply::Applied { .. }
+        ));
+    }
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
+}
+
 #[test]
 fn a_save_asks_for_its_losses_after_the_last_edit() {
     let mut shell = shell_with("macros.pptx");
@@ -1614,6 +2245,45 @@ fn a_save_asks_for_its_losses_after_the_last_edit() {
     assert!(shell.losses.is_empty());
     shell.let_go();
     assert_eq!(shell.losses, ["• Macros"]);
+}
+
+/// A deck without a change loses nothing. When the first one is made while the worker still
+/// looks that up, the file has it too, so the user is asked about the deck with it.
+#[test]
+fn an_edit_made_while_a_save_asks_is_asked_about_too() {
+    for behind in [false, true] {
+        let mut shell = shell_with("macros.pptx");
+        let slide = shell.editor.active_slide_detail().expect("the slide").id;
+        shell.hold = true;
+        let ask = shell.sup.losses_when_idle(LocalFormat::Pptx, false);
+        let ask = ask.expect("it is asked");
+        shell.perform(ask);
+        if behind {
+            let hidden = true;
+            shell.edit(SceneOp::SetSlideHidden { slide, hidden });
+        }
+        assert!(shell.losses.is_empty());
+        shell.let_go();
+        let losses = if behind { "• Macros" } else { "" };
+        assert_eq!(shell.losses, [losses], "asked once");
+    }
+}
+
+/// The answer was on its way when a slide number became text. It says nothing about that,
+/// so it does not count, and the losses are asked for again.
+#[test]
+fn a_deck_edited_before_its_losses_are_known_is_asked_again() {
+    let mut shell = shell_with("fields.pptx");
+    let detail = shell.editor.active_slide_detail().expect("the slide");
+    let (slide, shape) = (detail.id, detail.shapes[0].id);
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    shell.hold = true;
+    let ask = shell.sup.losses_when_idle(LocalFormat::Pptx, false);
+    shell.perform(ask.expect("it is asked"));
+    shell.edit(typing(on, "1", 1..1, "2", TypeJoin::New));
+    shell.let_go();
+    assert_eq!(shell.losses.len(), 1, "{:?}", shell.losses);
+    assert!(shell.losses[0].ends_with("slide 1"), "{:?}", shell.losses);
 }
 
 /// The field and the outline follow the box as it grows, while the text is still open.

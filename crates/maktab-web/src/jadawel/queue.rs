@@ -15,7 +15,7 @@ use maktab_protocol::web::sheet::{
     CellRef, CivilDate, GridEdit, GridNavDirection, GridViewport, SheetId,
 };
 use maktab_protocol::web::LocalFormat;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 /// More steps than this are refused, and the user is told. Nothing is dropped silently.
 pub const MAX_QUEUED_STEPS: usize = 4096;
@@ -72,6 +72,20 @@ impl SheetKey {
         }
     }
 
+    /// Undo, Redo or Fill, if this is the shortcut of one.
+    fn history_or_fill(&self) -> Option<DroppedStep> {
+        if !self.ctrl {
+            return None;
+        }
+        match self.key.as_str() {
+            "z" | "Z" if self.shift => Some(DroppedStep::Redo),
+            "z" | "Z" => Some(DroppedStep::Undo),
+            "y" | "Y" => Some(DroppedStep::Redo),
+            "d" | "D" | "r" | "R" => Some(DroppedStep::Fill),
+            _ => None,
+        }
+    }
+
     fn is_arrow(&self) -> bool {
         matches!(
             self.key.as_str(),
@@ -125,6 +139,33 @@ pub enum SheetInput {
     Paste(String),
     Save(LocalFormat),
     ExportCsv(SheetId),
+    /// The save or export that was asked about, after the user agreed to leave out the
+    /// entries that were not made.
+    Agreed(Box<SheetInput>),
+}
+
+impl SheetInput {
+    /// The format of the file a save or an export makes.
+    fn saves(&self) -> Option<LocalFormat> {
+        match self {
+            Self::Save(format) => Some(*format),
+            Self::ExportCsv(_) => Some(LocalFormat::Csv),
+            Self::Agreed(save) => save.saves(),
+            _ => None,
+        }
+    }
+
+    /// Whether this waiting step changes the sheet. A move, a click or a save does not.
+    fn is_edit(&self) -> bool {
+        match self {
+            Self::Paste(_) => true,
+            Self::Key(k) | Self::Command(k) => {
+                k.history_or_fill().is_some()
+                    || !k.ctrl && matches!(k.key.as_str(), "Delete" | "Backspace" | "F9")
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The most cells one paste fills. A larger paste is refused, and the user is told.
@@ -223,6 +264,70 @@ pub enum SheetEffect {
     FinishFirst,
     /// Say that the sheet is still busy. The input was not taken.
     Busy,
+    /// Say what was dropped, because an entry before it waits for the user.
+    Dropped(Dropped),
+}
+
+fn save_now(save: &SheetInput, out: &mut Vec<SheetEffect>) {
+    match save {
+        SheetInput::Save(format) => out.push(SheetEffect::Save(*format)),
+        SheetInput::ExportCsv(sheet) => out.push(SheetEffect::ExportCsv(*sheet)),
+        _ => {}
+    }
+}
+
+/// Waiting steps that were dropped because an edit before them was not made.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Dropped {
+    /// The entry that waits for the user now, unless the edit was not an entry.
+    pub entry: Option<CellRef>,
+    /// A save or an export.
+    pub save: bool,
+    /// How many of each: they would have acted on an older edit or on the old contents.
+    pub undo: usize,
+    pub redo: usize,
+    pub fill: usize,
+}
+
+#[derive(Clone, Copy)]
+enum DroppedStep {
+    Undo,
+    Redo,
+    Fill,
+}
+
+impl Dropped {
+    /// How many steps were dropped, without saves and exports.
+    pub fn steps(&self) -> usize {
+        self.undo + self.redo + self.fill
+    }
+
+    fn count(&mut self, step: DroppedStep) {
+        *match step {
+            DroppedStep::Undo => &mut self.undo,
+            DroppedStep::Redo => &mut self.redo,
+            DroppedStep::Fill => &mut self.fill,
+        } += 1;
+    }
+}
+
+/// A save or an export that was dropped, until the user has seen it or has saved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NotSaved {
+    /// The entry before it that was not made, unless it was another edit.
+    pub entry: Option<CellRef>,
+    /// The user has discarded that entry since.
+    pub discarded: bool,
+    format: LocalFormat,
+}
+
+/// Why an entry was not made.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RefusedWhy {
+    /// It was typed before the user could see that the cell holds something.
+    CellHoldsSomething,
+    /// The worker or the supervisor refused it.
+    NotAccepted,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -299,8 +404,17 @@ pub struct SheetQueue {
     /// Scroll revision carried by the most recently answered viewport before `on_patch`.
     view_last_answered_scroll_rev: Option<u64>,
     view_again: bool,
-    /// Entries the worker refused, kept for the user to correct.
-    refused: VecDeque<(CellRef, String)>,
+    /// Entries that were not made, kept for the user to correct.
+    refused: VecDeque<((CellRef, String), RefusedWhy)>,
+    /// The save or export that waits for the user's answer: it would leave out entries.
+    asked_save: Option<SheetInput>,
+    /// How many saves and exports were asked for, and how often one led to the question.
+    saves: u32,
+    questions: u32,
+    not_saved: Option<NotSaved>,
+    /// The user is in another field, a dialog or a button: a late answer must not take
+    /// the focus from there.
+    focus_elsewhere: bool,
 }
 
 impl SheetQueue {
@@ -382,7 +496,7 @@ impl JadawelGridState {
                 }
                 SheetInput::Sheet(_) | SheetInput::Click { .. } => true,
                 SheetInput::Paste(_) => self.can_step() && self.may_send(),
-                SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
+                SheetInput::Save(_) | SheetInput::ExportCsv(_) | SheetInput::Agreed(_) => {
                     self.is_known() && !self.queue.stalled
                 }
             },
@@ -428,11 +542,15 @@ impl JadawelGridState {
         !self.queue.steps.is_empty() || self.queue.jump.is_some()
     }
 
-    /// Steps or edits the worker has not answered, or typing that is not finished.
+    /// Entries and edits that are not in the sheet yet, or typing that is not finished. Moves
+    /// and clicks that wait do not count: nothing is lost with them.
     pub fn has_unfinished_input(&self, formula: &FormulaBarState) -> bool {
-        !self.queue.steps.is_empty()
-            || self.queue.jump.is_some()
-            || self.queue.edits_pending
+        self.queue.steps.iter().any(|step| match step {
+            Step::Entry(entry) => !entry.is_untouched(),
+            Step::Resend(_) => true,
+            Step::Input(input) => input.is_edit(),
+            Step::Click { .. } => false,
+        }) || self.queue.edits_pending
             || !self.queue.refused.is_empty()
             || formula.is_changed()
     }
@@ -445,6 +563,9 @@ impl JadawelGridState {
         date: CivilDate,
     ) -> Vec<SheetEffect> {
         let mut out = Vec::new();
+        if input.saves().is_some() {
+            self.queue.saves = self.queue.saves.wrapping_add(1);
+        }
         if let SheetInput::Key(key) = &input {
             if key.types_text() {
                 return self.start_typing(formula);
@@ -469,7 +590,7 @@ impl JadawelGridState {
         }
         if self.queue.stalled && !self.queue.edits_pending {
             // Earlier edits wait for the user's choice. Saving now is refused, and says so.
-            if let SheetInput::Save(_) | SheetInput::ExportCsv(_) = input {
+            if input.saves().is_some() {
                 let mut out = Vec::new();
                 self.run_input(input, date, &mut out);
                 return out;
@@ -565,7 +686,8 @@ impl JadawelGridState {
                 formula.begin_edit(None, inline);
             } else {
                 // In the formula bar the caret was put somewhere in text that is not there
-                // yet, so nothing typed there can be saved without the user seeing it.
+                // yet. Unless the cell turns out to be empty, nothing typed there can be
+                // saved without the user seeing it.
                 formula.begin_pending(inline, !inline);
             }
         }
@@ -598,6 +720,7 @@ impl JadawelGridState {
         if key.composing || formula.composing || key.alt {
             return Vec::new();
         }
+        self.queue.focus_elsewhere = false;
         match key.key.as_str() {
             "Escape" => {
                 formula.cancel();
@@ -612,7 +735,7 @@ impl JadawelGridState {
                 } else {
                     (0, step)
                 };
-                if formula.is_unfinishable() {
+                if !formula.can_enter() {
                     return vec![SheetEffect::FinishFirst];
                 }
                 if self.is_full(1) {
@@ -631,7 +754,12 @@ impl JadawelGridState {
             }
             _ => {}
         }
-        if let EditBase::Pending { trim, stuck } = &mut formula.base {
+        if let EditBase::Pending {
+            trim,
+            stuck,
+            placed,
+        } = &mut formula.base
+        {
             let moves = matches!(key.key.as_str(), "Home" | "End" | "PageUp" | "PageDown")
                 || key.is_arrow();
             let edits_whole = key.ctrl && matches!(key.key.as_str(), "a" | "x" | "y" | "z");
@@ -639,7 +767,7 @@ impl JadawelGridState {
                 if formula.draft.is_empty() && !key.ctrl {
                     *trim += 1;
                 } else {
-                    *stuck = true;
+                    (*stuck, *placed) = (true, false);
                 }
                 formula.untouched = false;
                 return vec![SheetEffect::Held];
@@ -647,7 +775,7 @@ impl JadawelGridState {
             if moves || edits_whole || (key.ctrl && key.key == "Backspace") {
                 // The rest of the text is not here to move or select in. The draft stays
                 // open until it is, and the user goes on from there.
-                *stuck = true;
+                (*stuck, *placed) = (true, false);
                 return vec![SheetEffect::Held];
             }
         }
@@ -730,7 +858,22 @@ impl JadawelGridState {
     ) {
         formula.set_active_cell(self.active_cell());
         let (rows, cols) = (entry.move_row, entry.move_col);
-        if let Some(raw) = formula.take_entry(entry) {
+        if let Some(text) = entry.to_show_first(&formula.committed_raw) {
+            if self.queue.steps.is_empty() && !formula.editing && !self.queue.focus_elsewhere {
+                formula.begin_edit(Some(&text), false);
+                out.extend([SheetEffect::FinishFirst, SheetEffect::ShowDraft]);
+                return;
+            }
+            // The user went on already. The text is kept like an entry the worker refused,
+            // and what came after it still goes where it was meant to.
+            let at = self.active_cell();
+            let why = RefusedWhy::CellHoldsSomething;
+            self.queue.refused.push_back(((at, text), why));
+            let dropped = self.drop_dependent(Some(at));
+            if dropped.save || dropped.steps() > 0 {
+                out.push(SheetEffect::Dropped(dropped));
+            }
+        } else if let Some(raw) = formula.take_entry(entry) {
             let at = self.active_cell();
             self.send(GridEdit::SetInput { at, raw, date }, out);
         }
@@ -820,8 +963,20 @@ impl JadawelGridState {
                 }
             }
             SheetInput::Paste(text) => self.paste(&text, date),
-            SheetInput::Save(format) => out.push(SheetEffect::Save(format)),
-            SheetInput::ExportCsv(sheet) => out.push(SheetEffect::ExportCsv(sheet)),
+            SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
+                if self.left_out(&input).is_empty() {
+                    save_now(&input, out);
+                } else {
+                    // Nothing the user typed is left out before they agree to it. There is
+                    // one question at a time.
+                    if self.queue.asked_save.as_ref() != Some(&input) {
+                        self.end_question(self.asks_to_leave_out().first().copied());
+                    }
+                    self.queue.asked_save = Some(input);
+                    self.queue.questions = self.queue.questions.wrapping_add(1);
+                }
+            }
+            SheetInput::Agreed(save) => save_now(&save, out),
             // A click is queued as its own step.
             SheetInput::Click { .. } => {}
         }
@@ -977,34 +1132,215 @@ impl JadawelGridState {
     /// The worker or supervisor refused an edit. The edits after it were not sent. The first,
     /// if it was an entry, is kept for the user to correct; the others are sent again, in order.
     /// Any queued save or export behind the refused edit is cancelled so it neither hangs nor
-    /// exports without the refused change. Returns whether a waiting save or export was cancelled.
-    pub fn on_refused(&mut self, edits: Vec<GridEdit>) -> bool {
+    /// exports without the refused change, and so is what depends on the refused edit. Returns
+    /// what was dropped.
+    pub fn on_refused(&mut self, edits: Vec<GridEdit>) -> Dropped {
         let mut edits = edits.into_iter();
+        let mut entry = None;
         if let Some(GridEdit::SetInput { at, raw, .. }) = edits.next() {
-            self.queue.refused.push_back((at, raw));
+            self.queue
+                .refused
+                .push_back(((at, raw), RefusedWhy::NotAccepted));
+            entry = Some(at);
         }
-        let before = self.queue.steps.len();
-        self.queue.steps.retain(|step| {
-            !matches!(
-                step,
-                Step::Input(SheetInput::Save(_) | SheetInput::ExportCsv(_))
-            )
-        });
-        let cancelled_export = self.queue.steps.len() != before;
         let rest: Vec<GridEdit> = edits.collect();
         for edit in rest.into_iter().rev() {
             self.queue.steps.push_front(Step::Resend(edit));
         }
-        cancelled_export
+        self.drop_dependent(entry)
+    }
+
+    /// An edit was not made. Drop what waits after it and depends on it: every save and
+    /// export, and Undo, Redo and Fill. Without the edit, Undo would take back an older one,
+    /// maybe out of sight, and Fill would copy what the cell held before.
+    fn drop_dependent(&mut self, entry: Option<CellRef>) -> Dropped {
+        // The notice about this takes the room of the one that ended.
+        self.notice_room = None;
+        let mut dropped = Dropped {
+            entry,
+            ..Dropped::default()
+        };
+        let mut not_saved: Option<LocalFormat> = None;
+        self.queue.steps.retain(|step| {
+            let kind = match step {
+                Step::Input(SheetInput::Key(k) | SheetInput::Command(k)) => k.history_or_fill(),
+                Step::Input(input) => {
+                    if let Some(format) = input.saves() {
+                        // A CSV copy on the side does not make up for the file itself.
+                        if not_saved.is_none_or(|kept| kept == LocalFormat::Csv) {
+                            not_saved = Some(format);
+                        }
+                        return false;
+                    }
+                    None
+                }
+                Step::Resend(GridEdit::Undo) => Some(DroppedStep::Undo),
+                Step::Resend(GridEdit::Redo { .. }) => Some(DroppedStep::Redo),
+                Step::Resend(GridEdit::FillRange { .. }) => Some(DroppedStep::Fill),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                dropped.count(kind);
+            }
+            kind.is_none()
+        });
+        if let Some(format) = not_saved {
+            dropped.save = true;
+            self.tell_not_saved(entry, format);
+        }
+        dropped
+    }
+
+    /// Show that a save was not made. A workbook that was missed before, and that the user
+    /// has not seen yet, is not made up for by a CSV copy.
+    fn tell_not_saved(&mut self, entry: Option<CellRef>, format: LocalFormat) {
+        self.notice_room = None;
+        let format = self
+            .queue
+            .not_saved
+            .map(|missed| missed.format)
+            .filter(|format| *format != LocalFormat::Csv)
+            .unwrap_or(format);
+        self.queue.not_saved = Some(NotSaved {
+            entry,
+            discarded: false,
+            format,
+        });
+    }
+
+    /// The question ends without an answer: the save it was about was not made.
+    fn end_question(&mut self, entry: Option<CellRef>) {
+        if let Some(format) = self.queue.asked_save.take().and_then(|save| save.saves()) {
+            self.tell_not_saved(entry, format);
+        }
+    }
+
+    /// The save that was dropped and that the user has not seen or made up for yet.
+    pub fn not_saved(&self) -> Option<NotSaved> {
+        self.queue.not_saved
+    }
+
+    /// The user closed the notice about it.
+    pub fn dismiss_not_saved(&mut self) {
+        self.queue.not_saved = None;
+    }
+
+    /// A file was made. A CSV copy does not make up for a workbook that was not saved.
+    pub fn on_saved(&mut self, format: LocalFormat) {
+        self.notice_room = None;
+        if self
+            .queue
+            .not_saved
+            .is_some_and(|missed| format != LocalFormat::Csv || missed.format == format)
+        {
+            self.queue.not_saved = None;
+        }
+    }
+
+    /// The cells whose entries were not made and are not in the file this input saves, each
+    /// once. A CSV file has only its own sheet.
+    fn left_out(&self, save: &SheetInput) -> Vec<CellRef> {
+        // A paste can be refused in very many cells.
+        let mut seen = BTreeSet::new();
+        self.queue
+            .refused
+            .iter()
+            .map(|((at, _), _)| *at)
+            .filter(|at| !matches!(save, SheetInput::ExportCsv(sheet) if *sheet != at.sheet))
+            .filter(|at| seen.insert(*at))
+            .collect()
+    }
+
+    /// The cells to name in the question whether to save without what was typed in them.
+    /// Empty if there is no question.
+    pub fn asks_to_leave_out(&self) -> Vec<CellRef> {
+        self.queue
+            .asked_save
+            .as_ref()
+            .map_or_else(Vec::new, |save| self.left_out(save))
+    }
+
+    /// Changes with every save or export the user asks for.
+    pub fn saves_asked(&self) -> u32 {
+        self.queue.saves
+    }
+
+    /// Changes each time a save leads to the question, also when it is open already.
+    pub fn questions_asked(&self) -> u32 {
+        self.queue.questions
+    }
+
+    /// The user agreed to save without them. An entry that is refused after this stops the
+    /// save again.
+    pub fn agree_to_leave_out(
+        &mut self,
+        formula: &mut FormulaBarState,
+        date: CivilDate,
+    ) -> Vec<SheetEffect> {
+        let Some(save) = self.queue.asked_save.clone() else {
+            return Vec::new();
+        };
+        let out = self.input(formula, SheetInput::Agreed(Box::new(save)), date);
+        // The question stays if the save was not taken.
+        if !out.contains(&SheetEffect::FinishFirst) && !out.contains(&SheetEffect::Busy) {
+            self.queue.asked_save = None;
+        }
+        out
+    }
+
+    pub fn do_not_save(&mut self) {
+        self.queue.asked_save = None;
+    }
+
+    /// Whether the focus is somewhere other than the sheet. To be said before a late answer
+    /// lets waiting steps run.
+    pub fn set_focus_elsewhere(&mut self, elsewhere: bool) {
+        self.queue.focus_elsewhere = elsewhere;
+    }
+
+    /// Take every save or export that waits out of the queue, also one the user agreed to,
+    /// and one they are still being asked about. Returns whether there was one: then the
+    /// user has to be told.
+    pub fn cancel_saves(&mut self) -> bool {
+        let asked = self.queue.asked_save.take().is_some();
+        let before = self.queue.steps.len();
+        self.queue
+            .steps
+            .retain(|step| !matches!(step, Step::Input(input) if input.saves().is_some()));
+        asked || self.queue.steps.len() != before
     }
 
     /// The oldest refused entry: its cell and its text.
     pub fn refused_entry(&self) -> Option<&(CellRef, String)> {
-        self.queue.refused.front()
+        self.queue.refused.front().map(|(entry, _)| entry)
+    }
+
+    /// Why the oldest refused entry was not made.
+    pub fn refused_why(&self) -> Option<RefusedWhy> {
+        self.queue.refused.front().map(|(_, why)| *why)
+    }
+
+    pub fn refused_count(&self) -> usize {
+        self.queue.refused.len()
     }
 
     pub fn dismiss_refused(&mut self) {
+        let entry = self.refused_entry().map(|(at, _)| *at);
         self.queue.refused.pop_front();
+        if self.asks_to_leave_out().is_empty() {
+            self.end_question(entry);
+        }
+        if let Some(missed) = &mut self.queue.not_saved {
+            let waits = |at| {
+                self.queue
+                    .refused
+                    .iter()
+                    .any(|((other, _), _)| *other == at)
+            };
+            if entry.is_some_and(|at| missed.entry == Some(at) && !waits(at)) {
+                missed.discarded = true;
+            }
+        }
     }
 
     /// Go back to the oldest refused entry, with its text in the cell editor.
@@ -1013,7 +1349,7 @@ impl JadawelGridState {
         formula: &mut FormulaBarState,
         date: CivilDate,
     ) -> Vec<SheetEffect> {
-        let Some((at, raw)) = self.queue.refused.front().cloned() else {
+        let Some((at, raw)) = self.refused_entry().cloned() else {
             return Vec::new();
         };
         let go = SheetInput::Select {
@@ -1027,6 +1363,7 @@ impl JadawelGridState {
             return out;
         }
         self.queue.refused.pop_front();
+        self.end_question(Some(at));
         // The editor comes after the move, so it opens on the refused cell.
         formula.begin_edit(Some(&raw), true);
         out.push(SheetEffect::FocusEditor);
@@ -1035,11 +1372,17 @@ impl JadawelGridState {
 
     /// The view to ask the worker for, unless one is still on its way.
     pub fn request_view(&mut self) -> Option<GridViewport> {
-        if self.queue.view_asked.is_some() {
-            self.queue.view_again = true;
+        if self.queue.edits_pending && !self.queue.stalled {
+            // The view is asked for once the edits are in it. An answer from before would
+            // not be used.
             return None;
         }
         let view = self.to_viewport();
+        if let Some(asked) = self.queue.view_asked {
+            // Every edit and move has a new number, so the answer to the same view is current.
+            self.queue.view_again |= asked != view;
+            return None;
+        }
         self.queue.view_asked_scroll_rev = Some(self.scroll_rev);
         self.queue.view_last_answered_scroll_rev = None;
         self.queue.view_asked = Some(view);

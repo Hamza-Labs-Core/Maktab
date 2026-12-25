@@ -6,6 +6,7 @@ use super::{
     page_device_dimensions, parse_page_jump, plan_viewport_tiles, sanitize_viewer_link,
     DEFAULT_MAX_QUEUED_TILES,
 };
+use crate::commands::StepLine;
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::pdf::{
     LinkKind, PageSlotId, PageSummary, PartialReason, PdfDocumentSummary, PdfLink,
@@ -73,8 +74,18 @@ pub struct WathaeqViewerState {
     pub pending_external_link: Option<String>,
     pub pending_delete_slot: Option<PageSlotId>,
     pub save_refused: bool,
+    /// The page in view cannot be shown, whole or in part.
+    pub page_failed: Option<PageFailed>,
     pub tiles_rendered: u64,
     pub stale_tiles_discarded: u64,
+    /// Undo and Redo that were asked for while an edit was on its way.
+    pub steps: StepLine,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageFailed {
+    /// Some parts of the page are shown.
+    pub partly: bool,
 }
 
 impl Default for WathaeqViewerState {
@@ -103,8 +114,10 @@ impl Default for WathaeqViewerState {
             pending_external_link: None,
             pending_delete_slot: None,
             save_refused: false,
+            page_failed: None,
             tiles_rendered: 0,
             stale_tiles_discarded: 0,
+            steps: StepLine::default(),
         }
     }
 }
@@ -237,6 +250,7 @@ impl WathaeqViewerState {
         self.password_cancelled = false;
         self.password_error = false;
         self.pending_delete_slot = None;
+        self.steps.clear();
     }
 
     pub fn pages(&self) -> &[PageSummary] {

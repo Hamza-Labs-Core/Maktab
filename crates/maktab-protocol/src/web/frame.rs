@@ -16,7 +16,6 @@ use super::patch::{Patch, Selection, TextPoint};
 pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
 pub use super::scene::{SceneOp, SceneReply, SceneRequest};
 pub use super::sheet::{GridEdit, SheetReply, SheetRequest};
-use super::text::MAX_WINDOW_TEXT_BYTES;
 use super::{LocalFormat, WebEngine, WebErrorCode};
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -36,6 +35,9 @@ pub const MAX_COMMAND_TEXT_BYTES: usize = 192 * 1024;
 
 /// Most text the document engine takes in one edit, and the longest paragraph it holds.
 pub const MAX_PARAGRAPH_BYTES: usize = 128 * 1024;
+
+/// Most text of a paragraph a caret comes with: the longest one, with its number or bullet.
+pub const MAX_CARET_TEXT_BYTES: usize = MAX_PARAGRAPH_BYTES + 1024;
 
 /// Release shared by the shell, every worker build and the staged manifest.
 /// A mismatch stops the handshake before any input is transferred.
@@ -172,12 +174,15 @@ pub enum DocEdit {
     },
 }
 
+/// Most letters typed one by one that go as one edit. Longer text was not typed.
+pub const MAX_TYPED_RUN_BYTES: usize = 256;
+
 /// Text typed at the caret.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Typed {
     pub edit: TextEdit,
-    /// The edit may join the undo step of the one before it, when both insert one
-    /// character right after the other.
+    /// The edit may join the undo step of the one before it, when both insert letters
+    /// right after the other. Letters of one word that waited together come as one edit.
     pub join: bool,
     /// Bold, italic or underline switched at the caret before typing, as Word keeps
     /// them for the next typed text. Unset switches follow the text before.
@@ -255,6 +260,19 @@ impl CommandFamily {
 }
 
 impl Command {
+    /// Bytes of text it puts in. A long text takes an engine longer.
+    pub fn text_bytes(&self) -> usize {
+        match self {
+            Self::Text(edit) | Self::Type(Typed { edit, .. }) => edit.text.len(),
+            Self::Span(SpanEdit {
+                change: SpanChange::Replace(text) | SpanChange::More(text),
+                ..
+            }) => text.len(),
+            Self::Within(_, command) | Self::Over(_, command) => command.text_bytes(),
+            _ => 0,
+        }
+    }
+
     /// Whether it can be done inside a cell of a table.
     pub const fn fits_in_cell(&self) -> bool {
         match self {
@@ -384,7 +402,7 @@ impl Caret {
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
         let point = TextPoint::read(r)?;
         let rtl = r.bool()?;
-        let text = r.string(MAX_WINDOW_TEXT_BYTES)?;
+        let text = r.string(MAX_CARET_TEXT_BYTES)?;
         // The caret sits on a character of the text it came with.
         if !text.is_char_boundary(point.byte as usize) {
             return Err(WebErrorCode::BadFrame);

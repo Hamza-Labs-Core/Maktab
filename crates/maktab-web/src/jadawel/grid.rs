@@ -47,6 +47,9 @@ pub enum GridKeyOutcome {
 pub struct JadawelGridState {
     pub summary: Option<WorkbookSummary>,
     pub cache_banner_dismissed: bool,
+    /// The notice about saved results ended with an edit, at this scroll revision and zoom.
+    /// Its room stays until one of them changes.
+    pub(super) notice_room: Option<(u64, u32)>,
     pub patch: Option<GridPatch>,
     pub active_sheet: SheetId,
     pub active_row: u32,
@@ -86,6 +89,7 @@ impl Default for JadawelGridState {
         Self {
             summary: None,
             cache_banner_dismissed: false,
+            notice_room: None,
             patch: None,
             active_sheet: SheetId(1),
             active_row: 0,
@@ -240,6 +244,13 @@ impl JadawelGridState {
         }
         self.zoom_q = q;
         true
+    }
+
+    /// Whether the room of the notice about saved results stays empty, so the sheet does not
+    /// move under the pointer. It is given back when the sheet moves anyway: on scrolling, on
+    /// another sheet or zoom, for another notice, and after saving.
+    pub fn keeps_notice_room(&self) -> bool {
+        !self.cache_banner_dismissed && self.notice_room == Some((self.scroll_rev, self.zoom_q))
     }
 
     fn scroll_dirty(&self) -> bool {
@@ -432,6 +443,10 @@ impl JadawelGridState {
             self.sel_anchor_col = patch.active_col_index;
             self.sel_focus_row = patch.active_row_index;
             self.sel_focus_col = patch.active_col_index;
+        }
+        let was_cached = self.patch.as_ref().is_some_and(|p| p.recalc.cache_only);
+        if was_cached && !patch.recalc.cache_only {
+            self.notice_room = Some((self.scroll_rev, self.zoom_q));
         }
         self.patch = Some(patch);
         if let Some(acked_rev) = self.queue.take_answered_scroll_rev() {

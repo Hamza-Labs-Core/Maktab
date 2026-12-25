@@ -17,6 +17,7 @@ use maktab_protocol::web::frame::Op;
 use maktab_protocol::web::scene::{
     text_sum, SceneOp, SceneRequest, SceneTarget, TextPlace, TypeJoin, TypedText,
 };
+use maktab_web::supervisor::{EDIT_WATCHDOG_MS_PER_KB, MAX_UNDRAWN_EDITS};
 use shared::*;
 
 #[test]
@@ -212,6 +213,28 @@ fn a_trap_before_acknowledgement_keeps_the_edit_as_a_pending_draft() {
     assert!(rig.sup.drafts().is_empty());
     assert_eq!(rig.sup.rev(), 2);
     assert_eq!(rig.sup.journal().len(), 2);
+}
+
+#[test]
+fn drafts_recovered_while_the_new_worker_starts_are_sent_once_it_is_ready() {
+    let mut rig = Rig::ready();
+    rig.hold = true;
+    rig.edit(insert(0, "draft"));
+    rig.hold = false;
+    rig.held.clear();
+
+    let restart = rig.sup.fault(rig.sup.generation(), Fault::WorkerError);
+    assert_ne!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.drafts().len(), 1);
+    // The user presses "Recover edits" at once.
+    let recover = rig.sup.retry_drafts();
+    assert!(rig.sup.drafts().is_empty());
+    rig.run(restart);
+    rig.run(recover);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.rev(), 1);
+    assert_eq!(rig.dispatcher().rev(), 1);
+    assert_eq!(rig.sup.journal().len(), 1);
 }
 
 #[test]
@@ -1646,6 +1669,61 @@ fn a_refused_sheet_jump_is_reported_so_held_keys_can_go_on() {
 }
 
 #[test]
+fn an_edit_in_a_sheet_is_drawn_once_after_the_sheet_is_known() {
+    use maktab_protocol::web::frame::{SheetEdit, Viewport};
+
+    let mut rig = Rig::new(WebEngine::Jadawel);
+    let mut view = Viewport {
+        x: 0,
+        y: 0,
+        w: 40,
+        h: 30,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    };
+    let actions = rig.sup.set_viewport(view);
+    rig.run(actions);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert!(!rig.sup.is_painting());
+
+    // Two edits, the second before the first one is done, while the canvas changes too. Then
+    // the view after them. The worker refuses views; that is an answer too.
+    let grid = maktab_web::jadawel::grid::JadawelGridState::default().to_viewport();
+    let (paints, drawn, discarded) = (rig.paints, rig.drawn.len(), rig.discarded);
+    rig.hold = true;
+    for row in 0..2 {
+        rig.edit(Command::Sheet(SheetEdit {
+            sheet: 0,
+            row,
+            col: 0,
+            input: "7".into(),
+        }));
+        view.h += 1;
+        let actions = rig.sup.set_viewport(view);
+        rig.run(actions);
+    }
+    let actions = rig.sup.sheet_sync_viewport(grid);
+    rig.run(actions);
+    assert!(rig.sup.is_painting(), "the picture shown is not the newest");
+    rig.release();
+    assert_eq!(rig.sup.rev(), 2);
+    assert_eq!(rig.paints - paints, 1);
+    assert_eq!(rig.drawn.len() - drawn, 1);
+    assert_eq!(rig.discarded, discarded);
+    assert_eq!(rig.drawn.last().map(|(frame, ..)| frame.h), Some(view.h));
+    assert!(!rig.sup.is_painting());
+
+    // Moving is drawn at once, as before.
+    rig.hold = true;
+    let actions = rig.sup.sheet_sync_viewport(grid);
+    rig.run(actions);
+    assert_eq!(rig.held.len(), 2, "the view and the picture");
+    rig.release();
+    assert_eq!(rig.paints - paints, 2);
+}
+
+#[test]
 fn a_save_pressed_right_after_typing_waits_for_the_edits_and_includes_them() {
     let mut rig = Rig::new(WebEngine::Nosos);
     let actions = rig.sup.start(DocSource::Bytes {
@@ -2219,6 +2297,52 @@ fn a_save_whose_question_is_not_answered_is_told() {
     }
 }
 
+/// Two saves that wait for the same edit are two files. When the edit is refused, or the
+/// document is closed before it is made, both are told to have failed.
+#[test]
+fn every_save_that_waits_for_an_edit_ends_in_a_file_or_a_message() {
+    const FORMATS: [LocalFormat; 2] = [LocalFormat::PlainText, LocalFormat::Docx];
+    let waiting_in = |formats: [LocalFormat; 2], edit: Command| {
+        // The test engine writes only the format it opened, and only if that is text.
+        let mut rig = Rig::new(WebEngine::Nosos);
+        let actions = rig.sup.start(DocSource::Bytes {
+            format: LocalFormat::PlainText,
+            bytes: Rc::from("".as_bytes()),
+        });
+        rig.run(actions);
+        rig.hold = true;
+        rig.edit(edit);
+        for format in formats {
+            assert!(rig.sup.export_when_idle(format).unwrap().is_empty());
+        }
+        assert!(rig.sup.is_saving());
+        rig
+    };
+    let waiting = |edit| waiting_in(FORMATS, edit);
+    // The save that cannot be written takes the other one with it neither before nor after.
+    for formats in [FORMATS, [FORMATS[1], FORMATS[0]]] {
+        let mut rig = waiting_in(formats, insert(0, "both"));
+        rig.release();
+        let failed = &rig.export_failed;
+        assert_eq!(rig.exported, [b"both".to_vec()], "{formats:?}: {failed:?}");
+        // This engine writes text only, and says so.
+        assert_eq!(rig.export_failed, [WebErrorCode::UnsafeExport]);
+        assert!(!rig.sup.is_saving());
+    }
+
+    let mut rig = waiting(insert(99, "x"));
+    rig.release();
+    assert_eq!(rig.export_failed, [WebErrorCode::Conflict; 2]);
+    assert!(rig.exported.is_empty());
+
+    let mut rig = waiting(insert(0, "closed"));
+    let actions = rig.sup.close();
+    rig.run(actions);
+    assert_eq!(rig.export_failed, [WebErrorCode::Cancelled; 2]);
+    assert!(rig.exported.is_empty());
+    assert!(!rig.sup.is_saving());
+}
+
 /// Diagrams, slides and sheets wait for the bold font before they are laid out, other
 /// documents do not load it, and a missing one keeps nobody from opening a file.
 #[test]
@@ -2435,4 +2559,94 @@ fn a_sheet_keeps_its_bold_font_for_a_new_worker_or_its_edits() {
     let actions = rig.sup.retry();
     rig.run(actions);
     assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 2));
+}
+
+/// A long text takes a slow machine longer than a letter, and so does what waits behind it. A
+/// worker that says nothing is started again all the same.
+#[test]
+fn a_long_text_gives_the_worker_more_time_until_it_is_drawn() {
+    let mut rig = Rig::ready();
+    rig.drop_replies = true;
+    rig.edit(insert(0, &"x".repeat(100 * 1024)));
+    let (generation, request, ms) = *rig.watches.last().unwrap();
+    assert_eq!(ms, EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB);
+    // Asked for behind it, a page waits for the text too.
+    let before = rig.watches.len();
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    assert!(rig.watches.len() > before);
+    for (.., ms) in &rig.watches[before..] {
+        assert_eq!(*ms, EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB);
+    }
+    rig.drop_replies = false;
+    let actions = rig.sup.timed_out(SESSION, generation, request);
+    rig.run(actions);
+    assert_eq!(rig.spawned, [1, 2]);
+
+    // Once it is drawn a letter has the time of a letter.
+    let mut rig = Rig::ready();
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    rig.edit(insert(0, &"x".repeat(100 * 1024)));
+    rig.edit(insert(0, "a"));
+    assert_eq!(rig.watches.last().unwrap().2, EDIT_WATCHDOG_MS);
+    // An undo or redo may put all of the long text in again.
+    rig.edit(Command::Doc(maktab_protocol::web::frame::DocEdit::Redo));
+    assert_eq!(
+        rig.watches.last().unwrap().2,
+        EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB
+    );
+}
+
+/// While letters wait, the page is not drawn after each of them, only now and then and at the
+/// end. One letter alone is drawn at once.
+#[test]
+fn a_page_is_not_drawn_for_every_letter_that_waits() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.set_viewport(view(64, 32));
+    rig.run(actions);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let paints = rig.paints;
+    rig.edit(insert(0, "x"));
+    assert_eq!(rig.paints - paints, 1);
+
+    let (paints, drawn) = (rig.paints, rig.drawn.len());
+    rig.hold = true;
+    for _ in 0..40 {
+        rig.edit(insert(0, "x"));
+    }
+    // One message after the other, as a browser hands them over. `release` answers each before
+    // the ones that were sent ahead of the answer: the edits would overtake the question for a
+    // page, and the worker refuses a question older than the last one.
+    let mut shown = vec![rig.sup.rev()];
+    while let Some(action) = rig.held.pop_front() {
+        let HostAction::Post {
+            generation,
+            header,
+            attachment,
+        } = action
+        else {
+            panic!("only posts are held");
+        };
+        let before = rig.drawn.len();
+        rig.deliver(generation, &header, attachment.as_deref());
+        if rig.drawn.len() > before {
+            shown.push(rig.sup.rev());
+        }
+    }
+    assert_eq!(rig.sup.rev(), 41);
+    let count = rig.paints - paints;
+    assert!((2..=8).contains(&count), "{count} pages for 40 letters");
+    // Every page that was asked for is shown, the first ones while letters still wait.
+    assert_eq!(rig.drawn.len() - drawn, count);
+    assert_eq!(rig.discarded, 0);
+    assert!(shown[1] < 41 && shown.last() == Some(&41), "{shown:?}");
+    // The question itself is answered behind the edit that was sent before it.
+    let most = MAX_UNDRAWN_EDITS + 2;
+    assert!(
+        shown.windows(2).all(|pair| pair[1] - pair[0] <= most),
+        "{shown:?}"
+    );
+    assert!(!rig.sup.is_painting() && rig.sup.is_settled());
 }

@@ -5,8 +5,10 @@
 //! No engine crates are linked here: this module operates purely on finite protocol
 //! coordinates and emits one revision-bound [`SceneOp`] on pointer release.
 
+use crate::commands::{StepKey, StepLine};
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
+use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
     is_near_line, text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect,
     SceneTarget, TextPlace, TextStyle, TypeJoin, TypedText,
@@ -333,6 +335,9 @@ pub struct TextDraft {
     /// What the user sees where they type.
     pub text: String,
     saved: String,
+    /// What the letters in the field were typed on, when the document has made another
+    /// text of it and a word being composed keeps the field from showing that.
+    under: Option<String>,
     /// Replies older than this revision still carry the text from before the commit.
     sent_rev: Option<u32>,
     /// The caret is in the text, on the page.
@@ -422,6 +427,8 @@ pub fn acts_on_selected(op: &SceneOp) -> bool {
             | SceneOp::Connect { .. }
             | SceneOp::BringToFront { .. }
             | SceneOp::SendToBack { .. }
+            | SceneOp::Format { .. }
+            | SceneOp::FormatAll { .. }
             | SceneOp::DuplicateSlide { .. }
             | SceneOp::DeleteSlide { .. }
             | SceneOp::SetSlideHidden { .. }
@@ -464,7 +471,9 @@ impl Refusal {
             | SceneOp::Resize { .. }
             | SceneOp::Rotate { .. }
             | SceneOp::BringToFront { .. }
-            | SceneOp::SendToBack { .. } => true,
+            | SceneOp::SendToBack { .. }
+            | SceneOp::Format { .. }
+            | SceneOp::FormatAll { .. } => true,
             _ => place.is_some(),
         };
         let known = !ops.is_empty();
@@ -547,6 +556,58 @@ pub fn in_field(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Where byte `at` of the text `old` is in `new`, which the document made of it. The rows
+/// of a list may have got other marks, and those are at the start of a row. The desktop
+/// has the same rule.
+pub fn follow(old: &str, new: &str, at: usize) -> usize {
+    let head = old.get(..at).unwrap_or(old);
+    if new.starts_with(head) {
+        return head.len();
+    }
+    let row = head.matches('\n').count();
+    let rest = &old[head.len()..];
+    let to_end = rest.find('\n').unwrap_or(rest.len());
+    let mut start = 0;
+    for (i, line) in new.split('\n').enumerate() {
+        if i == row {
+            let mut at = start + line.len().saturating_sub(to_end);
+            while !new.is_char_boundary(at) {
+                at -= 1;
+            }
+            return at;
+        }
+        start += line.len() + 1;
+    }
+    new.len()
+}
+
+/// [`follow`] for a place in a text field, which counts in UTF-16.
+pub fn follow_in_field(old: &str, new: &str, at: u32) -> u32 {
+    let mut units = 0;
+    let byte = old.char_indices().find(|(_, c)| {
+        let here = units;
+        units += c.len_utf16() as u32;
+        here >= at
+    });
+    let to = follow(old, new, byte.map_or(old.len(), |(byte, _)| byte));
+    new[..to].encode_utf16().count() as u32
+}
+
+/// `now` with what was typed in `under` to make `text` of it. The document made `now` of
+/// `under` meanwhile. When it has other rows the places are not known, and `text` stays.
+fn typed_on(under: &str, text: &str, now: &str) -> String {
+    let Some(edit) = diff_edit(under, text, 0) else {
+        return now.to_owned();
+    };
+    let rows = |text: &str| text.matches('\n').count();
+    if rows(under) != rows(now) {
+        return text.to_owned();
+    }
+    let start = follow(under, now, edit.start as usize);
+    let end = follow(under, now, edit.end as usize).max(start);
+    [&now[..start], edit.text.as_str(), &now[end..]].concat()
+}
+
 impl TextDraft {
     /// Show the text of a newly selected item.
     pub fn load(&mut self, text: &str) {
@@ -568,12 +629,18 @@ impl TextDraft {
         self.anew = anew || !has_letters(&self.text);
     }
 
+    /// Something else was changed. What is typed next is a new undo step.
+    pub fn end_step(&mut self) {
+        self.joins = false;
+    }
+
     /// The caret left the text. What is typed next is a new undo step. A text the
     /// document could not take stays in sight.
     pub fn close(&mut self) {
         self.open &= self.rejected;
         self.composing = false;
         self.joins = false;
+        self.catch_up();
     }
 
     /// The text cannot be typed in any more.
@@ -590,9 +657,13 @@ impl TextDraft {
     /// The field now reads `text`. A text that is only entered and left stays as it is,
     /// also when the field shows its line breaks in its own way.
     pub fn typed(&mut self, text: String) {
-        if in_field(&self.text) == text {
-            return;
+        if in_field(&self.text) != text {
+            self.change(text);
         }
+        self.catch_up();
+    }
+
+    fn change(&mut self, text: String) {
         // Nothing of the old text is left: it is written anew.
         self.anew |= !has_letters(&text)
             || diff_edit(&self.text, &text, 0)
@@ -602,6 +673,17 @@ impl TextDraft {
             self.rejected = false;
         }
         self.text = text;
+    }
+
+    /// Put what was typed on the text the document made meanwhile, now that no word is
+    /// being composed.
+    fn catch_up(&mut self) {
+        if self.composing {
+            return;
+        }
+        if let Some(under) = self.under.take() {
+            self.text = typed_on(&under, &self.text, &self.saved);
+        }
     }
 
     /// The text to look after when another item is selected now: the document at `rev`
@@ -651,6 +733,7 @@ impl TextDraft {
     pub fn take_back(&mut self) {
         if self.rejected {
             self.text.clone_from(&self.saved);
+            self.under = None;
             self.held = false;
             self.rejected = false;
             self.lock();
@@ -686,18 +769,24 @@ impl TextDraft {
     }
 
     /// The document at `rev` holds `text` for the item that is still selected. The box
-    /// follows it, after an Undo for example, unless the user is typing.
+    /// follows it, after an Undo for example, unless the user is typing. What the document
+    /// made of the last edit is followed then too: a list can have got other numbers.
     pub fn sync(&mut self, text: &str, rev: u32) {
         if self.sent_rev.is_some_and(|sent| rev < sent) {
             return;
         }
-        self.sent_rev = None;
-        if !self.is_unsaved() && self.text != text {
-            self.text = text.to_owned();
+        let own = self.sent_rev.take().is_some();
+        if self.saved == text {
+            return;
         }
-        if self.saved != text {
-            self.saved = text.to_owned();
-            self.run = None;
+        let follows = own || self.composing || !self.is_unsaved();
+        let old = std::mem::replace(&mut self.saved, text.to_owned());
+        self.run = None;
+        if follows {
+            if self.under.is_none() {
+                self.under = Some(old);
+            }
+            self.catch_up();
         }
     }
 
@@ -731,6 +820,7 @@ impl TextDraft {
             steps: 1,
         });
         self.saved.clone_from(&self.text);
+        self.under = None;
         self.sent_rev = Some(rev);
         Some(op)
     }
@@ -738,6 +828,7 @@ impl TextDraft {
     /// The edit was refused: the box keeps the typed text, still unsaved.
     pub fn refused(&mut self, document_text: &str) {
         self.saved = document_text.to_owned();
+        self.under = None;
         self.sent_rev = None;
         self.run = None;
         self.held = self.is_unsaved();
@@ -899,6 +990,8 @@ pub struct Gesture {
     pub pointer_id: Option<i32>,
     /// False until the pointer has passed the threshold; nothing changes before that.
     pub started: bool,
+    /// Without a drag, the release takes the target to what is selected, or out of it.
+    pub toggles: bool,
     ghost: Option<SceneRect>,
     ghost_deg: Option<f32>,
 }
@@ -919,6 +1012,7 @@ impl Gesture {
             base_rev,
             pointer_id,
             started: false,
+            toggles: false,
             ghost: None,
             ghost_deg: None,
         }
@@ -1312,39 +1406,116 @@ fn resized_rect(
 /// shape's place, size and turn is shown at once, so a second drag can start where the
 /// first one left the shape, before the first one is confirmed.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SentEdits(Vec<(u32, SceneOp)>);
+pub struct SentEdits {
+    ops: Vec<(u32, SceneOp)>,
+    /// Undo and Redo that were asked for meanwhile.
+    line: StepLine,
+    /// Edits up to this revision were answered, but not with a summary that confirms them.
+    answered: u32,
+}
+
+/// An editor with [`SentEdits`].
+pub trait Steps {
+    fn sent_edits(&mut self) -> &mut SentEdits;
+}
+
+fn is_step(op: &SceneOp) -> bool {
+    matches!(op, SceneOp::Undo | SceneOp::Redo)
+}
 
 impl SentEdits {
     pub fn push(&mut self, rev: u32, op: SceneOp) {
-        self.0.push((rev, op));
+        if !is_step(&op) {
+            // An Undo asked for before this edit is not meant for it.
+            self.line.clear();
+        }
+        self.ops.push((rev, op));
     }
 
     /// The document reached revision `rev`: drop every edit up to and including it.
     pub fn confirmed(&mut self, rev: u32) {
-        self.0.retain(|(target_rev, _)| *target_rev > rev);
+        self.ops.retain(|(target_rev, _)| *target_rev > rev);
     }
 
     /// An edit was refused. The ones sent after it were dropped with it.
     pub fn clear(&mut self) {
-        self.0.clear();
+        *self = Self::default();
     }
 
     pub fn len(&self) -> u32 {
-        self.0.len() as u32
+        self.ops.len() as u32
     }
 
     /// Revision of the newest edit still on its way, if any.
     pub fn latest_rev(&self) -> Option<u32> {
-        self.0.last().map(|(rev, _)| *rev)
+        self.ops.last().map(|(rev, _)| *rev)
     }
 
     /// Only the newest edit, to show it over what already shows the older ones.
     pub fn newest(&self) -> Self {
-        Self(self.0.last().cloned().into_iter().collect())
+        Self {
+            ops: self.ops.last().cloned().into_iter().collect(),
+            ..Self::default()
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.ops.is_empty()
+    }
+
+    /// The document has the edits, but it has become too large to be described. They stay
+    /// in the list, which the next revision is counted from, and no step waits for them.
+    pub fn answered(&mut self) {
+        self.answered = self.latest_rev().unwrap_or(self.answered);
+        self.line.clear();
+    }
+
+    /// The edits whose answer is on its way.
+    fn unanswered(&self) -> impl Iterator<Item = &SceneOp> + '_ {
+        let after = self.answered;
+        self.ops
+            .iter()
+            .filter(move |(rev, _)| *rev > after)
+            .map(|(_, op)| op)
+    }
+
+    /// Whether `key` depends on an answer that is on its way. An Undo that is `on` takes
+    /// back an edit on its way too, so it only waits for another step.
+    fn holds(&self, key: StepKey, on: bool) -> bool {
+        if on && key == StepKey::Undo {
+            self.unanswered().any(is_step)
+        } else {
+            self.unanswered().next().is_some()
+        }
+    }
+
+    /// See [`StepLine::asks`].
+    pub fn asks_step(&mut self, key: StepKey, on: bool, repeats: bool) -> bool {
+        let waits = self.holds(key, on);
+        self.line.asks(key, on, waits, repeats)
+    }
+
+    /// The press in line that can be done now. `on`: whether there is an Undo and a Redo.
+    pub fn next_step(&mut self, on: [bool; 2]) -> Option<StepKey> {
+        let key = self.line.first()?;
+        let on = on[key as usize];
+        if self.holds(key, on) {
+            return None;
+        }
+        self.line.next(on)
+    }
+
+    /// A step was done. If nothing left for the document, no answer will come, and the
+    /// presses in line would be done at some later time.
+    pub fn step_done(&mut self) {
+        if self.unanswered().next().is_none() {
+            self.line.clear();
+        }
+    }
+
+    /// The user types something. An Undo from before is not meant for that.
+    pub fn forget_steps(&mut self) {
+        self.line.clear();
     }
 
     /// Where `target` is shown: its place `rect` and turn `deg` in the document at
@@ -1356,7 +1527,7 @@ impl SentEdits {
         rect: SceneRect,
         deg: f32,
     ) -> (SceneRect, f32) {
-        self.0.iter().filter(|(rev, _)| *rev > base_rev).fold(
+        self.ops.iter().filter(|(rev, _)| *rev > base_rev).fold(
             (rect, deg),
             |(rect, deg), (_, op)| match *op {
                 SceneOp::Move { target: t, delta } if t == target => (
@@ -1374,6 +1545,32 @@ impl SentEdits {
                 _ => (rect, deg),
             },
         )
+    }
+
+    /// How `target` looks after the edits newer than `base_rev`: `look` is how it looks
+    /// at that revision.
+    pub fn look_after(&self, base_rev: u32, target: SceneTarget, look: Look) -> Look {
+        self.look_changes(base_rev, target)
+            .fold(look, |look, change| look.with(change))
+    }
+
+    /// The new looks for `target` in the edits newer than `base_rev`.
+    pub fn look_changes(
+        &self,
+        base_rev: u32,
+        target: SceneTarget,
+    ) -> impl Iterator<Item = &LookChange> + '_ {
+        self.ops.iter().filter_map(move |(rev, op)| match op {
+            SceneOp::Format { target: t, change } if *t == target && *rev > base_rev => {
+                Some(change)
+            }
+            SceneOp::FormatAll { targets, change }
+                if *rev > base_rev && targets.contains(&target) =>
+            {
+                Some(change)
+            }
+            _ => None,
+        })
     }
 
     /// Where `target` is shown: its place `rect` and turn `deg` in the document, with

@@ -24,9 +24,12 @@ pub mod pixels;
 pub mod rosoom;
 #[cfg(feature = "rosoom")]
 mod rosoom_fit;
+#[cfg(feature = "rosoom")]
+mod rosoom_look;
 pub mod sfnt;
 #[cfg(feature = "shara2e7")]
 pub mod shara2e7;
+pub mod slant;
 #[cfg(feature = "wathaeq")]
 pub mod wathaeq;
 #[cfg(target_arch = "wasm32")]

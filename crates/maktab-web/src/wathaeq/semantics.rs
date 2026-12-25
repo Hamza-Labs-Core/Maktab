@@ -97,8 +97,12 @@ pub fn format_partial_reason(locale: Locale, reason: PartialReason) -> &'static 
         (Locale::Ar, PartialReason::PageLimit) => "تم بلوغ الحد الأقصى لعدد الصفحات",
         (Locale::En, PartialReason::ResourceLimit) => "resource limit reached",
         (Locale::Ar, PartialReason::ResourceLimit) => "تم بلوغ حد الموارد",
-        (Locale::En, PartialReason::ImageLimit) => "oversized image bounded",
-        (Locale::Ar, PartialReason::ImageLimit) => "تم تقييد صورة كبيرة الحجم",
+        (Locale::En, PartialReason::ImageLimit) => {
+            "pictures that are too large are grey, or their page stays empty"
+        }
+        (Locale::Ar, PartialReason::ImageLimit) => {
+            "الصور الأكبر من الحد تظهر رمادية، أو تبقى صفحتها فارغة"
+        }
         (Locale::En, PartialReason::RecursionLimit) => "recursive form halted",
         (Locale::Ar, PartialReason::RecursionLimit) => "تم إيقاف نموذج متكرر",
         (Locale::En, PartialReason::StreamLimit) => "content stream limit reached",

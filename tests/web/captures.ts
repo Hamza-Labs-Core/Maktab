@@ -42,12 +42,17 @@ const commands = {
   shara2e7: "shara2e7PresentBtn shara2e7AddSlide shara2e7DuplicateSlide shara2e7ToggleHideSlide " +
     "shara2e7DeleteSlide shara2e7AddShape shara2e7NudgeRight shara2e7ResizeLarger shara2e7Rotate15 " +
     "shara2e7DeleteShape shara2e7Undo shara2e7Redo btnSaveTop shara2e7EditText " +
-    "shara2e7NotesInput",
+    "shara2e7NotesInput shapeSizeSmaller shapeSize shapeSizeLarger shapeBold shapeItalic shapeUnderline " +
+    "shapeFont shapeArabicFont shapeTextColor shapeAlignLeft shapeAlignCenter shapeAlignRight shapeJustify " +
+    "shapeFill shapeNoFill shapeOutline shapeNoOutline",
   nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
     "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +
     "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomEditText " +
+    "rosoomSelectSeveral shapeSizeSmaller shapeSize shapeSizeLarger shapeBold shapeItalic shapeUnderline " +
+    "shapeFont shapeAlignLeft shapeAlignCenter shapeAlignRight shapeJustify " +
+    "shapeTextColor shapeAutoColor shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth shapeDashed " +
     "rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
 };
 
@@ -266,6 +271,14 @@ async function main() {
         await page.waitForTimeout(600);
         await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-jadawel-${tag}.png`) });
+        if (theme === "light") {
+          // On a phone, with the notice about saved results above the sheet.
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.locator("#sheetCacheOnlyBanner").waitFor();
+          await page.waitForTimeout(700);
+          await page.screenshot({ path: join(outDir, `phone-jadawel-${lang}.png`) });
+          await page.setViewportSize({ width: 1440, height: 900 });
+        }
         await closeIfOpen(page);
 
         // 4. Shara2e7 Editor + Presenter
@@ -297,6 +310,14 @@ async function main() {
         // A shape without text is listed by its size and place: take the first that has text.
         await page.locator("#shara2e7ShapeList button").filter({ hasNotText: /^[\d.]+ × / }).first().click();
         await page.locator("#shara2e7EditText:enabled").waitFor();
+        // The look of the selected shape, with a font this page does not draw.
+        const font = await page.locator("#shapeFont").inputValue();
+        await page.locator("#shapeFont").selectOption("Georgia");
+        await page.locator("#shapeFontNote:visible").waitFor();
+        await page.screenshot({ path: join(outDir, `web-shara2e7-look-${tag}.png`) });
+        await page.locator("#shara2e7Undo:enabled").click();
+        await page.waitForFunction(
+          was => document.querySelector<HTMLSelectElement>("#shapeFont")?.value === was, font);
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-shara2e7-typing-${tag}.png`);
         // The pictures after this one show the deck as it was opened.
         await page.locator("#shara2e7Undo:enabled").click();
@@ -345,8 +366,55 @@ async function main() {
             .every(([x,y]) => ctx.getImageData(x,y,1,1).data[3] === 0);
         });
         await page.screenshot({ path: join(outDir, `web-rosoom-${tag}.png`) });
+        // The look of a connector, then of a shape, also on a narrow screen.
+        await page.locator('#rosoomOutlineList [data-target-kind="edge"] button').first().click();
+        await page.locator("#shapeDashed:enabled").waitFor();
+        await page.screenshot({ path: join(outDir, `web-rosoom-line-${tag}.png`) });
         await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+        await page.locator("#shapeFill:enabled").waitFor();
+        await page.screenshot({ path: join(outDir, `web-rosoom-look-${tag}.png`) });
+        const wide = page.viewportSize()!;
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: join(outDir, `web-rosoom-look-390-${tag}.png`) });
+        await page.setViewportSize(wide);
+        // Two shapes at once, of which one is bold.
+        const shapes = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
+        const isBold = () => page.locator("#shapeBold").getAttribute("aria-pressed");
+        const first = await isBold();
+        await shapes.nth(1).click();
+        await page.locator("#shapeBold:enabled").waitFor();
+        const alike = await isBold() === first;
+        if (alike) {
+          await page.locator("#shapeBold").click();
+          await page.locator(`#shapeBold:not([aria-pressed="${first}"])`).waitFor();
+        }
+        await shapes.first().click({ modifiers: ["Shift"] });
+        await page.locator('#shapeBold[aria-pressed="mixed"]').waitFor();
+        await page.locator(".scene-also-frame").waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: join(outDir, `web-rosoom-several-${tag}.png`) });
+        if (alike) {
+          await page.locator("#rosoomUndo:enabled").click();
+          await page.locator(`#shapeBold[aria-pressed="${first}"]`).waitFor();
+        }
+        await shapes.first().click();
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-rosoom-typing-${tag}.png`);
+        await closeIfOpen(page);
+
+        // The same diagram on the other page: dark in the light look, light in the dark one.
+        await page.locator("#fileInput").setInputFiles({
+          name: "page.drawio",
+          mimeType: "application/vnd.jgraph.mxfile",
+          buffer: desktopSample((lang === "ar" ? "اعتماد_العقود" : "Contract_approval") + (theme === "dark" ? "" : "-dark") + ".drawio"),
+        });
+        await page.locator("#rosoomEditor").waitFor({ timeout: 20_000 });
+        await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor({ timeout: 20_000 });
+        await page.locator("#rosoomFitPage").click();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: join(outDir, `web-rosoom-other-page-${tag}.png`) });
         await closeIfOpen(page);
 
         // 6. Wathaeq PDF

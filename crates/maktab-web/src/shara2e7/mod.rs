@@ -2,13 +2,16 @@
 //! channel (`S01-06`).
 
 pub mod audience;
+pub mod format;
+pub mod picture;
 pub mod presenter;
 pub mod slides;
 
 use crate::scene::{
     hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
-    LeftText, Refusal, ResizeHandle, SentEdits, SnapGuide, TextDraft, WaitingText,
+    LeftText, Refusal, ResizeHandle, SentEdits, SnapGuide, Steps, TextDraft, WaitingText,
 };
+use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
     DeckSummary, PresentState, SceneAngle, SceneOp, ScenePoint, SceneRect, SceneTarget,
     SlideDetail, SlideShapeSummary, SlideSummary, TextPlace,
@@ -40,8 +43,6 @@ pub struct Shara2e7EditorState {
     /// Text edits on their way: the revision that has all of them.
     text_sent_rev: Option<u32>,
     pub simplified_copy_acknowledged: bool,
-    /// What the user agreed to lose in the saved file, one a line. Asked once.
-    pub accepted_losses: String,
     pub worker_restarted_notice: bool,
     pub presenter: PresenterController,
     /// Edits on their way, already shown.
@@ -84,7 +85,6 @@ impl Default for Shara2e7EditorState {
             in_notes: false,
             text_sent_rev: None,
             simplified_copy_acknowledged: false,
-            accepted_losses: String::new(),
             worker_restarted_notice: false,
             presenter: PresenterController::default(),
             sent: SentEdits::default(),
@@ -97,6 +97,12 @@ impl Default for Shara2e7EditorState {
             stale: false,
             lost: None,
         }
+    }
+}
+
+impl Steps for Shara2e7EditorState {
+    fn sent_edits(&mut self) -> &mut SentEdits {
+        &mut self.sent
     }
 }
 
@@ -181,6 +187,31 @@ impl Shara2e7EditorState {
         self.can_edit_slide_text() && self.selected_shape_summary().is_some_and(|sh| sh.editable)
     }
 
+    /// How the selected shape looks, when that can be changed.
+    pub fn selected_look(&self) -> Option<&Look> {
+        let shape = self.selected_shape_summary();
+        shape
+            .filter(|_| self.can_edit_slide_text())
+            .and_then(|sh| sh.look.as_ref())
+    }
+
+    /// `change` for `target`, unless it looks like that already.
+    pub fn format_shape(&self, target: SceneTarget, change: LookChange) -> Option<SceneOp> {
+        let look = self
+            .selected_look()
+            .filter(|_| self.selected() == Some(target));
+        let same = look.is_some_and(|look| !look.changes_with(&change));
+        (self.is_editing_mode() && change.is_valid() && !same)
+            .then_some(SceneOp::Format { target, change })
+    }
+
+    /// What Ctrl with `key` does to the letters of the selected shape: bold, italic and
+    /// underlined.
+    pub fn style_letters(&self, key: &str) -> Option<SceneOp> {
+        let change = format::letter_style(&self.selected_look()?.into(), key)?;
+        self.format_shape(self.selected()?, change)
+    }
+
     /// True when the slide has more shapes than the list and the handles cover.
     pub fn has_unlisted_shapes(&self) -> bool {
         let listed = self.active_slide_detail().map(|d| d.shapes.len() as u32);
@@ -201,7 +232,8 @@ impl Shara2e7EditorState {
         self.sent.latest_rev().unwrap_or(base).max(base)
     }
 
-    /// An edit left for the deck. A move, resize or turn shows at once.
+    /// An edit left for the deck. A move, resize or turn shows at once, and so does a new
+    /// look in the buttons and lists.
     pub fn sent(&mut self, op: SceneOp) {
         let next_rev = self.expected_rev().saturating_add(1);
         if let Some(place) = typed_place(&op) {
@@ -213,6 +245,9 @@ impl Shara2e7EditorState {
             } else if let Some(left) = self.left.iter_mut().find(|left| left.place == place) {
                 left.rev = next_rev;
             }
+        }
+        if matches!(op, SceneOp::Format { .. }) {
+            self.shape_text.end_step();
         }
         self.sent.push(next_rev, op);
         if let Some(detail) = self.active_detail.as_mut() {
@@ -435,6 +470,7 @@ impl Shara2e7EditorState {
     /// The editing tools could not load.
     pub fn on_inspect_failed(&mut self, code: WebErrorCode) {
         self.inspect_failed = Some(code);
+        self.sent.answered();
         self.in_notes = false;
         self.lock_text();
     }
@@ -918,7 +954,7 @@ fn slide_of(place: TextPlace) -> u64 {
     }
 }
 
-/// Show the moves, resizes and turns still on their way on the slide that have not yet
+/// Show the moves, resizes, turns and looks still on their way on the slide that have not yet
 /// been included in `base_rev`.
 fn show_sent(detail: &mut SlideDetail, sent: &SentEdits, base_rev: u32) {
     if sent.is_empty() {
@@ -933,6 +969,9 @@ fn show_sent(detail: &mut SlideDetail, sent: &SentEdits, base_rev: u32) {
         shape.bounds = bounds;
         if let Ok(angle) = SceneAngle::new(deg) {
             shape.angle = angle;
+        }
+        if let Some(look) = shape.look.take() {
+            shape.look = Some(sent.look_after(base_rev, target, look));
         }
     }
 }

@@ -73,6 +73,9 @@ pub trait EngineSession {
     fn describe(&self, window: Window, fonts: &FontStore) -> Result<Patch, WebErrorCode>;
     fn hit(&self, point: Point, fonts: &FontStore) -> Result<Selection, WebErrorCode>;
     fn export(&self, format: LocalFormat) -> Result<Vec<u8>, WebErrorCode>;
+    /// The file [`Self::export`] made in `format` goes to the user, who has agreed to
+    /// what it lost. [`Self::scene_losses`] tells only what is new after that.
+    fn exported(&mut self, _format: LocalFormat) {}
     /// Drop the document and every buffer derived from it.
     fn close(&mut self);
 
@@ -188,7 +191,11 @@ pub trait EngineSession {
         Err(WebErrorCode::Unsupported)
     }
 
-    /// What the opened file has that a save as it is now leaves out, one a line.
+    /// What the opened file has that a save as it is now leaves out, one a line. Empty
+    /// when there is nothing new to ask about. For a diagram that is what the last saved
+    /// file was without already. A deck never forgets what an edit lost once it was saved
+    /// that way, not even when a later file had it again: that is the rule of the engine,
+    /// on the desktop too (Shara2e7 #210).
     fn scene_losses(&self, _rtl: bool) -> Result<String, WebErrorCode> {
         Ok(String::new())
     }
@@ -559,6 +566,7 @@ impl<E: EngineSession> Dispatcher<E> {
                     return Err(WebErrorCode::Limit);
                 }
                 let len = u32::try_from(bytes.len()).map_err(|_| WebErrorCode::Limit)?;
+                self.document.exported(format);
                 Ok((Reply::Bytes { len }, Payload::Bytes(bytes)))
             }),
             // Signal cooperative cancellation for any superseded render or search work.

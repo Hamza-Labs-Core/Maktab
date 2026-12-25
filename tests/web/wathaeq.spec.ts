@@ -8,7 +8,9 @@
  * Chromium, Firefox and WebKit.
  */
 
+import { memoryProbe, workerMemory } from "./jadawel-kit.ts";
 import { checkSave } from "./save-matrix.ts";
+import { holdWorker, pressStep, stepButtonsNameTheirKeys, watchStepKeys } from "./scene-kit.ts";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { once } from "node:events";
@@ -27,6 +29,7 @@ import {
   stagedDocument,
   stagedLauncher,
 } from "./measure-transfer.ts";
+import { neverEmpty, watchFrames } from "./frames.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -442,6 +445,30 @@ function make600PagePdf(): Buffer {
   return makeFlatePdf(pages, [], "", "/MediaBox [0 0 612 792]");
 }
 
+/**
+ * Pages with a picture that is too large, and one of 7.5 MiB that every copy of a page
+ * without the first has to carry. The file has each picture once.
+ */
+function makeTooLargePicturesPdf(pages: number): Buffer {
+  const side = 2800;
+  const image = (size: number, data: Buffer) => Buffer.concat([
+    Buffer.from(
+      `<< /Type /XObject /Subtype /Image /Width ${size} /Height ${size} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length ${data.length} >>\nstream\n`,
+      "latin1",
+    ),
+    data,
+    Buffer.from("\nendstream", "latin1"),
+  ]);
+  const page: FlatePageSpec = {
+    extraResources: "/XObject << /Im0 900 0 R /Im1 901 0 R >>",
+    content: "0.9 0.1 0.1 rg 0 0 612 792 re f q 100 0 0 100 0 692 cm /Im0 Do Q q 1 0 0 1 300 300 cm /Im1 Do Q",
+  };
+  return makeFlatePdf(Array(pages).fill(page), [
+    [900, image(60_000, Buffer.from("1234"))],
+    [901, image(side, Buffer.alloc(side * side, 0x55))],
+  ]);
+}
+
 const arabicRotatedPdf = makeArabicRotated12PagePdf();
 const partialPdf = makePartialPdf();
 const signedPdf = makeSignedObjStmPdf();
@@ -449,7 +476,12 @@ const colorPagesPdf = makeColorPagesPdf();
 const sixHundredPagePdf = make600PagePdf();
 
 async function serve(t: TestContext) {
-  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const state = {
+    served: [] as Array<{ path: string; bytes: number }>,
+    traps: [] as number[],
+    /** Lets `workerMemory` see the memory of the workers that start from now on. */
+    memory: false,
+  };
   const server = createServer(async (req, res) => {
     const path = req.url!;
     let injected = false;
@@ -462,6 +494,10 @@ async function serve(t: TestContext) {
             injected = true;
             const after = String(state.traps.shift());
             raw = Buffer.concat([raw, Buffer.from("\n" + trapSource.replace('"__TRAP_AFTER__"', after))]);
+          }
+          if (asset === manifest.workers.wathaeq && state.memory) {
+            injected = true;
+            raw = Buffer.concat([Buffer.from(memoryProbe), raw]);
           }
           if (asset.endsWith(".woff2") || asset.endsWith(".bin")) return new Response(raw);
           return new Response(gzipSync(raw, { level: 9 }), { headers: { "content-encoding": "gzip" } });
@@ -570,6 +606,7 @@ for (const engine of [chromium, firefox, webkit]) {
       return { width: canvas.width, mark: y(".pdf-highlight"), link: y(".pdf-link-safe") };
     });
     const initial = await geometry();
+    await watchFrames(page, 0);
     await page.locator("#pdfZoomIn").click();
     await page.locator('#engineCanvas[width="765"]').waitFor();
     const zoom = await geometry();
@@ -579,11 +616,89 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfZoomIn").click();
     await page.locator("#pdfZoomIn").click();
     await page.locator('#engineCanvas[height="1280"]').waitFor();
+    await neverEmpty(page, "the page at another zoom");
     const before = await geometry();
     await page.locator("#pdfViewport").press("ArrowDown");
     const after = await geometry();
     for (const key of ["mark", "link"] as const)
       assert.ok(Math.abs(before[key] - after[key] - 256) < 2, key);
+  });
+
+  test(name + " a page that cannot be shown is empty and says so, in place of the page before it", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    // The worker has no such page, however often it is asked: every request for a part of
+    // another page than the first gets a page number that does not exist. Previews are left
+    // alone. A request ends with whether it is for a preview, and after the envelope (34
+    // bytes) come the kinds of request (13: PDF, 4: a part of a page) and the page.
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage;
+      let first: string | undefined;
+      Worker.prototype.postMessage = function (this: Worker, ...args: any[]) {
+        const header = args[0]?.header;
+        if (header instanceof ArrayBuffer) {
+          const bytes = new Uint8Array(header);
+          if (bytes[34] === 13 && bytes[35] === 4 && bytes.at(-1) === 0) {
+            const slot = bytes.subarray(36, 52);
+            first ??= slot.join();
+            // Later only one part of the page is refused, each time it is asked for.
+            const kept = window as any;
+            const part = bytes.subarray(52).join();
+            if (kept.onePart && slot.join() !== first) kept.part ??= part;
+            if (slot.join() !== first && (!kept.onePart || kept.part === part)) {
+              slot.fill(255);
+              (window as any).refused = ((window as any).refused ?? 0) + 1;
+            }
+          }
+        }
+        return (post as any).apply(this, args);
+      } as typeof post;
+    });
+    await openPdf(page, "color-pages.pdf", colorPagesPdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="6"]:not([data-pdf-tiles="0"])').waitFor();
+    const red = () => page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      return [...canvas.getContext("2d")!.getImageData(120, 120, 1, 1).data];
+    });
+    await page.waitForFunction(() =>
+      document.querySelector<HTMLCanvasElement>("#engineCanvas")!.getContext("2d")!.getImageData(120, 120, 1, 1).data[0]! > 200);
+    const banner = page.locator("#pdfPageFailedBanner");
+    assert.equal(await banner.count(), 0);
+
+    await page.locator("#pdfNextPage").click();
+    await page.locator('#wathaeqViewer[data-pdf-page="2"]').waitFor();
+    await banner.waitFor();
+    assert.ok(await page.evaluate(() => (window as any).refused) > 0);
+    assert.match(await banner.innerText(), /This page can't be shown here/);
+    assert.deepEqual(await red(), [0, 0, 0, 0], "nothing of page 1 is left");
+    await setLang(page, "ar");
+    assert.match(await banner.innerText(), /تعذّر عرض هذه الصفحة هنا/);
+
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-page-select').click();
+    await page.locator('#wathaeqViewer[data-pdf-page="1"]').waitFor();
+    await banner.waitFor({ state: "detached" });
+    const [r, , , a] = await red();
+    assert.ok(r! > 200 && a! > 200, "page 1 is back");
+
+    // A page of which one part cannot be shown says that, and shows the rest.
+    await page.evaluate(() => { (window as any).onePart = true; });
+    await page.locator("#pdfNextPage").click();
+    await page.locator('#wathaeqViewer[data-pdf-page="2"]').waitFor();
+    await banner.waitFor();
+    assert.match(await banner.innerText(), /تعذّر عرض أجزاء من هذه الصفحة/);
+    await setLang(page, "en");
+    assert.match(await banner.innerText(), /Parts of this page can't be shown here/);
+    const covered = await page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+      let pixels = 0;
+      for (let p = 3; p < data.length; p += 4) pixels += data[p]! > 0 ? 1 : 0;
+      return pixels / (canvas.width * canvas.height);
+    });
+    assert.ok(covered > 0.05 && covered < 0.95, `${covered} of the page is there`);
+    assert.deepEqual(errors, []);
   });
 
   test(name + " Wathaeq viewer: Arabic IME search, RTL axes, page jump, organizer, save/reopen and RGBA fallback", async t => {
@@ -893,6 +1008,70 @@ for (const engine of [chromium, firefox, webkit]) {
     assertPdfTelemetryRedacted(log);
   });
 
+  test(name + " Wathaeq: many pictures that are too large stay within the worker's memory, and the page says so", async t => {
+    const MIB = 1024 * 1024;
+    const { state, origin } = await serve(t);
+    state.memory = true;
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin, false);
+    await openPdf(page, "too-large.pdf", makeTooLargePicturesPdf(40));
+    await page.locator('#wathaeqViewer[data-pdf-pages="40"]:not([data-pdf-tiles="0"])').waitFor();
+    const paperIs = (red: boolean) => page.waitForFunction(red => {
+      const c = document.querySelector("#engineCanvas") as HTMLCanvasElement | null;
+      if (!c || c.width < 150 || c.height < 150) return false;
+      const d = c.getContext("2d")?.getImageData(120, 120, 1, 1).data;
+      return !!d && d[3] > 200 && d[0] > 200 && (red ? d[1] < 60 : d[1] > 240 && d[2] > 240);
+    }, red);
+    await paperIs(true);
+    // The previews next to these pages are all forty.
+    for (const number of ["1", "10", "19", "28", "37"]) {
+      await page.locator("#pdfPageInput").fill(number);
+      await page.locator("#pdfPageInput").press("Enter");
+      await page.locator(`#wathaeqViewer[data-pdf-page="${number}"]`).waitFor();
+      await page.waitForFunction(() => {
+        const all = [...document.querySelectorAll<HTMLCanvasElement>("#pdfOrganizerList .pdf-thumbnail")];
+        return all.length === 9 && all.every(c =>
+          c.width > 20 && c.height > 20 && c.getContext("2d")!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 200);
+      });
+    }
+    // No room for a copy of this one: it is empty, and the banner says why.
+    await paperIs(false);
+    const banner = page.locator("#pdfPartialBanner");
+    assert.match(await banner.innerText(), /pictures that are too large are grey, or their page stays empty/);
+    await setLang(page, "ar");
+    assert.match(await banner.innerText(), /الصور الأكبر من الحد تظهر رمادية، أو تبقى صفحتها فارغة/);
+    const memory = await workerMemory(page);
+    t.diagnostic(`worker ${(memory / MIB).toFixed(1)} MiB`);
+    // With the 256 MiB for copies that the desktop has, the copies alone would take 250.
+    assert.ok(memory < 256 * MIB, `the worker took ${memory} bytes`);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Wathaeq: Ctrl+S right after a page is turned waits for it, and the file has it", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, external, errors } = await openApp(browser, origin, false);
+    await openPdf(page, "arabic-rotated.pdf", arabicRotatedPdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="12"]:not([data-pdf-tiles="0"])').waitFor();
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] summary').click();
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const release = await holdWorker(page);
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-rotate-cw').click();
+    await page.locator("#btnSaveTop:disabled").waitFor();
+    await page.keyboard.press("Control+s");
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 0, "the page is not turned yet");
+    const [file] = await Promise.all([page.waitForEvent("download"), release()]);
+    const saved = readFileSync(await file.path());
+    assert.ok(saved.length > arabicRotatedPdf.length, "the turned page is in the file");
+    assert.match(saved.subarray(arabicRotatedPdf.length).toString("latin1"), /\/Rotate\s+180/);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
+  });
+
   test(name + " Wathaeq worker-crash recovery replays slot order and restores active page by slot", async t => {
     const { state, origin } = await serve(t);
     const browser = await engine.launch();
@@ -931,6 +1110,89 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assertPdfTelemetryRedacted(log);
+  });
+
+  test(name + " Ctrl+Z and Ctrl+Y undo and redo in a PDF from every place but a field that is typed in, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await openPdf(page, "color-pages.pdf", colorPagesPdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="6"]:not([data-pdf-tiles="0"])').waitFor();
+    await watchStepKeys(page);
+    await stepButtonsNameTheirKeys(page, "pdfUndo", "pdfRedo", "pageAreaPdf");
+    const turned = (deg: number) => page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="0"][data-rotation="${deg}"]`).waitFor();
+    await turned(0);
+    const row = page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"]');
+    await row.locator("summary").click();
+    await row.locator(".pdf-rotate-cw").click();
+    await turned(90);
+    // Right after the turn, wherever that left the focus.
+    await pressStep(page, "Control+z");
+    await turned(0);
+    // The last step is taken back with the button, which turns itself off. The keys work on.
+    await pressStep(page, "Control+y");
+    await turned(90);
+    await page.locator("#pdfUndo:enabled").focus();
+    await page.keyboard.press("Enter");
+    await turned(0);
+    await page.locator("#pdfViewport:focus").waitFor();
+    await pressStep(page, "Control+Shift+z");
+    await turned(90);
+    for (const place of ["#pdfViewport", "#pdfOrganizer", "#pdfZoomIn"]) {
+      for (const [undo, redo] of [["Control+z", "Control+y"], ["Meta+z", "Meta+Shift+z"], ["ئ", "غ"]] as const) {
+        await page.locator(place).focus();
+        await pressStep(page, undo);
+        await turned(0);
+        await pressStep(page, redo);
+        await turned(90);
+      }
+    }
+    // Cmd+Y is the browser's own on a Mac, also in the list of pages.
+    await page.locator("#pdfOrganizer").focus();
+    await pressStep(page, "Control+z");
+    await turned(0);
+    await pressStep(page, "Meta+y", false);
+    await page.waitForTimeout(300);
+    await turned(0);
+    await pressStep(page, "Control+y");
+    await turned(90);
+    // Save is off while an edit is on its way. It is not the editor's, so the page does not
+    // take the focus from it.
+    await page.locator("#btnSaveTop:enabled").focus();
+    await pressStep(page, "Control+z");
+    await turned(0);
+    await page.locator("#btnSaveTop:enabled").waitFor();
+    assert.notEqual(await page.evaluate(() => document.activeElement?.id), "pdfViewport");
+    await page.locator("#pdfZoomIn").focus();
+    await pressStep(page, "Control+y");
+    await turned(90);
+    // Quick presses all count, by the keys and with the button.
+    for (const deg of [180, 270]) {
+      await row.locator("summary").click();
+      await row.locator(".pdf-rotate-cw").click();
+      await turned(deg);
+    }
+    let release = await holdWorker(page);
+    for (let i = 0; i < 3; i++) await pressStep(page, "Control+z");
+    await release();
+    await turned(0);
+    release = await holdWorker(page);
+    for (let i = 0; i < 3; i++) await pressStep(page, "Control+y");
+    await release();
+    await turned(270);
+    release = await holdWorker(page);
+    for (let i = 0; i < 2; i++) await page.locator("#pdfUndo").click();
+    await release();
+    await turned(90);
+    for (const field of ["#pdfSearchInput", "#pdfPageInput"]) {
+      await page.locator(field).focus();
+      await page.keyboard.type("1");
+      await pressStep(page, "Control+z", false);
+      await page.waitForTimeout(300);
+      await turned(90);
+    }
+    assert.deepEqual(errors, []);
   });
 
   test(name + " Wathaeq page 5 zoom/rotate canvas pixels, real tile cache hits, and 600-page organizer/jump", async t => {

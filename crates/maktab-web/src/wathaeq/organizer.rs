@@ -99,30 +99,17 @@ pub fn redo_edit(can_redo: bool) -> Option<PdfEdit> {
 
 /// Translate keyboard events inside the organizer for any page index `0..total_pages`
 /// (including pages beyond the initial summary window). Suppresses shortcuts during IME.
-#[allow(clippy::too_many_arguments)]
+/// The keys of Undo and Redo are the window's, as everywhere: see [`crate::commands::step_key`].
 pub fn handle_organizer_key_at(
     key: &str,
     alt: bool,
     ctrl_or_meta: bool,
-    shift: bool,
     is_composing: bool,
     active: PageSlotId,
     active_index: usize,
     total_pages: usize,
-    can_undo: bool,
-    can_redo: bool,
 ) -> Option<OrganizerIntent> {
     if is_composing || active_index >= total_pages {
-        return None;
-    }
-    if ctrl_or_meta && !alt {
-        let lower = key.to_ascii_lowercase();
-        if lower == "z" && !shift {
-            return undo_edit(can_undo).map(OrganizerIntent::Edit);
-        }
-        if (lower == "z" && shift) || lower == "y" {
-            return redo_edit(can_redo).map(OrganizerIntent::Edit);
-        }
         return None;
     }
     if alt && !ctrl_or_meta {
@@ -150,29 +137,22 @@ pub fn handle_organizer_key_at(
 
 /// Translate keyboard events inside the organizer into equivalent [`OrganizerIntent`]s.
 /// Suppresses all organizer shortcuts during IME composition.
-#[allow(clippy::too_many_arguments)]
 pub fn handle_organizer_key(
     key: &str,
     alt: bool,
     ctrl_or_meta: bool,
-    shift: bool,
     is_composing: bool,
     pages: &[PageSummary],
     active: PageSlotId,
-    can_undo: bool,
-    can_redo: bool,
 ) -> Option<OrganizerIntent> {
     let active_index = pages.iter().position(|p| p.slot == active)?;
     handle_organizer_key_at(
         key,
         alt,
         ctrl_or_meta,
-        shift,
         is_composing,
         active,
         active_index,
         pages.len(),
-        can_undo,
-        can_redo,
     )
 }

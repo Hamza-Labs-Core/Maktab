@@ -10,7 +10,8 @@ use maktab_protocol::web::pack::{
 };
 use maktab_protocol::web::patch::PatchStatus;
 use maktab_protocol::web::{WebEngine, WebErrorCode};
-use maktab_wasm::fonts::{decompress_bounded, sha256, FontStore};
+use maktab_wasm::fonts::{decompress_bounded, sha256, EngineFace, FontStore};
+use maktab_wasm::slant::slanted;
 use support::{
     arabic_font, base_pack, brotli, face, latin_font, pack, seal, symbols_pack, Harness,
 };
@@ -828,13 +829,15 @@ fn worker_sources_respect_the_platform_guardrails() {
         root.join("src").join("nosos.rs"),
         root.join("src").join("nosos").join("caret.rs"),
     ];
-    // The Rosoom worker's sources: the session, and the reader that shows what fits
-    // of a diagram too large to read whole. Both build only with the rosoom feature.
+    // The Rosoom worker's sources: the session, the reader that shows what fits of a
+    // diagram too large to read whole, and the looks. They build only with the rosoom
+    // feature.
     let rosoom_files = [
         root.join("src").join("rosoom.rs"),
         root.join("src").join("rosoom_fit.rs"),
+        root.join("src").join("rosoom_look.rs"),
     ];
-    let shara2e7_file = root.join("src").join("shara2e7.rs");
+    let shara2e7_dir = root.join("src").join("shara2e7");
     for (path, text) in &source_files {
         for needle in always_forbidden {
             if needle == "jadawel-core" && path.starts_with(&jadawel_dir) {
@@ -922,7 +925,7 @@ fn worker_sources_respect_the_platform_guardrails() {
                 );
             }
         }
-        if path != &shara2e7_file {
+        if !path.starts_with(&shara2e7_dir) {
             for engine_crate in [
                 "shara2e7-core",
                 "shara2e7_core",
@@ -952,6 +955,90 @@ fn worker_sources_respect_the_platform_guardrails() {
             );
         }
     }
+}
+
+/// The letters lean, and everything else of the font is as it was.
+#[test]
+fn italic_letters_are_made_from_the_upright_ones() {
+    let be16 = |data: &[u8], at: usize| u16::from_be_bytes([data[at], data[at + 1]]);
+    let be32 = |data: &[u8], at: usize| {
+        u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize
+    };
+    let table = |font: &[u8], tag: &[u8; 4]| {
+        let record = (0..usize::from(be16(font, 4)))
+            .map(|i| 12 + i * 16)
+            .find(|at| &font[*at..at + 4] == tag)
+            .expect("the table");
+        let start = be32(font, record + 8);
+        font[start..start + be32(font, record + 12)].to_vec()
+    };
+    let upright = support::drawn_latin_font();
+    let italic = slanted(&upright).expect("an italic font");
+    assert_eq!(table(&italic, b"cmap"), table(&upright, b"cmap"));
+    let glyphs = usize::from(be16(&table(&upright, b"maxp"), 4));
+    assert_eq!(usize::from(be16(&table(&italic, b"maxp"), 4)), glyphs * 2);
+    let widths = table(&upright, b"hmtx");
+    assert_eq!(table(&italic, b"hmtx")[..widths.len()], widths);
+
+    let (loca, glyf) = (table(&italic, b"loca"), table(&italic, b"glyf"));
+    assert_eq!(loca.len(), (glyphs * 2 + 1) * 4);
+    assert_eq!(be32(&loca, glyphs * 2 * 4), glyf.len());
+    let letter = |glyph: usize| &glyf[be32(&loca, glyph * 4)..be32(&loca, glyph * 4 + 4)];
+    // Glyph 1 is the space, glyph 2 the first box: 100 to 400 wide and 700 high.
+    assert!(letter(1).is_empty());
+    let numbers: Vec<_> = letter(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_be_bytes(*pair))
+        .collect();
+    let part = glyphs as i16 + 2;
+    let lean = 3483;
+    assert_eq!(
+        numbers,
+        [
+            -1,
+            100,
+            0,
+            549,
+            700,
+            0x82,
+            part,
+            0,
+            1 << 14,
+            0,
+            lean,
+            1 << 14
+        ]
+    );
+    let old = (table(&upright, b"loca"), table(&upright, b"glyf"));
+    let old = &old.1[usize::from(be16(&old.0, 4)) * 2..usize::from(be16(&old.0, 6)) * 2];
+    assert_eq!(letter(glyphs + 2), old);
+
+    // A letter made of others is made of the upright ones, which moved.
+    let twice = slanted(&italic).expect("the composites again");
+    let (loca, glyf) = (table(&twice, b"loca"), table(&twice, b"glyf"));
+    let start = be32(&loca, (glyphs * 2 + 2) * 4);
+    assert_eq!(usize::from(be16(&glyf, start + 12)), glyphs * 3 + 2);
+
+    // Without outlines, or cut short, there is none.
+    assert!(slanted(&latin_font()).is_none());
+    for len in 0..upright.len() {
+        slanted(&upright[..len]);
+    }
+
+    let mut store = FontStore::new();
+    let base = support::drawn_base_pack();
+    store.install(&base.key, &base.compressed).unwrap();
+    let faces = store.engine_faces();
+    for family in [FaceFamily::Carlito, FaceFamily::LiberationSans] {
+        let made: Vec<_> = faces.iter().filter(|face| face.family == family).collect();
+        assert_eq!(made.len(), 2, "{family:?}");
+        assert_eq!(made[0].data, upright);
+        assert!(made[1].italic && made[1].data == italic);
+    }
+    let leans = |face: &&EngineFace<'_>| face.italic && face.family == FaceFamily::NotoNaskhArabic;
+    assert_eq!(faces.iter().filter(leans).count(), 0);
 }
 
 /// The Arabic font has every weight in one file, so bold Arabic costs no download. A pack

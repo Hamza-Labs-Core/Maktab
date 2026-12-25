@@ -14,9 +14,9 @@ use maktab_kit::caret::{self as rules, outer, step, step_word, toward, word_besi
 use maktab_protocol::web::caret::MAX_SELECTION_RECTS;
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Motion, Point, Trail, Unit,
+    MAX_CARET_TEXT_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
-use maktab_protocol::web::text::MAX_WINDOW_TEXT_BYTES;
 use maktab_protocol::web::WebErrorCode;
 use nosos_core::{Block, BodyLine, Document, DocumentLayout, Paragraph, Rect, TextLine};
 use std::borrow::Cow;
@@ -882,7 +882,9 @@ impl Drawn<'_> {
         page: u32,
     ) -> Option<Chosen> {
         let (anchor, focus) = selection;
-        let now = self.stand(&focus)?;
+        let Some(now) = self.stand(&focus) else {
+            return self.leave(&focus, motion);
+        };
         let chosen = anchor.key() != focus.key();
         let finish = |spot: Spot<Row>, trail: Trail| {
             let focus = self.place(spot)?;
@@ -995,23 +997,9 @@ impl Drawn<'_> {
             Motion::Start => finish(self.edge(self.end_row(false)?, false), still),
             Motion::End => finish(self.edge(self.end_row(true)?, true), still),
             Motion::NextCell | Motion::PreviousCell => {
-                let (row, col, _) = focus.cell?;
-                let rows = self.rows_of(focus.block);
-                let cells = rows.filter_map(|(src, at)| {
-                    let cell = src.cell?;
-                    let start = self.line(&src).line.range.start;
-                    Some(((cell.0, cell.1), (cell.2, start), at))
-                });
-                let next = if motion == Motion::NextCell {
-                    cells
-                        .filter(|(cell, ..)| *cell > (row, col))
-                        .min_by_key(|(cell, place, _)| (*cell, *place))
-                } else {
-                    let before = cells.filter(|(cell, ..)| *cell < (row, col));
-                    before.min_by_key(|(cell, place, _)| (std::cmp::Reverse(*cell), *place))
-                };
-                match next {
-                    Some((_, _, at)) => {
+                focus.cell?;
+                match self.cell_beside(&focus, motion == Motion::NextCell) {
+                    Some(at) => {
                         let focus = self.place(self.edge(at, false))?;
                         Some(Chosen::at(focus))
                     }
@@ -1023,6 +1011,79 @@ impl Drawn<'_> {
                 }
             }
         }
+    }
+
+    /// The first row of the next cell with text that is drawn, or of the one before.
+    fn cell_beside(&self, from: &Place, next: bool) -> Option<Row> {
+        let (row, col, _) = from.cell?;
+        let cells = self.rows_of(from.block).filter_map(|(src, at)| {
+            let cell = src.cell?;
+            let start = self.line(&src).line.range.start;
+            Some(((cell.0, cell.1), (cell.2, start), at))
+        });
+        let beside = if next {
+            cells
+                .filter(|(cell, ..)| *cell > (row, col))
+                .min_by_key(|(cell, place, _)| (*cell, *place))
+        } else {
+            let before = cells.filter(|(cell, ..)| *cell < (row, col));
+            before.min_by_key(|(cell, place, _)| (std::cmp::Reverse(*cell), *place))
+        };
+        beside.map(|(_, _, at)| at)
+    }
+
+    /// From a paragraph that could not be laid out: to the start of the text after it, or
+    /// the end of the text before it. Tab goes to the next cell, as from any other text. From
+    /// the last one it finds only other text of the same cell, which tells that it is the last.
+    fn leave(&self, from: &Place, motion: Motion) -> Option<Chosen> {
+        let paragraph = paragraph_at(self.doc, from.block, from.cell)?;
+        let rtl = paragraph_rtl(paragraph, &paragraph_text(paragraph));
+        let on = match motion {
+            Motion::Left | Motion::WordLeft | Motion::LineLeft => rtl,
+            Motion::Right | Motion::WordRight | Motion::LineRight => !rtl,
+            Motion::WordOn
+            | Motion::Down
+            | Motion::PageDown
+            | Motion::LineEnd
+            | Motion::End
+            | Motion::NextCell => true,
+            Motion::WordBack
+            | Motion::Up
+            | Motion::PageUp
+            | Motion::LineStart
+            | Motion::Start
+            | Motion::PreviousCell => false,
+        };
+        let tab = matches!(motion, Motion::NextCell | Motion::PreviousCell);
+        let next = tab.then(|| self.cell_beside(from, on)).flatten();
+        if let Some(row) = next {
+            return Some(Chosen::at(self.place(self.edge(row, false))?));
+        }
+        let here = (from.block, from.cell);
+        let own = Within::of(from);
+        let beside = |on: bool| {
+            let pages = 0..self.layout.pages().len();
+            let rows = pages.flat_map(|page| {
+                let lines = self.layout.page_lines(page).iter().enumerate();
+                lines.map(move |(line, src)| (src, (page, line)))
+            });
+            let rows = rows
+                .filter(|(src, _)| self.within.takes(src) && (!tab || own.takes(src)))
+                .map(|(src, row)| {
+                    let start = self.line(src).line.range.start;
+                    ((src.block, in_cell(src)), start, row)
+                });
+            if on {
+                rows.filter(|(at, ..)| *at > here).min()
+            } else {
+                rows.filter(|(at, ..)| *at < here).max()
+            }
+        };
+        let (row, after) = match beside(on) {
+            Some((.., row)) => (row, on),
+            None => (beside(!on)?.2, !on),
+        };
+        Some(Chosen::at(self.place(self.edge(row, !after))?))
     }
 
     /// The rules do not know where the mark of an item without text ends.
@@ -1171,12 +1232,20 @@ impl Open {
         let paragraph =
             paragraph_at(self.doc(), focus.block, focus.cell).ok_or(WebErrorCode::Conflict)?;
         let text = paragraph_text(paragraph);
-        if text.len() > MAX_WINDOW_TEXT_BYTES {
+        if text.len() > MAX_CARET_TEXT_BYTES {
             // Too long to edit. It is still read and painted.
             return Err(WebErrorCode::Limit);
         }
-        let spot = drawn.stand(focus).ok_or(WebErrorCode::Conflict)?;
-        let caret = drawn.caret(spot).ok_or(WebErrorCode::Conflict)?;
+        // The paragraph is there, but could not be laid out. That is not the same as one that
+        // is gone, for which the shell looks for another place.
+        let spot = drawn.stand(focus).ok_or(WebErrorCode::Limit)?;
+        let caret = drawn.caret(spot).ok_or(WebErrorCode::Limit)?;
+        // Nor may it stand on the last line there is, when the text goes on to this place in
+        // lines that are not laid out: what is typed would not be seen.
+        let row = drawn.source(spot.row).ok_or(WebErrorCode::Limit)?;
+        if letters_between(&text, drawn.line(&row).line.range.end, focus.byte) {
+            return Err(WebErrorCode::Limit);
+        }
         let (from, to) = if anchor.key() <= focus.key() {
             (anchor, focus)
         } else {
@@ -1211,6 +1280,15 @@ impl Open {
             rects: drawn.rects(from, to, band),
         })
     }
+}
+
+/// Whether there are letters from the end of a line to a place behind it. Only a break, spaces
+/// or a picture that floats can be there when the line is the one the place belongs to.
+fn letters_between(text: &str, end: usize, place: usize) -> bool {
+    let between = text.get(end..place).unwrap_or_default();
+    between
+        .chars()
+        .any(|c| !c.is_whitespace() && !c.is_control() && c != '\u{fffc}')
 }
 
 /// The formatting that all of the selected text has.
@@ -1483,5 +1561,24 @@ impl Open {
                 page += 1;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::letters_between;
+
+    #[test]
+    fn a_line_is_the_one_of_a_place_when_no_letters_are_between() {
+        let text = "one \u{fffc}\u{c}two";
+        for (end, place, letters) in [
+            (3, 3, false),
+            (3, 8, false),
+            (3, 9, true),
+            (8, 11, true),
+            (11, 3, false),
+        ] {
+            assert_eq!(letters_between(text, end, place), letters, "{end} {place}");
+        }
     }
 }

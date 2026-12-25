@@ -8,10 +8,13 @@
 //! exports supported changes via `write_pptx_bytes` while preserving original bytes on
 //! no-op exports.
 
+mod look;
+
 use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
+use look::{format_shape, hash_look, look_of, Fills};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -34,7 +37,7 @@ use shara2e7_core::write::write_pptx_bytes;
 use shara2e7_core::{preset_geometry, Box2, Deck};
 use shara2e7_render::{render_cancellable, thumbnail, FontRegistry};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 const DEFAULT_THUMB_EDGE: u32 = 192;
 const IMPORT_RASTER_EDGE: u32 = 1280;
@@ -69,6 +72,9 @@ pub struct Shara2e7Session {
     typing: Option<Typing>,
     /// The text the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
+    /// The slide that was too much work in the size it is shown in.
+    smaller: Option<Smaller>,
+    fills: Mutex<Fills>,
     clock: fn() -> u64,
     cancel: Arc<AtomicBool>,
 }
@@ -138,6 +144,72 @@ fn map_shara2e7_err(err: &impl core::fmt::Display) -> WebErrorCode {
     } else {
         WebErrorCode::Unsupported
     }
+}
+
+/// How long nobody changed a slide before it is tried in its full size again.
+const FULL_SIZE_PAUSE_MS: u64 = 5_000;
+
+/// The size a slide could be drawn in, when the one asked for was too much work.
+#[derive(Clone, Copy)]
+struct Smaller {
+    slide: u64,
+    asked: u32,
+    edge: u32,
+    /// How much was on the slide then.
+    items: usize,
+    /// When it was last drawn.
+    at: u64,
+}
+
+impl Smaller {
+    /// The full size would be refused again, and finding that out can cost a whole drawing.
+    fn still_holds(&self, slide: u64, asked: u32, items: usize, now: u64) -> bool {
+        self.slide == slide
+            && self.asked <= asked
+            && self.items.abs_diff(items) <= self.items / 10
+            && now.saturating_sub(self.at) < FULL_SIZE_PAUSE_MS
+    }
+}
+
+/// Draw at `edge`. The engine refuses a picture that is too much work, and the work grows with
+/// the size: a very full slide is then drawn smaller, as softer is better than not at all.
+/// Tells the size of the last try too.
+fn draw_within_limit<T>(
+    edge: u32,
+    mut draw: impl FnMut(u32) -> Result<T, WebErrorCode>,
+) -> (u32, Result<T, WebErrorCode>) {
+    let mut last = (edge, draw(edge));
+    for smaller in [1280, 960] {
+        if smaller < edge && matches!(last.1, Err(WebErrorCode::Limit)) {
+            last = (smaller, draw(smaller));
+        }
+    }
+    last
+}
+
+/// Draw a slide at `edge`, or right away in the smaller size that worked a moment ago.
+fn draw_known<T>(
+    smaller: &mut Option<Smaller>,
+    clock: fn() -> u64,
+    (slide, edge, items): (u64, u32, usize),
+    is_thumb: bool,
+    draw: impl FnMut(u32) -> Result<T, WebErrorCode>,
+) -> Result<T, WebErrorCode> {
+    if is_thumb {
+        return draw_within_limit(edge, draw).1;
+    }
+    let known = smaller.filter(|old| old.still_holds(slide, edge, items, clock()));
+    let (drawn, picture) = draw_within_limit(known.map_or(edge, |old| old.edge), draw);
+    if picture.is_ok() {
+        *smaller = (drawn < edge).then(|| Smaller {
+            slide,
+            asked: edge,
+            edge: drawn,
+            items: known.map_or(items, |old| old.items),
+            at: clock(),
+        });
+    }
+    picture
 }
 
 fn text_is_rtl(text: &str) -> bool {
@@ -394,6 +466,8 @@ impl Shara2e7Session {
             registered_epoch: 0,
             typing: None,
             text_open: None,
+            smaller: None,
+            fills: Mutex::default(),
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -401,7 +475,7 @@ impl Shara2e7Session {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"shara2e7-v2");
+        buf.extend_from_slice(b"shara2e7-v3");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         match &self.doc {
@@ -439,6 +513,7 @@ impl Shara2e7Session {
                             buf.extend_from_slice(&group.to_le_bytes());
                         }
                         hash_frame(&mut buf, &el.text_frame);
+                        hash_look(&mut buf, el);
                         match &el.kind {
                             ElementKind::Shape { paragraphs, .. } => {
                                 buf.push(1);
@@ -524,6 +599,7 @@ impl Shara2e7Session {
                     .unwrap_or(0)
                     .min(session.slide_count().saturating_sub(1));
                 self.active_slide = session.slide(active_idx).map_or(0, |s| s.id);
+                self.fills = Mutex::default();
                 self.doc = Some(Shara2e7Doc::Editing {
                     session: Box::new(session),
                     flattened,
@@ -761,6 +837,14 @@ impl Shara2e7Session {
                         session
                             .set_shape_paragraphs(idx, *shape, reconciled)
                             .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*shape)
+                    }
+                    SceneOp::Format {
+                        target: SceneTarget::Shape { slide, shape },
+                        change,
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        format_shape(session, idx, *shape, change, NEW_TEXT_PT)?;
                         Some(*shape)
                     }
                     SceneOp::Type(edit) => {
@@ -1071,6 +1155,9 @@ impl Shara2e7Session {
                     .iter()
                     .position(|s| s.id == slide_id)
                     .ok_or(WebErrorCode::Conflict)?;
+                let mut fills = self.fills.lock().unwrap_or_else(PoisonError::into_inner);
+                // Without an answer only the word for a picture or a gradient is missing.
+                let _ = fills.look_up(session, idx, MAX_SUMMARY_SHAPES);
                 let slide = &session.slides()[idx];
                 if slide.notes.len() > MAX_SLIDE_NOTES_BYTES {
                     return Err(WebErrorCode::Limit);
@@ -1111,6 +1198,7 @@ impl Shara2e7Session {
                         rtl,
                         editable,
                         line: line_of(el),
+                        look: look_of(el, NEW_TEXT_PT, &fills),
                     });
                 }
                 Ok(SlideDetail {
@@ -1150,8 +1238,16 @@ impl Shara2e7Session {
                 if is_thumb && edge <= DEFAULT_THUMB_EDGE {
                     thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
                 } else {
-                    render_cancellable(&slide, edge, &move || cancel.load(Ordering::Relaxed))
-                        .map_err(|e| map_shara2e7_err(&e))
+                    draw_known(
+                        &mut self.smaller,
+                        self.clock,
+                        (slide_id, edge, slide.page.items.len()),
+                        is_thumb,
+                        |edge| {
+                            render_cancellable(&slide, edge, &|| cancel.load(Ordering::Relaxed))
+                                .map_err(|e| map_shara2e7_err(&e))
+                        },
+                    )
                 }
             }
             Shara2e7Doc::Editing { session, .. } => {
@@ -1171,8 +1267,16 @@ impl Shara2e7Session {
                 if is_thumb && edge <= DEFAULT_THUMB_EDGE {
                     thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
                 } else {
-                    render_cancellable(&slide, edge, &move || cancel.load(Ordering::Relaxed))
-                        .map_err(|e| map_shara2e7_err(&e))
+                    draw_known(
+                        &mut self.smaller,
+                        self.clock,
+                        (slide_id, edge, slide.page.items.len()),
+                        is_thumb,
+                        |edge| {
+                            render_cancellable(&slide, edge, &|| cancel.load(Ordering::Relaxed))
+                                .map_err(|e| map_shara2e7_err(&e))
+                        },
+                    )
                 }
             }
         }
@@ -1334,6 +1438,7 @@ impl EngineSession for Shara2e7Session {
         self.rev = 0;
         self.dirty = false;
         self.truncated = false;
+        self.fills = Mutex::default();
         self.doc = Some(Shara2e7Doc::Editing {
             session: Box::new(session),
             flattened: false,
@@ -1462,6 +1567,7 @@ impl EngineSession for Shara2e7Session {
 
     fn close(&mut self) {
         self.doc = None;
+        self.fills = Mutex::default();
         self.original_bytes.clear();
         self.source_digest = [0; 32];
         self.active_slide = 0;
@@ -1470,6 +1576,7 @@ impl EngineSession for Shara2e7Session {
         self.truncated = false;
         self.typing = None;
         self.text_open = None;
+        self.smaller = None;
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {
@@ -1534,6 +1641,16 @@ impl EngineSession for Shara2e7Session {
         }
         self.text_open = Some(target);
         Ok(Some(style))
+    }
+
+    fn exported(&mut self, format: LocalFormat) {
+        if self.keeps_original(format) {
+            // That file has everything.
+            return;
+        }
+        if let Some(Shara2e7Doc::Editing { session, .. }) = self.doc.as_mut() {
+            session.accept_losses();
+        }
     }
 
     fn scene_losses(&self, rtl: bool) -> Result<String, WebErrorCode> {

@@ -19,8 +19,8 @@ use crate::compositor::{
 use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
 use maktab_protocol::web::frame::{
     check_attachment, release_tag, Attachment, Caps, CaretAsk, CaretRequest, CaretView, Command,
-    CommandFamily, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit, Typed,
-    Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit,
+    Typed, Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId, PackRef};
 use maktab_protocol::web::patch::{Patch, PatchStatus, MAX_PATCH_NODES};
@@ -49,10 +49,17 @@ pub const BOOT_WATCHDOG_MS: u32 = 15_000;
 pub const OPEN_WATCHDOG_MS: u32 = 30_000;
 /// An edit, a replayed edit or one tile may take this long.
 pub const EDIT_WATCHDOG_MS: u32 = 5_000;
+/// What a long text adds to that for each kilobyte, for itself and what waits behind it, and
+/// the most it adds: a worker that is dead is still found.
+pub const EDIT_WATCHDOG_MS_PER_KB: u32 = 100;
+pub const MAX_EDIT_WATCHDOG_EXTRA_MS: u32 = 60_000;
 /// Spreadsheet recalculation watchdog (strictly above the engine's 2s internal deadline).
 pub const CALC_WATCHDOG_MS: u32 = 10_000;
 /// Edits waiting behind the one in flight.
 pub const MAX_QUEUED_EDITS: usize = 64;
+/// Edits of a document that are done one after the other without a page drawn between them,
+/// while more wait. Drawing takes most of the time, and who types fast waits for the last one.
+pub const MAX_UNDRAWN_EDITS: u32 = 16;
 /// Automatic restarts between explicit starts and retries. A worker that keeps
 /// failing after this many recoveries stops and waits for the user.
 pub const MAX_AUTO_RESTARTS: u8 = 2;
@@ -231,6 +238,8 @@ pub enum HostAction {
     },
     /// A delayed PDF tile from an older view or revision was closed and discarded.
     PdfTileDiscarded,
+    /// Every part of the page in view has ended, and at least one could not be drawn.
+    PdfPageFailed,
     /// Jadawel workbook metadata, sheet list and recalculation summary.
     SheetWorkbook(WorkbookSummary),
     /// Jadawel bounded virtual grid patch for the active viewport.
@@ -291,7 +300,16 @@ pub enum HostAction {
         thumbnail: bool,
         frame: FrameMeta,
     },
+    /// The slide on screen was drawn smaller than asked, as it was too much work. Call
+    /// [`WorkerSupervisor::sharpen_slide`] in `ms`, unless this is said again before that.
+    SharpenSlide {
+        ms: u32,
+    },
 }
+
+/// The worker tries a slide in its full size again once nobody changed it for 5 seconds. Its
+/// clock starts before the picture is here.
+const SHARPEN_MS: u32 = 5_200;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Pending {
@@ -336,8 +354,11 @@ enum Pending {
     SceneFace(FaceFamily),
     SceneBoldFace(FaceFamily),
     SceneRenderSlide(SlideRender),
-    /// Asked before the document is saved in this format.
-    SceneLosses(LocalFormat),
+    /// Asked before the document is saved in this format, named in Arabic with `rtl`.
+    SceneLosses {
+        format: LocalFormat,
+        rtl: bool,
+    },
 }
 
 /// A picture of a slide the worker is asked for.
@@ -455,6 +476,11 @@ pub struct WorkerSupervisor {
     /// The caret moved to another text or out of all: the page still has to be drawn
     /// with this last edit in it, if one was waiting.
     text_left: Option<Option<[u8; 16]>>,
+    /// Milliseconds more that every answer may take, for long texts that are not drawn yet.
+    owed: u32,
+    /// Kilobytes of the long texts this worker was given. An undo or redo can take each of
+    /// them out or in again.
+    long_texts: u32,
     /// The shell has the engine's fonts for the text being typed.
     has_faces: bool,
     /// Diagram page the worker has open. A fresh worker starts on the first one.
@@ -464,8 +490,13 @@ pub struct WorkerSupervisor {
     sorter: VecDeque<u64>,
     /// Pictures of slides that did not come, to be asked for once the worker has room.
     late: VecDeque<SlideRender>,
-    /// The slide last asked for in full size. An older one is not wanted any more.
-    shown_slide: Option<u64>,
+    /// The slide last asked for in full size, and its longer side in pixels. It is what
+    /// the canvas shows, and the only picture that is drawn there.
+    shown_slide: Option<(u64, u32)>,
+    /// The picture of it on screen is smaller than asked.
+    is_soft: bool,
+    /// The revision and the view that were asked for once more because of that.
+    sharpened: Option<(u32, u32)>,
     in_flight: Option<InFlight>,
     /// Edits the worker refused, and the ones queued behind them, which were not sent.
     refused: Vec<Op>,
@@ -473,17 +504,31 @@ pub struct WorkerSupervisor {
     /// An acknowledged edit moved blocks, and the nodes after it are still to be
     /// described again. Kept until no edit is queued behind it.
     redescribe: bool,
-    /// A save asked for while edits were still on their way to the worker. With a
-    /// language it first asks what the file would lose.
-    export_waiting: Option<(LocalFormat, Option<bool>)>,
+    /// Saves that wait for edits on their way to the worker, or for the question about an
+    /// earlier one, in the order they were asked for, one for each format. With a language
+    /// a save first asks what the file would lose.
+    export_waiting: VecDeque<(LocalFormat, Option<bool>)>,
+    /// The shell was told what a file in this format would lose, and has not said yet
+    /// whether to write it. Later saves come after it.
+    asking: Option<LocalFormat>,
+    /// Formats of the saves that ended in [`HostAction::ExportFailed`].
+    failed_saves: Vec<LocalFormat>,
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
+    /// An edit changed the sheet, and what the page asks about it is not answered yet. A
+    /// picture asked for before that would be thrown away.
+    sheet_behind: bool,
     paint_dirty: bool,
+    /// Edits done since the last page that was asked for.
+    undrawn: u32,
     /// The page shows an unfinished word of an input method.
     drafted: bool,
     pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
     pdf_in_flight: usize,
+    /// Parts of the page in view that have not ended yet, and whether one will not come.
+    pdf_page_open: usize,
+    pdf_page_lost: bool,
     recovering: bool,
     restarts_in_episode: u8,
     auto_restarts: u8,
@@ -531,6 +576,8 @@ impl WorkerSupervisor {
             scene_page: 0,
             scene_text: None,
             text_left: None,
+            owed: 0,
+            long_texts: 0,
             has_faces: false,
             worker_page: 0,
             font_epoch: 0,
@@ -538,18 +585,26 @@ impl WorkerSupervisor {
             sorter: VecDeque::new(),
             late: VecDeque::new(),
             shown_slide: None,
+            is_soft: false,
+            sharpened: None,
             in_flight: None,
             refused: Vec::new(),
             queued: VecDeque::new(),
             redescribe: false,
-            export_waiting: None,
+            export_waiting: VecDeque::new(),
+            asking: None,
+            failed_saves: Vec::new(),
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
+            sheet_behind: false,
             paint_dirty: false,
+            undrawn: 0,
             drafted: false,
             pdf_tiles: VecDeque::new(),
             pdf_in_flight: 0,
+            pdf_page_open: 0,
+            pdf_page_lost: false,
             recovering: false,
             restarts_in_episode: 0,
             auto_restarts: 0,
@@ -676,25 +731,49 @@ impl WorkerSupervisor {
             out.push(HostAction::Watch {
                 generation: self.generation,
                 request,
-                ms,
+                ms: ms.saturating_add(self.owed),
             });
         }
         Ok(request)
     }
 
+    /// This edit is sent next. The worker takes one request after the other, and lays the
+    /// text out only when it is asked for a page or a caret.
+    fn weigh(&mut self, op: &Op) {
+        let kilobytes = u32::try_from(op.command.text_bytes() / 1024).unwrap_or(u32::MAX);
+        self.long_texts = self.long_texts.saturating_add(kilobytes);
+        let kilobytes = match op.command {
+            Command::Doc(DocEdit::Undo | DocEdit::Redo) => self.long_texts,
+            _ => kilobytes,
+        };
+        let more = kilobytes.saturating_mul(EDIT_WATCHDOG_MS_PER_KB);
+        self.owed = self
+            .owed
+            .saturating_add(more)
+            .min(MAX_EDIT_WATCHDOG_EXTRA_MS);
+    }
+
     fn spawn(&mut self, out: &mut Vec<HostAction>) {
+        self.owed = 0;
+        self.long_texts = 0;
         self.generation = self.generation.wrapping_add(1).max(1);
         self.worker_page = 0;
         self.stage = Stage::Booting;
         self.pending.clear();
         self.sorter.clear();
         self.late.clear();
+        self.is_soft = false;
+        self.sharpened = None;
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.undrawn = 0;
         self.drafted = false;
+        self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
+        self.pdf_page_open = 0;
+        self.pdf_page_lost = false;
         self.caps = None;
         self.rev = 0;
         self.font_epoch = 0;
@@ -724,6 +803,9 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
+        self.lose_sent_saves(&mut out);
+        self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
+        self.asking = None;
         self.source = Some(source);
         self.journal.clear();
         self.ledger.abandon();
@@ -731,6 +813,7 @@ impl WorkerSupervisor {
         self.queued.clear();
         self.redescribe = false;
         self.drafts.clear();
+        self.shown_slide = None;
         // The first page drawn of a new document clears what an old one left.
         self.text_left = Some(None);
         self.meta = None;
@@ -892,6 +975,7 @@ impl WorkerSupervisor {
             return self.become_ready(out);
         };
         self.stage = Stage::Replaying;
+        self.weigh(&op);
         let timeout = if matches!(op.command, Command::Grid(_)) {
             CALC_WATCHDOG_MS
         } else {
@@ -996,11 +1080,8 @@ impl WorkerSupervisor {
     /// Typing on a slide or diagram stays queued and is sent again by itself: each edit
     /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
-        for pending in std::mem::take(&mut self.pending).into_values() {
-            if let Pending::Export(_) | Pending::SceneLosses(_) = pending {
-                out.push(HostAction::ExportFailed(WebErrorCode::Trap));
-            }
-        }
+        self.lose_sent_saves(out);
+        self.pending.clear();
         if let Some(edit) = self.in_flight.take() {
             self.journal.release(edit.reserved);
             self.queued.push_front(edit.op);
@@ -1013,9 +1094,13 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.undrawn = 0;
         self.drafted = false;
+        self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
+        self.pdf_page_open = 0;
+        self.pdf_page_lost = false;
         self.waiting_pack = None;
     }
 
@@ -1098,7 +1183,7 @@ impl WorkerSupervisor {
             let ms = if request == BOOT_REQUEST {
                 BOOT_WATCHDOG_MS
             } else {
-                EDIT_WATCHDOG_MS
+                EDIT_WATCHDOG_MS.saturating_add(self.owed)
             };
             out.push(HostAction::Watch {
                 generation,
@@ -1135,13 +1220,14 @@ impl WorkerSupervisor {
         }
         self.invalidate(&mut out);
         self.queued.clear();
-        self.export_waiting = None;
+        self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.stage = Stage::Idle;
         self.source = None;
         self.journal.clear();
         self.drafts.clear();
         self.meta = None;
         self.viewport = None;
+        self.shown_slide = None;
         self.recovering = false;
         self.status = EngineStatus::Starting;
         out
@@ -1275,6 +1361,7 @@ impl WorkerSupervisor {
                 return self.drop_waiting_export(out, code);
             }
         };
+        self.weigh(&op);
         let timeout = if matches!(op.command, Command::Grid(_)) {
             CALC_WATCHDOG_MS
         } else {
@@ -1299,10 +1386,11 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Send the pending drafts again, in order, after an explicit choice.
+    /// Send the pending drafts again, in order, after an explicit choice. While the new
+    /// worker still starts they wait for it: the choice is offered from the fault on.
     pub fn retry_drafts(&mut self) -> Vec<HostAction> {
         let mut out = Vec::new();
-        if self.stage == Stage::Ready {
+        if !matches!(self.stage, Stage::Idle | Stage::Failed) {
             self.queued.extend(self.drafts.drain(..));
             self.pump_edits(&mut out);
         }
@@ -1346,6 +1434,11 @@ impl WorkerSupervisor {
         self.is_idle() && self.drafts.is_empty()
     }
 
+    /// The viewport last measured, which is the size of a canvas drawn with `Draw`.
+    pub fn viewport(&self) -> Option<Viewport> {
+        self.viewport
+    }
+
     /// The visible viewport changed. Requests for older views are collapsed.
     /// Wathaeq renders strictly via bounded `PdfRequest::RenderTile` and ignores full-view paint.
     pub fn set_viewport(&mut self, viewport: Viewport) -> Vec<HostAction> {
@@ -1355,8 +1448,11 @@ impl WorkerSupervisor {
         }
         if self.viewport != Some(viewport) {
             self.viewport = Some(viewport);
-            self.view = self.view.wrapping_add(1);
-            self.schedule_paint(&mut out);
+            // A slide has its own size, and the page scales it to the room there is.
+            if self.shown_slide.is_none() {
+                self.view = self.view.wrapping_add(1);
+                self.schedule_paint(&mut out);
+            }
         }
         out
     }
@@ -1424,17 +1520,35 @@ impl WorkerSupervisor {
         out
     }
 
+    /// More of the document's text waits than the next edit has, so the page is drawn later.
+    fn hurries(&self) -> bool {
+        self.engine == WebEngine::Nosos
+            && self.queued.len() >= 2
+            && self.undrawn < MAX_UNDRAWN_EDITS
+    }
+
     fn schedule_paint(&mut self, out: &mut Vec<HostAction>) {
         if self.stage != Stage::Ready || !self.visible || self.engine == WebEngine::Wathaeq {
             return;
         }
-        let Some(viewport) = self.viewport else {
-            return;
-        };
-        if self.painting {
+        let sheet_changes =
+            self.engine == WebEngine::Jadawel && (self.sheet_behind || !self.is_idle());
+        if self.painting || sheet_changes {
             self.paint_dirty = true;
             return;
         }
+        if let Some((slide, long_edge)) = self.shown_slide {
+            let render = SlideRender {
+                slide,
+                long_edge,
+                thumbnail: false,
+                again: false,
+            };
+            return self.render_slide(out, render);
+        }
+        let Some(viewport) = self.viewport else {
+            return;
+        };
         self.paint_dirty = false;
         let cap = self.caps.map_or(MAX_SURFACE_PX, |caps| {
             caps.max_surface_px.min(MAX_SURFACE_PX)
@@ -1445,6 +1559,23 @@ impl WorkerSupervisor {
         };
         self.tiles = plan_tiles(view, cap).into();
         self.next_tile(out);
+    }
+
+    /// The worker answered something about the sheet, a view of it or something else. With
+    /// the view the edits before it get their one picture. A newer view that is asked for
+    /// already does not hold it up, or an arrow key that is held down would.
+    fn sheet_answered(&mut self, out: &mut Vec<HostAction>, view: bool) {
+        let open = |p: &Pending| match p {
+            Pending::SheetInspect => true,
+            Pending::SheetSync { .. } => !view,
+            _ => false,
+        };
+        if self.sheet_behind && self.is_idle() && !self.pending.values().any(open) {
+            self.sheet_behind = false;
+            if self.paint_dirty {
+                self.schedule_paint(out);
+            }
+        }
     }
 
     fn next_tile(&mut self, out: &mut Vec<HostAction>) {
@@ -1539,7 +1670,12 @@ impl WorkerSupervisor {
 
     /// The first half of a save: what would the file lose as it is after the last edit?
     /// Answered with [`HostAction::SceneLosses`], named in Arabic with `rtl`. Then
-    /// [`Self::export_when_idle`] writes it.
+    /// [`Self::export_when_idle`] writes it. An answer that an edit has overtaken is not
+    /// given: it is asked again after that edit, which goes into the file too.
+    ///
+    /// Until the shell writes the file, or says with [`Self::decline_save`] that it does
+    /// not, the saves asked for later wait. So every one of them ends in a file or in
+    /// [`HostAction::ExportFailed`], in the order they were asked for.
     pub fn losses_when_idle(
         &mut self,
         format: LocalFormat,
@@ -1553,15 +1689,97 @@ impl WorkerSupervisor {
         format: LocalFormat,
         ask: Option<bool>,
     ) -> Result<Vec<HostAction>, WebErrorCode> {
+        // The second half of a save the shell was asked about goes before the others.
+        let answered = ask.is_none() && self.asking == Some(format);
+        if answered || ask.is_some() {
+            self.asking = None;
+        }
         if !self.drafts.is_empty() {
             // The file would miss the edits that a fault held back.
             return Err(WebErrorCode::Conflict);
         }
-        if (self.stage == Stage::Ready || self.recovering) && !self.is_idle() {
-            self.export_waiting = Some((format, ask));
+        let asked =
+            |p: &Pending| matches!(p, Pending::SceneLosses { format: f, .. } if *f == format);
+        if ask.is_some() && self.pending.values().any(asked) {
+            // The same save again. Edits made since then are in its file too.
             return Ok(Vec::new());
         }
-        self.save(format, ask)
+        let waits = self.recovering
+            || (self.stage == Stage::Ready
+                && (!self.is_idle() || self.is_asking() || !self.export_waiting.is_empty()));
+        if !waits {
+            return self.save(format, ask);
+        }
+        self.wait_to_save(format, ask, answered);
+        let mut out = Vec::new();
+        self.send_waiting_export(&mut out);
+        Ok(out)
+    }
+
+    /// Put a save in line, or make one of it and the save in the same format that is
+    /// there already.
+    fn wait_to_save(&mut self, format: LocalFormat, ask: Option<bool>, first: bool) {
+        let same = self.export_waiting.iter().position(|save| save.0 == format);
+        let before = same.and_then(|at| self.export_waiting.remove(at));
+        let save = (format, ask.or(before.and_then(|save| save.1)));
+        let at = if first {
+            0
+        } else {
+            same.unwrap_or(self.export_waiting.len())
+        };
+        self.export_waiting.insert(at, save);
+    }
+
+    /// What a file would lose is being asked: the worker, or the user after it.
+    fn is_asking(&self) -> bool {
+        self.asking.is_some()
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::SceneLosses { .. }))
+    }
+
+    /// The user was told what the file would lose and does not want it. The saves asked
+    /// for after it go on.
+    pub fn decline_save(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        self.asking = None;
+        self.send_waiting_export(&mut out);
+        out
+    }
+
+    /// A save has not ended yet.
+    pub fn is_saving(&self) -> bool {
+        !self.export_waiting.is_empty()
+            || self.is_asking()
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Export(_)))
+    }
+
+    /// Take the formats of the saves that failed since this was last asked.
+    pub fn take_failed_saves(&mut self) -> Vec<LocalFormat> {
+        std::mem::take(&mut self.failed_saves)
+    }
+
+    fn save_failed(&mut self, out: &mut Vec<HostAction>, format: LocalFormat, code: WebErrorCode) {
+        if matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7) {
+            self.failed_saves.push(format);
+        }
+        out.push(HostAction::ExportFailed(code));
+    }
+
+    /// The worker that was to answer these saves is gone.
+    fn lose_sent_saves(&mut self, out: &mut Vec<HostAction>) {
+        let sent = |pending: &Pending| match pending {
+            Pending::Export(format) | Pending::SceneLosses { format, .. } => Some(*format),
+            _ => None,
+        };
+        let lost: Vec<_> = self.pending.values().filter_map(sent).collect();
+        for format in lost {
+            self.save_failed(out, format, WebErrorCode::Trap);
+        }
     }
 
     fn save(
@@ -1580,30 +1798,33 @@ impl WorkerSupervisor {
             &mut out,
             Request::Scene(SceneRequest::Losses { rtl }),
             None,
-            Some((Pending::SceneLosses(format), OPEN_WATCHDOG_MS)),
+            Some((Pending::SceneLosses { format, rtl }, OPEN_WATCHDOG_MS)),
         )?;
         Ok(out)
     }
 
     fn send_waiting_export(&mut self, out: &mut Vec<HostAction>) {
-        if !self.is_idle() {
+        if self.stage != Stage::Ready || !self.is_idle() {
             return;
         }
         if !self.drafts.is_empty() {
             // The file would miss the edits the last fault held back.
             return self.drop_waiting_export(out, WebErrorCode::Conflict);
         }
-        if let Some((format, ask)) = self.export_waiting.take() {
+        while !self.is_asking() {
+            let Some((format, ask)) = self.export_waiting.pop_front() else {
+                return;
+            };
             match self.save(format, ask) {
                 Ok(actions) => out.extend(actions),
-                Err(code) => out.push(HostAction::ExportFailed(code)),
+                Err(code) => self.save_failed(out, format, code),
             }
         }
     }
 
     fn drop_waiting_export(&mut self, out: &mut Vec<HostAction>, code: WebErrorCode) {
-        if self.export_waiting.take().is_some() {
-            out.push(HostAction::ExportFailed(code));
+        for (format, _) in std::mem::take(&mut self.export_waiting) {
+            self.save_failed(out, format, code);
         }
     }
 
@@ -1702,6 +1923,8 @@ impl WorkerSupervisor {
             let _ = self.send(&mut out, Request::Cancel(req_id), None, None);
         }
         self.view = self.view.wrapping_add(1);
+        self.pdf_page_open = tiles.iter().filter(|req| !req.thumbnail).count();
+        self.pdf_page_lost = false;
         self.pdf_tiles = tiles.into_iter().map(|req| (req, 0)).collect();
         self.pump_pdf_tiles(&mut out);
         out
@@ -1885,8 +2108,25 @@ impl WorkerSupervisor {
             if sent.is_ok() {
                 self.pdf_in_flight += 1;
             } else {
+                let lost = std::iter::once(&tile)
+                    .chain(self.pdf_tiles.iter().map(|(tile, _)| tile))
+                    .filter(|tile| !tile.thumbnail)
+                    .count();
                 self.pdf_tiles.clear();
+                self.pdf_parts_ended(out, lost, true);
                 break;
+            }
+        }
+    }
+
+    /// So many parts of the page in view were drawn, or will not come (`lost`). After the last
+    /// one the page is told if any is missing.
+    fn pdf_parts_ended(&mut self, out: &mut Vec<HostAction>, parts: usize, lost: bool) {
+        if self.pdf_page_open > 0 && parts > 0 {
+            self.pdf_page_open = self.pdf_page_open.saturating_sub(parts);
+            self.pdf_page_lost |= lost;
+            if self.pdf_page_open == 0 && self.pdf_page_lost {
+                out.push(HostAction::PdfPageFailed);
             }
         }
     }
@@ -1927,6 +2167,7 @@ impl WorkerSupervisor {
         let mut out = Vec::new();
         if self.scene_text != target {
             self.scene_text = target;
+            self.view = self.view.wrapping_add(1);
             let last = self.queued.back();
             let last = last.or(self.in_flight.as_ref().map(|edit| &edit.op));
             self.text_left = Some(last.map(|op| op.id));
@@ -1986,6 +2227,37 @@ impl WorkerSupervisor {
         out
     }
 
+    /// The slide on screen is shown larger or smaller now: draw it for that size. Nothing
+    /// happens when it has that size, or when no slide is shown.
+    pub fn slide_long_edge(&mut self, long_edge: u32) -> Vec<HostAction> {
+        match self.shown_slide {
+            Some((slide, old)) if old != long_edge => {
+                self.scene_render_slide(slide, long_edge, false)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The longer side `slide` was last asked for in, if it is the one on screen.
+    pub fn long_edge_of(&self, slide: u64) -> Option<u32> {
+        self.shown_slide
+            .filter(|(shown, _)| *shown == slide)
+            .map(|(_, long_edge)| long_edge)
+    }
+
+    /// Nobody changed the slide for a while. If it was drawn smaller than asked, it may fit in
+    /// its full size by now: ask for it once more, and only once until the next change.
+    pub fn sharpen_slide(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        // A picture that is on its way, or comes after an edit, says for itself how it is.
+        let rests = self.stage == Stage::Ready && self.visible && self.is_idle();
+        if self.is_soft && rests && !self.is_painting() && self.shown_slide.is_some() {
+            self.sharpened = Some((self.rev, self.view));
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
     /// Render a single Shara2e7 slide or thumbnail within the shared frame-credit budget.
     pub fn scene_render_slide(
         &mut self,
@@ -2000,14 +2272,22 @@ impl WorkerSupervisor {
             thumbnail,
             again: false,
         };
-        if !thumbnail {
-            self.shown_slide = Some(slide);
+        if !thumbnail && self.engine == WebEngine::Shara2e7 {
+            let shown = Some((slide, long_edge));
+            if self.shown_slide != shown {
+                self.shown_slide = shown;
+                self.view = self.view.wrapping_add(1);
+            } else if self.painting {
+                // The same picture is on its way. If it turns out to be outdated, it is
+                // asked for again.
+                return out;
+            }
+            self.schedule_paint(&mut out);
+            return out;
         }
         // A small picture for the list does not stand in for a larger one.
-        self.late.retain(|old| {
-            old.thumbnail != thumbnail
-                || (thumbnail && (old.slide != slide || old.long_edge > long_edge))
-        });
+        self.late
+            .retain(|old| !old.thumbnail || old.slide != slide || old.long_edge > long_edge);
         if self.stage == Stage::Ready && self.engine == WebEngine::Shara2e7 {
             if self.visible {
                 self.render_slide(&mut out, render);
@@ -2019,7 +2299,7 @@ impl WorkerSupervisor {
     }
 
     fn render_slide(&mut self, out: &mut Vec<HostAction>, render: SlideRender) {
-        let _ = self.send(
+        let sent = self.send(
             out,
             Request::Scene(SceneRequest::RenderSlide {
                 slide: render.slide,
@@ -2029,6 +2309,11 @@ impl WorkerSupervisor {
             None,
             Some((Pending::SceneRenderSlide(render), EDIT_WATCHDOG_MS)),
         );
+        if !render.thumbnail {
+            self.painting = sent.is_ok();
+            self.paint_dirty = false;
+            self.late.retain(|old| old.thumbnail);
+        }
     }
 
     /// The picture did not come, but it is still wanted: ask for it when nothing else is
@@ -2042,7 +2327,7 @@ impl WorkerSupervisor {
             .pending
             .values()
             .any(|p| matches!(p, Pending::SceneRenderSlide(other) if same(other)));
-        let wanted = render.thumbnail || self.shown_slide == Some(render.slide);
+        let wanted = render.thumbnail || self.shown_slide == Some((render.slide, render.long_edge));
         if wanted && !asked && !self.late.iter().any(same) {
             self.late.push_back(SlideRender {
                 again: true,
@@ -2109,7 +2394,12 @@ impl WorkerSupervisor {
                     }
                     Stage::Installing => self.open_document(&mut out),
                     // A late optional pack makes older geometry obsolete.
-                    Stage::Ready => self.schedule_paint(&mut out),
+                    Stage::Ready => {
+                        if self.shown_slide.is_some() {
+                            self.view = self.view.wrapping_add(1);
+                        }
+                        self.schedule_paint(&mut out);
+                    }
                     _ => {}
                 }
             }
@@ -2150,10 +2440,15 @@ impl WorkerSupervisor {
                     Command::SceneOp(
                         SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
                     ) => true,
+                    // The open text has the colour of its shape, also after Undo.
+                    Command::SceneOp(
+                        SceneOp::Format { .. }
+                        | SceneOp::FormatAll { .. }
+                        | SceneOp::Undo
+                        | SceneOp::Redo,
+                    ) => true,
                     // A box on a slide can grow with its text, and text can shrink to fit.
-                    Command::SceneOp(SceneOp::Type(_) | SceneOp::Undo | SceneOp::Redo) => {
-                        self.engine == WebEngine::Shara2e7
-                    }
+                    Command::SceneOp(SceneOp::Type(_)) => self.engine == WebEngine::Shara2e7,
                     _ => false,
                 };
                 if edit.op.id != id || self.rev.checked_add(1) != Some(next) {
@@ -2200,6 +2495,7 @@ impl WorkerSupervisor {
                     }
                 }
                 if self.engine == WebEngine::Jadawel {
+                    self.sheet_behind = true;
                     let _ = self.send(
                         &mut out,
                         Request::Sheet(SheetRequest::Inspect),
@@ -2213,7 +2509,12 @@ impl WorkerSupervisor {
                     self.redescribe = false;
                     self.describe(&mut out);
                 }
-                self.schedule_paint(&mut out);
+                if self.hurries() {
+                    self.undrawn += 1;
+                } else {
+                    self.undrawn = 0;
+                    self.schedule_paint(&mut out);
+                }
             }
             (Pending::Edit, Reply::Failed { code, .. }) => {
                 if let Some(edit) = self.in_flight.take() {
@@ -2226,7 +2527,11 @@ impl WorkerSupervisor {
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
-                if self.text_left.is_some() {
+                if self.engine == WebEngine::Jadawel {
+                    self.sheet_behind = true;
+                    self.sheet_answered(&mut out, false);
+                }
+                if self.text_left.is_some() || std::mem::take(&mut self.undrawn) > 0 {
                     self.schedule_paint(&mut out);
                 }
                 if std::mem::take(&mut self.redescribe) {
@@ -2268,8 +2573,8 @@ impl WorkerSupervisor {
             (Pending::Export(format), Reply::Bytes { len }) => {
                 out.push(HostAction::Exported { format, len });
             }
-            (Pending::Export(_), Reply::Failed { code, .. }) => {
-                out.push(HostAction::ExportFailed(code));
+            (Pending::Export(format), Reply::Failed { code, .. }) => {
+                self.save_failed(&mut out, format, code);
             }
             (Pending::PdfInspect, Reply::Pdf(PdfReply::Document(summary))) => {
                 out.push(HostAction::PdfDocument(summary));
@@ -2323,20 +2628,25 @@ impl WorkerSupervisor {
             }
             (Pending::PdfTile { req, retries }, Reply::Failed { code, .. }) => {
                 self.pdf_in_flight = self.pdf_in_flight.saturating_sub(1);
-                if code == WebErrorCode::Conflict
-                    && envelope.view == self.view
-                    && envelope.rev == self.rev
-                    && retries < MAX_PDF_TILE_CONFLICT_RETRIES
-                {
-                    self.pdf_tiles.push_front((req, retries + 1));
+                // An answer for an older view says nothing about the page in view.
+                if envelope.view == self.view && envelope.rev == self.rev {
+                    if matches!(code, WebErrorCode::Conflict | WebErrorCode::Cancelled)
+                        && retries < MAX_PDF_TILE_CONFLICT_RETRIES
+                    {
+                        self.pdf_tiles.push_front((req, retries + 1));
+                    } else {
+                        self.pdf_parts_ended(&mut out, usize::from(!req.thumbnail), true);
+                    }
                 }
                 self.pump_pdf_tiles(&mut out);
             }
             (Pending::SheetInspect, Reply::Sheet(SheetReply::Workbook(summary))) => {
                 out.push(HostAction::SheetWorkbook(summary));
+                self.sheet_answered(&mut out, false);
             }
             (Pending::SheetSync { .. }, Reply::Sheet(SheetReply::Grid(patch))) => {
                 out.push(HostAction::SheetGrid(patch));
+                self.sheet_answered(&mut out, true);
             }
             (Pending::SheetHit(id), Reply::Sheet(SheetReply::Hit(hit))) => {
                 out.push(HostAction::SheetHit { id, hit: Some(hit) });
@@ -2357,6 +2667,7 @@ impl WorkerSupervisor {
                     nav_epoch,
                     nav_seq,
                 });
+                self.sheet_answered(&mut out, true);
             }
             (Pending::SheetEdge { nav_epoch, nav_seq }, Reply::Failed { .. }) => {
                 out.push(HostAction::SheetNavFailed {
@@ -2365,7 +2676,9 @@ impl WorkerSupervisor {
                     nav_seq,
                 });
             }
-            (Pending::SheetInspect | Pending::SheetCell, Reply::Failed { .. }) => {}
+            (Pending::SheetInspect | Pending::SheetCell, Reply::Failed { .. }) => {
+                self.sheet_answered(&mut out, false);
+            }
             (Pending::SceneInspect, Reply::Scene(SceneReply::Diagram(summary))) => {
                 out.push(HostAction::SceneDiagram(summary));
             }
@@ -2409,11 +2722,15 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneBoldFace(family));
             }
             (Pending::SceneRenderSlide(render), Reply::Frame(frame)) => {
+                self.painting &= render.thumbnail;
                 if self.ledger.admit(&frame).is_err() {
                     out.push(HostAction::Discard);
                     self.fail(&mut out, Fault::Transfer);
                 } else {
-                    let current = envelope.rev == self.rev;
+                    // The view is another one once a different slide or size is shown, or
+                    // the caret went into another text.
+                    let current = envelope.rev == self.rev
+                        && (render.thumbnail || envelope.view == self.view);
                     if current {
                         out.push(HostAction::DrawSlideFrame {
                             slide: render.slide,
@@ -2422,33 +2739,59 @@ impl WorkerSupervisor {
                         });
                     } else {
                         out.push(HostAction::Discard);
-                        self.render_later(render);
+                        if render.thumbnail {
+                            self.render_later(render);
+                        }
                     }
                     if self.ledger.settle(frame.lease, current) {
                         let _ = self.send(&mut out, Request::Release(frame.lease), None, None);
                     }
+                    if !render.thumbnail {
+                        if current {
+                            self.paint_dirty = false;
+                            self.is_soft = frame.w.max(frame.h) < render.long_edge;
+                            if self.is_soft && self.sharpened != Some((self.rev, self.view)) {
+                                out.push(HostAction::SharpenSlide { ms: SHARPEN_MS });
+                            }
+                            self.text_is_drawn(&mut out);
+                        } else {
+                            self.schedule_paint(&mut out);
+                        }
+                    }
                 }
             }
-            (Pending::SceneRenderSlide(_), Reply::NeedPack(id)) => {
+            (Pending::SceneRenderSlide(render), Reply::NeedPack(id)) => {
+                self.painting &= render.thumbnail;
                 self.want_pack(&mut out, id);
             }
             // The worker keeps two pictures at most, until they are given back. One more
             // is refused. When nothing else is on its way, a refusal is for good.
             (Pending::SceneRenderSlide(render), Reply::Failed { retryable, .. }) => {
-                if retryable && !render.again {
+                self.painting &= render.thumbnail;
+                if !render.thumbnail && std::mem::take(&mut self.paint_dirty) {
+                    self.schedule_paint(&mut out);
+                } else if retryable && !render.again {
                     self.render_later(render);
                 }
             }
-            (Pending::SceneLosses(format), Reply::Scene(SceneReply::Losses(losses))) => {
-                out.push(HostAction::SceneLosses { format, losses });
+            (Pending::SceneLosses { format, rtl }, Reply::Scene(SceneReply::Losses(losses))) => {
+                if self.is_idle() {
+                    self.asking = Some(format);
+                    out.push(HostAction::SceneLosses { format, losses });
+                } else {
+                    // The file waits for the edits on their way, and they may lose more. It
+                    // was asked for before the saves that wait already.
+                    self.wait_to_save(format, Some(rtl), true);
+                }
             }
-            (Pending::SceneLosses(_), Reply::Failed { code, .. }) => {
-                out.push(HostAction::ExportFailed(code));
+            (Pending::SceneLosses { format, .. }, Reply::Failed { code, .. }) => {
+                self.save_failed(&mut out, format, code);
+                self.send_waiting_export(&mut out);
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
-                if let Pending::Export(_) | Pending::SceneLosses(_) = pending {
-                    out.push(HostAction::ExportFailed(WebErrorCode::BadFrame));
+                if let Pending::Export(format) | Pending::SceneLosses { format, .. } = pending {
+                    self.save_failed(&mut out, format, WebErrorCode::BadFrame);
                 }
                 discard(&mut out);
                 self.fail(&mut out, Fault::Decode);
@@ -2546,16 +2889,30 @@ impl WorkerSupervisor {
             }
             None => out.push(HostAction::Discard),
         }
+        if rev == self.rev && self.in_flight.is_none() && self.queued.is_empty() {
+            // The long text is laid out and drawn.
+            self.owed = 0;
+        }
         if self.ledger.settle(frame.lease, current.is_some()) {
             let _ = self.send(out, Request::Release(frame.lease), None, None);
         }
         if current.is_none() || self.paint_dirty || rev != self.rev {
             self.tiles.clear();
-            self.schedule_paint(out);
+            // Of a page that is only older there is a newer one after the edits that wait.
+            if current.is_none() || self.paint_dirty || !self.hurries() {
+                self.schedule_paint(out);
+            }
         } else if !self.tiles.is_empty() {
             self.next_tile(out);
-        } else if self.text_left.is_some_and(|last| !self.is_waiting(last)) {
-            // A page asked for before the caret left was not current any more.
+        } else {
+            self.text_is_drawn(out);
+        }
+    }
+
+    /// The page as it is now is drawn. A page asked for before the caret left a text was
+    /// not current any more.
+    fn text_is_drawn(&mut self, out: &mut Vec<HostAction>) {
+        if self.text_left.is_some_and(|last| !self.is_waiting(last)) {
             self.text_left = None;
             out.push(HostAction::SceneTextDrawn);
         }
@@ -2593,6 +2950,7 @@ impl WorkerSupervisor {
                 key: req.key,
                 region: req.region,
             });
+            self.pdf_parts_ended(out, usize::from(!req.thumbnail), false);
         } else {
             out.push(HostAction::Discard);
             out.push(HostAction::PdfTileDiscarded);

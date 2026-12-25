@@ -12,13 +12,12 @@
  */
 
 import assert from "node:assert/strict";
-import { zip } from "./nosos-kit.ts";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { gzipSync } from "node:zlib";
+import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { chromium, firefox, webkit, type Browser, type Download, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
 import {
@@ -33,8 +32,9 @@ import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, typeOver, waitNum, wholePage,
+  textStaysInSight, theKeysUndoAndRedo, thePictureKeepsItsSize, pressStep, watchStepKeys, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
+import { unzip, zip } from "./nosos-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -42,8 +42,56 @@ const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url),
 const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url));
 const flattenedPptx = readFileSync(new URL("./fixtures/flattened.pptx", import.meta.url));
 const macrosPptx = readFileSync(new URL("./fixtures/macros.pptx", import.meta.url));
+const fittedPptx = readFileSync(new URL("./fixtures/fitted.pptx", import.meta.url));
 const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
+/** One slide with two boxes, each a slide number. */
+const fieldsPptx = readFileSync(new URL("./fixtures/fields.pptx", import.meta.url));
+/** The same with macros. */
+const macrosFieldsPptx = readFileSync(new URL("./fixtures/macros-fields.pptx", import.meta.url));
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
+/** Six objects: a picture, a gradient, a pattern and a color as fill, a thin outline, and text in two sizes. */
+const fillsPptx = readFileSync(new URL("./fixtures/fills.pptx", import.meta.url));
+
+/** `count` shapes on one slide, each filled with another photo of 3000 by 2000 pixels. */
+function photosPptx(count: number): Buffer {
+  const [w, h] = [3000, 2000];
+  const chunk = (kind: string, body: Buffer) => {
+    const [size, sum, named] = [Buffer.alloc(4), Buffer.alloc(4), Buffer.concat([Buffer.from(kind, "latin1"), body])];
+    size.writeUInt32BE(body.length);
+    sum.writeUInt32BE(crc32(named));
+    return Buffer.concat([size, named, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
+  head.set([8, 2], 8);
+  const photo = (n: number) => {
+    const rows = Buffer.alloc((w * 3 + 1) * h);
+    for (let y = 0; y < h; y += 1) {
+      const at = y * (w * 3 + 1);
+      rows.fill(Buffer.from([(n * 37 + (y >> 3)) & 255, (n * 91) & 255, (y >> 2) & 255]), at + 1, at + 1 + w * 3);
+    }
+    return Buffer.concat([
+      Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
+      chunk("IHDR", head), chunk("IDAT", deflateSync(rows, { level: 1 })), chunk("IEND", Buffer.alloc(0)),
+    ]);
+  };
+  const parts = unzip(fillsPptx);
+  const [slide, rels] = ["ppt/slides/slide1.xml", "ppt/slides/_rels/slide1.xml.rels"];
+  const xml = parts.get(slide)!.toString();
+  const one = xml.match(/<p:sp>[^]*?<\/p:sp>/)![0];
+  const shapes = Array.from({ length: count }, (_, n) => one
+    .replace('id="2" name="Picture"', `id="${n + 2}" name="Photo ${n + 1}"`)
+    .replace("rId9", `rId${n + 100}`)
+    .replace(/<a:off [^>]*\/><a:ext [^>]*\/>/, `<a:off x="${300_000 + (n % 5) * 1_720_000}" y="${300_000 + Math.floor(n / 5) * 1_150_000}"/><a:ext cx="1600000" cy="1050000"/>`)
+    .replace(/<a:t>[^<]*/, `<a:t>Photo ${n + 1}`));
+  parts.set(slide, Buffer.from(xml.slice(0, xml.indexOf("<p:sp>")) + shapes.join("") + xml.slice(xml.lastIndexOf("</p:sp>") + 7)));
+  const type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+  parts.set(rels, Buffer.from(parts.get(rels)!.toString().replace("</Relationships>", shapes.map((_, n) =>
+    `<Relationship Id="rId${n + 100}" Type="${type}" Target="../media/photo${n + 1}.png"/>`).join("") + "</Relationships>")));
+  shapes.forEach((_, n) => parts.set(`ppt/media/photo${n + 1}.png`, photo(n)));
+  return zip([...parts]);
+}
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
 
@@ -86,6 +134,15 @@ async function serve(t: TestContext) {
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   return { state, origin: "http://127.0.0.1:" + address.port };
+}
+
+/** The size of the picture for a 16:9 slide on the editor's page: the pixels it covers. */
+function slideOnScreen(page: Page) {
+  return page.evaluate(() => {
+    const { clientWidth, clientHeight } = document.querySelector("#engineCanvas")!;
+    const edge = Math.min(2048, Math.max(320, Math.round(Math.max(clientWidth, clientHeight) * devicePixelRatio)));
+    return [edge, Math.round(edge * 9 / 16)];
+  });
 }
 
 async function openApp(browser: Browser, origin: string) {
@@ -206,6 +263,7 @@ for (const engine of [chromium, firefox, webkit]) {
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
     const open = '#shara2e7Editor[data-deck-slides="3"][data-deck-editing="true"]';
+    // A saved deck has as many slides as the first one.
     const load = async (buffer: Buffer = first) => {
       await app.page.locator("#fileInput").setInputFiles({
         name: "notes.pptx",
@@ -214,7 +272,8 @@ for (const engine of [chromium, firefox, webkit]) {
       });
       await app.page.locator("#shara2e7BeginEdit").click();
       const single = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
-      await app.page.locator([macrosPptx, boldPptx].includes(buffer) ? single : open).waitFor();
+      const isSingle = first !== notesPptx || [macrosPptx, fieldsPptx, macrosFieldsPptx].includes(buffer);
+      await app.page.locator(isSingle ? single : open).waitFor();
       // Only setup here: the keyboard opens the list wherever the summary is on screen.
       if (!(await app.page.locator("#slideObjects[open]").count())) {
         await app.page.locator("#slideObjectsTitle").press("Enter");
@@ -767,6 +826,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const browser = await engine.launch();
     t.after(() => browser.close());
     const { page } = await openApp(browser, origin);
+    await watchStepKeys(page);
     for (const truncated of [false, true]) {
       const mimeType = "application/vnd.oasis.opendocument.presentation";
       const depth = truncated ? 14 : 0;
@@ -775,6 +835,9 @@ for (const engine of [chromium, firefox, webkit]) {
         ["content.xml", Buffer.from(xml)]]);
       await page.locator("#fileInput").setInputFiles({ name: "view.odp", mimeType, buffer });
       await page.locator(`#shara2e7Editor[data-deck-slides="1"][data-deck-truncated="${truncated}"]`).waitFor();
+      // The keys of Undo and Redo stay with the browser.
+      await page.locator("#pdfViewport").focus();
+      for (const keys of ["Control+z", "Control+y"]) await pressStep(page, keys, false);
       const save = page.locator("#btnSaveTop");
       assert.ok(await save.isEnabled());
       const [file] = await Promise.all([page.waitForEvent("download"), save.click()]);
@@ -862,7 +925,9 @@ for (const engine of [chromium, firefox, webkit]) {
     const shape = page.locator("#shara2e7ShapeList button").first();
     const text = page.locator("#sceneText");
     const old = (await shape.locator("bdi").textContent()) ?? "";
-    assert.equal(await page.locator("#shara2e7ShapesPanel input, #shara2e7ShapesPanel textarea").count(), 0);
+    // No text is typed in the panel. The lists of colors are the only other fields there.
+    const fields = '#shara2e7ShapesPanel input:not([type="color"]), #shara2e7ShapesPanel textarea';
+    assert.equal(await page.locator(fields).count(), 0);
     await page.locator(box).waitFor();
     const at = (await page.locator(box).boundingBox())!;
     await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
@@ -1140,6 +1205,132 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " the frame of a shape moves, resizes and turns it while its text is typed, in both languages", async t => {
     const { page, errors } = await openNotes(t);
     await theFrameMovesTheShapeWhileTyping(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the slide keeps its size and place after typing: Escape, Save, a click, another window, zoom", async t => {
+    const { page, errors } = await openNotes(t, fittedPptx);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await thePictureKeepsItsSize(page, SCENE, [0.75, 0.9], () => slideOnScreen(page));
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a slide is drawn in the pixels it covers: dense screens, the audience's screen, and back", async t => {
+    const { page, context, errors } = await openNotes(t, fittedPptx);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const dense = (on: Page, ratio: number) => on.evaluate(value => {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value });
+      window.dispatchEvent(new Event("resize"));
+    }, ratio);
+    const drawn = (on: Page, sel: string, [w, h]: number[]) => on.waitForFunction(([sel, w, h]) => {
+      const canvas = document.querySelector<HTMLCanvasElement>(sel as string);
+      return canvas?.width === w && canvas?.height === h;
+    }, [sel, w!, h!] as const);
+    // From a letter in the field to the slide drawn again.
+    await page.evaluate(() => {
+      const state = Object.assign(window as unknown as { __typed: number; __took: number[] }, { __typed: 0, __took: [] });
+      window.addEventListener("input", () => { state.__typed = performance.now(); }, true);
+      new MutationObserver(() => {
+        if (state.__typed) state.__took.push(Math.round(performance.now() - state.__typed));
+        state.__typed = 0;
+      }).observe(document.querySelector("#engineCanvas")!, { attributes: true, attributeFilter: ["width"] });
+    });
+    const sizes: number[] = [];
+    for (const ratio of [1, 1.5, 2, 3]) {
+      await dense(page, ratio);
+      const want = await slideOnScreen(page);
+      await drawn(page, "#engineCanvas", want);
+      sizes.push(want[0]!);
+      await openText(page);
+      await page.evaluate(() => { (window as unknown as { __took: number[] }).__took = []; });
+      for (let n = 1; n <= 8; n += 1) {
+        await page.keyboard.type("a");
+        await page.waitForFunction(n => (window as unknown as { __took: number[] }).__took.length >= n, n);
+      }
+      await page.keyboard.press("Escape");
+      const took = await page.evaluate(() => (window as unknown as { __took: number[] }).__took);
+      console.log(`${name}: slide of ${want.join(" by ")} (${(want[0]! * want[1]! * 4 / 1e6).toFixed(1)} MB a copy), ms from a letter to the slide: ${took.join(", ")}`);
+    }
+    assert.ok(sizes[0]! < sizes[1]! && sizes[1]! < sizes[2]!, sizes.join(", "));
+    assert.equal(sizes[3], 2048, "the most the worker draws");
+    // What is still on its way after the last letter and Escape is drawn first.
+    await page.locator(".scene-text:not([hidden])").waitFor({ state: "detached" });
+    /** Resize the window all the time for so long. Every slide drawn meanwhile and in the second
+     * after that: when, and how wide. */
+    const resizeFor = (ms: number, edit: boolean) => page.evaluate(async ([ms, edit]) => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      const wait = (ms: number) => new Promise(done => setTimeout(done, ms));
+      const draws: Array<{ at: number; width: number }> = [];
+      let start = performance.now();
+      const watch = new MutationObserver(() => {
+        draws.push({ at: Math.round(performance.now() - start), width: canvas.width });
+      });
+      watch.observe(canvas, { attributes: true, attributeFilter: ["width"] });
+      // Nothing was drawn for a while: all that was asked for before is there.
+      for (let seen = -1; seen !== draws.length;) {
+        seen = draws.length;
+        await wait(600);
+      }
+      draws.length = 0;
+      const before = canvas.width;
+      let breaks = 0, last = start = performance.now();
+      for (let n = 0; performance.now() - start < ms; n += 1) {
+        Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.1 + (n % 20) / 50 });
+        window.dispatchEvent(new Event("resize"));
+        if (edit && n === 3) document.querySelector<HTMLButtonElement>("#shara2e7AddShape")!.click();
+        await wait(40);
+        // A slow computer can make a pause of its own, and the slide may use it.
+        if (performance.now() - last >= 140) breaks += 1;
+        last = performance.now();
+      }
+      const took = Math.round(last - start);
+      await wait(1_000);
+      watch.disconnect();
+      return { draws, breaks, before, took };
+    }, [ms, edit] as const);
+    const tell = (seen: unknown) => JSON.stringify(seen);
+    // While a window is being resized the slide waits, and is drawn once when that is over.
+    const short = await resizeFor(600, false);
+    assert.ok(short.draws.length >= 1 && short.draws.length <= 1 + short.breaks,
+      `drawn ${short.draws.length} times, with ${short.breaks} breaks: ${tell(short)}`);
+    // An edit meanwhile is drawn, but in the size the slide has.
+    await dense(page, 2);
+    await drawn(page, "#engineCanvas", await slideOnScreen(page));
+    const edited = await resizeFor(600, true);
+    const resized = edited.draws.filter(draw => draw.width !== edited.before);
+    assert.ok(edited.draws.length > resized.length, "the edit is drawn: " + tell(edited));
+    assert.ok(resized.length >= 1 && resized.length <= 1 + edited.breaks, "one new size: " + tell(edited));
+    // Resized for longer, the slide follows about once a second.
+    await dense(page, 3);
+    await drawn(page, "#engineCanvas", await slideOnScreen(page));
+    const long = await resizeFor(2_500, false);
+    const during = long.draws.filter(draw => draw.at < long.took).length;
+    console.log(`${name}: slides drawn while resizing: ${tell(long)}`);
+    assert.ok(during >= 1 && during <= Math.floor(long.took / 1_000) + long.breaks, tell(long));
+    assert.ok(long.draws.length <= during + 1, tell(long));
+    await dense(page, 1);
+    const inEditor = await slideOnScreen(page);
+    await drawn(page, "#engineCanvas", inEditor);
+
+    const opened = context.waitForEvent("page");
+    await page.locator("#shara2e7PresentBtn").click();
+    const popup = await opened;
+    await popup.locator('#audienceView[data-audience-connected="true"]:not([data-audience-frames="0"])').waitFor();
+    // The audience's window is moved to a larger screen, then to a dense one.
+    await popup.setViewportSize({ width: 1600, height: 900 });
+    await drawn(popup, "#audienceCanvas", [1600, 900]);
+    await popup.setViewportSize({ width: 1600, height: 1200 });
+    await dense(popup, 1.25);
+    await drawn(popup, "#audienceCanvas", [2000, 1125]);
+    await dense(popup, 3);
+    await drawn(popup, "#audienceCanvas", [2048, 1152]);
+    // More pixels than the picture has: it fills the screen all the same.
+    const on = await popup.locator("#audienceCanvas").evaluate(el => [el.clientWidth, el.clientHeight, getComputedStyle(el).objectFit]);
+    assert.deepEqual(on, [1600, 1200, "contain"]);
+    await page.bringToFront();
+    await page.keyboard.press("Escape");
+    await page.locator("#shara2e7PresentBtn:focus").waitFor();
+    await drawn(page, "#engineCanvas", await slideOnScreen(page));
     assert.deepEqual(errors, []);
   });
 
@@ -1489,7 +1680,10 @@ for (const engine of [chromium, firefox, webkit]) {
     const saved = await save();
     assert.equal(asked.length, 3);
     assert.ok(!saved.includes("vbaProject"), "the file is without the macros");
-    // What was agreed to is not asked again, and another deck is asked about anew.
+    // What was agreed to is not asked again, in no language, and another deck is asked about anew.
+    await save();
+    await page.locator("#langToggle").click();
+    await page.locator('html[lang="en"]').waitFor();
     await save();
     assert.equal(asked.length, 3);
     await closeDoc(page);
@@ -1498,6 +1692,101 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Escape");
     await save();
     assert.equal(asked.length, 4);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a slide that loses something new is asked about again, and never with an empty list", async t => {
+    const { page, errors } = await openNotes(t, fieldsPptx);
+    const asked: string[] = [];
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return dialog.accept();
+    });
+    const saved = async (questions: number, what: string) => {
+      await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+      assert.equal(asked.length, questions, what);
+    };
+    const write = async (i: number) => {
+      await page.locator("#shara2e7ShapeList button").nth(i).click();
+      await page.waitForFunction(i =>
+        document.querySelectorAll("#shara2e7ShapeList button")[i]?.getAttribute("aria-pressed") === "true", i);
+      await page.locator("#shara2e7EditText:enabled").waitFor();
+      await typeOver(page, "12");
+      await page.keyboard.press("Escape");
+    };
+    await saved(0, "nothing was changed");
+    await write(0);
+    await saved(1, "a slide number became text");
+    await page.locator("#langToggle").click();
+    await page.locator('html[lang="ar"]').waitFor();
+    await saved(1, "agreed to in every language");
+    await write(1);
+    await saved(2, "the other one on the same slide");
+    await page.locator("#shara2e7Undo:enabled").click();
+    await saved(2, "taken back");
+    await page.locator("#shara2e7ShapeList button").nth(1).click();
+    await page.locator("#shara2e7DeleteShape:enabled").click();
+    await page.waitForFunction(() => document.querySelectorAll("#shara2e7ShapeList button").length === 1);
+    await saved(2, "deleted");
+    for (const question of asked) assert.match(question, /•/, "it says what is lost");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a deck edited while a save asks what it loses is not saved without the question", async t => {
+    const { page, errors, load } = await openNotes(t, fieldsPptx);
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const asked: string[] = [];
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return dialog.accept();
+    });
+    const save = async () => {
+      await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+    };
+    const number = /• .*slide 1/;
+    for (const [deck, lines] of [[fieldsPptx, [number]], [macrosFieldsPptx, [/• Macros/, number]]] as const) {
+      if (deck !== fieldsPptx) {
+        await closeDoc(page);
+        await load(deck);
+      }
+      asked.length = 0;
+      // This edit loses nothing and stays, so the deck is not the opened file after Undo:
+      // that one would be written at once, without asking the worker.
+      await page.locator("#pdfViewport").focus();
+      await page.keyboard.press("ArrowRight");
+      await page.locator("#shara2e7Undo:enabled").waitFor();
+      await typeOver(page, "12");
+      await page.keyboard.press("Escape");
+      await page.locator("#shara2e7Undo:enabled").click();
+      await page.locator("#shara2e7Redo:enabled").waitFor();
+      downloads = 0;
+      // Save, then the slide number is text again before the worker answers.
+      const release = await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#shara2e7Redo:enabled").click();
+      assert.deepEqual(asked, []);
+      assert.equal(downloads, 0, "the save waits for the worker");
+      const [file] = await Promise.all([page.waitForEvent("download"), release()]);
+      assert.equal(asked.length, 1, "asked once, before the file is written");
+      for (const line of lines) assert.match(asked[0]!, line);
+      assert.ok(!(await readDownload(file)).includes("vbaProject"));
+      await save();
+      assert.equal(asked.length, 1, "agreed to");
+      assert.equal(downloads, 2, "one file for each save");
+    }
+    // The same without a hurry: all that is lost is in one question.
+    await closeDoc(page);
+    await load(macrosFieldsPptx);
+    asked.length = 0;
+    await typeOver(page, "12");
+    await page.keyboard.press("Escape");
+    await save();
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!, /• Macros/);
+    assert.match(asked[0]!, number);
     assert.deepEqual(errors, []);
   });
 
@@ -1525,6 +1814,506 @@ for (const engine of [chromium, firefox, webkit]) {
     await closeDoc(page);
     await load(boldPptx);
     await boldHasMoreInk(page, SCENE.list, SCENE.box);
+    assert.deepEqual(errors, []);
+  });
+
+  /** How far the upper half of the letters of the selected shape lies to the right of the
+   * lower half, in pixels of the page the engine drew, and how much ink there is. */
+  async function lean(page: Page) {
+    return page.evaluate(sel => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      const [on, at] = [canvas.getBoundingClientRect(), document.querySelector(sel)!.getBoundingClientRect()];
+      const [kx, ky] = [canvas.width / on.width, canvas.height / on.height];
+      const [w, h] = [Math.round((at.width - 12) * kx), Math.round((at.height - 12) * ky)];
+      const { data } = canvas.getContext("2d")!.getImageData(
+        Math.round((at.x - on.x + 6) * kx), Math.round((at.y - on.y + 6) * ky), w, h);
+      const rows = Array.from({ length: h }, (_, y) => {
+        let [ink, sum] = [0, 0];
+        for (let x = 0; x < w; x += 1) {
+          const dark = Math.abs(data[(y * w + x) * 4 + 1]! - data[1]!);
+          if (dark > 40) [ink, sum] = [ink + dark, sum + dark * x];
+        }
+        return { ink, sum };
+      }).filter(row => row.ink > 0);
+      const middle = (part: typeof rows) =>
+        part.reduce((all, row) => all + row.sum, 0) / part.reduce((all, row) => all + row.ink, 0);
+      const half = Math.floor(rows.length / 2);
+      return {
+        lean: middle(rows.slice(0, half)) - middle(rows.slice(half)),
+        ink: rows.reduce((all, row) => all + row.ink, 0),
+      };
+    }, SCENE.box);
+  }
+
+  test(name + " the look of a shape: each choice is seen, is one undo step and is saved, in both languages", async t => {
+    const { page, errors, load } = await openNotes(t, boldPptx);
+    const rev = () => num(page, "#shara2e7Editor", "data-deck-rev");
+    const moved = (was: number) => page.waitForFunction(
+      was => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) === was + 1, was);
+    const holds = (id: string, attr: string, want: string) => page.waitForFunction(
+      ([id, attr, want]) => {
+        const el = document.getElementById(id!) as HTMLInputElement | null;
+        return (attr === "value" ? el?.value : el?.getAttribute(attr!)) === want;
+      }, [id, attr, want] as const).catch(async (error: Error) => {
+        // What the controls hold instead.
+        const seen = await page.evaluate(() => [...document.querySelectorAll("#shapeTextGroup [id], #shapeLook [id]")].map(el =>
+          [el.id, (el as HTMLInputElement).value, el.getAttribute("aria-pressed"), el.hasAttribute("disabled")].join(" ")));
+        throw new Error(`${id} is not ${want}: ${error.message}\n${seen.join("\n")}`);
+      });
+    const type = async (id: string, text: string) => {
+      await page.locator("#" + id).click();
+      await page.keyboard.press("Control+a");
+      await page.keyboard.type(text);
+      await page.keyboard.press("Enter");
+    };
+    const press = (id: string) => page.locator("#" + id).click();
+    const paint = async (id: string, color: string) => {
+      await page.locator("#" + id).fill(color);
+      await page.locator("#" + id).dispatchEvent("change");
+    };
+
+    await holds("shapeSize", "value", "32");
+    // The fonts of the theme, by their names, as the desktop app shows them.
+    await holds("shapeFont", "value", "DejaVu Sans");
+    await holds("shapeArabicFont", "value", "Amiri");
+    await holds("shapeFill", "value", "#eef2ff");
+    await holds("shapeBold", "aria-pressed", "false");
+    await holds("shapeAlignCenter", "aria-pressed", "true");
+    assert.ok(await page.locator("#shapeNoOutline").isDisabled());
+
+    // [what it does, where it shows, before, after]
+    type Choice = [() => Promise<unknown>, string, string, string, string];
+    const choices: Choice[] = [
+      [() => page.locator("#shapeFont").selectOption("Arial"), "shapeFont", "value", "DejaVu Sans", "Arial"],
+      [() => page.locator("#shapeArabicFont").selectOption("Sakkal Majalla"), "shapeArabicFont", "value", "Amiri", "Sakkal Majalla"],
+      [() => type("shapeSize", "٤٠"), "shapeSize", "value", "32", "40"],
+      [() => press("shapeSizeLarger"), "shapeSize", "value", "40", "42"],
+      [() => press("shapeSizeSmaller"), "shapeSize", "value", "42", "40"],
+      [() => press("shapeBold"), "shapeBold", "aria-pressed", "false", "true"],
+      [() => press("shapeItalic"), "shapeItalic", "aria-pressed", "false", "true"],
+      [() => press("shapeUnderline"), "shapeUnderline", "aria-pressed", "false", "true"],
+      [() => paint("shapeTextColor", "#a00020"), "shapeTextColor", "value", "", "#a00020"],
+      [() => press("shapeAlignRight"), "shapeAlignRight", "aria-pressed", "false", "true"],
+      [() => paint("shapeFill", "#fff0c0"), "shapeFill", "value", "#eef2ff", "#fff0c0"],
+      [() => paint("shapeOutline", "#0050c0"), "shapeOutline", "value", "#1c2026", "#0050c0"],
+    ];
+    choices[8]![3] = await page.locator("#shapeTextColor").inputValue();
+    for (const [choose, id, attr, before, after] of choices) {
+      await holds(id, attr, before);
+      const was = await rev();
+      await choose();
+      await holds(id, attr, after);
+      await moved(was);
+      // One Undo takes it back, and one Redo brings it again.
+      await page.locator("#shara2e7Undo:enabled").click();
+      await holds(id, attr, before);
+      await moved(was + 1);
+      await page.locator("#shara2e7Redo:enabled").click();
+      await holds(id, attr, after);
+      await moved(was + 2);
+    }
+
+    // A value that means nothing is refused in words, and changes nothing.
+    const was = await rev();
+    await type("shapeSize", "large");
+    await holds("shapeSize", "value", "40");
+    await page.getByText("Type a text size from 4 to 400.").first().waitFor({ state: "attached" });
+    // The keys of PowerPoint, on the slide.
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("Control+b");
+    await holds("shapeBold", "aria-pressed", "false");
+    await moved(was);
+    await page.keyboard.press("Control+b");
+    await holds("shapeBold", "aria-pressed", "true");
+    await moved(was + 1);
+
+    // A value typed for one shape stays with it when another one is pressed.
+    await page.locator("#shapeSize").click();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type("44");
+    await page.locator(SCENE.list).nth(1).click();
+    await holds("shapeSize", "value", "32");
+    await page.locator(SCENE.list).nth(0).click();
+    await holds("shapeSize", "value", "44");
+
+    // What is drawn here comes first, and what is only saved says so, in both languages.
+    for (const lang of ["ar", "en"]) {
+      await page.evaluate(() => document.documentElement.lang) === lang
+        || await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+      await page.locator(`html[lang="${lang}"]`).waitFor();
+      const [only, note] = lang === "ar" ? ["يُحفظ ولا يظهر", "يُحفظ خط Arial في الملف"] : ["saved, not shown", "Arial is saved in the file"];
+      await page.locator("#shapeFontNote").getByText(note).waitFor();
+      for (const [id, shown] of [["shapeFont", "Carlito"], ["shapeArabicFont", "Noto Naskh Arabic"]]) {
+        const names = await page.locator(`#${id} option`).evaluateAll(all => all.map(el => el.textContent ?? ""));
+        assert.ok(names[0]!.includes(shown) && names[0] !== shown, names[0]);
+        assert.equal(names[1], shown);
+        assert.ok(names.length > 9 && names.slice(2).every(name => name.includes(only!)), names.join());
+      }
+      const ids = (await auditIcons(page, lang)).map(icon => icon.id);
+      for (const id of ["shapeBold", "shapeItalic", "shapeUnderline", "shapeAlignLeft", "shapeNoFill", "shapeSizeLarger"]) {
+        assert.ok(ids.includes(id), id);
+      }
+    }
+
+    // Everything is inside its panel, on a wide and on a narrow screen, and works there.
+    const outside = () => page.locator("#shapeLook").evaluate(form => {
+      const box = form.getBoundingClientRect();
+      return [...form.querySelectorAll("select, input, button")].filter(el => {
+        const at = el.getBoundingClientRect();
+        return at.left < box.left - 1 || at.right > box.right + 1 || at.width < 20;
+      }).map(el => el.id);
+    });
+    assert.deepEqual(await outside(), []);
+    await page.setViewportSize({ width: 390, height: 800 });
+    assert.deepEqual(await outside(), []);
+    await press("shapeAlignLeft");
+    await holds("shapeAlignLeft", "aria-pressed", "true");
+    await press("shapeUnderline");
+    await holds("shapeUnderline", "aria-pressed", "false");
+    await page.setViewportSize({ width: 1440, height: 1100 });
+
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    const saved = await readDownload(file);
+    await closeDoc(page);
+    await load(saved);
+    for (const [id, attr, want] of [
+      ["shapeFont", "value", "Arial"], ["shapeArabicFont", "value", "Sakkal Majalla"], ["shapeSize", "value", "44"],
+      ["shapeBold", "aria-pressed", "true"], ["shapeItalic", "aria-pressed", "true"],
+      ["shapeUnderline", "aria-pressed", "false"], ["shapeTextColor", "value", "#a00020"],
+      ["shapeAlignLeft", "aria-pressed", "true"], ["shapeFill", "value", "#fff0c0"],
+      ["shapeOutline", "value", "#0050c0"],
+    ] as const) await holds(id, attr, want);
+    assert.deepEqual(errors, []);
+  });
+
+  /** What a control of the selected shape holds, once it does. */
+  const shows = (page: Page, id: string, want: string) => page.waitForFunction(
+    ([id, want]) => (document.getElementById(id!) as HTMLInputElement | null)?.value === want, [id, want] as const);
+  const pressed = (page: Page, id: string, want: string) => page.waitForFunction(
+    ([id, want]) => document.getElementById(id!)?.getAttribute("aria-pressed") === want, [id, want] as const);
+  const deckRev = (page: Page) => num(page, "#shara2e7Editor", "data-deck-rev");
+  const isRev = (page: Page, rev: number) => page.waitForFunction(
+    rev => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) === rev, rev);
+
+  test(name + " Ctrl+Z and Ctrl+Y undo and redo in a deck from every place but a field that is typed in or a show, in both languages", async t => {
+    const { page, context, errors } = await openNotes(t, boldPptx);
+    await theKeysUndoAndRedo(page, {
+      undo: "shara2e7Undo", redo: "shara2e7Redo", area: "pageAreaSlide", remove: "#shara2e7DeleteShape",
+      rev: () => deckRev(page), isRev: rev => isRev(page, rev),
+      places: [SCENE.list, "#shara2e7SlideList .slide-select-btn", "#shara2e7AddShape", "#shapeFill", "#shapeSize", "#shapeFont"],
+      size: "#shapeSize", typed: ["#shara2e7NotesInput"],
+    });
+    // In a show the keys are for the show.
+    const shown = context.waitForEvent("page");
+    await page.locator("#shara2e7PresentBtn").click();
+    await (await shown).waitForLoadState("domcontentloaded");
+    await page.locator('#presenterConsole[data-present-state="live"]').waitFor();
+    await page.locator("#presenterConsole").focus();
+    await pressStep(page, "Control+z", false);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " text in two sizes, a picture, a gradient and a pattern are named and changed without harm, in both languages", async t => {
+    const { page, errors } = await openNotes(t, fillsPptx);
+    const pick = async (i: number) => {
+      await page.locator(SCENE.list).nth(i).click();
+      await page.locator(`#shara2e7ShapeList li:nth-child(${i + 1}) button[aria-pressed="true"]`).waitFor();
+    };
+    const words = JSON.parse(readFileSync("crates/maktab-web/locales/en.json", "utf8"));
+    const arabic = JSON.parse(readFileSync("crates/maktab-web/locales/ar.json", "utf8"));
+    for (const [lang, say] of [["ar", arabic], ["en", words]] as const) {
+      await page.evaluate(() => document.documentElement.lang) === lang
+        || await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+      await page.locator(`html[lang="${lang}"]`).waitFor();
+      for (const [i, key] of [[0, "shapeFillPicture"], [1, "shapeFillGradient"], [2, "shapeFillOther"], [4, "shapeNone"]] as const) {
+        await pick(i);
+        await page.locator("#shapeFillState").getByText(say[key], { exact: true }).waitFor();
+      }
+      await page.locator("#shapeOutlineState").getByText(say.shapeOutlineThin, { exact: true }).waitFor();
+      assert.ok(await page.locator("#shapeOutline").isDisabled(), "a thin outline is left as it is");
+    }
+
+    // A color takes the place of the gradient, nothing takes the place of the picture, and
+    // each is one undo step.
+    for (const [i, key, act] of [
+      [1, "shapeFillGradient", async () => {
+        await page.locator("#shapeFill").fill("#10b981");
+        await page.locator("#shapeFill").dispatchEvent("change");
+        await shows(page, "shapeFill", "#10b981");
+      }],
+      [0, "shapeFillPicture", async () => {
+        await page.locator("#shapeNoFill").click();
+        await page.locator("#shapeFillState").getByText(words.shapeNone, { exact: true }).waitFor();
+      }],
+    ] as const) {
+      await pick(i);
+      await page.locator("#shapeFillState").getByText(words[key], { exact: true }).waitFor();
+      const was = await deckRev(page);
+      await act();
+      await isRev(page, was + 1);
+      await page.locator("#shara2e7Undo:enabled").click();
+      await page.locator("#shapeFillState").getByText(words[key], { exact: true }).waitFor();
+      await isRev(page, was + 2);
+    }
+
+    // A heading of 40 with text of 18: both get larger, and the small one never takes over.
+    await pick(3);
+    await shows(page, "shapeSize", "18+");
+    await page.locator("#shapeSizeLarger").click();
+    await shows(page, "shapeSize", "20+");
+    await page.locator("#shapeSizeSmaller").click();
+    await shows(page, "shapeSize", "18+");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " looking through the fonts with the keys is one choice, and the font of the theme can come back", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    const was = await deckRev(page);
+    // Enter takes the font the keys stopped at, and so does leaving the list.
+    for (const [i, id, theme, key, leave] of [
+      [0, "shapeFont", "DejaVu Sans", "ArrowUp", () => page.keyboard.press("Enter")],
+      [1, "shapeArabicFont", "Amiri", "ArrowDown", () => page.locator("#shapeSize").focus()],
+    ] as const) {
+      await shows(page, id, theme);
+      const font = page.locator("#" + id);
+      await font.focus();
+      for (let n = 0; n < 3; n += 1) await page.keyboard.press(key);
+      const chosen = await font.inputValue();
+      assert.ok(chosen !== "" && chosen !== theme, `${id}: ${chosen}`);
+      await leave();
+      await isRev(page, was + i * 3 + 1);
+      await shows(page, id, chosen);
+      await page.locator("#shara2e7Undo:enabled").click();
+      await isRev(page, was + i * 3 + 2);
+      await shows(page, id, theme);
+      await page.locator("#shara2e7Redo:enabled").click();
+      await isRev(page, was + i * 3 + 3);
+      await shows(page, id, chosen);
+    }
+    // Escape leaves the font as it is.
+    const kept = await page.locator("#shapeFont").inputValue();
+    await page.locator("#shapeFont").focus();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Escape");
+    await shows(page, "shapeFont", kept);
+    await page.locator("#shapeFont").selectOption("");
+    await isRev(page, was + 7);
+    await shows(page, "shapeFont", "");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Ctrl+S saves a size that is typed and a font the keys stopped at, before they are left", async t => {
+    const { page, errors, load } = await openNotes(t, boldPptx);
+    const save = async (field: string) => {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("ControlOrMeta+s")]);
+      assert.equal(await page.evaluate(() => document.activeElement?.id), field, "the control was not left");
+      const saved = await readDownload(file);
+      return { saved, xml: unzip(saved).get("ppt/slides/slide1.xml")!.toString() };
+    };
+    // In a file nothing was changed in, which would be saved as it was opened.
+    await page.locator("#shapeSize").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("44");
+    const size = await save("shapeSize");
+    assert.match(size.xml, /sz="4400"/);
+    // And in one that was changed before.
+    const font = page.locator("#shapeFont");
+    await font.focus();
+    await page.keyboard.press("ArrowUp");
+    const chosen = await font.inputValue();
+    assert.ok(chosen !== "" && chosen !== "DejaVu Sans", chosen);
+    const { saved, xml } = await save("shapeFont");
+    assert.ok(xml.includes(`<a:latin typeface="${chosen}"`), chosen);
+    await closeDoc(page);
+    await load(saved);
+    await shows(page, "shapeSize", "44");
+    await shows(page, "shapeFont", chosen);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " on a Mac, where an arrow opens the list of fonts, the font chosen there applies at once", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await page.evaluate(() => Object.defineProperty(navigator, "platform", { configurable: true, get: () => "MacIntel" }));
+    const was = await deckRev(page);
+    const font = page.locator("#shapeFont");
+    await shows(page, "shapeFont", "DejaVu Sans");
+    await font.focus();
+    // The list takes the keys while it is open. The page sees the arrow, and then the choice.
+    await font.dispatchEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true });
+    await font.selectOption("Georgia");
+    await isRev(page, was + 1);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "shapeFont");
+    await shows(page, "shapeFont", "Georgia");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a slide with twenty large photos stays editable, and its worker is not started again", async t => {
+    const { page, errors, load } = await openNotes(t, fittedPptx);
+    const log: string[] = [];
+    page.on("console", msg => log.push(msg.text()));
+    await closeDoc(page);
+    // How long the worker takes for each question about a slide: its number is in the envelope.
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+      const state = window as unknown as { __details: number[] };
+      state.__details = [];
+      const known = new WeakMap<Worker, Map<number, number>>();
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        let asked = known.get(this);
+        if (!asked) {
+          const mine = asked = new Map<number, number>();
+          known.set(this, mine);
+          this.addEventListener("message", ev => {
+            const header = (ev.data as { header?: unknown } | null)?.header;
+            if (!(header instanceof ArrayBuffer) || header.byteLength < 34) return;
+            const number = new DataView(header).getUint32(22, true);
+            const start = mine.get(number);
+            if (start === undefined) return;
+            mine.delete(number);
+            state.__details.push(Math.round(performance.now() - start));
+          });
+        }
+        const header = (args[0] as { header?: unknown } | undefined)?.header;
+        if (header instanceof ArrayBuffer && header.byteLength === 44) {
+          const view = new DataView(header);
+          if (view.getUint8(34) === 40 && view.getUint8(35) === 5) asked.set(view.getUint32(22, true), performance.now());
+        }
+        post.apply(this, args);
+      } as typeof Worker.prototype.postMessage;
+    });
+    await load(photosPptx(20));
+    assert.equal(await page.locator(SCENE.list).count(), 20);
+    const { shapeFillPicture, shapeFillOther } = JSON.parse(readFileSync("crates/maktab-web/locales/en.json", "utf8"));
+    const said = () => page.locator("#shapeFillState").innerText();
+    await page.waitForFunction(want => document.getElementById("shapeFillState")?.innerText === want, shapeFillPicture);
+    const seen: string[] = [];
+    // Each edit asks for the slide again, and more of the photos are told by then.
+    for (let n = 0; n < 6; n += 1) {
+      const was = await deckRev(page);
+      await page.locator("#shapeBold").click();
+      await isRev(page, was + 1);
+      await pressed(page, "shapeBold", n % 2 ? "false" : "true");
+    }
+    await page.waitForFunction(() => (window as unknown as { __details: number[] }).__details.length >= 7);
+    for (let n = 0; n < 20; n += 1) {
+      await page.locator(SCENE.list).nth(n).click();
+      await page.locator(`#shara2e7ShapeList li:nth-child(${n + 1}) button[aria-pressed="true"]`).waitFor();
+      seen.push(await said());
+    }
+    const times = await page.evaluate(() => (window as unknown as { __details: number[] }).__details);
+    console.log(`${name}: 20 photos of 3000 by 2000, ms for each question about the slide: ${times.join(", ")}`);
+    assert.ok(seen.every(words => words === shapeFillPicture), seen.map(words => words === shapeFillOther ? "other" : words).join("; "));
+    assert.deepEqual(log.filter(line => line.includes("worker.trap")), []);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Ctrl+B, I and U change the shape while its text is typed or composed, and never reach the browser", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await page.evaluate(() => {
+      const seen = Object.assign(window as unknown as { __left: string[] }, { __left: [] }).__left;
+      window.addEventListener("keydown", ev => {
+        if (ev.ctrlKey && /^Key[BIU]$/.test(ev.code) && !ev.defaultPrevented) seen.push(ev.code);
+      });
+    });
+    const text = await openText(page);
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(" one");
+    for (const [key, id] of [["b", "shapeBold"], ["i", "shapeItalic"], ["u", "shapeUnderline"]] as const) {
+      await page.keyboard.press("Control+" + key);
+      await pressed(page, id, "true");
+      assert.ok(await text.evaluate(el => el === document.activeElement), "the caret stays in the text");
+    }
+    await page.keyboard.type(" two");
+
+    // In the middle of a word of an input method. The key comes with it, as in Firefox.
+    const compose = (kind: string, word: string) => text.evaluate((el, [kind, word]) => {
+      const area = el as HTMLTextAreaElement;
+      if (kind === "input") {
+        area.value += word;
+        area.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      } else area.dispatchEvent(new CompositionEvent(kind!, { bubbles: true, data: word }));
+    }, [kind, word]);
+    await compose("compositionstart", "");
+    await compose("input", " كلمة");
+    const own = await text.evaluate(el => !el.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "b", code: "KeyB", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true,
+    })));
+    assert.ok(own, "the browser does not get the key");
+    await pressed(page, "shapeBold", "false");
+    assert.equal(await text.inputValue(), "Contract one two كلمة", "the word is still there");
+    await compose("compositionend", " كلمة");
+    await page.keyboard.press("Escape");
+    await page.locator(SCENE.list).first().getByText("Contract one two كلمة").waitFor();
+    await pressed(page, "shapeBold", "false");
+    await pressed(page, "shapeItalic", "true");
+    assert.deepEqual(await page.evaluate(() => (window as unknown as { __left: string[] }).__left), []);
+
+    // The object can be moved right after, and the move is an undo step of its own.
+    const x = await num(page, SCENE.box, "data-shape-x");
+    await dragBy(page, SCENE.box, 60, 20);
+    await page.waitForFunction(([box, x]) =>
+      Number(document.querySelector(box as string)?.getAttribute("data-shape-x")) > (x as number) + 10, [SCENE.box, x] as const);
+    await page.locator("#shara2e7Undo:enabled").click();
+    await waitNum(page, SCENE.box, "data-shape-x", x);
+    await page.locator(SCENE.list).first().getByText("Contract one two كلمة").waitFor();
+    await pressed(page, "shapeItalic", "true");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a size typed while the worker breaks never goes to another object, and the controls work after it", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    const later = (was: number) => page.waitForFunction(
+      was => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) > was, was);
+    const start = await deckRev(page);
+    await holdWorker(page);
+    // An edit is on its way, and a value is begun.
+    await page.locator("#shapeItalic").click();
+    await page.locator("#shapeSize").click();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type("44");
+    const lost = await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+    assert.ok(lost > 0, "an edit was on its way");
+    // Only typed text goes on by itself. Another edit waits until the user says so.
+    await page.locator("#engineRecover").waitFor();
+    assert.equal(await deckRev(page), start);
+    await page.locator(SCENE.list).nth(1).click();
+    await page.locator('#shara2e7ShapeList li:nth-child(2) button[aria-pressed="true"]').waitFor();
+    await shows(page, "shapeSize", "32");
+    await page.locator("#engineRecover").click();
+    await later(start);
+    await pressed(page, "shapeItalic", "false");
+    await shows(page, "shapeSize", "32");
+    await page.locator("#shapeSizeLarger:enabled").click();
+    await shows(page, "shapeSize", "34");
+    assert.equal(await page.locator("[data-begun]").count(), 0);
+    // The edit went to the shape it was made for, and the first shape has its own size or 44.
+    await page.locator(SCENE.list).nth(0).click();
+    await pressed(page, "shapeItalic", "true");
+    assert.ok(["32", "44"].includes(await page.locator("#shapeSize").inputValue()));
+    const rev = await deckRev(page);
+    await page.locator("#shapeUnderline").click();
+    await later(rev);
+    await pressed(page, "shapeUnderline", "true");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " italic letters lean to the right on the slide, regular and bold", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await inkOfFour(page, SCENE.list, SCENE.box);
+    for (const box of [0, 1]) {
+      await page.locator(SCENE.list).nth(box).click();
+      await page.locator(`#shara2e7ShapeList li:nth-child(${box + 1}) button[aria-pressed="true"]`).waitFor();
+      const before = await lean(page);
+      await page.locator("#shapeItalic").click();
+      let after = before;
+      for (let tries = 0; tries < 50 && after.lean === before.lean; tries += 1) {
+        await page.waitForTimeout(100);
+        after = await lean(page);
+      }
+      assert.ok(after.lean > before.lean + 1, `${box}: ${JSON.stringify({ before, after })}`);
+      // The same letters, as heavy as before.
+      assert.ok(Math.abs(after.ink - before.ink) < before.ink * 0.15, `${box}: ${JSON.stringify({ before, after })}`);
+    }
     assert.deepEqual(errors, []);
   });
 

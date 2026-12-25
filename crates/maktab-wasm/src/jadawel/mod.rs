@@ -204,6 +204,8 @@ pub struct JadawelSession {
     edit: Option<EditSession>,
     editable: bool,
     cache_only: bool,
+    /// The opened file has formulas. Without any there are no saved results to speak of.
+    has_formulas: bool,
     sheet_ids: SheetIdMap,
     active_sheet: SheetId,
     active_viewport: GridViewport,
@@ -244,6 +246,7 @@ impl JadawelSession {
             edit: None,
             editable: false,
             cache_only: true,
+            has_formulas: false,
             sheet_ids: SheetIdMap::default(),
             active_sheet: SheetId(1),
             active_viewport: GridViewport {
@@ -330,6 +333,11 @@ impl JadawelSession {
             sess.recalc_report(),
             self.cache_only,
         ))
+    }
+
+    /// Whether what the sheet shows are results saved in the file, not calculated here.
+    fn shows_cached(&self) -> bool {
+        self.cache_only && self.has_formulas
     }
 
     fn cached_fingerprint(&mut self) -> Result<[u8; 32], WebErrorCode> {
@@ -517,6 +525,10 @@ impl EngineSession for JadawelSession {
         let sheet_count = wb.sheets.len();
         let cell_count: usize = wb.sheets.iter().map(|s| s.cells.len()).sum();
         let rtl = wb.sheets.first().is_some_and(|s| s.right_to_left);
+        let has_formulas = wb
+            .sheets
+            .iter()
+            .any(|sheet| sheet.cells.values().any(|cell| cell.formula.is_some()));
 
         let mut sess = EditSession::from_workbook(wb);
         sess.set_text_measurer(self.measurer.clone());
@@ -533,6 +545,7 @@ impl EngineSession for JadawelSession {
         self.edit = Some(sess);
         self.editable = editable;
         self.cache_only = true;
+        self.has_formulas = has_formulas;
         self.sheet_ids = sheet_ids;
         self.active_sheet = active_sheet;
         self.active_viewport.sheet = active_sheet;
@@ -1117,7 +1130,7 @@ impl EngineSession for JadawelSession {
             can_undo: sess.can_undo(),
             can_redo: sess.can_redo(),
             source_format: self.original_format,
-            recalc: recalc_status(sess.recalc_report(), self.cache_only),
+            recalc: recalc_status(sess.recalc_report(), self.shows_cached()),
             fingerprint: self.fingerprint()?,
         })
     }
@@ -1156,7 +1169,7 @@ impl EngineSession for JadawelSession {
             vp.active_row.0,
             vp.active_col.0,
             sess.recalc_report(),
-            self.cache_only,
+            self.shows_cached(),
             sess.can_undo(),
             sess.can_redo(),
             fp,
@@ -1263,7 +1276,7 @@ impl EngineSession for JadawelSession {
             x_px,
             y_px,
             sess.recalc_report(),
-            self.cache_only,
+            self.shows_cached(),
         ))
     }
 
@@ -1281,7 +1294,7 @@ impl EngineSession for JadawelSession {
             row,
             col,
             sess.recalc_report(),
-            self.cache_only,
+            self.shows_cached(),
         ))
     }
 

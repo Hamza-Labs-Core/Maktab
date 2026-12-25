@@ -1947,6 +1947,13 @@ html[dir="rtl"] .icon-dir {
 .scene-edge[data-edge="w"] { left: calc(-1 * var(--grab-out)); }
 .scene-edge[data-edge="e"] { right: calc(-1 * var(--grab-out)); }
 
+.scene-also-frame {
+  position: absolute;
+  border: 2px solid var(--accent-rosoom);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
 .scene-selection-overlay-shara2e7 {
   border-color: var(--accent-shara2e7);
 }
@@ -2002,7 +2009,7 @@ html[dir="rtl"] .icon-dir {
 .scene-selection-overlay[data-typing] .scene-resize-handle[data-handle*="w"] { left: -14px; }
 .scene-selection-overlay[data-typing] .scene-resize-handle[data-handle$="e"] { right: -14px; }
 
-.scene-selection-overlay[data-locked="true"] :is(button, .scene-edge) {
+.scene-selection-overlay:is([data-locked="true"], [data-several]) :is(button, .scene-edge) {
   display: none;
 }
 
@@ -2124,6 +2131,11 @@ html[dir="rtl"] .icon-dir {
   display: block;
 }
 
+.presenter-current-canvas {
+  width: 100%;
+  height: 100%;
+}
+
 .presenter-controls {
   display: flex;
   flex-wrap: wrap;
@@ -2230,11 +2242,10 @@ html[dir="rtl"] .icon-flip .icon-dir {
   overflow: hidden;
 }
 
+/* The slide fills the screen, also one that has more pixels than the picture. */
 .audience-canvas {
-  max-width: 100%;
-  max-height: 100%;
-  width: auto;
-  height: auto;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   display: block;
 }
@@ -2425,6 +2436,20 @@ html[dir="rtl"] .icon-flip .icon-dir {
   gap: 6px;
 }
 
+/* Two notices of which one is seen, on one place. */
+.sheet-values-notice {
+  display: grid;
+}
+
+.sheet-values-notice > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.sheet-banners .past {
+  visibility: hidden;
+}
+
 .sheet-a11y-grid {
   display: flex;
   flex-direction: column;
@@ -2474,10 +2499,18 @@ html[dir="rtl"] .icon-flip .icon-dir {
   border-style: dashed;
 }
 
+.sheet-formula-field {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .sheet-inline-editor-wrap {
   display: none;
-  align-items: center;
-  gap: 6px;
+  position: absolute;
+  inset: 0;
+  background: var(--bg-pane);
 }
 
 .sheet-inline-editor-wrap.open {
@@ -2777,7 +2810,7 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
     grid-template-rows: auto auto minmax(180px, 1fr) 96px auto auto auto;
   }
   #rosoomOutline { grid-area: 4 / 1; }
-  #diagramProperties { grid-area: 5 / 1; padding: 5px; }
+  #diagramProperties { grid-area: 5 / 1; padding: 5px; max-height: 30vh; }
   #diagramProperties :is(h3,.selection-info) { display: none; }
   #shapeTiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   #rosoomOutline { padding: 5px; }
@@ -2807,8 +2840,8 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   background: var(--bg-pane);
   padding-inline: 12px;
 }
-#sheetCacheOnlyBanner { display: flex; align-items: center; padding: 0 8px; font-size: 13px; }
-#sheetDismissCache { margin-inline-start: auto; font-size: 20px; }
+:is(#sheetCacheOnlyBanner, #sheetIncompleteBanner) { display: flex; flex-wrap: nowrap; align-items: center; padding: 0 8px; font-size: 13px; }
+#sheetDismissCache { flex: none; margin-inline-start: auto; font-size: 20px; }
 #sheetCacheOnlyBanner[hidden], #sheetToolbar [hidden] { display: none; }
 #jadawelWorkspace:not(:has(#sheetGridMode[aria-pressed="true"])) #jadawelGrid {
   position: absolute;
@@ -2851,6 +2884,35 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 #shara2e7SlideRail { grid-area: 3 / 1 / 5 / 2; }
 #shara2e7ShapesPanel { grid-area: 3 / 3; }
 #shara2e7ShapesPanel .scene-label-form { flex-wrap: nowrap; }
+/* The look of the selected object. Its text controls are on the toolbar. */
+.shape-look { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-block: 10px; }
+.shape-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.shape-row label { flex: 1 0 74px; font-size: 13px; color: var(--ink-secondary); }
+.shape-field {
+  height: 32px;
+  min-width: 0;
+  padding-inline: 6px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.shape-field:disabled { opacity: .5; }
+.shape-field option, .shape-field optgroup { background: var(--bg-card); color: var(--ink-primary); }
+select.shape-field { flex: 1 1 110px; max-width: 100%; }
+:is(#shapeSize, #shapeLineWidth) { width: 52px; text-align: center; }
+.shape-field[type="color"] { width: 40px; padding: 3px; cursor: pointer; }
+.shape-field[data-unset] { border-style: dashed; }
+.shape-state:empty { display: none; }
+.shape-state, .shape-note { font-size: 12px; color: var(--ink-secondary); }
+.shape-note { margin: 0; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.shape-note[hidden] { display: none; }
+#rosoomEditor .icon-btn[aria-pressed="true"] { border-color: var(--accent-rosoom); background: color-mix(in srgb, var(--accent-rosoom) 18%, transparent); }
+#shara2e7Editor .icon-btn[aria-pressed="true"] { border-color: var(--accent-shara2e7); background: color-mix(in srgb, var(--accent-shara2e7) 18%, transparent); }
+#rosoomEditor .icon-btn[aria-pressed="mixed"] { border-style: dashed; border-color: var(--accent-rosoom); }
+#shara2e7Editor .icon-btn[aria-pressed="mixed"] { border-style: dashed; border-color: var(--accent-shara2e7); }
 #shara2e7NotesSection {
   grid-area: 4 / 2 / 5 / -1;
   display: flex;
