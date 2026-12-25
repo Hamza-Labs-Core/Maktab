@@ -6,8 +6,10 @@
 //! `scene_views.rs` and `jadawel/views.rs`) so the anonymous launcher stays comfortably under
 //! the 750 KiB cold transfer budget without hundreds of `tachys` monomorphizations.
 
+use crate::commands::StepKey;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::scene_views::{dress, with_tip};
+use crate::step_keys::{dress_step, leave_what_is_off};
 use crate::wathaeq::organizer::{
     delete_slot_count, handle_organizer_key_at, move_slot_earlier_at, move_slot_later_at,
     move_slot_to, redo_edit, rotate_slot_cw, undo_edit, OrganizerIntent,
@@ -60,6 +62,8 @@ pub struct WathaeqViewActions {
     pub render_pdf_tiles: StoredValue<Box<dyn Fn()>, LocalStorage>,
     pub run_pdf_search: StoredValue<Box<dyn Fn(String)>, LocalStorage>,
     pub apply_pdf_edit: StoredValue<Box<dyn Fn(PdfEdit)>, LocalStorage>,
+    /// An edit is on its way.
+    pub edit_pending: RwSignal<bool>,
 
     pub unlock_pdf: StoredValue<Box<dyn Fn(UnlockInput)>, LocalStorage>,
     pub scrub_pdf_unlock_value: StoredValue<Box<dyn Fn()>, LocalStorage>,
@@ -385,6 +389,46 @@ pub fn WathaeqViewerView(
         let _ = g3.append_child(&search_status);
         let _ = toolbar.append_child(&g3);
 
+        // Whether there is an Undo and a Redo.
+        let steps = move |v: &WathaeqViewerState| {
+            let sum = v.summary.as_ref().filter(|_| v.can_organize());
+            [
+                sum.is_some_and(|sum| sum.can_undo),
+                sum.is_some_and(|sum| sum.can_redo),
+            ]
+        };
+        // Do a step, or, if it was `asked` for by a button, remember it for after the edit
+        // that is on its way.
+        let step = move |key: StepKey, asked: bool| {
+            let on = pdf_viewer.with_untracked(steps)[key as usize];
+            let waits = actions.edit_pending.get_untracked();
+            let now = !asked
+                || pdf_viewer.try_update_untracked(|v| v.steps.asks(key, on, waits, false))
+                    == Some(true);
+            let edit = match key {
+                StepKey::Undo => undo_edit(on),
+                StepKey::Redo => redo_edit(on),
+            };
+            if let Some(edit) = edit.filter(|_| now) {
+                actions.apply_pdf_edit.with_value(|f| f(edit));
+            }
+        };
+        Effect::new(move |_| {
+            let on = pdf_viewer.with(steps);
+            if actions.edit_pending.get() {
+                return;
+            }
+            let next = pdf_viewer.try_update_untracked(|v| {
+                let key = v.steps.first()?;
+                v.steps.next(on[key as usize])
+            });
+            if let Some(key) = next.flatten() {
+                untrack(|| step(key, false));
+                if !actions.edit_pending.get_untracked() {
+                    pdf_viewer.update_untracked(|v| v.steps.clear());
+                }
+            }
+        });
         // Group 4: undo, redo, save copy
         let g4 = mk(&d, "div", "pdf-toolbar-group", "");
         let undo_btn = mk_btn(
@@ -392,26 +436,14 @@ pub fn WathaeqViewerView(
             &mut bag,
             "btn btn-secondary btn-xs",
             "pdfUndo",
-            move || {
-                let can =
-                    pdf_viewer.with_untracked(|v| v.summary.as_ref().is_some_and(|s| s.can_undo));
-                if let Some(edit) = undo_edit(can) {
-                    actions.apply_pdf_edit.with_value(|f| f(edit));
-                }
-            },
+            move || step(StepKey::Undo, true),
         );
         let redo_btn = mk_btn(
             &d,
             &mut bag,
             "btn btn-secondary btn-xs",
             "pdfRedo",
-            move || {
-                let can =
-                    pdf_viewer.with_untracked(|v| v.summary.as_ref().is_some_and(|s| s.can_redo));
-                if let Some(edit) = redo_edit(can) {
-                    actions.apply_pdf_edit.with_value(|f| f(edit));
-                }
-            },
+            move || step(StepKey::Redo, true),
         );
 
         with_tip(&d, &g4, &undo_btn);
@@ -574,19 +606,14 @@ pub fn WathaeqViewerView(
             let intent = pdf_viewer.with_untracked(|v| {
                 let active = v.active_slot?;
                 let active_idx = v.active_page_index()?;
-                let can_undo = v.summary.as_ref().is_some_and(|s| s.can_undo);
-                let can_redo = v.summary.as_ref().is_some_and(|s| s.can_redo);
                 handle_organizer_key_at(
                     &kev.key(),
                     kev.alt_key(),
                     kev.ctrl_key() || kev.meta_key(),
-                    kev.shift_key(),
                     kev.is_composing(),
                     active,
                     active_idx,
                     v.total_pages() as usize,
-                    can_undo,
-                    can_redo,
                 )
             });
             if let Some(intent) = intent {
@@ -672,8 +699,8 @@ pub fn WathaeqViewerView(
                 attr(&search_input, "placeholder", &s.pdf_search_placeholder);
                 dress(&search_prev, crate::icons::ARROW_UP, &s.pdf_search_prev);
                 dress(&search_next, crate::icons::ARROW_DOWN, &s.pdf_search_next);
-                dress(&undo_btn, crate::icons::UNDO, &s.pdf_undo);
-                dress(&redo_btn, crate::icons::REDO, &s.pdf_redo);
+                dress_step(&undo_btn, StepKey::Undo, &s);
+                dress_step(&redo_btn, StepKey::Redo, &s);
 
                 attr(&organizer, "aria-label", &s.pdf_organizer_label);
                 set_text(&org_title, &s.pdf_organizer_label);
@@ -784,26 +811,23 @@ pub fn WathaeqViewerView(
                         total == 0 || active_idx.unwrap_or(0) + 1 >= total as usize,
                     );
                     set_text(&zoom_level, &format!("{zoom_pct}%"));
-                    let can_org = v.can_organize();
-                    set_flag(
-                        &undo_btn,
-                        "disabled",
-                        !can_org || !v.summary.as_ref().is_some_and(|sum| sum.can_undo),
-                    );
-                    set_flag(
-                        &redo_btn,
-                        "disabled",
-                        !can_org || !v.summary.as_ref().is_some_and(|sum| sum.can_redo),
-                    );
+                    let [can_undo, can_redo] = steps(v);
+                    set_flag(&undo_btn, "disabled", !can_undo);
+                    set_flag(&redo_btn, "disabled", !can_redo);
 
                     // Sync banners (strict attach/detach so tests see exact presence).
                     banners.set_inner_html("");
                     if let Some(d) = doc() {
-                        if v.page_failed {
+                        if let Some(failed) = v.page_failed {
                             let b = mk(&d, "div", "pdf-banner", "pdfPageFailedBanner");
                             attr(&b, "role", "status");
                             let sp = mk(&d, "span", "", "");
-                            set_text(&sp, &s.pdf_page_unreadable);
+                            let text = if failed.partly {
+                                &s.pdf_page_partly_unreadable
+                            } else {
+                                &s.pdf_page_unreadable
+                            };
+                            set_text(&sp, text);
                             let _ = b.append_child(&sp);
                             let _ = banners.append_child(&b);
                         }
@@ -912,6 +936,9 @@ pub fn WathaeqViewerView(
                         v.pending_external_link.is_some(),
                     );
                 });
+                if let Some(d) = doc() {
+                    leave_what_is_off(&d);
+                }
             });
         }
 

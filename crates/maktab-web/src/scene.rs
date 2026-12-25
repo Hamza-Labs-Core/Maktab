@@ -5,6 +5,7 @@
 //! No engine crates are linked here: this module operates purely on finite protocol
 //! coordinates and emits one revision-bound [`SceneOp`] on pointer release.
 
+use crate::commands::{StepKey, StepLine};
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
 use maktab_protocol::web::look::{Look, LookChange};
@@ -427,6 +428,7 @@ pub fn acts_on_selected(op: &SceneOp) -> bool {
             | SceneOp::BringToFront { .. }
             | SceneOp::SendToBack { .. }
             | SceneOp::Format { .. }
+            | SceneOp::FormatAll { .. }
             | SceneOp::DuplicateSlide { .. }
             | SceneOp::DeleteSlide { .. }
             | SceneOp::SetSlideHidden { .. }
@@ -470,7 +472,8 @@ impl Refusal {
             | SceneOp::Rotate { .. }
             | SceneOp::BringToFront { .. }
             | SceneOp::SendToBack { .. }
-            | SceneOp::Format { .. } => true,
+            | SceneOp::Format { .. }
+            | SceneOp::FormatAll { .. } => true,
             _ => place.is_some(),
         };
         let known = !ops.is_empty();
@@ -987,6 +990,8 @@ pub struct Gesture {
     pub pointer_id: Option<i32>,
     /// False until the pointer has passed the threshold; nothing changes before that.
     pub started: bool,
+    /// Without a drag, the release takes the target to what is selected, or out of it.
+    pub toggles: bool,
     ghost: Option<SceneRect>,
     ghost_deg: Option<f32>,
 }
@@ -1007,6 +1012,7 @@ impl Gesture {
             base_rev,
             pointer_id,
             started: false,
+            toggles: false,
             ghost: None,
             ghost_deg: None,
         }
@@ -1400,39 +1406,116 @@ fn resized_rect(
 /// shape's place, size and turn is shown at once, so a second drag can start where the
 /// first one left the shape, before the first one is confirmed.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SentEdits(Vec<(u32, SceneOp)>);
+pub struct SentEdits {
+    ops: Vec<(u32, SceneOp)>,
+    /// Undo and Redo that were asked for meanwhile.
+    line: StepLine,
+    /// Edits up to this revision were answered, but not with a summary that confirms them.
+    answered: u32,
+}
+
+/// An editor with [`SentEdits`].
+pub trait Steps {
+    fn sent_edits(&mut self) -> &mut SentEdits;
+}
+
+fn is_step(op: &SceneOp) -> bool {
+    matches!(op, SceneOp::Undo | SceneOp::Redo)
+}
 
 impl SentEdits {
     pub fn push(&mut self, rev: u32, op: SceneOp) {
-        self.0.push((rev, op));
+        if !is_step(&op) {
+            // An Undo asked for before this edit is not meant for it.
+            self.line.clear();
+        }
+        self.ops.push((rev, op));
     }
 
     /// The document reached revision `rev`: drop every edit up to and including it.
     pub fn confirmed(&mut self, rev: u32) {
-        self.0.retain(|(target_rev, _)| *target_rev > rev);
+        self.ops.retain(|(target_rev, _)| *target_rev > rev);
     }
 
     /// An edit was refused. The ones sent after it were dropped with it.
     pub fn clear(&mut self) {
-        self.0.clear();
+        *self = Self::default();
     }
 
     pub fn len(&self) -> u32 {
-        self.0.len() as u32
+        self.ops.len() as u32
     }
 
     /// Revision of the newest edit still on its way, if any.
     pub fn latest_rev(&self) -> Option<u32> {
-        self.0.last().map(|(rev, _)| *rev)
+        self.ops.last().map(|(rev, _)| *rev)
     }
 
     /// Only the newest edit, to show it over what already shows the older ones.
     pub fn newest(&self) -> Self {
-        Self(self.0.last().cloned().into_iter().collect())
+        Self {
+            ops: self.ops.last().cloned().into_iter().collect(),
+            ..Self::default()
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.ops.is_empty()
+    }
+
+    /// The document has the edits, but it has become too large to be described. They stay
+    /// in the list, which the next revision is counted from, and no step waits for them.
+    pub fn answered(&mut self) {
+        self.answered = self.latest_rev().unwrap_or(self.answered);
+        self.line.clear();
+    }
+
+    /// The edits whose answer is on its way.
+    fn unanswered(&self) -> impl Iterator<Item = &SceneOp> + '_ {
+        let after = self.answered;
+        self.ops
+            .iter()
+            .filter(move |(rev, _)| *rev > after)
+            .map(|(_, op)| op)
+    }
+
+    /// Whether `key` depends on an answer that is on its way. An Undo that is `on` takes
+    /// back an edit on its way too, so it only waits for another step.
+    fn holds(&self, key: StepKey, on: bool) -> bool {
+        if on && key == StepKey::Undo {
+            self.unanswered().any(is_step)
+        } else {
+            self.unanswered().next().is_some()
+        }
+    }
+
+    /// See [`StepLine::asks`].
+    pub fn asks_step(&mut self, key: StepKey, on: bool, repeats: bool) -> bool {
+        let waits = self.holds(key, on);
+        self.line.asks(key, on, waits, repeats)
+    }
+
+    /// The press in line that can be done now. `on`: whether there is an Undo and a Redo.
+    pub fn next_step(&mut self, on: [bool; 2]) -> Option<StepKey> {
+        let key = self.line.first()?;
+        let on = on[key as usize];
+        if self.holds(key, on) {
+            return None;
+        }
+        self.line.next(on)
+    }
+
+    /// A step was done. If nothing left for the document, no answer will come, and the
+    /// presses in line would be done at some later time.
+    pub fn step_done(&mut self) {
+        if self.unanswered().next().is_none() {
+            self.line.clear();
+        }
+    }
+
+    /// The user types something. An Undo from before is not meant for that.
+    pub fn forget_steps(&mut self) {
+        self.line.clear();
     }
 
     /// Where `target` is shown: its place `rect` and turn `deg` in the document at
@@ -1444,7 +1527,7 @@ impl SentEdits {
         rect: SceneRect,
         deg: f32,
     ) -> (SceneRect, f32) {
-        self.0.iter().filter(|(rev, _)| *rev > base_rev).fold(
+        self.ops.iter().filter(|(rev, _)| *rev > base_rev).fold(
             (rect, deg),
             |(rect, deg), (_, op)| match *op {
                 SceneOp::Move { target: t, delta } if t == target => (
@@ -1477,8 +1560,13 @@ impl SentEdits {
         base_rev: u32,
         target: SceneTarget,
     ) -> impl Iterator<Item = &LookChange> + '_ {
-        self.0.iter().filter_map(move |(rev, op)| match op {
+        self.ops.iter().filter_map(move |(rev, op)| match op {
             SceneOp::Format { target: t, change } if *t == target && *rev > base_rev => {
+                Some(change)
+            }
+            SceneOp::FormatAll { targets, change }
+                if *rev > base_rev && targets.contains(&target) =>
+            {
                 Some(change)
             }
             _ => None,

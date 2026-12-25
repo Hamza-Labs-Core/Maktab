@@ -391,7 +391,10 @@ pub(crate) fn format_shape(
     if !change.is_valid() {
         return Err(WebErrorCode::Limit);
     }
-    if matches!(change, LookChange::LineWidth(_) | LookChange::Dashed(_)) {
+    if matches!(
+        change,
+        LookChange::LineWidth(_) | LookChange::Dashed(_) | LookChange::AutoColor
+    ) {
         return Err(WebErrorCode::Unsupported);
     }
     let el = session

@@ -15,7 +15,6 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use crate::rosoom_look;
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
-use maktab_protocol::web::look::DiagramLook;
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
@@ -28,6 +27,7 @@ use maktab_protocol::web::scene::{
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{DiagramPage, DiagramSession, Lettering, NodeKind, Port};
+use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Align, Anchor, Box2, Document, Item, SvgFonts, TextBox, Transform};
 use rosoom_render::{render_surface, FontRegistry, LocalText};
@@ -59,6 +59,8 @@ pub struct RosoomSession {
     too_large: bool,
     /// Parts of a too large diagram that could not be shown.
     left_out: bool,
+    /// Why it cannot be edited, if the engine says so.
+    refusal: Option<Refusal>,
     svg_fonts_epoch: u32,
     registered_epoch: u32,
     /// The label the last edit typed, while its undo step can still take more typing.
@@ -178,7 +180,7 @@ fn hash_port(buf: &mut Vec<u8>, end: Option<(u64, Port)>) {
     }
 }
 
-fn hash_text(buf: &mut Vec<u8>, text: &str) {
+pub(crate) fn hash_text(buf: &mut Vec<u8>, text: &str) {
     buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
     buf.extend_from_slice(text.as_bytes());
 }
@@ -290,6 +292,15 @@ pub(crate) fn map_rosoom_err(err: &impl core::fmt::Display) -> WebErrorCode {
     }
 }
 
+/// Why a file could not be opened.
+fn open_code(err: &anyhow::Error) -> WebErrorCode {
+    match Refusal::of(err) {
+        Some(Refusal::Large) => WebErrorCode::Limit,
+        Some(_) => WebErrorCode::Unsupported,
+        None => map_rosoom_err(err),
+    }
+}
+
 fn text_is_rtl(text: &str) -> bool {
     text.chars()
         .find(|c| c.is_alphabetic())
@@ -328,6 +339,15 @@ fn label_of(pages: &[DiagramPage], target: SceneTarget) -> Option<(&str, Option<
         }
         SceneTarget::Shape { .. } => None,
     }
+}
+
+/// Is this a group without a label? A label would change how draw.io shows the group.
+fn is_mute(pages: &[DiagramPage], target: SceneTarget) -> bool {
+    let SceneTarget::Node { page, node } = target else {
+        return false;
+    };
+    let page = pages.get(page as usize);
+    page.is_some_and(|p| p.nodes.iter().any(|n| n.id == node && n.is_mute()))
 }
 
 fn set_label(
@@ -374,14 +394,16 @@ impl Default for RosoomSession {
 }
 
 impl RosoomSession {
-    /// Open a `.drawio` file for editing. One that is too large to edit is opened for
+    /// Open a `.drawio` file for editing. One the engine cannot edit is opened for
     /// viewing instead, whole if it can be, else with the pages and shapes that fit.
     fn open_drawio(&mut self, bytes: &[u8]) -> anyhow::Result<RosoomDoc> {
         let err = match DiagramSession::from_drawio(bytes) {
             Ok(session) => return Ok(RosoomDoc::Editable(Box::new(session))),
             Err(err) => err,
         };
-        if map_rosoom_err(&err) != WebErrorCode::Limit {
+        let refusal = Refusal::of(&err);
+        let too_large = open_code(&err) == WebErrorCode::Limit;
+        if refusal.is_none() && !too_large {
             return Err(err);
         }
         let shown = match rosoom_core::parse(bytes) {
@@ -391,7 +413,8 @@ impl RosoomSession {
                 None => return Err(err),
             },
         };
-        self.too_large = true;
+        self.too_large = too_large;
+        self.refusal = refusal;
         self.left_out = shown.1;
         Ok(RosoomDoc::ReadOnly(shown.0))
     }
@@ -408,6 +431,7 @@ impl RosoomSession {
             last_partial: false,
             too_large: false,
             left_out: false,
+            refusal: None,
             svg_fonts_epoch: 0,
             registered_epoch: 0,
             typing: None,
@@ -421,7 +445,7 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v4");
+        buf.extend_from_slice(b"rosoom-v6");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
@@ -608,6 +632,9 @@ impl RosoomSession {
                             .map_err(|e| map_rosoom_err(&e))?;
                         Some(*node)
                     }
+                    SceneOp::Label { target, .. } if is_mute(session.pages(), *target) => {
+                        return Err(WebErrorCode::Unsupported);
+                    }
                     SceneOp::Label { target, text, rtl } => match *target {
                         SceneTarget::Node { page, node } => {
                             session
@@ -627,6 +654,9 @@ impl RosoomSession {
                         let TextPlace::On(target) = edit.place else {
                             return Err(WebErrorCode::Unsupported);
                         };
+                        if is_mute(session.pages(), target) {
+                            return Err(WebErrorCode::Unsupported);
+                        }
                         let (now, rtl) =
                             label_of(session.pages(), target).ok_or(WebErrorCode::Conflict)?;
                         let ahead = (self.asked.get(&target))
@@ -663,8 +693,12 @@ impl RosoomSession {
                         Some(target.semantic_id())
                     }
                     SceneOp::Format { target, change } => {
-                        rosoom_look::format(session, *target, change)?;
+                        rosoom_look::format(session, &[*target], change)?;
                         Some(target.semantic_id())
+                    }
+                    SceneOp::FormatAll { targets, change } => {
+                        rosoom_look::format(session, targets, change)?;
+                        targets.first().map(|target| target.semantic_id())
                     }
                     SceneOp::DeleteTarget { target } => match *target {
                         SceneTarget::Node { page, node } => {
@@ -810,6 +844,7 @@ impl RosoomSession {
                             page.nodes.len() > MAX_SUMMARY_NODES
                                 || page.edges.len() > MAX_SUMMARY_EDGES
                         }),
+                    view_only: Default::default(),
                     can_undo: session.can_undo(),
                     can_redo: session.can_redo(),
                     dirty: self.dirty,
@@ -825,6 +860,7 @@ impl RosoomSession {
                         name: clip_utf8(&page.name, MAX_SCENE_NAME_BYTES),
                         width_bits: page.width.max(1.0).to_bits(),
                         height_bits: page.height.max(1.0).to_bits(),
+                        hides_a_label: false,
                         nodes: Vec::new(),
                         edges: Vec::new(),
                     });
@@ -839,6 +875,10 @@ impl RosoomSession {
                         || parsed.pages.len() > MAX_DIAGRAM_PAGES
                         || !parsed.external.is_empty()
                         || !parsed.unshown.is_empty(),
+                    view_only: [false, true].map(|arabic| {
+                        let why = self.refusal.map(|why| why.reason(arabic));
+                        why.unwrap_or_default().to_owned()
+                    }),
                     can_undo: false,
                     can_redo: false,
                     dirty: false,
@@ -1028,22 +1068,31 @@ fn build_editable_page_summary(
     let mut open: Vec<u64> = page.nodes.iter().map(|n| n.id).collect();
     page.retain_open(&mut open);
     let open: HashSet<u64> = open.into_iter().collect();
+    let inks = if page.nodes.iter().any(|n| n.plain_ink()) {
+        page.plain_inks()
+    } else {
+        HashMap::new()
+    };
     let mut nodes = Vec::with_capacity(page.nodes.len().min(MAX_SUMMARY_NODES));
     for node in page.nodes.iter().take(MAX_SUMMARY_NODES) {
         nodes.push(DiagramNodeSummary {
             id: node.id,
             kind: from_node_kind(node.kind),
+            mute: node.is_mute(),
             bounds: SceneRect::new(node.bounds.x, node.bounds.y, node.bounds.w, node.bounds.h)?,
             angle: SceneAngle::new(node.rotation_deg)?,
             label: node.label.clone(),
             rtl: node.rtl,
             locked: !open.contains(&node.id),
-            look: DiagramLook {
-                locked: !open.contains(&node.id),
-                ..rosoom_look::of_node(page, node)
-            },
+            look: rosoom_look::of_node(
+                page,
+                node,
+                open.contains(&node.id),
+                inks.get(&Lettering::Shape(node.id)).copied(),
+            ),
         });
     }
+    let open: HashSet<u64> = page.open_lines().into_iter().collect();
     let mut edges = Vec::with_capacity(page.edges.len().min(MAX_SUMMARY_EDGES));
     for edge in page.edges.iter().take(MAX_SUMMARY_EDGES) {
         let resolved = session
@@ -1063,7 +1112,7 @@ fn build_editable_page_summary(
             label: edge.label.clone(),
             rtl: edge.rtl,
             orthogonal: edge.orthogonal,
-            look: rosoom_look::of_edge(page, edge),
+            look: rosoom_look::of_edge(page, edge, open.contains(&edge.id)),
         });
     }
     Ok(DiagramPageSummary {
@@ -1071,6 +1120,7 @@ fn build_editable_page_summary(
         name: clip_utf8(&page.name, MAX_SCENE_NAME_BYTES),
         width_bits: page.width.max(1.0).to_bits(),
         height_bits: page.height.max(1.0).to_bits(),
+        hides_a_label: page.hides_a_label(),
         nodes,
         edges,
     })
@@ -1108,6 +1158,7 @@ impl EngineSession for RosoomSession {
         self.last_partial = false;
         self.too_large = false;
         self.left_out = false;
+        self.refusal = None;
         self.svg_fonts_epoch = 0;
 
         let opened = match format {
@@ -1154,7 +1205,7 @@ impl EngineSession for RosoomSession {
                 self.meta()
             }
             Err(err) => {
-                let code = map_rosoom_err(&err);
+                let code = open_code(&err);
                 self.doc = None;
                 tracing::warn!(
                     name: "scene.open",
@@ -1185,6 +1236,7 @@ impl EngineSession for RosoomSession {
         self.last_partial = false;
         self.too_large = false;
         self.left_out = false;
+        self.refusal = None;
         self.svg_fonts_epoch = 0;
         tracing::info!(
             name: "scene.open",
@@ -1324,6 +1376,7 @@ impl EngineSession for RosoomSession {
         self.last_partial = false;
         self.too_large = false;
         self.left_out = false;
+        self.refusal = None;
         self.svg_fonts_epoch = 0;
         self.typing = None;
         self.asked.clear();
@@ -1367,6 +1420,9 @@ impl EngineSession for RosoomSession {
             return Ok(None);
         };
         let pages = session.pages();
+        if is_mute(pages, target) {
+            return Ok(None);
+        }
         let (label, rtl) = label_of(pages, target).ok_or(WebErrorCode::Conflict)?;
         let rtl = rosoom_core::edit::label_rtl(rtl, label);
         let (page, letters) = match target {

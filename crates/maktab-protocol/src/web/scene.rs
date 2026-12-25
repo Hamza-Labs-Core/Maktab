@@ -20,6 +20,8 @@ use alloc::vec::Vec;
 pub const MAX_DIAGRAM_PAGES: usize = 64;
 /// Maximum nodes carried in one diagram page summary.
 pub const MAX_SUMMARY_NODES: usize = 512;
+/// The most objects of a diagram that get a new look in one step: all of a page.
+pub const MAX_FORMAT_TARGETS: usize = MAX_SUMMARY_NODES + MAX_SUMMARY_EDGES;
 /// Maximum edges carried in one diagram page summary.
 pub const MAX_SUMMARY_EDGES: usize = 512;
 /// Maximum waypoints/points carried per resolved connector summary.
@@ -775,6 +777,11 @@ pub enum SceneOp {
         target: SceneTarget,
         change: LookChange,
     },
+    /// Give all of several objects of a diagram one new look, in one undo step.
+    FormatAll {
+        targets: Vec<SceneTarget>,
+        change: LookChange,
+    },
 }
 
 impl SceneOp {
@@ -795,6 +802,9 @@ impl SceneOp {
             | Self::Type(TypedText { text, .. }) => text.capacity(),
             Self::AddNode { label, .. } | Self::Connect { label, .. } => label.capacity(),
             Self::Format { change, .. } => change.heap_bytes(),
+            Self::FormatAll { targets, change } => {
+                targets.capacity() * core::mem::size_of::<SceneTarget>() + change.heap_bytes()
+            }
             _ => 0,
         }
     }
@@ -817,6 +827,9 @@ impl SceneOp {
             Self::Notes { text, .. } => text.len() <= MAX_SLIDE_NOTES_BYTES,
             Self::Type(edit) => edit.text.len() <= edit.place.max_bytes(),
             Self::Format { change, .. } => change.is_valid(),
+            Self::FormatAll { targets, change } => {
+                (1..=MAX_FORMAT_TARGETS).contains(&targets.len()) && change.is_valid()
+            }
             _ => true,
         }
     }
@@ -845,7 +858,7 @@ impl SceneOp {
                 TextPlace::On(_) => "label",
                 TextPlace::Notes(_) => "notes",
             },
-            Self::Format { .. } => "format",
+            Self::Format { .. } | Self::FormatAll { .. } => "format",
         }
     }
 
@@ -985,6 +998,14 @@ impl SceneOp {
                 target.write(w);
                 change.write(w);
             }
+            Self::FormatAll { targets, change } => {
+                w.u8(22);
+                w.u32(targets.len() as u32);
+                for target in targets {
+                    target.write(w);
+                }
+                change.write(w);
+            }
         }
     }
 
@@ -1084,6 +1105,20 @@ impl SceneOp {
                 target: SceneTarget::read(r)?,
                 change: LookChange::read(r)?,
             },
+            22 => {
+                let count = r.u32()? as usize;
+                if !(1..=MAX_FORMAT_TARGETS).contains(&count) {
+                    return Err(WebErrorCode::BadFrame);
+                }
+                let mut targets = Vec::with_capacity(count);
+                for _ in 0..count {
+                    targets.push(SceneTarget::read(r)?);
+                }
+                Self::FormatAll {
+                    targets,
+                    change: LookChange::read(r)?,
+                }
+            }
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1249,6 +1284,8 @@ impl SceneRequest {
 pub struct DiagramNodeSummary {
     pub id: u64,
     pub kind: DiagramNodeKind,
+    /// A group without a label, which has no place for one.
+    pub mute: bool,
     pub bounds: SceneRect,
     pub angle: SceneAngle,
     pub label: String,
@@ -1277,6 +1314,8 @@ pub struct DiagramPageSummary {
     pub name: String,
     pub width_bits: u32,
     pub height_bits: u32,
+    /// The file has a label of a group that is not shown.
+    pub hides_a_label: bool,
     pub nodes: Vec<DiagramNodeSummary>,
     pub edges: Vec<DiagramEdgeSummary>,
 }
@@ -1299,6 +1338,9 @@ pub struct DiagramSummary {
     pub editable: bool,
     pub import_simplified: bool,
     pub partial: bool,
+    /// Why the engine cannot edit it, in English and in Arabic. Empty when it can, and
+    /// when it does not say.
+    pub view_only: [String; 2],
     pub can_undo: bool,
     pub can_redo: bool,
     pub dirty: bool,
@@ -1416,6 +1458,9 @@ impl SceneReply {
                 w.bool(summary.editable);
                 w.bool(summary.import_simplified);
                 w.bool(summary.partial);
+                for why in &summary.view_only {
+                    w.str(why);
+                }
                 w.bool(summary.can_undo);
                 w.bool(summary.can_redo);
                 w.bool(summary.dirty);
@@ -1427,10 +1472,12 @@ impl SceneReply {
                     w.str(&page.name);
                     w.u32(page.width_bits);
                     w.u32(page.height_bits);
+                    w.bool(page.hides_a_label);
                     w.u32(page.nodes.len() as u32);
                     for node in &page.nodes {
                         w.u64(node.id);
                         w.u8(node.kind.wire());
+                        w.bool(node.mute);
                         node.bounds.write(w);
                         node.angle.write(w);
                         w.str(&node.label);
@@ -1524,6 +1571,10 @@ impl SceneReply {
                 let editable = r.bool()?;
                 let import_simplified = r.bool()?;
                 let partial = r.bool()?;
+                let view_only = [
+                    r.string(MAX_SCENE_LABEL_BYTES)?,
+                    r.string(MAX_SCENE_LABEL_BYTES)?,
+                ];
                 let can_undo = r.bool()?;
                 let can_redo = r.bool()?;
                 let dirty = r.bool()?;
@@ -1539,6 +1590,7 @@ impl SceneReply {
                     let name = r.string(MAX_SCENE_NAME_BYTES)?;
                     let width_bits = read_positive_dim_bits(r)?;
                     let height_bits = read_positive_dim_bits(r)?;
+                    let hides_a_label = r.bool()?;
                     let node_len = r.u32()? as usize;
                     if node_len > MAX_SUMMARY_NODES {
                         return Err(WebErrorCode::Limit);
@@ -1548,6 +1600,7 @@ impl SceneReply {
                         nodes.push(DiagramNodeSummary {
                             id: r.u64()?,
                             kind: DiagramNodeKind::from_wire(r.u8()?)?,
+                            mute: r.bool()?,
                             bounds: SceneRect::read(r)?,
                             angle: SceneAngle::read(r)?,
                             label: r.string(MAX_SCENE_LABEL_BYTES)?,
@@ -1593,6 +1646,7 @@ impl SceneReply {
                         name,
                         width_bits,
                         height_bits,
+                        hides_a_label,
                         nodes,
                         edges,
                     });
@@ -1603,6 +1657,7 @@ impl SceneReply {
                     editable,
                     import_simplified,
                     partial,
+                    view_only,
                     can_undo,
                     can_redo,
                     dirty,
@@ -2062,6 +2117,7 @@ mod tests {
     use crate::web::frame::{
         Command, Envelope, FrameMeta, Op, PixelMode, Reply, Request, PROTOCOL_VERSION,
     };
+    use crate::web::look::{FontName, Letters};
     use crate::web::{LocalFormat, WebEngine, DEFAULT_SESSION_MEMORY_ALLOWANCE};
 
     fn roundtrip_request(body: Request) -> Request {
@@ -2386,11 +2442,22 @@ mod tests {
     fn the_looks_of_a_diagram_arrive_and_equal_ones_take_one_byte() {
         let look = DiagramLook {
             color: [1, 2, 3],
+            auto_color: true,
+            colors: true,
             fill: Some([4, 5, 6]),
             outline: Some([7, 8, 9]),
             width: 150,
             dashed: false,
             locked: false,
+            letters: Some(Letters {
+                font: Some(FontName::new("خط الرقعة")),
+                size: 120,
+                sizes: true,
+                bold: Some(true),
+                italic: None,
+                underline: Some(false),
+                side: Some(TextSide::Right),
+            }),
         };
         let line = DiagramLook {
             fill: None,
@@ -2406,6 +2473,7 @@ mod tests {
             label: "x".into(),
             rtl: None,
             locked: false,
+            mute: false,
             look,
         };
         let reply = |looks: [DiagramLook; 3]| {
@@ -2419,8 +2487,10 @@ mod tests {
                 import_simplified: false,
                 dirty: false,
                 too_large: false,
+                view_only: Default::default(),
                 pages: vec![DiagramPageSummary {
                     index: 0,
+                    hides_a_label: false,
                     name: "x".into(),
                     width_bits: 960.0f32.to_bits(),
                     height_bits: 540.0f32.to_bits(),
@@ -2457,8 +2527,122 @@ mod tests {
         }
         let one = size(reply([look, look, look])) - size(reply([plain; 3]));
         let two = size(reply([look, look, line])) - size(reply([look; 3]));
-        // Two colours that may be missing, one that may not, a number and two marks.
-        assert_eq!((one, two), (3 + 4 + 4 + 4 + 2, 3 + 1 + 4 + 4 + 2));
+        // Two colours that may be missing, one that may not, a number and four marks. Then
+        // the letters: a name behind its length, a size, whether there are more, three styles of
+        // which one is not told, and a side.
+        let letters = 1 + (1 + 4 + "خط الرقعة".len()) + 4 + 1 + (2 + 1 + 2) + 2;
+        assert_eq!(
+            (one, two),
+            (3 + 4 + 4 + 4 + 4 + letters, 3 + 1 + 4 + 4 + 4 + letters)
+        );
+    }
+
+    #[test]
+    fn the_letters_of_a_label_take_what_the_engine_can_do() {
+        let label = Letters {
+            font: None,
+            size: 120,
+            sizes: false,
+            bold: None,
+            italic: Some(true),
+            underline: Some(false),
+            side: Some(TextSide::Left),
+        };
+        let look = |letters| DiagramLook {
+            letters,
+            ..DiagramLook::default()
+        };
+        let (shape, bare) = (look(Some(label)), look(None));
+        // A connector, or the name under an icon.
+        let placed = look(Some(Letters {
+            side: None,
+            ..label
+        }));
+        let several = look(Some(Letters {
+            sizes: true,
+            ..label
+        }));
+        let node = Some(DiagramNodeKind::Rectangle);
+        for change in [
+            LookChange::Font("Carlito".into()),
+            LookChange::Size(2_560),
+            LookChange::Bold(true),
+            LookChange::Italic(false),
+            LookChange::Underline(true),
+        ] {
+            for (kind, look) in [(node, shape), (None, placed), (node, several)] {
+                assert!(look.takes(kind, &change), "{change:?}");
+                let next = look.with(&change);
+                assert_ne!(next, look, "{change:?}");
+                assert_eq!(next.with(&change), next, "{change:?}");
+                let locked = DiagramLook {
+                    locked: true,
+                    ..look
+                };
+                assert!(!locked.takes(kind, &change), "{change:?}");
+            }
+            assert!(!bare.takes(node, &change), "{change:?}");
+            assert_eq!(bare.with(&change), bare, "{change:?}");
+        }
+        for change in [
+            LookChange::Size(2_570),
+            LookChange::Font(String::new()),
+            LookChange::Font("a;b".into()),
+            LookChange::Font("x".repeat(97)),
+            LookChange::ArabicFont("Amiri".into()),
+            LookChange::Side(TextSide::Justify),
+        ] {
+            assert!(!shape.takes(node, &change), "{change:?}");
+        }
+        let right = LookChange::Side(TextSide::Right);
+        assert!(shape.takes(node, &right) && !placed.takes(None, &right));
+        let step = LookChange::SizeStep(true);
+        assert!(shape.takes(node, &step) && !several.takes(node, &step));
+        assert!(!shape.takes(None, &step), "the label of a connector");
+        let size = |from, larger| {
+            let letters = Letters {
+                size: from,
+                ..label
+            };
+            look(Some(letters))
+                .with(&LookChange::SizeStep(larger))
+                .letters
+                .map(|letters| letters.size)
+        };
+        assert_eq!(size(120, true), Some(140));
+        assert_eq!([size(2_550, true), size(2_560, true)], [Some(2_560); 2]);
+        assert_eq!((size(50, false), size(10, false)), (Some(40), Some(10)));
+        // A name that is too long keeps its start, and never breaks a letter.
+        let long = "خ".repeat(65);
+        assert_eq!(FontName::new(&long).as_str(), "خ".repeat(64));
+        assert_eq!(FontName::new(&["a", &long].concat()).as_str().len(), 127);
+    }
+
+    #[test]
+    fn one_look_for_several_objects_arrives_as_it_was_sent() {
+        let many = |count: usize| SceneOp::FormatAll {
+            targets: (0..count as u64)
+                .map(|id| match id % 2 {
+                    0 => SceneTarget::Node { page: 3, node: id },
+                    _ => SceneTarget::Edge { page: 3, edge: id },
+                })
+                .collect(),
+            change: LookChange::Bold(true),
+        };
+        for count in [1, 2, MAX_FORMAT_TARGETS] {
+            let request = Request::Apply(Op {
+                id: [1; 16],
+                command: Command::SceneOp(many(count)),
+            });
+            assert!(many(count).is_within_limits());
+            assert_eq!(roundtrip_request(request.clone()), request);
+        }
+        for count in [0, MAX_FORMAT_TARGETS + 1] {
+            assert!(!many(count).is_within_limits());
+            let mut w = Writer::new();
+            many(count).write(&mut w);
+            assert!(SceneOp::read(&mut Reader::new(&w.into_bytes())).is_err());
+        }
     }
 
     fn roundtrip_reply(body: Reply) -> Reply {

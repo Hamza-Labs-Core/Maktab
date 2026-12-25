@@ -4,7 +4,9 @@
 use crate::jadawel::a1_address;
 use crate::jadawel::queue::Dropped;
 use crate::locale::{format_localized_count, isolate_bidi_text, Locale, LocaleStrings};
-use maktab_protocol::web::sheet::{CellSummary, CellValueState, GridPatch, RecalcStatus};
+use maktab_protocol::web::sheet::{
+    CellRef, CellSummary, CellValueState, GridPatch, RecalcStatus, SheetTabSummary,
+};
 use maktab_protocol::web::WebErrorCode;
 use std::collections::BTreeMap;
 
@@ -223,22 +225,89 @@ pub fn sheet_save_refusal(s: &LocaleStrings, code: WebErrorCode) -> String {
     }
 }
 
-/// Say what was dropped because an edit before it was not made, or nothing.
-pub fn sheet_dropped(s: &LocaleStrings, dropped: Dropped) -> String {
-    let mut said = Vec::new();
-    if dropped.save {
-        said.push(match dropped.entry {
-            Some(at) => s.sheet_not_saved_entry.replace(
-                "{cell}",
-                &isolate_bidi_text(&a1_address(at.row.0, at.col.0)),
-            ),
-            None => s.sheet_not_saved_edit.clone(),
-        });
+/// Say which steps were dropped because an edit before them was not made, or nothing. A save
+/// that was dropped has its own notice, see [`sheet_not_saved`].
+pub fn sheet_dropped(s: &LocaleStrings, locale: Locale, dropped: Dropped) -> String {
+    let said: Vec<String> = [
+        (dropped.undo, &s.sheet_step_undo),
+        (dropped.redo, &s.sheet_step_redo),
+        (dropped.fill, &s.sheet_step_fill),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, name)| match count {
+        1 => name.clone(),
+        _ => format!("{name} ({})", format_localized_count(locale, count)),
+    })
+    .collect();
+    let text = match dropped.steps() {
+        0 => return String::new(),
+        1 => &s.sheet_step_dropped,
+        _ => &s.sheet_steps_dropped,
+    };
+    text.replace("{steps}", &said.join(list_separator(locale)))
+}
+
+fn list_separator(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => ", ",
+        Locale::Ar => "، ",
     }
-    if dropped.steps {
-        said.push(s.sheet_steps_dropped.clone());
+}
+
+/// The address of a cell, with the name of its sheet if there are several.
+fn cell_and_sheet(at: CellRef, sheets: &[SheetTabSummary]) -> String {
+    let cell = isolate_bidi_text(&a1_address(at.row.0, at.col.0));
+    match sheets.iter().find(|tab| tab.id == at.sheet) {
+        Some(tab) if sheets.len() > 1 => format!("{cell} ({})", isolate_bidi_text(&tab.name)),
+        _ => cell,
     }
-    said.join(" ")
+}
+
+/// Say that a save was not made because of an edit before it, or of an entry the user has
+/// `discarded` since.
+pub fn sheet_not_saved(
+    s: &LocaleStrings,
+    entry: Option<CellRef>,
+    discarded: bool,
+    sheets: &[SheetTabSummary],
+) -> String {
+    let text = match entry {
+        Some(_) if discarded => &s.sheet_not_saved_discarded,
+        Some(_) => &s.sheet_not_saved_entry,
+        None => return s.sheet_not_saved_edit.clone(),
+    };
+    text.replace(
+        "{cell}",
+        &entry.map_or_else(String::new, |at| cell_and_sheet(at, sheets)),
+    )
+}
+
+/// More cells than this are counted instead of named.
+const MAX_NAMED_CELLS: usize = 20;
+
+/// The question before a save that leaves out what was typed in these cells. In a workbook
+/// with several sheets each cell has the name of its sheet.
+pub fn sheet_leave_out(
+    s: &LocaleStrings,
+    locale: Locale,
+    cells: &[CellRef],
+    sheets: &[SheetTabSummary],
+) -> String {
+    let mut named: Vec<String> = cells
+        .iter()
+        .take(MAX_NAMED_CELLS)
+        .map(|at| cell_and_sheet(*at, sheets))
+        .collect();
+    let more = cells.len().saturating_sub(MAX_NAMED_CELLS);
+    if more > 0 {
+        named.push(
+            s.sheet_leave_out_more
+                .replace("{n}", &format_localized_count(locale, more)),
+        );
+    }
+    s.sheet_leave_out_body
+        .replace("{cells}", &named.join(list_separator(locale)))
 }
 
 /// Why a sheet edit was refused, in the user's language.

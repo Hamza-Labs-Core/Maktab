@@ -50,9 +50,56 @@ const commands = {
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
     "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +
     "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomEditText " +
-    "shapeTextColor shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth shapeDashed " +
+    "rosoomSelectSeveral shapeSizeSmaller shapeSize shapeSizeLarger shapeBold shapeItalic shapeUnderline " +
+    "shapeFont shapeAlignLeft shapeAlignCenter shapeAlignRight shapeJustify " +
+    "shapeTextColor shapeAutoColor shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth shapeDashed " +
     "rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
 };
+
+/** The document while it is typed in, with a selection, in a table and while a word is composed. */
+async function captureNososTyping(page: Page, lang: "en" | "ar", tag: string) {
+  const area = page.locator("#caretOverlay");
+  const settled = async () => {
+    await page.locator('#caretOverlay[aria-busy="false"]').waitFor();
+    await page.waitForTimeout(400);
+  };
+  const shot = async (what: string) => {
+    await settled();
+    await page.screenshot({ path: join(outDir, `web-nosos-${what}-${tag}.png`) });
+  };
+  const press = async (key: string, times = 1) => {
+    for (let index = 0; index < times; index++) {
+      await page.keyboard.press(key);
+      await page.locator('#caretOverlay[aria-busy="false"]').waitFor();
+    }
+  };
+  await area.focus();
+  await settled();
+  // In the middle of the text, where it flows on to the next line.
+  await press("ArrowDown", 3);
+  await press("End");
+  await page.keyboard.type(lang === "ar" ? " نكتب هنا في السطر نفسه، Maktab 12" : " and typed right here, in the line itself");
+  await shot("typing");
+  await press("ArrowUp", 2);
+  await press("Home");
+  await press("Shift+ArrowDown", 4);
+  await shot("selection");
+  await press("ArrowDown");
+  for (let index = 0; index < 60 && await area.getAttribute("data-cell") === null; index++) await press("ArrowDown");
+  assert.notEqual(await area.getAttribute("data-cell"), null, "the sample has a table");
+  await press("End");
+  await page.keyboard.type(lang === "ar" ? " جديد" : " new");
+  await shot("cell");
+  await area.evaluate((el: HTMLTextAreaElement, word) => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    el.value += word;
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true }));
+  }, lang === "ar" ? " كتاب" : " word");
+  await page.waitForTimeout(400);
+  await shot("composition");
+  await area.evaluate(el => el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" })));
+  await settled();
+}
 
 async function checkCommands(page: Page, app: keyof typeof commands) {
   for (const id of commands[app].split(" ")) {
@@ -205,6 +252,7 @@ async function main() {
         await page.mouse.move(0, 0);
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(outDir, `web-nosos-${tag}.png`) });
+        await captureNososTyping(page, lang, tag);
         await closeIfOpen(page);
 
         // 3. Jadawel XLSX
@@ -223,6 +271,14 @@ async function main() {
         await page.waitForTimeout(600);
         await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-jadawel-${tag}.png`) });
+        if (theme === "light") {
+          // On a phone, with the notice about saved results above the sheet.
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.locator("#sheetCacheOnlyBanner").waitFor();
+          await page.waitForTimeout(700);
+          await page.screenshot({ path: join(outDir, `phone-jadawel-${lang}.png`) });
+          await page.setViewportSize({ width: 1440, height: 900 });
+        }
         await closeIfOpen(page);
 
         // 4. Shara2e7 Editor + Presenter
@@ -322,6 +378,28 @@ async function main() {
         await page.waitForTimeout(500);
         await page.screenshot({ path: join(outDir, `web-rosoom-look-390-${tag}.png`) });
         await page.setViewportSize(wide);
+        // Two shapes at once, of which one is bold.
+        const shapes = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
+        const isBold = () => page.locator("#shapeBold").getAttribute("aria-pressed");
+        const first = await isBold();
+        await shapes.nth(1).click();
+        await page.locator("#shapeBold:enabled").waitFor();
+        const alike = await isBold() === first;
+        if (alike) {
+          await page.locator("#shapeBold").click();
+          await page.locator(`#shapeBold:not([aria-pressed="${first}"])`).waitFor();
+        }
+        await shapes.first().click({ modifiers: ["Shift"] });
+        await page.locator('#shapeBold[aria-pressed="mixed"]').waitFor();
+        await page.locator(".scene-also-frame").waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: join(outDir, `web-rosoom-several-${tag}.png`) });
+        if (alike) {
+          await page.locator("#rosoomUndo:enabled").click();
+          await page.locator(`#shapeBold[aria-pressed="${first}"]`).waitFor();
+        }
+        await shapes.first().click();
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-rosoom-typing-${tag}.png`);
         await closeIfOpen(page);
 

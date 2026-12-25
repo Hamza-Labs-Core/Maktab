@@ -3,7 +3,7 @@
 //! stable IDs, deleted target orphaning, and simplified/flattened save guards.
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_protocol::web::look::{DiagramLook, Look, LookChange};
+use maktab_protocol::web::look::{DiagramLook, FontName, Letters, Look, LookChange};
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
     DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect,
@@ -11,6 +11,7 @@ use maktab_protocol::web::scene::{
     TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
+use maktab_web::commands::StepKey;
 use maktab_web::rosoom::outline::{build_outline, nudge_node, resize_node_by, rotate_node_by};
 use maktab_web::rosoom::tools::{
     build_connect_op, can_export_single_page_svg, hit_test_page_edge, hit_test_page_node,
@@ -20,8 +21,8 @@ use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, follow_in_field, hit_test_diagonal,
     hit_test_rotated_rect, in_field, snap_point, snap_rect_to_objects_and_grid, snap_value,
-    validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft,
-    DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
+    validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, Steps,
+    TextDraft, DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
 };
 use maktab_web::shara2e7::slides::{
     delete_slide_if_allowed, hit_test_slide_shape, move_slide_earlier, move_slide_later,
@@ -53,10 +54,12 @@ fn sample_page() -> DiagramPageSummary {
         name: "Page 1".to_owned(),
         width_bits: 800.0_f32.to_bits(),
         height_bits: 600.0_f32.to_bits(),
+        hides_a_label: false,
         nodes: vec![
             DiagramNodeSummary {
                 id: 101,
                 kind: DiagramNodeKind::Rectangle,
+                mute: false,
                 bounds: SceneRect::new(100.0, 100.0, 120.0, 60.0).unwrap(),
                 angle: SceneAngle::new(0.0).unwrap(),
                 label: "مُدْخَل A".to_owned(),
@@ -67,6 +70,7 @@ fn sample_page() -> DiagramPageSummary {
             DiagramNodeSummary {
                 id: 102,
                 kind: DiagramNodeKind::Diamond,
+                mute: false,
                 bounds: SceneRect::new(300.0, 100.0, 100.0, 100.0).unwrap(),
                 angle: SceneAngle::new(90.0).unwrap(),
                 label: "Gateway".to_owned(),
@@ -87,6 +91,7 @@ fn sample_diagram(rev: u32, simplified: bool) -> DiagramSummary {
         dirty: rev > 0,
         too_large: false,
         partial: false,
+        view_only: Default::default(),
         import_simplified: simplified,
         can_undo: rev > 0,
         can_redo: false,
@@ -523,6 +528,75 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
 }
 
 const NODE: SceneTarget = SceneTarget::Node { page: 0, node: 101 };
+
+#[test]
+fn a_group_without_a_label_is_moved_but_has_nothing_to_type_in() {
+    let mut st = RosoomEditorState::default();
+    let mut summary = sample_diagram(1, false);
+    summary.pages[0].nodes[0].mute = true;
+    st.on_summary(summary);
+    st.select(Some(NODE));
+    assert!(st.can_move_selected());
+    assert_eq!(st.text_target(), None);
+    let other = SceneTarget::Node { page: 0, node: 102 };
+    st.select(Some(other));
+    assert_eq!(st.text_target(), Some(other));
+
+    // Together with a shape that has a label, in both orders: nothing to type in, and only
+    // that shape gets what is for its text. Both get what is for shapes.
+    let mut summary = lettered(1);
+    summary.pages[0].nodes[0].mute = true;
+    summary.pages[0].nodes[0].look.letters = None;
+    summary.pages[0].nodes[1].kind = DiagramNodeKind::Rectangle;
+    for [first, second] in [[NODE, other], [other, NODE]] {
+        let mut st = RosoomEditorState::default();
+        st.on_summary(summary.clone());
+        st.select(Some(first));
+        st.toggle(second);
+        assert_eq!(st.all_selected(), [first, second]);
+        assert_eq!(st.text_target(), None);
+        assert!(st.take_text_edits().is_empty());
+        let change = LookChange::Color([9; 3]);
+        assert_eq!(
+            st.format_objects(&st.all_selected(), change.clone()),
+            Some(SceneOp::Format {
+                target: other,
+                change
+            })
+        );
+        let change = LookChange::Fill(Some([9; 3]));
+        assert_eq!(
+            st.format_objects(&st.all_selected(), change.clone()),
+            Some(SceneOp::FormatAll {
+                targets: vec![first, second],
+                change
+            })
+        );
+        // Without the second one, the first is as it was alone.
+        st.toggle(second);
+        assert_eq!(st.text_target(), (first == other).then_some(other));
+    }
+}
+
+#[test]
+fn why_a_diagram_is_view_only_and_a_hidden_label_are_told() {
+    let mut st = RosoomEditorState::default();
+    let mut summary = sample_diagram(0, false);
+    st.on_summary(summary.clone());
+    assert_eq!(st.why_view_only(false), None);
+    assert!(!st.hides_a_label());
+    summary.pages[0].hides_a_label = true;
+    summary.editable = false;
+    summary.view_only = ["Why.".to_owned(), "لماذا.".to_owned()];
+    st.on_summary(summary.clone());
+    assert_eq!(st.why_view_only(false), Some("Why."));
+    assert_eq!(st.why_view_only(true), Some("لماذا."));
+    assert!(st.hides_a_label());
+    // Its size has a message of its own.
+    summary.too_large = true;
+    st.on_summary(summary);
+    assert_eq!(st.why_view_only(false), None);
+}
 
 #[test]
 fn the_frame_of_a_node_gives_way_to_what_else_is_there() {
@@ -1211,6 +1285,7 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
     let page = &mut summary.pages[0];
     page.nodes[0].look = plain;
     page.nodes[1].kind = DiagramNodeKind::TextBox;
+    page.nodes[1].look.letters = lettered(1).pages[0].nodes[1].look.letters;
     page.edges = vec![DiagramEdgeSummary {
         id: 7,
         from: None,
@@ -1259,6 +1334,8 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
         LookChange::Fill(Some([9; 3])),
         LookChange::Dashed(true),
         LookChange::Bold(true),
+        LookChange::Color([5; 3]),
+        LookChange::AutoColor,
         LookChange::LineWidth(0),
     ] {
         let op = state.format_object(NODE, change.clone());
@@ -1282,8 +1359,63 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
     state.select(Some(edge));
     assert!(!look(&state).dashed);
 
-    // Locked, or only to be viewed: nothing.
+    // One Undo at a time: whether there is another step, its answer tells. A press that
+    // comes before waits for it, and a key that is held down does not count.
+    let (undo, redo) = (StepKey::Undo, StepKey::Redo);
+    let asks = |state: &mut RosoomEditorState, key, on, repeats| {
+        state.sent_edits().asks_step(key, on, repeats)
+    };
+    let next = |state: &mut RosoomEditorState, on| state.sent_edits().next_step(on);
+    assert!(!asks(&mut state, undo, false, false), "nothing to undo");
+    assert!(asks(&mut state, undo, true, false));
+    state.sent(SceneOp::Undo);
+    assert!(!asks(&mut state, undo, true, false));
+    assert!(!asks(&mut state, undo, true, true));
+    assert!(!asks(&mut state, redo, false, false));
+    assert_eq!(next(&mut state, [true, true]), None);
+    summary.rev = 8;
+    state.on_summary(summary.clone());
+    assert_eq!(next(&mut state, [true, true]), Some(undo));
+    assert_eq!(next(&mut state, [true, true]), Some(redo));
+    assert_eq!(next(&mut state, [true, true]), None);
+
+    // With no other step, the ones in line are forgotten.
+    state.sent(SceneOp::Undo);
+    assert!(!asks(&mut state, undo, true, false));
+    assert!(!asks(&mut state, redo, true, false));
     summary.rev = 9;
+    state.on_summary(summary.clone());
+    assert_eq!(next(&mut state, [false, true]), None);
+    assert_eq!(next(&mut state, [true, true]), None);
+
+    // The very first edit is on its way: its Undo waits for it. A later edit is not what an
+    // Undo before it was for, and a refusal ends the line too.
+    let paint = |state: &RosoomEditorState, tone| {
+        state
+            .format_object(NODE, LookChange::Fill(Some([tone; 3])))
+            .expect("a change")
+    };
+    let op = paint(&state, 21);
+    state.sent(op);
+    assert!(!asks(&mut state, undo, false, false));
+    assert_eq!(next(&mut state, [false, false]), None);
+    summary.rev = 10;
+    state.on_summary(summary.clone());
+    assert_eq!(next(&mut state, [true, false]), Some(undo));
+    state.sent(SceneOp::Undo);
+    assert!(!asks(&mut state, undo, true, false));
+    let op = paint(&state, 22);
+    state.sent(op);
+    summary.rev = 12;
+    state.on_summary(summary.clone());
+    assert_eq!(next(&mut state, [true, true]), None);
+    state.sent(SceneOp::Undo);
+    assert!(!asks(&mut state, undo, true, false));
+    state.refused();
+    assert_eq!(next(&mut state, [true, true]), None);
+
+    // Locked, or only to be viewed: nothing.
+    summary.rev = 13;
     summary.pages[0].edges[0].look.locked = true;
     state.on_summary(summary.clone());
     assert!(state
@@ -1295,6 +1427,150 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
     assert!(state
         .format_object(edge, LookChange::Dashed(true))
         .is_none());
+}
+
+/// Two shapes with labels, and a connector whose label has no side.
+fn lettered(rev: u32) -> DiagramSummary {
+    let label = Letters {
+        font: Some(FontName::new("Georgia")),
+        size: 120,
+        sizes: false,
+        bold: Some(false),
+        italic: Some(true),
+        underline: Some(false),
+        side: Some(TextSide::Center),
+    };
+    let look = DiagramLook {
+        outline: Some([2; 3]),
+        width: 100,
+        letters: Some(label),
+        ..DiagramLook::default()
+    };
+    let mut summary = sample_diagram(rev, false);
+    let page = &mut summary.pages[0];
+    page.nodes[0].look = look;
+    page.nodes[1].look = look.with(&LookChange::Bold(true));
+    page.edges = vec![DiagramEdgeSummary {
+        id: 7,
+        from: None,
+        to: None,
+        points: vec![pt(0.0, 0.0), pt(100.0, 0.0)],
+        label: "flow".into(),
+        rtl: None,
+        orthogonal: true,
+        look: DiagramLook {
+            letters: Some(Letters {
+                side: None,
+                ..label
+            }),
+            ..look
+        },
+    }];
+    summary
+}
+
+#[test]
+fn several_objects_of_a_diagram_get_one_look_together() {
+    const OTHER: SceneTarget = SceneTarget::Node { page: 0, node: 102 };
+    const EDGE: SceneTarget = SceneTarget::Edge { page: 0, edge: 7 };
+    let mut state = RosoomEditorState::default();
+    state.on_summary(lettered(1));
+    state.select(Some(NODE));
+    state.toggle(OTHER);
+    state.toggle(EDGE);
+    assert_eq!(state.all_selected(), [NODE, OTHER, EDGE]);
+    assert_eq!(state.selected, Some(EDGE));
+    assert_eq!(state.label.text, "flow");
+    // With several there is no text to type in, and nothing to move.
+    assert!(state.text_target().is_none() && !state.can_move_selected());
+
+    // Bold for all, as one of them is not. Then it goes off again.
+    let bold = state.style_letters("b").expect("a change");
+    let wanted = SceneOp::FormatAll {
+        targets: vec![NODE, EDGE],
+        change: LookChange::Bold(true),
+    };
+    assert_eq!(bold, wanted, "one is bold already");
+    assert!(acts_on_selected(&bold));
+    state.sent(bold);
+    let bolds = |state: &RosoomEditorState| {
+        let looks = state.looks().into_iter();
+        looks
+            .map(|(_, look)| look.letters.and_then(|all| all.bold))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bolds(&state), [Some(true); 3]);
+    let off = state.style_letters("b").expect("a change");
+    assert!(matches!(&off, SceneOp::FormatAll { targets, change }
+        if targets.len() == 3 && *change == LookChange::Bold(false)));
+    state.edits_refused(vec![off], WebErrorCode::Unsupported);
+    assert_eq!(bolds(&state), [Some(false), Some(true), Some(false)]);
+
+    // A side is only for those that can have one.
+    let all = state.all_selected();
+    let side = state.format_objects(&all, LookChange::Side(TextSide::Right));
+    assert!(matches!(side, Some(SceneOp::FormatAll { targets, .. }) if targets == [NODE, OTHER]));
+    let one = state.format_objects(&all, LookChange::Fill(Some([1; 3])));
+    assert!(matches!(one, Some(SceneOp::FormatAll { targets, .. }) if targets.len() == 2));
+
+    // Out again, one by one. The one before it is then the one whose text is there.
+    state.toggle(EDGE);
+    assert_eq!(state.selected, Some(OTHER));
+    assert_eq!(state.label.text, "Gateway");
+    state.toggle(NODE);
+    assert_eq!(state.all_selected(), [OTHER]);
+    assert_eq!(state.text_target(), Some(OTHER));
+    state.toggle(OTHER);
+    assert!(state.all_selected().is_empty());
+
+    // An object that goes leaves the others selected. A plain choice is of one object.
+    for target in [NODE, EDGE, OTHER] {
+        state.toggle(target);
+    }
+    let mut next = lettered(2);
+    next.pages[0].nodes.truncate(1);
+    state.on_summary(next);
+    assert_eq!(state.all_selected(), [NODE, EDGE]);
+    assert_eq!(state.label.text, "flow");
+    state.select(Some(EDGE));
+    assert_eq!(state.all_selected(), [EDGE]);
+}
+
+#[test]
+fn a_press_that_adds_an_object_is_still_a_drag_when_it_moves() {
+    const OTHER: SceneTarget = SceneTarget::Node { page: 0, node: 102 };
+    let start = pt(340.0, 140.0);
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(1, false));
+    state.select(Some(NODE));
+    state.begin_toggle(OTHER, start, Some(1));
+    assert_eq!(
+        state.selected,
+        Some(NODE),
+        "nothing changes before the release"
+    );
+    assert_eq!(state.finish_drag(), Ok(None));
+    assert_eq!(state.all_selected(), [NODE, OTHER]);
+    // Taken away by the browser, the press does nothing.
+    state.begin_toggle(NODE, pt(110.0, 110.0), Some(1));
+    state.cancel_drag();
+    assert_eq!(state.finish_drag(), Ok(None));
+    assert_eq!(state.all_selected(), [NODE, OTHER]);
+
+    let moves = DragInput {
+        threshold: 3.0,
+        ..GRID
+    };
+    state.begin_toggle(OTHER, start, Some(1));
+    state.update_drag(pt(341.0, 140.0), moves).unwrap();
+    assert!(state.has_several());
+    state.update_drag(pt(400.0, 140.0), moves).unwrap();
+    assert_eq!(state.all_selected(), [OTHER]);
+    let op = state.finish_drag();
+    assert!(
+        matches!(op, Ok(Some(SceneOp::Move { target, .. })) if target == OTHER),
+        "{op:?}"
+    );
 }
 
 #[test]
@@ -2671,6 +2947,94 @@ fn text_a_fault_held_back_is_unsaved_until_it_is_recovered_or_discarded() {
     slides.on_summary(deck(2));
     slides.on_slide_detail(detail(11, ["typed", "b"], "n"), 2);
     assert!(!slides.has_unsaved_work());
+}
+
+/// An edit or a Redo that makes the document too large is answered too: Undo leads back,
+/// as often as it is needed, and the revisions go on.
+#[test]
+fn undo_goes_on_when_a_document_has_outgrown_the_editor() {
+    fn check<S: Steps>(
+        mut state: S,
+        edit: SceneOp,
+        sent: fn(&mut S, SceneOp),
+        fails: fn(&mut S),
+        fits: fn(&mut S, u32),
+        rev: fn(&S) -> u32,
+    ) {
+        let (undo, redo) = (StepKey::Undo, StepKey::Redo);
+        let asks = |state: &mut S, key, on| state.sent_edits().asks_step(key, on, false);
+        let start = rev(&state);
+        // Edit, too large, Undo, Redo, too large, Undo.
+        sent(&mut state, edit.clone());
+        fails(&mut state);
+        assert!(asks(&mut state, undo, true));
+        sent(&mut state, SceneOp::Undo);
+        assert_eq!(rev(&state), start + 2);
+        assert!(!asks(&mut state, undo, true), "this one is on its way");
+        fits(&mut state, start + 2);
+        assert_eq!(state.sent_edits().next_step([false, true]), None);
+        assert!(asks(&mut state, redo, true));
+        sent(&mut state, SceneOp::Redo);
+        fails(&mut state);
+        assert!(asks(&mut state, undo, true));
+        sent(&mut state, SceneOp::Undo);
+        assert_eq!(rev(&state), start + 4);
+        fits(&mut state, start + 4);
+
+        // Two edits, and still too large after the first Undo. What waited is forgotten.
+        for _ in 0..2 {
+            sent(&mut state, edit.clone());
+            fails(&mut state);
+        }
+        assert!(asks(&mut state, undo, true));
+        sent(&mut state, SceneOp::Undo);
+        assert!(!asks(&mut state, undo, true));
+        fails(&mut state);
+        assert_eq!(state.sent_edits().next_step([true, false]), None);
+        assert!(asks(&mut state, undo, true));
+        sent(&mut state, SceneOp::Undo);
+        assert_eq!(rev(&state), start + 8);
+        fits(&mut state, start + 8);
+        assert!(state.sent_edits().is_empty());
+
+        // After a refusal the revisions start lower again, and steps wait as before.
+        sent(&mut state, edit.clone());
+        fails(&mut state);
+        state.sent_edits().clear();
+        sent(&mut state, SceneOp::Undo);
+        assert!(!asks(&mut state, undo, true));
+
+        // Typing is not what the Undo in line was for.
+        state.sent_edits().forget_steps();
+        fits(&mut state, start + 9);
+        assert_eq!(state.sent_edits().next_step([true, true]), None);
+    }
+
+    let mut diagram = RosoomEditorState::default();
+    diagram.on_summary(sample_diagram(1, false));
+    check(
+        diagram,
+        SceneOp::DeleteTarget { target: NODE },
+        |st, op| st.sent(op),
+        |st| st.on_inspect_failed(WebErrorCode::Limit),
+        |st, rev| st.on_summary(sample_diagram(rev, false)),
+        RosoomEditorState::expected_rev,
+    );
+    let mut slides = Shara2e7EditorState::default();
+    slides.on_summary(deck(1));
+    check(
+        slides,
+        SceneOp::DeleteTarget {
+            target: SceneTarget::Shape {
+                slide: 11,
+                shape: 1100,
+            },
+        },
+        |st, op| st.sent(op),
+        |st| st.on_inspect_failed(WebErrorCode::Limit),
+        |st, rev| st.on_summary(deck(rev)),
+        Shara2e7EditorState::expected_rev,
+    );
 }
 
 #[test]

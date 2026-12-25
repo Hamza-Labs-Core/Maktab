@@ -1,9 +1,10 @@
-//! Editing a Nosos document in place.
+//! Editing a Nosos document on its page.
 //!
-//! [`document`] decides, without I/O, what one paragraph's input surface shows and
-//! what the engine is asked. [`semantics`] says what the accessibility tree and the
-//! layout make of it. The rest binds both to the browser: a native textarea over the
-//! active paragraph, the toolbar, and the review of a draft that could not be applied.
+//! [`document`] decides, without I/O, what the input element holds and what the engine
+//! is asked. [`semantics`] says what the accessibility tree and the layout make of it.
+//! The rest binds both to the browser: an unseen native textarea at the caret, the caret
+//! and the selection drawn where the engine says, the toolbar, and the review of a draft
+//! that could not be applied.
 
 pub mod document;
 pub mod semantics;
@@ -15,19 +16,38 @@ pub use wired::{DraftReview, RichEditor, RichOverlay};
 
 #[cfg(target_arch = "wasm32")]
 mod wired {
-    use super::document::{key_of, Notice, RichDocument, Step, Surface};
+    use super::document::{
+        key_of, motion_of, only_history, Intent, Key, Notice, Reach, RichDocument, Step, Surface,
+    };
     use super::semantics;
+    use crate::commands::shortcut_key;
     use crate::locale::{Locale, LocaleStrings};
     use crate::supervisor::EngineStatus;
     use crate::worker_host::{EngineEvent, EngineHost, EngineView, CANVAS_ID};
+    use js_sys::{Array, Function, Object, Promise, Reflect};
     use leptos::ev;
     use leptos::html::{Div, Textarea};
     use leptos::prelude::*;
-    use maktab_protocol::web::frame::{FormatPatch, Point};
+    use maktab_protocol::web::frame::{CaretAsk, CaretRequest, Point, Unit};
+    use maktab_protocol::web::patch::Selection;
     use maktab_protocol::web::WebErrorCode;
+    use std::time::Duration;
     use wasm_bindgen::prelude::Closure;
-    use wasm_bindgen::JsCast;
-    use web_sys::{Element, Event, EventTarget, InputEvent, KeyboardEvent};
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+    use web_sys::{
+        ClipboardEvent, Element, Event, EventTarget, FocusOptions, InputEvent, MouseEvent,
+    };
+
+    /// The number of a question for the selected text, asked ahead of a copy. No other
+    /// question gets that far.
+    const COPY: u32 = u32::MAX;
+
+    /// The same for text that goes to the clipboard as soon as it is there.
+    const TAKE: u32 = COPY - 1;
+
+    /// Longest that the clipboard is waited for. What is typed waits meanwhile.
+    const CLIPBOARD_WAIT: Duration = Duration::from_secs(3);
 
     type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 
@@ -37,13 +57,13 @@ mod wired {
     }
 
     impl Listeners {
-        fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
+        fn on(&mut self, el: &EventTarget, ev: &'static str, f: impl FnMut(Event) + 'static) {
             self.add(el, ev, Closure::new(f));
         }
 
         /// The part that is the same for every listener, built once.
-        fn add(&mut self, el: &Element, ev: &'static str, cb: Closure<dyn FnMut(Event)>) {
-            let target: EventTarget = el.clone().into();
+        fn add(&mut self, el: &EventTarget, ev: &'static str, cb: Closure<dyn FnMut(Event)>) {
+            let target = el.clone();
             let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
             self.entries.push((target, ev, cb));
         }
@@ -75,6 +95,102 @@ mod wired {
         }
     }
 
+    /// The text of the selection, kept ahead of a copy: the browser takes it only at once.
+    #[derive(Default)]
+    struct Copied {
+        of: Option<Selection>,
+        text: Option<String>,
+        /// Answers still out.
+        out: u32,
+        /// The places of the copies that wait, each with the number of its copy.
+        places: Vec<(u32, Reserved)>,
+    }
+
+    /// A place on the clipboard, taken while the key is pressed and filled when the text is
+    /// there. Some browsers refuse a page that comes to the clipboard later than its key.
+    struct Reserved {
+        fill: Function,
+        drop: Function,
+        written: Promise,
+    }
+
+    impl Reserved {
+        /// Nothing where the browser has no such thing.
+        fn new() -> Option<Self> {
+            let mut ends = None;
+            let text = Promise::new(&mut |fill, drop| ends = Some((fill, drop)));
+            let (fill, drop) = ends?;
+            // That it stays empty at times is no error of the page.
+            let empty = JsFuture::from(text.clone());
+            leptos::task::spawn_local(async move {
+                let _ = empty.await;
+            });
+            let item = Object::new();
+            Reflect::set(&item, &"text/plain".into(), &text).ok()?;
+            let kind = Reflect::get(&window(), &"ClipboardItem".into()).ok()?;
+            let kind = kind.dyn_into::<Function>().ok()?;
+            let item = Reflect::construct(&kind, &Array::of1(&item)).ok()?;
+            let clipboard = window().navigator().clipboard();
+            let write = Reflect::get(&clipboard, &"write".into()).ok()?;
+            let write = write.dyn_into::<Function>().ok()?;
+            let written = write
+                .apply(&clipboard, &Array::of1(&Array::of1(&item)))
+                .ok()?;
+            Some(Self {
+                fill,
+                drop,
+                written: written.dyn_into().ok()?,
+            })
+        }
+
+        fn fill(self, text: &str) -> Promise {
+            let bag = web_sys::BlobPropertyBag::new();
+            bag.set_type("text/plain");
+            let parts = Array::of1(&JsValue::from_str(text));
+            let _ = match web_sys::Blob::new_with_str_sequence_and_options(&parts, &bag) {
+                Ok(blob) => self.fill.apply(&JsValue::NULL, &Array::of1(&blob)),
+                Err(error) => self.drop.apply(&JsValue::NULL, &Array::of1(&error)),
+            };
+            self.written
+        }
+
+        /// There is no text for it. The clipboard keeps what it has.
+        fn free(self) {
+            let _ = self.drop.call0(&JsValue::NULL);
+            leptos::task::spawn_local(async move {
+                let _ = JsFuture::from(self.written).await;
+            });
+        }
+    }
+
+    /// The button is down on the page.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Drag {
+        unit: Option<Unit>,
+        /// Where the pointer is in the window.
+        at: (i32, i32),
+        timer: bool,
+    }
+
+    fn canvas() -> Option<Element> {
+        document().get_element_by_id(CANVAS_ID)
+    }
+
+    fn view_height() -> i32 {
+        canvas().map_or(0, |canvas| canvas.client_height())
+    }
+
+    /// Through the style object: the content policy refuses style attributes.
+    fn set_style(el: &Element, style: &str) {
+        if let Some(el) = el.dyn_ref::<web_sys::HtmlElement>() {
+            // The element's own style object, not the view builder's `style`.
+            let css = web_sys::HtmlElement::style(el);
+            for (name, value) in style.split(';').filter_map(|part| part.split_once(':')) {
+                let _ = css.set_property(name, value);
+            }
+        }
+    }
+
     /// Binds one [`RichDocument`] to the engine host and the overlay element.
     #[derive(Clone, Copy)]
     pub struct RichEditor {
@@ -83,14 +199,18 @@ mod wired {
         area: NodeRef<Textarea>,
         /// Focus is arriving with a pointer, which says where the caret goes.
         by_pointer: StoredValue<bool>,
-        /// Paragraph the overlay element last showed.
-        shown: StoredValue<Option<u32>>,
+        /// The view goes along with the caret, until someone scrolls away from it.
+        follow: StoredValue<bool>,
+        /// Scroll position the drawn part of the selection is around.
+        around: StoredValue<i32>,
+        copied: StoredValue<Copied, LocalStorage>,
+        drag: StoredValue<Drag>,
         pub surface: RwSignal<Option<Surface>>,
         pub draft: RwSignal<Option<String>>,
         pub composing: RwSignal<bool>,
         pub busy: RwSignal<bool>,
-        /// Text waits for the first caret.
-        ahead: RwSignal<bool>,
+        /// Something typed is not in the engine's document yet.
+        pub loose: RwSignal<bool>,
         /// Last thing to tell the user, with a counter so a repeat is told again.
         pub notice: RwSignal<Option<(Notice, u32)>>,
         /// Bold, italic and underline of the selection, as marks: what the toolbar
@@ -110,22 +230,19 @@ mod wired {
                 host,
                 area: NodeRef::new(),
                 by_pointer: StoredValue::new(false),
-                shown: StoredValue::new(None),
+                follow: StoredValue::new(true),
+                around: StoredValue::new(0),
+                copied: StoredValue::new_local(Copied::default()),
+                drag: StoredValue::new(Drag::default()),
                 surface: RwSignal::new(None),
                 draft: RwSignal::new(None),
                 composing: RwSignal::new(false),
                 busy: RwSignal::new(false),
-                ahead: RwSignal::new(false),
+                loose: RwSignal::new(false),
                 notice: RwSignal::new(None),
                 pressed: RwSignal::new(0),
                 said: RwSignal::new(String::new()),
             }
-        }
-
-        /// Something typed is not in the document: it waits for the first caret, or for
-        /// the user to insert or drop it.
-        pub fn has_loose_text(&self) -> bool {
-            self.ahead.get() || self.draft.with(Option::is_some)
         }
 
         /// What the toolbar shows follows the selection.
@@ -136,51 +253,130 @@ mod wired {
             }
         }
 
+        /// UTF-16 units of the number or bullet, which the element does not hold.
+        fn mark(&self) -> u32 {
+            self.doc.read_value().mark().encode_utf16().count() as u32
+        }
+
         fn selection(&self) -> (u32, u32) {
-            self.area.get_untracked().map_or((0, 0), |area| {
+            let mark = self.mark();
+            self.area.get_untracked().map_or((mark, mark), |area| {
                 let start = area.selection_start().ok().flatten().unwrap_or(0);
                 let end = area.selection_end().ok().flatten().unwrap_or(start);
-                (start, end)
+                (start + mark, end + mark)
             })
         }
 
         fn value(&self) -> String {
-            self.area
-                .get_untracked()
-                .map_or_else(String::new, |area| area.value())
+            let mut value = self.doc.read_value().mark().to_owned();
+            if let Some(area) = self.area.get_untracked() {
+                value.push_str(&area.value());
+            }
+            value
+        }
+
+        /// Ask the engine about the caret.
+        fn ask(&self, mut ask: CaretAsk, number: u32) {
+            let host = self.host.get_value();
+            let (scroll, height) = (host.scroll(), view_height());
+            if let CaretAsk::Move { page, .. } = &mut ask {
+                // Two lines stay in view, as in Word.
+                *page = height.saturating_sub(48).max(48) as u32;
+            }
+            self.around.set_value(scroll);
+            let request = CaretRequest {
+                cell: self.doc.read_value().cell(),
+                band: semantics::band(scroll, height),
+                ask,
+            };
+            host.caret(request, number);
+        }
+
+        /// Carry out what a person did. True when the event was consumed.
+        fn act(&self, step: &mut dyn FnMut(&mut RichDocument) -> Step) -> bool {
+            self.follow.set_value(true);
+            let step = {
+                let mut doc = self.doc.write_value();
+                doc.tick(js_sys::Date::now() as u64);
+                step(&mut doc)
+            };
+            self.apply(step)
         }
 
         /// Carry out one step. True when the event was consumed.
         fn apply(&self, step: Step) -> bool {
-            use super::document::Intent;
             let host = self.host.get_value();
-            let mut refused = false;
+            let mut refused = Vec::new();
             for intent in step.intents {
                 match intent {
-                    Intent::Locate(point) => host.locate(point),
-                    Intent::Edit(command) => refused |= !host.edit(command),
+                    Intent::Ask(ask) => {
+                        let number = match ask {
+                            CaretAsk::Copy(_) => TAKE,
+                            _ => self.doc.read_value().asked(),
+                        };
+                        self.ask(ask, number);
+                    }
+                    // What was typed after a refused edit does not fit without it.
+                    Intent::Edit(command) => {
+                        if !refused.is_empty() || !host.edit(command.clone()) {
+                            refused.push(command);
+                        }
+                    }
                 }
             }
             if step.render {
                 self.render();
+            } else {
+                self.place();
             }
             if let Some(notice) = step.notice {
                 let count = self.notice.get_untracked().map_or(0, |(_, count)| count);
                 self.notice.set(Some((notice, count.wrapping_add(1))));
             }
-            if refused {
+            if !refused.is_empty() {
                 // The edit never left the shell: the surface goes back to the engine's text.
-                let step = self.doc.write_value().rejected(WebErrorCode::Limit);
+                let step = self
+                    .doc
+                    .write_value()
+                    .refused(&refused, WebErrorCode::Limit);
                 self.apply(step);
             }
             self.composing.set(self.doc.read_value().is_composing());
-            self.busy.set(self.doc.read_value().is_busy());
-            let ahead = !self.doc.read_value().ahead().is_empty();
-            if self.ahead.get_untracked() != ahead {
-                self.ahead.set(ahead);
-            }
+            self.refresh_busy();
             self.refresh_pressed();
             step.handled
+        }
+
+        /// Whether something is on its way, also the text a copy would take.
+        fn refresh_busy(&self) {
+            let out = self.copied.read_value().out > 0;
+            self.busy.set(out || self.doc.read_value().is_busy());
+            self.loose.set(self.doc.read_value().is_loose());
+            if !self.doc.read_value().is_copying() {
+                self.place_of(u32::MAX);
+            }
+        }
+
+        fn forget_copy(&self) {
+            let mut copied = self.copied.write_value();
+            (copied.of, copied.text, copied.out) = (None, None, 0);
+        }
+
+        /// The place on the clipboard of the copy with this number. The ones before it are
+        /// given up: nothing came of those copies.
+        fn place_of(&self, number: u32) -> Option<Reserved> {
+            let places = std::mem::take(&mut self.copied.write_value().places);
+            let mut mine = None;
+            for (of, place) in places {
+                if of < number {
+                    place.free();
+                } else if of == number {
+                    mine = Some(place);
+                } else {
+                    self.copied.write_value().places.push((of, place));
+                }
+            }
+            mine
         }
 
         /// Put the document state into the overlay. A composing surface is left alone.
@@ -196,34 +392,35 @@ mod wired {
             if let (Some(area), Some(surface), false) =
                 (self.area.get_untracked(), surface.as_ref(), composing)
             {
-                // The selection is the user's while the same text of the same
-                // paragraph stays under it. It moves only with the text.
-                let moved = self.shown.get_value() != Some(surface.block);
-                let changed = area.value() != surface.text;
-                if changed {
-                    area.set_value(&surface.text);
+                let mark = self.doc.read_value().mark().len();
+                let text = surface.text.get(mark..).unwrap_or_default();
+                if area.value() != text {
+                    area.set_value(text);
                 }
-                if moved || changed {
-                    let _ = area.set_selection_range(surface.select.0, surface.select.1);
+                if self.selection() != surface.select {
+                    let _ = area.set_selection_range_with_direction(
+                        surface.select.0.saturating_sub(surface.mark),
+                        surface.select.1.saturating_sub(surface.mark),
+                        if surface.backward {
+                            "backward"
+                        } else {
+                            "forward"
+                        },
+                    );
                 }
-                self.shown.set_value(Some(surface.block));
             }
             if let (Some(area), None, false) =
                 (self.area.get_untracked(), surface.as_ref(), composing)
             {
-                // Only what was typed ahead of the first caret, if anything.
-                let ahead = self.doc.read_value().ahead().to_owned();
-                if area.value() != ahead {
-                    area.set_value(&ahead);
+                // What was typed is held or kept by now. Left here it would come twice.
+                if !area.value().is_empty() {
+                    area.set_value("");
                 }
             }
-            if let Some(surface) = surface.as_ref() {
+            if let (Some(surface), true) = (surface.as_ref(), self.follow.get_value()) {
                 let host = self.host.get_value();
-                let height = document()
-                    .get_element_by_id(CANVAS_ID)
-                    .map_or(0, |canvas| canvas.client_height());
-                if let Some(top) = semantics::scroll_into_view(surface.caret, host.scroll(), height)
-                {
+                let to = semantics::scroll_into_view(surface.caret, host.scroll(), view_height());
+                if let Some(top) = to {
                     host.scroll_to(top);
                 }
             }
@@ -232,25 +429,49 @@ mod wired {
             }
             // Placed before anything says which paragraph this is, so the box and
             // its name never disagree.
-            self.place(surface.as_ref());
+            self.place();
             self.surface.set(surface);
         }
 
-        /// Put the overlay's box on its paragraph. Through the style object: the
-        /// content policy refuses style attributes.
-        fn place(&self, surface: Option<&Surface>) {
-            let Some(area) = self.area.get_untracked() else {
+        /// Put the input element, the caret and the selection where the engine says.
+        fn place(&self) {
+            let d = document();
+            let (Some(area), Some(caret), Some(path)) = (
+                self.area.get_untracked(),
+                d.get_element_by_id(semantics::CARET_ID),
+                d.get_element_by_id(semantics::SELECTION_ID),
+            ) else {
                 return;
             };
-            let style = semantics::overlay_style(surface, self.host.get_value().scroll());
-            // The element's own style object, not the view builder's `style`.
-            let element: &web_sys::HtmlElement = &area;
-            let css = web_sys::HtmlElement::style(element);
-            for name in semantics::OVERLAY_PROPERTIES {
-                let _ = css.remove_property(name);
+            let scroll = self.host.get_value().scroll();
+            let doc = self.doc.read_value();
+            let at = doc.caret();
+            set_flag(&caret, "hidden", at.is_none() || doc.is_wide());
+            let at = at.unwrap_or_default();
+            set_style(
+                &area,
+                &semantics::overlay_style(at, scroll, Some(view_height())),
+            );
+            let place = semantics::overlay_style(at, scroll, None);
+            if caret.get_attribute("data-at").as_deref() != Some(&place) {
+                set_style(&caret, &place);
+                attr(&caret, "data-at", &place);
+                // A caret that moves is seen at once: its blinking starts anew.
+                let beat = caret.get_attribute("data-beat").as_deref() == Some("a");
+                attr(&caret, "data-beat", if beat { "b" } else { "a" });
             }
-            for (name, value) in style.split(';').filter_map(|part| part.split_once(':')) {
-                let _ = css.set_property(name, value);
+            attr(&path, "d", &semantics::selection_path(doc.rects()));
+            attr(&path, "transform", &format!("translate(0 {})", -scroll));
+        }
+
+        /// The view was scrolled: draw the caret and the selection where they are now.
+        fn scrolled(&self, scroll: i32) {
+            self.place();
+            let far = (scroll - self.around.get_value()).abs() > view_height().max(400) / 2;
+            if far && !self.doc.read_value().rects().is_empty() {
+                self.follow.set_value(false);
+                let step = self.doc.write_value().look();
+                self.apply(step);
             }
         }
 
@@ -261,15 +482,18 @@ mod wired {
                 doc.reset();
                 doc.suspend();
             }
-            self.shown.set_value(None);
+            self.forget_copy();
+            self.place_of(u32::MAX);
+            self.drag.set_value(Drag::default());
             if let Some(area) = self.area.get_untracked() {
                 area.set_value("");
             }
+            self.place();
             self.surface.set(None);
             self.draft.set(None);
             self.composing.set(false);
             self.busy.set(false);
-            self.ahead.set(false);
+            self.loose.set(false);
             self.notice.set(None);
             self.pressed.set(0);
             self.said.set(String::new());
@@ -280,72 +504,339 @@ mod wired {
             if !view.rich {
                 return;
             }
+            let step = self.doc.write_value().block(view.drafts, view.busy);
+            if step != Step::default() {
+                self.apply(step);
+            }
             let step = {
                 let mut doc = self.doc.write_value();
                 match view.status {
                     EngineStatus::Ready => doc.resume(),
-                    _ => doc.suspend(),
+                    _ => {
+                        // Its answers do not come any more.
+                        self.forget_copy();
+                        if view.status.is_terminal() {
+                            doc.stop()
+                        } else {
+                            doc.suspend()
+                        }
+                    }
                 }
             };
             self.apply(step);
         }
 
-        /// One event of the engine about the document.
-        pub fn event(&self, event: &EngineEvent) {
-            let step = {
-                let mut doc = self.doc.write_value();
-                match event {
-                    EngineEvent::Selection(selection) => doc.place(selection.focus),
-                    EngineEvent::HitFailed => doc.missed(),
-                    EngineEvent::Caret(caret) => doc.located(caret.clone()),
-                    EngineEvent::CaretFailed(code) => doc.locate_failed(*code),
-                    EngineEvent::Advanced { idle } => doc.advanced(*idle),
-                    EngineEvent::Rejected(code) => doc.rejected(*code),
-                    EngineEvent::Exported(_) | EngineEvent::ExportFailed(_) => return,
+        /// One event of the engine about the document. True when it says that an edit was
+        /// refused and something is lost with it: there may only be nothing to undo.
+        pub fn event(&self, event: &EngineEvent) -> bool {
+            let mut lost_one = false;
+            let step = match event {
+                EngineEvent::View(ask, view) => {
+                    // What the browser selected since is newer than this answer.
+                    self.on_selection();
+                    self.doc.write_value().viewed(*ask, (**view).clone())
                 }
+                EngineEvent::ViewFailed(TAKE, _) => {
+                    self.on_taken(None);
+                    return false;
+                }
+                EngineEvent::Copied(TAKE, text) => {
+                    self.on_taken(Some(text));
+                    return false;
+                }
+                EngineEvent::ViewFailed(COPY, _) => {
+                    self.on_copied(None);
+                    return false;
+                }
+                EngineEvent::Copied(_, text) => {
+                    self.on_copied(Some(text));
+                    return false;
+                }
+                EngineEvent::ViewFailed(ask, code) => self.doc.write_value().failed(*ask, *code),
+                EngineEvent::Advanced { idle } => self.doc.write_value().advanced(*idle),
+                EngineEvent::Rejected(code) => {
+                    let lost = self.host.get_value().take_refused_edits();
+                    lost_one = *code != WebErrorCode::Conflict || !only_history(&lost);
+                    self.doc.write_value().rejected(*code, &lost)
+                }
+                EngineEvent::Exported(_) | EngineEvent::ExportFailed(_) => return false,
             };
             self.apply(step);
+            match event {
+                EngineEvent::View(..) => self.keep_copy(),
+                EngineEvent::Advanced { .. } => self.preview(),
+                _ => {}
+            }
+            lost_one
         }
 
-        /// A pointer went down on the page, in document pixels.
-        pub fn pointer(&self, x: i32, y: i32) {
+        /// Get the text of a selection that is not all in the input element.
+        fn keep_copy(&self) {
+            let of = self.doc.read_value().wide();
+            if self.drag.get_value().unit.is_some() || self.copied.read_value().of == of {
+                return;
+            }
+            self.copied.update_value(|copied| {
+                copied.of = of;
+                copied.text = None;
+                copied.out += u32::from(of.is_some());
+            });
+            if let Some(of) = of {
+                self.ask(CaretAsk::Copy(of), COPY);
+            }
+            self.refresh_busy();
+        }
+
+        fn on_copied(&self, text: Option<&String>) {
+            self.copied.update_value(|copied| {
+                copied.out = copied.out.saturating_sub(1);
+                if copied.out == 0 && copied.of.is_some() {
+                    copied.text = text.cloned();
+                }
+            });
+            self.refresh_busy();
+        }
+
+        /// The engine gave the text that was to be copied or cut. It is deleted only once
+        /// the clipboard has it.
+        fn on_taken(&self, text: Option<&String>) {
+            let number = self.doc.read_value().takes();
+            let Some(text) = text.cloned() else {
+                self.place_of(number + 1);
+                return self.taken(number, None);
+            };
+            let editor = *self;
+            let written = self.place_of(number).map(|place| place.fill(&text));
+            leptos::task::spawn_local(async move {
+                let mut has = match written {
+                    Some(written) => JsFuture::from(written).await.is_ok(),
+                    None => false,
+                };
+                if !has {
+                    let written = window().navigator().clipboard().write_text(&text);
+                    has = JsFuture::from(written).await.is_ok();
+                }
+                editor.taken(number, has.then_some(text));
+            });
+            // One that never answers does not hold up what is typed.
+            set_timeout(move || editor.taken(number, None), CLIPBOARD_WAIT);
+        }
+
+        fn taken(&self, number: u32, text: Option<String>) {
+            let step = self
+                .doc
+                .try_update_value(|doc| doc.taken(number, text))
+                .filter(|step| *step != Step::default());
+            if let Some(step) = step {
+                self.apply(step);
+            }
+        }
+
+        /// Copy or cut. What is all in the input element is the browser's to copy.
+        fn on_copy(&self, ev: &ClipboardEvent, cut: bool) {
+            let (composing, waits, wide) = {
+                let doc = self.doc.read_value();
+                (doc.is_composing(), doc.waits(), doc.wide())
+            };
+            if composing || (!waits && wide.is_none()) {
+                return;
+            }
+            ev.prevent_default();
+            let put = !waits && {
+                let copied = self.copied.read_value();
+                let text = copied.text.as_ref().filter(|_| copied.of == wide);
+                text.is_some_and(|text| {
+                    ev.clipboard_data()
+                        .is_some_and(|data| data.set_data("text/plain", text).is_ok())
+                })
+            };
+            if !put {
+                // Something goes before it, or its text is not here yet: it takes its turn.
+                // Each copy has its own: another one would be refused or get the wrong text.
+                if let Some(place) = Reserved::new() {
+                    let number = self.doc.read_value().copies() + 1;
+                    self.copied.write_value().places.push((number, place));
+                }
+                let select = self.selection();
+                self.act(&mut |doc| doc.copy(cut, select));
+            } else if cut {
+                self.key(Key::Delete);
+            }
+        }
+
+        fn on_paste(&self, ev: &ClipboardEvent) {
+            let text = ev
+                .clipboard_data()
+                .and_then(|data| data.get_data("text/plain").ok());
+            // The clipboard can still have what was there before.
+            let copying = self.doc.read_value().is_copying();
+            if text.is_none() && !copying {
+                return;
+            }
+            ev.prevent_default();
+            let (text, select) = (text.unwrap_or_default(), self.selection());
+            self.act(&mut |doc| {
+                if copying {
+                    doc.paste(&text, select)
+                } else {
+                    doc.text(&text, select)
+                }
+            });
+        }
+
+        /// The pointer went down on the page.
+        pub fn pointer(&self, ev: &ev::MouseEvent) {
+            if ev.button() != 0 {
+                return;
+            }
+            // The keyboard stays with the input element.
+            ev.prevent_default();
+            // Read before: taking the focus away writes to the document at once.
+            let composing = self.doc.read_value().is_composing();
+            if let (true, Some(area)) = (composing, self.area.get_untracked()) {
+                // A press elsewhere ends the word, with what is there of it.
+                let _ = area.blur();
+            }
             self.by_pointer.set_value(true);
             self.focus();
             self.by_pointer.set_value(false);
-            let asked = self.host.get_value().hit(Point { x, y });
-            self.doc.write_value().pressed(asked);
+            let unit = match (ev.detail() - 1).rem_euclid(3) {
+                0 => Unit::Letter,
+                1 => Unit::Word,
+                _ => Unit::Paragraph,
+            };
+            let at = (ev.client_x(), ev.client_y());
+            self.drag.update_value(|drag| {
+                drag.unit = Some(unit);
+                drag.at = at;
+            });
+            self.press(
+                unit,
+                if ev.shift_key() {
+                    Reach::Extend
+                } else {
+                    Reach::New
+                },
+            );
+        }
+
+        /// Select from or to where the pointer is.
+        fn press(&self, unit: Unit, reach: Reach) {
+            let Some(canvas) = canvas() else { return };
+            let (x, y) = self.drag.get_value().at;
+            let rect = canvas.get_bounding_client_rect();
+            let point = Point {
+                x: x - rect.left() as i32 - canvas.client_left(),
+                y: (y - rect.top() as i32 - canvas.client_top())
+                    // Outside the view the text runs under the pointer, not too fast.
+                    .clamp(-60, view_height() + 60)
+                    .saturating_add(self.host.get_value().scroll()),
+            };
+            let select = self.selection();
+            self.act(&mut |doc| doc.press(point, unit, reach, select));
+        }
+
+        /// The pointer moves with its button down.
+        fn on_drag(&self, ev: &MouseEvent) {
+            let drag = self.drag.get_value();
+            let at = (ev.client_x(), ev.client_y());
+            if drag.unit.is_none() || drag.at == at {
+                return;
+            }
+            if ev.buttons() & 1 == 0 {
+                // It went up where nobody told.
+                return self.on_drop();
+            }
+            self.drag.update_value(|drag| drag.at = at);
+            self.pull();
+        }
+
+        fn pull(&self) {
+            let drag = self.drag.get_value();
+            let (Some(unit), Some(canvas)) = (drag.unit, canvas()) else {
+                return;
+            };
+            let rect = canvas.get_bounding_client_rect();
+            let y = f64::from(drag.at.1);
+            let (above, below) = (rect.top() - y, y - rect.bottom());
+            let outside = above > 0.0 || below > 0.0;
+            let ended = self.doc.read_value().at_end();
+            if above > 0.0 || (below > 0.0 && !ended) {
+                // The text goes by at a speed of its own. It does not follow the caret:
+                // between two pages there is no line for the caret to go to.
+                let by = (above.max(below) as i32).clamp(16, 60);
+                let host = self.host.get_value();
+                host.scroll_to(host.scroll() + if above > 0.0 { -by } else { by });
+            }
+            self.press(unit, Reach::Drag);
+            if outside && !ended {
+                self.follow.set_value(false);
+            }
+            if outside && !drag.timer {
+                // The pointer may rest there while the text goes on.
+                self.drag.update_value(|drag| drag.timer = true);
+                let editor = *self;
+                set_timeout(
+                    move || {
+                        let _ = editor.drag.try_update_value(|drag| drag.timer = false);
+                        if editor.drag.try_get_value().is_some() {
+                            editor.pull();
+                        }
+                    },
+                    Duration::from_millis(50),
+                );
+            }
+        }
+
+        fn on_drop(&self) {
+            if self.drag.get_value().unit.is_some() {
+                self.drag.update_value(|drag| drag.unit = None);
+                self.keep_copy();
+            }
         }
 
         pub fn focus(&self) {
             if let Some(area) = self.area.get_untracked() {
-                let _ = area.focus();
+                // The page stays where it is: the caret is brought into view when it moves.
+                let options = FocusOptions::new();
+                options.set_prevent_scroll(true);
+                let _ = area.focus_with_options(&options);
             }
         }
 
-        /// Switch bold, italic or underline, one of the marks, from the toolbar.
-        pub fn toggle(&self, mark: u8) {
+        /// A document that has just opened is ready to type in, as in Word, unless the
+        /// keyboard went to something else since. `opener` is what had it then. On a phone that
+        /// would bring the keys up over the page: there it waits for a tap.
+        pub fn greet(&self, opener: Option<&Element>) {
+            let by_finger = window()
+                .match_media("(pointer: coarse)")
+                .ok()
+                .flatten()
+                .is_some_and(|query| query.matches());
+            let taken = document().active_element().is_some_and(|el| {
+                let body = el.tag_name().eq_ignore_ascii_case("body");
+                // What is not shown any more, such as a card of the start page, has it no more.
+                let shown = el.get_bounding_client_rect().width() > 0.0;
+                !body && shown && opener != Some(&el)
+            });
+            if !by_finger && !taken {
+                self.focus();
+            }
+        }
+
+        /// Someone scrolls: the view no longer goes along with the caret.
+        pub fn leave(&self) {
+            self.follow.set_value(false);
+        }
+
+        fn key(&self, key: Key) -> bool {
             let select = self.selection();
-            let step = self.doc.write_value().toggle(mark, select);
-            self.apply(step);
-            self.focus();
+            self.act(&mut |doc| doc.key(key, select))
         }
 
-        pub fn format(&self, patch: FormatPatch) {
-            let select = self.selection();
-            let step = self.doc.write_value().format(patch, select);
-            self.apply(step);
-            self.focus();
-        }
-
-        pub fn undo(&self) {
-            let step = self.doc.write_value().undo();
-            self.apply(step);
-            self.focus();
-        }
-
-        pub fn redo(&self) {
-            let step = self.doc.write_value().redo();
-            self.apply(step);
+        /// A key of the toolbar. The keyboard goes back to the text.
+        pub fn tool(&self, key: Key) {
+            self.key(key);
             self.focus();
         }
 
@@ -373,65 +864,142 @@ mod wired {
         }
 
         fn on_key(&self, ev: &ev::KeyboardEvent) {
-            if ev.is_composing() || ev.key_code() == 229 || ev.alt_key() {
+            let (mac, option) = (is_mac(), ev.alt_key());
+            if ev.is_composing() || ev.key_code() == 229 || (option && !mac) {
                 return;
             }
             let command = ev.ctrl_key() || ev.meta_key();
-            let (name, code) = (ev.key(), ev.code());
-            if name.starts_with("Arrow")
-                || matches!(name.as_str(), "Home" | "End" | "PageUp" | "PageDown")
-            {
-                // The caret moves: what is typed next is a new undo step.
-                self.doc.write_value().moved();
-            }
-            let Some(key) = key_of(&name, &code, command, ev.shift_key()) else {
-                return;
-            };
+            let (name, code, shift) = (ev.key(), ev.code(), ev.shift_key());
             let select = self.selection();
-            let step = self.doc.write_value().key(key, select);
-            if self.apply(step) {
+            let handled = if let Some(motion) = motion_of(&name, command, option, mac) {
+                self.act(&mut |doc| doc.go(motion, shift, select))
+            } else if (command || option) && matches!(name.as_str(), "Backspace" | "Delete") {
+                self.act(&mut |doc| doc.erase(name == "Backspace", select))
+            } else if option {
+                false
+            } else if command && !shift && shortcut_key(&name, &code).eq_ignore_ascii_case("a") {
+                self.act(&mut |doc| doc.select_all(select))
+            } else if let Some(key) = key_of(&name, &code, command, shift) {
+                self.act(&mut |doc| doc.key(key, select))
+            } else {
+                false
+            };
+            if handled {
                 ev.prevent_default();
             }
         }
 
-        /// The browser's own undo and redo, from its menu, are the document's. A deletion
-        /// says whether something was selected.
-        fn on_before_input(&self, ev: &ev::InputEvent) {
+        /// What the browser is about to do to the input element. Most of it is told by
+        /// keys already, but not by an on-screen keyboard, a menu or a voice.
+        fn on_before_input(&self, ev: &InputEvent) {
             let kind = ev.input_type();
-            let (start, end) = self.selection();
-            self.doc
-                .write_value()
-                .before_input(kind.starts_with("delete") && start == end);
-            let undo = match kind.as_str() {
-                "historyUndo" => true,
-                "historyRedo" => false,
-                _ => return,
+            if self.doc.read_value().is_composing() || kind.contains("Composition") {
+                return;
+            }
+            let select = self.selection();
+            if kind == "insertReplacementText" && self.doc.read_value().wide().is_none() {
+                // Which word is replaced only the input element shows, afterwards.
+                return;
+            }
+            {
+                // A deletion says whether something was selected, by whatever name it comes.
+                let mut doc = self.doc.write_value();
+                let nothing = select.0 == select.1 && !doc.is_wide();
+                doc.before_input(nothing);
+            }
+            let handled = match kind.as_str() {
+                // The browser's own undo and redo are the document's.
+                "historyUndo" => {
+                    self.key(Key::Undo);
+                    true
+                }
+                "historyRedo" => {
+                    self.key(Key::Redo);
+                    true
+                }
+                "insertLineBreak" | "insertParagraph" => self.key(Key::Enter),
+                "deleteContentBackward" => self.key(Key::Backspace),
+                "deleteContentForward" => self.key(Key::Delete),
+                _ if kind.starts_with("delete") && kind.ends_with("Backward") => {
+                    self.act(&mut |doc| doc.erase(true, select))
+                }
+                _ if kind.starts_with("delete") && kind.ends_with("Forward") => {
+                    self.act(&mut |doc| doc.erase(false, select))
+                }
+                _ if kind.starts_with("insert") && !self.doc.read_value().takes_text() => {
+                    let text = ev.data().unwrap_or_default();
+                    self.act(&mut |doc| doc.text(&text, select))
+                }
+                _ => false,
             };
-            ev.prevent_default();
-            if undo {
-                self.undo();
-            } else {
-                self.redo();
+            if handled {
+                ev.prevent_default();
             }
         }
 
+        /// The selection of the input element changed, by the browser or from here.
+        fn on_selection(&self) {
+            if self.value() != self.doc.read_value().held_text() {
+                return;
+            }
+            let select = self.selection();
+            let step = self.doc.write_value().selected(select);
+            if !step.intents.is_empty() {
+                self.follow.set_value(true);
+                self.apply(step);
+            }
+            self.refresh_pressed();
+        }
+
         fn on_input(&self) {
-            self.doc.write_value().tick(js_sys::Date::now() as u64);
             let (value, select) = (self.value(), self.selection());
-            let step = self.doc.write_value().input(&value, select);
-            self.apply(step);
+            self.act(&mut |doc| doc.input(&value, select));
+            self.preview();
+        }
+
+        /// The page shows the word an input method is still at.
+        fn preview(&self) {
+            if self.doc.read_value().is_composing() {
+                let (value, select) = (self.value(), self.selection());
+                self.act(&mut |doc| doc.compose(&value, select.1));
+            }
         }
 
         fn on_composition_start(&self) {
+            self.on_selection();
             self.doc.write_value().composition_start();
             self.composing.set(true);
         }
 
         fn on_composition_end(&self) {
-            self.doc.write_value().tick(js_sys::Date::now() as u64);
             let (value, select) = (self.value(), self.selection());
-            let step = self.doc.write_value().composition_end(&value, select);
-            self.apply(step);
+            self.act(&mut |doc| doc.composition_end(&value, select));
+        }
+
+        fn on_event(&self, ev: &Event) {
+            fn of<T: JsCast>(ev: &Event, hear: impl FnOnce(&T)) {
+                // A browser that fills in a field sends keys that are none.
+                if let Some(ev) = ev.dyn_ref() {
+                    hear(ev);
+                }
+            }
+            let kind = ev.type_();
+            match kind.as_str() {
+                "focus" => self.on_focus(),
+                "keydown" => of(ev, |ev| self.on_key(ev)),
+                "beforeinput" => of(ev, |ev| self.on_before_input(ev)),
+                "compositionstart" => self.on_composition_start(),
+                "compositionend" => self.on_composition_end(),
+                "input" => self.on_input(),
+                "blur" => self.on_blur(),
+                "paste" => of(ev, |ev| self.on_paste(ev)),
+                "copy" | "cut" => of(ev, |ev| self.on_copy(ev, kind == "cut")),
+                "select" => self.on_selection(),
+                "selectionchange" if in_textbox() => self.on_selection(),
+                "mouseup" => self.on_drop(),
+                "mousemove" => of(ev, |ev| self.on_drag(ev)),
+                _ => {}
+            }
         }
 
         fn on_blur(&self) {
@@ -439,14 +1007,27 @@ mod wired {
                 return;
             }
             let (value, select) = (self.value(), self.selection());
-            let step = self.doc.write_value().blur(&value, select);
-            self.apply(step);
+            self.act(&mut |doc| doc.blur(&value, select));
         }
     }
 
-    /// The single textbox of a document edited in place: a native textarea placed on
-    /// the active paragraph. It is never remounted, so a composition survives every
-    /// redraw around it.
+    /// The keyboard is with the document.
+    fn in_textbox() -> bool {
+        let active = document().active_element();
+        active.is_some_and(|el| el.id() == semantics::OVERLAY_ID)
+    }
+
+    /// A Mac, where Option goes by words and Command to the ends.
+    fn is_mac() -> bool {
+        window()
+            .navigator()
+            .platform()
+            .is_ok_and(|p| p.starts_with("Mac") || p.starts_with("iP"))
+    }
+
+    /// The single textbox of a document edited on its page: a native textarea at the
+    /// caret, which nobody sees, with the caret and the selection that are drawn over
+    /// the page. It is never remounted, so a composition survives every redraw around it.
     #[component]
     pub fn RichOverlay(
         editor: RichEditor,
@@ -470,44 +1051,50 @@ mod wired {
                 attr(&el, "rows", "1");
                 attr(&el, "aria-multiline", "true");
                 let mut bag = Listeners::default();
-                bag.on(&el, "focus", move |_| editor.on_focus());
-                bag.on(&el, "keydown", move |ev| {
-                    if let Ok(kev) = ev.dyn_into::<KeyboardEvent>() {
-                        editor.on_key(&kev);
-                    }
-                });
-                bag.on(&el, "keyup", move |_| editor.refresh_pressed());
-                bag.on(&el, "select", move |_| editor.refresh_pressed());
-                bag.on(&el, "pointerdown", move |_| {
-                    editor.doc.write_value().moved()
-                });
-                bag.on(&el, "pointerup", move |_| editor.refresh_pressed());
-                bag.on(&el, "beforeinput", move |ev| {
-                    if let Ok(iev) = ev.dyn_into::<InputEvent>() {
-                        editor.on_before_input(&iev);
-                    }
-                });
-                bag.on(&el, "compositionstart", move |_| {
-                    editor.on_composition_start();
-                });
-                bag.on(&el, "compositionend", move |_| editor.on_composition_end());
-                bag.on(&el, "input", move |_| editor.on_input());
-                bag.on(&el, "blur", move |_| editor.on_blur());
+                // One listener for all of them: each one of its own costs the download.
+                let hear = move |ev: Event| editor.on_event(&ev);
+                for name in [
+                    "focus",
+                    "keydown",
+                    "beforeinput",
+                    "compositionstart",
+                    "compositionend",
+                    "input",
+                    "blur",
+                    "copy",
+                    "cut",
+                    "paste",
+                    "select",
+                ] {
+                    bag.on(&el, name, hear);
+                }
+                for name in ["selectionchange", "mousemove", "mouseup"] {
+                    bag.on(&document(), name, hear);
+                }
                 listeners.set_value(bag);
             }
 
-            let _scroll = view.get().scroll;
+            let scroll = view.get().scroll;
             let surface = editor.surface.get();
             let composing = editor.composing.get();
             let busy = editor.busy.get();
             let s = strings.get();
             let label = match surface.as_ref() {
-                Some(surface) => semantics::paragraph_label(
-                    &s.rich_paragraph_label,
-                    locale.get(),
-                    surface.block,
-                    surface.blocks,
-                ),
+                Some(surface) => match surface.cell {
+                    Some(cell) => semantics::cell_label(
+                        &s.rich_cell_label,
+                        locale.get(),
+                        cell,
+                        surface.block,
+                        surface.blocks,
+                    ),
+                    None => semantics::paragraph_label(
+                        &s.rich_paragraph_label,
+                        locale.get(),
+                        surface.block,
+                        surface.blocks,
+                    ),
+                },
                 None => s.rich_surface_label.clone(),
             };
             el.set_class_name(if composing {
@@ -528,29 +1115,37 @@ mod wired {
                     let _ = el.remove_attribute("lang");
                 }
             }
-            // Read-only while the paragraph is looked up, but never under an open
-            // composition: that would end it. Before the first caret there is no text
-            // to protect, and what is typed is kept for it.
-            set_flag(
-                &el,
-                "readonly",
-                !composing && surface.as_ref().is_some_and(|sf| sf.read_only),
-            );
-            match surface.as_ref() {
-                Some(sf) => attr(&el, "data-block", &sf.block.to_string()),
-                None => {
-                    let _ = el.remove_attribute("data-block");
+            let cell = surface.as_ref().and_then(|sf| sf.cell);
+            for (name, value) in [
+                (
+                    "data-block",
+                    surface.as_ref().map(|sf| sf.block.to_string()),
+                ),
+                (
+                    "data-cell",
+                    cell.map(|at| format!("{},{},{}", at.block, at.row, at.col)),
+                ),
+            ] {
+                match value {
+                    Some(value) => attr(&el, name, &value),
+                    None => {
+                        let _ = el.remove_attribute(name);
+                    }
                 }
             }
-            editor.place(surface.as_ref());
+            editor.scrolled(scroll);
         });
 
         view! {
+            <svg class="doc-selection" aria-hidden="true">
+                <path id=semantics::SELECTION_ID></path>
+            </svg>
             <textarea
                 class="caret-overlay"
                 id=semantics::OVERLAY_ID
                 node_ref=editor.area
             />
+            <div class="doc-caret" id=semantics::CARET_ID aria-hidden="true" hidden></div>
         }
     }
 
@@ -632,12 +1227,4 @@ mod wired {
             <div class="draft-review" id="draftReview" node_ref=root></div>
         }
     }
-
-    /// Document pixels of a pointer event on the engine canvas.
-    pub fn canvas_point(ev: &ev::MouseEvent, scroll: i32) -> (i32, i32) {
-        (ev.offset_x(), ev.offset_y().saturating_add(scroll))
-    }
 }
-
-#[cfg(target_arch = "wasm32")]
-pub use wired::canvas_point;

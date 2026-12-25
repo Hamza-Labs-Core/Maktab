@@ -17,6 +17,7 @@ use maktab_protocol::web::frame::Op;
 use maktab_protocol::web::scene::{
     text_sum, SceneOp, SceneRequest, SceneTarget, TextPlace, TypeJoin, TypedText,
 };
+use maktab_web::supervisor::{EDIT_WATCHDOG_MS_PER_KB, MAX_UNDRAWN_EDITS};
 use shared::*;
 
 #[test]
@@ -904,6 +905,25 @@ fn a_stale_frame_is_closed_its_lease_returned_and_the_newest_view_painted() {
 }
 
 #[test]
+fn a_page_drawn_while_the_next_letters_are_typed_is_shown_and_drawn_again() {
+    let mut rig = Rig::ready();
+    let actions = rig.sup.set_viewport(view(64, 32));
+    rig.run(actions);
+    let before = rig.drawn.len();
+    rig.hold = true;
+    for (at, letter) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        rig.edit(insert(at as u32, letter));
+    }
+    rig.release();
+    // Dropped, nothing would be seen until the typing stops.
+    assert_eq!(rig.discarded, 0);
+    assert!(rig.drawn.len() > before);
+    assert_eq!(rig.sup.rev(), 4);
+    assert!(rig.sup.is_settled());
+    assert_eq!(rig.dispatcher().live_leases(), 0);
+}
+
+#[test]
 fn a_hidden_tab_paints_nothing_until_it_is_visible_again() {
     let mut rig = Rig::ready();
     let actions = rig.sup.set_visible(false);
@@ -1487,23 +1507,20 @@ fn a_long_insertion_is_cut_between_grapheme_clusters() {
 #[test]
 fn paragraph_edits_and_carets_are_refused_cleanly_by_an_engine_without_them() {
     use maktab_protocol::web::frame::DocEdit;
-    use maktab_protocol::web::patch::{Affinity, TextPoint};
+    use maktab_protocol::web::frame::{CaretAsk, CaretRequest};
 
     let mut rig = Rig::ready();
     let before = rig.sup.fingerprint();
-    let point = TextPoint {
-        block: 0,
-        byte: 0,
-        affinity: Affinity::Downstream,
+    let everything = CaretRequest {
+        cell: None,
+        band: [0, 0],
+        ask: CaretAsk::All,
     };
-    let actions = rig.sup.locate(point);
+    let actions = rig.sup.caret(everything.clone(), 1);
     rig.run(actions);
     assert_eq!(rig.carets, 0);
     assert_eq!(rig.caret_failed, [WebErrorCode::Unsupported]);
-    assert!(matches!(
-        rig.posts.last(),
-        Some((Request::Locate(_), false))
-    ));
+    assert!(matches!(rig.posts.last(), Some((Request::Caret(_), false))));
 
     // A structural edit the engine does not have is refused and never journaled.
     rig.edit(Command::Doc(DocEdit::Split {
@@ -1522,7 +1539,7 @@ fn paragraph_edits_and_carets_are_refused_cleanly_by_an_engine_without_them() {
 
     // Nothing is asked of a worker that is not ready.
     let mut cold = Rig::new(WebEngine::Nosos);
-    assert!(cold.sup.locate(point).is_empty());
+    assert!(cold.sup.caret(everything, 1).is_empty());
 }
 
 #[test]
@@ -2542,4 +2559,94 @@ fn a_sheet_keeps_its_bold_font_for_a_new_worker_or_its_edits() {
     let actions = rig.sup.retry();
     rig.run(actions);
     assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 2));
+}
+
+/// A long text takes a slow machine longer than a letter, and so does what waits behind it. A
+/// worker that says nothing is started again all the same.
+#[test]
+fn a_long_text_gives_the_worker_more_time_until_it_is_drawn() {
+    let mut rig = Rig::ready();
+    rig.drop_replies = true;
+    rig.edit(insert(0, &"x".repeat(100 * 1024)));
+    let (generation, request, ms) = *rig.watches.last().unwrap();
+    assert_eq!(ms, EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB);
+    // Asked for behind it, a page waits for the text too.
+    let before = rig.watches.len();
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    assert!(rig.watches.len() > before);
+    for (.., ms) in &rig.watches[before..] {
+        assert_eq!(*ms, EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB);
+    }
+    rig.drop_replies = false;
+    let actions = rig.sup.timed_out(SESSION, generation, request);
+    rig.run(actions);
+    assert_eq!(rig.spawned, [1, 2]);
+
+    // Once it is drawn a letter has the time of a letter.
+    let mut rig = Rig::ready();
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    rig.edit(insert(0, &"x".repeat(100 * 1024)));
+    rig.edit(insert(0, "a"));
+    assert_eq!(rig.watches.last().unwrap().2, EDIT_WATCHDOG_MS);
+    // An undo or redo may put all of the long text in again.
+    rig.edit(Command::Doc(maktab_protocol::web::frame::DocEdit::Redo));
+    assert_eq!(
+        rig.watches.last().unwrap().2,
+        EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB
+    );
+}
+
+/// While letters wait, the page is not drawn after each of them, only now and then and at the
+/// end. One letter alone is drawn at once.
+#[test]
+fn a_page_is_not_drawn_for_every_letter_that_waits() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.set_viewport(view(64, 32));
+    rig.run(actions);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let paints = rig.paints;
+    rig.edit(insert(0, "x"));
+    assert_eq!(rig.paints - paints, 1);
+
+    let (paints, drawn) = (rig.paints, rig.drawn.len());
+    rig.hold = true;
+    for _ in 0..40 {
+        rig.edit(insert(0, "x"));
+    }
+    // One message after the other, as a browser hands them over. `release` answers each before
+    // the ones that were sent ahead of the answer: the edits would overtake the question for a
+    // page, and the worker refuses a question older than the last one.
+    let mut shown = vec![rig.sup.rev()];
+    while let Some(action) = rig.held.pop_front() {
+        let HostAction::Post {
+            generation,
+            header,
+            attachment,
+        } = action
+        else {
+            panic!("only posts are held");
+        };
+        let before = rig.drawn.len();
+        rig.deliver(generation, &header, attachment.as_deref());
+        if rig.drawn.len() > before {
+            shown.push(rig.sup.rev());
+        }
+    }
+    assert_eq!(rig.sup.rev(), 41);
+    let count = rig.paints - paints;
+    assert!((2..=8).contains(&count), "{count} pages for 40 letters");
+    // Every page that was asked for is shown, the first ones while letters still wait.
+    assert_eq!(rig.drawn.len() - drawn, count);
+    assert_eq!(rig.discarded, 0);
+    assert!(shown[1] < 41 && shown.last() == Some(&41), "{shown:?}");
+    // The question itself is answered behind the edit that was sent before it.
+    let most = MAX_UNDRAWN_EDITS + 2;
+    assert!(
+        shown.windows(2).all(|pair| pair[1] - pair[0] <= most),
+        "{shown:?}"
+    );
+    assert!(!rig.sup.is_painting() && rig.sup.is_settled());
 }
