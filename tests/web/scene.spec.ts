@@ -29,7 +29,7 @@ import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
   boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, theCaretStaysInAList, thePictureKeepsItsSize, titleKeepsItsStart, typeOver, waitNum,
+  textStaysInSight, theCaretStaysInAList, thePictureKeepsItsSize, theKeysUndoAndRedo, pressStep, watchStepKeys, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -552,6 +552,10 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const id of ["rosoomAddRect", "rosoomUndo", "rosoomDelete", "rosoomEditText"]) {
       assert.ok(await page.locator("#" + id).isDisabled(), id + " must be off");
     }
+    // The keys of Undo and Redo stay with the browser.
+    await watchStepKeys(page);
+    await page.locator("#pdfViewport").focus();
+    for (const keys of ["Control+z", "Control+y"]) await pressStep(page, keys, false);
     const [copy] = await Promise.all([
       page.waitForEvent("download"),
       page.locator("#btnSaveTop").click(),
@@ -1629,6 +1633,17 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.type(width);
   };
 
+  test(name + " Ctrl+Z and Ctrl+Y undo and redo in a diagram from every place but a field that is typed in, in both languages", async t => {
+    const { page, errors } = await openPorts(t);
+    await theKeysUndoAndRedo(page, {
+      undo: "rosoomUndo", redo: "rosoomRedo", area: "pageAreaDiagram", remove: "#rosoomDelete",
+      rev: () => diagramRev(page), isRev: rev => isDiagramRev(page, rev),
+      places: [SCENE.list, "#rosoomAddRect", "#shapeFill", "#shapeLineWidth", "#rosoomZoomLevel"],
+      size: "#shapeLineWidth", typed: [],
+    });
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " the look of a shape and a connector: each choice is one undo step and is saved, in both languages", async t => {
     const { page, errors, load } = await openPorts(t);
     // [the control, what is done, before, after]
@@ -1880,13 +1895,31 @@ for (const engine of [chromium, firefox, webkit]) {
     await says(mixed!);
     await isDiagramRev(page, was + 4);
     await each(start);
+    // The keys take back a change to all of them too, and a click on the button that turns
+    // itself off.
+    await watchStepKeys(page);
+    await all();
+    await paint(page, "shapeTextColor", "#00aa00");
+    await says("");
+    await isDiagramRev(page, was + 5);
+    await pressStep(page, "Control+z");
+    await says(mixed!);
+    await isDiagramRev(page, was + 6);
+    await back.click();
+    await says(auto!);
+    await isDiagramRev(page, was + 7);
+    assert.ok(await back.isDisabled());
+    await pressStep(page, "Control+z");
+    await says(mixed!);
+    await isDiagramRev(page, was + 8);
+    await each(start);
     // A connector among them stays as it is.
     await all();
     await page.locator(EDGE).first().click({ modifiers: ["ControlOrMeta"] });
     await chosen(4);
     await back.click();
     await says(auto!);
-    await isDiagramRev(page, was + 5);
+    await isDiagramRev(page, was + 9);
     const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     const saved = await readDownload(file);
     assert.doesNotMatch(saved.toString("utf8"), /fontColor=#000000|#ff0000/i);

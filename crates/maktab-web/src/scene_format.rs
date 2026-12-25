@@ -5,6 +5,7 @@ use crate::icons;
 use crate::jadawel::views::is_mac;
 use crate::locale::LocaleStrings;
 use crate::rosoom::RosoomEditorState;
+use crate::scene::Steps;
 use crate::scene_views::{attr, dress, icon_btn, mk, set_flag, set_text, with_tip, Listeners};
 use crate::scene_views::{LocalCb, BTN_SEC};
 use crate::shara2e7::format::{
@@ -23,6 +24,11 @@ const BEGUN: &str = "data-begun";
 /// The value of this list is being looked for with the keys. A closed list takes each entry
 /// an arrow goes past, and only the last one is a choice.
 const LOOKING: &str = "data-looking";
+
+/// `el` holds a value that is not in the document yet.
+pub(crate) fn is_begun(el: &Element) -> bool {
+    el.has_attribute(BEGUN)
+}
 
 const STYLES: [(&str, &str); 3] = [
     ("shapeBold", "b"),
@@ -52,6 +58,14 @@ pub(crate) enum Objects {
 }
 
 impl Objects {
+    /// See [`crate::scene::SentEdits::forget_steps`].
+    fn forget_steps(self) {
+        match self {
+            Self::Deck(deck) => deck.update_untracked(|st| st.sent_edits().forget_steps()),
+            Self::Diagram(diagram) => diagram.update_untracked(|st| st.sent_edits().forget_steps()),
+        }
+    }
+
     fn selected(self) -> Vec<SceneTarget> {
         match self {
             Self::Deck(deck) => {
@@ -210,6 +224,7 @@ impl Format {
 
     /// The value of `el` is for what is selected now, unless it was begun before.
     fn begin(self, el: &Element) {
+        self.objects.forget_steps();
         let targets = self.objects.selected();
         if !targets.is_empty() && !el.has_attribute(BEGUN) {
             let names: Vec<_> = targets.into_iter().map(name_of).collect();

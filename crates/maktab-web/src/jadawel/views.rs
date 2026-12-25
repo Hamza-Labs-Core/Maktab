@@ -137,14 +137,12 @@ pub fn sheet_key(ev: &KeyboardEvent) -> SheetKey {
     }
 }
 
-/// A Mac, where Option types characters.
+/// A Mac, where Option types characters. Asked anew each time: an answer that is kept would
+/// depend on who asked first.
 pub(crate) fn is_mac() -> bool {
-    thread_local! {
-        static MAC: bool = web_sys::window()
-            .and_then(|w| w.navigator().platform().ok())
-            .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP"));
-    }
-    MAC.with(|mac| *mac)
+    web_sys::window()
+        .and_then(|w| w.navigator().platform().ok())
+        .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP"))
 }
 
 fn doc() -> Option<Document> {

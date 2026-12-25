@@ -641,33 +641,18 @@ fn arabic_indic_page_jump_link_sanitization_keyboard_organizer_and_bilingual_str
     );
     // Composing IME suppresses all organizer keyboard shortcuts.
     assert_eq!(
-        handle_organizer_key(
-            "r",
-            false,
-            false,
-            false,
-            true,
-            &pages,
-            pages[0].slot,
-            true,
-            true
-        ),
+        handle_organizer_key("r", false, false, true, &pages, pages[0].slot),
         None
     );
     assert_eq!(
-        handle_organizer_key(
-            "Delete",
-            false,
-            false,
-            false,
-            false,
-            &pages,
-            pages[0].slot,
-            false,
-            false
-        ),
+        handle_organizer_key("Delete", false, false, false, &pages, pages[0].slot),
         Some(OrganizerIntent::RequestDelete(pages[0].slot))
     );
+    // Undo and Redo are not the list's: the window has them, and leaves Cmd+Y alone.
+    for key in ["z", "Z", "y"] {
+        let intent = handle_organizer_key(key, false, true, false, &pages, pages[0].slot);
+        assert_eq!(intent, None, "{key}");
+    }
     // Last page delete is refused.
     assert_eq!(delete_slot(&pages[..1], pages[0].slot), None);
 
@@ -878,12 +863,9 @@ fn wathaeq_never_sends_full_paint_retries_conflict_tiles_and_navigates_600_pages
             true,
             false,
             false,
-            false,
             slot_590,
             cur_idx,
             rig.viewer.total_pages() as usize,
-            true,
-            false,
         ) else {
             panic!("expected Alt+ArrowUp Move edit");
         };
@@ -900,12 +882,9 @@ fn wathaeq_never_sends_full_paint_retries_conflict_tiles_and_navigates_600_pages
             true,
             false,
             false,
-            false,
             slot_590,
             cur_idx,
             rig.viewer.total_pages() as usize,
-            true,
-            false,
         ) else {
             panic!("expected Alt+ArrowDown Move edit");
         };

@@ -5,6 +5,7 @@
 //! `web_sys` + `Effect::new` so the anonymous launcher WASM stays well under the 750 KiB
 //! budget without duplicating dozens of `tachys` button/banner monomorphizations.
 
+use crate::commands::StepKey;
 use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::rosoom::outline::{
@@ -14,8 +15,8 @@ use crate::rosoom::outline::{
 use crate::rosoom::tools::{build_connect_op, can_export_single_page_svg, create_node_op};
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft,
-    DRAG_THRESHOLD_PX,
+    field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, Steps,
+    TextDraft, DRAG_THRESHOLD_PX,
 };
 use crate::scene_format::{self, Format, Objects};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
@@ -24,6 +25,7 @@ use crate::shara2e7::slides::{
     move_slide_later, nudge_shape, resize_shape_by, rotate_shape_by, toggle_slide_hidden,
 };
 use crate::shara2e7::Shara2e7EditorState;
+use crate::step_keys;
 use crate::worker_host::CANVAS_ID;
 use leptos::html::Div;
 use leptos::prelude::*;
@@ -580,10 +582,10 @@ pub fn RosoomEditorView(
 
                 let g3 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomUndo", move || {
-                    emit_op(SceneOp::Undo)
+                    step_keys::step(rosoom, StepKey::Undo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomRedo", move || {
-                    emit_op(SceneOp::Redo)
+                    step_keys::step(rosoom, StepKey::Redo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomExportSvg", move || {
                     emit_export(LocalFormat::Svg)
@@ -759,8 +761,6 @@ pub fn RosoomEditorView(
                     ("rosoomBringFront", icons::TO_FRONT, &s.rosoom_bring_front),
                     ("rosoomSendBack", icons::TO_BACK, &s.rosoom_send_back),
                     ("rosoomDelete", icons::DELETE, &s.rosoom_delete),
-                    ("rosoomUndo", icons::UNDO, &s.pdf_undo),
-                    ("rosoomRedo", icons::REDO, &s.pdf_redo),
                     ("rosoomExportSvg", icons::PICTURE, &s.rosoom_export_svg),
                     ("rosoomEditText", icons::EDIT, &s.scene_edit_text),
                     (
@@ -774,6 +774,7 @@ pub fn RosoomEditorView(
                     ("rosoomZoomLevel", "", &s.rosoom_zoom_level),
                 ],
             );
+            step_keys::dress_steps(&d, step_keys::DIAGRAM, s);
             if let Some(el) = by_id("rosoomPageTabs") {
                 attr(&el, "aria-label", &s.rosoom_pages);
             }
@@ -795,7 +796,7 @@ pub fn RosoomEditorView(
             }
         });
 
-        rosoom.with(|st| {
+        let steps = rosoom.with(|st| {
             let can_edit = st.can_edit();
             let has_node = st.can_move_selected();
             let has_sel = can_edit && st.selected.is_some() && !st.has_several();
@@ -1078,7 +1079,10 @@ pub fn RosoomEditorView(
                     }
                 }
             }
+            [can_undo || st.has_rejected_text(), can_redo]
         });
+        step_keys::leave_what_is_off(&d);
+        step_keys::go_on(rosoom, steps, emit_op);
     });
 
     view! { <div node_ref=host_ref></div> }
@@ -1319,10 +1323,10 @@ pub fn Shara2e7EditorView(
 
                 let g3 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Undo", move || {
-                    emit_op(SceneOp::Undo)
+                    step_keys::step(deck, StepKey::Undo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Redo", move || {
-                    emit_op(SceneOp::Redo)
+                    step_keys::step(deck, StepKey::Redo, emit_op)
                 });
 
                 let _ = tb.append_child(&g3);
@@ -1373,7 +1377,12 @@ pub fn Shara2e7EditorView(
                 on_typing(
                     bag,
                     &nta,
-                    move |change| deck.update(|st| change(&mut st.notes)),
+                    move |change| {
+                        deck.update(|st| {
+                            st.sent_edits().forget_steps();
+                            change(&mut st.notes);
+                        })
+                    },
                     on_commit_text,
                 );
                 bag.on(&nta, "focus", move |_| {
@@ -1484,14 +1493,13 @@ pub fn Shara2e7EditorView(
                     ),
                     ("shara2e7Rotate15", icons::ROTATE, &s.rosoom_rotate15),
                     ("shara2e7DeleteShape", icons::DELETE, &s.rosoom_delete),
-                    ("shara2e7Undo", icons::UNDO, &s.pdf_undo),
-                    ("shara2e7Redo", icons::REDO, &s.pdf_redo),
                     ("shara2e7EditText", icons::EDIT, &s.scene_edit_text),
                 ],
             );
+            step_keys::dress_steps(&d, step_keys::DECK, s);
         });
 
-        deck.with(|st| {
+        let steps = deck.with(|st| {
             let editing = st.is_editing_mode();
             if let Some(el) = by_id("slideSelection") {
                 let info = st.selected_shape_summary().map(|sh| {
@@ -1519,8 +1527,11 @@ pub fn Shara2e7EditorView(
             let has_shape = editing && st.selected_shape.is_some();
             let can_text = st.can_edit_shape_text();
             let can_notes = st.can_edit_slide_text();
-            let can_undo = st.summary.as_ref().is_some_and(|s| s.can_undo);
-            let can_redo = st.summary.as_ref().is_some_and(|s| s.can_redo);
+            // An edit can make a deck outgrow the editor. Undo leads back out.
+            let outgrown =
+                st.inspect_failed.is_some() && st.summary.as_ref().is_some_and(|s| s.editing);
+            let can_undo = outgrown || st.summary.as_ref().is_some_and(|s| s.can_undo);
+            let can_redo = !outgrown && st.summary.as_ref().is_some_and(|s| s.can_redo);
             let no_slides = st.summary.as_ref().is_none_or(|s| s.slides.is_empty());
 
             if let Some(sec) = by_id("shara2e7Editor") {
@@ -1894,7 +1905,15 @@ pub fn Shara2e7EditorView(
                     }
                 }
             }
+            [
+                outgrown || editing && (can_undo || st.has_rejected_text()),
+                editing && can_redo,
+            ]
         });
+        if !deck.with_untracked(|st| st.presenter.is_presenting()) {
+            step_keys::leave_what_is_off(&d);
+        }
+        step_keys::go_on(deck, steps, emit_op);
     });
 
     view! { <div node_ref=host_ref></div> }
@@ -3298,6 +3317,10 @@ impl SceneSurface {
             area,
             move |change| {
                 if self.holds_selected() {
+                    self.rosoom
+                        .update_untracked(|st| st.sent_edits().forget_steps());
+                    self.deck
+                        .update_untracked(|st| st.sent_edits().forget_steps());
                     self.change_text(change);
                 }
             },

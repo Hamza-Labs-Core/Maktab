@@ -234,6 +234,63 @@ pub fn shortcut_key<'a>(key: &'a str, code: &'a str) -> &'a str {
         .unwrap_or(key)
 }
 
+/// A key that takes back the last step of a document, or makes it again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StepKey {
+    Undo,
+    Redo,
+}
+
+/// Presses of Undo and Redo that came while an answer was on its way. Whether there is
+/// another step is only known with that answer, so they are done after it, one by one.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StepLine(Vec<StepKey>);
+
+impl StepLine {
+    /// A press of `key`. True to do it now. `on`: the document has such a step. `waits`: an
+    /// answer it depends on is on its way. A key that is held down (`repeats`) does not
+    /// get in line.
+    pub fn asks(&mut self, key: StepKey, on: bool, waits: bool, repeats: bool) -> bool {
+        if waits || !self.0.is_empty() {
+            if !repeats {
+                self.0.push(key);
+            }
+            return false;
+        }
+        on
+    }
+
+    pub fn first(&self) -> Option<StepKey> {
+        self.0.first().copied()
+    }
+
+    /// The first press in line, now that its answer is there. If the document has no such
+    /// step (`on`), it and the ones after it are forgotten.
+    pub fn next(&mut self, on: bool) -> Option<StepKey> {
+        if !on {
+            self.clear();
+        }
+        (!self.0.is_empty()).then(|| self.0.remove(0))
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z, on a Mac with Cmd. Cmd+Y is the browser's own there.
+pub fn step_key(input: KeyEventInput<'_>, code: &str) -> Option<StepKey> {
+    if input.is_composing || input.alt || input.ctrl == input.meta {
+        return None;
+    }
+    match shortcut_key(input.key, code) {
+        "z" | "Z" if input.shift => Some(StepKey::Redo),
+        "z" | "Z" => Some(StepKey::Undo),
+        "y" | "Y" if input.ctrl && !input.shift => Some(StepKey::Redo),
+        _ => None,
+    }
+}
+
 /// Display label of a command's keyboard shortcut, if it has one.
 pub fn shortcut_label(cmd: CommandId) -> Option<&'static str> {
     SHORTCUT_BINDINGS

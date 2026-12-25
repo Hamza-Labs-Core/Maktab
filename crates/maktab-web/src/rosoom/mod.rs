@@ -6,7 +6,8 @@ pub mod tools;
 use crate::rosoom::tools::{hit_test_page_edge, hit_test_page_node};
 use crate::scene::{
     hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
-    LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
+    LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, Steps, TextDraft,
+    WaitingText,
 };
 use crate::shara2e7::format::{is_arabic, letter_style, letters_for, ObjectLook};
 use maktab_protocol::web::look::LookChange;
@@ -92,6 +93,12 @@ impl Default for RosoomEditorState {
             came_back: false,
             lost: None,
         }
+    }
+}
+
+impl Steps for RosoomEditorState {
+    fn sent_edits(&mut self) -> &mut SentEdits {
+        &mut self.sent
     }
 }
 
@@ -377,6 +384,7 @@ impl RosoomEditorState {
     /// The editing tools could not load.
     pub fn on_inspect_failed(&mut self, code: WebErrorCode) {
         self.inspect_failed = Some(code);
+        self.sent.answered();
         self.lock_text();
     }
 

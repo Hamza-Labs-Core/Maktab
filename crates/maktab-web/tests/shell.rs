@@ -369,6 +369,58 @@ fn save_requires_an_open_document_and_duplicate_ime_input_commits_once() {
 }
 
 #[test]
+fn undo_and_redo_keys_are_the_same_under_every_layout() {
+    use maktab_web::commands::{step_key, StepKey};
+
+    // [Ctrl, Cmd, Shift, Alt]
+    let key = |key, code, [ctrl, meta, shift, alt]: [bool; 4], is_composing| {
+        let input = KeyEventInput {
+            key,
+            ctrl,
+            meta,
+            alt,
+            shift,
+            is_composing,
+            in_editor: true,
+        };
+        step_key(input, code)
+    };
+    const CTRL: [bool; 4] = [true, false, false, false];
+    const CTRL_SHIFT: [bool; 4] = [true, false, true, false];
+    const CMD: [bool; 4] = [false, true, false, false];
+    const CMD_SHIFT: [bool; 4] = [false, true, true, false];
+    let (undo, redo) = (Some(StepKey::Undo), Some(StepKey::Redo));
+    for (name, code, held, wanted) in [
+        ("z", "KeyZ", CTRL, undo),
+        ("Z", "KeyZ", CTRL, undo),
+        ("z", "KeyZ", CMD, undo),
+        ("y", "KeyY", CTRL, redo),
+        ("Z", "KeyZ", CTRL_SHIFT, redo),
+        ("z", "KeyZ", CMD_SHIFT, redo),
+        // Arabic.
+        ("\u{626}", "KeyZ", CTRL, undo),
+        ("~", "KeyZ", CTRL_SHIFT, redo),
+        ("\u{63a}", "KeyY", CTRL, redo),
+        // German: the key marked Z sits where QWERTY has Y.
+        ("z", "KeyY", CTRL, undo),
+        ("y", "KeyZ", CTRL, redo),
+        // The history of the browser on a Mac, and what is no shortcut at all.
+        ("y", "KeyY", CMD, None),
+        ("Y", "KeyY", CTRL_SHIFT, None),
+        ("z", "KeyZ", [false; 4], None),
+        ("z", "KeyZ", [true, false, false, true], None),
+        ("x", "KeyX", CTRL, None),
+    ] {
+        assert_eq!(
+            key(name, code, held, false),
+            wanted,
+            "{name} {code} {held:?}"
+        );
+        assert_eq!(key(name, code, held, true), None, "{name} while composing");
+    }
+}
+
+#[test]
 fn command_palette_opens_with_ctrl_k_and_filters_existing_commands() {
     use maktab_web::commands::{palette_matches, shortcut_label};
 

@@ -13,7 +13,7 @@ use crate::browser::{
 };
 use crate::commands::{
     dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_key, shortcut_label,
-    CommandId, KeyEventInput,
+    step_key, CommandId, KeyEventInput,
 };
 use crate::files::{sanitize_download_name, PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
@@ -59,6 +59,7 @@ use crate::shell_views::{
     AppGridView, CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem,
     QueuedFilesView, SideRailView, StatusBarView, SuiteMenuView,
 };
+use crate::step_keys;
 use crate::suite::SuiteApp;
 use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
@@ -648,6 +649,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::InspectFailed(_) => {
+                pdf_viewer.update_untracked(|v| v.steps.clear());
                 pdf_edit_pending.set(false);
             }
             PdfHostEvent::PageMeta { index, page } => {
@@ -705,6 +707,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             PdfHostEvent::EditRejected(code) => {
+                pdf_viewer.update_untracked(|v| v.steps.clear());
                 pdf_edit_pending.set(false);
                 // The file would be without the change the save was to come after.
                 let save_lost = save_waits.get_untracked();
@@ -3952,6 +3955,46 @@ pub fn AppShell() -> impl IntoView {
                 dark_paper.update(|dark| *dark = !*dark);
                 return;
             }
+            let key_str = ev.key();
+            let code = ev.code();
+            let pressed = KeyEventInput {
+                key: &key_str,
+                ctrl: ev.ctrl_key(),
+                meta: ev.meta_key(),
+                alt: ev.alt_key(),
+                shift: ev.shift_key(),
+                is_composing: composing,
+                in_editor: false,
+            };
+            if let Some(key) = step_key(pressed, &code) {
+                // The page of a slide, a diagram and a PDF has no undo of its own.
+                let repeats = ev.repeat();
+                if supervisor.read_value().command_context(false).modal_open {
+                    return;
+                }
+                if is_rosoom_document.get_untracked() {
+                    let can_edit = rosoom_state.with_untracked(RosoomEditorState::can_edit);
+                    step_keys::press(&ev, step_keys::DIAGRAM, key, can_edit, |on| {
+                        step_keys::asks(rosoom_state, key, on, repeats)
+                    });
+                } else if is_shara2e7_document.get_untracked() {
+                    let can_edit =
+                        shara2e7_state.with_untracked(Shara2e7EditorState::is_editing_mode);
+                    step_keys::press(&ev, step_keys::DECK, key, can_edit, |on| {
+                        step_keys::asks(shara2e7_state, key, on, repeats)
+                    });
+                } else {
+                    // Any other editor has no such buttons, and keys of its own.
+                    let can_edit = pdf_viewer.with_untracked(WathaeqViewerState::can_organize);
+                    step_keys::press(&ev, step_keys::PDF, key, can_edit, |on| {
+                        let waits = pdf_edit_pending.get_untracked();
+                        let now = pdf_viewer
+                            .try_update_untracked(|v| v.steps.asks(key, on, waits, repeats));
+                        now == Some(true)
+                    });
+                }
+                return;
+            }
             let in_editor = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
@@ -3982,8 +4025,6 @@ pub fn AppShell() -> impl IntoView {
                 can_export: true,
                 ..supervisor.read_value().command_context(composing)
             };
-            let key_str = ev.key();
-            let code = ev.code();
             // A shortcut letter is the same under an Arabic layout.
             let key = if ev.ctrl_key() || ev.meta_key() {
                 shortcut_key(&key_str, &code)
@@ -3992,12 +4033,8 @@ pub fn AppShell() -> impl IntoView {
             };
             let input = KeyEventInput {
                 key,
-                ctrl: ev.ctrl_key(),
-                meta: ev.meta_key(),
-                alt: ev.alt_key(),
-                shift: ev.shift_key(),
-                is_composing: composing,
                 in_editor,
+                ..pressed
             };
             if let Some(cmd) = dispatch_keyboard_shortcut(input, ctx) {
                 ev.prevent_default();
@@ -4088,11 +4125,25 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
+    // What the area with the page is, for a screen reader. It gets the focus in these editors.
+    let page_area = move || {
+        let which: fn(&LocaleStrings) -> &String = if is_rosoom_document.get() {
+            |s| &s.page_area_diagram
+        } else if is_shara2e7_document.get() {
+            |s| &s.page_area_slide
+        } else if is_pdf_document.get() {
+            |s| &s.page_area_pdf
+        } else {
+            return None;
+        };
+        Some(text_live(strings, which))
+    };
     let wathaeq_view_actions = WathaeqViewActions {
         handle_page_nav: StoredValue::new_local(Box::new(handle_page_nav)),
         render_pdf_tiles: StoredValue::new_local(Box::new(render_pdf_tiles)),
         run_pdf_search: StoredValue::new_local(Box::new(run_pdf_search)),
         apply_pdf_edit: StoredValue::new_local(Box::new(apply_pdf_edit)),
+        edit_pending: pdf_edit_pending,
         unlock_pdf: StoredValue::new_local(Box::new(move |input: UnlockInput| {
             let _ = engine_host.get_value().pdf_unlock(input);
         })),
@@ -4610,6 +4661,8 @@ pub fn AppShell() -> impl IntoView {
                                 class:scene-canvas-stage=live(move || is_rosoom_document.get() || is_shara2e7_document.get())
                                 class:slide-stage=live(move || is_shara2e7_document.get())
                                 id="pdfViewport"
+                                role=live(move || page_area().map(|_| "group"))
+                                aria-label=live(page_area)
                                 class:pdf-zoomed=live(move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON))
                                 dir="ltr"
                                 tabindex=live(move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" })

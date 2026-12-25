@@ -9,7 +9,7 @@ pub mod slides;
 
 use crate::scene::{
     hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
-    LeftText, Refusal, ResizeHandle, SentEdits, SnapGuide, TextDraft, WaitingText,
+    LeftText, Refusal, ResizeHandle, SentEdits, SnapGuide, Steps, TextDraft, WaitingText,
 };
 use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
@@ -97,6 +97,12 @@ impl Default for Shara2e7EditorState {
             stale: false,
             lost: None,
         }
+    }
+}
+
+impl Steps for Shara2e7EditorState {
+    fn sent_edits(&mut self) -> &mut SentEdits {
+        &mut self.sent
     }
 }
 
@@ -464,6 +470,7 @@ impl Shara2e7EditorState {
     /// The editing tools could not load.
     pub fn on_inspect_failed(&mut self, code: WebErrorCode) {
         self.inspect_failed = Some(code);
+        self.sent.answered();
         self.in_notes = false;
         self.lock_text();
     }
