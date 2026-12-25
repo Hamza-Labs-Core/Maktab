@@ -1,0 +1,255 @@
+//! The database side of the program: TLS, readiness and the `migrate` command.
+//!
+//! Written for a managed PostgreSQL such as Neon: the owner is not a superuser, pooled
+//! connections keep nothing between transactions, only TLS is accepted, and the database
+//! may be asleep when the first connection arrives.
+
+use crate::settings::{Login, Migrate};
+use maktab_server::db::{
+    RolePosture, DRIVE_APP_SERVICE_ROLE, PIN_SEARCH_PATH_SQL, RUNTIME_ROLE_POSTURE_SQL,
+    SET_DRIVE_APP_ROLE_SQL,
+};
+use maktab_server::drive::pg::apply_all_migrations;
+use rustls::{ClientConfig, RootCertStore};
+use std::error::Error as _;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+use tokio_postgres::error::SqlState;
+use tokio_postgres::Config;
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+/// One readiness check of every login, a sleeping database's wake-up included.
+const CHECK_LIMIT: Duration = Duration::from_secs(20);
+/// Answers within this time repeat the last check, so callers cannot load the database.
+const CHECK_KEPT: Duration = Duration::from_secs(5);
+/// Session lock of the `migrate` command ("maktab" in ASCII).
+const MIGRATE_LOCK: i64 = 0x6d61_6b74_6162;
+
+/// TLS that always checks the certificate, against the machine's trusted roots, and the
+/// host name. `SSL_CERT_FILE` names another set of roots.
+fn tls() -> Result<MakeRustlsConnect, String> {
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    if roots.is_empty() {
+        return Err(String::from(
+            "no trusted root certificates found on this machine",
+        ));
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| format!("TLS is not available: {error}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(MakeRustlsConnect::new(config))
+}
+
+/// A fixed code, safe to show to anyone.
+type Reason = &'static str;
+
+/// Whether the database can serve requests, checked when asked and never in the
+/// background: a regular check would keep a database that sleeps when idle awake.
+pub struct Readiness {
+    logins: Vec<(Login, Config)>,
+    tls: MakeRustlsConnect,
+    last: Mutex<Option<(Instant, Result<(), Reason>)>>,
+}
+
+impl Readiness {
+    pub fn new(logins: Vec<(Login, Config)>) -> Result<Self, String> {
+        Ok(Self {
+            logins,
+            tls: tls()?,
+            last: Mutex::new(None),
+        })
+    }
+
+    /// Callers that arrive during a check wait for its answer.
+    pub async fn check(&self) -> Result<(), Reason> {
+        let mut last = self.last.lock().await;
+        if let Some((at, result)) = *last {
+            if at.elapsed() < CHECK_KEPT {
+                return result;
+            }
+        }
+        let result = tokio::time::timeout(CHECK_LIMIT, self.check_logins())
+            .await
+            .unwrap_or(Err("database_timeout"));
+        *last = Some((Instant::now(), result));
+        result
+    }
+
+    async fn check_logins(&self) -> Result<(), Reason> {
+        for (login, config) in &self.logins {
+            self.check_login(login, config).await?;
+        }
+        Ok(())
+    }
+
+    /// Connects as `login`, refuses it if it can do more than it should, and reads the
+    /// sharing switch, which the newest migration created.
+    async fn check_login(&self, login: &Login, config: &Config) -> Result<(), Reason> {
+        let (mut client, connection) = config
+            .connect(self.tls.clone())
+            .await
+            .map_err(|error| reason(&error))?;
+        // Ends when `client` is dropped, also when the time limit cancels this check.
+        tokio::spawn(connection);
+        let row = client
+            .query_one(RUNTIME_ROLE_POSTURE_SQL, &[&login.role])
+            .await
+            .map_err(|error| reason(&error))?;
+        RolePosture::from_row(&row)
+            .verify(login.role)
+            .map_err(|_| "login_not_restricted")?;
+        if login.role != DRIVE_APP_SERVICE_ROLE {
+            return Ok(());
+        }
+        let enabled = sharing_enabled(&mut client)
+            .await
+            .map_err(|error| reason(&error))?;
+        // The program has sharing off. A database that has it on is not one it may serve.
+        if enabled {
+            return Err("sharing_enabled_in_database");
+        }
+        Ok(())
+    }
+}
+
+async fn sharing_enabled(
+    client: &mut tokio_postgres::Client,
+) -> Result<bool, tokio_postgres::Error> {
+    let tx = client.transaction().await?;
+    tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).await?;
+    tx.batch_execute(PIN_SEARCH_PATH_SQL).await?;
+    let row = tx
+        .query_one("SELECT enabled FROM public.sharing_settings", &[])
+        .await?;
+    tx.commit().await?;
+    Ok(row.get(0))
+}
+
+fn reason(error: &tokio_postgres::Error) -> Reason {
+    match error.code() {
+        Some(code)
+            if *code == SqlState::INVALID_PASSWORD
+                || *code == SqlState::INVALID_AUTHORIZATION_SPECIFICATION =>
+        {
+            "login_refused"
+        }
+        Some(code) if *code == SqlState::UNDEFINED_TABLE => "database_not_migrated",
+        _ => "database_unreachable",
+    }
+}
+
+/// What failed and the driver's own message. The driver never puts a password in one.
+fn failed(step: &str) -> impl Fn(postgres::Error) -> String + '_ {
+    move |error| match error.source() {
+        Some(source) => format!("{step}: {error}: {source}"),
+        None => format!("{step}: {error}"),
+    }
+}
+
+/// Applies the migrations that are not in the database yet, then creates the server's
+/// logins or sets their passwords. Running it again changes nothing else.
+pub fn migrate(settings: Migrate) -> Result<(), String> {
+    let mut client = postgres::Config::from(settings.owner)
+        .connect(tls()?)
+        .map_err(failed("could not connect as the owner"))?;
+
+    let owner = client
+        .query_one(
+            "SELECT r.rolsuper OR (r.rolcreaterole AND r.rolbypassrls), \
+                    pg_catalog.pg_has_role(d.datdba, 'USAGE') \
+               FROM pg_catalog.pg_roles r, pg_catalog.pg_database d \
+              WHERE r.rolname = current_user AND d.datname = pg_catalog.current_database()",
+            &[],
+        )
+        .map_err(failed("could not check the owner"))?;
+    if !owner.get::<_, bool>(0) {
+        return Err(String::from(
+            "nothing was changed: the owner login lacks CREATEROLE or BYPASSRLS",
+        ));
+    }
+    if !owner.get::<_, bool>(1) {
+        return Err(String::from(
+            "nothing was changed: the login does not own this database",
+        ));
+    }
+    let locked: bool = client
+        .query_one(
+            "SELECT pg_catalog.pg_try_advisory_lock($1)",
+            &[&MIGRATE_LOCK],
+        )
+        .map_err(failed("could not take the migration lock"))?
+        .get(0);
+    if !locked {
+        return Err(String::from(
+            "nothing was changed: another migration is running",
+        ));
+    }
+
+    apply_all_migrations(&mut client).map_err(failed("a migration failed"))?;
+    println!(
+        "migrations: all {} are in the database",
+        maktab_server::MIGRATIONS.len()
+    );
+    for (login, config) in &settings.logins {
+        // Only the code: this statement holds the password.
+        provision(&mut client, login, config).map_err(|error| {
+            format!(
+                "could not prepare {}: SQLSTATE {} (XX000 on Neon: the password is too weak)",
+                login.name,
+                error.code().map_or("none", SqlState::code)
+            )
+        })?;
+        println!("login: {} is ready", login.name);
+    }
+    Ok(())
+}
+
+/// Create `login`, or set its password, and let it become its one service role.
+fn provision(
+    client: &mut postgres::Client,
+    login: &Login,
+    config: &Config,
+) -> Result<(), postgres::Error> {
+    let Login { name, role, .. } = *login;
+    let password = String::from_utf8_lossy(config.get_password().unwrap_or_default()).into_owned();
+    let mut tx = client.transaction()?;
+    let exists: bool = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname::text = $1)",
+            &[&name],
+        )?
+        .get(0);
+    if !exists {
+        tx.batch_execute(&format!(
+            "CREATE ROLE {name} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE \
+             NOCREATEDB NOREPLICATION"
+        ))?;
+    }
+    // ALTER ROLE takes no parameters, so the server quotes the password itself. A
+    // non-superuser may not mention SUPERUSER or REPLICATION here.
+    let alter: String = tx
+        .query_one(
+            "SELECT pg_catalog.format('ALTER ROLE %I LOGIN NOINHERIT NOBYPASSRLS NOCREATEROLE \
+             NOCREATEDB PASSWORD %L', $1::text, $2::text)",
+            &[&name, &password],
+        )?
+        .get(0);
+    tx.batch_execute(&alter)?;
+    tx.batch_execute(&format!(
+        "GRANT {role} TO {name} WITH INHERIT FALSE, SET TRUE"
+    ))?;
+    let connect: String = tx
+        .query_one(
+            "SELECT pg_catalog.format('GRANT CONNECT ON DATABASE %I TO %I', \
+             pg_catalog.current_database(), $1::text)",
+            &[&name],
+        )?
+        .get(0);
+    tx.batch_execute(&connect)?;
+    tx.commit()
+}

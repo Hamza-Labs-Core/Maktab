@@ -1,0 +1,4 @@
+"maktab_login_app" "test-app-password"
+"maktab_login_drive_app" "test-drive-app-password"
+"maktab_login_drive_locator" "test-drive-locator-password"
+"maktab_login_collab" "test-collab-password"

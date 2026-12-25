@@ -1,0 +1,6 @@
+*
+!Cargo.toml
+!crates
+**/.env*
+**/node_modules
+**/target

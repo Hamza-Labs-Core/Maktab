@@ -29,6 +29,8 @@ Expected: `rolsuper = f`, `rolcreatedb = t`, `rolcreaterole = t`, `rolbypassrls 
 
 ## 1. Apply Migrations (and Verify Rerun Safety)
 
+> `maktab-server migrate` does this step and creates the server's four logins of step 2, without `psql` or this repository. Both ways keep the same record, so either can continue after the other. See the [server README](../../crates/maktab-server/README.md#the-server-program).
+
 Migrations **must** be applied in the explicit `MIGRATIONS` slice order in `crates/maktab-server/src/lib.rs` (never lexical filename order). Run the repository runner against the **direct** owner URL:
 
 ```bash
@@ -246,6 +248,6 @@ SQL
 Maktab migrations are **forward-only** once live traffic has written rows (earlier migrations drop or tighten privileges and audit/ledger invariants; running hand-written down-DDL risks re-opening revoked access or breaking audit chains).
 
 1. **Keep traffic closed** (for EU/US blob Workers, set `ROLLOUT_MODE = "deny_first"`).
-2. **Restore the pre-migration managed PostgreSQL snapshot / PITR** to a new branch/timeline (the cluster system identifier or WAL timeline change automatically fences `auth_restore_state` via `0610_identity_restore_fence`).
+2. **Restore the pre-migration managed PostgreSQL snapshot / PITR** to a new branch/timeline (the cluster system identifier or WAL timeline change automatically fences `auth_restore_state` via `0610_identity_restore_fence`). **Not proven on Neon:** a restored Neon branch may keep both values, and then nothing is fenced. Until the check in [`neon-trial-branch.md`](neon-trial-branch.md) (step 9) shows otherwise, fence by hand before any traffic.
 3. **Run the mandatory revocation-ledger reconciliation** for both Drive and Identity before reopening traffic — follow [`docs/runbooks/r2-blob-gateway-dr-restore.md`](r2-blob-gateway-dr-restore.md) step by step.
 4. Rotate any runtime login passwords that may have been exposed during the incident using Step 2 above.

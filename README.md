@@ -9,7 +9,7 @@
 - [`docs/spec/`](docs/spec/) — Frozen architecture, KSA/`me.` sovereignty & compliance, and Office Collab + DocuSign parity specifications.
 - [`docs/system-design/`](docs/system-design/) — Detailed system design documents across all 8 platform epics.
 - [`docs/stories/`](docs/stories/) — One standalone, TDD-ready implementation plan file per user story (see [`docs/stories/INDEX.md`](docs/stories/INDEX.md)).
-- [`docs/runbooks/`](docs/runbooks/) — Operational runbooks, including [`postgres-18-setup-and-migrations.md`](docs/runbooks/postgres-18-setup-and-migrations.md) and [`r2-blob-gateway-dr-restore.md`](docs/runbooks/r2-blob-gateway-dr-restore.md).
+- [`docs/runbooks/`](docs/runbooks/) — Operational runbooks, including [`postgres-18-setup-and-migrations.md`](docs/runbooks/postgres-18-setup-and-migrations.md), [`neon-trial-branch.md`](docs/runbooks/neon-trial-branch.md) and [`r2-blob-gateway-dr-restore.md`](docs/runbooks/r2-blob-gateway-dr-restore.md).
 - [`crates/maktab-server/README.md`](crates/maktab-server/README.md) — Regional PostgreSQL setup, role model, and pooled (PgBouncer) vs direct connection guide.
 
 ## Locked Platform Stack (Architecture Freeze)

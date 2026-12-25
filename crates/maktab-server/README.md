@@ -4,6 +4,47 @@
 
 The crate compiles natively and for `wasm32-unknown-unknown`. Regional PostgreSQL adapters are enabled on non-`wasm32` targets.
 
+## The server program
+
+`maktab-server` is also a program (`src/bin/maktab-server`), built as a container image by [`Dockerfile`](Dockerfile).
+
+- `maktab-server serve` answers requests. `GET /livez` says the process runs. `GET /readyz` checks the database. **Every other route answers `503 route_closed`.** Sign-in, devices, sharing, storage and the blob gateway have handlers in the library, but no durable store, key service or outgoing HTTPS client yet, so there is nothing safe to connect them to.
+- `maktab-server migrate` applies the migrations that are missing, then creates the four logins below or sets their passwords to the ones in their addresses. Run it by hand. `serve` never does it.
+
+| Setting | Used by | Value |
+|---|---|---|
+| `MAKTAB_ENVIRONMENT` | serve | `production`, `stage` or `qa` |
+| `MAKTAB_REGION` | serve | `eu` or `us`. `me-ksa` is refused: no database in the Kingdom has been checked. |
+| `PORT` | serve | Optional, `8080` |
+| `MAKTAB_SHARING` | serve | Optional. Only `off` is accepted until issues #69, #70 and #84 are done. |
+| `MAKTAB_APP_DATABASE_URL` | both | Pooled address, login `maktab_login_app` |
+| `MAKTAB_DRIVE_APP_DATABASE_URL` | both | Pooled address, login `maktab_login_drive_app` |
+| `MAKTAB_DRIVE_LOCATOR_DATABASE_URL` | both | Pooled address, login `maktab_login_drive_locator` |
+| `MAKTAB_COLLAB_DATABASE_URL` | both | Pooled address, login `maktab_login_collab` |
+| `MAKTAB_OWNER_DATABASE_URL` | migrate only | Direct address, database owner. `serve` refuses to start when it is set. |
+
+A missing or invalid setting stops the program with exit code 2 and its name, never its value. The database connection always uses TLS and always checks the certificate and host name, whatever `sslmode` says; `SSL_CERT_FILE` names other trusted roots.
+
+`/readyz` is not ready when the database is unreachable, not migrated, has sharing switched on, or when a login can do more than its one service role. It checks only when asked and repeats an answer for 5 seconds. Point a host's regular health check at `/livez`: a regular `/readyz` would keep a database that sleeps when idle awake, and Neon bills that time. Keep `/readyz` off the public address.
+
+CI starts the image against a database with a managed provider's limits: [`tests/image/run.sh`](tests/image/run.sh). To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).
+
+### Neon's rules
+
+From Neon's documentation as read on 24 December 2026. "Tested" means tested in CI against a stand-in, never against Neon.
+
+| Neon's rule | What it means here | State |
+|---|---|---|
+| The owner is [not a superuser](https://neon.com/docs/reference/compatibility#roles-and-permissions). Its [`neon_superuser` role](https://neon.com/docs/manage/roles#the-neonsuperuser-role) has `CREATEDB`, `CREATEROLE`, `BYPASSRLS` | The migrations need `CREATEROLE`, `BYPASSRLS` and ownership of the database. PostgreSQL does not inherit the first two through a membership, so the owner login must hold them itself. Neon says this of `CREATEROLE` ([switch to a role](https://neon.com/docs/manage/roles#switch-to-a-role-you-created)), but not clearly of `BYPASSRLS`. | Tested. `BYPASSRLS` on Neon's own login is unproven; `migrate` checks it first and changes nothing without it. |
+| Roles made with SQL [get no extra rights](https://neon.com/docs/manage/roles#manage-roles-with-sql); a role made in the Console, the API or (by default) the CLI becomes an administrator | The restricted logins must be made with SQL, which `migrate` does. The server refuses any other login. | Tested |
+| Passwords must be [plain text with 60 bits of entropy](https://neon.com/docs/manage/roles#manage-roles-with-sql), checked at commit | `migrate` sends the password over TLS and reports a refusal by its code only | Unproven on Neon |
+| The pooler runs in [transaction mode](https://neon.com/docs/connect/connection-pooling#connection-pooling-in-transaction-mode): no session settings, session advisory locks, `LISTEN` or SQL `PREPARE`; protocol-level prepared statements work | See the pooling rules below. `migrate` takes a session lock, on the direct address only. Nothing uses `LISTEN`. | Tested for the program's own queries. The library's stores have not run through a pooler. |
+| Migrations need a [direct connection](https://neon.com/docs/connect/connection-pooling#when-to-use-pooled-vs-direct-connections) | `migrate` refuses a `-pooler` host, `serve` refuses a Neon host without it | Tested |
+| [Only TLS](https://neon.com/docs/connect/connect-securely), with ECDSA P-384 certificates from a public authority | Always checked against the machine's trusted roots, like `verify-full` | Tested with a P-384 certificate of our own. `PgDriveStore::connect` in the library still connects without TLS and cannot reach Neon. |
+| Compute [sleeps after 5 minutes](https://neon.com/docs/introduction/scale-to-zero) and wakes in [a few hundred milliseconds](https://neon.com/docs/connect/connection-latency) | The server starts without the database, and one readiness check may take 20 seconds | Tested with a stopped database, not with a sleeping one |
+| Default locale [`C.UTF-8`](https://neon.com/docs/reference/compatibility#collation-support) | Arabic search needs it to split Arabic words | Unproven on Neon |
+| A restored branch | Sign-in must close by itself after a restore. That relies on a changed system identifier or timeline, which Neon does not document. | **Unproven**, see step 9 of the runbook |
+
 ## PostgreSQL Version & Role Model
 
 Supported PostgreSQL versions: **PostgreSQL 18 (target: 18.7 managed)** and **PostgreSQL 16**.
@@ -28,8 +69,8 @@ Every runtime PostgreSQL adapter in `crates/maktab-server/src/` obeys transactio
 1. **Role & `search_path` are transaction-local:** `SET LOCAL ROLE <service_role>` and `pg_catalog.set_config('search_path', 'pg_catalog, public, pg_temp', true)` expire automatically on `COMMIT` or `ROLLBACK`.
 2. **Scope GUCs are transaction-local and parameterized:** `maktab.tenant_id`, `maktab.workspace_id`, `maktab.region`, `maktab.actor_id`, and `maktab.lookup_hex` are bound exclusively via `pg_catalog.set_config(..., $n, true)` inside transactions; no session-level `SET` is issued.
 3. **Locks are transaction-scoped:** All production advisory locks use `pg_catalog.pg_advisory_xact_lock(...)` (in `quarantine_tenant_lock` and `PgDriveStore::append_audit_tx`), which release automatically on transaction end.
-4. **No named prepared statements or temp tables:** Adapters issue unnamed extended-query statements (no explicit `Client::prepare`) and `0601_drive.sql` revokes `TEMP ON DATABASE` from `PUBLIC`.
-5. **No `DISCARD ALL` assumption on pooled hops:** `maktab_server::db::RESET_ON_RETURN_SQL` (`DISCARD ALL`) is for client-side pools talking to the **direct** endpoint. On a PgBouncer transaction pool, PgBouncer resets backend connections via `server_reset_query` and client-side `DISCARD ALL` is neither required nor bound to a pinned backend; transaction-local `SET LOCAL` + `set_config(..., true)` ensures zero state leakage even without client-issued `DISCARD ALL`.
+4. **No SQL-level `PREPARE` and no temp tables:** `0601_drive.sql` revokes `TEMP ON DATABASE` from `PUBLIC`. The PostgreSQL driver does send *named protocol-level* prepared statements for every parameterized query, so the pooler must track them (`max_prepared_statements` above 0; PgBouncer 1.21 or later). [Neon sets 1000](https://neon.com/docs/connect/connection-pooling).
+5. **Nothing is reset between transactions:** in transaction mode the pooler does [not reset a connection](https://neon.com/docs/connect/connection-pooling) when it goes back to the pool. Only transaction-local state (`SET LOCAL`, `set_config(..., true)`) is safe there. `maktab_server::db::RESET_ON_RETURN_SQL` (`DISCARD ALL`) is for client-side pools on the **direct** endpoint.
 
 ### Endpoint Assignment Table
 

@@ -232,6 +232,24 @@ jobs:
           DATABASE_URL: postgres://maktab_owner:maktab_owner_ci_password@127.0.0.1:5432/maktab_test
           MAKTAB_REQUIRE_POSTGRES: "1"
 
+  # Builds the server image and starts it against a PostgreSQL 18 with a managed
+  # database's limits: an owner that is not a superuser, TLS only, and a PgBouncer in
+  # transaction mode in front. The image is kept for a week for the trial in
+  # docs/runbooks/neon-trial-branch.md. Nothing is published or deployed.
+  server-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: docker build -f crates/maktab-server/Dockerfile -t maktab-server .
+      - run: crates/maktab-server/tests/image/run.sh maktab-server
+      - run: docker save maktab-server | gzip > maktab-server-image.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: maktab-server-image
+          path: maktab-server-image.tar.gz
+          retention-days: 7
+
   # A short libFuzzer pass over the parsers that read untrusted bytes in the web
   # workers. It is a smoke run: it proves the targets build and survive a first sweep.
   fuzz-smoke:
