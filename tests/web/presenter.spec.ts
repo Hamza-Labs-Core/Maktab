@@ -1718,16 +1718,17 @@ for (const engine of [chromium, firefox, webkit]) {
       }
     }
 
-    // On a narrow screen everything is inside its panel and works.
-    await page.setViewportSize({ width: 390, height: 800 });
-    const inside = await page.locator("#shapeLook").evaluate(form => {
+    // Everything is inside its panel, on a wide and on a narrow screen, and works there.
+    const outside = () => page.locator("#shapeLook").evaluate(form => {
       const box = form.getBoundingClientRect();
       return [...form.querySelectorAll("select, input, button")].filter(el => {
         const at = el.getBoundingClientRect();
         return at.left < box.left - 1 || at.right > box.right + 1 || at.width < 20;
       }).map(el => el.id);
     });
-    assert.deepEqual(inside, []);
+    assert.deepEqual(await outside(), []);
+    await page.setViewportSize({ width: 390, height: 800 });
+    assert.deepEqual(await outside(), []);
     await press("shapeAlignLeft");
     await holds("shapeAlignLeft", "aria-pressed", "true");
     await press("shapeUnderline");

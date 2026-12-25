@@ -1277,10 +1277,11 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Send the pending drafts again, in order, after an explicit choice.
+    /// Send the pending drafts again, in order, after an explicit choice. While the new
+    /// worker still starts they wait for it: the choice is offered from the fault on.
     pub fn retry_drafts(&mut self) -> Vec<HostAction> {
         let mut out = Vec::new();
-        if self.stage == Stage::Ready {
+        if !matches!(self.stage, Stage::Idle | Stage::Failed) {
             self.queued.extend(self.drafts.drain(..));
             self.pump_edits(&mut out);
         }
