@@ -3,13 +3,13 @@
 pub mod outline;
 pub mod tools;
 
-use crate::overlay::is_rtl_text;
 use crate::scene::{
-    DragInput, Gesture, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft,
+    take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText, Refusal, ResizeHandle,
+    SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
-    ScenePoint, SceneRect, SceneTarget,
+    ScenePoint, SceneRect, SceneTarget, TextPlace,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 
@@ -43,6 +43,15 @@ pub struct RosoomEditorState {
     pub fit_pending: bool,
     /// Text typed for a node or connector that an edit, such as Undo, removed.
     pub text_discarded: bool,
+    /// Texts the caret has left that are still on their way.
+    left: Vec<LeftText>,
+    /// Texts the document refused after the caret had left them. They are shown again.
+    back: Vec<LeftText>,
+    /// See [`Self::came_back`].
+    came_back: bool,
+    /// Revision after which edits were held back by a fault. They are not in the
+    /// document, and count as unsaved until it moves on.
+    lost: Option<u32>,
 }
 
 impl Default for RosoomEditorState {
@@ -67,6 +76,10 @@ impl Default for RosoomEditorState {
             saved_rev: 0,
             fit_pending: false,
             text_discarded: false,
+            left: Vec::new(),
+            back: Vec::new(),
+            came_back: false,
+            lost: None,
         }
     }
 }
@@ -110,6 +123,14 @@ impl RosoomEditorState {
     /// An edit left for the document. A move, resize or turn shows at once.
     pub fn sent(&mut self, op: SceneOp) {
         let next_rev = self.expected_rev().saturating_add(1);
+        if let Some(place) = typed_place(&op) {
+            self.text_sent_rev = Some(next_rev);
+            if self.selected.map(TextPlace::On) == Some(place) {
+                self.label.sent_as(next_rev);
+            } else if let Some(left) = self.left.iter_mut().find(|left| left.place == place) {
+                left.rev = next_rev;
+            }
+        }
         self.sent.push(next_rev, op);
         if let Some(summary) = self.summary.as_mut() {
             show_sent(summary, &self.sent.newest());
@@ -119,18 +140,148 @@ impl RosoomEditorState {
     /// The document refused an edit, and dropped the ones sent after it.
     /// Restores the last worker-confirmed geometry immediately.
     pub fn refused(&mut self) {
+        self.edits_refused(Vec::new(), WebErrorCode::Conflict);
+    }
+
+    /// Like [`Self::refused`], with the edits in question. Returns the ones to send
+    /// again. A refused label is not lost with the selection: see [`Self::bring_back`].
+    pub fn edits_refused(&mut self, ops: Vec<SceneOp>, code: WebErrorCode) -> Vec<SceneOp> {
         self.sent.clear();
         self.summary = self.confirmed_summary.clone();
-        self.text_edits_refused();
+        self.text_sent_rev = None;
+        self.pending_page = None;
+        let refusal = Refusal::new(ops, code);
+        if let Some(target) = self.selected {
+            let now = self
+                .summary
+                .as_ref()
+                .and_then(|s| label_of(s, target))
+                .unwrap_or_default();
+            refusal.settle(&mut self.label, TextPlace::On(target), now);
+        }
+        refusal.sort(&mut self.left, &mut self.back);
+        refusal.again
+    }
+
+    /// Select the node or connector whose label was refused after it was left, with
+    /// that label in the box. See [`Self::can_bring_back`].
+    pub fn bring_back(&mut self) -> bool {
+        if !self.can_bring_back() {
+            return false;
+        }
+        let Some(back) = self.back.pop() else {
+            return false;
+        };
+        let now = match back.place {
+            TextPlace::On(target) => self
+                .summary
+                .as_ref()
+                .and_then(|s| label_of(s, target))
+                .map(|now| (target, now.to_owned())),
+            TextPlace::Notes(_) => None,
+        };
+        let Some((target, now)) = now else {
+            self.text_discarded = true;
+            return false;
+        };
+        if let SceneTarget::Node { page, .. } | SceneTarget::Edge { page, .. } = target {
+            self.show_page(page);
+        }
+        self.select(Some(target));
+        self.label.put_back(back.text, &now, back.refused);
+        self.came_back = true;
+        true
+    }
+
+    /// The selection moved by itself, to a text that came back. Whoever pressed something
+    /// else just before does not mean this item with the next key: until they choose one,
+    /// keys and tools leave it alone.
+    pub fn came_back(&self) -> bool {
+        self.came_back
+    }
+
+    /// The user went on with the item whose text came back.
+    pub fn chosen(&mut self) {
+        self.came_back = false;
+    }
+
+    /// Nothing is taken from under the hands of the user: the caret is in no label, none
+    /// is on its way out of the box, and nothing is dragged.
+    pub fn hands_are_free(&self) -> bool {
+        !self.label.open && !self.label.is_busy() && self.gesture.is_none()
+    }
+
+    /// A refused label waits, and can be shown now.
+    pub fn can_bring_back(&self) -> bool {
+        !self.back.is_empty() && self.hands_are_free()
+    }
+
+    /// The labels that wait to be shown again.
+    pub fn waiting_texts(&self) -> Vec<WaitingText> {
+        let name = |text| WaitingText::new(text, None, false);
+        self.back.iter().map(name).collect()
+    }
+
+    /// A refused label waits to be shown again.
+    pub fn has_text_to_bring_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    /// The document cannot take the label as it is.
+    pub fn has_rejected_text(&self) -> bool {
+        self.label.is_rejected()
+    }
+
+    /// Give up a label the document could not take. False when there is none.
+    pub fn take_back_text(&mut self) -> bool {
+        let any = self.label.is_rejected();
+        self.label.take_back();
+        any
+    }
+
+    /// The edits a fault held back were given up.
+    pub fn edits_discarded(&mut self) {
+        self.sent.clear();
+        self.summary = self.confirmed_summary.clone();
+        self.left.clear();
+        self.back.clear();
+        self.came_back = false;
+        self.lost = None;
+        self.text_sent_rev = None;
+        let text = self
+            .selected
+            .and_then(|t| label_of(self.summary.as_ref()?, t))
+            .unwrap_or_default();
+        self.label.load(text);
+    }
+
+    /// The editing tools could not load.
+    pub fn on_inspect_failed(&mut self, code: WebErrorCode) {
+        self.inspect_failed = Some(code);
+        self.lock_text();
+    }
+
+    /// Without a text to type in, the field closes: what is typed there would go nowhere.
+    fn lock_text(&mut self) {
+        if self.text_target().is_none() {
+            self.label.lock();
+        }
     }
 
     /// Edits or typing not yet saved in the diagram's own format.
     pub fn has_unsaved_work(&self) -> bool {
+        !self.unsaved().is_empty()
+    }
+
+    /// What is not saved: an `edit`, one `sent` and not confirmed, or `typed` text.
+    pub fn unsaved(&self) -> &'static str {
         let edited = self
             .summary
             .as_ref()
             .is_some_and(|s| s.editable && s.dirty && s.rev != self.saved_rev);
-        edited || !self.sent.is_empty() || (self.can_edit() && self.label.is_unsaved())
+        let typed = self.label.is_unsaved() || !self.back.is_empty();
+        let sent = !self.sent.is_empty() || self.lost.is_some();
+        unsaved_kind(typed, sent, edited)
     }
 
     /// Show page `index` from its top left corner at the same zoom. Nothing stays
@@ -169,6 +320,8 @@ impl RosoomEditorState {
 
     pub fn on_summary(&mut self, summary: DiagramSummary) {
         self.sent.confirmed(summary.rev);
+        self.left.retain(|text| text.rev > summary.rev);
+        self.lost = self.lost.filter(|rev| summary.rev <= *rev);
         self.confirmed_summary = Some(summary.clone());
         let mut summary = summary;
         show_sent(&mut summary, &self.sent);
@@ -195,6 +348,7 @@ impl RosoomEditorState {
             if !exists {
                 self.text_discarded |= self.label.is_unsaved();
                 self.selected = None;
+                self.came_back = false;
                 self.gesture = None;
                 self.active_guides.clear();
                 self.label.load("");
@@ -226,6 +380,7 @@ impl RosoomEditorState {
         }
         self.inspect_failed = None;
         self.summary = Some(summary);
+        self.lock_text();
         if let Some(page) = switch_to {
             self.show_page(page);
         }
@@ -234,32 +389,59 @@ impl RosoomEditorState {
     /// Select a node or connector. Its label is loaded only when the selection
     /// changes, so taking hold of the node being edited keeps the text being typed.
     pub fn select(&mut self, target: Option<SceneTarget>) {
+        self.came_back = false;
         self.gesture = None;
         self.active_guides.clear();
         if self.selected == target {
             return;
         }
         self.pending_page = None;
+        if let Some(old) = self.selected {
+            self.left
+                .extend(self.label.leave(TextPlace::On(old), self.rev()));
+        }
+        self.text_discarded |= self.label.is_unsaved() && !self.can_edit();
         self.selected = target;
+        if let Some(left) = target.and_then(|t| take_left(&mut self.left, TextPlace::On(t))) {
+            return self.label.resume(left);
+        }
         let text = target
             .and_then(|t| label_of(self.summary.as_ref()?, t))
             .unwrap_or_default();
         self.label.load(text);
+        if let Some(back) = target.and_then(|t| take_left(&mut self.back, TextPlace::On(t))) {
+            self.label.put_back(back.text, text, back.refused);
+        }
     }
 
-    /// Take a label typed but not yet in the document, as an edit to send. Leaving a
-    /// node or connector saves its label.
+    /// The selected node or connector, when its label can be typed.
+    pub fn text_target(&self) -> Option<SceneTarget> {
+        self.selected.filter(|_| self.can_edit())
+    }
+
+    /// Something typed is waiting and no edit is on its way: send it now. One edit at a
+    /// time, so that fast typing is sent in as many edits as the diagram can take.
+    pub fn text_is_due(&self) -> bool {
+        self.sent.is_empty() && self.label.is_waiting()
+    }
+
+    /// The typed label is longer than a diagram can hold.
+    pub fn hold_long_text(&mut self) -> bool {
+        self.text_target()
+            .is_some_and(|target| self.label.hold_if_long(TextPlace::On(target)))
+    }
+
+    /// Take a label typed but not yet in the document, as an edit to send.
     pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
         let rev = self.expected_rev() + 1;
-        let Some(target) = self.selected.filter(|_| self.can_edit()) else {
+        let Some(target) = self.text_target() else {
             return Vec::new();
         };
-        let Some(text) = self.label.commit(rev) else {
+        let Some(op) = self.label.commit(TextPlace::On(target), rev) else {
             return Vec::new();
         };
         self.text_sent_rev = Some(rev);
-        let rtl = Some(is_rtl_text(&text));
-        vec![SceneOp::Label { target, text, rtl }]
+        vec![op]
     }
 
     /// The label edit was refused. The box keeps what was typed, still unsaved.
@@ -472,15 +654,19 @@ impl RosoomEditorState {
     }
 
     /// Drop transient drag ghosts on worker restart while keeping pending text draft and stable selection.
-    pub fn on_worker_restarted(&mut self) {
-        // Edits on their way are kept aside as drafts, not applied.
-        self.sent.clear();
-        self.summary = self.confirmed_summary.clone();
+    /// `held`: the edits on their way are kept aside as drafts and not applied. Else they
+    /// are sent again by themselves.
+    pub fn on_worker_restarted(&mut self, held: bool) {
+        if held {
+            self.lost = Some(self.rev());
+            self.sent.clear();
+            self.summary = self.confirmed_summary.clone();
+            self.text_sent_rev = None;
+            self.pending_page = None;
+        }
         self.gesture = None;
         self.active_guides.clear();
         self.connect_from = None;
-        self.text_sent_rev = None;
-        self.pending_page = None;
         self.worker_restarted_notice = true;
     }
 }

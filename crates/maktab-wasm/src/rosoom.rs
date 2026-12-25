@@ -21,19 +21,22 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::scene::{
     DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary,
     SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect, SceneReply,
-    SceneTarget, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES,
-    MAX_SUMMARY_NODES,
+    SceneTarget, TextPlace, TextStyle, TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS,
+    MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{DiagramPage, DiagramSession, NodeKind, Port};
 use rosoom_core::write::{write_drawio, write_svg};
-use rosoom_core::{Box2, Document, SvgFonts, Transform};
+use rosoom_core::{Box2, Document, Item, SvgFonts, Transform};
 use rosoom_render::{render_surface, FontRegistry, LocalText};
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 const DEFAULT_WIDTH: f32 = 1200.0;
 const DEFAULT_HEIGHT: f32 = 800.0;
+/// Free space the engine keeps around the label of a node, in page pixels.
+const LABEL_INSET: f32 = 6.0;
 
 enum RosoomDoc {
     Editable(DiagramSession),
@@ -56,6 +59,10 @@ pub struct RosoomSession {
     left_out: bool,
     svg_fonts_epoch: u32,
     registered_epoch: u32,
+    /// The label the last edit typed, while its undo step can still take more typing.
+    typing: Option<Typing>,
+    /// The label the shell shows itself, because the caret is in it.
+    text_open: Option<SceneTarget>,
     clock: fn() -> u64,
     cancel: Arc<AtomicBool>,
 }
@@ -169,12 +176,57 @@ fn clip_utf8(text: &str, max: usize) -> String {
     text[..end].to_owned()
 }
 
+/// The label of `target` with its direction.
+fn label_of(pages: &[DiagramPage], target: SceneTarget) -> Option<(&str, Option<bool>)> {
+    match target {
+        SceneTarget::Node { page, node } => {
+            let node = pages
+                .get(page as usize)?
+                .nodes
+                .iter()
+                .find(|n| n.id == node)?;
+            Some((node.label.as_str(), node.rtl))
+        }
+        SceneTarget::Edge { page, edge } => {
+            let edge = pages
+                .get(page as usize)?
+                .edges
+                .iter()
+                .find(|e| e.id == edge)?;
+            Some((edge.label.as_str(), edge.rtl))
+        }
+        SceneTarget::Shape { .. } => None,
+    }
+}
+
+fn set_label(
+    session: &mut DiagramSession,
+    target: SceneTarget,
+    text: String,
+    rtl: Option<bool>,
+) -> Result<(), WebErrorCode> {
+    match target {
+        SceneTarget::Node { page, node } => session.set_node_label(page as usize, node, text, rtl),
+        SceneTarget::Edge { page, edge } => session.set_edge_label(page as usize, edge, text, rtl),
+        SceneTarget::Shape { .. } => return Err(WebErrorCode::Unsupported),
+    }
+    .map_err(|e| map_rosoom_err(&e))
+}
+
 fn looks_like_drawio(bytes: &[u8]) -> bool {
     let Ok(s) = core::str::from_utf8(bytes) else {
         return false;
     };
     let lower = s.trim_start_matches('\u{feff}').to_ascii_lowercase();
     lower.contains("<mxfile") || lower.contains("<mxgraphmodel")
+}
+
+/// The label the last edit typed.
+#[derive(Clone, Copy)]
+struct Typing {
+    place: TextPlace,
+    /// It has an undo step, which more typing goes into.
+    step: bool,
 }
 
 impl Default for RosoomSession {
@@ -220,6 +272,8 @@ impl RosoomSession {
             left_out: false,
             svg_fonts_epoch: 0,
             registered_epoch: 0,
+            typing: None,
+            text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -298,6 +352,244 @@ impl RosoomSession {
             None => buf.push(0),
         }
         sha256(&buf)
+    }
+
+    /// Apply `op`. `typing` is what the edit before it typed.
+    fn edit(&mut self, op: &Op, typing: Option<Typing>) -> Result<Patch, WebErrorCode> {
+        let started = (self.clock)();
+        let Some(RosoomDoc::Editable(session)) = self.doc.as_mut() else {
+            return Err(WebErrorCode::Permission);
+        };
+
+        let (action_name, focus) = match &op.command {
+            Command::Scene(legacy) => {
+                let target_id = if session
+                    .pages()
+                    .get(self.active_page)
+                    .is_some_and(|p| p.nodes.iter().any(|n| n.id == legacy.node))
+                {
+                    legacy.node
+                } else {
+                    // Legacy test-adapter compatibility for blank docs: ensure node exists.
+                    session
+                        .add_node(
+                            self.active_page,
+                            NodeKind::Rectangle,
+                            Box2::new(40.0, 40.0, 120.0, 60.0),
+                            "",
+                        )
+                        .map_err(|e| map_rosoom_err(&e))?
+                };
+                session
+                    .move_node(
+                        self.active_page,
+                        target_id,
+                        legacy.dx as f32,
+                        legacy.dy as f32,
+                    )
+                    .map_err(|e| map_rosoom_err(&e))?;
+                ("move", Some(target_id))
+            }
+            Command::SceneOp(scene_op) => {
+                let name = scene_op.action_name();
+                let focus_id = match scene_op {
+                    SceneOp::AddNode {
+                        page,
+                        kind,
+                        bounds,
+                        label,
+                        rtl,
+                    } => {
+                        let p = *page as usize;
+                        let id = session
+                            .add_node(
+                                p,
+                                to_node_kind(*kind),
+                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
+                                label.clone(),
+                            )
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        if rtl.is_some() {
+                            // A direction that differs from the detected one needs a second
+                            // call, so it is made only then. If it fails the new node is
+                            // taken back: a refused edit leaves the document as it was.
+                            let auto_rtl = rosoom_core::edit::label_rtl(None, label);
+                            if *rtl != Some(auto_rtl) {
+                                if let Err(e) = session.set_node_label(p, id, label.clone(), *rtl) {
+                                    session.undo();
+                                    return Err(map_rosoom_err(&e));
+                                }
+                            }
+                        }
+                        self.active_page = p;
+                        Some(id)
+                    }
+                    SceneOp::Move {
+                        target: SceneTarget::Node { page, node },
+                        delta,
+                    } => {
+                        session
+                            .move_node(*page as usize, *node, delta.dx(), delta.dy())
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        Some(*node)
+                    }
+                    SceneOp::Resize {
+                        target: SceneTarget::Node { page, node },
+                        bounds,
+                    } => {
+                        session
+                            .resize_node(
+                                *page as usize,
+                                *node,
+                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
+                            )
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        Some(*node)
+                    }
+                    SceneOp::Rotate {
+                        target: SceneTarget::Node { page, node },
+                        angle,
+                    } => {
+                        session
+                            .rotate_node(*page as usize, *node, angle.degrees())
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        Some(*node)
+                    }
+                    SceneOp::Label { target, text, rtl } => match *target {
+                        SceneTarget::Node { page, node } => {
+                            session
+                                .set_node_label(page as usize, node, text.clone(), *rtl)
+                                .map_err(|e| map_rosoom_err(&e))?;
+                            Some(node)
+                        }
+                        SceneTarget::Edge { page, edge } => {
+                            session
+                                .set_edge_label(page as usize, edge, text.clone(), *rtl)
+                                .map_err(|e| map_rosoom_err(&e))?;
+                            Some(edge)
+                        }
+                        _ => return Err(WebErrorCode::Unsupported),
+                    },
+                    SceneOp::Type(edit) => {
+                        let TextPlace::On(target) = edit.place else {
+                            return Err(WebErrorCode::Unsupported);
+                        };
+                        let (now, rtl) =
+                            label_of(session.pages(), target).ok_or(WebErrorCode::Conflict)?;
+                        let next = edit.apply(now)?;
+                        let rtl = edit.rtl.or(rtl);
+                        // Typing goes on in the undo step it started: that step is taken
+                        // back first, so one Undo later brings the old label back whole.
+                        let joins = edit.join != TypeJoin::New
+                            && typing.is_some_and(|now| now.step && now.place == edit.place);
+                        let undone = joins && session.undo();
+                        let step = label_of(session.pages(), target) != Some((next.as_str(), rtl));
+                        if step {
+                            if let Err(code) = set_label(session, target, next, rtl) {
+                                if undone {
+                                    session.redo();
+                                }
+                                return Err(code);
+                            }
+                        }
+                        self.typing = Some(Typing {
+                            place: edit.place,
+                            step,
+                        });
+                        Some(target.semantic_id())
+                    }
+                    SceneOp::DeleteTarget { target } => match *target {
+                        SceneTarget::Node { page, node } => {
+                            session
+                                .delete_node(page as usize, node)
+                                .map_err(|e| map_rosoom_err(&e))?;
+                            None
+                        }
+                        SceneTarget::Edge { page, edge } => {
+                            session
+                                .delete_edge(page as usize, edge)
+                                .map_err(|e| map_rosoom_err(&e))?;
+                            None
+                        }
+                        _ => return Err(WebErrorCode::Unsupported),
+                    },
+                    SceneOp::Connect {
+                        from,
+                        to,
+                        orthogonal,
+                        label,
+                    } => {
+                        if from.page != to.page {
+                            return Err(WebErrorCode::Conflict);
+                        }
+                        let id = session
+                            .add_edge(
+                                from.page as usize,
+                                (from.node, to_port(from.port)),
+                                (to.node, to_port(to.port)),
+                                *orthogonal,
+                                label.clone(),
+                            )
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        Some(id)
+                    }
+                    SceneOp::BringToFront {
+                        target: SceneTarget::Node { page, node },
+                    } => {
+                        session
+                            .bring_to_front(*page as usize, *node)
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        Some(*node)
+                    }
+                    SceneOp::SendToBack {
+                        target: SceneTarget::Node { page, node },
+                    } => {
+                        session
+                            .send_to_back(*page as usize, *node)
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        Some(*node)
+                    }
+                    SceneOp::Undo => {
+                        if !session.undo() {
+                            return Err(WebErrorCode::Conflict);
+                        }
+                        None
+                    }
+                    SceneOp::Redo => {
+                        if !session.redo() {
+                            return Err(WebErrorCode::Conflict);
+                        }
+                        None
+                    }
+                    _ => return Err(WebErrorCode::Unsupported),
+                };
+                (name, focus_id)
+            }
+            _ => return Err(WebErrorCode::Unsupported),
+        };
+
+        self.rev = self.rev.saturating_add(match &op.command {
+            Command::SceneOp(op) => op.steps(),
+            _ => 1,
+        });
+        self.dirty = match &self.doc {
+            Some(RosoomDoc::Editable(s)) => s.is_dirty(),
+            _ => false,
+        };
+        tracing::info!(
+            name: "scene.commit",
+            engine = WebEngine::Rosoom.as_str(),
+            action = action_name,
+            duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+            outcome = "ok",
+            "diagram mutation committed"
+        );
+        let mut patch = self.build_semantic_patch(Window {
+            start: 0,
+            len: MAX_PATCH_NODES as u32,
+        })?;
+        patch.focus = focus;
+        Ok(patch)
     }
 
     fn meta(&self) -> Result<Meta, WebErrorCode> {
@@ -416,6 +708,25 @@ impl RosoomSession {
                         .get(page_idx)
                         .or_else(|| session.pages().first())
                         .ok_or(WebErrorCode::Conflict)?;
+                    let mut page = Cow::Borrowed(page);
+                    // The shell shows the label the caret is in.
+                    match self.text_open {
+                        Some(SceneTarget::Node { page: at, node }) if at as usize == page_idx => {
+                            for n in &mut page.to_mut().nodes {
+                                if n.id == node {
+                                    n.label.clear();
+                                }
+                            }
+                        }
+                        Some(SceneTarget::Edge { page: at, edge }) if at as usize == page_idx => {
+                            for e in &mut page.to_mut().edges {
+                                if e.id == edge {
+                                    e.label.clear();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                     (
                         page.lower().map_err(|e| map_rosoom_err(&e))?,
                         page.background_color().is_none(),
@@ -721,209 +1032,13 @@ impl EngineSession for RosoomSession {
     }
 
     fn apply(&mut self, op: &Op, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
-        let started = (self.clock)();
-        let Some(RosoomDoc::Editable(session)) = self.doc.as_mut() else {
-            return Err(WebErrorCode::Permission);
-        };
-
-        let (action_name, focus) = match &op.command {
-            Command::Scene(legacy) => {
-                let target_id = if session
-                    .pages()
-                    .get(self.active_page)
-                    .is_some_and(|p| p.nodes.iter().any(|n| n.id == legacy.node))
-                {
-                    legacy.node
-                } else {
-                    // Legacy test-adapter compatibility for blank docs: ensure node exists.
-                    session
-                        .add_node(
-                            self.active_page,
-                            NodeKind::Rectangle,
-                            Box2::new(40.0, 40.0, 120.0, 60.0),
-                            "",
-                        )
-                        .map_err(|e| map_rosoom_err(&e))?
-                };
-                session
-                    .move_node(
-                        self.active_page,
-                        target_id,
-                        legacy.dx as f32,
-                        legacy.dy as f32,
-                    )
-                    .map_err(|e| map_rosoom_err(&e))?;
-                ("move", Some(target_id))
-            }
-            Command::SceneOp(scene_op) => {
-                let name = scene_op.action_name();
-                let focus_id = match scene_op {
-                    SceneOp::AddNode {
-                        page,
-                        kind,
-                        bounds,
-                        label,
-                        rtl,
-                    } => {
-                        let p = *page as usize;
-                        let id = session
-                            .add_node(
-                                p,
-                                to_node_kind(*kind),
-                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
-                                label.clone(),
-                            )
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        if rtl.is_some() {
-                            // A direction that differs from the detected one needs a second
-                            // call, so it is made only then. If it fails the new node is
-                            // taken back: a refused edit leaves the document as it was.
-                            let auto_rtl = rosoom_core::edit::label_rtl(None, label);
-                            if *rtl != Some(auto_rtl) {
-                                if let Err(e) = session.set_node_label(p, id, label.clone(), *rtl) {
-                                    session.undo();
-                                    return Err(map_rosoom_err(&e));
-                                }
-                            }
-                        }
-                        self.active_page = p;
-                        Some(id)
-                    }
-                    SceneOp::Move {
-                        target: SceneTarget::Node { page, node },
-                        delta,
-                    } => {
-                        session
-                            .move_node(*page as usize, *node, delta.dx(), delta.dy())
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(*node)
-                    }
-                    SceneOp::Resize {
-                        target: SceneTarget::Node { page, node },
-                        bounds,
-                    } => {
-                        session
-                            .resize_node(
-                                *page as usize,
-                                *node,
-                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
-                            )
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(*node)
-                    }
-                    SceneOp::Rotate {
-                        target: SceneTarget::Node { page, node },
-                        angle,
-                    } => {
-                        session
-                            .rotate_node(*page as usize, *node, angle.degrees())
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(*node)
-                    }
-                    SceneOp::Label { target, text, rtl } => match *target {
-                        SceneTarget::Node { page, node } => {
-                            session
-                                .set_node_label(page as usize, node, text.clone(), *rtl)
-                                .map_err(|e| map_rosoom_err(&e))?;
-                            Some(node)
-                        }
-                        SceneTarget::Edge { page, edge } => {
-                            session
-                                .set_edge_label(page as usize, edge, text.clone(), *rtl)
-                                .map_err(|e| map_rosoom_err(&e))?;
-                            Some(edge)
-                        }
-                        _ => return Err(WebErrorCode::Unsupported),
-                    },
-                    SceneOp::DeleteTarget { target } => match *target {
-                        SceneTarget::Node { page, node } => {
-                            session
-                                .delete_node(page as usize, node)
-                                .map_err(|e| map_rosoom_err(&e))?;
-                            None
-                        }
-                        SceneTarget::Edge { page, edge } => {
-                            session
-                                .delete_edge(page as usize, edge)
-                                .map_err(|e| map_rosoom_err(&e))?;
-                            None
-                        }
-                        _ => return Err(WebErrorCode::Unsupported),
-                    },
-                    SceneOp::Connect {
-                        from,
-                        to,
-                        orthogonal,
-                        label,
-                    } => {
-                        if from.page != to.page {
-                            return Err(WebErrorCode::Conflict);
-                        }
-                        let id = session
-                            .add_edge(
-                                from.page as usize,
-                                (from.node, to_port(from.port)),
-                                (to.node, to_port(to.port)),
-                                *orthogonal,
-                                label.clone(),
-                            )
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(id)
-                    }
-                    SceneOp::BringToFront {
-                        target: SceneTarget::Node { page, node },
-                    } => {
-                        session
-                            .bring_to_front(*page as usize, *node)
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(*node)
-                    }
-                    SceneOp::SendToBack {
-                        target: SceneTarget::Node { page, node },
-                    } => {
-                        session
-                            .send_to_back(*page as usize, *node)
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(*node)
-                    }
-                    SceneOp::Undo => {
-                        if !session.undo() {
-                            return Err(WebErrorCode::Conflict);
-                        }
-                        None
-                    }
-                    SceneOp::Redo => {
-                        if !session.redo() {
-                            return Err(WebErrorCode::Conflict);
-                        }
-                        None
-                    }
-                    _ => return Err(WebErrorCode::Unsupported),
-                };
-                (name, focus_id)
-            }
-            _ => return Err(WebErrorCode::Unsupported),
-        };
-
-        self.rev = self.rev.saturating_add(1);
-        self.dirty = match &self.doc {
-            Some(RosoomDoc::Editable(s)) => s.is_dirty(),
-            _ => false,
-        };
-        tracing::info!(
-            name: "scene.commit",
-            engine = WebEngine::Rosoom.as_str(),
-            action = action_name,
-            duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
-            outcome = "ok",
-            "diagram mutation committed"
-        );
-        let mut patch = self.build_semantic_patch(Window {
-            start: 0,
-            len: MAX_PATCH_NODES as u32,
-        })?;
-        patch.focus = focus;
-        Ok(patch)
+        let typing = self.typing.take();
+        let done = self.edit(op, typing);
+        if done.is_err() {
+            // A refused edit changed nothing, so typing goes on as before it.
+            self.typing = typing;
+        }
+        done
     }
 
     fn paint(
@@ -1043,10 +1158,68 @@ impl EngineSession for RosoomSession {
         self.too_large = false;
         self.left_out = false;
         self.svg_fonts_epoch = 0;
+        self.typing = None;
+        self.text_open = None;
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {
         Ok(SceneReply::Diagram(self.summary()?))
+    }
+
+    fn scene_edit_text(
+        &mut self,
+        target: Option<SceneTarget>,
+    ) -> Result<Option<TextStyle>, WebErrorCode> {
+        self.text_open = None;
+        let (Some(target), Some(RosoomDoc::Editable(session))) = (target, self.doc.as_ref()) else {
+            return Ok(None);
+        };
+        let pages = session.pages();
+        let (label, rtl) = label_of(pages, target).ok_or(WebErrorCode::Conflict)?;
+        let rtl = rosoom_core::edit::label_rtl(rtl, label);
+        let rect = |b: Box2| SceneRect::new(b.x, b.y, b.w, b.h);
+        let mut style = match target {
+            SceneTarget::Node { page, node } => {
+                let node = pages[page as usize]
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == node)
+                    .ok_or(WebErrorCode::Conflict)?;
+                let mut style = TextStyle::new(
+                    target,
+                    rect(node.bounds)?,
+                    SceneAngle::new(node.rotation_deg)?,
+                    node.font_size,
+                )?;
+                style.inset = ScenePoint::new(LABEL_INSET, LABEL_INSET)?;
+                style.color = node.text_color;
+                style.bold = node.headline;
+                style
+            }
+            SceneTarget::Edge { page, edge } => {
+                // Where the engine puts the label is its own business: let it place one.
+                let mut only = pages[page as usize].clone();
+                only.edges.retain(|e| e.id == edge);
+                for n in &mut only.nodes {
+                    n.label.clear();
+                }
+                for e in &mut only.edges {
+                    "x".clone_into(&mut e.label);
+                }
+                let lowered = only.lower().map_err(|e| map_rosoom_err(&e))?;
+                let Some(Item::Text(text)) = lowered.items.last() else {
+                    return Err(WebErrorCode::Conflict);
+                };
+                let mut style =
+                    TextStyle::new(target, rect(text.bounds)?, SceneAngle::new(0.0)?, text.size)?;
+                style.color = text.color;
+                style
+            }
+            SceneTarget::Shape { .. } => return Err(WebErrorCode::Unsupported),
+        };
+        style.rtl = rtl;
+        self.text_open = Some(target);
+        Ok(Some(style))
     }
 
     fn scene_hit_test(

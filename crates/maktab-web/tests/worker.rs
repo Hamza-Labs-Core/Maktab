@@ -13,7 +13,10 @@ mod support;
 mod shared {
     include!("shared/worker.rs");
 }
-use maktab_protocol::web::scene::SceneRequest;
+use maktab_protocol::web::frame::Op;
+use maktab_protocol::web::scene::{
+    text_sum, SceneOp, SceneRequest, SceneTarget, TextPlace, TypeJoin, TypedText,
+};
 use shared::*;
 
 #[test]
@@ -1847,4 +1850,330 @@ fn slide_detail_host_action_preserves_worker_envelope_revision() {
     .unwrap();
     let out = rig.sup.reply(generation, &reply_header, Arrived::None);
     assert_eq!(out, [HostAction::SceneSlideDetail { rev: 7, detail }]);
+}
+
+#[test]
+fn a_restarted_worker_is_told_again_which_text_the_caret_is_in() {
+    use maktab_protocol::web::scene::SceneTarget;
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let asked = |rig: &Rig| -> Vec<Option<SceneTarget>> {
+        rig.posts
+            .iter()
+            .filter_map(|(req, _)| match req {
+                Request::Scene(SceneRequest::EditText(target)) => Some(*target),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(asked(&rig).is_empty());
+    let target = Some(SceneTarget::Node { page: 0, node: 1 });
+    let actions = rig.sup.scene_edit_text(target);
+    rig.run(actions);
+    assert_eq!(asked(&rig), [target]);
+    assert!(
+        rig.sup.scene_edit_text(target).is_empty(),
+        "the same text is told once"
+    );
+
+    rig.fault(Fault::WorkerError);
+    assert_eq!(asked(&rig), [target, target]);
+
+    let actions = rig.sup.scene_edit_text(None);
+    rig.run(actions);
+    assert_eq!(asked(&rig), [target, target, None]);
+}
+
+/// Deliver the posts that are held back one at a time, with `check` after each.
+fn deliver_each(rig: &mut Rig, mut check: impl FnMut(&Rig)) {
+    while let Some(action) = rig.held.pop_front() {
+        let HostAction::Post {
+            generation,
+            header,
+            attachment,
+        } = action
+        else {
+            panic!("only posts are held back");
+        };
+        rig.deliver(generation, &header, attachment.as_deref());
+        check(rig);
+    }
+}
+
+#[test]
+fn a_left_text_is_called_drawn_only_when_the_page_has_its_last_edit() {
+    use maktab_protocol::web::frame::SceneEdit;
+    use maktab_protocol::web::scene::{SceneOp, SceneTarget};
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    assert_eq!(rig.text_drawn, [1], "a new page holds nothing back");
+
+    let actions = rig
+        .sup
+        .scene_edit_text(Some(SceneTarget::Node { page: 0, node: 1 }));
+    rig.run(actions);
+    rig.text_drawn.clear();
+    let edit = |dx| Command::Scene(SceneEdit { node: 1, dx, dy: 0 });
+    let actions = rig.sup.set_viewport(view(330, 96));
+    rig.run(actions);
+    assert!(rig.text_drawn.is_empty(), "it is said once");
+
+    // The caret leaves while a page is on its way and three edits are not in it yet.
+    rig.hold = true;
+    let actions = rig.sup.set_viewport(view(340, 96));
+    rig.run(actions);
+    for dx in [1, 2, 3] {
+        rig.edit(edit(dx));
+    }
+    let actions = rig.sup.scene_edit_text(None);
+    rig.run(actions);
+    let before = rig.drawn.len();
+    let mut answers = 0;
+    deliver_each(&mut rig, |rig| {
+        answers += 1;
+        assert!(
+            rig.text_drawn.is_empty() || rig.sup.is_idle(),
+            "after {answers} answers an edit is still missing on the page"
+        );
+    });
+    assert_eq!(rig.applies(), 3);
+    assert_eq!(rig.text_drawn.len(), 1);
+    assert!(rig.text_drawn[0] > before);
+    assert_eq!(rig.text_drawn[0], rig.drawn.len());
+
+    // An edit that is refused changes no page, and does not hold the answer back.
+    let target = Some(SceneTarget::Node { page: 0, node: 2 });
+    let actions = rig.sup.scene_edit_text(target);
+    rig.run(actions);
+    rig.edit(Command::SceneOp(SceneOp::Label {
+        target: SceneTarget::Node { page: 0, node: 2 },
+        text: "refused".to_owned(),
+        rtl: None,
+    }));
+    let actions = rig.sup.scene_edit_text(None);
+    rig.run(actions);
+    deliver_each(&mut rig, |_| {});
+    assert_eq!(rig.rejected.len(), 1);
+    assert_eq!(rig.text_drawn.len(), 2);
+
+    // Neither does a worker that is lost with an edit on its way.
+    rig.hold = false;
+    let actions = rig.sup.scene_edit_text(target);
+    rig.run(actions);
+    rig.hold = true;
+    rig.edit(edit(4));
+    let actions = rig.sup.scene_edit_text(None);
+    rig.run(actions);
+    rig.held.clear();
+    rig.hold = false;
+    let before = rig.text_drawn.len();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.text_drawn.len(), before + 1);
+}
+
+#[test]
+fn the_first_text_typed_brings_the_fonts_the_engine_draws_with() {
+    use maktab_protocol::web::scene::SceneTarget;
+    let mut rig = Rig::new(WebEngine::Shara2e7);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert!(rig.faces.is_empty(), "a deck that is only read needs none");
+    for shape in [1, 2] {
+        let actions = rig
+            .sup
+            .scene_edit_text(Some(SceneTarget::Shape { slide: 1, shape }));
+        rig.run(actions);
+    }
+    let fonts = [
+        (FaceFamily::Carlito, support::latin_font()),
+        (FaceFamily::NotoNaskhArabic, support::arabic_font()),
+    ];
+    assert_eq!(rig.faces, fonts, "each is sent once, byte for byte");
+}
+
+/// `letter` typed at the end of `now` in node `node`.
+fn letter(node: u64, now: &str, letter: &str, join: TypeJoin) -> TypedText {
+    TypedText {
+        place: TextPlace::On(SceneTarget::Node { page: 0, node }),
+        base: text_sum(now),
+        start: now.len() as u32,
+        end: now.len() as u32,
+        text: letter.to_owned(),
+        rtl: None,
+        join,
+        steps: 1,
+    }
+}
+
+#[test]
+fn typing_on_a_diagram_is_sent_again_after_a_fault_and_other_edits_wait() {
+    let ready = || {
+        let mut rig = Rig::new(WebEngine::Rosoom);
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        rig
+    };
+    let typed = |now, text| Command::SceneOp(SceneOp::Type(letter(1, now, text, TypeJoin::New)));
+
+    let mut rig = ready();
+    rig.hold = true;
+    rig.edit(typed("", "a"));
+    rig.edit(typed("a", "b"));
+    rig.hold = false;
+    rig.held.clear();
+    let applies = rig.applies();
+    rig.fault(Fault::WorkerError);
+    assert!(
+        rig.sup.drafts().is_empty(),
+        "nobody has to ask for the text"
+    );
+    // This worker knows no diagrams and refuses, which shows that it was asked.
+    assert_eq!(rig.applies(), applies + 1);
+    assert_eq!(rig.rejected.len(), 1);
+    assert_eq!(
+        rig.sup.take_refused().len(),
+        2,
+        "in the order they were typed"
+    );
+
+    // A second fault stops: the text is kept, and no file is saved without it.
+    let mut rig = ready();
+    rig.fault(Fault::WorkerError);
+    rig.hold = true;
+    rig.edit(typed("", "a"));
+    rig.hold = false;
+    rig.held.clear();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Failed);
+    assert_eq!(rig.sup.drafts().len(), 1);
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(
+        rig.sup.export_when_idle(LocalFormat::Drawio),
+        Err(WebErrorCode::Conflict)
+    );
+
+    // Another edit among them does not name what it was made to, so it waits to be asked
+    // for, and what was typed after it waits too.
+    let mut rig = ready();
+    rig.hold = true;
+    rig.edit(typed("", "a"));
+    rig.edit(Command::SceneOp(SceneOp::Undo));
+    rig.edit(typed("", "b"));
+    rig.hold = false;
+    rig.held.clear();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.drafts().len(), 3);
+    assert_eq!(
+        rig.sup.export_when_idle(LocalFormat::Drawio),
+        Err(WebErrorCode::Conflict)
+    );
+}
+
+/// Put an accepted edit in `journal`. The state is the text, for a document that has only
+/// that.
+fn log_typed(journal: &mut Journal, edit: &TypedText, now: &mut String, next: u32) {
+    let state = |text: &str| {
+        let mut state = [0; 32];
+        state[..4].copy_from_slice(&text_sum(text).to_le_bytes());
+        state
+    };
+    let op = Op {
+        id: [next as u8; 16],
+        command: Command::SceneOp(SceneOp::Type(edit.clone())),
+    };
+    let reserved = journal.reserve(&op).expect("room for one more letter");
+    let before = state(now);
+    *now = edit.apply(now).unwrap();
+    let fingerprint = state(now);
+    journal.record(
+        reserved,
+        Entry {
+            op,
+            next,
+            fingerprint,
+        },
+        before,
+    );
+}
+
+#[test]
+fn a_day_of_typing_fits_in_the_journal_one_entry_for_each_visit() {
+    const VISITS: usize = 600;
+    const LETTERS: usize = 200;
+    let mut journal = Journal::default();
+    let mut texts = [String::new(), String::new()];
+    let mut rev = 0;
+    for visit in 0..VISITS {
+        let node = visit % 2;
+        let text = &mut texts[node];
+        let key = ["م", "e"][visit / 2 % 2];
+        for i in 0..LETTERS {
+            // The first key of a visit replaces the old text. Now and then one is wrong.
+            let mut edit = letter(node as u64, text, key, TypeJoin::Run);
+            if i == 0 {
+                edit.start = 0;
+                edit.join = TypeJoin::New;
+            } else if i % 50 == 49 {
+                edit.start -= key.len() as u32;
+                edit.text.clear();
+            }
+            rev += 1;
+            log_typed(&mut journal, &edit, text, rev);
+        }
+    }
+    const { assert!(VISITS * LETTERS > 100_000) };
+    assert_eq!(journal.len(), VISITS);
+    assert!(journal.used() < JOURNAL_CAP_BYTES / 8, "{}", journal.used());
+    assert!(!journal.needs_checkpoint());
+
+    // Replayed, the log gives the same texts and revision, a visit at a time.
+    let mut again = [String::new(), String::new()];
+    let mut at = 0;
+    for entry in journal.entries() {
+        let Command::SceneOp(SceneOp::Type(edit)) = &entry.op.command else {
+            panic!("only typing");
+        };
+        let TextPlace::On(SceneTarget::Node { node, .. }) = edit.place else {
+            panic!("only nodes");
+        };
+        let text = &mut again[node as usize];
+        *text = edit.apply(text).unwrap();
+        at += edit.steps;
+        assert_eq!(edit.join, TypeJoin::New, "an undo step of its own");
+        assert_eq!(at, entry.next);
+    }
+    assert_eq!((again, at), (texts, rev));
+}
+
+#[test]
+fn the_journal_joins_only_what_replays_the_same() {
+    let mut journal = Journal::default();
+    let mut now = "Plan".to_owned();
+    let mut next = 0;
+    let mut log = |journal: &mut Journal, edit: TypedText| {
+        next += 1;
+        log_typed(journal, &edit, &mut now, next);
+        journal.len()
+    };
+    assert_eq!(log(&mut journal, letter(1, "Plan", "s", TypeJoin::New)), 1);
+    assert_eq!(log(&mut journal, letter(1, "Plans", "!", TypeJoin::Run)), 1);
+    // Another place in the text, then a new visit.
+    let mut step = letter(1, "Plans!", "A ", TypeJoin::Step);
+    (step.start, step.end) = (0, 0);
+    assert_eq!(log(&mut journal, step), 2);
+    assert_eq!(
+        log(&mut journal, letter(1, "A Plans!", "x", TypeJoin::New)),
+        3
+    );
+    // Typed and taken back: a Redo is left, so both edits stay.
+    let mut back = letter(1, "A Plans!x", "", TypeJoin::Run);
+    back.start -= 1;
+    assert_eq!(log(&mut journal, back), 4);
 }

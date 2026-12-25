@@ -6,6 +6,7 @@
 //! separately authorized regional store.
 
 use maktab_protocol::web::frame::{Command, Op, Typed};
+use maktab_protocol::web::scene::{SceneOp, TypeJoin, TypedText};
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::rc::Rc;
 
@@ -45,6 +46,16 @@ pub struct Journal {
     used: usize,
     reserved: usize,
     entries: Vec<Entry>,
+    /// State before the first edit of the undo step that is being typed.
+    step: [u8; 32],
+}
+
+/// The change `op` types on a slide or diagram.
+fn typed(op: &Op) -> Option<&TypedText> {
+    match &op.command {
+        Command::SceneOp(SceneOp::Type(edit)) => Some(edit),
+        _ => None,
+    }
 }
 
 impl Default for Journal {
@@ -60,6 +71,7 @@ impl Journal {
             used: 0,
             reserved: 0,
             entries: Vec::new(),
+            step: [0; 32],
         }
     }
 
@@ -102,6 +114,41 @@ impl Journal {
     /// Give back a reservation whose operation was rejected or lost.
     pub fn release(&mut self, reserved: usize) {
         self.reserved = self.reserved.saturating_sub(reserved);
+    }
+
+    /// Like [`Self::commit`], but typing that goes on where the last edit typed becomes
+    /// part of its entry, so that a visit to a text costs its letters and not one entry
+    /// for each. `before` is the state the edit was made to.
+    ///
+    /// Text typed and then taken back leaves something to redo, which one joined entry
+    /// would not, so an edit that ends in the state its undo step began in stays apart.
+    pub fn record(&mut self, reserved: usize, entry: Entry, before: [u8; 32]) {
+        let goes_on = typed(&entry.op).is_some_and(|edit| {
+            edit.join != TypeJoin::New
+                && self
+                    .entries
+                    .last()
+                    .and_then(|last| typed(&last.op))
+                    .is_some_and(|last| last.place == edit.place)
+        });
+        if !goes_on {
+            self.step = before;
+        } else if entry.fingerprint != self.step {
+            if let Some(last) = self.entries.last_mut() {
+                let joined = typed(&last.op)
+                    .zip(typed(&entry.op))
+                    .and_then(|(last, edit)| last.then(edit));
+                if let Some(joined) = joined {
+                    let old = Self::cost(&last.op);
+                    last.op.command = Command::SceneOp(SceneOp::Type(joined));
+                    last.next = entry.next;
+                    last.fingerprint = entry.fingerprint;
+                    self.used = self.used.saturating_sub(old) + Self::cost(&last.op);
+                    return self.release(reserved);
+                }
+            }
+        }
+        self.commit(reserved, entry);
     }
 
     /// Record an acknowledged operation against its reservation.

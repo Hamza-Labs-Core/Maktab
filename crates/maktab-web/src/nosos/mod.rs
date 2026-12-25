@@ -38,7 +38,11 @@ mod wired {
 
     impl Listeners {
         fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
-            let cb = Closure::<dyn FnMut(Event)>::new(f);
+            self.add(el, ev, Closure::new(f));
+        }
+
+        /// The part that is the same for every listener, built once.
+        fn add(&mut self, el: &Element, ev: &'static str, cb: Closure<dyn FnMut(Event)>) {
             let target: EventTarget = el.clone().into();
             let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
             self.entries.push((target, ev, cb));

@@ -27,7 +27,9 @@ use crate::jadawel::views::{
     focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
 };
 use crate::jadawel::{a1_address, local_civil_date};
-use crate::locale::{format_localized_count, sanitize_display_filename, Locale, LocaleStrings};
+use crate::locale::{
+    format_localized_count, sanitize_display_filename, split_filename, Locale, LocaleStrings,
+};
 use crate::nosos::document::Notice;
 use crate::nosos::semantics::{self, Mode};
 use crate::nosos::toolbar::RichToolbar;
@@ -36,10 +38,12 @@ use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
 use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
-use crate::scene::arrow_nudge_delta;
+use crate::scene::{
+    acts_on_selected, arrow_nudge_delta, count_other_edits, TextDraft, WaitingText,
+};
 use crate::scene_views::{
-    InlineAudienceView, PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface,
-    Shara2e7EditorView,
+    drop_left_text, is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
+    SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
@@ -230,6 +234,48 @@ fn is_text_entry_target(ev: &KeyboardEvent) -> bool {
                 || tag.eq_ignore_ascii_case("TEXTAREA")
                 || tag.eq_ignore_ascii_case("SELECT")
         })
+}
+
+/// Points at one text of the catalog.
+type Pick = fn(&LocaleStrings) -> &String;
+
+/// One text of the catalog in the current language. A field taken out of a copy of the
+/// catalog would copy all of it, and leave the code to drop the rest at every place that
+/// says something.
+#[inline(never)]
+fn text_now(strings: Memo<LocaleStrings>, pick: Pick) -> String {
+    strings.with_untracked(|s| pick(s).clone())
+}
+
+/// Like [`text_now`], and whoever asks is run again when the language changes.
+#[inline(never)]
+fn text_live(strings: Memo<LocaleStrings>, pick: Pick) -> String {
+    strings.with(|s| pick(s).clone())
+}
+
+/// Whether an edit of a slide or diagram could be sent.
+type SceneSent = Result<(), WebErrorCode>;
+
+/// Say `msg` to a screen reader, at once when it is `urgent`, and show it.
+#[inline(never)]
+fn announce(
+    live: WriteSignal<String>,
+    assertive: WriteSignal<bool>,
+    toast: WriteSignal<Option<String>>,
+    msg: String,
+    urgent: bool,
+) {
+    live.set(msg.clone());
+    assertive.set(urgent);
+    toast.set(Some(msg));
+}
+
+/// A value on the page that follows the state. The view code behind it is built once for
+/// every kind of value, not once for every place, which keeps the launcher small.
+type Live<T> = Box<dyn Fn() -> T + Send + Sync>;
+
+fn live<T>(value: impl Fn() -> T + Send + Sync + 'static) -> Live<T> {
+    Box::new(value)
 }
 
 /// Root Leptos 0.8 CSR component for the anonymous Maktab web shell.
@@ -440,9 +486,23 @@ pub fn AppShell() -> impl IntoView {
         });
     };
     let announce_error = move |msg: String| {
-        set_status_live.set(msg.clone());
-        set_status_assertive.set(true);
-        set_toast_message.set(Some(msg));
+        announce(
+            set_status_live,
+            set_status_assertive,
+            set_toast_message,
+            msg,
+            true,
+        );
+    };
+    let say = move |pick: Pick| announce_error(text_now(strings, pick));
+    let say_offered = move || {
+        announce(
+            set_status_live,
+            set_status_assertive,
+            set_toast_message,
+            text_now(strings, |s| &s.toast_download_offered),
+            false,
+        );
     };
     let render_pdf_tiles = move || {
         let mut tiles = Vec::new();
@@ -614,12 +674,12 @@ pub fn AppShell() -> impl IntoView {
             PdfHostEvent::EditRejected(code) => {
                 pdf_edit_pending.set(false);
                 if code == WebErrorCode::Permission {
-                    announce_error(strings.get_untracked().pdf_save_refused);
+                    say(|s| &s.pdf_save_refused);
                 }
             }
             PdfHostEvent::UnlockFailed(_) => {
                 pdf_viewer.update(|v| v.password_error = true);
-                announce_error(strings.get_untracked().pdf_password_wrong);
+                say(|s| &s.pdf_password_wrong);
             }
             PdfHostEvent::TileCacheStats {
                 live_bytes,
@@ -640,21 +700,17 @@ pub fn AppShell() -> impl IntoView {
                     .map(suggested_name)
                     .unwrap_or_else(|| format!("maktab-copy.{}", format.extension()));
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
-                    let msg = strings.get_untracked().toast_download_offered;
-                    set_status_live.set(msg.clone());
-                    set_status_assertive.set(false);
-                    set_toast_message.set(Some(msg));
+                    say_offered();
                 } else {
-                    announce_error(strings.get_untracked().save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             PdfHostEvent::ExportFailed(code) => {
-                let s = strings.get_untracked();
                 if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
                     pdf_viewer.update(|v| v.save_refused = true);
-                    announce_error(s.pdf_save_refused);
+                    say(|s| &s.pdf_save_refused);
                 } else {
-                    announce_error(s.save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             PdfHostEvent::WorkerRestarted => {
@@ -798,13 +854,13 @@ pub fn AppShell() -> impl IntoView {
                             out.extend(g.run(f, local_civil_date()));
                             out
                         });
-                        let s = strings.get_untracked();
-                        let msg = if cancelled_export {
-                            s.sheet_export_refused
-                        } else {
-                            sheet_edit_refusal(&s, code)
-                        };
-                        announce_error(msg);
+                        announce_error(strings.with_untracked(|s| {
+                            if cancelled_export {
+                                s.sheet_export_refused.clone()
+                            } else {
+                                sheet_edit_refusal(s, code)
+                            }
+                        }));
                         queue.extend(follow_up);
                     }
                 }
@@ -813,7 +869,7 @@ pub fn AppShell() -> impl IntoView {
                 SheetEffect::ShowDraft => show_sheet_draft(true),
                 SheetEffect::Save(format) => {
                     if engine_host.get_value().export(format).is_err() {
-                        announce_error(strings.get_untracked().save_failed);
+                        say(|s| &s.save_failed);
                     }
                 }
                 SheetEffect::ExportCsv(sheet) => {
@@ -822,11 +878,11 @@ pub fn AppShell() -> impl IntoView {
                         .sheet_export_delimited(sheet, b',')
                         .is_err()
                     {
-                        announce_error(strings.get_untracked().sheet_export_refused);
+                        say(|s| &s.sheet_export_refused);
                     }
                 }
                 SheetEffect::FinishFirst => {
-                    announce_error(strings.get_untracked().sheet_finish_first);
+                    say(|s| &s.sheet_finish_first);
                     // Back to the open draft, which is kept as it is.
                     if sheet_formula.with_untracked(|f| f.inline_open) {
                         open_sheet_editor();
@@ -834,7 +890,7 @@ pub fn AppShell() -> impl IntoView {
                         let _ = bar.focus();
                     }
                 }
-                SheetEffect::Busy => announce_error(strings.get_untracked().sheet_busy),
+                SheetEffect::Busy => say(|s| &s.sheet_busy),
             }
         }
         if sync {
@@ -1042,13 +1098,13 @@ pub fn AppShell() -> impl IntoView {
                 let cancelled_export = sheet_grid
                     .try_update(|g| g.on_refused(refused))
                     .unwrap_or(false);
-                let s = strings.get_untracked();
-                let msg = if cancelled_export && code != WebErrorCode::MergeSize {
-                    s.sheet_export_refused
-                } else {
-                    sheet_edit_refusal(&s, code)
-                };
-                announce_error(msg);
+                announce_error(strings.with_untracked(|s| {
+                    if cancelled_export && code != WebErrorCode::MergeSize {
+                        s.sheet_export_refused.clone()
+                    } else {
+                        sheet_edit_refusal(s, code)
+                    }
+                }));
                 settle_sheet();
             }
             SheetHostEvent::Exported { format, bytes } => {
@@ -1066,25 +1122,21 @@ pub fn AppShell() -> impl IntoView {
                 };
                 let name = crate::files::sanitize_download_name(stem, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
-                    let msg = strings.get_untracked().toast_download_offered;
-                    set_status_live.set(msg.clone());
-                    set_status_assertive.set(false);
-                    set_toast_message.set(Some(msg));
+                    say_offered();
                 } else {
-                    announce_error(strings.get_untracked().save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             SheetHostEvent::ExportFailed(code) => {
-                let s = strings.get_untracked();
                 if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
-                    announce_error(s.sheet_export_refused);
+                    say(|s| &s.sheet_export_refused);
                 } else {
-                    announce_error(s.save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             SheetHostEvent::Conflict => {
                 sheet_grid.update(|g| g.recovery_conflict = true);
-                announce_error(strings.get_untracked().sheet_conflict_banner);
+                say(|s| &s.sheet_conflict_banner);
             }
             SheetHostEvent::WorkerRestarted => {
                 // An open draft stays open: it was never sent, so nothing is replayed.
@@ -1102,7 +1154,8 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
-    let sync_presenter_host_slides = move || {
+    // Called from many places. Boxed, its code is there once.
+    let presenter_sync = StoredValue::new_local(Box::new(move || {
         let (active, p_cur, p_next, blank_mode, at_end, presenting, loaded_detail) = shara2e7_state
             .with_untracked(|d| {
                 (
@@ -1138,7 +1191,8 @@ pub fn AppShell() -> impl IntoView {
         } else if let Some(sid) = active {
             host.scene_render_slide(sid, 960, false);
         }
-    };
+    }) as Box<dyn Fn()>);
+    let sync_presenter_host_slides = move || presenter_sync.with_value(|sync| sync());
     let close_audience_popup = move || {
         engine_host.get_value().detach_audience_port();
         audience_handshake.set_value(None);
@@ -1402,11 +1456,10 @@ pub fn AppShell() -> impl IntoView {
             on_present_key.forget();
         }
     }
-    // Text typed in a side box goes into the document whenever the user leaves it, as
-    // PowerPoint does. False means it could not be sent: the box then stays open.
     // Every slide or diagram edit goes through here. The editor shows it at once and
     // counts it, so a second drag made before the first is confirmed builds on it.
-    let send_scene_op = move |op: SceneOp| -> Result<(), WebErrorCode> {
+    // This and the next ones are called from many places. Boxed, their code is there once.
+    let scene_op_sender = StoredValue::new_local(Box::new(move |op: SceneOp| -> SceneSent {
         engine_host.get_value().scene_edit(op.clone())?;
         if is_rosoom_document.get_untracked() {
             rosoom_state.update(|st| st.sent(op));
@@ -1414,8 +1467,37 @@ pub fn AppShell() -> impl IntoView {
             shara2e7_state.update(|st| st.sent(op));
         }
         Ok(())
+    }) as Box<dyn Fn(SceneOp) -> SceneSent>);
+    let send_scene_op = move |op: SceneOp| scene_op_sender.with_value(|send| send(op));
+    // Say why typed text or a save has to wait: edits that a fault held back, or not.
+    let announce_save_failed = move || {
+        say(if engine_view.with_untracked(|view| view.drafts) {
+            |s| &s.scene_edits_held
+        } else {
+            |s| &s.save_failed
+        });
     };
-    let save_scene_text = move || -> bool {
+    // Text being typed goes into the document: while it is typed, and before anything
+    // else happens to the document. False means it could not be sent: it is then kept
+    // where it is typed.
+    let scene_text_saver = StoredValue::new_local(Box::new(move || {
+        let too_long = if is_rosoom_document.get_untracked() {
+            rosoom_state.try_update(RosoomEditorState::hold_long_text)
+        } else if is_shara2e7_document.get_untracked() {
+            shara2e7_state.try_update(Shara2e7EditorState::hold_long_text)
+        } else {
+            None
+        };
+        if too_long == Some(true) {
+            say(|s| &s.scene_text_too_long);
+            return false;
+        }
+        if rosoom_state.with_untracked(RosoomEditorState::has_rejected_text)
+            || shara2e7_state.with_untracked(Shara2e7EditorState::has_rejected_text)
+        {
+            say(|s| &s.scene_text_refused);
+            return false;
+        }
         let edits = if is_rosoom_document.get_untracked() {
             rosoom_state.try_update(RosoomEditorState::take_text_edits)
         } else if is_shara2e7_document.get_untracked() {
@@ -1427,22 +1509,104 @@ pub fn AppShell() -> impl IntoView {
             if let Err(code) = send_scene_op(op) {
                 rosoom_state.update(RosoomEditorState::text_edits_refused);
                 shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
-                let s = strings.get_untracked();
-                announce_error(if code == WebErrorCode::Limit {
-                    s.scene_text_too_long
+                if code == WebErrorCode::Limit {
+                    say(|s| &s.scene_text_too_long);
                 } else {
-                    s.save_failed
-                });
+                    announce_save_failed();
+                }
                 return false;
             }
         }
         true
+    }) as Box<dyn Fn() -> bool>);
+    let save_scene_text = move || scene_text_saver.with_value(|save| save());
+    // `now`: the user leaves the text. Else what was typed waits for the edit before it.
+    let commit_scene_text = StoredValue::new_local(Box::new(move |now: bool| {
+        let due = now
+            || if is_rosoom_document.get_untracked() {
+                rosoom_state.with_untracked(RosoomEditorState::text_is_due)
+            } else {
+                shara2e7_state.with_untracked(Shara2e7EditorState::text_is_due)
+            };
+        if due {
+            save_scene_text();
+        }
+    }) as Box<dyn Fn(bool)>);
+    let send_typed = move |now: bool| commit_scene_text.with_value(|send| send(now));
+    // A text the document refused after it was left: back to it, with what was typed, as
+    // soon as the caret is in no other text.
+    Effect::new(move |_| {
+        let diagram = rosoom_state.with(RosoomEditorState::can_bring_back);
+        let deck = shara2e7_state.with(Shara2e7EditorState::can_bring_back);
+        if diagram {
+            rosoom_state.update(|st| {
+                st.bring_back();
+            });
+        }
+        if deck && shara2e7_state.try_update(Shara2e7EditorState::bring_back) == Some(true) {
+            sync_presenter_host_slides();
+        }
+        if diagram || deck {
+            send_typed(false);
+        }
+    });
+    // The texts that wait to be shown again, as they are named to the user.
+    let waiting_texts = move || {
+        let mut texts = rosoom_state.with_untracked(RosoomEditorState::waiting_texts);
+        texts.extend(shara2e7_state.with_untracked(Shara2e7EditorState::waiting_texts));
+        texts
+    };
+    // The names of `texts`, then what is to be said about them.
+    let about_texts = move |texts: &[WaitingText], picks: &[Pick]| {
+        let mut said = String::new();
+        for text in texts {
+            if !said.is_empty() {
+                said.push_str(" · ");
+            }
+            if !text.name.is_empty() {
+                // Kept apart, so that a name in the other script does not turn the line.
+                said.push_str(&format!("“\u{2068}{}\u{2069}”", text.name));
+            }
+            if let Some(slide) = text.slide {
+                let number = text_now(strings, |s| &s.scene_slide_number);
+                said.push_str(&format!(" ({})", number.replace("{n}", &slide.to_string())));
+            }
+        }
+        if !said.is_empty() {
+            said.push(':');
+        }
+        for pick in picks {
+            if !said.is_empty() {
+                said.push(' ');
+            }
+            said.push_str(&text_now(strings, *pick));
+        }
+        said
+    };
+    let hands_are_free = move || {
+        rosoom_state.with_untracked(RosoomEditorState::hands_are_free)
+            && shara2e7_state.with_untracked(Shara2e7EditorState::hands_are_free)
+    };
+    // What to say about the texts that wait while the user types in another one.
+    let about_waiting = move |mut texts: Vec<WaitingText>| {
+        let free = hands_are_free();
+        texts.retain(|text| !text.stuck);
+        let (refused, others): (Vec<_>, Vec<_>) = texts.into_iter().partition(|text| text.refused);
+        let waits: Pick = |s| &s.scene_text_waits;
+        if refused.is_empty() {
+            about_texts(&others, &[waits])
+        } else if free {
+            about_texts(&refused, &[|s| &s.scene_text_refused])
+        } else {
+            about_texts(&refused, &[|s| &s.scene_text_refused, waits])
+        }
     };
     engine_host
         .get_value()
         .set_scene_listener(move |event: SceneHostEvent| match event {
             SceneHostEvent::Diagram(summary) => {
                 rosoom_state.update(|st| st.on_summary(summary));
+                send_typed(false);
             }
             SceneHostEvent::Deck(summary) => {
                 shara2e7_state.update(|st| st.on_summary(summary));
@@ -1458,24 +1622,49 @@ pub fn AppShell() -> impl IntoView {
                     host.scene_slide_detail(sid);
                 }
                 sync_presenter_host_slides();
+                send_typed(false);
+            }
+            SceneHostEvent::TextStyle(style) => {
+                let set = |draft: &mut TextDraft| match style {
+                    Some(_) => draft.style = style,
+                    None => draft.close(),
+                };
+                if is_rosoom_document.get_untracked() {
+                    rosoom_state.update(|st| set(&mut st.label));
+                } else {
+                    shara2e7_state.update(|st| set(&mut st.shape_text));
+                }
             }
             SceneHostEvent::SlideDetail { rev, detail } => {
                 shara2e7_state.update(|st| st.on_slide_detail(detail, rev));
+                send_typed(false);
             }
             SceneHostEvent::SlideDetailFailed { slide, code } => {
                 let read_only = shara2e7_state
                     .try_update(|st| st.on_slide_detail_failed(slide, code))
                     .unwrap_or(false);
+                let mut texts = waiting_texts();
+                texts.retain(|text| text.stuck);
+                let mut why = String::new();
                 if read_only {
-                    announce_error(strings.get_untracked().shara2e7_slide_too_large);
+                    why = text_now(strings, |s| &s.shara2e7_slide_too_large);
+                }
+                if !texts.is_empty() {
+                    if read_only {
+                        why.push(' ');
+                    }
+                    why.push_str(&about_texts(&texts, &[|s| &s.scene_text_stuck]));
+                }
+                if !why.is_empty() {
+                    announce_error(why);
                 }
             }
             SceneHostEvent::InspectFailed(code) => {
                 // The document stays on screen. The editor says why it is read-only.
                 if is_rosoom_document.get_untracked() {
-                    rosoom_state.update(|st| st.inspect_failed = Some(code));
+                    rosoom_state.update(|st| st.on_inspect_failed(code));
                 } else {
-                    shara2e7_state.update(|st| st.inspect_failed = Some(code));
+                    shara2e7_state.update(|st| st.on_inspect_failed(code));
                 }
             }
             SceneHostEvent::Hit(target) => {
@@ -1485,17 +1674,71 @@ pub fn AppShell() -> impl IntoView {
                     rosoom_state.update(|st| st.select(target));
                 }
             }
+            // Another slide is on the page now: a text left on the old one goes with it.
+            SceneHostEvent::SlideFrame {
+                slide,
+                thumbnail: false,
+                ..
+            } => drop_left_text(&format!(":not([data-text^=\"{slide}.\"])")),
             SceneHostEvent::SlideFrame { .. } => {}
+            SceneHostEvent::TextDrawn => drop_left_text(""),
+            SceneHostEvent::FontReady => {
+                // The field is measured again with its own font.
+                rosoom_state.update(|_| {});
+                shara2e7_state.update(|_| {});
+            }
             SceneHostEvent::AudienceNav(intent) => {
                 if shara2e7_state.with_untracked(|d| d.presenter.is_presenting()) {
                     handle_presenter_action
                         .with_value(|f| f(PresentKeyAction::from_nav_intent(intent)));
                 }
             }
-            SceneHostEvent::EditRejected(_) => {
-                rosoom_state.update(RosoomEditorState::refused);
-                shara2e7_state.update(Shara2e7EditorState::refused);
-                announce_error(strings.get_untracked().save_failed);
+            SceneHostEvent::EditRejected(code) => {
+                let ops = engine_host.get_value().take_refused_scene_edits();
+                let typed = matches!(ops.first(), Some(SceneOp::Type(_)));
+                let behind = count_other_edits(ops.get(1..).unwrap_or_default());
+                let again = if is_rosoom_document.get_untracked() {
+                    rosoom_state.try_update(|st| st.edits_refused(ops, code))
+                } else {
+                    shara2e7_state.try_update(|st| st.edits_refused(ops, code))
+                };
+                let again = again.unwrap_or_default();
+                let mut others_lost = count_other_edits(&again) < behind;
+                // What has nothing to do with the refused edit goes on.
+                for op in again {
+                    if send_scene_op(op).is_err() {
+                        rosoom_state.update(RosoomEditorState::refused);
+                        shara2e7_state.update(Shara2e7EditorState::refused);
+                        others_lost = behind > 0;
+                        break;
+                    }
+                }
+                send_typed(false);
+                let here = rosoom_state.with_untracked(RosoomEditorState::has_rejected_text)
+                    || shara2e7_state.with_untracked(Shara2e7EditorState::has_rejected_text);
+                // One that was only dropped with the refused edit, and can come back now, is
+                // sent again without a word.
+                let free = hands_are_free();
+                let mut waiting = waiting_texts();
+                waiting.retain(|text| !text.stuck && (text.refused || !free));
+                let mut why = String::new();
+                if here {
+                    why = text_now(strings, |s| &s.scene_text_refused);
+                } else if !waiting.is_empty() {
+                    // It is not the text the user is in: say which one.
+                    why = about_waiting(waiting);
+                } else if !typed || code == WebErrorCode::Conflict {
+                    why = text_now(strings, |s| &s.save_failed);
+                }
+                if others_lost {
+                    if !why.is_empty() {
+                        why.push(' ');
+                    }
+                    why.push_str(&text_now(strings, |s| &s.scene_later_edits_lost));
+                }
+                if !why.is_empty() {
+                    announce_error(why);
+                }
             }
             SceneHostEvent::Exported { format, bytes } => {
                 let raw_name = supervisor
@@ -1517,23 +1760,21 @@ pub fn AppShell() -> impl IntoView {
                             st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
                         });
                     }
-                    let msg = strings.get_untracked().toast_download_offered;
-                    set_status_live.set(msg.clone());
-                    set_status_assertive.set(false);
-                    set_toast_message.set(Some(msg));
+                    say_offered();
                 } else {
-                    announce_error(strings.get_untracked().save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
-            SceneHostEvent::ExportFailed(_) => {
-                announce_error(strings.get_untracked().save_failed);
-            }
-            SceneHostEvent::WorkerRestarted => {
-                rosoom_state.update(RosoomEditorState::on_worker_restarted);
+            SceneHostEvent::ExportFailed(_) => announce_save_failed(),
+            SceneHostEvent::WorkerRestarted { held } => {
+                rosoom_state.update(|st| st.on_worker_restarted(held));
                 let mut blanked = false;
                 shara2e7_state.update(|st| {
-                    blanked = st.on_worker_restarted(now_ms());
+                    blanked = st.on_worker_restarted(now_ms(), held);
                 });
+                if held {
+                    say(|s| &s.scene_edits_held);
+                }
                 if blanked {
                     engine_host
                         .get_value()
@@ -1543,17 +1784,65 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
-    let commit_scene_text = StoredValue::new_local(Box::new(move || {
-        save_scene_text();
-    }) as Box<dyn Fn()>);
+    // A text that came back selected its item by itself, and one the document refused stays
+    // as it is until the user goes into it. Keys and tools leave both alone, and say why.
+    let selection_waits = StoredValue::new_local(Box::new(move || {
+        let (rejected, moved) = if is_rosoom_document.get_untracked() {
+            rosoom_state.with_untracked(|st| (st.has_rejected_text(), st.came_back()))
+        } else if is_shara2e7_document.get_untracked() {
+            shara2e7_state.with_untracked(|d| {
+                let shown = !d.presenter.is_presenting();
+                (shown && d.shape_text.is_rejected(), shown && d.came_back())
+            })
+        } else {
+            (false, false)
+        };
+        if rejected {
+            // Nothing is sent: it says what is wrong with the text.
+            return !save_scene_text();
+        }
+        if moved {
+            say(|s| &s.scene_text_came_back);
+        }
+        moved
+    }) as Box<dyn Fn() -> bool>);
     let apply_scene_op = StoredValue::new_local(Box::new(move |op: SceneOp| {
+        // The last thing to undo is a text the document does not have.
+        if matches!(op, SceneOp::Undo)
+            && (rosoom_state.try_update(RosoomEditorState::take_back_text) == Some(true)
+                || shara2e7_state.try_update(Shara2e7EditorState::take_back_text) == Some(true))
+        {
+            return send_typed(false);
+        }
+        if acts_on_selected(&op) && selection_waits.with_value(|waits| waits()) {
+            return;
+        }
         if save_scene_text() && send_scene_op(op).is_err() {
-            announce_error(strings.get_untracked().save_failed);
+            say(|s| &s.save_failed);
         }
     }) as Box<dyn Fn(SceneOp)>);
     let export_scene = StoredValue::new_local(Box::new(move |format: LocalFormat| {
-        if save_scene_text() && engine_host.get_value().export_when_idle(format).is_err() {
-            announce_error(strings.get_untracked().save_failed);
+        if !save_scene_text() {
+            return;
+        }
+        let waiting = waiting_texts();
+        if waiting.iter().any(|text| !text.stuck) {
+            // The file would be without a text the user has typed.
+            return announce_error(about_waiting(waiting));
+        }
+        if !waiting.is_empty() {
+            // These cannot come back. Without a question, nothing could be saved any more.
+            let ask = about_texts(
+                &waiting,
+                &[|s| &s.scene_text_stuck, |s| &s.scene_text_drop_ask],
+            );
+            if web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok()) != Some(true) {
+                return;
+            }
+            shara2e7_state.update(Shara2e7EditorState::drop_stuck_texts);
+        }
+        if engine_host.get_value().export_when_idle(format).is_err() {
+            announce_save_failed();
         }
     }) as Box<dyn Fn(LocalFormat)>);
     let select_scene_target = StoredValue::new_local(Box::new(move |target: Option<SceneTarget>| {
@@ -1588,7 +1877,25 @@ pub fn AppShell() -> impl IntoView {
         is_shara2e7: is_shara2e7_document,
         rosoom: rosoom_state,
         deck: shara2e7_state,
+        commit: commit_scene_text,
+        tapped: StoredValue::new(false),
+        holds: StoredValue::new(None),
+        from_list: StoredValue::new(false),
     };
+    let edit_scene_text = StoredValue::new_local(Box::new(move || {
+        scene_surface.edit_text(false);
+    }) as Box<dyn Fn()>);
+    // The engine draws the page without the text the caret is in.
+    Effect::new(move |_| {
+        let target = if is_rosoom_document.get() {
+            rosoom_state.with(|st| st.text_target().filter(|_| st.label.open))
+        } else if is_shara2e7_document.get() {
+            shara2e7_state.with(|d| d.text_target().filter(|_| d.shape_text.open))
+        } else {
+            None
+        };
+        engine_host.get_value().scene_edit_text(target);
+    });
     let schedule_present_tick = move || {
         fn tick(
             shara2e7_state: RwSignal<Shara2e7EditorState>,
@@ -1656,6 +1963,11 @@ pub fn AppShell() -> impl IntoView {
         if !save_scene_text() {
             return;
         }
+        shara2e7_state.update(|d| {
+            d.shape_text.close();
+            d.notes.close();
+            d.in_notes = false;
+        });
         let started = shara2e7_state
             .try_update(|d| {
                 let sum = d.summary.clone()?;
@@ -1689,7 +2001,7 @@ pub fn AppShell() -> impl IntoView {
                 schedule_present_tick();
             }
             Some(Err(_)) => {
-                announce_error(strings.get_untracked().present_empty_sequence);
+                say(|s| &s.present_empty_sequence);
             }
             None => {}
         }
@@ -1735,7 +2047,7 @@ pub fn AppShell() -> impl IntoView {
         {
             request_fullscreen(&view, move |granted| {
                 if !granted {
-                    announce_error(strings.get_untracked().present_fullscreen_refused);
+                    say(|s| &s.present_fullscreen_refused);
                 }
             });
         }
@@ -1749,7 +2061,7 @@ pub fn AppShell() -> impl IntoView {
         match engine_host.get_value().pdf_edit(edit) {
             Ok(()) => pdf_edit_pending.set(true),
             Err(WebErrorCode::Permission) => {
-                announce_error(strings.get_untracked().pdf_save_refused);
+                say(|s| &s.pdf_save_refused);
             }
             Err(_) => {}
         }
@@ -1787,7 +2099,7 @@ pub fn AppShell() -> impl IntoView {
             shara2e7_state.update(|d| d.text_discarded = false);
         }
         if diagram || deck {
-            announce_error(strings.get_untracked().scene_text_discarded);
+            say(|s| &s.scene_text_discarded);
         }
     });
     let sync = move || {
@@ -1944,7 +2256,7 @@ pub fn AppShell() -> impl IntoView {
                     .offer(&bundle, "maktab-recovery.bin", "application/octet-stream")
                     .is_err()
                 {
-                    set_status_live.set(strings.get_untracked().save_failed);
+                    set_status_live.set(text_now(strings, |s| &s.save_failed));
                     set_status_assertive.set(true);
                 }
             }
@@ -2186,17 +2498,18 @@ pub fn AppShell() -> impl IntoView {
         let Some((notice, count)) = rich.notice.get() else {
             return;
         };
-        let s = strings.get_untracked();
-        if let Some(text) = semantics::notice_text(notice, &s, locale.get_untracked()) {
+        let text =
+            strings.with_untracked(|s| semantics::notice_text(notice, s, locale.get_untracked()));
+        if let Some(text) = text {
             // Said, not shown. A repeat differs by an invisible mark, so it is said again.
             let mark = if count % 2 == 0 { "" } else { "\u{200B}" };
             rich.said.set(format!("{text}{mark}"));
             return;
         }
-        announce_error(match notice {
-            Notice::Conflict => s.ime_conflict,
-            Notice::TooLong => s.rich_too_long,
-            _ => s.rich_rejected,
+        say(match notice {
+            Notice::Conflict => |s| &s.ime_conflict,
+            Notice::TooLong => |s| &s.rich_too_long,
+            _ => |s| &s.rich_rejected,
         });
     });
     let engine_mode = move || {
@@ -2439,7 +2752,7 @@ pub fn AppShell() -> impl IntoView {
             }
             sync();
             if opened.is_err() {
-                announce_error(strings.get_untracked().toast_unsupported);
+                say(|s| &s.toast_unsupported);
                 invoker.set_value(None);
                 restore_focus();
             } else if pending_index.get_value().is_none() {
@@ -2477,13 +2790,13 @@ pub fn AppShell() -> impl IntoView {
             } else if admitted {
                 sync();
             } else {
-                announce_error(strings.get_untracked().toast_unsupported);
+                say(|s| &s.toast_unsupported);
             }
         });
     };
     let ingest_list = move |files: web_sys::FileList, mode| {
         if files.length() as usize > MAX_QUEUE {
-            announce_error(strings.get_untracked().toast_unsupported);
+            say(|s| &s.toast_unsupported);
             return;
         }
         ingest(
@@ -2507,7 +2820,7 @@ pub fn AppShell() -> impl IntoView {
                 code = code.as_str(),
                 "file picker failed"
             );
-            announce_error(strings.get_untracked().picker_failed);
+            say(|s| &s.picker_failed);
         }
     };
     let trigger_open_picker = move || {
@@ -2546,7 +2859,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             if files.is_empty() {
-                announce_error(strings.get_untracked().toast_unsupported);
+                say(|s| &s.toast_unsupported);
             }
             busy.set(false);
             ingest(files);
@@ -2554,13 +2867,13 @@ pub fn AppShell() -> impl IntoView {
     };
 
     let save_reason = move || {
-        let s = strings.get();
+        let text = move |pick: Pick| Some(text_live(strings, pick));
         let ar = locale.get() == Locale::Ar;
         match save_plan.get() {
-            SavePlan::NoWriter => Some(s.binary_draft),
-            SavePlan::RestrictedPdf => Some(s.pdf_save_refused),
-            SavePlan::TruncatedSheet => Some(s.sheet_export_refused),
-            SavePlan::FlattenedDeck => Some(s.shara2e7_flattened_warning),
+            SavePlan::NoWriter => text(|s| &s.binary_draft),
+            SavePlan::RestrictedPdf => text(|s| &s.pdf_save_refused),
+            SavePlan::TruncatedSheet => text(|s| &s.sheet_export_refused),
+            SavePlan::FlattenedDeck => text(|s| &s.shara2e7_flattened_warning),
             SavePlan::TruncatedDeck => Some(
                 if ar {
                     "تعذر حفظ العرض المعدّل لأنه لم يُفتح بالكامل"
@@ -2597,19 +2910,16 @@ pub fn AppShell() -> impl IntoView {
                         )
                         .is_ok()
                     {
-                        let msg = strings.get_untracked().toast_download_offered;
-                        set_status_live.set(msg.clone());
-                        set_status_assertive.set(false);
-                        set_toast_message.set(Some(msg));
+                        say_offered();
                     } else {
-                        announce_error(strings.get_untracked().save_failed);
+                        say(|s| &s.save_failed);
                     }
                 }
                 return;
             }
             SavePlan::Pdf => {
                 if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
-                    announce_error(strings.get_untracked().save_failed);
+                    say(|s| &s.save_failed);
                 }
                 return;
             }
@@ -2655,12 +2965,8 @@ pub fn AppShell() -> impl IntoView {
                 busy.set(false);
                 sync();
                 match result {
-                    Err(SaveOutcome::RedirectedToCopy) => {
-                        announce_error(strings.get_untracked().toast_redirected_copy)
-                    }
-                    Err(SaveOutcome::Failed(_)) => {
-                        announce_error(strings.get_untracked().save_failed)
-                    }
+                    Err(SaveOutcome::RedirectedToCopy) => say(|s| &s.toast_redirected_copy),
+                    Err(SaveOutcome::Failed(_)) => say(|s| &s.save_failed),
                     _ => {}
                 }
             });
@@ -2766,15 +3072,21 @@ pub fn AppShell() -> impl IntoView {
         } else {
             // Never save or navigate away from a visible, uncommitted value.
             set_is_composing.set(true);
-            announce_error(strings.get_untracked().save_failed);
+            say(|s| &s.save_failed);
         }
     };
     // Dropping pending edits puts the worker's text back into the editor, so the
     // shell and the preview agree again.
     let engine_discard = move || {
+        let held = move || engine_view.with_untracked(|view| view.drafts);
+        let had = held();
         if let Some(text) = engine_host.get_value().discard_edits() {
             surface_undoable.set_value(Some(text.clone()));
             commit_text(text);
+        }
+        if had && !held() {
+            rosoom_state.update(RosoomEditorState::edits_discarded);
+            shara2e7_state.update(Shara2e7EditorState::edits_discarded);
         }
     };
     let engine_checkpoint = move || engine_host.get_value().checkpoint();
@@ -2794,7 +3106,7 @@ pub fn AppShell() -> impl IntoView {
                 surface_writing.set_value(false);
             }
             set_is_composing.set(reconciler.read_value().is_composing());
-            announce_error(strings.get_untracked().ime_conflict);
+            say(|s| &s.ime_conflict);
         }
     };
     // One review bar for both surfaces: the caret overlay of a document edited in
@@ -2967,7 +3279,7 @@ pub fn AppShell() -> impl IntoView {
                 .offer(&bundle, "maktab-recovery.bin", "application/octet-stream")
                 .is_err()
             {
-                announce_error(strings.get_untracked().save_failed);
+                say(|s| &s.save_failed);
             }
         }
     };
@@ -3201,36 +3513,6 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
-    // A printable key pressed on the canvas with a shape selected starts that shape's
-    // text box with the key, which replaces the old text as in PowerPoint.
-    let type_into_selected = move |key: &str| -> bool {
-        let field = if is_rosoom_document.get_untracked()
-            && rosoom_state.with_untracked(|st| st.can_edit() && st.selected.is_some())
-        {
-            rosoom_state.update(|st| st.label.text = key.to_owned());
-            "rosoomLabelInput"
-        } else if is_shara2e7_document.get_untracked()
-            && shara2e7_state
-                .with_untracked(|d| !d.presenter.is_presenting() && d.can_edit_shape_text())
-        {
-            shara2e7_state.update(|d| d.shape_text.text = key.to_owned());
-            "shara2e7ShapeText"
-        } else {
-            return false;
-        };
-        if let Some(input) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.get_element_by_id(field))
-            .and_then(|el| el.dyn_into::<web_sys::HtmlInputElement>().ok())
-        {
-            input.set_value(key);
-            let _ = input.focus();
-            let end = key.encode_utf16().count() as u32;
-            let _ = input.set_selection_range(end, end);
-        }
-        true
-    };
-
     let is_editor_open = move || filename.get().is_some();
     let current_app = move || match route.get() {
         Route::Local(WebEngine::Jadawel) => SuiteApp::Jadawel,
@@ -3338,7 +3620,6 @@ pub fn AppShell() -> impl IntoView {
 
     let word_meta_text = move || {
         let loc = locale.get();
-        let s = strings.get();
         if !editable.get() {
             return filename
                 .get()
@@ -3346,11 +3627,12 @@ pub fn AppShell() -> impl IntoView {
                 .unwrap_or_default();
         }
         let words = count_words(&editor_text.get());
-        format!("{} {}", format_localized_count(loc, words), s.words_label)
+        let label = text_live(strings, |s| &s.words_label);
+        format!("{} {label}", format_localized_count(loc, words))
     };
 
     let save_description = move || {
-        let label = strings.get().save_copy;
+        let label = text_live(strings, |s| &s.save_copy);
         match save_reason() {
             Some(reason) => format!("{label} · {reason}"),
             None => label,
@@ -3371,11 +3653,11 @@ pub fn AppShell() -> impl IntoView {
         if let Some(reason) = save_reason() {
             reason
         } else if is_dirty.get() {
-            strings.get().status_dirty
+            text_live(strings, |s| &s.status_dirty)
         } else if !can_resume.get() {
-            strings.get().read_only
+            text_live(strings, |s| &s.read_only)
         } else {
-            strings.get().local_only
+            text_live(strings, |s| &s.local_only)
         }
     };
     let queued_activate_cb = StoredValue::new_local(Box::new(move |ev: ev::MouseEvent, index| {
@@ -3384,9 +3666,9 @@ pub fn AppShell() -> impl IntoView {
     }) as Box<dyn Fn(ev::MouseEvent, usize)>);
     let theme_label = move || {
         if theme.get() == Theme::Dark {
-            strings.get().theme_to_light
+            text_live(strings, |s| &s.theme_to_light)
         } else {
-            strings.get().theme_to_dark
+            text_live(strings, |s| &s.theme_to_dark)
         }
     };
 
@@ -3420,8 +3702,7 @@ pub fn AppShell() -> impl IntoView {
         };
         let el: web_sys::Element = sec.into();
         let v = engine_view.get();
-        let s = strings.get();
-        let _ = el.set_attribute("aria-label", &s.engine_label);
+        let _ = el.set_attribute("aria-label", &text_live(strings, |s| &s.engine_label));
         let _ = el.set_attribute("data-engine-status", v.status.as_str());
         let _ = el.set_attribute("data-engine-generation", &v.generation.to_string());
         let _ = el.set_attribute("data-engine-rev", &v.rev.to_string());
@@ -3442,9 +3723,21 @@ pub fn AppShell() -> impl IntoView {
         let _ = el.set_attribute("data-engine-saved", &engine_saved.get().to_string());
     });
 
+    // The name of the open file, or only its extension, which is never cut off.
+    let shown_name = move |extension: bool| {
+        let name = filename
+            .get()
+            .unwrap_or_else(|| text_live(strings, |s| &s.untitled_file));
+        let (stem, end) = split_filename(&name);
+        if extension { end } else { stem }.to_owned()
+    };
+    // One text of the catalog in the current language.
+    let tr =
+        move |pick: fn(&LocaleStrings) -> &String| live(move || strings.with(|s| pick(s).clone()));
+
     view! {
         <a class="skip-link" href="#main-workspace" tabindex="0">
-            {move || strings.get().skip_to_main}
+            {tr(|s| &s.skip_to_main)}
         </a>
 
         <input
@@ -3457,7 +3750,7 @@ pub fn AppShell() -> impl IntoView {
             on:change=on_file_input_change
         />
 
-        <header class="titlebar" data-suite=move || current_app().slug() role="banner" aria-label=move || strings.get().titlebar_label>
+        <header class="titlebar" data-suite=live(move || current_app().slug()) role="banner" aria-label=tr(|s| &s.titlebar_label)>
             <div class="tb-start">
                 <div class="tb-switcher" on:keydown=on_switcher_keydown>
                     <button
@@ -3467,28 +3760,28 @@ pub fn AppShell() -> impl IntoView {
                         node_ref=switcher_button_ref
                         aria-haspopup="true"
                         aria-controls="suiteMenu"
-                        aria-expanded=move || if switcher_open.get() { "true" } else { "false" }
-                        aria-label=move || strings.get().suite_switcher_label
+                        aria-expanded=live(move || if switcher_open.get() { "true" } else { "false" })
+                        aria-label=tr(|s| &s.suite_switcher_label)
                         aria-describedby="tip-suite"
                         data-tip="tip-suite"
                         on:click=move |_| switcher_open.update(|open| *open = !*open)
                     >
-                        <span class="tb-app-icon" inner_html=move || current_app().icon_svg()></span>
+                        <span class="tb-app-icon" inner_html=live(move || current_app().icon_svg())></span>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_CHEVRON></span>
                     </button>
-                    {tip("tip-suite", move || strings.get().suite_switcher_label, None)}
-                    <Show when=move || switcher_open.get()>
+                    {tip("tip-suite", tr(|s| &s.suite_switcher_label), None)}
+                    <Show when=live(move || switcher_open.get())>
                         <SuiteMenuView switcher_open=switcher_open strings=strings />
                     </Show>
                 </div>
                 <a class="brand" href="/" on:click=on_back_to_launcher aria-describedby="tip-brand" data-tip="tip-brand">
-                    <span class="wordmark">{move || current_app().name(&strings.get())}</span>
+                    <span class="wordmark">{live(move || current_app().name(&strings.get()))}</span>
                 </a>
-                {tip("tip-brand", move || strings.get().back_to_launcher, None)}
-                <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
+                {tip("tip-brand", tr(|s| &s.back_to_launcher), None)}
+                <nav class="toolbar-row" role="toolbar" aria-label=tr(|s| &s.toolbar_label)>
                     <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                        <span>{move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file }}</span>
+                        <span>{live(move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file })}</span>
                         <kbd class="kbd hide-sm">"Ctrl+O"</kbd>
                     </button>
 
@@ -3496,8 +3789,8 @@ pub fn AppShell() -> impl IntoView {
                         type="button"
                         class="icon-btn"
                         id="btnSaveTop"
-                        disabled=move || !save_enabled()
-                        aria-label=move || strings.get().save_copy
+                        disabled=live(move || !save_enabled())
+                        aria-label=tr(|s| &s.save_copy)
                         aria-keyshortcuts="Control+S Meta+S"
                         aria-describedby="tip-save-top"
                         data-tip="tip-save-top"
@@ -3519,42 +3812,52 @@ pub fn AppShell() -> impl IntoView {
                         type="button"
                         class="icon-btn"
                         id="btnKeepTop"
-                        hidden=move || !can_resume.get()
-                        aria-label=move || strings.get().keep_editing
+                        hidden=live(move || !can_resume.get())
+                        aria-label=tr(|s| &s.keep_editing)
                         aria-keyshortcuts="Control+E Meta+E"
                         aria-describedby="tip-keep-top"
                         data-tip="tip-keep-top"
                         inner_html=icons::EDIT
                         on:click=move |_| keep_editing_action()
                     ></button>
-                    {tip("tip-keep-top", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
+                    {tip("tip-keep-top", tr(|s| &s.keep_editing), shortcut_label(CommandId::KeepEditing))}
                 </nav>
                 <span class="tb-divider" aria-hidden="true"></span>
-                <span class="tb-doc-title" class:has-file=is_editor_open id="tbDocTitle">
-                    <span id="docFilename"><bdi>{move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}</bdi></span>
+                <span class="tb-doc-title" class:has-file=live(is_editor_open) id="tbDocTitle">
+                    <span id="docFilename"><bdi><span>{live(move || shown_name(false))}</span><span>{live(move || shown_name(true))}</span></bdi></span>
                 </span>
                 <span
                     class="state-icon mode-chip"
-                    class:dirty=move || is_dirty.get()
+                    class:dirty=live(move || is_dirty.get())
                     id="modeChip"
                     role="img"
-                    aria-label=mode_label
+                    aria-label=live(mode_label)
                     aria-describedby="tip-mode"
                     data-tip="tip-mode"
-                    inner_html=move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER }
+                    inner_html=live(move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER })
+                    data-unsaved=live(move || {
+                        let scene = if is_rosoom_document.get() {
+                            rosoom_state.with(RosoomEditorState::unsaved)
+                        } else if is_shara2e7_document.get() {
+                            shara2e7_state.with(Shara2e7EditorState::unsaved)
+                        } else {
+                            ""
+                        };
+                        if scene.is_empty() && is_dirty.get() { "document" } else { scene }
+                    })
                 ></span>
                 {tip("tip-mode", mode_label, None)}
-                <Show when=move || saved_on_device.get() && !is_dirty.get()>
+                <Show when=live(move || saved_on_device.get() && !is_dirty.get())>
                     <span
                         class="state-icon state-ok"
                         id="tbSaved"
                         role="img"
-                        aria-label=move || strings.get().saved_on_device
+                        aria-label=tr(|s| &s.saved_on_device)
                         aria-describedby="tip-saved"
                         data-tip="tip-saved"
                         inner_html=icons::SAVED_DEVICE
                     ></span>
-                    {tip("tip-saved", move || strings.get().saved_on_device, None)}
+                    {tip("tip-saved", tr(|s| &s.saved_on_device), None)}
                 </Show>
             </div>
 
@@ -3566,77 +3869,77 @@ pub fn AppShell() -> impl IntoView {
                     node_ref=command_field_ref
                     aria-haspopup="dialog"
                     aria-keyshortcuts="Control+K Meta+K"
-                    aria-expanded=move || if palette_open.get() { "true" } else { "false" }
+                    aria-expanded=live(move || if palette_open.get() { "true" } else { "false" })
                     on:click=move |_| open_palette()
                 >
                     <span class="tb-command-left">
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_SEARCH></span>
-                        <span class="tb-command-text">{move || strings.get().command_placeholder}</span>
+                        <span class="tb-command-text">{tr(|s| &s.command_placeholder)}</span>
                     </span>
                     <kbd class="kbd-chip">"Ctrl+K"</kbd>
                 </button>
             </div>
 
             <div class="tb-end">
-                <Show when=is_editor_open>
+                <Show when=live(is_editor_open)>
                     <button
                         type="button"
                         class="icon-btn"
                         id="btnCloseDoc"
-                        aria-label=move || strings.get().back_to_launcher
+                        aria-label=tr(|s| &s.back_to_launcher)
                         aria-describedby="tip-close-doc"
                         data-tip="tip-close-doc"
                         inner_html=icons::LAUNCHER
                         on:click=on_back_to_launcher
                     ></button>
-                    {tip("tip-close-doc", move || strings.get().back_to_launcher, None)}
+                    {tip("tip-close-doc", tr(|s| &s.back_to_launcher), None)}
                 </Show>
-                <Show when=paper_available>
+                <Show when=live(paper_available)>
                     <button type="button" id="paperToggle" class="paper-control"
                         aria-keyshortcuts="Control+Shift+9 Meta+Shift+9"
                         on:click=move |_| dark_paper.update(|v| *v = !*v)>
-                        {move || match (ar(),dark_paper.get()) {
+                        {live(move || match (ar(),dark_paper.get()) {
                             (true,true) => "صفحة بيضاء", (true,false) => "صفحة داكنة",
                             (false,true) => "White page", (false,false) => "Dark page",
-                        }}
+                        })}
                     </button>
                     <select id="paperTone" class="paper-control"
-                        aria-label=move || if ar() { "لون الصفحة" } else { "Page colour" }
+                        aria-label=live(move || if ar() { "لون الصفحة" } else { "Page colour" })
                         prop:value=move || paper_tone.get()
                         on:change=move |ev| { paper_tone.set(event_target_value(&ev)); dark_paper.set(true); }>
-                        <option value="graphite">{move || if ar() {"غرافيت"} else {"Graphite"}}</option>
-                        <option value="slate">{move || if ar() {"أردوازي"} else {"Slate"}}</option>
-                        <option value="warm">{move || if ar() {"فحمي دافئ"} else {"Warm charcoal"}}</option>
+                        <option value="graphite">{live(move || if ar() {"غرافيت"} else {"Graphite"})}</option>
+                        <option value="slate">{live(move || if ar() {"أردوازي"} else {"Slate"})}</option>
+                        <option value="warm">{live(move || if ar() {"فحمي دافئ"} else {"Warm charcoal"})}</option>
                     </select>
                 </Show>
                 <button
                     type="button"
                     class="icon-btn tb-icon-btn"
                     id="themeToggle"
-                    aria-label=move || format!("{} · {}", if ar() { "المظهر" } else { "Appearance" }, theme_label())
+                    aria-label=live(move || format!("{} · {}", if ar() { "المظهر" } else { "Appearance" }, theme_label()))
                     aria-describedby="tip-theme"
                     data-tip="tip-theme"
                     on:click=move |_| toggle_theme()
-                ><span inner_html=icons::THEME></span><span class="tb-action-label">{move || if ar() { "المظهر" } else { "Appearance" }}</span></button>
+                ><span inner_html=icons::THEME></span><span class="tb-action-label">{live(move || if ar() { "المظهر" } else { "Appearance" })}</span></button>
                 {tip("tip-theme", theme_label, None)}
                 <button
                     type="button"
                     class="icon-btn tb-icon-btn"
                     id="langToggle"
-                    data-lang=move || locale.get().toggle().as_str()
-                    aria-label=move || format!("{} · {}", if ar() { "English" } else { "العربية" }, strings.get().switch_lang)
+                    data-lang=live(move || locale.get().toggle().as_str())
+                    aria-label=live(move || format!("{} · {}", if ar() { "English" } else { "العربية" }, text_live(strings, |s| &s.switch_lang)))
                     aria-keyshortcuts="Control+L Meta+L"
                     aria-describedby="tip-lang"
                     data-tip="tip-lang"
                     on:click=move |_| toggle_locale_action(locale.get_untracked().toggle())
-                ><span inner_html=icons::LANGUAGE></span><span class="tb-action-label" lang=move || locale.get().toggle().as_str()>{move || if ar() { "English" } else { "العربية" }}</span></button>
-                {tip("tip-lang", move || strings.get().switch_lang, shortcut_label(CommandId::SwitchLanguage))}
+                ><span inner_html=icons::LANGUAGE></span><span class="tb-action-label" lang=live(move || locale.get().toggle().as_str())>{live(move || if ar() { "English" } else { "العربية" })}</span></button>
+                {tip("tip-lang", tr(|s| &s.switch_lang), shortcut_label(CommandId::SwitchLanguage))}
             </div>
         </header>
 
 
 
-        <Show when=move || palette_open.get()>
+        <Show when=live(move || palette_open.get())>
             <CommandPaletteView
                 palette_query=palette_query
                 palette_index=palette_index
@@ -3648,16 +3951,16 @@ pub fn AppShell() -> impl IntoView {
             />
         </Show>
 
-        <main class="shell" data-editor=move || current_app().slug() id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
-            <section class="main-col" aria-label=move || strings.get().workspace_label>
+        <main class="shell" data-editor=live(move || current_app().slug()) id="main-workspace" tabindex="-1" aria-label=tr(|s| &s.workspace_label)>
+            <section class="main-col" aria-label=tr(|s| &s.workspace_label)>
                 <div class="workspace-window">
-                    <Show when=move || downloads.available.get()>
+                    <Show when=live(move || downloads.available.get())>
                         <a
                             id="retryDownload"
                             href="#"
                             class="icon-btn"
                             role="button"
-                            aria-label=move || strings.get().retry_download
+                            aria-label=tr(|s| &s.retry_download)
                             aria-describedby="tip-retry"
                             data-tip="tip-retry"
                             inner_html=icons::RETRY_DOWNLOAD
@@ -3666,9 +3969,9 @@ pub fn AppShell() -> impl IntoView {
                                 let _ = downloads.click();
                             }
                         ></a>
-                        {tip("tip-retry", move || strings.get().retry_download, None)}
+                        {tip("tip-retry", tr(|s| &s.retry_download), None)}
                     </Show>
-                    <Show when=move || !queued.get().is_empty()>
+                    <Show when=live(move || !queued.get().is_empty())>
                         <QueuedFilesView
                             queued=queued
                             locale=locale
@@ -3677,38 +3980,38 @@ pub fn AppShell() -> impl IntoView {
                         />
                     </Show>
 
-                    <Show when=move || phase.get() == Phase::Recovering>
+                    <Show when=live(move || phase.get() == Phase::Recovering)>
                         <div class="recovery-banner" role="alert">
                             <div class="recovery-copy">
-                                <span class="recovery-title">{move || strings.get().recovery_title}</span>
-                                <span class="recovery-hint">{move || if restart_failed.get() { strings.get().restart_failed } else { strings.get().recovery_hint }}</span>
+                                <span class="recovery-title">{tr(|s| &s.recovery_title)}</span>
+                                <span class="recovery-hint">{live(move || if restart_failed.get() { text_live(strings, |s| &s.restart_failed) } else { text_live(strings, |s| &s.recovery_hint) })}</span>
                             </div>
                             <div class="toolbar-right">
-                                <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=move |_| on_restart_recovery()>
-                                    {move || strings.get().recovery_restart}
+                                <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=live(move || busy.get() || has_dirty_prompt.get()) on:click=move |_| on_restart_recovery()>
+                                    {tr(|s| &s.recovery_restart)}
                                 </button>
                                 <button
                                     type="button"
                                     class="icon-btn"
                                     id="btnRecoverySave"
                                     node_ref=recovery_save_ref
-                                    disabled=move || busy.get() || has_dirty_prompt.get()
-                                    aria-label=move || strings.get().recovery_save
+                                    disabled=live(move || busy.get() || has_dirty_prompt.get())
+                                    aria-label=tr(|s| &s.recovery_save)
                                     aria-describedby="tip-recovery-save"
                                     data-tip="tip-recovery-save"
                                     inner_html=icons::DOWNLOAD
                                     on:click=move |_| save_recovery()
                                 ></button>
-                                {tip("tip-recovery-save", move || strings.get().recovery_save, None)}
+                                {tip("tip-recovery-save", tr(|s| &s.recovery_save), None)}
                             </div>
                         </div>
                     </Show>
 
-                    <Show when=move || has_dirty_prompt.get()>
+                    <Show when=live(move || has_dirty_prompt.get())>
                         <div class="confirm-dialog" role="alertdialog" aria-labelledby="dirtyTitle" aria-modal="false">
                             <div class="recovery-copy">
-                                <span class="recovery-title" id="dirtyTitle">{move || strings.get().dirty_prompt_title}</span>
-                                <span class="recovery-hint">{move || if closing.get() { strings.get().close_prompt } else { strings.get().dirty_prompt_body }}</span>
+                                <span class="recovery-title" id="dirtyTitle">{tr(|s| &s.dirty_prompt_title)}</span>
+                                <span class="recovery-hint">{live(move || if closing.get() { text_live(strings, |s| &s.close_prompt) } else { text_live(strings, |s| &s.dirty_prompt_body) })}</span>
                             </div>
                             <div class="toolbar-right">
                                 <button
@@ -3716,15 +4019,15 @@ pub fn AppShell() -> impl IntoView {
                                     class="icon-btn"
                                     id="btnStay"
                                     node_ref=cancel_ref
-                                    aria-label=move || strings.get().dirty_prompt_cancel
+                                    aria-label=tr(|s| &s.dirty_prompt_cancel)
                                     aria-describedby="tip-stay"
                                     data-tip="tip-stay"
                                     inner_html=icons::CANCEL
                                     on:click=on_cancel_replace
                                 ></button>
-                                {tip("tip-stay", move || strings.get().dirty_prompt_cancel, None)}
+                                {tip("tip-stay", tr(|s| &s.dirty_prompt_cancel), None)}
                                 <button type="button" class="btn btn-primary" on:click=on_confirm_replace>
-                                    {move || if closing.get() { strings.get().discard_edits } else { strings.get().dirty_prompt_discard }}
+                                    {live(move || if closing.get() { text_live(strings, |s| &s.discard_edits) } else { text_live(strings, |s| &s.dirty_prompt_discard) })}
                                 </button>
                             </div>
                         </div>
@@ -3732,12 +4035,12 @@ pub fn AppShell() -> impl IntoView {
 
                     <div
                         class="dropzone"
-                        class:dragover=move || is_dragover.get()
-                        class:hidden=is_editor_open
+                        class:dragover=live(move || is_dragover.get())
+                        class:hidden=live(is_editor_open)
                         id="dropzone"
                         tabindex="0"
                         role="region"
-                        aria-label=move || strings.get().dropzone_label
+                        aria-label=tr(|s| &s.dropzone_label)
                         on:dragenter=move |ev: ev::DragEvent| {
                             ev.prevent_default();
                             set_is_dragover.set(true);
@@ -3754,14 +4057,14 @@ pub fn AppShell() -> impl IntoView {
                     >
                         <div class="drop-icon-wrap" aria-hidden="true" inner_html=SVG_DROP_DOC></div>
                         <h1 class="drop-title" id="dropTitle">
-                            <span>{move || strings.get().drop_lead}</span>
+                            <span>{tr(|s| &s.drop_lead)}</span>
                             " "
-                            <span class="rose">{move || strings.get().drop_accent}</span>
+                            <span class="rose">{tr(|s| &s.drop_accent)}</span>
                         </h1>
                         <div class="drop-actions">
                             <button type="button" class="btn btn-primary" id="btnOpenMain" on:click=move |_| trigger_open_picker()>
                                 <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                                <span>{move || strings.get().open_file}</span>
+                                <span>{tr(|s| &s.open_file)}</span>
                             </button>
                         </div>
                         <p class="drop-formats">".pdf · .docx · .xlsx · .pptx · .drawio · .svg · .mktb · .txt"</p>
@@ -3769,33 +4072,33 @@ pub fn AppShell() -> impl IntoView {
 
                     // Keyed editor surface remains mounted across language toggles so active
                     // IME composition and draft edits are never lost.
-                    <div class="editor-view" class:active=is_editor_open id="editorView">
-                        <Show when=move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
+                    <div class="editor-view" class:active=live(is_editor_open) id="editorView">
+                        <Show when=live(move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback()))>
                         <textarea
                             class="editor-surface"
-                            class:compact-scene-surface=move || is_rosoom_document.get() || is_shara2e7_document.get()
+                            class:compact-scene-surface=live(move || is_rosoom_document.get() || is_shara2e7_document.get())
                             id="editorSurface"
                             node_ref=editor_ref
                             // A PDF or sheet has its own surface, and a document edited in place
                             // has the caret overlay.
-                            hidden=move || {
+                            hidden=live(move || {
                                 is_pdf_document.get()
                                     || is_rosoom_document.get()
                                     || is_shara2e7_document.get()
                                     || is_sheet_document.get()
                                     || engine_view.get().rich
-                            }
+                            })
                             spellcheck="false"
-                            aria-label=move || strings.get().editor_label
-                            readonly=move || !editable.get() || has_dirty_prompt.get()
-                            placeholder=move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only }
+                            aria-label=tr(|s| &s.editor_label)
+                            readonly=live(move || !editable.get() || has_dirty_prompt.get())
+                            placeholder=live(move || if editable.get() { text_live(strings, |s| &s.placeholder) } else if binary_draft.get() { text_live(strings, |s| &s.binary_draft) } else { text_live(strings, |s| &s.read_only) })
                             on:compositionstart=on_composition_start
                             on:compositionend=on_composition_end
                             on:input=on_editor_input
                             on:blur=on_editor_blur
                         />
                         </Show>
-                        <Show when=move || is_rosoom_document.get()>
+                        <Show when=live(move || is_rosoom_document.get())>
                             <RosoomEditorView
                                 rosoom=rosoom_state
                                 locale=locale
@@ -3803,11 +4106,11 @@ pub fn AppShell() -> impl IntoView {
                                 on_op=apply_scene_op
                                 on_select=select_scene_target
                                 on_select_page=select_diagram_page
-                                on_commit_text=commit_scene_text
+                                on_edit_text=edit_scene_text
                                 on_export=export_scene
                             />
                         </Show>
-                        <Show when=move || is_shara2e7_document.get() && !shara2e7_state.with(|d| d.presenter.is_presenting())>
+                        <Show when=live(move || is_shara2e7_document.get() && !shara2e7_state.with(|d| d.presenter.is_presenting()))>
                             <Shara2e7EditorView
                                 deck=shara2e7_state
                                 locale=locale
@@ -3816,13 +4119,14 @@ pub fn AppShell() -> impl IntoView {
                                 on_previews=StoredValue::new_local(Box::new(move |ids| engine_host.get_value().sorter_previews(ids)) as Box<dyn Fn(Vec<u64>)>)
                                 on_select_slide=select_shara2e7_slide
                                 on_select_shape=select_slide_shape
+                                on_edit_text=edit_scene_text
                                 on_commit_text=commit_scene_text
                                 on_save=StoredValue::new_local(Box::new(trigger_save_copy) as Box<dyn Fn()>)
                                 can_save=Signal::derive(save_enabled)
                                 on_start_present=start_presentation
                             />
                         </Show>
-                        <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && !d.presenter.is_inline_fallback())>
+                        <Show when=live(move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && !d.presenter.is_inline_fallback()))>
                             <PresenterConsoleView
                                 deck=shara2e7_state
                                 locale=locale
@@ -3833,7 +4137,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_request_fullscreen=request_audience_fullscreen
                             />
                         </Show>
-                        <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
+                        <Show when=live(move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback()))>
                             <InlineAudienceView
                                 deck=shara2e7_state
                                 strings=strings
@@ -3842,7 +4146,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_request_fullscreen=request_audience_fullscreen
                             />
                         </Show>
-                        <Show when=move || is_pdf_document.get()>
+                        <Show when=live(move || is_pdf_document.get())>
                             <WathaeqViewerView
                                 pdf_viewer=pdf_viewer
                                 pdf_search=pdf_search
@@ -3855,7 +4159,7 @@ pub fn AppShell() -> impl IntoView {
                                 actions=wathaeq_view_actions
                             />
                         </Show>
-                        <Show when=move || is_sheet_document.get()>
+                        <Show when=live(move || is_sheet_document.get())>
                             <JadawelWorkspaceView
                                 sheet_grid=sheet_grid
                                 sheet_formula=sheet_formula
@@ -3870,26 +4174,34 @@ pub fn AppShell() -> impl IntoView {
                         // Pixels come from the engine worker. The canvas belongs to the
                         // shell, so a stopped worker never strands it.
                         // Unmounted during inline audience fallback so no private semantics DOM exists.
-                        <Show when=move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
+                        <Show when=live(move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback()))>
                         <section
                             class="engine-panel"
                             id="enginePanel"
-                            data-paper=move || if paper_available() && dark_paper.get() {paper_tone.get()} else {"white".to_string()}
+                            data-paper=live(move || if paper_available() && dark_paper.get() {paper_tone.get()} else {"white".to_string()})
                             node_ref=engine_panel_ref
                         >
-                            <div hidden=move || !engine_view.get().rich>
+                            <div hidden=live(move || !engine_view.get().rich)>
                                 <RichToolbar editor=rich strings=strings />
                             </div>
                             <div
                                 class="engine-canvas-stage engine-stage"
-                                class:rich=move || engine_view.get().rich
-                                class:scene-canvas-stage=move || is_rosoom_document.get() || is_shara2e7_document.get()
-                                class:slide-stage=move || is_shara2e7_document.get()
+                                class:rich=live(move || engine_view.get().rich)
+                                class:scene-canvas-stage=live(move || is_rosoom_document.get() || is_shara2e7_document.get())
+                                class:slide-stage=live(move || is_shara2e7_document.get())
                                 id="pdfViewport"
-                                class:pdf-zoomed=move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON)
+                                class:pdf-zoomed=live(move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON))
                                 dir="ltr"
-                                tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
+                                tabindex=live(move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" })
+                                on:dblclick=move |ev: ev::MouseEvent| {
+                                    if !is_in_scene_text(&ev) {
+                                        scene_surface.edit_at(&ev, save_scene_text);
+                                    }
+                                }
                                 on:pointerdown=move |ev: ev::PointerEvent| {
+                                    if is_in_scene_text(&ev) {
+                                        return;
+                                    }
                                     if pinch_down(&ev) {
                                         // The second finger turns a drag into a pinch.
                                         scene_surface.cancel(None);
@@ -3898,7 +4210,22 @@ pub fn AppShell() -> impl IntoView {
                                     scene_surface.press(&ev, save_scene_text);
                                 }
                                 on:keydown=move |ev: ev::KeyboardEvent| {
-                                    if ev.is_composing() {
+                                    if ev.is_composing() || is_in_scene_text(&ev) {
+                                        return;
+                                    }
+                                    let key = ev.key();
+                                    let types = key.chars().count() == 1
+                                        || matches!(key.as_str(), "Process" | "Dead");
+                                    let moves = arrow_nudge_delta(&key, ev.shift_key()).is_some();
+                                    if (types || moves)
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                        && selection_waits.with_value(|waits| waits())
+                                    {
+                                        // The page does not scroll away either. The space bar
+                                        // still presses the button that has the focus.
+                                        if key != " " {
+                                            ev.prevent_default();
+                                        }
                                         return;
                                     }
                                     if is_rosoom_document.get_untracked()
@@ -3942,14 +4269,17 @@ pub fn AppShell() -> impl IntoView {
                                             return;
                                         }
                                     }
-                                    // Typing with a shape selected types into it, as in
-                                    // PowerPoint: the key starts its text box.
-                                    let key = ev.key();
-                                    if key.chars().count() == 1
-                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
-                                        && type_into_selected(&key)
-                                    {
+                                    // Typing with a shape selected replaces its text, as in
+                                    // PowerPoint. The key itself, or the word an input method
+                                    // starts with it, goes to the text that now has the focus.
+                                    if key == "F2" && scene_surface.edit_text(false) {
                                         ev.prevent_default();
+                                        return;
+                                    }
+                                    if types
+                                        && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
+                                        && scene_surface.edit_text(true)
+                                    {
                                         return;
                                     }
                                     if !is_pdf_document.get_untracked() {
@@ -3976,11 +4306,11 @@ pub fn AppShell() -> impl IntoView {
                                     on:click=on_canvas_click
                                     on:wheel=on_canvas_wheel
                                 ></canvas>
-                                <div class="engine-overlay" hidden=move || !engine_view.get().rich>
+                                <div class="engine-overlay" hidden=live(move || !engine_view.get().rich)>
                                     <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
                                 </div>
                                 <SceneCanvasOverlays surface=scene_surface strings=strings />
-                                <Show when=move || is_pdf_document.get()>
+                                <Show when=live(move || is_pdf_document.get())>
                                     <PdfOverlayView
                                         pdf_viewer=pdf_viewer
                                         pdf_search=pdf_search
@@ -3996,11 +4326,11 @@ pub fn AppShell() -> impl IntoView {
                                 on_discard=discard_draft
                                 strings=strings
                             />
-                            <aside class="document-outline" aria-labelledby="outlineTitle" hidden=move || !engine_view.get().rich>
-                                <h2 id="outlineTitle">{move || if ar() { "مخطط المستند" } else { "Outline" }}</h2>
+                            <aside class="document-outline" aria-labelledby="outlineTitle" hidden=live(move || !engine_view.get().rich)>
+                                <h2 id="outlineTitle">{live(move || if ar() { "مخطط المستند" } else { "Outline" })}</h2>
                                 <div id="documentOutline"></div>
                             </aside>
-                            <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
+                            <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=live(move || editable.get().to_string())></div>
                         </section>
                         </Show>
                     </div>
@@ -4018,7 +4348,7 @@ pub fn AppShell() -> impl IntoView {
         </main>
 
         <div class="document-status">
-            <Show when=is_editor_open>
+            <Show when=live(is_editor_open)>
                 <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
             </Show>
             <EngineBarView
@@ -4036,12 +4366,12 @@ pub fn AppShell() -> impl IntoView {
         </div>
         <div
             class="toast"
-            class:show=move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get())
+            class:show=live(move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get()))
             id="toast"
             role="status"
             aria-live="polite"
         >
-            {move || toast_message.get().unwrap_or_default()}
+            {live(move || toast_message.get().unwrap_or_default())}
         </div>
     }.into_any()
 }

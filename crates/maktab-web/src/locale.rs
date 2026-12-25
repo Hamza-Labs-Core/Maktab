@@ -125,6 +125,23 @@ pub fn sanitize_display_filename(input: &str) -> String {
     cleaned
 }
 
+/// A file name as the part that may be cut when there is no room, and the extension that
+/// always shows. A name that starts right to left stays whole: letters of the other
+/// direction before its extension would change places with it if the two were apart.
+pub fn split_filename(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot)
+            if dot > 0
+                && (2..=8).contains(&(name.len() - dot))
+                && name[dot + 1..].chars().all(|ch| ch.is_ascii_alphanumeric())
+                && !crate::overlay::is_rtl_text(name) =>
+        {
+            name.split_at(dot)
+        }
+        _ => (name, ""),
+    }
+}
+
 /// UI counters use Western digits in both locales. Document text is untouched.
 pub fn format_localized_count(_locale: Locale, value: usize) -> String {
     value.to_string()
@@ -165,7 +182,6 @@ locale_strings! {
 #[derive(Default, Eq)]
 pub struct LocaleStrings {
     pub brand: String,
-    pub host_tag: String,
     pub skip_to_main: String,
     pub toolbar_label: String,
     pub lang_switcher_label: String,
@@ -203,10 +219,6 @@ pub struct LocaleStrings {
     pub type_shara2e7: String,
     pub app_rosoom: String,
     pub type_rosoom: String,
-    pub app_sign: String,
-    pub type_sign: String,
-    pub cloud_title: String,
-    pub cloud_sub: String,
     #[serde(rename = "regionSA")]
     pub region_sa: String,
     #[serde(rename = "regionEU")]
@@ -222,10 +234,7 @@ pub struct LocaleStrings {
     pub status_ready: String,
     pub status_offline: String,
     pub status_dirty: String,
-    pub status_saved: String,
-    pub status_download_offered: String,
     pub status_recovered: String,
-    pub status_recovering: String,
     pub toast_saved: String,
     pub toast_download_offered: String,
     pub toast_opened: String,
@@ -405,7 +414,6 @@ pub struct LocaleStrings {
     pub rosoom_resize_smaller: String,
     pub rosoom_delete: String,
     pub rosoom_label_placeholder: String,
-    pub rosoom_label_apply: String,
     pub rosoom_export_svg: String,
     pub rosoom_simplified_warning: String,
     pub rosoom_read_only_svg: String,
@@ -425,8 +433,6 @@ pub struct LocaleStrings {
     pub shara2e7_delete_slide: String,
     pub shara2e7_add_shape: String,
     pub shara2e7_shape_text_label: String,
-    pub shara2e7_shape_text_placeholder: String,
-    pub shara2e7_shape_apply: String,
     pub shara2e7_flattened_warning: String,
     pub shara2e7_save_separate_copy: String,
     pub shara2e7_slide_hidden_badge: String,
@@ -456,8 +462,17 @@ pub struct LocaleStrings {
     pub audience_ended: String,
     pub scene_too_large: String,
     pub scene_tools_failed: String,
+    pub scene_edit_text: String,
     pub scene_text_too_long: String,
     pub scene_text_discarded: String,
+    pub scene_text_refused: String,
+    pub scene_text_waits: String,
+    pub scene_text_came_back: String,
+    pub scene_text_stuck: String,
+    pub scene_text_drop_ask: String,
+    pub scene_slide_number: String,
+    pub scene_later_edits_lost: String,
+    pub scene_edits_held: String,
     pub rosoom_zoom_in: String,
     pub rosoom_zoom_out: String,
     pub rosoom_fit_page: String,

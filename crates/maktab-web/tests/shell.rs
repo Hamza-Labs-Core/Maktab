@@ -16,7 +16,7 @@ use maktab_web::commands::{
 use maktab_web::files::{LocalSource, PickerMode};
 use maktab_web::locale::{
     format_localized_count, isolate_bidi_text, resolve_locale, sanitize_display_filename,
-    verify_locale_key_parity, Direction, Locale, LocaleStrings,
+    split_filename, verify_locale_key_parity, Direction, Locale, LocaleStrings,
 };
 use maktab_web::regions::{resolve_handoff_url, validate_navigation_target, REGIONAL_TARGETS};
 use maktab_web::session::{InMemorySessionPort, Route, SessionSupervisor};
@@ -576,6 +576,22 @@ fn edited_sheets_and_pdfs_and_unfinished_work_ask_before_they_are_replaced() {
     assert!(sup.record_worker_edit().is_err());
     assert!(!sup.has_unsaved_work());
 
+    // An edit was on its way when Close was pressed. It asks, but it says nothing about
+    // the document after the user stayed: the edit arrived and was saved since.
+    let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
+    sup.launch_engine(WebEngine::Shara2e7, "Deck.pptx").unwrap();
+    sup.set_scene_unsaved(true);
+    sup.set_loose_work(true);
+    sup.request_close().unwrap();
+    assert!(sup.pending_close());
+    sup.cancel_replace_dirty();
+    assert!(sup.has_unsaved());
+    sup.set_scene_unsaved(false);
+    assert!(!sup.has_unsaved(), "saved: the mark goes");
+    sup.set_loose_work(false);
+    sup.request_close().unwrap();
+    assert_eq!(sup.state().route, Route::Home);
+
     // Work that is not in the document yet, such as an entry still being typed, asks
     // too, and is forgotten with the document it belonged to.
     let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
@@ -588,4 +604,22 @@ fn edited_sheets_and_pdfs_and_unfinished_work_ask_before_they_are_replaced() {
     assert!(!sup.has_unsaved_work());
     sup.request_close().unwrap();
     assert_eq!(sup.state().route, Route::Home);
+}
+
+#[test]
+fn a_long_file_name_is_cut_before_its_extension() {
+    for (name, stem, extension) in [
+        ("Vendor plan-dark.drawio", "Vendor plan-dark", ".drawio"),
+        ("v1.2 Yard.docx", "v1.2 Yard", ".docx"),
+        ("Report تقرير.pdf", "Report تقرير", ".pdf"),
+        // Taken apart, "Q4" and the extension would change places.
+        ("تقرير Q4.docx", "تقرير Q4.docx", ""),
+        ("README", "README", ""),
+        (".gitignore", ".gitignore", ""),
+        ("ends.", "ends.", ""),
+        ("Mr. Smith to Ms. Jones", "Mr. Smith to Ms. Jones", ""),
+        ("name.averylongextension", "name.averylongextension", ""),
+    ] {
+        assert_eq!(split_filename(name), (stem, extension));
+    }
 }

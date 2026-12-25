@@ -164,7 +164,9 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
   assert.match(app, /let save_plan = Memo::new/);
   assert.match(app, /let save_enabled =\s*move \|\|[\s\S]*?save_plan\.get\(\)/);
   assert.equal(app.match(/!save_enabled\(\)/g)?.length, 1);
-  assert.match(app, /id="btnSaveTop"\s+disabled=move \|\| !save_enabled\(\)/);
+  assert.match(app, /id="btnSaveTop"\s+disabled=live\(move \|\| !save_enabled\(\)\)\s/);
+  // `live` only boxes the closure it is given.
+  assert.match(app, /fn live<T>\(value: impl Fn\(\) -> T \+ Send \+ Sync \+ 'static\) -> Live<T> \{\s*Box::new\(value\)\s*\}/);
   assert.match(app, /if cmd == CommandId::SaveCopy \{\s*return untrack\(save_enabled\)/);
   assert.match(app, /let trigger_save_copy = move \|\|[\s\S]*?match save_plan\.get_untracked\(\)/);
   assert.doesNotMatch(app, /id="btnSaveDoc"/);
@@ -245,7 +247,7 @@ it("draws controls and states as icons with one accessible tooltip pattern", () 
   // Former text buttons and state text are icons now; primary actions keep labels.
   for (const id of ["btnSaveTop", "btnKeepTop", "btnCloseDoc", "nextFile", "btnStay",
     "btnRecoverySave", "retryDownload", "themeToggle", "langToggle", "modeChip", "tbSaved"]) {
-    const inApp = new RegExp('id="' + id + '"[\\s\\S]{0,700}?inner_html=(move \\|\\| [^\\n]*)?icons::').test(app);
+    const inApp = new RegExp('id="' + id + '"[\\s\\S]{0,700}?inner_html=(live\\(move \\|\\| [^\\n]*)?icons::').test(app);
     const inViews = new RegExp('"' + id + '"[\\s\\S]{0,700}?set_inner_html\\(icons::').test(views);
     assert.ok(inApp || inViews, id);
   }

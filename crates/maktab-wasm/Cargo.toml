@@ -64,6 +64,8 @@ brotli = "8"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aes = "0.8"
+# The shell's supervisor and editor states, to test an engine behind them.
+maktab-web = { path = "../maktab-web" }
 miniz_oxide = "0.8"
 serde_json.workspace = true
 tempfile = "3"
@@ -102,4 +104,8 @@ required-features = ["rosoom"]
 
 [[test]]
 name = "slides"
+required-features = ["shara2e7"]
+
+[[test]]
+name = "slides_replay"
 required-features = ["shara2e7"]

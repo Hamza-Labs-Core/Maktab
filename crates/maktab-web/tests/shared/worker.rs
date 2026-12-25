@@ -6,7 +6,7 @@ pub(crate) use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, FrameMeta, PixelMode, Reply, Request, TextEdit, Viewport,
     MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
-pub(crate) use maktab_protocol::web::pack::{hex, PackId, PackRef};
+pub(crate) use maktab_protocol::web::pack::{hex, FaceFamily, PackId, PackRef};
 pub(crate) use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 pub(crate) use maktab_wasm::adapter::TestAdapter;
 pub(crate) use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -88,6 +88,9 @@ pub(crate) struct Rig {
     pub(crate) nav_failed: Vec<(bool, u32, u64)>,
     pub(crate) inspect_failed: Vec<WebErrorCode>,
     pub(crate) slide_failed: Vec<(u64, WebErrorCode)>,
+    /// How many frames were drawn when the shell was told that a left text is on the page.
+    pub(crate) text_drawn: Vec<usize>,
+    pub(crate) faces: Vec<(FaceFamily, Vec<u8>)>,
 }
 
 impl Rig {
@@ -130,6 +133,8 @@ impl Rig {
             nav_failed: Vec::new(),
             inspect_failed: Vec::new(),
             slide_failed: Vec::new(),
+            text_drawn: Vec::new(),
+            faces: Vec::new(),
         }
     }
 
@@ -207,6 +212,11 @@ impl Rig {
                     }
                     other => panic!("export without bytes: {other:?}"),
                 },
+                HostAction::SceneFace(family) => match payload.take() {
+                    Some(Payload::Bytes(bytes)) => self.faces.push((family, bytes)),
+                    other => panic!("a font without bytes: {other:?}"),
+                },
+                HostAction::SceneTextDrawn => self.text_drawn.push(self.drawn.len()),
                 HostAction::Patch(_) => self.patches += 1,
                 HostAction::Selection(_) => {}
                 HostAction::Caret(_) => self.carets += 1,
@@ -241,6 +251,7 @@ impl Rig {
                 | HostAction::SceneDeck(_)
                 | HostAction::SceneSlideDetail { .. }
                 | HostAction::SceneHit(_)
+                | HostAction::SceneTextStyle(_)
                 | HostAction::DrawSlideFrame { .. } => {}
             }
         }

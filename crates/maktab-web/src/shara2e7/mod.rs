@@ -5,11 +5,13 @@ pub mod audience;
 pub mod presenter;
 pub mod slides;
 
-use crate::overlay::is_rtl_text;
-use crate::scene::{DragInput, Gesture, ResizeHandle, SentEdits, SnapGuide, TextDraft};
+use crate::scene::{
+    take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText, Refusal, ResizeHandle,
+    SentEdits, SnapGuide, TextDraft, WaitingText,
+};
 use maktab_protocol::web::scene::{
     DeckSummary, PresentState, SceneAngle, SceneOp, ScenePoint, SceneRect, SceneTarget,
-    SlideDetail, SlideShapeSummary, SlideSummary,
+    SlideDetail, SlideShapeSummary, SlideSummary, TextPlace,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use presenter::PresenterController;
@@ -33,6 +35,8 @@ pub struct Shara2e7EditorState {
     pub snap_grid: f32,
     pub shape_text: TextDraft,
     pub notes: TextDraft,
+    /// The caret is in the notes.
+    pub in_notes: bool,
     /// Text edits on their way: the revision that has all of them.
     text_sent_rev: Option<u32>,
     pub simplified_copy_acknowledged: bool,
@@ -44,6 +48,20 @@ pub struct Shara2e7EditorState {
     pub saved_rev: u32,
     /// Text typed for a shape or slide that an edit, such as Undo, removed.
     pub text_discarded: bool,
+    /// Texts the caret has left that are still on their way.
+    left: Vec<LeftText>,
+    /// Texts the document refused after the caret had left them. They are shown again.
+    back: Vec<LeftText>,
+    /// See [`Self::came_back`].
+    came_back: bool,
+    /// Slides that could not be loaded. A text of theirs cannot be shown.
+    failed: Vec<u64>,
+    /// An edit was refused while the open slide was known only as it was before the
+    /// edits the deck took. What is typed waits for the slide as it is now.
+    stale: bool,
+    /// Revision after which edits were held back by a fault. They are not in the
+    /// document, and count as unsaved until it moves on.
+    lost: Option<u32>,
 }
 
 impl Default for Shara2e7EditorState {
@@ -61,6 +79,7 @@ impl Default for Shara2e7EditorState {
             snap_grid: 10.0,
             shape_text: TextDraft::default(),
             notes: TextDraft::default(),
+            in_notes: false,
             text_sent_rev: None,
             simplified_copy_acknowledged: false,
             worker_restarted_notice: false,
@@ -68,6 +87,12 @@ impl Default for Shara2e7EditorState {
             sent: SentEdits::default(),
             saved_rev: 0,
             text_discarded: false,
+            left: Vec::new(),
+            back: Vec::new(),
+            came_back: false,
+            failed: Vec::new(),
+            stale: false,
+            lost: None,
         }
     }
 }
@@ -132,16 +157,23 @@ impl Shara2e7EditorState {
 
     /// Revision the deck will have once every edit on its way has arrived.
     pub fn expected_rev(&self) -> u32 {
-        let base = self
-            .confirmed_detail
-            .as_ref()
-            .map_or(self.rev(), |(rev, _)| self.rev().max(*rev));
+        let base = self.expected_confirmed();
         self.sent.latest_rev().unwrap_or(base).max(base)
     }
 
     /// An edit left for the deck. A move, resize or turn shows at once.
     pub fn sent(&mut self, op: SceneOp) {
         let next_rev = self.expected_rev().saturating_add(1);
+        if let Some(place) = typed_place(&op) {
+            self.text_sent_rev = Some(next_rev);
+            if self.shape_place() == Some(place) {
+                self.shape_text.sent_as(next_rev);
+            } else if self.active_slide.map(TextPlace::Notes) == Some(place) {
+                self.notes.sent_as(next_rev);
+            } else if let Some(left) = self.left.iter_mut().find(|left| left.place == place) {
+                left.rev = next_rev;
+            }
+        }
         self.sent.push(next_rev, op);
         if let Some(detail) = self.active_detail.as_mut() {
             show_sent(detail, &self.sent.newest(), 0);
@@ -151,42 +183,295 @@ impl Shara2e7EditorState {
     /// The deck refused an edit, and dropped the ones sent after it.
     /// Restores the last worker-confirmed slide geometry immediately.
     pub fn refused(&mut self) {
+        self.edits_refused(Vec::new(), WebErrorCode::Conflict);
+    }
+
+    /// The selected shape, whether or not it can be typed in.
+    pub fn selected(&self) -> Option<SceneTarget> {
+        let (slide, shape) = self.active_slide.zip(self.selected_shape)?;
+        Some(SceneTarget::Shape { slide, shape })
+    }
+
+    fn shape_place(&self) -> Option<TextPlace> {
+        self.selected().map(TextPlace::On)
+    }
+
+    /// Text of the selected shape and notes, as the deck holds them on the open slide.
+    fn deck_text(&self) -> Option<(String, String)> {
+        let detail = self.active_slide_detail()?;
+        let text = self
+            .selected_shape_summary()
+            .map_or_else(String::new, |sh| sh.text.clone());
+        Some((text, detail.notes.clone()))
+    }
+
+    /// Like [`Self::refused`], with the edits in question. Returns the ones to send
+    /// again. A refused text is not lost with the selection: see [`Self::bring_back`].
+    pub fn edits_refused(&mut self, ops: Vec<SceneOp>, code: WebErrorCode) -> Vec<SceneOp> {
         self.sent.clear();
         self.active_detail = self.confirmed_detail.as_ref().map(|(_, d)| d.clone());
-        self.text_edits_refused();
+        self.stale = self
+            .confirmed_detail
+            .as_ref()
+            .is_some_and(|(rev, _)| *rev < self.rev());
+        self.text_sent_rev = None;
+        if self.deck_text().is_none() {
+            // The open slide is still loading. Its texts are looked after until then.
+            self.leave_texts(true);
+            self.shape_text.load("");
+            self.notes.load("");
+        }
+        let refusal = Refusal::new(ops, code);
+        if let Some((text, notes)) = self.deck_text() {
+            if let Some(place) = self.shape_place() {
+                refusal.settle(&mut self.shape_text, place, &text);
+            }
+            if let Some(slide) = self.active_slide {
+                refusal.settle(&mut self.notes, TextPlace::Notes(slide), &notes);
+            }
+        }
+        refusal.sort(&mut self.left, &mut self.back);
+        refusal.again
+    }
+
+    /// Go back to the slide and the shape or notes whose text was refused after they
+    /// were left, with that text in the box. A slide that is not loaded shows it when
+    /// its detail arrives. See [`Self::can_bring_back`].
+    pub fn bring_back(&mut self) -> bool {
+        if !self.can_bring_back() {
+            return false;
+        }
+        let Some(next) = self.next_back() else {
+            return false;
+        };
+        let slide = slide_of(self.back[next].place);
+        if self.active_slide != Some(slide) {
+            if !self.select_slide(slide) {
+                self.back.remove(next);
+                self.text_discarded = true;
+                return false;
+            }
+            self.came_back = true;
+        }
+        self.show_back();
+        true
+    }
+
+    /// The selection moved by itself, to a text that came back. Whoever pressed something
+    /// else just before does not mean this shape or slide with the next key: until they
+    /// choose one, keys and tools leave it alone.
+    pub fn came_back(&self) -> bool {
+        self.came_back
+    }
+
+    /// The user went on with the shape or slide whose text came back.
+    pub fn chosen(&mut self) {
+        self.came_back = false;
+    }
+
+    /// Put a refused text back into its box, once its slide is here.
+    fn show_back(&mut self) {
+        let slide = self.active_slide;
+        if !self.hands_are_free() {
+            return;
+        }
+        let Some(detail) = self.active_detail.as_ref().filter(|d| Some(d.id) == slide) else {
+            return;
+        };
+        let here = |back: &LeftText| Some(slide_of(back.place)) == slide;
+        let Some(back) = self
+            .back
+            .iter()
+            .rposition(here)
+            .map(|at| self.back.remove(at))
+        else {
+            return;
+        };
+        if let TextPlace::On(target) = back.place {
+            let shape = target.semantic_id();
+            let Some(now) = detail.shapes.iter().find(|sh| sh.id == shape) else {
+                self.text_discarded = true;
+                return;
+            };
+            let now = now.text.clone();
+            self.select_shape(Some(shape));
+            self.shape_text.put_back(back.text, &now, back.refused);
+            self.came_back = true;
+        } else {
+            let now = detail.notes.clone();
+            self.notes.put_back(back.text, &now, back.refused);
+        }
+    }
+
+    /// The next text to show again: the last one whose slide can be loaded.
+    fn next_back(&self) -> Option<usize> {
+        self.back
+            .iter()
+            .rposition(|back| !self.failed.contains(&slide_of(back.place)))
+    }
+
+    /// The texts that wait to be shown again.
+    pub fn waiting_texts(&self) -> Vec<WaitingText> {
+        let name = |text: &LeftText| {
+            let slide = slide_of(text.place);
+            let slides = self.summary.as_ref().map(|deck| deck.slides.iter());
+            let at = slides.and_then(|mut slides| slides.position(|s| s.id == slide));
+            let number = at.map(|at| at + 1);
+            WaitingText::new(text, number, self.failed.contains(&slide))
+        };
+        self.back.iter().map(name).collect()
+    }
+
+    /// Give up the texts that cannot be shown, because their slides cannot be loaded.
+    pub fn drop_stuck_texts(&mut self) {
+        let failed = &self.failed;
+        self.back
+            .retain(|back| !failed.contains(&slide_of(back.place)));
+    }
+
+    /// Nothing is taken from under the hands of the user: the caret is in no text, none
+    /// is on its way out of its box, nothing is dragged and no show is on.
+    pub fn hands_are_free(&self) -> bool {
+        !self.shape_text.open
+            && !self.shape_text.is_busy()
+            && !self.in_notes
+            && !self.notes.is_busy()
+            && self.gesture.is_none()
+            && !self.presenter.is_presenting()
+    }
+
+    /// A refused text waits, and can be shown now. While its slide is loaded it waits on.
+    pub fn can_bring_back(&self) -> bool {
+        let Some(next) = self.next_back() else {
+            return false;
+        };
+        let open = self.active_slide == Some(slide_of(self.back[next].place));
+        let loading = open && self.active_slide_detail().is_none();
+        !loading && !self.stale && self.hands_are_free()
+    }
+
+    /// A refused text waits to be shown again.
+    pub fn has_text_to_bring_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    /// The deck cannot take a text as it is.
+    pub fn has_rejected_text(&self) -> bool {
+        self.shape_text.is_rejected() || self.notes.is_rejected()
+    }
+
+    /// Give up a text the deck could not take. False when there is none.
+    pub fn take_back_text(&mut self) -> bool {
+        let any = self.has_rejected_text();
+        self.shape_text.take_back();
+        self.notes.take_back();
+        any
+    }
+
+    /// The edits a fault held back were given up.
+    pub fn edits_discarded(&mut self) {
+        self.sent.clear();
+        self.active_detail = self.confirmed_detail.as_ref().map(|(_, d)| d.clone());
+        self.left.clear();
+        self.back.clear();
+        self.came_back = false;
+        self.stale = false;
+        self.lost = None;
+        self.text_sent_rev = None;
+        if let Some((text, notes)) = self.deck_text() {
+            self.shape_text.load(&text);
+            self.notes.load(&notes);
+        }
+    }
+
+    /// The editing tools could not load.
+    pub fn on_inspect_failed(&mut self, code: WebErrorCode) {
+        self.inspect_failed = Some(code);
+        self.in_notes = false;
+        self.lock_text();
+    }
+
+    /// Without a text to type in, the field closes: what is typed there would go nowhere.
+    fn lock_text(&mut self) {
+        if self.text_target().is_none() {
+            self.shape_text.lock();
+        }
+    }
+
+    /// Keep the texts that are still on their way before other ones are shown.
+    fn leave_texts(&mut self, notes: bool) {
+        let rev = self.expected_confirmed();
+        if let Some(place) = self.shape_place() {
+            self.left.extend(self.shape_text.leave(place, rev));
+        }
+        if let Some(slide) = self.active_slide.filter(|_| notes) {
+            self.left
+                .extend(self.notes.leave(TextPlace::Notes(slide), rev));
+        }
+    }
+
+    /// Latest revision the deck is known to be at.
+    fn expected_confirmed(&self) -> u32 {
+        self.confirmed_detail
+            .as_ref()
+            .map_or(self.rev(), |(rev, _)| self.rev().max(*rev))
     }
 
     /// Edits or typing not yet saved as a presentation.
     pub fn has_unsaved_work(&self) -> bool {
+        !self.unsaved().is_empty()
+    }
+
+    /// What is not saved: an `edit`, one `sent` and not confirmed, or `typed` text.
+    pub fn unsaved(&self) -> &'static str {
         let edited = self
             .summary
             .as_ref()
             .is_some_and(|s| s.editing && s.dirty && s.rev != self.saved_rev);
         let typed =
-            self.can_edit_slide_text() && (self.shape_text.is_unsaved() || self.notes.is_unsaved());
-        edited || !self.sent.is_empty() || typed
+            self.shape_text.is_unsaved() || self.notes.is_unsaved() || !self.back.is_empty();
+        let sent = !self.sent.is_empty() || self.lost.is_some();
+        unsaved_kind(typed, sent, edited)
     }
 
-    /// Take every text typed but not yet in the document, as edits to send. Leaving a
-    /// slide or a shape saves its text, as PowerPoint does.
+    /// The selected shape, when its text can be typed into.
+    pub fn text_target(&self) -> Option<SceneTarget> {
+        let slide = self.active_slide?;
+        let shape = self.selected_shape.filter(|_| self.can_edit_shape_text())?;
+        Some(SceneTarget::Shape { slide, shape })
+    }
+
+    /// Something typed is waiting and no edit is on its way: send it now. One edit at a
+    /// time, so that fast typing is sent in as many edits as the deck can take.
+    pub fn text_is_due(&self) -> bool {
+        self.sent.is_empty()
+            && !self.stale
+            && (self.shape_text.is_waiting() || self.notes.is_waiting())
+    }
+
+    /// A typed text is longer than a deck can hold.
+    pub fn hold_long_text(&mut self) -> bool {
+        let shape = self
+            .text_target()
+            .is_some_and(|target| self.shape_text.hold_if_long(TextPlace::On(target)));
+        let notes = self
+            .active_slide
+            .is_some_and(|slide| self.notes.hold_if_long(TextPlace::Notes(slide)));
+        shape || notes
+    }
+
+    /// Take every text typed but not yet in the document, as edits to send.
     pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
         let mut ops = Vec::new();
         let Some(slide) = self.active_slide.filter(|_| self.can_edit_slide_text()) else {
             return ops;
         };
         let rev = self.expected_rev();
-        if let Some(shape) = self.selected_shape.filter(|_| self.can_edit_shape_text()) {
-            if let Some(text) = self.shape_text.commit(rev + 1) {
-                ops.push(SceneOp::Label {
-                    target: SceneTarget::Shape { slide, shape },
-                    rtl: Some(is_rtl_text(&text)),
-                    text,
-                });
-            }
+        if let Some(target) = self.text_target() {
+            ops.extend(self.shape_text.commit(TextPlace::On(target), rev + 1));
         }
-        if let Some(text) = self.notes.commit(rev + 1 + ops.len() as u32) {
-            ops.push(SceneOp::Notes { slide, text });
-        }
+        let rev_notes = rev + 1 + ops.len() as u32;
+        ops.extend(self.notes.commit(TextPlace::Notes(slide), rev_notes));
         if !ops.is_empty() {
             self.text_sent_rev = Some(rev + ops.len() as u32);
         }
@@ -196,12 +481,7 @@ impl Shara2e7EditorState {
     /// The text edits were refused. The boxes keep what was typed, still unsaved.
     pub fn text_edits_refused(&mut self) {
         self.text_sent_rev = None;
-        if let Some((text, notes)) = self.active_slide_detail().map(|detail| {
-            let text = self
-                .selected_shape_summary()
-                .map_or_else(String::new, |sh| sh.text.clone());
-            (text, detail.notes.clone())
-        }) {
+        if let Some((text, notes)) = self.deck_text() {
             self.shape_text.refused(&text);
             self.notes.refused(&notes);
         }
@@ -209,6 +489,8 @@ impl Shara2e7EditorState {
 
     pub fn on_summary(&mut self, summary: DeckSummary) {
         self.sent.confirmed(summary.rev);
+        self.left.retain(|text| text.rev > summary.rev);
+        self.lost = self.lost.filter(|rev| summary.rev <= *rev);
         let active_still_exists = self
             .active_slide
             .is_some_and(|id| summary.slides.iter().any(|s| s.id == id));
@@ -219,6 +501,8 @@ impl Shara2e7EditorState {
             self.confirmed_detail = None;
             self.detail_limit_exceeded = false;
             self.selected_shape = None;
+            self.came_back = false;
+            self.stale = false;
             self.gesture = None;
             self.active_guides.clear();
             self.notes.load("");
@@ -229,9 +513,12 @@ impl Shara2e7EditorState {
                 self.text_sent_rev = None;
             }
         }
+        self.failed
+            .retain(|id| summary.slides.iter().any(|s| s.id == *id));
         self.inspect_failed = None;
         self.presenter.on_revision(summary.rev);
         self.summary = Some(summary);
+        self.lock_text();
     }
 
     /// Apply full untruncated per-slide detail received from the worker at `detail_rev`.
@@ -257,6 +544,8 @@ impl Shara2e7EditorState {
             return;
         }
         self.confirmed_detail = Some((detail_rev, detail.clone()));
+        self.stale = false;
+        self.failed.retain(|id| *id != detail.id);
         let mut detail = detail;
         show_sent(&mut detail, &self.sent, detail_rev);
         self.detail_limit_exceeded = false;
@@ -276,11 +565,13 @@ impl Shara2e7EditorState {
                 self.active_guides.clear();
             }
             self.selected_shape = selected;
-            if slide_changed {
-                self.notes.load(&detail.notes);
-            } else {
-                self.notes.sync(&detail.notes, rev);
+            if slide_changed && !self.notes.is_on_its_way() {
+                match take_left(&mut self.left, TextPlace::Notes(detail.id)) {
+                    Some(left) => self.notes.resume(left),
+                    None => self.notes.load(&detail.notes),
+                }
             }
+            self.notes.sync(&detail.notes, rev);
             let text = detail
                 .shapes
                 .iter()
@@ -293,14 +584,26 @@ impl Shara2e7EditorState {
             }
         }
         self.active_detail = Some(detail);
+        self.show_back();
+        self.lock_text();
     }
 
     /// The detail of `slide` did not arrive. A late answer for a slide that is no
     /// longer open changes nothing. Returns true when the open slide is now read-only.
     pub fn on_slide_detail_failed(&mut self, slide: u64, code: WebErrorCode) -> bool {
-        let applies = code == WebErrorCode::Limit && self.active_slide == Some(slide);
+        let open = self.active_slide == Some(slide);
+        if open {
+            self.stale = false;
+            if !self.failed.contains(&slide) {
+                self.failed.push(slide);
+            }
+        }
+        let applies = code == WebErrorCode::Limit && open;
         if applies {
             self.detail_limit_exceeded = true;
+            // The notes are turned off, and a browser may not say that the caret left.
+            self.in_notes = false;
+            self.lock_text();
         }
         applies
     }
@@ -312,34 +615,55 @@ impl Shara2e7EditorState {
         if sum.slides.iter().all(|s| s.id != slide_id) {
             return false;
         }
+        self.came_back = false;
         if self.active_slide == Some(slide_id) {
             return true;
         }
+        self.leave_texts(true);
+        self.text_discarded |= !self.can_edit_slide_text()
+            && (self.shape_text.is_unsaved() || self.notes.is_unsaved());
         self.active_slide = Some(slide_id);
         self.selected_shape = None;
         self.gesture = None;
         self.active_guides.clear();
         self.detail_limit_exceeded = false;
-        let shown = self.active_detail.as_ref().filter(|d| d.id == slide_id);
-        self.selected_shape = None;
         self.shape_text.load("");
-        self.notes.load(shown.map_or("", |d| d.notes.as_str()));
+        let shown = self.active_detail.as_ref().filter(|d| d.id == slide_id);
+        match take_left(&mut self.left, TextPlace::Notes(slide_id)) {
+            Some(left) => self.notes.resume(left),
+            None => self.notes.load(shown.map_or("", |d| d.notes.as_str())),
+        }
         true
     }
 
     /// Select a shape. Its text box is loaded only when the selection changes, so
     /// taking hold of the shape being edited keeps the text being typed.
     pub fn select_shape(&mut self, shape_id: Option<u64>) {
+        self.came_back = false;
         self.gesture = None;
         self.active_guides.clear();
         if self.selected_shape == shape_id {
             return;
         }
+        self.leave_texts(false);
+        self.text_discarded |= !self.can_edit_slide_text() && self.shape_text.is_unsaved();
         self.selected_shape = shape_id;
+        let left = self
+            .shape_place()
+            .and_then(|place| take_left(&mut self.left, place));
+        if let Some(left) = left {
+            return self.shape_text.resume(left);
+        }
         let text = self
             .selected_shape_summary()
             .map_or_else(String::new, |sh| sh.text.clone());
         self.shape_text.load(&text);
+        let back = self
+            .shape_place()
+            .and_then(|place| take_left(&mut self.back, place));
+        if let Some(back) = back {
+            self.shape_text.put_back(back.text, &text, back.refused);
+        }
     }
 
     pub fn is_editing_mode(&self) -> bool {
@@ -506,10 +830,14 @@ impl Shara2e7EditorState {
 
     /// Handle worker crash/restart: drop transient ghosts, preserve pending drafts,
     /// and if presenting, blank audience + pause timer + require explicit Resume.
-    pub fn on_worker_restarted(&mut self, now_ms: u64) -> bool {
-        // Edits on their way are kept aside as drafts, not applied.
-        self.sent.clear();
-        self.active_detail = self.confirmed_detail.as_ref().map(|(_, d)| d.clone());
+    /// `held`: the edits on their way are kept aside as drafts and not applied. Else they
+    /// are sent again by themselves.
+    pub fn on_worker_restarted(&mut self, now_ms: u64, held: bool) -> bool {
+        if held {
+            self.lost = Some(self.expected_confirmed());
+            self.sent.clear();
+            self.active_detail = self.confirmed_detail.as_ref().map(|(_, d)| d.clone());
+        }
         self.gesture = None;
         self.active_guides.clear();
         self.worker_restarted_notice = true;
@@ -522,6 +850,14 @@ impl Shara2e7EditorState {
         } else {
             false
         }
+    }
+}
+
+/// The slide `place` is on. No slide has the number of a place in a diagram.
+fn slide_of(place: TextPlace) -> u64 {
+    match place {
+        TextPlace::On(SceneTarget::Shape { slide, .. }) | TextPlace::Notes(slide) => slide,
+        TextPlace::On(_) => 0,
     }
 }
 

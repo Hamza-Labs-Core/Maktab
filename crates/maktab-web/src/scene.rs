@@ -5,10 +5,14 @@
 //! No engine crates are linked here: this module operates purely on finite protocol
 //! coordinates and emits one revision-bound [`SceneOp`] on pointer release.
 
+use crate::graphemes::diff_edit;
+use crate::overlay::is_rtl_text;
 use maktab_protocol::web::scene::{
-    PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget,
+    text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget,
+    TextPlace, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::WebErrorCode;
+use std::borrow::Cow;
 
 /// Minimum and maximum supported canvas zoom scale.
 pub const MIN_SCENE_ZOOM: f32 = 0.1;
@@ -291,14 +295,223 @@ pub fn validate_page_bounds(rect: SceneRect, page_w: f32, page_h: f32) -> Result
     Ok(())
 }
 
-/// Text being typed in a side box, next to the text the document holds.
+/// Text being typed, next to the text the document holds.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TextDraft {
-    /// What the box shows.
+    /// What the user sees where they type.
     pub text: String,
     saved: String,
     /// Replies older than this revision still carry the text from before the commit.
     sent_rev: Option<u32>,
+    /// The caret is in the text, on the page.
+    pub open: bool,
+    /// How the engine draws the text. It is asked when the caret goes in.
+    pub style: Option<TextStyle>,
+    /// A word is being composed with an input method.
+    pub composing: bool,
+    /// All of the old text was replaced, so the direction follows the new one.
+    anew: bool,
+    /// The next edit belongs to the same typing as the last one.
+    joins: bool,
+    /// Where in `saved` the last edits put their letters.
+    run: Option<(u32, u32)>,
+    /// The text is not sent by itself as it is.
+    held: bool,
+    /// The document cannot take the text as it is, so sending it again is no use.
+    rejected: bool,
+}
+
+/// A text the caret has left while the document did not have it yet.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LeftText {
+    pub place: TextPlace,
+    pub text: String,
+    /// Revision that has all of it.
+    pub rev: u32,
+    /// The document refused the text as it is.
+    pub refused: bool,
+}
+
+/// The text `op` is typed in.
+pub fn typed_place(op: &SceneOp) -> Option<TextPlace> {
+    match op {
+        SceneOp::Type(edit) => Some(edit.place),
+        _ => None,
+    }
+}
+
+/// How many letters of a text name it.
+const NAME_LETTERS: usize = 40;
+
+/// A text typed earlier that is to be shown again, as it is named to the user.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WaitingText {
+    /// The beginning of its first line with letters.
+    pub name: String,
+    /// Number of its slide in a deck, counted from 1.
+    pub slide: Option<usize>,
+    /// The document refused it as it is.
+    pub refused: bool,
+    /// It cannot be shown: its slide cannot be loaded.
+    pub stuck: bool,
+}
+
+impl WaitingText {
+    pub fn new(text: &LeftText, slide: Option<usize>, stuck: bool) -> Self {
+        let line = text
+            .text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty());
+        let mut letters = line.unwrap_or_default().chars();
+        let mut name: String = letters.by_ref().take(NAME_LETTERS).collect();
+        if letters.next().is_some() {
+            name.push('…');
+        }
+        Self {
+            name,
+            slide,
+            refused: text.refused,
+            stuck,
+        }
+    }
+}
+
+/// `op` changes or removes something that is there: from the keyboard and the toolbar,
+/// what is selected.
+pub fn acts_on_selected(op: &SceneOp) -> bool {
+    matches!(
+        op,
+        SceneOp::Move { .. }
+            | SceneOp::Resize { .. }
+            | SceneOp::Rotate { .. }
+            | SceneOp::Label { .. }
+            | SceneOp::DeleteTarget { .. }
+            | SceneOp::BringToFront { .. }
+            | SceneOp::SendToBack { .. }
+            | SceneOp::DuplicateSlide { .. }
+            | SceneOp::DeleteSlide { .. }
+            | SceneOp::SetSlideHidden { .. }
+    )
+}
+
+/// Edits the document did not take: a refused one, and the ones sent after it.
+#[derive(Clone, Debug, Default)]
+pub struct Refusal {
+    /// The text the refused edit was typed in.
+    pub place: Option<TextPlace>,
+    /// More was typed in that text since. Without it the text was refused as it is.
+    pub typed_since: bool,
+    /// The edit was made to another text than the document holds. The text may be fine.
+    pub misplaced: bool,
+    /// What goes on without the refused edit.
+    pub again: Vec<SceneOp>,
+    /// Texts with an edit that does not go on. `None` when nobody knows which.
+    dropped: Option<Vec<TextPlace>>,
+}
+
+impl Refusal {
+    /// `ops` starts with the refused edit. Behind a refused text everything goes on up
+    /// to the first Undo or Redo, which would now take back something else: what an edit
+    /// adds, moves or removes is named without regard to any text. Behind another edit
+    /// only text typed elsewhere goes on, and not past an edit that adds, removes or
+    /// takes back something, because what was typed after that may belong to what is not
+    /// there. A text goes on with all that was typed in it or not at all: its box then
+    /// keeps it and sends it anew.
+    pub fn new(ops: Vec<SceneOp>, code: WebErrorCode) -> Self {
+        let place = ops.first().and_then(typed_place);
+        let typed_since = ops
+            .iter()
+            .skip(1)
+            .any(|op| place.is_some() && typed_place(op) == place);
+        let goes_on = |op: &SceneOp| match op {
+            SceneOp::Undo | SceneOp::Redo => false,
+            SceneOp::Type(_)
+            | SceneOp::Move { .. }
+            | SceneOp::Resize { .. }
+            | SceneOp::Rotate { .. }
+            | SceneOp::BringToFront { .. }
+            | SceneOp::SendToBack { .. } => true,
+            _ => place.is_some(),
+        };
+        let known = !ops.is_empty();
+        let mut again: Vec<SceneOp> = ops.into_iter().skip(1).collect();
+        let end = again.iter().position(|op| !goes_on(op));
+        let tail = again.split_off(end.unwrap_or(again.len()));
+        let dropped: Vec<TextPlace> = tail.iter().filter_map(typed_place).chain(place).collect();
+        again.retain(|op| match typed_place(op) {
+            None => place.is_some(),
+            Some(typed) => !dropped.contains(&typed),
+        });
+        Self {
+            place,
+            typed_since,
+            misplaced: code == WebErrorCode::Conflict,
+            again,
+            dropped: known.then_some(dropped),
+        }
+    }
+
+    /// Whether an edit of the text of `place` was dropped. A text that is neither dropped
+    /// nor sent again is in the document already, and only the news of it is on its way.
+    fn drops(&self, place: TextPlace) -> bool {
+        self.dropped
+            .as_ref()
+            .is_none_or(|dropped| dropped.contains(&place))
+    }
+
+    /// What happens to `draft`, the text of `place` that is being typed. The document
+    /// holds `now` there.
+    pub fn settle(&self, draft: &mut TextDraft, place: TextPlace, now: &str) {
+        if self.place == Some(place) {
+            let as_it_is = !self.typed_since && !draft.is_unsaved();
+            if as_it_is && self.misplaced {
+                return draft.refused(now);
+            }
+            draft.put_back(draft.text.clone(), now, as_it_is);
+        } else if draft.sent_rev.is_some() && self.drops(place) {
+            if self.dropped.is_some() {
+                // Nothing is wrong with this text: it goes out again from its box.
+                draft.put_back(draft.text.clone(), now, false);
+            } else {
+                draft.refused(now);
+            }
+        }
+    }
+
+    /// Sort the texts the caret has left: the ones that go on stay. The refused one comes
+    /// back, and so does one that was dropped with it, which can be sent from its box.
+    pub fn sort(&self, left: &mut Vec<LeftText>, back: &mut Vec<LeftText>) {
+        for mut text in std::mem::take(left) {
+            if !self.drops(text.place) {
+                left.push(text);
+            } else {
+                text.refused = self.place == Some(text.place) && !self.typed_since;
+                back.push(text);
+            }
+        }
+    }
+}
+
+/// Take the text of `place` out of the ones the caret has left.
+pub fn take_left(left: &mut Vec<LeftText>, place: TextPlace) -> Option<LeftText> {
+    let at = left.iter().position(|text| text.place == place)?;
+    Some(left.remove(at))
+}
+
+/// How many of `ops` change something else than a text.
+pub fn count_other_edits(ops: &[SceneOp]) -> usize {
+    ops.iter().filter(|op| typed_place(op).is_none()).count()
+}
+
+/// `text` as a text field of the page holds it. The field knows one kind of line break,
+/// and a file can have others.
+pub fn in_field(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        text.into()
+    }
 }
 
 impl TextDraft {
@@ -307,12 +520,136 @@ impl TextDraft {
         *self = Self {
             text: text.to_owned(),
             saved: text.to_owned(),
-            sent_rev: None,
+            ..Self::default()
         };
     }
 
     pub fn is_unsaved(&self) -> bool {
         self.text != self.saved
+    }
+
+    /// Put the caret in the text. `anew` when the first key replaces all of it.
+    pub fn open(&mut self, anew: bool) {
+        self.open = true;
+        self.joins = false;
+        self.anew = anew || !has_letters(&self.text);
+    }
+
+    /// The caret left the text. What is typed next is a new undo step. A text the
+    /// document could not take stays in sight.
+    pub fn close(&mut self) {
+        self.open &= self.rejected;
+        self.composing = false;
+        self.joins = false;
+    }
+
+    /// The text cannot be typed in any more.
+    pub fn lock(&mut self) {
+        self.close();
+        self.open = false;
+    }
+
+    /// The document does not have the text, or a word is being composed in it.
+    pub fn is_busy(&self) -> bool {
+        self.composing || self.is_unsaved()
+    }
+
+    /// The field now reads `text`. A text that is only entered and left stays as it is,
+    /// also when the field shows its line breaks in its own way.
+    pub fn typed(&mut self, text: String) {
+        if in_field(&self.text) == text {
+            return;
+        }
+        // Nothing of the old text is left: it is written anew.
+        self.anew |= !has_letters(&text)
+            || diff_edit(&self.text, &text, 0)
+                .is_some_and(|edit| edit.start == 0 && edit.end as usize == self.text.len());
+        if self.text != text {
+            self.held = false;
+            self.rejected = false;
+        }
+        self.text = text;
+    }
+
+    /// The text to look after when another item is selected now: the document at `rev`
+    /// does not have it yet.
+    pub fn leave(&self, place: TextPlace, rev: u32) -> Option<LeftText> {
+        let sent = self.sent_rev.filter(|sent| *sent > rev)?;
+        Some(LeftText {
+            place,
+            text: self.saved.clone(),
+            rev: sent,
+            refused: false,
+        })
+    }
+
+    /// Show a text the caret had left and that is still on its way.
+    pub fn resume(&mut self, left: LeftText) {
+        self.load(&left.text);
+        self.sent_rev = Some(left.rev);
+    }
+
+    /// The edits on their way were sent anew, the last of them as revision `rev`.
+    pub fn sent_as(&mut self, rev: u32) {
+        self.sent_rev = Some(rev);
+    }
+
+    /// The document, which holds `now`, did not take `text`. When it refused the text
+    /// `as_it_is`, the text stays here until it is changed or taken back. Else it is
+    /// sent again.
+    pub fn put_back(&mut self, text: String, now: &str, as_it_is: bool) {
+        self.text = text;
+        self.refused(now);
+        self.rejected = as_it_is && self.is_unsaved();
+        self.held = self.rejected;
+        self.open |= self.rejected;
+    }
+
+    /// The document does not have all of the text yet.
+    pub fn is_on_its_way(&self) -> bool {
+        self.sent_rev.is_some()
+    }
+
+    pub fn is_rejected(&self) -> bool {
+        self.rejected
+    }
+
+    /// Give up the text the document could not take.
+    pub fn take_back(&mut self) {
+        if self.rejected {
+            self.text.clone_from(&self.saved);
+            self.held = false;
+            self.rejected = false;
+            self.lock();
+        }
+    }
+
+    /// Something typed is waiting to be sent, and may be sent without being asked to:
+    /// a word still being composed and a text that was refused stay here.
+    pub fn is_waiting(&self) -> bool {
+        self.is_unsaved() && !self.composing && !self.held
+    }
+
+    /// The document has no room for the text. It stays here until it is shortened.
+    pub fn hold_if_long(&mut self, place: TextPlace) -> bool {
+        let long = self.is_unsaved() && self.text.len() > place.max_bytes();
+        if long {
+            self.held = true;
+            self.rejected = true;
+        }
+        long
+    }
+
+    /// The direction of a text written anew. An old text keeps its own.
+    fn new_rtl(&self) -> Option<bool> {
+        (self.anew && has_letters(&self.text)).then(|| is_rtl_text(&self.text))
+    }
+
+    /// The direction the text will have on the page.
+    pub fn is_rtl(&self) -> bool {
+        self.new_rtl()
+            .or(self.style.map(|style| style.rtl))
+            .unwrap_or_else(|| is_rtl_text(&self.text))
     }
 
     /// The document at `rev` holds `text` for the item that is still selected. The box
@@ -327,24 +664,94 @@ impl TextDraft {
         }
         if self.saved != text {
             self.saved = text.to_owned();
+            self.run = None;
         }
     }
 
-    /// Take the typed text to send it. `rev` is the revision the edit will produce.
-    pub fn commit(&mut self, rev: u32) -> Option<String> {
-        if !self.is_unsaved() {
-            return None;
-        }
+    /// Take what was typed to send it: only what changed since the last time. `rev` is
+    /// the revision the edit will produce.
+    pub fn commit(&mut self, place: TextPlace, rev: u32) -> Option<SceneOp> {
+        let edit = diff_edit(&self.saved, &self.text, 0)?;
+        let len = edit.text.len() as u32;
+        let run = self
+            .run
+            .filter(|(from, to)| self.joins && edit.start <= *to && edit.end >= *from);
+        let join = match (self.joins, run) {
+            (false, _) => TypeJoin::New,
+            (true, None) => TypeJoin::Step,
+            (true, Some(_)) => TypeJoin::Run,
+        };
+        let (from, to) = run.unwrap_or((edit.start, edit.end));
+        self.run = Some((
+            from.min(edit.start),
+            to.max(edit.end) - (edit.end - edit.start) + len,
+        ));
+        self.joins = true;
+        let op = SceneOp::Type(TypedText {
+            place,
+            base: text_sum(&self.saved),
+            start: edit.start,
+            end: edit.end,
+            text: edit.text,
+            rtl: self.new_rtl(),
+            join,
+            steps: 1,
+        });
         self.saved.clone_from(&self.text);
         self.sent_rev = Some(rev);
-        Some(self.text.clone())
+        Some(op)
     }
 
     /// The edit was refused: the box keeps the typed text, still unsaved.
     pub fn refused(&mut self, document_text: &str) {
         self.saved = document_text.to_owned();
         self.sent_rev = None;
+        self.run = None;
+        self.held = self.is_unsaved();
     }
+}
+
+/// The name of what is not saved, the furthest from the file first. Empty for nothing.
+pub fn unsaved_kind(typed: bool, sent: bool, edited: bool) -> &'static str {
+    match (typed, sent, edited) {
+        (true, ..) => "typed",
+        (_, true, _) => "sent",
+        (.., true) => "edit",
+        _ => "",
+    }
+}
+
+/// Where a text is typed: the left and top edge and the width of its field, before it is
+/// turned by `deg` around its middle. A shape too narrow for one letter between its
+/// margins gets a wider field, or the text and its caret would not be seen at all. The
+/// line that is typed in then stays on the `page`, which way ever it is turned.
+pub fn field_box(
+    rect: SceneRect,
+    deg: f32,
+    margin: f32,
+    letter: f32,
+    page: (f32, f32),
+) -> (f32, f32, f32) {
+    let (x, y, w) = (rect.x(), rect.y(), rect.w());
+    if w - 2.0 * margin >= letter {
+        return (x, y, w);
+    }
+    let wide = 6.0 * letter + 2.0 * margin;
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let inside = |middle: f32, half: f32, size: f32| middle.min(size - half).max(half);
+    let middle = x + w / 2.0;
+    let across = inside(middle, cos.abs() * wide / 2.0, page.0);
+    let center = y + rect.h() / 2.0;
+    let down = if sin.abs() > 0.01 {
+        inside(center, sin.abs() * wide / 2.0, page.1)
+    } else {
+        center
+    };
+    (across - wide / 2.0, y + down - center, wide)
+}
+
+fn has_letters(text: &str) -> bool {
+    text.chars().any(char::is_alphabetic)
 }
 
 /// Distance in CSS pixels a pointer travels before a press becomes a drag, so a

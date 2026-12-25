@@ -36,7 +36,11 @@ struct Listeners {
 
 impl Listeners {
     fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
-        let cb = Closure::<dyn FnMut(Event)>::new(f);
+        self.add(el, ev, Closure::new(f));
+    }
+
+    /// The part that is the same for every listener, built once.
+    fn add(&mut self, el: &Element, ev: &'static str, cb: Closure<dyn FnMut(Event)>) {
         let target: EventTarget = el.clone().into();
         let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
         self.entries.push((target, ev, cb));
@@ -1266,7 +1270,7 @@ pub fn PdfOverlayView(
         let boxes = slot
             .map(|s| pdf_search.with(|st| st.highlights_for_slot(s, rot)))
             .unwrap_or_default();
-        let blocked_txt = strings.get().pdf_blocked_link;
+        let blocked_txt = strings.with(|s| s.pdf_blocked_link.clone());
 
         listeners.update_value(Listeners::clear);
         host_el.set_inner_html("");

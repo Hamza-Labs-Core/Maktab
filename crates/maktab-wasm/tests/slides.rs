@@ -1,19 +1,27 @@
 //! Shara2e7 worker integration tests (`--features shara2e7`, S01-06).
 
+#[path = "support/shell.rs"]
+mod shell;
 mod support;
 
 use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
+use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::scene::{
-    DeckSummary, SceneDelta, SceneOp, SceneRect, SceneReply, SceneRequest, SceneTarget,
-    SlideLayout, SlideShapeKind,
+    text_sum, DeckSummary, SceneDelta, SceneOp, SceneRect, SceneReply, SceneRequest, SceneTarget,
+    SlideLayout, SlideShapeKind, TextPlace, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::shara2e7::Shara2e7Session;
-use support::base_pack;
+use maktab_web::recovery::DocSource;
+use maktab_web::scene::TextDraft;
+use maktab_web::shara2e7::Shara2e7EditorState;
+use maktab_web::supervisor::{HostAction, WorkerSupervisor};
+use shell::{typed_text_outlives_its_worker, Editor, Shell};
+use support::drawn_base_pack;
 
 struct Shara2e7Harness {
     dispatcher: Dispatcher<Shara2e7Session>,
@@ -44,7 +52,7 @@ impl Shara2e7Harness {
             .0,
             Reply::Ready(_)
         ));
-        let pack = base_pack();
+        let pack = drawn_base_pack();
         assert_eq!(
             h.send(Request::Install(pack.key), Some(&pack.compressed)).0,
             Reply::Installed(pack.key.id)
@@ -74,6 +82,24 @@ impl Shara2e7Harness {
             .expect("decode reply")
             .body;
         (reply, out.payload)
+    }
+
+    /// Gives a picture back. The worker sends no answer to that.
+    fn release(&mut self, lease: u32) {
+        self.request += 1;
+        let header = Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: 1,
+            request: self.request,
+            rev: self.dispatcher.rev(),
+            view: 1,
+            body: Request::Release(lease),
+        }
+        .encode()
+        .expect("encode release");
+        assert!(self.dispatcher.handle(&header, Inbound::None).is_none());
+        assert_eq!(self.dispatcher.live_leases(), 0);
     }
 
     fn apply(&mut self, id: u8, op: SceneOp) -> Reply {
@@ -635,4 +661,319 @@ fn large_deck_over_256k_notes_and_64k_single_slide_do_not_overflow_or_clip() {
     ));
     // Prior 40 KiB notes are still completely intact.
     assert_eq!(h_view.slide_detail(s0).notes, note_40k);
+}
+
+/// Replace `range` of `now` with `text`, as the shell does while the user types.
+fn typing(
+    place: TextPlace,
+    now: &str,
+    range: std::ops::Range<usize>,
+    text: &str,
+    join: TypeJoin,
+) -> SceneOp {
+    SceneOp::Type(TypedText {
+        place,
+        base: text_sum(now),
+        start: range.start as u32,
+        end: range.end as u32,
+        text: text.into(),
+        rtl: None,
+        join,
+        steps: 1,
+    })
+}
+
+fn slide_pixels(h: &mut Shara2e7Harness, slide: u64, thumbnail: bool) -> Vec<u8> {
+    let (reply, payload) = h.send(
+        Request::Scene(SceneRequest::RenderSlide {
+            slide,
+            long_edge: if thumbnail { 192 } else { 640 },
+            thumbnail,
+        }),
+        None,
+    );
+    let Reply::Frame(meta) = reply else {
+        panic!("expected slide frame, got {reply:?}");
+    };
+    h.release(meta.lease);
+    match payload {
+        Payload::Bytes(bytes) => bytes,
+        _ => panic!("expected pixels"),
+    }
+}
+
+fn text_style(h: &mut Shara2e7Harness, target: Option<SceneTarget>) -> Option<TextStyle> {
+    match h
+        .send(Request::Scene(SceneRequest::EditText(target)), None)
+        .0
+    {
+        Reply::Scene(SceneReply::TextStyle(style)) => style,
+        other => panic!("expected TextStyle, got {other:?}"),
+    }
+}
+
+/// A new deck with a box that reads "Plan": the deck, its slide and the box.
+fn deck_with_text() -> (Shara2e7Harness, u64, u64) {
+    let mut h = Shara2e7Harness::ready();
+    h.send(Request::New { rtl: false }, None);
+    let slide = h.inspect().slides[0].id;
+    let added = h.apply(
+        1,
+        SceneOp::AddSlideShape {
+            slide,
+            kind: SlideShapeKind::RoundRect,
+            bounds: SceneRect::new(120.0, 120.0, 400.0, 160.0).unwrap(),
+            text: "Plan".into(),
+            rtl: false,
+        },
+    );
+    assert!(matches!(added, Reply::Applied { .. }));
+    let shape = h.slide_detail(slide).shapes.last().unwrap().id;
+    (h, slide, shape)
+}
+
+fn shape_text(h: &mut Shara2e7Harness, slide: u64) -> String {
+    h.slide_detail(slide).shapes.last().unwrap().text.clone()
+}
+
+#[test]
+fn typing_on_a_slide_is_one_undo_step_and_refuses_a_stale_text() {
+    let (mut h, slide, shape) = deck_with_text();
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    for (id, op) in [
+        (2, typing(on, "Plan", 4..4, " A", TypeJoin::New)),
+        (3, typing(on, "Plan A", 6..6, "\nTwo", TypeJoin::Run)),
+        (4, typing(on, "Plan A\nTwo", 0..4, "Idea", TypeJoin::Step)),
+    ] {
+        assert!(matches!(h.apply(id, op), Reply::Applied { .. }));
+    }
+    assert_eq!(shape_text(&mut h, slide), "Idea A\nTwo");
+
+    // A change made to another text is refused, and changes nothing.
+    assert!(matches!(
+        h.apply(5, typing(on, "Plan", 0..4, "Lost", TypeJoin::Run)),
+        Reply::Failed {
+            code: WebErrorCode::Conflict,
+            ..
+        }
+    ));
+    assert_eq!(shape_text(&mut h, slide), "Idea A\nTwo");
+
+    assert!(matches!(h.apply(6, SceneOp::Undo), Reply::Applied { .. }));
+    assert_eq!(shape_text(&mut h, slide), "Plan", "one Undo, one visit");
+
+    // Notes are typed in the same way, and are a step of their own.
+    let notes = TextPlace::Notes(slide);
+    h.apply(7, typing(notes, "", 0..0, "Say", TypeJoin::New));
+    h.apply(8, typing(notes, "Say", 3..3, " hello", TypeJoin::Run));
+    assert_eq!(h.slide_detail(slide).notes, "Say hello");
+    h.apply(9, SceneOp::Undo);
+    assert_eq!(h.slide_detail(slide).notes, "");
+    assert_eq!(shape_text(&mut h, slide), "Plan");
+}
+
+#[test]
+fn the_slide_is_drawn_without_the_text_the_caret_is_in() {
+    let (mut h, slide, shape) = deck_with_text();
+    let whole = slide_pixels(&mut h, slide, false);
+    let small = slide_pixels(&mut h, slide, true);
+    let target = SceneTarget::Shape { slide, shape };
+
+    // The same slide with the text deleted: the text is in both pictures.
+    let wipe = typing(TextPlace::On(target), "Plan", 0..4, "", TypeJoin::New);
+    assert!(matches!(h.apply(2, wipe), Reply::Applied { .. }));
+    let bare = slide_pixels(&mut h, slide, false);
+    assert!(bare != whole, "the slide shows its text");
+    assert!(
+        slide_pixels(&mut h, slide, true) != small,
+        "so does its preview"
+    );
+    assert!(matches!(h.apply(3, SceneOp::Undo), Reply::Applied { .. }));
+    assert!(slide_pixels(&mut h, slide, false) == whole);
+
+    let style = text_style(&mut h, Some(target)).expect("a style");
+    assert_eq!(style.target, target);
+    assert_eq!(
+        style.bounds,
+        SceneRect::new(120.0, 120.0, 400.0, 160.0).unwrap()
+    );
+    assert!(style.size() > 0.0 && !style.rtl);
+    assert!(
+        slide_pixels(&mut h, slide, false) == bare,
+        "all of the text and nothing else is left out"
+    );
+    assert!(
+        slide_pixels(&mut h, slide, true) == small,
+        "previews keep it"
+    );
+    assert_eq!(shape_text(&mut h, slide), "Plan", "it is only not drawn");
+
+    assert_eq!(text_style(&mut h, None), None);
+    assert!(slide_pixels(&mut h, slide, false) == whole, "it is back");
+}
+
+#[test]
+fn the_worker_hands_over_only_the_fonts_it_draws_with() {
+    let (mut h, _, _) = deck_with_text();
+    let mut ask = |family| h.send(Request::Scene(SceneRequest::Face(family)), None);
+    for (family, file) in [
+        (FaceFamily::Carlito, support::drawn_latin_font()),
+        (FaceFamily::NotoNaskhArabic, support::drawn_arabic_font()),
+    ] {
+        let (reply, payload) = ask(family);
+        assert_eq!(
+            reply,
+            Reply::Bytes {
+                len: file.len() as u32
+            }
+        );
+        assert!(matches!(payload, Payload::Bytes(bytes) if bytes == file));
+    }
+    assert!(matches!(
+        ask(FaceFamily::Caladea).0,
+        Reply::Failed {
+            code: WebErrorCode::Unsupported,
+            ..
+        }
+    ));
+}
+
+impl Editor for Shara2e7EditorState {
+    fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        match news {
+            HostAction::SceneDeck(summary) => {
+                self.on_summary(summary);
+                if let Some(slide) = self.active_slide {
+                    out.extend(sup.scene_slide_detail(slide));
+                    out.extend(sup.scene_render_slide(slide, 320, false));
+                }
+            }
+            HostAction::SceneSlideDetail { rev, detail } => self.on_slide_detail(detail, rev),
+            HostAction::SceneTextStyle(None) => self.shape_text.close(),
+            HostAction::SceneTextStyle(style) => self.shape_text.style = style,
+            HostAction::EditRejected(code) | HostAction::SceneInspectFailed(code) => {
+                panic!("the deck refused: {code:?}")
+            }
+            HostAction::SceneSlideDetailFailed { code, .. } => panic!("no slide: {code:?}"),
+            _ => {}
+        }
+        out
+    }
+
+    fn restarted(&mut self, held: bool) {
+        assert!(!held, "typed text goes on by itself");
+        self.on_worker_restarted(0, held);
+    }
+
+    fn draft(&mut self) -> &mut TextDraft {
+        &mut self.shape_text
+    }
+
+    fn target(&self) -> Option<SceneTarget> {
+        self.text_target()
+    }
+
+    fn is_due(&self) -> bool {
+        self.text_is_due()
+    }
+
+    fn take(&mut self) -> Vec<SceneOp> {
+        self.take_text_edits()
+    }
+
+    fn left(&mut self, op: SceneOp) {
+        self.sent(op);
+    }
+
+    fn unsaved_kind(&self) -> &'static str {
+        self.unsaved()
+    }
+
+    fn in_document(&self) -> String {
+        self.selected_shape_summary()
+            .map(|shape| shape.text.clone())
+            .expect("a selected shape")
+    }
+}
+
+/// The deck of the browser tests, opened to view and then edited, as people do.
+#[test]
+fn text_typed_in_a_deck_outlives_its_worker() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures/notes.pptx");
+    let bytes: std::rc::Rc<[u8]> = std::fs::read(path).expect("the fixture").into();
+    typed_text_outlives_its_worker(|| {
+        let source = DocSource::Bytes {
+            format: LocalFormat::Pptx,
+            bytes: bytes.clone(),
+        };
+        let mut shell = Shell::<Shara2e7Session, _>::open(
+            WebEngine::Shara2e7,
+            Shara2e7EditorState::default(),
+            source,
+        );
+        shell.edit(SceneOp::BeginDeckEdit);
+        assert!(shell.editor.is_editing_mode());
+        let detail = shell.editor.active_slide_detail().expect("the slide");
+        let first = detail.shapes[0].id;
+        shell.editor.select_shape(Some(first));
+        shell.enter_text();
+        shell
+    });
+}
+
+/// The log joins the edits of a visit. A worker that is given the joined edit ends in the
+/// same state as the one that saw every letter, and Undo and Redo do the same there.
+#[test]
+fn a_visit_joined_in_the_log_replays_to_the_same_deck() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let (mut each, slide, shape) = deck_with_text();
+    let (mut joined, ..) = deck_with_text();
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    for (place, start, first) in [(on, "Plan", 10), (TextPlace::Notes(slide), "", 40)] {
+        let end = start.len();
+        let mut now = start.to_owned();
+        let mut visit: Option<TypedText> = None;
+        let mut last = [0; 32];
+        // Two paragraphs, a letter taken back, and a word put before what was typed.
+        for (i, (range, text)) in [
+            (end..end, "one"),
+            (end + 3..end + 3, "\ntwo"),
+            (end + 6..end + 7, ""),
+            (end..end, "a\nb "),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let join = if i == 0 { TypeJoin::New } else { TypeJoin::Run };
+            let op = typing(place, &now, range, text, join);
+            let SceneOp::Type(edit) = &op else {
+                unreachable!()
+            };
+            now = edit.apply(&now).unwrap();
+            visit = Some(match visit {
+                Some(visit) => visit.then(edit).expect("one run"),
+                None => edit.clone(),
+            });
+            last = fingerprint(each.apply(first + i as u8, op.clone()));
+        }
+        let visit = SceneOp::Type(visit.unwrap());
+        assert_eq!(fingerprint(joined.apply(first, visit)), last);
+        assert_eq!(joined.dispatcher.rev(), each.dispatcher.rev());
+        for (id, op) in [(first + 20, SceneOp::Undo), (first + 21, SceneOp::Redo)] {
+            let undone = matches!(op, SceneOp::Undo);
+            let state = fingerprint(each.apply(id, op.clone()));
+            assert_eq!(fingerprint(joined.apply(id, op)), state);
+            let detail = joined.slide_detail(slide);
+            let text = match place {
+                TextPlace::Notes(_) => detail.notes,
+                TextPlace::On(_) => detail.shapes.last().unwrap().text.clone(),
+            };
+            assert_eq!(text, if undone { start } else { now.as_str() });
+        }
+    }
 }

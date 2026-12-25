@@ -20,12 +20,13 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::scene::{
     DeckSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, SceneRect, SceneReply,
     SceneTarget, SlideDetail, SlideLayout, SlideShapeKind, SlideShapeSummary, SlideSummary,
-    MAX_DECK_SLIDES, MAX_SCENE_NAME_BYTES, MAX_SLIDE_LONG_EDGE, MAX_SLIDE_NOTES_BYTES,
-    MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
+    TextPlace, TextSide, TextStyle, TypeJoin, MAX_DECK_SLIDES, MAX_SCENE_NAME_BYTES,
+    MAX_SLIDE_LONG_EDGE, MAX_SLIDE_NOTES_BYTES, MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use shara2e7_core::edit::{
-    DeckSession, ElementKind, ShapeKind, SlideAspect, SlideLayoutKind, TextParagraph,
+    DeckSession, ElementKind, ShapeKind, SlideAspect, SlideLayoutKind, TextAlign, TextParagraph,
+    TextRun,
 };
 use shara2e7_core::write::write_pptx_bytes;
 use shara2e7_core::{Box2, Deck};
@@ -35,6 +36,10 @@ use std::sync::Arc;
 
 const DEFAULT_THUMB_EDGE: u32 = 192;
 const IMPORT_RASTER_EDGE: u32 = 1280;
+/// Free space the engine keeps around the text of a shape, in slide pixels.
+const TEXT_INSET: (f32, f32) = (9.6, 4.8);
+/// Points of the size a new text gets.
+const NEW_TEXT_PT: f32 = 20.0;
 
 enum Shara2e7Doc {
     Viewing {
@@ -58,6 +63,10 @@ pub struct Shara2e7Session {
     dirty: bool,
     truncated: bool,
     registered_epoch: u32,
+    /// The text the last edit typed, while its undo step can still take more typing.
+    typing: Option<Typing>,
+    /// The text the shell shows itself, because the caret is in it.
+    text_open: Option<SceneTarget>,
     clock: fn() -> u64,
     cancel: Arc<AtomicBool>,
 }
@@ -157,6 +166,46 @@ fn paragraphs_plain_text(paragraphs: &[TextParagraph]) -> String {
     out
 }
 
+/// The paragraphs of shape `shape` on slide `idx`.
+fn shape_paragraphs(session: &DeckSession, idx: usize, shape: u64) -> Option<&[TextParagraph]> {
+    match &session.slide(idx)?.element(shape)?.kind {
+        ElementKind::Shape { paragraphs, .. } => Some(paragraphs),
+        _ => None,
+    }
+}
+
+/// `now` with its text typed into `text`. Every letter that stays keeps its style, and
+/// every paragraph its alignment. A new direction turns the alignment with it.
+fn retype(
+    now: &[TextParagraph],
+    text: &str,
+    rtl: Option<bool>,
+) -> Result<Vec<TextParagraph>, WebErrorCode> {
+    let mut style: Option<TextRun> = now.iter().find_map(|p| p.runs.first()).cloned();
+    let size = style.as_ref().map_or(NEW_TEXT_PT, |run| run.font_size);
+    let base = rtl.unwrap_or_else(|| now.first().map_or_else(|| text_is_rtl(text), |p| p.rtl));
+    let mut next =
+        TextParagraph::reconcile(now, text, size, base).map_err(|e| map_shara2e7_err(&e))?;
+    for p in &mut next {
+        if rtl.is_some_and(|rtl| rtl != p.rtl) {
+            p.rtl = !p.rtl;
+            p.align = match p.align {
+                TextAlign::Left => TextAlign::Right,
+                TextAlign::Right => TextAlign::Left,
+                other => other,
+            };
+        }
+        // A line without letters keeps the style its first letter will have.
+        if let Some(run) = p.runs.last() {
+            style = Some(run.clone());
+        } else if let Some(mut run) = style.clone() {
+            run.text.clear();
+            p.runs.push(run);
+        }
+    }
+    Ok(next)
+}
+
 fn rotate_point(pt: (f32, f32), center: (f32, f32), deg: f32) -> (f32, f32) {
     let rad = deg.to_radians();
     let (s, c) = rad.sin_cos();
@@ -195,6 +244,16 @@ fn letterbox_pixmap(src: &[u8], sw: u32, sh: u32, dst_w: u32, dst_h: u32) -> Vec
     out
 }
 
+/// The text the last edit typed.
+struct Typing {
+    place: TextPlace,
+    /// It has an undo step, which more typing goes into.
+    step: bool,
+    /// The paragraphs before this run of typing, and the direction it gave them.
+    before: Vec<TextParagraph>,
+    rtl: Option<bool>,
+}
+
 impl Default for Shara2e7Session {
     fn default() -> Self {
         Self::new(no_clock)
@@ -213,6 +272,8 @@ impl Shara2e7Session {
             dirty: false,
             truncated: false,
             registered_epoch: 0,
+            typing: None,
+            text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -283,449 +344,28 @@ impl Shara2e7Session {
         sha256(&buf)
     }
 
-    fn slide_index_by_id(&self, slide_id: u64) -> Option<usize> {
-        match self.doc.as_ref()? {
-            Shara2e7Doc::Viewing { slide_ids, .. } => {
-                slide_ids.iter().position(|&id| id == slide_id)
-            }
-            Shara2e7Doc::Editing { session, .. } => {
-                session.slides().iter().position(|s| s.id == slide_id)
-            }
-        }
-    }
-
-    fn meta(&self) -> Result<Meta, WebErrorCode> {
-        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
-        let (blocks, editable, rtl) = match doc {
-            Shara2e7Doc::Viewing { deck, .. } => {
-                let rtl = deck
-                    .slide(0)
-                    .is_some_and(|s| s.paragraphs.iter().any(|p| text_is_rtl(&p.text)));
-                (
-                    deck.len().min(u32::MAX as usize) as u32,
-                    !self.truncated,
-                    rtl,
-                )
-            }
-            Shara2e7Doc::Editing { session, .. } => {
-                let rtl = session.slide(0).is_some_and(|s| {
-                    s.elements.iter().any(|el| match &el.kind {
-                        ElementKind::Shape { paragraphs, .. } => paragraphs
-                            .iter()
-                            .any(|p| p.rtl || text_is_rtl(&p.plain_text())),
-                        _ => false,
-                    })
-                });
-                (
-                    session.slide_count().min(u32::MAX as usize) as u32,
-                    true,
-                    rtl,
-                )
-            }
-        };
-        Ok(Meta {
-            format: self.format,
-            blocks,
-            editable,
-            rtl,
-            fingerprint: self.fingerprint(),
-        })
-    }
-
-    fn summary(&self) -> Result<DeckSummary, WebErrorCode> {
-        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
-        match doc {
-            Shara2e7Doc::Viewing { deck, slide_ids } => {
-                let (w, h) = deck
-                    .slide(0)
-                    .map_or((960.0, 540.0), |s| (s.page.width, s.page.height));
-                let mut slides = Vec::new();
-                for (idx, &id) in slide_ids.iter().take(MAX_DECK_SLIDES).enumerate() {
-                    let s = deck.slide(idx);
-                    let title = s
-                        .as_ref()
-                        .and_then(|sl| sl.paragraphs.first().map(|p| p.text.as_str()))
-                        .unwrap_or("");
-                    let has_notes = s.as_ref().is_some_and(|sl| !sl.notes.is_empty());
-                    slides.push(SlideSummary {
-                        id,
-                        index: idx as u32,
-                        hidden: deck.is_hidden(idx),
-                        title: clip_utf8(title, MAX_SCENE_NAME_BYTES),
-                        rtl: text_is_rtl(title),
-                        has_notes,
-                        shape_count: 0,
-                    });
-                }
-                Ok(DeckSummary {
-                    rev: self.rev,
-                    format: self.format,
-                    editing: false,
-                    flattened: false,
-                    truncated: self.truncated || deck.any_truncated(),
-                    simplified_conversion: self.format == LocalFormat::Odp,
-                    can_undo: false,
-                    can_redo: false,
-                    dirty: false,
-                    width_bits: w.max(1.0).to_bits(),
-                    height_bits: h.max(1.0).to_bits(),
-                    slides,
-                })
-            }
-            Shara2e7Doc::Editing { session, flattened } => {
-                let mut slides = Vec::new();
-                for (idx, slide) in session.slides().iter().take(MAX_DECK_SLIDES).enumerate() {
-                    let mut title = String::new();
-                    let mut slide_rtl = false;
-                    for el in &slide.elements {
-                        if let ElementKind::Shape { paragraphs, .. } = &el.kind {
-                            let txt = paragraphs_plain_text(paragraphs);
-                            if !txt.trim().is_empty() {
-                                title = clip_utf8(
-                                    txt.lines().next().unwrap_or(""),
-                                    MAX_SCENE_NAME_BYTES,
-                                );
-                                slide_rtl = paragraphs
-                                    .first()
-                                    .map_or_else(|| text_is_rtl(&txt), |p| p.rtl);
-                                break;
-                            }
-                        }
-                    }
-                    slides.push(SlideSummary {
-                        id: slide.id,
-                        index: idx as u32,
-                        hidden: slide.hidden,
-                        title,
-                        rtl: slide_rtl,
-                        has_notes: !slide.notes.is_empty(),
-                        shape_count: slide.elements.len().min(u32::MAX as usize) as u32,
-                    });
-                }
-                Ok(DeckSummary {
-                    rev: self.rev,
-                    format: self.format,
-                    editing: true,
-                    flattened: *flattened,
-                    truncated: self.truncated,
-                    simplified_conversion: *flattened || self.format == LocalFormat::Odp,
-                    can_undo: session.can_undo(),
-                    can_redo: session.can_redo(),
-                    dirty: self.dirty,
-                    width_bits: session.width().max(1.0).to_bits(),
-                    height_bits: session.height().max(1.0).to_bits(),
-                    slides,
-                })
+    /// Let the engine draw with `fonts`. A slide laid out before they were there has no
+    /// letters and counts as incomplete, which would keep the deck from being edited, so
+    /// it is laid out again.
+    fn use_fonts(&mut self, fonts: &FontStore) {
+        let before = self.registered_epoch;
+        register_fonts(fonts, &mut self.registered_epoch);
+        if before != self.registered_epoch {
+            if let Some(Shara2e7Doc::Viewing { deck, .. }) = &self.doc {
+                deck.reset_font_cache();
             }
         }
     }
 
-    fn slide_detail(&self, slide_id: u64) -> Result<SlideDetail, WebErrorCode> {
-        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
-        match doc {
-            Shara2e7Doc::Viewing { deck, slide_ids } => {
-                let idx = slide_ids
-                    .iter()
-                    .position(|&id| id == slide_id)
-                    .ok_or(WebErrorCode::Conflict)?;
-                let sl = deck.slide(idx).ok_or(WebErrorCode::Conflict)?;
-                let title = sl.paragraphs.first().map(|p| p.text.as_str()).unwrap_or("");
-                if sl.notes.len() > MAX_SLIDE_NOTES_BYTES {
-                    return Err(WebErrorCode::Limit);
-                }
-                Ok(SlideDetail {
-                    id: slide_id,
-                    index: idx as u32,
-                    hidden: deck.is_hidden(idx),
-                    title: clip_utf8(title, MAX_SCENE_NAME_BYTES),
-                    rtl: text_is_rtl(title),
-                    notes: sl.notes.clone(),
-                    shapes: Vec::new(),
-                })
-            }
-            Shara2e7Doc::Editing { session, .. } => {
-                let idx = session
-                    .slides()
-                    .iter()
-                    .position(|s| s.id == slide_id)
-                    .ok_or(WebErrorCode::Conflict)?;
-                let slide = &session.slides()[idx];
-                if slide.notes.len() > MAX_SLIDE_NOTES_BYTES {
-                    return Err(WebErrorCode::Limit);
-                }
-                let mut title = String::new();
-                let mut slide_rtl = false;
-                let mut shapes = Vec::new();
-                for el in slide.elements.iter().take(MAX_SUMMARY_SHAPES) {
-                    let (text, rtl, editable) = match &el.kind {
-                        ElementKind::Shape { paragraphs, .. } => {
-                            let txt = paragraphs_plain_text(paragraphs);
-                            if txt.len() > MAX_SLIDE_TEXT_BYTES {
-                                return Err(WebErrorCode::Limit);
-                            }
-                            let is_rtl = paragraphs
-                                .first()
-                                .map_or_else(|| text_is_rtl(&txt), |p| p.rtl);
-                            if title.is_empty() && !txt.trim().is_empty() {
-                                title = clip_utf8(
-                                    txt.lines().next().unwrap_or(""),
-                                    MAX_SCENE_NAME_BYTES,
-                                );
-                                slide_rtl = is_rtl;
-                            }
-                            (txt, is_rtl, true)
-                        }
-                        ElementKind::Image { alt, .. } => {
-                            (clip_utf8(alt, MAX_SCENE_NAME_BYTES), false, false)
-                        }
-                        ElementKind::Table { rtl, .. } => (String::new(), *rtl, false),
-                    };
-                    shapes.push(SlideShapeSummary {
-                        id: el.id,
-                        bounds: SceneRect::new(el.bounds.x, el.bounds.y, el.bounds.w, el.bounds.h)?,
-                        angle: SceneAngle::new(el.rotation_deg)?,
-                        text,
-                        rtl,
-                        editable,
-                    });
-                }
-                Ok(SlideDetail {
-                    id: slide.id,
-                    index: idx as u32,
-                    hidden: slide.hidden,
-                    title,
-                    rtl: slide_rtl,
-                    notes: slide.notes.clone(),
-                    shapes,
-                })
-            }
-        }
-    }
-
-    fn render_slide_pixmap(
+    /// Apply `op`. `typing` is what the edit before it typed.
+    fn edit(
         &mut self,
-        slide_id: u64,
-        long_edge: u32,
-        is_thumb: bool,
+        op: &Op,
         fonts: &FontStore,
-    ) -> Result<shara2e7_render::Pixmap, WebErrorCode> {
-        let prev_epoch = self.registered_epoch;
-        register_fonts(fonts, &mut self.registered_epoch);
-        let font_changed = prev_epoch != self.registered_epoch;
-
-        let idx = self
-            .slide_index_by_id(slide_id)
-            .ok_or(WebErrorCode::Conflict)?;
-        let edge = long_edge.clamp(16, MAX_SLIDE_LONG_EDGE);
-        let cancel = Arc::clone(&self.cancel);
-
-        match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
-            Shara2e7Doc::Viewing { deck, .. } => {
-                if font_changed {
-                    deck.reset_font_cache();
-                }
-                let slide = deck.slide(idx).ok_or(WebErrorCode::Conflict)?;
-                if slide.truncated {
-                    self.truncated = true;
-                }
-                if is_thumb && edge <= DEFAULT_THUMB_EDGE {
-                    thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
-                } else {
-                    render_cancellable(&slide, edge, &move || cancel.load(Ordering::Relaxed))
-                        .map_err(|e| map_shara2e7_err(&e))
-                }
-            }
-            Shara2e7Doc::Editing { session, .. } => {
-                let single = session
-                    .single_slide(idx)
-                    .map_err(|e| map_shara2e7_err(&e))?;
-                let deck = single.to_deck().map_err(|e| map_shara2e7_err(&e))?;
-                let slide = deck.slide(0).ok_or(WebErrorCode::Conflict)?;
-                if is_thumb && edge <= DEFAULT_THUMB_EDGE {
-                    thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
-                } else {
-                    render_cancellable(&slide, edge, &move || cancel.load(Ordering::Relaxed))
-                        .map_err(|e| map_shara2e7_err(&e))
-                }
-            }
-        }
-    }
-
-    fn build_semantic_patch(&self, window: Window) -> Result<Patch, WebErrorCode> {
-        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
-        let fp = self.fingerprint();
-        let start = window.start as usize;
-        let len = (window.len as usize).min(MAX_PATCH_NODES);
-        let mut nodes = Vec::new();
-        // Project only visible slide titles/shapes — NEVER private speaker notes!
-        match doc {
-            Shara2e7Doc::Viewing { deck, slide_ids } => {
-                for (idx, &id) in slide_ids.iter().enumerate() {
-                    let text = deck
-                        .slide(idx)
-                        .map(|s| {
-                            s.paragraphs
-                                .iter()
-                                .map(|p| p.text.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        })
-                        .unwrap_or_default();
-                    nodes.push(Node {
-                        id,
-                        role: Role::Slide,
-                        rtl: text_is_rtl(&text),
-                        text: clip_utf8(&text, MAX_NODE_TEXT_BYTES),
-                    });
-                }
-            }
-            Shara2e7Doc::Editing { session, .. } => {
-                for slide in session.slides() {
-                    let mut parts = Vec::new();
-                    let mut rtl = false;
-                    for el in &slide.elements {
-                        if let ElementKind::Shape { paragraphs, .. } = &el.kind {
-                            let t = paragraphs_plain_text(paragraphs);
-                            if !t.trim().is_empty() {
-                                if parts.is_empty() {
-                                    rtl = paragraphs
-                                        .first()
-                                        .map_or_else(|| text_is_rtl(&t), |p| p.rtl);
-                                }
-                                parts.push(t);
-                            }
-                        }
-                    }
-                    let text = parts.join("\n");
-                    nodes.push(Node {
-                        id: slide.id,
-                        role: Role::Slide,
-                        rtl,
-                        text: clip_utf8(&text, MAX_NODE_TEXT_BYTES),
-                    });
-                }
-            }
-        }
-        let total = nodes.len();
-        let upserts: Vec<Node> = nodes.into_iter().skip(start).take(len).collect();
-        let status = if start.saturating_add(len) < total || self.truncated {
-            PatchStatus::Partial
-        } else {
-            PatchStatus::Complete
-        };
-        Ok(Patch {
-            rev: self.rev,
-            view: 0,
-            fingerprint: fp,
-            upserts,
-            removed: Vec::new(),
-            focus: Some(self.active_slide),
-            status,
-        })
-    }
-}
-
-impl EngineSession for Shara2e7Session {
-    fn set_clock(&mut self, clock: fn() -> u64) {
-        self.clock = clock;
-    }
-
-    fn cancel_work(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
-    }
-
-    fn reset_cancel(&mut self) {
-        self.cancel.store(false, Ordering::SeqCst);
-    }
-
-    fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
+        typing: Option<&Typing>,
+    ) -> Result<Patch, WebErrorCode> {
         let started = (self.clock)();
-        self.cancel.store(false, Ordering::SeqCst);
-        if format.engine() != WebEngine::Shara2e7 {
-            return Err(WebErrorCode::Unsupported);
-        }
-        if bytes.len() > WebEngine::Shara2e7.max_file_bytes() as usize {
-            return Err(WebErrorCode::Limit);
-        }
-
-        self.format = format;
-        self.original_bytes = bytes.to_vec();
-        self.source_digest = sha256(bytes);
-        self.rev = 0;
-        self.dirty = false;
-        self.truncated = false;
-
-        match shara2e7_core::open(bytes) {
-            Ok(deck) => {
-                let truncated = deck.any_truncated();
-                let slide_ids: Vec<u64> = (1..=deck.len() as u64).collect();
-                self.active_slide = slide_ids.first().copied().unwrap_or(0);
-                self.truncated = truncated;
-                self.doc = Some(Shara2e7Doc::Viewing { deck, slide_ids });
-                tracing::info!(
-                    name: "scene.open",
-                    engine = WebEngine::Shara2e7.as_str(),
-                    action = "open",
-                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
-                    fallback_reason = if truncated {
-                        SceneFallbackReason::PartialRender.as_str()
-                    } else {
-                        SceneFallbackReason::None.as_str()
-                    },
-                    outcome = "ok",
-                    "presentation opened"
-                );
-                self.meta()
-            }
-            Err(err) => {
-                let code = map_shara2e7_err(&err);
-                self.doc = None;
-                tracing::warn!(
-                    name: "scene.open",
-                    engine = WebEngine::Shara2e7.as_str(),
-                    action = "open",
-                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
-                    outcome = "failed",
-                    code = code.as_str(),
-                    "presentation open failed"
-                );
-                Err(code)
-            }
-        }
-    }
-
-    fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
-        let started = (self.clock)();
-        self.cancel.store(false, Ordering::SeqCst);
-        let session =
-            DeckSession::new_with_layout(SlideAspect::Widescreen16x9, SlideLayoutKind::Title, rtl)
-                .map_err(|e| map_shara2e7_err(&e))?;
-        self.format = LocalFormat::Pptx;
-        self.original_bytes.clear();
-        self.source_digest = [0; 32];
-        self.active_slide = session.slide(0).map_or(0, |s| s.id);
-        self.rev = 0;
-        self.dirty = false;
-        self.truncated = false;
-        self.doc = Some(Shara2e7Doc::Editing {
-            session,
-            flattened: false,
-        });
-        tracing::info!(
-            name: "scene.open",
-            engine = WebEngine::Shara2e7.as_str(),
-            action = "new",
-            duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
-            fallback_reason = SceneFallbackReason::None.as_str(),
-            outcome = "ok",
-            "blank presentation created"
-        );
-        self.meta()
-    }
-
-    fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
-        let started = (self.clock)();
-        register_fonts(fonts, &mut self.registered_epoch);
+        self.use_fonts(fonts);
 
         // Handle explicit transition from Viewing to Editing (`BeginDeckEdit`).
         if let Command::SceneOp(SceneOp::BeginDeckEdit) = &op.command {
@@ -971,6 +611,65 @@ impl EngineSession for Shara2e7Session {
                             .map_err(|e| map_shara2e7_err(&e))?;
                         Some(*shape)
                     }
+                    SceneOp::Type(edit) => {
+                        // Typing goes on in the undo step it started: that step is taken
+                        // back first, so one Undo later brings the old text back whole.
+                        let typing = typing
+                            .filter(|now| edit.join != TypeJoin::New && now.place == edit.place);
+                        let joins = typing.is_some_and(|now| now.step);
+                        let mut run = Typing {
+                            place: edit.place,
+                            step: false,
+                            before: Vec::new(),
+                            rtl: edit.rtl,
+                        };
+                        let (step, id) = match edit.place {
+                            TextPlace::On(SceneTarget::Shape { slide, shape }) => {
+                                let idx = resolve_slide(session, slide)?;
+                                let now = shape_paragraphs(session, idx, shape)
+                                    .ok_or(WebErrorCode::Conflict)?;
+                                let text = edit.apply(&paragraphs_plain_text(now))?;
+                                // A run is always written into the text before it, so
+                                // that it ends the same however many edits it took.
+                                match typing.filter(|_| edit.join == TypeJoin::Run) {
+                                    Some(on) => {
+                                        run.before.clone_from(&on.before);
+                                        run.rtl = edit.rtl.or(on.rtl);
+                                    }
+                                    None => run.before = now.to_vec(),
+                                }
+                                let next = retype(&run.before, &text, run.rtl)?;
+                                let undone = joins && session.undo();
+                                let step = shape_paragraphs(session, idx, shape)
+                                    .is_none_or(|old| old != next.as_slice());
+                                if step {
+                                    if let Err(e) = session.set_shape_paragraphs(idx, shape, next) {
+                                        if undone {
+                                            session.redo();
+                                        }
+                                        return Err(map_shara2e7_err(&e));
+                                    }
+                                }
+                                (step, shape)
+                            }
+                            TextPlace::Notes(slide) => {
+                                let idx = resolve_slide(session, slide)?;
+                                let next = edit.apply(&session.slides()[idx].notes)?;
+                                let undone = joins && session.undo();
+                                let step = session.slides()[idx].notes != next;
+                                if let Err(e) = session.set_slide_notes(idx, next) {
+                                    if undone {
+                                        session.redo();
+                                    }
+                                    return Err(map_shara2e7_err(&e));
+                                }
+                                (step, slide)
+                            }
+                            TextPlace::On(_) => return Err(WebErrorCode::Unsupported),
+                        };
+                        self.typing = Some(Typing { step, ..run });
+                        Some(id)
+                    }
                     SceneOp::DeleteTarget {
                         target: SceneTarget::Shape { slide, shape },
                     } => {
@@ -1030,7 +729,10 @@ impl EngineSession for Shara2e7Session {
             _ => return Err(WebErrorCode::Unsupported),
         };
 
-        self.rev = self.rev.saturating_add(1);
+        self.rev = self.rev.saturating_add(match &op.command {
+            Command::SceneOp(op) => op.steps(),
+            _ => 1,
+        });
         self.dirty = match &self.doc {
             Some(Shara2e7Doc::Editing { session, .. }) => session.is_dirty(),
             _ => false,
@@ -1049,6 +751,457 @@ impl EngineSession for Shara2e7Session {
         })?;
         patch.focus = focus_id;
         Ok(patch)
+    }
+
+    fn slide_index_by_id(&self, slide_id: u64) -> Option<usize> {
+        match self.doc.as_ref()? {
+            Shara2e7Doc::Viewing { slide_ids, .. } => {
+                slide_ids.iter().position(|&id| id == slide_id)
+            }
+            Shara2e7Doc::Editing { session, .. } => {
+                session.slides().iter().position(|s| s.id == slide_id)
+            }
+        }
+    }
+
+    fn meta(&self) -> Result<Meta, WebErrorCode> {
+        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let (blocks, editable, rtl) = match doc {
+            Shara2e7Doc::Viewing { deck, .. } => {
+                let rtl = deck
+                    .slide(0)
+                    .is_some_and(|s| s.paragraphs.iter().any(|p| text_is_rtl(&p.text)));
+                (
+                    deck.len().min(u32::MAX as usize) as u32,
+                    !self.truncated,
+                    rtl,
+                )
+            }
+            Shara2e7Doc::Editing { session, .. } => {
+                let rtl = session.slide(0).is_some_and(|s| {
+                    s.elements.iter().any(|el| match &el.kind {
+                        ElementKind::Shape { paragraphs, .. } => paragraphs
+                            .iter()
+                            .any(|p| p.rtl || text_is_rtl(&p.plain_text())),
+                        _ => false,
+                    })
+                });
+                (
+                    session.slide_count().min(u32::MAX as usize) as u32,
+                    true,
+                    rtl,
+                )
+            }
+        };
+        Ok(Meta {
+            format: self.format,
+            blocks,
+            editable,
+            rtl,
+            fingerprint: self.fingerprint(),
+        })
+    }
+
+    fn summary(&self) -> Result<DeckSummary, WebErrorCode> {
+        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
+        match doc {
+            Shara2e7Doc::Viewing { deck, slide_ids } => {
+                let (w, h) = deck
+                    .slide(0)
+                    .map_or((960.0, 540.0), |s| (s.page.width, s.page.height));
+                let mut slides = Vec::new();
+                for (idx, &id) in slide_ids.iter().take(MAX_DECK_SLIDES).enumerate() {
+                    let s = deck.slide(idx);
+                    let title = s
+                        .as_ref()
+                        .and_then(|sl| sl.paragraphs.first().map(|p| p.text.as_str()))
+                        .unwrap_or("");
+                    let has_notes = s.as_ref().is_some_and(|sl| !sl.notes.is_empty());
+                    slides.push(SlideSummary {
+                        id,
+                        index: idx as u32,
+                        hidden: deck.is_hidden(idx),
+                        title: clip_utf8(title, MAX_SCENE_NAME_BYTES),
+                        rtl: text_is_rtl(title),
+                        has_notes,
+                        shape_count: 0,
+                    });
+                }
+                Ok(DeckSummary {
+                    rev: self.rev,
+                    format: self.format,
+                    editing: false,
+                    flattened: false,
+                    truncated: self.truncated || deck.any_truncated(),
+                    simplified_conversion: self.format == LocalFormat::Odp,
+                    can_undo: false,
+                    can_redo: false,
+                    dirty: false,
+                    width_bits: w.max(1.0).to_bits(),
+                    height_bits: h.max(1.0).to_bits(),
+                    slides,
+                })
+            }
+            Shara2e7Doc::Editing { session, flattened } => {
+                let mut slides = Vec::new();
+                for (idx, slide) in session.slides().iter().take(MAX_DECK_SLIDES).enumerate() {
+                    let mut title = String::new();
+                    let mut slide_rtl = false;
+                    for el in &slide.elements {
+                        if let ElementKind::Shape { paragraphs, .. } = &el.kind {
+                            let txt = paragraphs_plain_text(paragraphs);
+                            if !txt.trim().is_empty() {
+                                title = clip_utf8(
+                                    txt.lines().next().unwrap_or(""),
+                                    MAX_SCENE_NAME_BYTES,
+                                );
+                                slide_rtl = paragraphs
+                                    .first()
+                                    .map_or_else(|| text_is_rtl(&txt), |p| p.rtl);
+                                break;
+                            }
+                        }
+                    }
+                    slides.push(SlideSummary {
+                        id: slide.id,
+                        index: idx as u32,
+                        hidden: slide.hidden,
+                        title,
+                        rtl: slide_rtl,
+                        has_notes: !slide.notes.is_empty(),
+                        shape_count: slide.elements.len().min(u32::MAX as usize) as u32,
+                    });
+                }
+                Ok(DeckSummary {
+                    rev: self.rev,
+                    format: self.format,
+                    editing: true,
+                    flattened: *flattened,
+                    truncated: self.truncated,
+                    simplified_conversion: *flattened || self.format == LocalFormat::Odp,
+                    can_undo: session.can_undo(),
+                    can_redo: session.can_redo(),
+                    dirty: self.dirty,
+                    width_bits: session.width().max(1.0).to_bits(),
+                    height_bits: session.height().max(1.0).to_bits(),
+                    slides,
+                })
+            }
+        }
+    }
+
+    fn slide_detail(&self, slide_id: u64) -> Result<SlideDetail, WebErrorCode> {
+        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
+        match doc {
+            Shara2e7Doc::Viewing { deck, slide_ids } => {
+                let idx = slide_ids
+                    .iter()
+                    .position(|&id| id == slide_id)
+                    .ok_or(WebErrorCode::Conflict)?;
+                let sl = deck.slide(idx).ok_or(WebErrorCode::Conflict)?;
+                let title = sl.paragraphs.first().map(|p| p.text.as_str()).unwrap_or("");
+                if sl.notes.len() > MAX_SLIDE_NOTES_BYTES {
+                    return Err(WebErrorCode::Limit);
+                }
+                Ok(SlideDetail {
+                    id: slide_id,
+                    index: idx as u32,
+                    hidden: deck.is_hidden(idx),
+                    title: clip_utf8(title, MAX_SCENE_NAME_BYTES),
+                    rtl: text_is_rtl(title),
+                    notes: sl.notes.clone(),
+                    shapes: Vec::new(),
+                })
+            }
+            Shara2e7Doc::Editing { session, .. } => {
+                let idx = session
+                    .slides()
+                    .iter()
+                    .position(|s| s.id == slide_id)
+                    .ok_or(WebErrorCode::Conflict)?;
+                let slide = &session.slides()[idx];
+                if slide.notes.len() > MAX_SLIDE_NOTES_BYTES {
+                    return Err(WebErrorCode::Limit);
+                }
+                let mut title = String::new();
+                let mut slide_rtl = false;
+                let mut shapes = Vec::new();
+                for el in slide.elements.iter().take(MAX_SUMMARY_SHAPES) {
+                    let (text, rtl, editable) = match &el.kind {
+                        ElementKind::Shape { paragraphs, .. } => {
+                            let txt = paragraphs_plain_text(paragraphs);
+                            if txt.len() > MAX_SLIDE_TEXT_BYTES {
+                                return Err(WebErrorCode::Limit);
+                            }
+                            let is_rtl = paragraphs
+                                .first()
+                                .map_or_else(|| text_is_rtl(&txt), |p| p.rtl);
+                            if title.is_empty() && !txt.trim().is_empty() {
+                                title = clip_utf8(
+                                    txt.lines().next().unwrap_or(""),
+                                    MAX_SCENE_NAME_BYTES,
+                                );
+                                slide_rtl = is_rtl;
+                            }
+                            (txt, is_rtl, true)
+                        }
+                        ElementKind::Image { alt, .. } => {
+                            (clip_utf8(alt, MAX_SCENE_NAME_BYTES), false, false)
+                        }
+                        ElementKind::Table { rtl, .. } => (String::new(), *rtl, false),
+                    };
+                    shapes.push(SlideShapeSummary {
+                        id: el.id,
+                        bounds: SceneRect::new(el.bounds.x, el.bounds.y, el.bounds.w, el.bounds.h)?,
+                        angle: SceneAngle::new(el.rotation_deg)?,
+                        text,
+                        rtl,
+                        editable,
+                    });
+                }
+                Ok(SlideDetail {
+                    id: slide.id,
+                    index: idx as u32,
+                    hidden: slide.hidden,
+                    title,
+                    rtl: slide_rtl,
+                    notes: slide.notes.clone(),
+                    shapes,
+                })
+            }
+        }
+    }
+
+    fn render_slide_pixmap(
+        &mut self,
+        slide_id: u64,
+        long_edge: u32,
+        is_thumb: bool,
+        fonts: &FontStore,
+    ) -> Result<shara2e7_render::Pixmap, WebErrorCode> {
+        self.use_fonts(fonts);
+
+        let idx = self
+            .slide_index_by_id(slide_id)
+            .ok_or(WebErrorCode::Conflict)?;
+        let edge = long_edge.clamp(16, MAX_SLIDE_LONG_EDGE);
+        let cancel = Arc::clone(&self.cancel);
+
+        match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
+            Shara2e7Doc::Viewing { deck, .. } => {
+                let slide = deck.slide(idx).ok_or(WebErrorCode::Conflict)?;
+                if slide.truncated {
+                    self.truncated = true;
+                }
+                if is_thumb && edge <= DEFAULT_THUMB_EDGE {
+                    thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
+                } else {
+                    render_cancellable(&slide, edge, &move || cancel.load(Ordering::Relaxed))
+                        .map_err(|e| map_shara2e7_err(&e))
+                }
+            }
+            Shara2e7Doc::Editing { session, .. } => {
+                let mut single = session
+                    .single_slide(idx)
+                    .map_err(|e| map_shara2e7_err(&e))?;
+                if let Some(SceneTarget::Shape { slide, shape }) = self.text_open {
+                    if !is_thumb && slide == slide_id {
+                        // The shell shows this text. A shape that is gone has none.
+                        let _ = single.set_shape_paragraphs(0, shape, Vec::new());
+                    }
+                }
+                let deck = single.to_deck().map_err(|e| map_shara2e7_err(&e))?;
+                let slide = deck.slide(0).ok_or(WebErrorCode::Conflict)?;
+                if is_thumb && edge <= DEFAULT_THUMB_EDGE {
+                    thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
+                } else {
+                    render_cancellable(&slide, edge, &move || cancel.load(Ordering::Relaxed))
+                        .map_err(|e| map_shara2e7_err(&e))
+                }
+            }
+        }
+    }
+
+    fn build_semantic_patch(&self, window: Window) -> Result<Patch, WebErrorCode> {
+        let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let fp = self.fingerprint();
+        let start = window.start as usize;
+        let len = (window.len as usize).min(MAX_PATCH_NODES);
+        let mut nodes = Vec::new();
+        // Project only visible slide titles/shapes — NEVER private speaker notes!
+        match doc {
+            Shara2e7Doc::Viewing { deck, slide_ids } => {
+                for (idx, &id) in slide_ids.iter().enumerate() {
+                    let text = deck
+                        .slide(idx)
+                        .map(|s| {
+                            s.paragraphs
+                                .iter()
+                                .map(|p| p.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default();
+                    nodes.push(Node {
+                        id,
+                        role: Role::Slide,
+                        rtl: text_is_rtl(&text),
+                        text: clip_utf8(&text, MAX_NODE_TEXT_BYTES),
+                    });
+                }
+            }
+            Shara2e7Doc::Editing { session, .. } => {
+                for slide in session.slides() {
+                    let mut parts = Vec::new();
+                    let mut rtl = false;
+                    for el in &slide.elements {
+                        if let ElementKind::Shape { paragraphs, .. } = &el.kind {
+                            let t = paragraphs_plain_text(paragraphs);
+                            if !t.trim().is_empty() {
+                                if parts.is_empty() {
+                                    rtl = paragraphs
+                                        .first()
+                                        .map_or_else(|| text_is_rtl(&t), |p| p.rtl);
+                                }
+                                parts.push(t);
+                            }
+                        }
+                    }
+                    let text = parts.join("\n");
+                    nodes.push(Node {
+                        id: slide.id,
+                        role: Role::Slide,
+                        rtl,
+                        text: clip_utf8(&text, MAX_NODE_TEXT_BYTES),
+                    });
+                }
+            }
+        }
+        let total = nodes.len();
+        let upserts: Vec<Node> = nodes.into_iter().skip(start).take(len).collect();
+        let status = if start.saturating_add(len) < total || self.truncated {
+            PatchStatus::Partial
+        } else {
+            PatchStatus::Complete
+        };
+        Ok(Patch {
+            rev: self.rev,
+            view: 0,
+            fingerprint: fp,
+            upserts,
+            removed: Vec::new(),
+            focus: Some(self.active_slide),
+            status,
+        })
+    }
+}
+
+impl EngineSession for Shara2e7Session {
+    fn set_clock(&mut self, clock: fn() -> u64) {
+        self.clock = clock;
+    }
+
+    fn cancel_work(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    fn reset_cancel(&mut self) {
+        self.cancel.store(false, Ordering::SeqCst);
+    }
+
+    fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
+        let started = (self.clock)();
+        self.cancel.store(false, Ordering::SeqCst);
+        if format.engine() != WebEngine::Shara2e7 {
+            return Err(WebErrorCode::Unsupported);
+        }
+        if bytes.len() > WebEngine::Shara2e7.max_file_bytes() as usize {
+            return Err(WebErrorCode::Limit);
+        }
+
+        self.format = format;
+        self.original_bytes = bytes.to_vec();
+        self.source_digest = sha256(bytes);
+        self.rev = 0;
+        self.dirty = false;
+        self.truncated = false;
+
+        match shara2e7_core::open(bytes) {
+            Ok(deck) => {
+                let truncated = deck.any_truncated();
+                let slide_ids: Vec<u64> = (1..=deck.len() as u64).collect();
+                self.active_slide = slide_ids.first().copied().unwrap_or(0);
+                self.truncated = truncated;
+                self.doc = Some(Shara2e7Doc::Viewing { deck, slide_ids });
+                tracing::info!(
+                    name: "scene.open",
+                    engine = WebEngine::Shara2e7.as_str(),
+                    action = "open",
+                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+                    fallback_reason = if truncated {
+                        SceneFallbackReason::PartialRender.as_str()
+                    } else {
+                        SceneFallbackReason::None.as_str()
+                    },
+                    outcome = "ok",
+                    "presentation opened"
+                );
+                self.meta()
+            }
+            Err(err) => {
+                let code = map_shara2e7_err(&err);
+                self.doc = None;
+                tracing::warn!(
+                    name: "scene.open",
+                    engine = WebEngine::Shara2e7.as_str(),
+                    action = "open",
+                    duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+                    outcome = "failed",
+                    code = code.as_str(),
+                    "presentation open failed"
+                );
+                Err(code)
+            }
+        }
+    }
+
+    fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
+        let started = (self.clock)();
+        self.cancel.store(false, Ordering::SeqCst);
+        let session =
+            DeckSession::new_with_layout(SlideAspect::Widescreen16x9, SlideLayoutKind::Title, rtl)
+                .map_err(|e| map_shara2e7_err(&e))?;
+        self.format = LocalFormat::Pptx;
+        self.original_bytes.clear();
+        self.source_digest = [0; 32];
+        self.active_slide = session.slide(0).map_or(0, |s| s.id);
+        self.rev = 0;
+        self.dirty = false;
+        self.truncated = false;
+        self.doc = Some(Shara2e7Doc::Editing {
+            session,
+            flattened: false,
+        });
+        tracing::info!(
+            name: "scene.open",
+            engine = WebEngine::Shara2e7.as_str(),
+            action = "new",
+            duration_bucket = duration_bucket((self.clock)().saturating_sub(started)),
+            fallback_reason = SceneFallbackReason::None.as_str(),
+            outcome = "ok",
+            "blank presentation created"
+        );
+        self.meta()
+    }
+
+    fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        let typing = self.typing.take();
+        let done = self.edit(op, fonts, typing.as_ref());
+        if done.is_err() {
+            // A refused edit changed nothing, so typing goes on as before it.
+            self.typing = typing;
+        }
+        done
     }
 
     fn paint(
@@ -1159,6 +1312,8 @@ impl EngineSession for Shara2e7Session {
         self.rev = 0;
         self.dirty = false;
         self.truncated = false;
+        self.typing = None;
+        self.text_open = None;
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {
@@ -1167,6 +1322,58 @@ impl EngineSession for Shara2e7Session {
 
     fn scene_slide_detail(&self, slide: u64) -> Result<SlideDetail, WebErrorCode> {
         self.slide_detail(slide)
+    }
+
+    fn scene_edit_text(
+        &mut self,
+        target: Option<SceneTarget>,
+    ) -> Result<Option<TextStyle>, WebErrorCode> {
+        self.text_open = None;
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let (SceneTarget::Shape { slide, shape }, Some(Shara2e7Doc::Editing { session, .. })) =
+            (target, self.doc.as_ref())
+        else {
+            return Err(WebErrorCode::Unsupported);
+        };
+        let el = session
+            .slides()
+            .iter()
+            .find(|s| s.id == slide)
+            .and_then(|s| s.element(shape))
+            .ok_or(WebErrorCode::Conflict)?;
+        let ElementKind::Shape { paragraphs, .. } = &el.kind else {
+            return Err(WebErrorCode::Unsupported);
+        };
+        let run = paragraphs.iter().find_map(|p| p.runs.first());
+        let points = run.map_or(NEW_TEXT_PT, |run| run.font_size);
+        let mut style = TextStyle::new(
+            target,
+            SceneRect::new(el.bounds.x, el.bounds.y, el.bounds.w, el.bounds.h)?,
+            SceneAngle::new(el.rotation_deg)?,
+            points / 0.75,
+        )?;
+        style.inset = ScenePoint::new(TEXT_INSET.0, TEXT_INSET.1)?;
+        style.middle = false;
+        if let Some(run) = run {
+            style.color = run.color;
+            style.bold = run.bold;
+            style.italic = run.italic;
+            style.underline = run.underline;
+        }
+        style.side = TextSide::Left;
+        if let Some(p) = paragraphs.first() {
+            style.rtl = p.rtl;
+            style.side = match p.align {
+                TextAlign::Left => TextSide::Left,
+                TextAlign::Center => TextSide::Center,
+                TextAlign::Right => TextSide::Right,
+                TextAlign::Justify => TextSide::Justify,
+            };
+        }
+        self.text_open = Some(target);
+        Ok(Some(style))
     }
 
     fn scene_hit_test(

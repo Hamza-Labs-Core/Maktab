@@ -18,7 +18,7 @@ use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, UnlockInput,
 };
-use maktab_protocol::web::scene::{ScenePoint, SceneReply, SceneRequest, SceneTarget};
+use maktab_protocol::web::scene::{ScenePoint, SceneReply, SceneRequest, SceneTarget, TextStyle};
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
     RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
@@ -170,6 +170,15 @@ pub trait EngineSession {
         _page_or_slide: u64,
         _point: ScenePoint,
     ) -> Result<Option<SceneTarget>, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    /// Draw the page without the text of `target` from now on, and say how that text
+    /// is drawn. `None` draws every text again.
+    fn scene_edit_text(
+        &mut self,
+        _target: Option<SceneTarget>,
+    ) -> Result<Option<TextStyle>, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 
@@ -668,7 +677,13 @@ impl<E: EngineSession> Dispatcher<E> {
         if head.rev != self.rev {
             return Err(WebErrorCode::Conflict);
         }
-        let next = self.rev.checked_add(1).ok_or(WebErrorCode::Limit)?;
+        // A change that stands for several edits moves on by all of them, so a log that
+        // joined them ends at the revision the shell knows.
+        let steps = match &op.command {
+            Command::SceneOp(op) => op.steps(),
+            _ => 1,
+        };
+        let next = self.rev.checked_add(steps).ok_or(WebErrorCode::Limit)?;
         let mut patch = {
             let _guard = Self::context(head, Some(&op.id)).span().entered();
             self.document.apply(op, &self.fonts)?
@@ -957,6 +972,20 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .scene_slide_detail(slide)
                 .map(|detail| (Reply::Scene(SceneReply::SlideDetail(detail)), Payload::None)),
+            SceneRequest::EditText(target) => self
+                .document
+                .scene_edit_text(target)
+                .map(|style| (Reply::Scene(SceneReply::TextStyle(style)), Payload::None)),
+            SceneRequest::Face(family) => {
+                let face = self
+                    .fonts
+                    .faces()
+                    .find(|face| face.family == family && face.weight == 400 && !face.italic)
+                    .ok_or(WebErrorCode::Unsupported)?;
+                let bytes = face.data().to_vec();
+                let len = u32::try_from(bytes.len()).map_err(|_| WebErrorCode::Limit)?;
+                Ok((Reply::Bytes { len }, Payload::Bytes(bytes)))
+            }
             SceneRequest::HitTest {
                 page_or_slide,
                 point,

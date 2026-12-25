@@ -22,7 +22,7 @@ use maktab_protocol::web::frame::{
     FrameMeta, Meta, Op, Point, Reply, Request, TextEdit, Typed, Viewport, Window,
     MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
-use maktab_protocol::web::pack::{PackId, PackRef};
+use maktab_protocol::web::pack::{FaceFamily, PackId, PackRef};
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint, MAX_PATCH_NODES};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
@@ -30,7 +30,7 @@ use maktab_protocol::web::pdf::{
 };
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget,
-    SlideDetail,
+    SlideDetail, TextStyle,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
@@ -258,6 +258,12 @@ pub enum HostAction {
     SceneInspectFailed(WebErrorCode),
     /// Scene hit-test target.
     SceneHit(Option<SceneTarget>),
+    /// How the text the caret is in is drawn. `None`: there is no such text.
+    SceneTextStyle(Option<TextStyle>),
+    /// The page on screen has everything that was typed before the caret left a text.
+    SceneTextDrawn,
+    /// The payload of the message being handled is the engine's font of this family.
+    SceneFace(FaceFamily),
     /// Rendered Shara2e7 slide or thumbnail frame (bounded within the shared 32 MiB lease cache).
     DrawSlideFrame {
         slide: u64,
@@ -292,6 +298,8 @@ enum Pending {
     SceneInspect,
     SceneSlideDetail(u64),
     SceneHit,
+    SceneText(Option<SceneTarget>),
+    SceneFace(FaceFamily),
     SceneRenderSlide { slide: u64, thumbnail: bool },
 }
 
@@ -394,6 +402,14 @@ pub struct WorkerSupervisor {
     viewport: Option<Viewport>,
     /// Diagram page the canvas shows.
     scene_page: u32,
+    /// The text the caret is in, which the page is drawn without. A fresh worker is
+    /// told again.
+    scene_text: Option<SceneTarget>,
+    /// The caret moved to another text or out of all: the page still has to be drawn
+    /// with this last edit in it, if one was waiting.
+    text_left: Option<Option<[u8; 16]>>,
+    /// The shell has the engine's fonts for the text being typed.
+    has_faces: bool,
     /// Diagram page the worker has open. A fresh worker starts on the first one.
     worker_page: u32,
     font_epoch: u32,
@@ -453,6 +469,9 @@ impl WorkerSupervisor {
             view: 0,
             viewport: None,
             scene_page: 0,
+            scene_text: None,
+            text_left: None,
+            has_faces: false,
             worker_page: 0,
             font_epoch: 0,
             pending: BTreeMap::new(),
@@ -645,6 +664,8 @@ impl WorkerSupervisor {
         self.queued.clear();
         self.redescribe = false;
         self.drafts.clear();
+        // The first page drawn of a new document clears what an old one left.
+        self.text_left = Some(None);
         self.meta = None;
         self.fingerprint = [0; 32];
         self.recovering = false;
@@ -843,6 +864,9 @@ impl WorkerSupervisor {
                 Some((Pending::SheetInspect, OPEN_WATCHDOG_MS)),
             );
         }
+        if self.scene_text.is_some() {
+            self.ask_text_style(out);
+        }
         self.schedule_paint(out);
         self.pump_edits(out);
         self.send_waiting_export(out);
@@ -857,6 +881,7 @@ impl WorkerSupervisor {
             });
         }
         self.invalidate(out);
+        self.drafts.extend(self.queued.drain(..));
         self.drop_waiting_export(out, WebErrorCode::Trap);
         self.stage = Stage::Failed;
         self.recovering = false;
@@ -865,6 +890,8 @@ impl WorkerSupervisor {
 
     /// Forget everything tied to the current generation. In-flight and queued edits
     /// become pending drafts, because their acknowledgement can no longer arrive.
+    /// Typing on a slide or diagram stays queued and is sent again by itself: each edit
+    /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
         for pending in std::mem::take(&mut self.pending).into_values() {
             if let Pending::Export(_) = pending {
@@ -873,9 +900,12 @@ impl WorkerSupervisor {
         }
         if let Some(edit) = self.in_flight.take() {
             self.journal.release(edit.reserved);
-            self.drafts.push(edit.op);
+            self.queued.push_front(edit.op);
         }
-        self.drafts.extend(self.queued.drain(..));
+        let typed = |op: &Op| matches!(op.command, Command::SceneOp(SceneOp::Type(_)));
+        if !self.queued.iter().all(typed) {
+            self.drafts.extend(self.queued.drain(..));
+        }
         self.ledger.abandon();
         self.tiles.clear();
         self.painting = false;
@@ -996,6 +1026,7 @@ impl WorkerSupervisor {
             });
         }
         self.invalidate(&mut out);
+        self.queued.clear();
         self.export_waiting = None;
         self.stage = Stage::Idle;
         self.source = None;
@@ -1019,15 +1050,13 @@ impl WorkerSupervisor {
     /// copy taken while edits are not syncing would silently miss what the user sees.
     pub fn recovery_copy_with(&self, unsent: Option<TextEdit>) -> Option<Vec<u8>> {
         let source = self.source.as_ref()?;
-        let Some(edit) = unsent else {
-            return Some(recovery_bundle(source, &self.journal, &self.drafts));
-        };
         let mut pending = self.drafts.clone();
-        pending.push(Op {
-            // The identifier the edit would get if it were sent next.
+        pending.extend(self.queued.iter().cloned());
+        // The identifier the edit would get if it were sent next.
+        pending.extend(unsent.map(|edit| Op {
             id: self.op_id(self.next_op + 1),
             command: Command::Text(edit),
-        });
+        }));
         Some(recovery_bundle(source, &self.journal, &pending))
     }
 
@@ -1392,7 +1421,11 @@ impl WorkerSupervisor {
         &mut self,
         format: LocalFormat,
     ) -> Result<Vec<HostAction>, WebErrorCode> {
-        if self.stage == Stage::Ready && !self.is_idle() {
+        if !self.drafts.is_empty() {
+            // The file would miss the edits that a fault held back.
+            return Err(WebErrorCode::Conflict);
+        }
+        if (self.stage == Stage::Ready || self.recovering) && !self.is_idle() {
             self.export_waiting = Some(format);
             return Ok(Vec::new());
         }
@@ -1735,6 +1768,42 @@ impl WorkerSupervisor {
         out
     }
 
+    /// The caret went into the text of `target`, or left it. The page is drawn again
+    /// without that text, or with it.
+    pub fn scene_edit_text(&mut self, target: Option<SceneTarget>) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.scene_text != target {
+            self.scene_text = target;
+            let last = self.queued.back();
+            let last = last.or(self.in_flight.as_ref().map(|edit| &edit.op));
+            self.text_left = Some(last.map(|op| op.id));
+            if self.stage == Stage::Ready {
+                if target.is_some() && !self.has_faces {
+                    for family in [FaceFamily::Carlito, FaceFamily::NotoNaskhArabic] {
+                        let _ = self.send(
+                            &mut out,
+                            Request::Scene(SceneRequest::Face(family)),
+                            None,
+                            Some((Pending::SceneFace(family), EDIT_WATCHDOG_MS)),
+                        );
+                    }
+                }
+                self.ask_text_style(&mut out);
+                self.schedule_paint(&mut out);
+            }
+        }
+        out
+    }
+
+    fn ask_text_style(&mut self, out: &mut Vec<HostAction>) {
+        let _ = self.send(
+            out,
+            Request::Scene(SceneRequest::EditText(self.scene_text)),
+            None,
+            Some((Pending::SceneText(self.scene_text), EDIT_WATCHDOG_MS)),
+        );
+    }
+
     /// Run a rotation-aware hit-test inside the active Rosoom or Shara2e7 worker.
     pub fn scene_hit_test(&mut self, page_or_slide: u64, point: ScenePoint) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -1882,13 +1951,14 @@ impl WorkerSupervisor {
                     self.fail(&mut out, Fault::Decode);
                     return out;
                 }
-                self.journal.commit(
+                self.journal.record(
                     edit.reserved,
                     Entry {
                         op: edit.op,
                         next,
                         fingerprint: patch.fingerprint,
                     },
+                    self.fingerprint,
                 );
                 self.rev = next;
                 self.fingerprint = patch.fingerprint;
@@ -1941,6 +2011,9 @@ impl WorkerSupervisor {
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
+                if self.text_left.is_some() {
+                    self.schedule_paint(&mut out);
+                }
                 if std::mem::take(&mut self.redescribe) {
                     self.describe(&mut out);
                 }
@@ -2092,6 +2165,23 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneHit(target));
             }
             (Pending::SceneHit, Reply::Failed { .. }) => {}
+            // An answer for a text the caret has left says nothing about the one it is in.
+            (Pending::SceneText(asked), Reply::Scene(SceneReply::TextStyle(style))) => {
+                if asked.is_some() && asked == self.scene_text {
+                    out.push(HostAction::SceneTextStyle(style));
+                }
+            }
+            (Pending::SceneText(asked), Reply::Failed { .. }) => {
+                if asked.is_some() && asked == self.scene_text {
+                    out.push(HostAction::SceneTextStyle(None));
+                }
+            }
+            (Pending::SceneFace(family), Reply::Bytes { .. }) => {
+                self.has_faces = true;
+                out.push(HostAction::SceneFace(family));
+            }
+            // The text is typed in a font of the device then.
+            (Pending::SceneFace(_), Reply::Failed { .. }) => {}
             (Pending::SceneRenderSlide { slide, thumbnail }, Reply::Frame(frame)) => {
                 if self.ledger.admit(&frame).is_err() {
                     out.push(HostAction::Discard);
@@ -2211,12 +2301,22 @@ impl WorkerSupervisor {
         if self.ledger.settle(frame.lease, current.is_some()) {
             let _ = self.send(out, Request::Release(frame.lease), None, None);
         }
-        if current.is_some() && !self.tiles.is_empty() {
-            self.next_tile(out);
-        } else if current.is_none() {
+        if current.is_none() {
             self.tiles.clear();
             self.schedule_paint(out);
+        } else if !self.tiles.is_empty() {
+            self.next_tile(out);
+        } else if self.text_left.is_some_and(|last| !self.is_waiting(last)) {
+            // A page asked for before the caret left was not current any more.
+            self.text_left = None;
+            out.push(HostAction::SceneTextDrawn);
         }
+    }
+
+    /// The edit is still queued or in flight.
+    fn is_waiting(&self, edit: Option<[u8; 16]>) -> bool {
+        let sent = self.in_flight.iter().map(|edit| &edit.op);
+        sent.chain(&self.queued).any(|op| Some(op.id) == edit)
     }
 
     fn on_pdf_tile_frame(

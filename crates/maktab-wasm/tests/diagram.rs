@@ -1,5 +1,7 @@
 //! Rosoom worker integration tests (`--features rosoom`, S01-06).
 
+#[path = "support/shell.rs"]
+mod shell;
 mod support;
 
 use maktab_protocol::web::frame::{
@@ -7,13 +9,19 @@ use maktab_protocol::web::frame::{
     WEB_RELEASE,
 };
 use maktab_protocol::web::scene::{
-    DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint,
-    ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget,
+    text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
+    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TypeJoin,
+    TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::rosoom::RosoomSession;
-use support::base_pack;
+use maktab_web::recovery::DocSource;
+use maktab_web::rosoom::RosoomEditorState;
+use maktab_web::scene::TextDraft;
+use maktab_web::supervisor::{HostAction, WorkerSupervisor};
+use shell::{typed_text_outlives_its_worker, Editor, Shell};
+use support::drawn_base_pack;
 
 struct RosoomHarness {
     dispatcher: Dispatcher<RosoomSession>,
@@ -44,7 +52,7 @@ impl RosoomHarness {
             .0,
             Reply::Ready(_)
         ));
-        let pack = base_pack();
+        let pack = drawn_base_pack();
         assert_eq!(
             h.send(Request::Install(pack.key), Some(&pack.compressed)).0,
             Reply::Installed(pack.key.id)
@@ -74,6 +82,24 @@ impl RosoomHarness {
             .expect("decode reply")
             .body;
         (reply, out.payload)
+    }
+
+    /// Gives a picture back. The worker sends no answer to that.
+    fn release(&mut self, lease: u32) {
+        self.request += 1;
+        let header = Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: 1,
+            request: self.request,
+            rev: self.dispatcher.rev(),
+            view: 1,
+            body: Request::Release(lease),
+        }
+        .encode()
+        .expect("encode release");
+        assert!(self.dispatcher.handle(&header, Inbound::None).is_none());
+        assert_eq!(self.dispatcher.live_leases(), 0);
     }
 
     fn apply(&mut self, id: u8, op: SceneOp) -> Reply {
@@ -659,4 +685,287 @@ fn readonly_diagram_over_page_cap_reports_partial_and_create_clears_too_large_fl
     assert!(fresh.editable);
     assert!(!fresh.too_large);
     assert!(!fresh.partial);
+}
+
+#[test]
+fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
+    let mut h = RosoomHarness::ready();
+    h.send(Request::New { rtl: false }, None);
+    for (id, x) in [(1, 40.0), (2, 260.0)] {
+        h.apply(
+            id,
+            SceneOp::AddNode {
+                page: 0,
+                kind: DiagramNodeKind::Rectangle,
+                bounds: SceneRect::new(x, 60.0, 120.0, 60.0).unwrap(),
+                label: "Start".into(),
+                rtl: Some(false),
+            },
+        );
+    }
+    let nodes: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+    let port = |node, port| PortRef {
+        page: 0,
+        node,
+        port,
+    };
+    h.apply(
+        3,
+        SceneOp::Connect {
+            from: port(nodes[0], ScenePort::East),
+            to: port(nodes[1], ScenePort::West),
+            orthogonal: false,
+            label: String::new(),
+        },
+    );
+    let node = SceneTarget::Node {
+        page: 0,
+        node: nodes[0],
+    };
+    let edge = SceneTarget::Edge {
+        page: 0,
+        edge: h.inspect().pages[0].edges[0].id,
+    };
+    let paint = |h: &mut RosoomHarness| {
+        let view = Viewport {
+            x: 0,
+            y: 0,
+            w: 400,
+            h: 200,
+            scale: Viewport::UNIT_SCALE,
+            font_epoch: 1,
+        };
+        let (reply, payload) = h.send(Request::Paint(view), None);
+        let Reply::Frame(meta) = reply else {
+            panic!("expected a frame, got {reply:?}");
+        };
+        h.release(meta.lease);
+        match payload {
+            Payload::Bytes(bytes) => bytes,
+            _ => panic!("expected pixels"),
+        }
+    };
+    let edit = |h: &mut RosoomHarness, target| {
+        let (reply, _) = h.send(Request::Scene(SceneRequest::EditText(target)), None);
+        match reply {
+            Reply::Scene(SceneReply::TextStyle(style)) => style,
+            other => panic!("expected a style, got {other:?}"),
+        }
+    };
+    let whole = paint(&mut h);
+
+    // The same page with the label deleted: the label is in the picture.
+    h.apply(
+        4,
+        SceneOp::Type(TypedText {
+            place: TextPlace::On(node),
+            base: text_sum("Start"),
+            start: 0,
+            end: 5,
+            text: String::new(),
+            rtl: None,
+            join: TypeJoin::New,
+            steps: 1,
+        }),
+    );
+    assert_eq!(h.inspect().pages[0].nodes[0].label, "");
+    let bare = paint(&mut h);
+    assert!(bare != whole, "the page shows its labels");
+    h.apply(5, SceneOp::Undo);
+    assert!(paint(&mut h) == whole);
+
+    // Only the text the caret is in is left out; the connector has none yet.
+    for (target, picture) in [(node, &bare), (edge, &whole)] {
+        let style = edit(&mut h, Some(target)).expect("a style");
+        assert_eq!(style.target, target);
+        assert!(style.middle && style.size() > 0.0);
+        assert!(paint(&mut h) == *picture, "{target:?}");
+    }
+    assert_eq!(edit(&mut h, None), None);
+    assert!(paint(&mut h) == whole, "it is back");
+
+    let typing = |target, now: &str, text: &str, join| {
+        SceneOp::Type(TypedText {
+            place: TextPlace::On(target),
+            base: text_sum(now),
+            start: now.len() as u32,
+            end: now.len() as u32,
+            text: text.into(),
+            rtl: None,
+            join,
+            steps: 1,
+        })
+    };
+    h.apply(6, typing(node, "Start", " he", TypeJoin::New));
+    h.apply(7, typing(node, "Start he", "re", TypeJoin::Run));
+    assert_eq!(h.inspect().pages[0].nodes[0].label, "Start here");
+    assert!(matches!(
+        h.apply(8, typing(node, "Start", "x", TypeJoin::Run)),
+        Reply::Failed {
+            code: WebErrorCode::Conflict,
+            ..
+        }
+    ));
+    let unnamed = paint(&mut h);
+    h.apply(9, typing(edge, "", "yes", TypeJoin::New));
+    assert_eq!(h.inspect().pages[0].edges[0].label, "yes");
+    let named = paint(&mut h);
+    assert!(named != unnamed, "the connector shows its label");
+    edit(&mut h, Some(edge));
+    assert!(paint(&mut h) == unnamed, "all of it is left out");
+    edit(&mut h, None);
+    assert!(paint(&mut h) == named, "it is back");
+    h.apply(10, SceneOp::Undo);
+    let page = &h.inspect().pages[0];
+    assert_eq!(page.edges[0].label, "");
+    assert_eq!(page.nodes[0].label, "Start here", "a step of its own");
+    h.apply(11, SceneOp::Undo);
+    assert_eq!(h.inspect().pages[0].nodes[0].label, "Start");
+}
+
+impl Editor for RosoomEditorState {
+    fn news(&mut self, news: HostAction, _: &mut WorkerSupervisor) -> Vec<HostAction> {
+        match news {
+            HostAction::SceneDiagram(summary) => self.on_summary(summary),
+            HostAction::SceneTextStyle(None) => self.label.close(),
+            HostAction::SceneTextStyle(style) => self.label.style = style,
+            HostAction::EditRejected(code) | HostAction::SceneInspectFailed(code) => {
+                panic!("the diagram refused: {code:?}")
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn restarted(&mut self, held: bool) {
+        assert!(!held, "typed text goes on by itself");
+        self.on_worker_restarted(held);
+    }
+
+    fn draft(&mut self) -> &mut TextDraft {
+        &mut self.label
+    }
+
+    fn target(&self) -> Option<SceneTarget> {
+        self.text_target()
+    }
+
+    fn is_due(&self) -> bool {
+        self.text_is_due()
+    }
+
+    fn take(&mut self) -> Vec<SceneOp> {
+        self.take_text_edits()
+    }
+
+    fn left(&mut self, op: SceneOp) {
+        self.sent(op);
+    }
+
+    fn unsaved_kind(&self) -> &'static str {
+        self.unsaved()
+    }
+
+    fn in_document(&self) -> String {
+        self.selected_node()
+            .map(|node| node.label.clone())
+            .expect("a selected node")
+    }
+}
+
+/// The diagram of the browser tests, with a node moved before its label is typed in.
+#[test]
+fn text_typed_in_a_diagram_outlives_its_worker() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures/ports.drawio");
+    let bytes: std::rc::Rc<[u8]> = std::fs::read(path).expect("the fixture").into();
+    typed_text_outlives_its_worker(|| {
+        let source = DocSource::Bytes {
+            format: LocalFormat::Drawio,
+            bytes: bytes.clone(),
+        };
+        let mut shell = Shell::<RosoomSession, _>::open(
+            WebEngine::Rosoom,
+            RosoomEditorState::default(),
+            source,
+        );
+        let page = shell.editor.active_page_summary().expect("the page");
+        let target = SceneTarget::Node {
+            page: page.index,
+            node: page.nodes[0].id,
+        };
+        shell.edit(SceneOp::Move {
+            target,
+            delta: SceneDelta::new(10.0, 0.0).unwrap(),
+        });
+        shell.editor.select(Some(target));
+        shell.enter_text();
+        shell
+    });
+}
+
+/// The log joins the edits of a visit. A worker that is given the joined edit ends in the
+/// same state as the one that saw every letter, and Undo and Redo do the same there.
+#[test]
+fn a_visit_joined_in_the_log_replays_to_the_same_diagram() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let start = || {
+        let mut h = RosoomHarness::ready();
+        h.send(Request::New { rtl: false }, None);
+        h.apply(
+            1,
+            SceneOp::AddNode {
+                page: 0,
+                kind: DiagramNodeKind::Rectangle,
+                bounds: SceneRect::new(40.0, 60.0, 120.0, 60.0).unwrap(),
+                label: "Start".into(),
+                rtl: Some(false),
+            },
+        );
+        let node = h.inspect().pages[0].nodes[0].id;
+        (h, SceneTarget::Node { page: 0, node })
+    };
+    let (mut each, target) = start();
+    let (mut joined, same) = start();
+    assert_eq!(target, same);
+
+    let mut now = "Start".to_owned();
+    let mut visit: Option<TypedText> = None;
+    let mut last = [0; 32];
+    for (i, (from, to, text)) in [(5, 5, " h"), (7, 7, "er"), (8, 9, ""), (0, 8, "Go")]
+        .into_iter()
+        .enumerate()
+    {
+        let edit = TypedText {
+            place: TextPlace::On(target),
+            base: text_sum(&now),
+            start: from,
+            end: to,
+            text: text.into(),
+            rtl: None,
+            join: if i == 0 { TypeJoin::New } else { TypeJoin::Run },
+            steps: 1,
+        };
+        now = edit.apply(&now).unwrap();
+        last = fingerprint(each.apply(2 + i as u8, SceneOp::Type(edit.clone())));
+        visit = Some(match visit {
+            Some(visit) => visit.then(&edit).expect("one run"),
+            None => edit,
+        });
+    }
+    let visit = SceneOp::Type(visit.unwrap());
+    assert_eq!(fingerprint(joined.apply(2, visit)), last);
+    assert_eq!(joined.dispatcher.rev(), each.dispatcher.rev());
+    assert_eq!(joined.inspect().pages[0].nodes[0].label, now);
+    for (id, op, label) in [
+        (20, SceneOp::Undo, "Start"),
+        (21, SceneOp::Redo, now.as_str()),
+    ] {
+        let state = fingerprint(each.apply(id, op.clone()));
+        assert_eq!(fingerprint(joined.apply(id, op)), state);
+        assert_eq!(joined.inspect().pages[0].nodes[0].label, label);
+    }
 }
