@@ -504,10 +504,6 @@ impl<'a> Drawn<'a> {
         Some((self.edge(row, false), x))
     }
 
-    fn text(&self, place: &Place) -> String {
-        paragraph_at(self.doc, place.block, place.cell).map_or_else(String::new, paragraph_text)
-    }
-
     /// The word or the paragraph at a point.
     fn whole(&self, at: Place, spot: Spot<Row>, x: f32, unit: Unit) -> Option<(Place, Place)> {
         let paragraph = paragraph_at(self.doc, at.block, at.cell)?;
@@ -520,8 +516,11 @@ impl<'a> Drawn<'a> {
                 // The letter under the pointer says which word.
                 let line = self.line(&self.source(spot.row)?);
                 let x = x - line.bounds.x;
-                let carets = self.carets(spot.row).chunks_exact(2);
+                let carets = self.carets(spot.row);
                 let under = carets
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .filter(|sides| sides[0].x <= x && x < sides[1].x)
                     .map(|sides| sides[0].byte.min(sides[1].byte));
                 // Beside the line it is the last letter there.
