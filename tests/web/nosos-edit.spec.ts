@@ -904,8 +904,10 @@ for (const engine of [chromium, firefox, webkit]) {
 
     await openFile(page, fixture.docxFilename, twoPages());
     await rich(page, { use: "editing" });
-    // Before a paragraph is chosen the textbox is named for the document.
-    assert.equal(await page.getByRole("textbox", { name: locales.en.richSurfaceLabel, exact: true }).count(), 1);
+    // The caret goes to the first paragraph by itself, and the one textbox is named for it.
+    assert.equal(await page.getByRole("textbox").count(), 1);
+    await page.getByRole("textbox", { name: "Paragraph 1 of 72", exact: true }).waitFor();
+    assert.equal(await page.getByRole("textbox").count(), 1);
     await overlay(page).focus();
     await at(page, 0, fixture.mixedLine);
 
@@ -947,6 +949,17 @@ for (const engine of [chromium, firefox, webkit]) {
     await at(page, 1, fixture.latinLine);
     assert.equal(await page.getByRole("textbox", { name: "الفقرة 2 من 72", exact: true }).count(), 1);
     assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.ar.richModeEditing);
+
+    // On a phone no paragraph is chosen before a tap: the one textbox is named for the document.
+    const { page: phone } = await open(browser, origin);
+    await fingers(phone);
+    await openFile(phone, fixture.docxFilename, twoPages());
+    await rich(phone, { use: "editing" });
+    assert.equal(await phone.getByRole("textbox").count(), 1);
+    assert.equal(await phone.getByRole("textbox", { name: locales.en.richSurfaceLabel, exact: true }).count(), 1);
+    await overlay(phone).focus();
+    await phone.getByRole("textbox", { name: "Paragraph 1 of 72", exact: true }).waitFor();
+    assert.equal(await phone.getByRole("textbox").count(), 1);
   });
 }
 
