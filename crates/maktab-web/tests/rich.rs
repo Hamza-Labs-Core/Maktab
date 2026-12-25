@@ -2151,6 +2151,42 @@ fn a_composed_word_does_not_overtake_the_keys_before_it() {
     assert_eq!(doc.surface().unwrap().text, format!("{value}b\u{E9}"));
 }
 
+/// Letters that are composed one by one, as Firefox does with those that are not on the
+/// keyboard and phones do too, go in a word at a time when they wait. One by one, a slow engine
+/// falls far behind.
+#[test]
+fn letters_composed_one_by_one_wait_as_words() {
+    let mut doc = placed(3, 1, 0, "");
+    let mut value = String::new();
+    for at in 1..=MAX_AHEAD {
+        value.push('a');
+        assert_eq!(edits(&doc.input(&value, (at, at))).len(), 1);
+    }
+    let (first, second) = (
+        "\u{643}\u{62A}\u{627}\u{628} ",
+        "\u{643}\u{644}\u{645}\u{629}",
+    );
+    for letter in first.chars().chain(second.chars()) {
+        doc.composition_start();
+        let step = doc.composition_end(&format!("{value}{letter}"), (MAX_AHEAD + 1, MAX_AHEAD + 1));
+        assert!(step.intents.is_empty(), "{step:?}");
+    }
+    for word in [first, second] {
+        let put: Vec<String> = edits(&doc.advanced(false))
+            .into_iter()
+            .map(|command| match command {
+                Command::Text(edit) | Command::Type(Typed { edit, .. }) => edit.text,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(put, [word]);
+    }
+    assert_eq!(
+        doc.surface().unwrap().text,
+        format!("{value}{first}{second}")
+    );
+}
+
 /// A dictionary or a phone puts a word in place of one that stands there. Behind keys that
 /// wait it still replaces that word, and is not put in beside it.
 #[test]
