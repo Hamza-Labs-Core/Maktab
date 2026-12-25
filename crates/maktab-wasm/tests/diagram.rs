@@ -11,15 +11,15 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::look::{DiagramLook, Letters, LookChange};
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
-    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TextSide,
-    TextStand, TextStyle, TypeJoin, TypedText,
+    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, SceneTrial, TextPlace,
+    TextSide, TextStand, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::rosoom::RosoomSession;
 use maktab_web::recovery::DocSource;
 use maktab_web::rosoom::RosoomEditorState;
-use maktab_web::scene::TextDraft;
+use maktab_web::scene::{DragInput, TextDraft};
 use maktab_web::supervisor::{HostAction, WorkerSupervisor};
 use rosoom_core::refusal::Refusal;
 use shell::{typed_text_outlives_its_worker, Editor, Shell};
@@ -63,13 +63,18 @@ impl RosoomHarness {
     }
 
     fn send(&mut self, body: Request, attachment: Option<&[u8]>) -> (Reply, Payload) {
+        self.send_at(self.dispatcher.rev(), body, attachment)
+    }
+
+    /// What the page sends when it knows the document as it was at `rev`.
+    fn send_at(&mut self, rev: u32, body: Request, attachment: Option<&[u8]>) -> (Reply, Payload) {
         self.request += 1;
         let header = Envelope {
             v: PROTOCOL_VERSION,
             session: self.session,
             generation: 1,
             request: self.request,
-            rev: self.dispatcher.rev(),
+            rev,
             view: 1,
             body,
         }
@@ -561,6 +566,7 @@ fn render_page(h: &mut RosoomHarness, page: u32) -> Reply {
             h: 64,
             scale: Viewport::UNIT_SCALE,
             font_epoch: 0,
+            trial: None,
         }),
         None,
     )
@@ -2689,4 +2695,253 @@ fn a_visit_in_a_formatted_label_replays_to_the_same_diagram() {
         assert_eq!(fingerprint(joined.apply(id, op)), state);
         assert_eq!(joined.inspect().pages[0].nodes[0].label, label);
     }
+}
+
+/// Three shapes with a curved, dashed connector that has a text and two kinds of ends, and
+/// a line across it that jumps over it.
+fn wired_diagram() -> String {
+    let shape = |id: &str, text: &str, x: i32, y: i32| {
+        format!(
+            r#"<mxCell id="{id}" value="{text}" style="rounded=1;html=1;fillColor=#dae8fc;" vertex="1" parent="1"><mxGeometry x="{x}" y="{y}" width="80" height="40" as="geometry"/></mxCell>"#
+        )
+    };
+    let cells = [
+        shape("a", "مرحبا A", 10, 20),
+        shape("b", "ب 2", 200, 20),
+        shape("c", "Third", 110, 150),
+        r##"<mxCell id="ab" value="نص" style="curved=1;dashed=1;strokeWidth=3;strokeColor=#d6336c;startArrow=oval;endArrow=classic;html=1;" edge="1" source="a" target="b" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>"##.to_owned(),
+        r##"<mxCell id="x" value="" style="jumpStyle=arc;strokeColor=#2f9e44;html=1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="150" y="5" as="sourcePoint"/><mxPoint x="150" y="130" as="targetPoint"/></mxGeometry></mxCell>"##.to_owned(),
+    ]
+    .concat();
+    format!(
+        r#"<mxfile><diagram name="Wired">{}</diagram></mxfile>"#,
+        model(&cells)
+    )
+}
+
+/// The page as it would be after `trial`, asked for by a page that knows revision `rev`.
+fn tried_pixels(h: &mut RosoomHarness, rev: u32, trial: SceneTrial) -> Result<Vec<u8>, Box<Reply>> {
+    let request = Request::Scene(SceneRequest::RenderPage {
+        page: 0,
+        x: 0,
+        y: 0,
+        w: 400,
+        h: 260,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 1,
+        trial: Some(Box::new(trial)),
+    });
+    match h.send_at(rev, request, None) {
+        (Reply::Frame(meta), Payload::Bytes(pixels)) => {
+            h.release(meta.lease);
+            Ok(pixels)
+        }
+        (reply, _) => Err(Box::new(reply)),
+    }
+}
+
+/// While something is dragged the page is the one that is there after letting go, to the
+/// last pixel, and the document does not know of it.
+#[test]
+fn a_drag_is_drawn_as_it_will_be_and_leaves_no_trace() {
+    let mut h = open_to_edit(&wired_diagram());
+    let ids: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+    let target = |i: usize| SceneTarget::Node {
+        page: 0,
+        node: ids[i],
+    };
+    let port = |i: usize, port| PortRef {
+        page: 0,
+        node: ids[i],
+        port,
+    };
+    let rest = page_pixels(&mut h);
+    let ops = [
+        SceneOp::Move {
+            target: target(0),
+            delta: SceneDelta::new(25.0, 95.0).unwrap(),
+        },
+        SceneOp::Resize {
+            target: target(1),
+            bounds: SceneRect::new(180.0, 40.0, 130.0, 90.0).unwrap(),
+        },
+        SceneOp::Rotate {
+            target: target(0),
+            angle: SceneAngle::new(35.0).unwrap(),
+        },
+        SceneOp::Connect {
+            from: port(2, ScenePort::East),
+            to: port(1, ScenePort::South),
+            orthogonal: true,
+            label: String::new(),
+        },
+    ];
+    let mut id = 0;
+    let mut apply = |h: &mut RosoomHarness, op| {
+        id += 1;
+        let reply = h.apply(id, op);
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    };
+    for op in ops {
+        let name = op.action_name();
+        let rev = h.dispatcher.rev();
+        let (before, state) = (h.inspect(), h.dispatcher.document().fingerprint());
+        let tried = tried_pixels(&mut h, rev, SceneTrial::Edit(op.clone())).expect(name);
+        assert!(tried != rest, "{name}: something is to be seen");
+        assert_eq!(h.inspect(), before, "{name}");
+        assert_eq!(h.dispatcher.document().fingerprint(), state, "{name}");
+        assert!(page_pixels(&mut h) == rest, "{name}: the page is as it was");
+
+        apply(&mut h, op.clone());
+        assert!(page_pixels(&mut h) == tried, "{name}: it is what was shown");
+        // Asked for before the edit and drawn after it, it would be made twice.
+        assert!(
+            matches!(
+                tried_pixels(&mut h, rev, SceneTrial::Edit(op)).map_err(|reply| *reply),
+                Err(Reply::Failed {
+                    code: WebErrorCode::Conflict,
+                    ..
+                })
+            ),
+            "{name}"
+        );
+        apply(&mut h, SceneOp::Undo);
+        assert!(page_pixels(&mut h) == rest, "{name}: undone");
+    }
+
+    // A new connector that has not reached another shape ends at the pointer.
+    let line = |x, y| SceneTrial::Line {
+        from: port(2, ScenePort::East),
+        to: ScenePoint::new(x, y).unwrap(),
+    };
+    let rev = h.dispatcher.rev();
+    let near = tried_pixels(&mut h, rev, line(230.0, 170.0)).unwrap();
+    let far = tried_pixels(&mut h, rev, line(330.0, 230.0)).unwrap();
+    assert!(near != rest && far != rest && near != far);
+    // What cannot be done is refused, and nothing is left of it either.
+    let missing = SceneOp::Move {
+        target: SceneTarget::Node {
+            page: 0,
+            node: 9_999,
+        },
+        delta: SceneDelta::new(5.0, 5.0).unwrap(),
+    };
+    assert!(tried_pixels(&mut h, rev, SceneTrial::Edit(missing)).is_err());
+    assert!(page_pixels(&mut h) == rest);
+}
+
+type DiagramShell = Shell<RosoomSession, RosoomEditorState>;
+
+/// What the page does after each change of the editor.
+fn show_drag(shell: &mut DiagramShell) {
+    let trial = shell.editor.trial();
+    let actions = shell.sup.scene_try(trial);
+    shell.perform(actions);
+}
+
+fn drag_to(shell: &mut DiagramShell, x: f32, y: f32) {
+    let free = DragInput {
+        shift: false,
+        alt: true,
+        ctrl: false,
+        grid: 0.0,
+        threshold: 0.0,
+    };
+    let at = ScenePoint::new(x, y).unwrap();
+    shell.editor.update_drag(at, free).unwrap();
+    show_drag(shell);
+}
+
+fn let_go_of_it(shell: &mut DiagramShell) {
+    let op = shell.editor.finish_drag().unwrap().expect("an edit");
+    shell.edit(op);
+    show_drag(shell);
+}
+
+#[test]
+fn the_last_place_of_a_drag_is_always_drawn_and_nothing_jumps_back() {
+    let source = DocSource::Bytes {
+        format: LocalFormat::Drawio,
+        bytes: wired_diagram().into_bytes().into(),
+    };
+    let mut shell = DiagramShell::open(WebEngine::Rosoom, RosoomEditorState::default(), source);
+    let nodes = &shell.editor.active_page_summary().expect("the page").nodes;
+    let [a, b] = [0, 1].map(|i| SceneTarget::Node {
+        page: 0,
+        node: nodes[i].id,
+    });
+    let press = |shell: &mut DiagramShell, target, x, y| {
+        let at = ScenePoint::new(x, y).unwrap();
+        shell.editor.begin_drag(target, at, None).unwrap();
+        show_drag(shell);
+    };
+    let rest = shell.screens.last().expect("a page").clone();
+
+    // The worker is slower than the hand: it gets the first place and the last one.
+    press(&mut shell, a, 40.0, 40.0);
+    shell.hold = true;
+    let drawn = shell.screens.len();
+    for step in 1..=20_u8 {
+        let step = f32::from(step);
+        drag_to(&mut shell, 40.0 + step, 40.0 + 4.0 * step);
+    }
+    shell.let_go();
+    assert_eq!(shell.screens.len(), drawn + 2);
+    let dragged = shell.screens.last().unwrap().clone();
+    assert!(dragged != rest);
+    assert_eq!(shell.sup.rev(), 0, "nothing is changed yet");
+    assert!(shell.sup.journal().is_empty() && shell.sup.is_settled());
+
+    // It is let go while the worker is still busy with a place before.
+    shell.hold = true;
+    drag_to(&mut shell, 70.0, 100.0);
+    drag_to(&mut shell, 60.0, 120.0);
+    let_go_of_it(&mut shell);
+    shell.let_go();
+    assert_eq!((shell.sup.rev(), shell.sup.journal().len()), (1, 1));
+    assert!(shell.screens[drawn..].iter().all(|seen| *seen != rest));
+    let landed = shell.screens.last().unwrap().clone();
+    assert!(
+        landed == dragged,
+        "the place it was let go at was drawn before"
+    );
+
+    // Given up: the picture that is still on its way is not shown.
+    press(&mut shell, a, 60.0, 120.0);
+    drag_to(&mut shell, 30.0, 130.0);
+    shell.hold = true;
+    let drawn = shell.screens.len();
+    drag_to(&mut shell, 20.0, 140.0);
+    shell.editor.cancel_drag();
+    show_drag(&mut shell);
+    shell.let_go();
+    assert_eq!(shell.screens.len(), drawn + 1);
+    assert!(*shell.screens.last().unwrap() == landed);
+    assert_eq!(shell.sup.rev(), 1);
+
+    // The worker breaks in the middle of a drag.
+    press(&mut shell, a, 60.0, 120.0);
+    drag_to(&mut shell, 30.0, 130.0);
+    shell.hold = true;
+    drag_to(&mut shell, 20.0, 140.0);
+    shell.break_worker();
+    show_drag(&mut shell);
+    assert!(*shell.screens.last().unwrap() == landed);
+    assert_eq!((shell.sup.rev(), shell.sup.journal().len()), (1, 1));
+
+    // The next shape is dragged before the document has the drag before.
+    press(&mut shell, a, 60.0, 120.0);
+    shell.hold = true;
+    let drawn = shell.screens.len();
+    drag_to(&mut shell, 40.0, 170.0);
+    let_go_of_it(&mut shell);
+    press(&mut shell, b, 240.0, 40.0);
+    drag_to(&mut shell, 250.0, 60.0);
+    drag_to(&mut shell, 260.0, 90.0);
+    shell.let_go();
+    let both = shell.screens.last().unwrap().clone();
+    assert!(shell.screens[drawn..].iter().all(|seen| *seen != landed));
+    let_go_of_it(&mut shell);
+    assert_eq!(shell.sup.rev(), 3);
+    assert!(*shell.screens.last().unwrap() == both);
 }

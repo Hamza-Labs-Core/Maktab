@@ -22,11 +22,13 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::scene::{
     text_sum, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
     DiagramSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect,
-    SceneReply, SceneTarget, TextPlace, TextSide, TextStand, TextStyle, TypeJoin,
+    SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide, TextStand, TextStyle, TypeJoin,
     MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use rosoom_core::edit::{DiagramPage, DiagramSession, Lettering, NodeKind, Port};
+use rosoom_core::edit::{
+    DiagramPage, DiagramSession, Lettering, NodeKind, Port, RouteKind, Terminal,
+};
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
 use rosoom_core::{Align, Anchor, Box2, Document, Item, SvgFonts, TextBox, Transform};
@@ -364,6 +366,75 @@ fn set_label(
     .map_err(|e| map_rosoom_err(&e))
 }
 
+/// Make an edit that comes from dragging. It gives the object that was changed.
+fn drag(session: &mut DiagramSession, op: &SceneOp) -> Result<u64, WebErrorCode> {
+    match op {
+        SceneOp::Move {
+            target: SceneTarget::Node { page, node },
+            delta,
+        } => session
+            .move_node(*page as usize, *node, delta.dx(), delta.dy())
+            .map(|()| *node),
+        SceneOp::Resize {
+            target: SceneTarget::Node { page, node },
+            bounds,
+        } => {
+            let bounds = Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h());
+            session
+                .resize_node(*page as usize, *node, bounds)
+                .map(|()| *node)
+        }
+        SceneOp::Rotate {
+            target: SceneTarget::Node { page, node },
+            angle,
+        } => session
+            .rotate_node(*page as usize, *node, angle.degrees())
+            .map(|()| *node),
+        SceneOp::Connect {
+            from,
+            to,
+            orthogonal,
+            label,
+        } => {
+            if from.page != to.page {
+                return Err(WebErrorCode::Conflict);
+            }
+            session.add_edge(
+                from.page as usize,
+                (from.node, to_port(from.port)),
+                (to.node, to_port(to.port)),
+                *orthogonal,
+                label.clone(),
+            )
+        }
+        _ => return Err(WebErrorCode::Unsupported),
+    }
+    .map_err(|e| map_rosoom_err(&e))
+}
+
+/// The diagram as it will be after `trial`. It is a copy without anything to undo, so
+/// nothing that is tried can stay in the document.
+fn tried(session: &DiagramSession, trial: &SceneTrial) -> Result<DiagramSession, WebErrorCode> {
+    let mut copy = session.without_history();
+    match trial {
+        SceneTrial::Edit(op) => {
+            drag(&mut copy, op)?;
+        }
+        SceneTrial::Line { from, to } => {
+            copy.connect(
+                from.page as usize,
+                0,
+                Terminal::Node(from.node, to_port(from.port)),
+                Terminal::Point(to.x(), to.y()),
+                RouteKind::RightAngled,
+                "",
+            )
+            .map_err(|e| map_rosoom_err(&e))?;
+        }
+    }
+    Ok(copy)
+}
+
 fn looks_like_drawio(bytes: &[u8]) -> bool {
     let Ok(s) = core::str::from_utf8(bytes) else {
         return false;
@@ -601,37 +672,10 @@ impl RosoomSession {
                         self.active_page = p;
                         Some(id)
                     }
-                    SceneOp::Move {
-                        target: SceneTarget::Node { page, node },
-                        delta,
-                    } => {
-                        session
-                            .move_node(*page as usize, *node, delta.dx(), delta.dy())
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(*node)
-                    }
-                    SceneOp::Resize {
-                        target: SceneTarget::Node { page, node },
-                        bounds,
-                    } => {
-                        session
-                            .resize_node(
-                                *page as usize,
-                                *node,
-                                Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
-                            )
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(*node)
-                    }
-                    SceneOp::Rotate {
-                        target: SceneTarget::Node { page, node },
-                        angle,
-                    } => {
-                        session
-                            .rotate_node(*page as usize, *node, angle.degrees())
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(*node)
-                    }
+                    SceneOp::Move { .. }
+                    | SceneOp::Resize { .. }
+                    | SceneOp::Rotate { .. }
+                    | SceneOp::Connect { .. } => Some(drag(session, scene_op)?),
                     SceneOp::Label { target, .. } if is_mute(session.pages(), *target) => {
                         return Err(WebErrorCode::Unsupported);
                     }
@@ -715,26 +759,6 @@ impl RosoomSession {
                         }
                         _ => return Err(WebErrorCode::Unsupported),
                     },
-                    SceneOp::Connect {
-                        from,
-                        to,
-                        orthogonal,
-                        label,
-                    } => {
-                        if from.page != to.page {
-                            return Err(WebErrorCode::Conflict);
-                        }
-                        let id = session
-                            .add_edge(
-                                from.page as usize,
-                                (from.node, to_port(from.port)),
-                                (to.node, to_port(to.port)),
-                                *orthogonal,
-                                label.clone(),
-                            )
-                            .map_err(|e| map_rosoom_err(&e))?;
-                        Some(id)
-                    }
                     SceneOp::BringToFront {
                         target: SceneTarget::Node { page, node },
                     } => {
@@ -1477,10 +1501,23 @@ impl EngineSession for RosoomSession {
         &mut self,
         page: u32,
         view: Viewport,
+        trial: Option<&SceneTrial>,
         limits: &Limits,
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
-        self.active_page = page as usize;
-        self.render_page_internal(page as usize, view, limits, fonts)
+        let Some(trial) = trial else {
+            self.active_page = page as usize;
+            return self.render_page_internal(page as usize, view, limits, fonts);
+        };
+        let Some(RosoomDoc::Editable(session)) = &self.doc else {
+            return Err(WebErrorCode::Permission);
+        };
+        let copy = RosoomDoc::Editable(Box::new(tried(session, trial)?));
+        let partial = self.last_partial;
+        let document = self.doc.replace(copy);
+        let surface = self.render_page_internal(page as usize, view, limits, fonts);
+        self.doc = document;
+        self.last_partial = partial;
+        surface
     }
 }

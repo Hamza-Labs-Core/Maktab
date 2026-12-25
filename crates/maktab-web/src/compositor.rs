@@ -16,6 +16,23 @@ pub const MAX_SURFACE_PX: u32 = 4 * 1024 * 1024;
 /// Bytes of frames a session may hold at once (32 MiB).
 pub const MAX_FRAME_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
+/// Device pixels for a canvas of `css` pixels, and how many of them there are to one of
+/// those. The surface stays a single tile. On a screen with more pixels than that both
+/// sides give way alike: the picture is a little softer, but nothing in it is stretched
+/// and everything is where the pointer finds it.
+pub fn surface_size(css: (u32, u32), device_ratio: f64) -> (u32, u32, f64) {
+    let (css_w, css_h) = (f64::from(css.0), f64::from(css.1));
+    let ratio = device_ratio.clamp(1.0, 4.0);
+    let scaled = |css: f64| (css * ratio).round();
+    let (w, h) = (scaled(css_w), scaled(css_h));
+    let most = f64::from(MAX_SURFACE_PX);
+    if w * h <= most {
+        return (w as u32, h as u32, ratio);
+    }
+    let ratio = (most / (css_w * css_h)).sqrt();
+    ((css_w * ratio) as u32, (css_h * ratio) as u32, ratio)
+}
+
 /// Accounting for frames the worker has handed over and not yet got back.
 #[derive(Clone, Debug)]
 pub struct FrameLedger {

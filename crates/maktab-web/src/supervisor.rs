@@ -30,7 +30,7 @@ use maktab_protocol::web::pdf::{
 };
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramSummary, SceneOp, ScenePoint, SceneReply, SceneRequest, SceneTarget,
-    SlideDetail, TextStyle,
+    SceneTrial, SlideDetail, TextStyle,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
@@ -516,6 +516,11 @@ pub struct WorkerSupervisor {
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
+    /// The diagram is drawn as this drag would leave it. The document knows nothing of it.
+    trial: Option<SceneTrial>,
+    /// A drag has ended while its edit was on the way. What was drawn last stays until
+    /// the document has the edit, or the shape would jump back for a moment.
+    landing: bool,
     /// An edit changed the sheet, and what the page asks about it is not answered yet. A
     /// picture asked for before that would be thrown away.
     sheet_behind: bool,
@@ -597,6 +602,8 @@ impl WorkerSupervisor {
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
+            trial: None,
+            landing: false,
             sheet_behind: false,
             paint_dirty: false,
             undrawn: 0,
@@ -1096,6 +1103,8 @@ impl WorkerSupervisor {
         self.paint_dirty = false;
         self.undrawn = 0;
         self.drafted = false;
+        self.trial = None;
+        self.landing = false;
         self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
@@ -1533,10 +1542,13 @@ impl WorkerSupervisor {
         }
         let sheet_changes =
             self.engine == WebEngine::Jadawel && (self.sheet_behind || !self.is_idle());
-        if self.painting || sheet_changes {
+        // A drag starts from what the edits before it leave, and lands with its own.
+        let lands = (self.landing || self.trial.is_some()) && !self.is_idle();
+        if self.painting || sheet_changes || lands {
             self.paint_dirty = true;
             return;
         }
+        self.landing = false;
         if let Some((slide, long_edge)) = self.shown_slide {
             let render = SlideRender {
                 slide,
@@ -1585,7 +1597,10 @@ impl WorkerSupervisor {
         // A paint draws the page the worker has open. Another diagram page is opened
         // and drawn by asking for it by number.
         let turn = self.engine == WebEngine::Rosoom && self.scene_page != self.worker_page;
-        let body = if turn {
+        let trial = self.trial.clone().map(Box::new);
+        // Trying something opens no page.
+        let opens = turn && trial.is_none();
+        let body = if turn || trial.is_some() {
             Request::Scene(SceneRequest::RenderPage {
                 page: self.scene_page,
                 x: tile.x,
@@ -1594,6 +1609,7 @@ impl WorkerSupervisor {
                 h: tile.h,
                 scale: tile.scale,
                 font_epoch: tile.font_epoch,
+                trial,
             })
         } else {
             Request::Paint(tile)
@@ -1607,7 +1623,7 @@ impl WorkerSupervisor {
         self.painting = sent.is_ok();
         if sent.is_err() {
             self.tiles.clear();
-        } else if turn {
+        } else if opens {
             self.worker_page = self.scene_page;
         }
     }
@@ -2199,6 +2215,26 @@ impl WorkerSupervisor {
         out
     }
 
+    /// Something is dragged, and the diagram is drawn as `trial` would leave it. Only the
+    /// newest one waits while another is drawn, so the last one always comes. `None`: the
+    /// drag is over. Its edit has been sent before that, if there is one.
+    pub fn scene_try(&mut self, trial: Option<SceneTrial>) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.engine != WebEngine::Rosoom || self.trial == trial {
+            return out;
+        }
+        self.trial = trial;
+        if self.trial.is_none() {
+            self.landing = !self.is_idle();
+            if !self.landing {
+                // Nothing comes of it. A picture still on its way is not shown any more.
+                self.view = self.view.wrapping_add(1);
+            }
+        }
+        self.schedule_paint(&mut out);
+        out
+    }
+
     fn ask_text_style(&mut self, out: &mut Vec<HostAction>) {
         let _ = self.send(
             out,
@@ -2531,7 +2567,11 @@ impl WorkerSupervisor {
                     self.sheet_behind = true;
                     self.sheet_answered(&mut out, false);
                 }
-                if self.text_left.is_some() || std::mem::take(&mut self.undrawn) > 0 {
+                if self.text_left.is_some()
+                    || self.landing
+                    || self.trial.is_some()
+                    || std::mem::take(&mut self.undrawn) > 0
+                {
                     self.schedule_paint(&mut out);
                 }
                 if std::mem::take(&mut self.redescribe) {
@@ -2876,9 +2916,11 @@ impl WorkerSupervisor {
         // was one edit ago then, and drawn again: dropped, nothing would be seen until
         // the typing stops.
         let typing = self.engine == WebEngine::Nosos;
+        // A drag is always ahead of its picture too.
+        let ahead = !self.paint_dirty || self.trial.is_some() || self.landing;
         let current = self
             .viewport
-            .filter(|_| view == self.view && (typing || rev == self.rev && !self.paint_dirty));
+            .filter(|_| view == self.view && (typing || rev == self.rev && ahead));
         match current {
             Some(viewport) => {
                 out.push(HostAction::Draw {

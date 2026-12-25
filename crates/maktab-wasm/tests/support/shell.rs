@@ -61,6 +61,8 @@ pub struct Shell<E: EngineSession, S> {
     pub pictures: Vec<(u64, bool, u32)>,
     /// How often a part of the window was drawn, in the size of the window.
     pub windows: usize,
+    /// What each of them looked like.
+    pub screens: Vec<Vec<u8>>,
     /// How many pictures there were each time a text that was left was called drawn.
     pub text_drawn: Vec<usize>,
     /// What the shell was told a save would lose.
@@ -96,6 +98,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
             hold: false,
             pictures: Vec::new(),
             windows: 0,
+            screens: Vec::new(),
             text_drawn: Vec::new(),
             losses: Vec::new(),
             agrees: None,
@@ -246,7 +249,12 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                     Payload::Bytes(bytes) => Arrived::Bytes(bytes.len() as u32),
                     Payload::Pixels { .. } => Arrived::Bitmap,
                 };
-                self.sup.reply(generation, &out.header, arrived)
+                let actions = self.sup.reply(generation, &out.header, arrived);
+                let drawn = |action: &HostAction| matches!(action, HostAction::Draw { .. });
+                if let (true, Payload::Bytes(pixels)) = (actions.iter().any(drawn), out.payload) {
+                    self.screens.push(pixels);
+                }
+                actions
             }
         }
     }
