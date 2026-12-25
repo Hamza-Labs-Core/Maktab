@@ -223,11 +223,11 @@ for (const engine of [chromium, firefox, webkit]) {
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
     const open = '#rosoomEditor[data-rosoom-nodes="2"]';
-    const load = async (buffer: Buffer = portsDrawio) => {
+    const load = async (buffer: Buffer = portsDrawio, nodes = 2) => {
       await app.page.locator("#fileInput").setInputFiles({
         name: "ports.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer,
       });
-      await app.page.locator(open).waitFor();
+      await app.page.locator(`#rosoomEditor[data-rosoom-nodes="${nodes}"]`).waitFor();
       await app.page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
       await app.page.locator("#rosoomEditText:enabled").waitFor();
     };
@@ -1834,7 +1834,7 @@ for (const engine of [chromium, firefox, webkit]) {
       .replace("</root>", `<mxCell id="n3" value="${words}" style="text;html=1;" vertex="1" parent="1">` +
         '<mxGeometry x="80" y="320" width="160" height="60" as="geometry"/></mxCell></root>');
     assert.ok(xml.includes("#1C1F24") && xml.includes("fontColor=#000000") && xml.includes("n3"));
-    await load(Buffer.from(xml));
+    await load(Buffer.from(xml), 3);
     const says = (words: string) => page.waitForFunction(words =>
       document.getElementById("shapeTextColorState")?.textContent === words, words);
     const { shapeColorAuto: auto, shapeMixed: mixed } = WORDS.en!;
@@ -1891,7 +1891,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const saved = await readDownload(file);
     assert.doesNotMatch(saved.toString("utf8"), /fontColor=#000000|#ff0000/i);
     await closeDoc(page);
-    await load(saved);
+    await load(saved, 3);
     await each([auto!, auto!, auto!]);
     assert.deepEqual(errors, []);
   });
