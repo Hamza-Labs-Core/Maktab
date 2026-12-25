@@ -515,7 +515,8 @@ export async function breakWorker(page: Page) {
 
 /**
  * Where "Recover edits" and "Discard pending edits" are laid out, and the bar on the screen. A
- * button is drawn a little smaller while it is pressed, which does not change its place.
+ * button is drawn a little smaller while it is pressed, which does not change its place. A box
+ * that scrolls does move what is in it.
  */
 export function recoveryButtons(page: Page) {
   return page.evaluate(() => {
@@ -523,19 +524,37 @@ export function recoveryButtons(page: Page) {
     const { x, y } = bar.getBoundingClientRect();
     const place = (id: string) => {
       const el = document.getElementById(id)!;
-      return el.hidden ? null
-        : [el.offsetLeft - bar.scrollLeft, el.offsetTop - bar.scrollTop, el.offsetWidth, el.offsetHeight];
+      if (el.hidden) return null;
+      let [left, top] = [el.offsetLeft, el.offsetTop];
+      for (let box = el.parentElement!; ; box = box.parentElement!) {
+        left -= box.scrollLeft;
+        top -= box.scrollTop;
+        if (box === bar) return [left, top, el.offsetWidth, el.offsetHeight];
+      }
     };
     return { bar: [x, y], recover: place("engineRecover"), discard: place("engineDiscard") };
   });
 }
 
+/** How far the bar and the boxes in it are scrolled, for the message of a failed test. */
+const barScroll = (page: Page) => page.evaluate(() => document.documentElement.lang + ": "
+  + [".engine-bar", ".engine-actions", ".engine-texts"].map(name => {
+    const { scrollLeft, scrollWidth, clientWidth } = document.querySelector(name)!;
+    return `${name} scrollLeft ${scrollLeft}, scrollWidth ${scrollWidth}, clientWidth ${clientWidth}`;
+  }).join("; "));
+
 /**
  * Press "Recover edits" while the new worker starts, and let it get ready in the middle of the
- * press. Neither button may move. `text` is what the bar says by then.
+ * press. Neither button may move, also when everything in the bar was scrolled to its end and
+ * the texts get shorter. `text` is what the bar says by then.
  */
 export async function pressRecoverWhileItGetsReady(page: Page, go: () => Promise<unknown>, text: string) {
+  await page.evaluate(() => {
+    const end = document.documentElement.dir === "rtl" ? -10_000 : 10_000;
+    for (const name of [".engine-bar", ".engine-texts"]) document.querySelector(name)!.scrollLeft = end;
+  });
   const where = await recoveryButtons(page);
+  const scrolled = await barScroll(page);
   assert.ok(where.recover && where.discard, "both buttons are there");
   const { x, y, width, height } = (await page.locator("#engineRecover").boundingBox())!;
   await page.mouse.move(x + width / 2, y + height / 2);
@@ -543,7 +562,9 @@ export async function pressRecoverWhileItGetsReady(page: Page, go: () => Promise
   await go();
   await page.locator('#enginePanel[data-engine-status="ready"]').waitFor();
   await page.locator(".engine-bar").getByText(text, { exact: true }).waitFor();
-  assert.deepEqual(await recoveryButtons(page), where, "no button moved at " + page.viewportSize()?.width);
+  const now = await recoveryButtons(page);
+  assert.deepEqual(now, where, `a button moved at ${page.viewportSize()?.width}: ${JSON.stringify(where)}, then `
+    + `${JSON.stringify(now)}\nbefore: ${scrolled}\nafter: ${await barScroll(page)}`);
   assert.equal(await page.locator("#enginePanel").getAttribute("data-engine-drafts"), "true", "nothing is recovered yet");
   await page.mouse.up();
 }

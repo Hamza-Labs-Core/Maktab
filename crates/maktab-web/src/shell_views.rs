@@ -360,11 +360,12 @@ pub fn EngineBarView(
 
         // The buttons come first. The texts change by themselves, also while someone presses:
         // a button behind them would move away, and another one could take its place.
+        let buttons = mk(&d, "div", "engine-actions", "");
+        for child in [&recover, &discard, &retry, &cp_btn] {
+            let _ = buttons.append_child(child);
+        }
+        let texts = mk(&d, "div", "engine-texts", "");
         for child in [
-            &recover,
-            &discard,
-            &retry,
-            &cp_btn,
             &status,
             &mode_el,
             &substituted,
@@ -372,8 +373,10 @@ pub fn EngineBarView(
             &unsynced,
             &cp_note,
         ] {
-            let _ = bar.append_child(child);
+            let _ = texts.append_child(child);
         }
+        let _ = bar.append_child(&buttons);
+        let _ = bar.append_child(&texts);
         listeners.set_value(bag);
 
         Effect::new(move |_| {
