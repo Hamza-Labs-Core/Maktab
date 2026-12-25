@@ -4,9 +4,33 @@ import type { Page } from "playwright";
 import { holdWorker } from "./scene-kit.ts";
 
 type Drawn = { at: number; picture: string };
+type Kept = { name: string; w: number; h: number; pixels: Uint32Array };
+type Keeper = { keptPictures: Kept[]; keepPicture: (canvas: HTMLCanvasElement) => string };
+
+/** The page keeps the pixels of what its canvas showed and names each picture. The same pixels
+ * in the same size have the same name. They stay in the page: it may not load a picture from a
+ * `data:` address, as its security rules allow none. */
+const keepsPictures = (page: Page) => page.evaluate(() => {
+  const all = window as unknown as Keeper;
+  if (all.keptPictures) return;
+  all.keptPictures = [];
+  all.keepPicture = canvas => {
+    const [w, h] = [canvas.width, canvas.height];
+    const pixels = w && h
+      ? new Uint32Array(canvas.getContext("2d")!.getImageData(0, 0, w, h).data.buffer)
+      : new Uint32Array();
+    const same = all.keptPictures.findLast(old =>
+      old.w === w && old.h === h && old.pixels.every((pixel, i) => pixel === pixels[i]));
+    if (same) return same.name;
+    const name = `picture ${all.keptPictures.length + 1}, ${w}x${h}${pixels.some(pixel => pixel !== 0) ? "" : ", empty"}`;
+    all.keptPictures.push({ name, w, h, pixels });
+    return name;
+  };
+});
 
 /** Keep every picture that is drawn on the canvas from now on, with its time. */
 export async function watchPictures(page: Page, keep = true) {
+  await keepsPictures(page);
   await page.evaluate(keep => {
     const all = window as unknown as { drawn: Drawn[]; stopDrawn?: () => void };
     all.stopDrawn?.();
@@ -18,7 +42,7 @@ export async function watchPictures(page: Page, keep = true) {
       const draw = context[name] as (...args: unknown[]) => unknown;
       context[name] = (...args: unknown[]) => {
         const drew = draw.apply(context, args);
-        all.drawn.push({ at: performance.now(), picture: keep ? canvas.toDataURL() : "" });
+        all.drawn.push({ at: performance.now(), picture: keep ? (window as unknown as Keeper).keepPicture(canvas) : "" });
         return drew;
       };
     }
@@ -38,11 +62,12 @@ export async function drawnPictures(page: Page): Promise<Drawn[]> {
 
 /** The picture on the canvas, once it has been the same five times in a row and is not `not`. */
 export async function settledPicture(page: Page, not = ""): Promise<string> {
+  await keepsPictures(page);
   await page.evaluate(() => { (window as any).settled = { last: "", times: 0 }; });
   const picture = await page.waitForFunction(not => {
     const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
     const seen = (window as any).settled as { last: string; times: number };
-    const now = canvas.toDataURL();
+    const now = (window as unknown as Keeper).keepPicture(canvas);
     seen.times = now === seen.last ? seen.times + 1 : 1;
     seen.last = now;
     return seen.times >= 5 && now !== not ? now : "";
@@ -50,23 +75,16 @@ export async function settledPicture(page: Page, not = ""): Promise<string> {
   return await picture.jsonValue() as string;
 }
 
-/** How many pixels of two pictures are not the same. */
+/** How many pixels of two pictures are not the same. A picture with nothing on it is a fault. */
 export async function otherPixels(page: Page, one: string, two: string): Promise<number> {
-  if (one === two) return 0;
-  return page.evaluate(async pictures => {
-    const [a, b] = await Promise.all(pictures.map(async source => {
-      const image = new Image();
-      image.src = source;
-      await image.decode();
-      const canvas = document.createElement("canvas");
-      [canvas.width, canvas.height] = [image.width, image.height];
-      const context = canvas.getContext("2d")!;
-      context.drawImage(image, 0, 0);
-      return new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer);
-    }));
-    if (a!.length !== b!.length) return Infinity;
-    return a!.reduce((sum, pixel, i) => sum + Number(pixel !== b![i]), 0);
+  const seen = await page.evaluate(names => {
+    const [a, b] = names.map(name => (window as unknown as Keeper).keptPictures.find(kept => kept.name === name));
+    if (!a || !b) return -1;
+    if (a.w !== b.w || a.h !== b.h) return Number.MAX_SAFE_INTEGER;
+    return a.pixels.reduce((sum, pixel, i) => sum + Number(pixel !== b.pixels[i]), 0);
   }, [one, two]);
+  assert.ok(seen >= 0 && ![one, two].some(name => name.endsWith("empty")), `a whole page is compared: "${one}" and "${two}"`);
+  return seen;
 }
 
 /** Take hold of the middle of `selector` and move by `by` CSS pixels, without letting go. */
