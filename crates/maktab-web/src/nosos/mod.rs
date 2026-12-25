@@ -1461,7 +1461,7 @@ mod wired {
             />
             <div class="doc-caret" id=semantics::CARET_ID aria-hidden="true" hidden></div>
             <span id="richLeave" hidden>
-                {Box::new(move || strings.get().rich_leave) as Box<dyn Fn() -> String + Send + Sync>}
+                {Box::new(move || strings.get().rich_leave.clone()) as Box<dyn Fn() -> String + Send + Sync>}
             </span>
         }
     }
