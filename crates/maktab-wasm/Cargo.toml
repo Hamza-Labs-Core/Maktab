@@ -105,3 +105,7 @@ required-features = ["rosoom"]
 [[test]]
 name = "slides"
 required-features = ["shara2e7"]
+
+[[test]]
+name = "slides_replay"
+required-features = ["shara2e7"]

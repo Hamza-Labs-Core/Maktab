@@ -1270,7 +1270,7 @@ pub fn PdfOverlayView(
         let boxes = slot
             .map(|s| pdf_search.with(|st| st.highlights_for_slot(s, rot)))
             .unwrap_or_default();
-        let blocked_txt = strings.get().pdf_blocked_link;
+        let blocked_txt = strings.with(|s| s.pdf_blocked_link.clone());
 
         listeners.update_value(Listeners::clear);
         host_el.set_inner_html("");

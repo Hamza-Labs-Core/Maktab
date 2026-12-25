@@ -234,6 +234,40 @@ fn is_text_entry_target(ev: &KeyboardEvent) -> bool {
         })
 }
 
+/// Points at one text of the catalog.
+type Pick = fn(&LocaleStrings) -> &String;
+
+/// One text of the catalog in the current language. A field taken out of a copy of the
+/// catalog would copy all of it, and leave the code to drop the rest at every place that
+/// says something.
+#[inline(never)]
+fn text_now(strings: Memo<LocaleStrings>, pick: Pick) -> String {
+    strings.with_untracked(|s| pick(s).clone())
+}
+
+/// Like [`text_now`], and whoever asks is run again when the language changes.
+#[inline(never)]
+fn text_live(strings: Memo<LocaleStrings>, pick: Pick) -> String {
+    strings.with(|s| pick(s).clone())
+}
+
+/// Whether an edit of a slide or diagram could be sent.
+type SceneSent = Result<(), WebErrorCode>;
+
+/// Say `msg` to a screen reader, at once when it is `urgent`, and show it.
+#[inline(never)]
+fn announce(
+    live: WriteSignal<String>,
+    assertive: WriteSignal<bool>,
+    toast: WriteSignal<Option<String>>,
+    msg: String,
+    urgent: bool,
+) {
+    live.set(msg.clone());
+    assertive.set(urgent);
+    toast.set(Some(msg));
+}
+
 /// A value on the page that follows the state. The view code behind it is built once for
 /// every kind of value, not once for every place, which keeps the launcher small.
 type Live<T> = Box<dyn Fn() -> T + Send + Sync>;
@@ -450,9 +484,23 @@ pub fn AppShell() -> impl IntoView {
         });
     };
     let announce_error = move |msg: String| {
-        set_status_live.set(msg.clone());
-        set_status_assertive.set(true);
-        set_toast_message.set(Some(msg));
+        announce(
+            set_status_live,
+            set_status_assertive,
+            set_toast_message,
+            msg,
+            true,
+        );
+    };
+    let say = move |pick: Pick| announce_error(text_now(strings, pick));
+    let say_offered = move || {
+        announce(
+            set_status_live,
+            set_status_assertive,
+            set_toast_message,
+            text_now(strings, |s| &s.toast_download_offered),
+            false,
+        );
     };
     let render_pdf_tiles = move || {
         let mut tiles = Vec::new();
@@ -624,12 +672,12 @@ pub fn AppShell() -> impl IntoView {
             PdfHostEvent::EditRejected(code) => {
                 pdf_edit_pending.set(false);
                 if code == WebErrorCode::Permission {
-                    announce_error(strings.get_untracked().pdf_save_refused);
+                    say(|s| &s.pdf_save_refused);
                 }
             }
             PdfHostEvent::UnlockFailed(_) => {
                 pdf_viewer.update(|v| v.password_error = true);
-                announce_error(strings.get_untracked().pdf_password_wrong);
+                say(|s| &s.pdf_password_wrong);
             }
             PdfHostEvent::TileCacheStats {
                 live_bytes,
@@ -650,21 +698,17 @@ pub fn AppShell() -> impl IntoView {
                     .map(suggested_name)
                     .unwrap_or_else(|| format!("maktab-copy.{}", format.extension()));
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
-                    let msg = strings.get_untracked().toast_download_offered;
-                    set_status_live.set(msg.clone());
-                    set_status_assertive.set(false);
-                    set_toast_message.set(Some(msg));
+                    say_offered();
                 } else {
-                    announce_error(strings.get_untracked().save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             PdfHostEvent::ExportFailed(code) => {
-                let s = strings.get_untracked();
                 if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
                     pdf_viewer.update(|v| v.save_refused = true);
-                    announce_error(s.pdf_save_refused);
+                    say(|s| &s.pdf_save_refused);
                 } else {
-                    announce_error(s.save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             PdfHostEvent::WorkerRestarted => {
@@ -808,13 +852,13 @@ pub fn AppShell() -> impl IntoView {
                             out.extend(g.run(f, local_civil_date()));
                             out
                         });
-                        let s = strings.get_untracked();
-                        let msg = if cancelled_export {
-                            s.sheet_export_refused
-                        } else {
-                            sheet_edit_refusal(&s, code)
-                        };
-                        announce_error(msg);
+                        announce_error(strings.with_untracked(|s| {
+                            if cancelled_export {
+                                s.sheet_export_refused.clone()
+                            } else {
+                                sheet_edit_refusal(s, code)
+                            }
+                        }));
                         queue.extend(follow_up);
                     }
                 }
@@ -823,7 +867,7 @@ pub fn AppShell() -> impl IntoView {
                 SheetEffect::ShowDraft => show_sheet_draft(true),
                 SheetEffect::Save(format) => {
                     if engine_host.get_value().export(format).is_err() {
-                        announce_error(strings.get_untracked().save_failed);
+                        say(|s| &s.save_failed);
                     }
                 }
                 SheetEffect::ExportCsv(sheet) => {
@@ -832,11 +876,11 @@ pub fn AppShell() -> impl IntoView {
                         .sheet_export_delimited(sheet, b',')
                         .is_err()
                     {
-                        announce_error(strings.get_untracked().sheet_export_refused);
+                        say(|s| &s.sheet_export_refused);
                     }
                 }
                 SheetEffect::FinishFirst => {
-                    announce_error(strings.get_untracked().sheet_finish_first);
+                    say(|s| &s.sheet_finish_first);
                     // Back to the open draft, which is kept as it is.
                     if sheet_formula.with_untracked(|f| f.inline_open) {
                         open_sheet_editor();
@@ -844,7 +888,7 @@ pub fn AppShell() -> impl IntoView {
                         let _ = bar.focus();
                     }
                 }
-                SheetEffect::Busy => announce_error(strings.get_untracked().sheet_busy),
+                SheetEffect::Busy => say(|s| &s.sheet_busy),
             }
         }
         if sync {
@@ -1052,13 +1096,13 @@ pub fn AppShell() -> impl IntoView {
                 let cancelled_export = sheet_grid
                     .try_update(|g| g.on_refused(refused))
                     .unwrap_or(false);
-                let s = strings.get_untracked();
-                let msg = if cancelled_export && code != WebErrorCode::MergeSize {
-                    s.sheet_export_refused
-                } else {
-                    sheet_edit_refusal(&s, code)
-                };
-                announce_error(msg);
+                announce_error(strings.with_untracked(|s| {
+                    if cancelled_export && code != WebErrorCode::MergeSize {
+                        s.sheet_export_refused.clone()
+                    } else {
+                        sheet_edit_refusal(s, code)
+                    }
+                }));
                 settle_sheet();
             }
             SheetHostEvent::Exported { format, bytes } => {
@@ -1076,25 +1120,21 @@ pub fn AppShell() -> impl IntoView {
                 };
                 let name = crate::files::sanitize_download_name(stem, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
-                    let msg = strings.get_untracked().toast_download_offered;
-                    set_status_live.set(msg.clone());
-                    set_status_assertive.set(false);
-                    set_toast_message.set(Some(msg));
+                    say_offered();
                 } else {
-                    announce_error(strings.get_untracked().save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             SheetHostEvent::ExportFailed(code) => {
-                let s = strings.get_untracked();
                 if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
-                    announce_error(s.sheet_export_refused);
+                    say(|s| &s.sheet_export_refused);
                 } else {
-                    announce_error(s.save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             SheetHostEvent::Conflict => {
                 sheet_grid.update(|g| g.recovery_conflict = true);
-                announce_error(strings.get_untracked().sheet_conflict_banner);
+                say(|s| &s.sheet_conflict_banner);
             }
             SheetHostEvent::WorkerRestarted => {
                 // An open draft stays open: it was never sent, so nothing is replayed.
@@ -1112,7 +1152,8 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
-    let sync_presenter_host_slides = move || {
+    // Called from many places. Boxed, its code is there once.
+    let presenter_sync = StoredValue::new_local(Box::new(move || {
         let (active, p_cur, p_next, blank_mode, at_end, presenting, loaded_detail) = shara2e7_state
             .with_untracked(|d| {
                 (
@@ -1148,7 +1189,8 @@ pub fn AppShell() -> impl IntoView {
         } else if let Some(sid) = active {
             host.scene_render_slide(sid, 960, false);
         }
-    };
+    }) as Box<dyn Fn()>);
+    let sync_presenter_host_slides = move || presenter_sync.with_value(|sync| sync());
     let close_audience_popup = move || {
         engine_host.get_value().detach_audience_port();
         audience_handshake.set_value(None);
@@ -1414,7 +1456,8 @@ pub fn AppShell() -> impl IntoView {
     }
     // Every slide or diagram edit goes through here. The editor shows it at once and
     // counts it, so a second drag made before the first is confirmed builds on it.
-    let send_scene_op = move |op: SceneOp| -> Result<(), WebErrorCode> {
+    // This and the next ones are called from many places. Boxed, their code is there once.
+    let scene_op_sender = StoredValue::new_local(Box::new(move |op: SceneOp| -> SceneSent {
         engine_host.get_value().scene_edit(op.clone())?;
         if is_rosoom_document.get_untracked() {
             rosoom_state.update(|st| st.sent(op));
@@ -1422,11 +1465,20 @@ pub fn AppShell() -> impl IntoView {
             shara2e7_state.update(|st| st.sent(op));
         }
         Ok(())
+    }) as Box<dyn Fn(SceneOp) -> SceneSent>);
+    let send_scene_op = move |op: SceneOp| scene_op_sender.with_value(|send| send(op));
+    // Say why typed text or a save has to wait: edits that a fault held back, or not.
+    let announce_save_failed = move || {
+        say(if engine_view.with_untracked(|view| view.drafts) {
+            |s| &s.scene_edits_held
+        } else {
+            |s| &s.save_failed
+        });
     };
     // Text being typed goes into the document: while it is typed, and before anything
     // else happens to the document. False means it could not be sent: it is then kept
     // where it is typed.
-    let save_scene_text = move || -> bool {
+    let scene_text_saver = StoredValue::new_local(Box::new(move || {
         let too_long = if is_rosoom_document.get_untracked() {
             rosoom_state.try_update(RosoomEditorState::hold_long_text)
         } else if is_shara2e7_document.get_untracked() {
@@ -1435,13 +1487,13 @@ pub fn AppShell() -> impl IntoView {
             None
         };
         if too_long == Some(true) {
-            announce_error(strings.get_untracked().scene_text_too_long);
+            say(|s| &s.scene_text_too_long);
             return false;
         }
         if rosoom_state.with_untracked(RosoomEditorState::has_rejected_text)
             || shara2e7_state.with_untracked(Shara2e7EditorState::has_rejected_text)
         {
-            announce_error(strings.get_untracked().scene_text_refused);
+            say(|s| &s.scene_text_refused);
             return false;
         }
         let edits = if is_rosoom_document.get_untracked() {
@@ -1455,21 +1507,19 @@ pub fn AppShell() -> impl IntoView {
             if let Err(code) = send_scene_op(op) {
                 rosoom_state.update(RosoomEditorState::text_edits_refused);
                 shara2e7_state.update(Shara2e7EditorState::text_edits_refused);
-                let s = strings.get_untracked();
-                announce_error(if code == WebErrorCode::Limit {
-                    s.scene_text_too_long
-                } else if engine_view.with_untracked(|view| view.drafts) {
-                    s.scene_edits_held
+                if code == WebErrorCode::Limit {
+                    say(|s| &s.scene_text_too_long);
                 } else {
-                    s.save_failed
-                });
+                    announce_save_failed();
+                }
                 return false;
             }
         }
         true
-    };
+    }) as Box<dyn Fn() -> bool>);
+    let save_scene_text = move || scene_text_saver.with_value(|save| save());
     // `now`: the user leaves the text. Else what was typed waits for the edit before it.
-    let send_typed = move |now: bool| {
+    let commit_scene_text = StoredValue::new_local(Box::new(move |now: bool| {
         let due = now
             || if is_rosoom_document.get_untracked() {
                 rosoom_state.with_untracked(RosoomEditorState::text_is_due)
@@ -1479,7 +1529,8 @@ pub fn AppShell() -> impl IntoView {
         if due {
             save_scene_text();
         }
-    };
+    }) as Box<dyn Fn(bool)>);
+    let send_typed = move |now: bool| commit_scene_text.with_value(|send| send(now));
     // A text the document refused after it was left: back to it, with what was typed, as
     // soon as the caret is in no other text.
     Effect::new(move |_| {
@@ -1500,15 +1551,6 @@ pub fn AppShell() -> impl IntoView {
     let has_text_to_bring_back = move || {
         rosoom_state.with_untracked(RosoomEditorState::has_text_to_bring_back)
             || shara2e7_state.with_untracked(Shara2e7EditorState::has_text_to_bring_back)
-    };
-    // Say why a save has to wait for edits that a fault held back.
-    let announce_save_failed = move || {
-        let s = strings.get_untracked();
-        announce_error(if engine_view.with_untracked(|view| view.drafts) {
-            s.scene_edits_held
-        } else {
-            s.save_failed
-        });
     };
     engine_host
         .get_value()
@@ -1553,7 +1595,7 @@ pub fn AppShell() -> impl IntoView {
                     .try_update(|st| st.on_slide_detail_failed(slide, code))
                     .unwrap_or(false);
                 if read_only {
-                    announce_error(strings.get_untracked().shara2e7_slide_too_large);
+                    say(|s| &s.shara2e7_slide_too_large);
                 }
             }
             SceneHostEvent::InspectFailed(code) => {
@@ -1614,18 +1656,20 @@ pub fn AppShell() -> impl IntoView {
                 let refused = has_text_to_bring_back()
                     || rosoom_state.with_untracked(RosoomEditorState::has_rejected_text)
                     || shara2e7_state.with_untracked(Shara2e7EditorState::has_rejected_text);
-                let s = strings.get_untracked();
-                let mut why = Vec::new();
+                let mut why = String::new();
                 if refused {
-                    why.push(s.scene_text_refused);
+                    why = text_now(strings, |s| &s.scene_text_refused);
                 } else if !typed || code == WebErrorCode::Conflict {
-                    why.push(s.save_failed);
+                    why = text_now(strings, |s| &s.save_failed);
                 }
                 if others_lost {
-                    why.push(s.scene_later_edits_lost);
+                    if !why.is_empty() {
+                        why.push(' ');
+                    }
+                    why.push_str(&text_now(strings, |s| &s.scene_later_edits_lost));
                 }
                 if !why.is_empty() {
-                    announce_error(why.join(" "));
+                    announce_error(why);
                 }
             }
             SceneHostEvent::Exported { format, bytes } => {
@@ -1648,12 +1692,9 @@ pub fn AppShell() -> impl IntoView {
                             st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
                         });
                     }
-                    let msg = strings.get_untracked().toast_download_offered;
-                    set_status_live.set(msg.clone());
-                    set_status_assertive.set(false);
-                    set_toast_message.set(Some(msg));
+                    say_offered();
                 } else {
-                    announce_error(strings.get_untracked().save_failed);
+                    say(|s| &s.save_failed);
                 }
             }
             SceneHostEvent::ExportFailed(_) => announce_save_failed(),
@@ -1664,7 +1705,7 @@ pub fn AppShell() -> impl IntoView {
                     blanked = st.on_worker_restarted(now_ms(), held);
                 });
                 if held {
-                    announce_error(strings.get_untracked().scene_edits_held);
+                    say(|s| &s.scene_edits_held);
                 }
                 if blanked {
                     engine_host
@@ -1675,7 +1716,6 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
-    let commit_scene_text = StoredValue::new_local(Box::new(send_typed) as Box<dyn Fn(bool)>);
     let apply_scene_op = StoredValue::new_local(Box::new(move |op: SceneOp| {
         // The last thing to undo is a text the document does not have.
         if matches!(op, SceneOp::Undo)
@@ -1685,7 +1725,7 @@ pub fn AppShell() -> impl IntoView {
             return send_typed(false);
         }
         if save_scene_text() && send_scene_op(op).is_err() {
-            announce_error(strings.get_untracked().save_failed);
+            say(|s| &s.save_failed);
         }
     }) as Box<dyn Fn(SceneOp)>);
     let export_scene = StoredValue::new_local(Box::new(move |format: LocalFormat| {
@@ -1694,7 +1734,7 @@ pub fn AppShell() -> impl IntoView {
         }
         if has_text_to_bring_back() {
             // The file would be without a text the user has typed.
-            announce_error(strings.get_untracked().scene_text_refused);
+            say(|s| &s.scene_text_refused);
         } else if engine_host.get_value().export_when_idle(format).is_err() {
             announce_save_failed();
         }
@@ -1855,7 +1895,7 @@ pub fn AppShell() -> impl IntoView {
                 schedule_present_tick();
             }
             Some(Err(_)) => {
-                announce_error(strings.get_untracked().present_empty_sequence);
+                say(|s| &s.present_empty_sequence);
             }
             None => {}
         }
@@ -1901,7 +1941,7 @@ pub fn AppShell() -> impl IntoView {
         {
             request_fullscreen(&view, move |granted| {
                 if !granted {
-                    announce_error(strings.get_untracked().present_fullscreen_refused);
+                    say(|s| &s.present_fullscreen_refused);
                 }
             });
         }
@@ -1915,7 +1955,7 @@ pub fn AppShell() -> impl IntoView {
         match engine_host.get_value().pdf_edit(edit) {
             Ok(()) => pdf_edit_pending.set(true),
             Err(WebErrorCode::Permission) => {
-                announce_error(strings.get_untracked().pdf_save_refused);
+                say(|s| &s.pdf_save_refused);
             }
             Err(_) => {}
         }
@@ -1953,7 +1993,7 @@ pub fn AppShell() -> impl IntoView {
             shara2e7_state.update(|d| d.text_discarded = false);
         }
         if diagram || deck {
-            announce_error(strings.get_untracked().scene_text_discarded);
+            say(|s| &s.scene_text_discarded);
         }
     });
     let sync = move || {
@@ -2110,7 +2150,7 @@ pub fn AppShell() -> impl IntoView {
                     .offer(&bundle, "maktab-recovery.bin", "application/octet-stream")
                     .is_err()
                 {
-                    set_status_live.set(strings.get_untracked().save_failed);
+                    set_status_live.set(text_now(strings, |s| &s.save_failed));
                     set_status_assertive.set(true);
                 }
             }
@@ -2352,17 +2392,18 @@ pub fn AppShell() -> impl IntoView {
         let Some((notice, count)) = rich.notice.get() else {
             return;
         };
-        let s = strings.get_untracked();
-        if let Some(text) = semantics::notice_text(notice, &s, locale.get_untracked()) {
+        let text =
+            strings.with_untracked(|s| semantics::notice_text(notice, s, locale.get_untracked()));
+        if let Some(text) = text {
             // Said, not shown. A repeat differs by an invisible mark, so it is said again.
             let mark = if count % 2 == 0 { "" } else { "\u{200B}" };
             rich.said.set(format!("{text}{mark}"));
             return;
         }
-        announce_error(match notice {
-            Notice::Conflict => s.ime_conflict,
-            Notice::TooLong => s.rich_too_long,
-            _ => s.rich_rejected,
+        say(match notice {
+            Notice::Conflict => |s| &s.ime_conflict,
+            Notice::TooLong => |s| &s.rich_too_long,
+            _ => |s| &s.rich_rejected,
         });
     });
     let engine_mode = move || {
@@ -2605,7 +2646,7 @@ pub fn AppShell() -> impl IntoView {
             }
             sync();
             if opened.is_err() {
-                announce_error(strings.get_untracked().toast_unsupported);
+                say(|s| &s.toast_unsupported);
                 invoker.set_value(None);
                 restore_focus();
             } else if pending_index.get_value().is_none() {
@@ -2643,13 +2684,13 @@ pub fn AppShell() -> impl IntoView {
             } else if admitted {
                 sync();
             } else {
-                announce_error(strings.get_untracked().toast_unsupported);
+                say(|s| &s.toast_unsupported);
             }
         });
     };
     let ingest_list = move |files: web_sys::FileList, mode| {
         if files.length() as usize > MAX_QUEUE {
-            announce_error(strings.get_untracked().toast_unsupported);
+            say(|s| &s.toast_unsupported);
             return;
         }
         ingest(
@@ -2673,7 +2714,7 @@ pub fn AppShell() -> impl IntoView {
                 code = code.as_str(),
                 "file picker failed"
             );
-            announce_error(strings.get_untracked().picker_failed);
+            say(|s| &s.picker_failed);
         }
     };
     let trigger_open_picker = move || {
@@ -2712,7 +2753,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             if files.is_empty() {
-                announce_error(strings.get_untracked().toast_unsupported);
+                say(|s| &s.toast_unsupported);
             }
             busy.set(false);
             ingest(files);
@@ -2720,13 +2761,13 @@ pub fn AppShell() -> impl IntoView {
     };
 
     let save_reason = move || {
-        let s = strings.get();
+        let text = move |pick: Pick| Some(text_live(strings, pick));
         let ar = locale.get() == Locale::Ar;
         match save_plan.get() {
-            SavePlan::NoWriter => Some(s.binary_draft),
-            SavePlan::RestrictedPdf => Some(s.pdf_save_refused),
-            SavePlan::TruncatedSheet => Some(s.sheet_export_refused),
-            SavePlan::FlattenedDeck => Some(s.shara2e7_flattened_warning),
+            SavePlan::NoWriter => text(|s| &s.binary_draft),
+            SavePlan::RestrictedPdf => text(|s| &s.pdf_save_refused),
+            SavePlan::TruncatedSheet => text(|s| &s.sheet_export_refused),
+            SavePlan::FlattenedDeck => text(|s| &s.shara2e7_flattened_warning),
             SavePlan::TruncatedDeck => Some(
                 if ar {
                     "تعذر حفظ العرض المعدّل لأنه لم يُفتح بالكامل"
@@ -2763,19 +2804,16 @@ pub fn AppShell() -> impl IntoView {
                         )
                         .is_ok()
                     {
-                        let msg = strings.get_untracked().toast_download_offered;
-                        set_status_live.set(msg.clone());
-                        set_status_assertive.set(false);
-                        set_toast_message.set(Some(msg));
+                        say_offered();
                     } else {
-                        announce_error(strings.get_untracked().save_failed);
+                        say(|s| &s.save_failed);
                     }
                 }
                 return;
             }
             SavePlan::Pdf => {
                 if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
-                    announce_error(strings.get_untracked().save_failed);
+                    say(|s| &s.save_failed);
                 }
                 return;
             }
@@ -2821,12 +2859,8 @@ pub fn AppShell() -> impl IntoView {
                 busy.set(false);
                 sync();
                 match result {
-                    Err(SaveOutcome::RedirectedToCopy) => {
-                        announce_error(strings.get_untracked().toast_redirected_copy)
-                    }
-                    Err(SaveOutcome::Failed(_)) => {
-                        announce_error(strings.get_untracked().save_failed)
-                    }
+                    Err(SaveOutcome::RedirectedToCopy) => say(|s| &s.toast_redirected_copy),
+                    Err(SaveOutcome::Failed(_)) => say(|s| &s.save_failed),
                     _ => {}
                 }
             });
@@ -2932,7 +2966,7 @@ pub fn AppShell() -> impl IntoView {
         } else {
             // Never save or navigate away from a visible, uncommitted value.
             set_is_composing.set(true);
-            announce_error(strings.get_untracked().save_failed);
+            say(|s| &s.save_failed);
         }
     };
     // Dropping pending edits puts the worker's text back into the editor, so the
@@ -2966,7 +3000,7 @@ pub fn AppShell() -> impl IntoView {
                 surface_writing.set_value(false);
             }
             set_is_composing.set(reconciler.read_value().is_composing());
-            announce_error(strings.get_untracked().ime_conflict);
+            say(|s| &s.ime_conflict);
         }
     };
     // One review bar for both surfaces: the caret overlay of a document edited in
@@ -3139,7 +3173,7 @@ pub fn AppShell() -> impl IntoView {
                 .offer(&bundle, "maktab-recovery.bin", "application/octet-stream")
                 .is_err()
             {
-                announce_error(strings.get_untracked().save_failed);
+                say(|s| &s.save_failed);
             }
         }
     };
@@ -3480,7 +3514,6 @@ pub fn AppShell() -> impl IntoView {
 
     let word_meta_text = move || {
         let loc = locale.get();
-        let s = strings.get();
         if !editable.get() {
             return filename
                 .get()
@@ -3488,11 +3521,12 @@ pub fn AppShell() -> impl IntoView {
                 .unwrap_or_default();
         }
         let words = count_words(&editor_text.get());
-        format!("{} {}", format_localized_count(loc, words), s.words_label)
+        let label = text_live(strings, |s| &s.words_label);
+        format!("{} {label}", format_localized_count(loc, words))
     };
 
     let save_description = move || {
-        let label = strings.get().save_copy;
+        let label = text_live(strings, |s| &s.save_copy);
         match save_reason() {
             Some(reason) => format!("{label} · {reason}"),
             None => label,
@@ -3513,11 +3547,11 @@ pub fn AppShell() -> impl IntoView {
         if let Some(reason) = save_reason() {
             reason
         } else if is_dirty.get() {
-            strings.get().status_dirty
+            text_live(strings, |s| &s.status_dirty)
         } else if !can_resume.get() {
-            strings.get().read_only
+            text_live(strings, |s| &s.read_only)
         } else {
-            strings.get().local_only
+            text_live(strings, |s| &s.local_only)
         }
     };
     let queued_activate_cb = StoredValue::new_local(Box::new(move |ev: ev::MouseEvent, index| {
@@ -3526,9 +3560,9 @@ pub fn AppShell() -> impl IntoView {
     }) as Box<dyn Fn(ev::MouseEvent, usize)>);
     let theme_label = move || {
         if theme.get() == Theme::Dark {
-            strings.get().theme_to_light
+            text_live(strings, |s| &s.theme_to_light)
         } else {
-            strings.get().theme_to_dark
+            text_live(strings, |s| &s.theme_to_dark)
         }
     };
 
@@ -3562,8 +3596,7 @@ pub fn AppShell() -> impl IntoView {
         };
         let el: web_sys::Element = sec.into();
         let v = engine_view.get();
-        let s = strings.get();
-        let _ = el.set_attribute("aria-label", &s.engine_label);
+        let _ = el.set_attribute("aria-label", &text_live(strings, |s| &s.engine_label));
         let _ = el.set_attribute("data-engine-status", v.status.as_str());
         let _ = el.set_attribute("data-engine-generation", &v.generation.to_string());
         let _ = el.set_attribute("data-engine-rev", &v.rev.to_string());
@@ -3588,7 +3621,7 @@ pub fn AppShell() -> impl IntoView {
     let shown_name = move |extension: bool| {
         let name = filename
             .get()
-            .unwrap_or_else(|| strings.get().untitled_file);
+            .unwrap_or_else(|| text_live(strings, |s| &s.untitled_file));
         let (stem, end) = split_filename(&name);
         if extension { end } else { stem }.to_owned()
     };
@@ -3788,7 +3821,7 @@ pub fn AppShell() -> impl IntoView {
                     class="icon-btn tb-icon-btn"
                     id="langToggle"
                     data-lang=live(move || locale.get().toggle().as_str())
-                    aria-label=live(move || format!("{} · {}", if ar() { "English" } else { "العربية" }, strings.get().switch_lang))
+                    aria-label=live(move || format!("{} · {}", if ar() { "English" } else { "العربية" }, text_live(strings, |s| &s.switch_lang)))
                     aria-keyshortcuts="Control+L Meta+L"
                     aria-describedby="tip-lang"
                     data-tip="tip-lang"
@@ -3845,7 +3878,7 @@ pub fn AppShell() -> impl IntoView {
                         <div class="recovery-banner" role="alert">
                             <div class="recovery-copy">
                                 <span class="recovery-title">{tr(|s| &s.recovery_title)}</span>
-                                <span class="recovery-hint">{live(move || if restart_failed.get() { strings.get().restart_failed } else { strings.get().recovery_hint })}</span>
+                                <span class="recovery-hint">{live(move || if restart_failed.get() { text_live(strings, |s| &s.restart_failed) } else { text_live(strings, |s| &s.recovery_hint) })}</span>
                             </div>
                             <div class="toolbar-right">
                                 <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=live(move || busy.get() || has_dirty_prompt.get()) on:click=move |_| on_restart_recovery()>
@@ -3872,7 +3905,7 @@ pub fn AppShell() -> impl IntoView {
                         <div class="confirm-dialog" role="alertdialog" aria-labelledby="dirtyTitle" aria-modal="false">
                             <div class="recovery-copy">
                                 <span class="recovery-title" id="dirtyTitle">{tr(|s| &s.dirty_prompt_title)}</span>
-                                <span class="recovery-hint">{live(move || if closing.get() { strings.get().close_prompt } else { strings.get().dirty_prompt_body })}</span>
+                                <span class="recovery-hint">{live(move || if closing.get() { text_live(strings, |s| &s.close_prompt) } else { text_live(strings, |s| &s.dirty_prompt_body) })}</span>
                             </div>
                             <div class="toolbar-right">
                                 <button
@@ -3888,7 +3921,7 @@ pub fn AppShell() -> impl IntoView {
                                 ></button>
                                 {tip("tip-stay", tr(|s| &s.dirty_prompt_cancel), None)}
                                 <button type="button" class="btn btn-primary" on:click=on_confirm_replace>
-                                    {live(move || if closing.get() { strings.get().discard_edits } else { strings.get().dirty_prompt_discard })}
+                                    {live(move || if closing.get() { text_live(strings, |s| &s.discard_edits) } else { text_live(strings, |s| &s.dirty_prompt_discard) })}
                                 </button>
                             </div>
                         </div>
@@ -3952,7 +3985,7 @@ pub fn AppShell() -> impl IntoView {
                             spellcheck="false"
                             aria-label=tr(|s| &s.editor_label)
                             readonly=live(move || !editable.get() || has_dirty_prompt.get())
-                            placeholder=live(move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only })
+                            placeholder=live(move || if editable.get() { text_live(strings, |s| &s.placeholder) } else if binary_draft.get() { text_live(strings, |s| &s.binary_draft) } else { text_live(strings, |s| &s.read_only) })
                             on:compositionstart=on_composition_start
                             on:compositionend=on_composition_end
                             on:input=on_editor_input

@@ -344,6 +344,19 @@ impl Shara2e7Session {
         sha256(&buf)
     }
 
+    /// Let the engine draw with `fonts`. A slide laid out before they were there has no
+    /// letters and counts as incomplete, which would keep the deck from being edited, so
+    /// it is laid out again.
+    fn use_fonts(&mut self, fonts: &FontStore) {
+        let before = self.registered_epoch;
+        register_fonts(fonts, &mut self.registered_epoch);
+        if before != self.registered_epoch {
+            if let Some(Shara2e7Doc::Viewing { deck, .. }) = &self.doc {
+                deck.reset_font_cache();
+            }
+        }
+    }
+
     /// Apply `op`. `typing` is what the edit before it typed.
     fn edit(
         &mut self,
@@ -352,7 +365,7 @@ impl Shara2e7Session {
         typing: Option<&Typing>,
     ) -> Result<Patch, WebErrorCode> {
         let started = (self.clock)();
-        register_fonts(fonts, &mut self.registered_epoch);
+        self.use_fonts(fonts);
 
         // Handle explicit transition from Viewing to Editing (`BeginDeckEdit`).
         if let Command::SceneOp(SceneOp::BeginDeckEdit) = &op.command {
@@ -966,9 +979,7 @@ impl Shara2e7Session {
         is_thumb: bool,
         fonts: &FontStore,
     ) -> Result<shara2e7_render::Pixmap, WebErrorCode> {
-        let prev_epoch = self.registered_epoch;
-        register_fonts(fonts, &mut self.registered_epoch);
-        let font_changed = prev_epoch != self.registered_epoch;
+        self.use_fonts(fonts);
 
         let idx = self
             .slide_index_by_id(slide_id)
@@ -978,9 +989,6 @@ impl Shara2e7Session {
 
         match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
             Shara2e7Doc::Viewing { deck, .. } => {
-                if font_changed {
-                    deck.reset_font_cache();
-                }
                 let slide = deck.slide(idx).ok_or(WebErrorCode::Conflict)?;
                 if slide.truncated {
                     self.truncated = true;
