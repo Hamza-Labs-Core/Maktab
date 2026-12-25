@@ -2,14 +2,17 @@
 
     python scripts/site/publish.py            build, and name the sites that changed
     python scripts/site/publish.py --all      name every site
-    python scripts/site/publish.py --keep-guides   take no new guide
+    python scripts/site/publish.py --hold Nosos,Rosoom   take no new version of these
 
 The repository holds reviewed values. The live sites can be ahead of it, so each site
 also carries state.json: a digest of its files, the releases it offers and the commits
 of its guides. A build starts from the newest of those, so it never goes back to an
-older version, also when GitHub does not answer. A new release or guide is used only
-when it is complete. Otherwise the app keeps what it has, and the run fails after the
-rest is published. When a live site does not say what it offers, nothing is published.
+older version, also when GitHub does not answer. The exception is a release that was
+withdrawn on GitHub: the app goes back, and state.json remembers the withdrawn version so
+that the older values of the repository do not bring it back. A new release is used only
+when it is complete and its guide is right. Otherwise the app keeps its version and its
+guide, and the run fails after the rest is published. When a live site does not say what
+it offers, nothing is published.
 """
 import hashlib
 import json
@@ -17,11 +20,12 @@ import os
 from pathlib import Path
 import re
 import sys
+from typing import NamedTuple
 import uuid
 
 import apps
 import downloads
-from downloads import APPS, ERRORS, Problem, newer, version
+from downloads import APPS, ERRORS, Problem, SETUP, version
 import guides
 
 FORMAT = 1  # Raise it when the shape changes. A live state in another format is ignored.
@@ -31,6 +35,8 @@ FOLDERS = {
     # The rest of bareed.hamzalabs.dev is published from Bareed's repository.
     "sites/bareed": "https://bareed.hamzalabs.dev/guide/assets/",
 }
+
+REPOS = (*APPS, SETUP)
 
 
 def folder(site: str) -> Path:
@@ -63,6 +69,8 @@ def live_state(site: str) -> dict | None:
         for slug, entry in state["guides"].items():
             right = right and slug in {a.lower() for a in APPS} and guide_version(entry)
             right = right and all(re.fullmatch(r"[0-9a-f]{40}", entry[k]) for k in ("commit", "tree"))
+        for repo, tags in state["withdrawn"].items():
+            right = right and repo in REPOS and all(version(tag) for tag in tags)
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         raise Problem(f"{url} cannot be read: {e}") from e
     if not right:
@@ -70,23 +78,34 @@ def live_state(site: str) -> dict | None:
     return state
 
 
-def newest_known(states: list[dict]) -> tuple[dict, dict]:
-    """The newest releases and guides that the repository or any live site has. For the
+def newest_known(states: list[dict]) -> tuple[dict, dict, dict[str, set[str]]]:
+    """The newest releases and guides that the repository or any live site has, and the
+    versions that were withdrawn. Those do not count while there is another one. For the
     same version the live site counts, because its values were checked last."""
+    gone = {repo: {tag for state in states for tag in state["withdrawn"].get(repo, [])} for repo in REPOS}
     data, records = downloads.read(), guides.record()
-    for state in states:
-        for app in APPS:
-            data["apps"][app] = newer(state["downloads"]["apps"][app], data["apps"][app])
-        data["setup"] = newer(state["downloads"]["setup"], data["setup"])
-        for slug, entry in state["guides"].items():
-            if slug not in records or guide_version(entry) > guide_version(records[slug]):
-                records[slug] = entry
-    return data, records
+
+    def best(repo: str, mine: dict, others: list[dict], tag: str, order) -> dict:
+        known = [*others, mine]
+        return max([e for e in known if e[tag] not in gone[repo]] or known, key=order)
+
+    by_tag = lambda e: version(e["tag"])
+    for app in APPS:
+        slug = app.lower()
+        data["apps"][app] = best(app, data["apps"][app], [s["downloads"]["apps"][app] for s in states], "tag", by_tag)
+        found = [s["guides"][slug] for s in states if slug in s["guides"]]
+        if slug in records:
+            records[slug] = best(app, records[slug], found, "ref", guide_version)
+        elif found:
+            records[slug] = best(app, found[0], found[1:], "ref", guide_version)
+    data["setup"] = best(SETUP, data["setup"], [s["downloads"]["setup"] for s in states], "tag", by_tag)
+    return data, records, gone
 
 
-def take_guides(data: dict, records: dict, keep: bool = False) -> list[str]:
-    """Bring the guide copies to the released versions. The live guide must stay
-    available, so an error with it stops the run. An error with a new one does not."""
+def take_guides(data: dict, records: dict, base: dict, back: dict[str, str], hold: set[str]) -> list[str]:
+    """Bring the guide copies to the released versions. An app whose new guide is missing or
+    broken keeps its version from base too, unless that one was withdrawn. The live guide
+    must stay available, so an error with it stops the run."""
     problems = []
     copies = guides.record()
     for app in APPS:
@@ -95,9 +114,11 @@ def take_guides(data: dict, records: dict, keep: bool = False) -> list[str]:
         if known and copies.get(slug) != known:
             guides.install(app, known["tree"])
             copies[slug] = known
-        if keep or (known and known["ref"] == tag):
+        if known and known["ref"] == tag:
             continue
         try:
+            if app in hold:
+                raise Problem("the pages fail their checks with it")
             found = guides.find(app, tag)
             if not found:
                 raise Problem("the release has no guide")
@@ -106,7 +127,9 @@ def take_guides(data: dict, records: dict, keep: bool = False) -> list[str]:
                 guides.install(app, tree)
             copies[slug] = {"ref": tag, "commit": commit, "tree": tree}
         except (Problem, guides.GuideError, SystemExit, ValueError, KeyError, TypeError, *ERRORS) as e:
-            problems.append(f"{app}: the guide of {tag} is not used: {e}")
+            if app not in back:
+                data["apps"][app] = base["apps"][app]
+            problems.append(f"{app} stays at {data['apps'][app]['tag']} and its guide: the guide of {tag} cannot be used: {e}")
     guides.save_record(copies)
     return problems
 
@@ -121,38 +144,53 @@ def digest(site: str) -> str:
     return total.hexdigest()
 
 
-def prepare(everything: bool = False, keep_guides: bool = False) -> tuple[list[str], list[str]]:
-    """Build every site. Returns the ones to publish, and what a person must look at."""
+class Result(NamedTuple):
+    sites: list[str]  # To publish
+    problems: list[str]  # What a person must look at
+    fresh: list[str]  # Apps with a guide that is not live yet
+
+
+def prepare(everything: bool = False, hold: set[str] = frozenset()) -> Result:
+    """Build every site."""
     live = {site: live_state(site) for site in FOLDERS}
-    data, records = newest_known([s for s in live.values() if s])
-    data, problems = downloads.resolve(data)
+    base, records, gone = newest_known([s for s in live.values() if s])
+    data, problems, back = downloads.resolve(base)
+    problems += take_guides(data, records, base, back, hold)
     downloads.write(data)
-    problems += take_guides(data, records, keep_guides)
+    for repo, tag in back.items():
+        gone[repo].add(tag)
+    offered = {**data["apps"], SETUP: data["setup"]}
+    withdrawn = {repo: sorted(tags - {offered[repo]["tag"]}, key=version) for repo, tags in gone.items()}
+    withdrawn = {repo: tags for repo, tags in withdrawn.items() if tags}
     apps.build()
     changed = []
     for site, state in live.items():
-        now = {"format": FORMAT, "digest": digest(site), "downloads": data, "guides": guides.record()}
-        if everything or not state or state["digest"] != now["digest"]:
+        now = {"format": FORMAT, "digest": digest(site), "downloads": data, "guides": guides.record(), "withdrawn": withdrawn}
+        if everything or not state or any(state[k] != now[k] for k in ("digest", "withdrawn")):
             changed.append(site)
         state_file(site).write_text(json.dumps(now, indent=1) + "\n", encoding="utf-8", newline="\n")
-    return changed, problems
+    return Result(changed, problems, [app for app in APPS if guides.record().get(app.lower()) != records.get(app.lower())])
 
 
 def main() -> None:
-    keep = "--keep-guides" in sys.argv
+    hold = set()
+    if "--hold" in sys.argv:
+        hold = set(sys.argv[sys.argv.index("--hold") + 1].split(","))
+        if not hold <= set(APPS):
+            raise SystemExit(f"--hold takes names of apps: {', '.join(APPS)}")
     try:
-        sites, problems = prepare("--all" in sys.argv, keep)
+        sites, problems, fresh = prepare("--all" in sys.argv, hold)
     except (Problem, guides.GuideError, *ERRORS) as e:
         raise SystemExit(f"::error::Nothing is published: {e}")
-    if keep:
-        problems.append("The checks failed with the new guides, so the sites keep the previous ones")
     for problem in problems:
         print("::warning::" + problem)
     print("To publish:", ", ".join(sites) or "nothing, the live sites are up to date")
     if output := os.environ.get("GITHUB_OUTPUT"):
         end = uuid.uuid4().hex
+        troubled = [repo for repo in REPOS if any(p.split()[0] == repo for p in problems)]
         with open(output, "a", encoding="utf-8") as f:
-            f.write(f"sites={json.dumps(sites)}\nproblems<<{end}\n" + "\n".join(problems) + f"\n{end}\n")
+            f.write(f"sites={json.dumps(sites)}\nfresh={' '.join(fresh)}\ntroubled={' '.join(troubled)}\n")
+            f.write(f"problems<<{end}\n" + "\n".join(problems) + f"\n{end}\n")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ Checks:
    excluding transparent 3D icons and opaque dark 3D cover art.
 5. Static lint (no banned words, no Arabic-Indic digits, no iframes, SHA-256 on downloads only,
    no duplicate data-shot on one page, zero innerHTML, always-Arabic claim check, OG tags present).
-6. All 24 release package URLs + source repos + release notes return HTTP 200 via HEAD.
+6. All release package URLs, with Maktab Setup, + source repos + release notes return HTTP 200 via HEAD.
 7. Headless Playwright matrix across website/ and all 5 sites/<app>/
    at (390, 768, 1440) x dpr(1, 2) and (1920) x dpr(1):
    - zero JS errors, zero broken/wrong-theme images, zero horizontal overflow
@@ -39,7 +39,7 @@ from playwright.sync_api import sync_playwright
 
 import apps
 import check_guides
-from downloads import APPS, DATA, SITE
+from downloads import APPS, DATA, SETUP, SITE
 import pictures
 
 HERE = Path(__file__).resolve().parent
@@ -222,6 +222,18 @@ MOBILE_LAYOUT_JS = r"""() => {
   }
   return issues;
 }"""
+
+
+def link_answers(item: tuple[str, str]) -> None:
+    """Every link must answer. The website.yml run names the apps that it already reports and
+    fails for. A dead link of those must not hold back the other apps, so it only warns."""
+    name, url = item
+    try:
+        head(url)
+    except (AssertionError, subprocess.CalledProcessError):
+        if name not in os.environ.get("SITE_TROUBLED", "").split():
+            raise
+        print(f"::warning::{name}: {url} does not answer")
 
 
 def head(url: str) -> None:
@@ -756,15 +768,15 @@ def main() -> None:
     check_arabic_bidi()
     data = json.loads(DATA.read_text(encoding="utf-8"))
     urls = []
-    for app_name, info in data["apps"].items():
-        urls.append(info["checksums"])
-        for f in info["files"].values():
-            urls.append(f["url"])
-        if app_name != "Bareed":
-            urls.append(f"https://github.com/Hamza-Labs-Core/{app_name}")
-            urls.append(f"https://github.com/Hamza-Labs-Core/{app_name}/releases/tag/{info['tag']}")
+    for app_name, info in [*data["apps"].items(), (SETUP, data["setup"])]:
+        sums = info["checksums"]
+        urls += [(app_name, u) for u in (sorted(set(sums.values())) if app_name == SETUP else [sums])]
+        urls += [(app_name, f["url"]) for f in info["files"].values()]
+        if app_name not in ("Bareed", SETUP):
+            urls.append((app_name, f"https://github.com/Hamza-Labs-Core/{app_name}"))
+            urls.append((app_name, f"https://github.com/Hamza-Labs-Core/{app_name}/releases/tag/{info['tag']}"))
     with ThreadPoolExecutor(6) as pool:
-        list(pool.map(head, urls))
+        list(pool.map(link_answers, urls))
     browser_checks()
     check_guides.main()
     print("ALL WEBSITE CHECKS PASSED!")

@@ -23,7 +23,8 @@ class Web:
     """GitHub and the live sites. Tests change its parts before they ask."""
 
     def __init__(self, data: dict):
-        self.releases, self.files, self.sizes, self.live, self.down = {}, {}, {}, {}, set()
+        self.releases, self.files, self.sizes, self.live, self.down = {}, {}, {}, {}, {}
+        self.history = {}  # Every release that GitHub still has: repository -> tag -> release
         for repo, entry in [*data["apps"].items(), (SETUP, data["setup"])]:
             self.publish(repo, entry["tag"])
 
@@ -47,7 +48,12 @@ class Web:
         self.releases[repo] = dict(tag_name=tag, draft=False, prerelease=False, assets=[
             dict(name=n, state="uploaded", size=sizes[n], digest="sha256:" + sums[n], browser_download_url=root + n) for n in sizes
         ])
+        self.history.setdefault(repo, {})[tag] = self.releases[repo]
         return self.releases[repo]
+
+    def back_to(self, repo: str, tag: str) -> None:
+        """An older release is the latest one again."""
+        self.releases[repo] = self.history[repo][tag]
 
     def asset(self, repo: str, part: str) -> dict:
         return next(a for a in self.releases[repo]["assets"] if part in a["name"])
@@ -55,10 +61,16 @@ class Web:
     def get(self, url: str, method: str = "GET", token: str | None = None) -> tuple[dict, bytes]:
         def refuse(code):
             raise Problem(f"{url} does not answer: {code}") from urllib.error.HTTPError(url, code, "", None, None)
-        if any(part in url for part in self.down):
-            refuse(503)
+        for part, code in self.down.items():
+            if part in url:
+                refuse(code)
         if m := re.fullmatch(r"https://api\.github\.com/repos/Hamza-Labs-Core/([\w-]+)/releases/latest", url):
             return {}, json.dumps(self.releases[m[1]]).encode()
+        if m := re.fullmatch(r"https://api\.github\.com/repos/Hamza-Labs-Core/([\w-]+)/releases/tags/(.+)", url):
+            release = self.history[m[1]].get(m[2])
+            return ({}, json.dumps(release).encode()) if release and not release["draft"] else refuse(404)
+        if m := re.fullmatch(r"https://api\.github\.com/repos/Hamza-Labs-Core/([\w-]+)/releases\?per_page=100", url):
+            return {}, json.dumps([r for r in self.history[m[1]].values() if not r["draft"]]).encode()
         if url in self.live:
             return {}, self.live[url]
         if url in self.files and method == "GET":
@@ -86,7 +98,8 @@ class Case(unittest.TestCase):
 
 class Releases(Case):
     def stays(self, reason: str):
-        data, problems = downloads.resolve(self.data)
+        data, problems, back = downloads.resolve(self.data)
+        self.assertEqual(back, {})
         self.assertEqual(data["apps"]["Nosos"], self.data["apps"]["Nosos"])
         self.assertEqual(len(problems), 1, problems)
         self.assertRegex(problems[0], "^Nosos stays at .*" + reason)
@@ -97,7 +110,7 @@ class Releases(Case):
         for repo in [*APPS, SETUP]:
             old = (self.data["apps"].get(repo) or self.data["setup"])["tag"]
             self.web.publish(repo, bump(old))
-        data, problems = downloads.resolve(self.data)
+        data, problems, _ = downloads.resolve(self.data)
         self.assertEqual(problems, [])
         self.assertTrue(downloads.valid(data))
         for repo, entry in [*data["apps"].items(), (SETUP, data["setup"])]:
@@ -131,7 +144,7 @@ class Releases(Case):
 
     def test_file_does_not_answer(self):
         self.web.publish("Nosos", self.new)
-        self.web.down.add(f"NososSetup-{self.new[1:]}")
+        self.web.down[f"NososSetup-{self.new[1:]}"] = 503
         self.stays("does not answer")
 
     def test_file_is_cut_short(self):
@@ -166,9 +179,87 @@ class Releases(Case):
         self.web.publish("Nosos", bump(self.tag, -1))
         self.stays("older")
 
+    def withdraw(self, how: str) -> str:
+        """The version on offer is withdrawn, and the one before is the latest."""
+        old = bump(self.tag, -1)
+        self.web.publish("Nosos", old)
+        if how == "deleted":
+            gone = self.web.history["Nosos"].pop(self.tag)
+            for asset in gone["assets"]:
+                self.web.files.pop(asset["browser_download_url"], None)
+                self.web.sizes.pop(asset["browser_download_url"], None)
+        else:
+            self.web.history["Nosos"][self.tag][how] = True
+        return old
+
+    def goes_back(self, tag: str) -> list[str]:
+        data, problems, back = downloads.resolve(self.data)
+        self.assertEqual(data["apps"]["Nosos"]["tag"], tag)
+        self.assertEqual(back, {"Nosos": self.tag})
+        self.assertTrue(downloads.valid(data))
+        return problems
+
+    def test_withdrawn_release_goes_back(self):
+        for how in ("deleted", "draft", "prerelease"):
+            with self.subTest(how):
+                self.setUp()
+                self.assertEqual(self.goes_back(self.withdraw(how)), [])
+
+    def test_withdrawn_release_skips_a_broken_older_one(self):
+        older = bump(self.tag, -2)
+        self.web.publish("Nosos", older)
+        broken = self.withdraw("deleted")
+        self.web.asset("Nosos", "linux")["state"] = "starter"
+        self.assertRegex(self.goes_back(older)[0], f"went back to {older}.*{broken} has no")
+
+    def test_withdrawn_release_with_a_broken_new_one(self):
+        old = self.withdraw("prerelease")
+        self.web.publish("Nosos", self.new)["assets"].remove(self.web.asset("Nosos", "macos"))
+        self.assertRegex(self.goes_back(old)[0], "went back")
+
+    def test_release_without_its_files_goes_back(self):
+        old = self.withdraw("prerelease")
+        self.web.history["Nosos"][self.tag]["prerelease"] = False
+        del self.web.sizes[self.data["apps"]["Nosos"]["files"]["macos"]["url"]]
+        self.assertEqual(self.goes_back(old), [])
+
+    def test_an_error_is_not_a_withdrawal(self):
+        for how in ("deleted", "prerelease"):
+            for part in ("Nosos/releases/tags", "Nosos/releases?per_page", "api.github.com/repos/Hamza-Labs-Core/Nosos"):
+                for code in (403, 429, 500, 503):
+                    if how == "prerelease" and "?" in part:
+                        continue  # The release itself has answered already. See the next test.
+                    with self.subTest(how=how, part=part, code=code):
+                        self.setUp()
+                        self.withdraw(how)
+                        self.web.down[part] = code
+                        self.stays(f"does not answer: {code}")
+
+    def test_withdrawn_without_the_list(self):
+        self.withdraw("prerelease")
+        self.web.down["Nosos/releases?per_page"] = 403
+        self.stays("does not answer: 403")
+
+    def test_a_repository_that_is_gone_is_not_a_withdrawal(self):
+        self.withdraw("deleted")
+        self.web.down["Nosos/releases"] = 404
+        self.stays("does not answer: 404")
+
+    def test_two_answers_are_not_a_withdrawal(self):
+        self.web.publish("Nosos", bump(self.tag, -1))
+        self.web.down["Nosos/releases/tags"] = 404
+        self.stays("two answers")
+
+    def test_nothing_older_to_offer(self):
+        del self.web.history["Nosos"][self.tag]
+        self.web.releases["Nosos"] = {"message": "no"}
+        self.web.publish("Rosoom", bump(self.data["apps"]["Rosoom"]["tag"]))
+        data = self.stays("no complete older release")
+        self.assertEqual(data["apps"]["Rosoom"]["tag"], bump(self.data["apps"]["Rosoom"]["tag"]))
+
     def test_github_is_down(self):
-        self.web.down.add("github.com")
-        data, problems = downloads.resolve(self.data)
+        self.web.down["github.com"] = 503
+        data, problems, _ = downloads.resolve(self.data)
         self.assertEqual(data, self.data)
         self.assertEqual(len(problems), 7)
 
@@ -247,13 +338,13 @@ class Sites(Case):
 
     def test_new_release_goes_live_once_and_never_back(self):
         committed = downloads.read(), guides.record()
-        sites, problems = publish.prepare()
+        sites, problems, _ = publish.prepare()
         self.assertEqual((sites, problems), (list(publish.FOLDERS), []))
         self.deploy(sites)
 
         # Nothing is new: nothing is published.
-        self.assertEqual(publish.prepare(), ([], []))
-        self.assertEqual(publish.prepare(everything=True), (list(publish.FOLDERS), []))
+        self.assertEqual(publish.prepare(), ([], [], []))
+        self.assertEqual(publish.prepare(everything=True), (list(publish.FOLDERS), [], []))
 
         # A release and its guide are in every page that names them, without a script.
         self.web.publish("Nosos", self.new)
@@ -264,7 +355,7 @@ class Sites(Case):
                 files[name] += b"\nZebra42\n"
             return files
         self.new_guide("Nosos", self.new, extra)
-        sites, problems = publish.prepare()
+        sites, problems, _ = publish.prepare()
         self.assertEqual((sites, problems), (list(publish.FOLDERS), []))
         page = lambda *p: apps.SITES_DIR.joinpath(*p).read_text(encoding="utf-8")
         entry = downloads.read()["apps"]["Nosos"]
@@ -285,27 +376,79 @@ class Sites(Case):
 
         # GitHub is down, and the repository still has the older values.
         self.forget(*committed)
-        self.web.down.add("github.com")
-        sites, problems = publish.prepare()
+        self.web.down["github.com"] = 503
+        sites, problems, _ = publish.prepare()
         self.assertEqual(sites, [])
         self.assertEqual(len(problems), 7)
         self.assertEqual(downloads.read()["apps"]["Nosos"]["tag"], self.new)
         self.assertIn("Zebra42", page("nosos", "guide", "start-here.html"))
 
-    def test_broken_guide_does_not_hold_back_the_release(self):
-        self.deploy(publish.prepare()[0])
+    def test_app_with_a_bad_guide_waits_and_the_others_do_not(self):
+        self.deploy(publish.prepare().sites)
+        old = downloads.read()["apps"], guides.record()
+        rosoom, shara2e7 = (bump(old[0][app]["tag"]) for app in ("Rosoom", "Shara2e7"))
+        same = lambda files: files
         self.web.publish("Nosos", self.new)
         self.new_guide("Nosos", self.new, lambda f: {n: b for n, b in f.items() if not n.startswith("ar/01-")})
-        old = guides.record()["nosos"]
-        sites, problems = publish.prepare()
-        self.assertEqual(sites, list(publish.FOLDERS))
-        self.assertEqual(len(problems), 1)
-        self.assertIn("the guide of " + self.new, problems[0])
-        self.assertEqual(guides.record()["nosos"], old)
-        self.assertEqual(downloads.read()["apps"]["Nosos"]["tag"], self.new)
+        self.web.publish("Jadawel", bump(old[0]["Jadawel"]["tag"]))  # It has no guide at all.
+        self.web.publish("Rosoom", rosoom)
+        self.new_guide("Rosoom", rosoom, same)
+        self.web.publish("Shara2e7", shara2e7)
+        self.new_guide("Shara2e7", shara2e7, same)
+        sites, problems, fresh = publish.prepare()
+        self.assertEqual((sites, fresh), (list(publish.FOLDERS), ["Shara2e7", "Rosoom"]))
+        self.assertEqual([p.split()[0] for p in problems], ["Nosos", "Jadawel"])
+        now = downloads.read()["apps"], guides.record()
+        for app in ("Nosos", "Jadawel"):
+            self.assertEqual(now[0][app], old[0][app])
+            self.assertEqual(now[1][app.lower()], old[1][app.lower()])
+        self.assertEqual((now[0]["Rosoom"]["tag"], now[1]["rosoom"]["ref"]), (rosoom, rosoom))
+
+        # The guide of Rosoom breaks a check of the pages. Its version waits too.
+        guides.load.cache_clear()
+        self.forget({"web": False, "apps": old[0], "setup": downloads.read()["setup"]}, old[1])
+        problems = publish.prepare(hold={"Rosoom"}).problems
+        self.assertEqual(sorted(p.split()[0] for p in problems), ["Jadawel", "Nosos", "Rosoom"])
+        now = downloads.read()["apps"], guides.record()
+        self.assertEqual((now[0]["Rosoom"], now[1]["rosoom"]), (old[0]["Rosoom"], old[1]["rosoom"]))
+        self.assertEqual((now[0]["Shara2e7"]["tag"], now[1]["shara2e7"]["ref"]), (shara2e7, shara2e7))
+
+    def test_withdrawn_release_goes_back_and_stays_back(self):
+        committed = downloads.read(), guides.record()
+        self.deploy(publish.prepare().sites)
+        before = bump(self.tag, -1)
+        self.web.publish("Nosos", before)
+        self.new_guide("Nosos", before, lambda files: files)
+        self.web.history["Nosos"][self.tag]["prerelease"] = True
+        rosoom = bump(committed[0]["apps"]["Rosoom"]["tag"])
+        self.web.publish("Rosoom", rosoom)
+        self.new_guide("Rosoom", rosoom, lambda files: files)
+        sites, problems, _ = publish.prepare()
+        self.assertEqual((sites, problems), (list(publish.FOLDERS), []))
+        offered = lambda: (downloads.read()["apps"]["Nosos"]["tag"], guides.record()["nosos"]["ref"])
+        self.assertEqual(offered(), (before, before))
+        self.assertEqual(downloads.read()["apps"]["Rosoom"]["tag"], rosoom)
+        self.deploy(sites)
+
+        # The repository still has the withdrawn version. It does not come back, also when GitHub is down.
+        self.forget(*committed)
+        self.assertEqual(publish.prepare(), ([], [], []))
+        self.assertEqual(offered(), (before, before))
+        self.forget(*committed)
+        self.web.down["github.com"] = 429
+        self.assertEqual(publish.prepare().sites, [])
+        self.assertEqual(offered(), (before, before))
+        self.web.down.clear()
+
+        # It is a full release again.
+        self.web.history["Nosos"][self.tag]["prerelease"] = False
+        self.web.back_to("Nosos", self.tag)
+        self.forget(*committed)
+        sites, problems, _ = publish.prepare()
+        self.assertEqual((sites, problems, offered()), (list(publish.FOLDERS), [], (self.tag, self.tag)))
 
     def test_nothing_is_published_when_a_live_site_does_not_say_what_it_has(self):
-        sites, _ = publish.prepare()
+        sites = publish.prepare().sites
         self.deploy(sites)
         address = publish.FOLDERS["sites/rosoom"] + "state.json"
         good = self.web.live[address]
@@ -316,7 +459,7 @@ class Sites(Case):
                 self.web.live[address] = body
                 publish.prepare()
         self.web.live[address] = good
-        self.web.down.add("rosoom.hamzalabs.dev")
+        self.web.down["rosoom.hamzalabs.dev"] = 503
         with self.assertRaises(Problem):
             publish.prepare()
 

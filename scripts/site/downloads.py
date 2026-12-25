@@ -3,6 +3,10 @@
 A release counts only when it is complete: published, not a prerelease, every file
 answers with its size, and SHA256SUMS.txt (and release.json, where the app has one)
 agree with what GitHub stored. Anything else raises Problem.
+
+The version on offer never goes back, unless GitHub says that it was withdrawn: deleted,
+made a draft or a prerelease, or without its files. Then the newest complete older one
+is offered. An error, a rate limit or a timeout says nothing about a release.
 """
 import hashlib
 from http.client import HTTPException
@@ -72,14 +76,76 @@ def get(url: str, method: str = "GET", token: str | None = None) -> tuple[dict, 
             time.sleep(2 * attempt + 1)
 
 
+def missing(problem: Problem) -> bool:
+    """The answer was that there is no such thing, and not that something went wrong."""
+    return getattr(problem.__cause__, "code", None) == 404
+
+
+def api(repo: str, path: str):
+    _, body = get(f"https://api.github.com/repos/Hamza-Labs-Core/{repo}/{path}", token=os.environ.get("GH_TOKEN"))
+    try:
+        return json.loads(body)
+    except ValueError as e:
+        raise Problem(f"unexpected answer about {repo}: {e}") from e
+
+
 def latest(repo: str) -> dict:
     """The newest release of an app or of Maktab Setup, once every part of it is there."""
-    _, body = get(f"https://api.github.com/repos/Hamza-Labs-Core/{repo}/releases/latest", token=os.environ.get("GH_TOKEN"))
+    release = api(repo, "releases/latest")
     try:
-        release = json.loads(body)
         return check_release(repo, release)
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         raise Problem(f"unexpected answer: {type(e).__name__} {e}") from e
+
+
+def withdrawn(repo: str, entry: dict) -> str | None:
+    """Why the release on offer must go, when GitHub clearly says so. Raises Problem when
+    the answer is not clear."""
+    tag = entry["tag"]
+    try:
+        release = api(repo, "releases/tags/" + tag)
+    except Problem as e:
+        if not missing(e):
+            raise
+        # The repository must answer, and its list must not have the release either.
+        if any(r["tag_name"] == tag and not r["draft"] for r in listed(repo)):
+            raise Problem(f"GitHub gives two answers about {tag}") from e
+        return "was deleted or is a draft"
+    if not isinstance(release, dict) or release.get("tag_name") != tag:
+        raise Problem(f"unexpected answer about {tag}")
+    if release["draft"] or release["prerelease"]:
+        return "is a draft" if release["draft"] else "is a prerelease"
+    for file in entry["files"].values():
+        try:
+            get(file["url"], "HEAD")
+        except Problem as e:
+            if missing(e):
+                return "has lost " + file["url"].rsplit("/", 1)[-1]
+            raise
+    return None
+
+
+def listed(repo: str) -> list[dict]:
+    found = api(repo, "releases?per_page=100")
+    if not isinstance(found, list) or not all(isinstance(r, dict) and {"tag_name", "draft", "prerelease"} <= set(r) for r in found):
+        raise Problem(f"unexpected list of releases of {repo}")
+    return found
+
+
+def older(repo: str, tag: str) -> dict:
+    """The newest complete release before tag."""
+    found = []
+    for release in listed(repo):
+        if release["draft"] or release["prerelease"] or not re.fullmatch(r"v\d{1,6}\.\d{1,6}\.\d{1,6}", release["tag_name"]):
+            continue
+        if version(release["tag_name"]) < version(tag):
+            found.append(release)
+    for release in sorted(found, key=lambda r: version(r["tag_name"]), reverse=True)[:5]:
+        try:
+            return check_release(repo, release)
+        except (Problem, KeyError, TypeError, ValueError, AttributeError) as e:
+            print(f"{repo} {release['tag_name']} cannot replace {tag}: {e}")
+    raise Problem(f"there is no complete older release to replace {tag}")
 
 
 def check_release(repo: str, release: dict) -> dict:
@@ -169,23 +235,33 @@ def newer(a: dict, b: dict) -> dict:
     return b if version(b["tag"]) > version(a["tag"]) else a
 
 
-def resolve(base: dict) -> tuple[dict, list[str]]:
+def resolve(base: dict) -> tuple[dict, list[str], dict[str, str]]:
     """The newest complete releases. An app keeps its version from base when its latest
-    release is older, incomplete or does not answer, and the reason is in the list."""
-    def one(repo: str, old: dict) -> tuple[dict, str | None]:
+    release is older, incomplete or does not answer, and the reason is in the list. It goes
+    back only when its version was withdrawn. Those versions are in the last answer."""
+    def one(repo: str, old: dict) -> tuple[dict, str | None, str | None]:
         try:
             found = latest(repo)
-            if newer(found, old) is not found:
-                raise Problem(f"the latest release is {found['tag']}, which is older")
-            return found, None
+            if newer(found, old) is found:
+                return found, None, None
+            reason, behind = f"the latest release is {found['tag']}, which is older", True
         except Problem as e:
-            return old, f"{repo} stays at {old['tag']}: {e}"
+            reason, behind = str(e), False
+        try:
+            if why := withdrawn(repo, old):
+                found = older(repo, old["tag"])
+                print(f"{repo} goes back to {found['tag']}: {old['tag']} {why}")
+                # An older latest release is what a withdrawal looks like. Anything else is a problem of its own.
+                return found, None if behind else f"{repo} went back to {found['tag']}: {old['tag']} {why}, and {reason}", old["tag"]
+        except (Problem, KeyError, TypeError) as e:
+            reason += f"; {e}"
+        return old, f"{repo} stays at {old['tag']}: {reason}", None
 
     entries = {**base["apps"], SETUP: base["setup"]}
     with ThreadPoolExecutor(4) as pool:
         results = dict(zip(entries, pool.map(one, entries, entries.values())))
     data = {"web": base["web"], "apps": {app: results[app][0] for app in APPS}, "setup": results[SETUP][0]}
-    return data, [problem for _, problem in results.values() if problem]
+    return data, [r[1] for r in results.values() if r[1]], {repo: r[2] for repo, r in results.items() if r[2]}
 
 
 def read() -> dict:
@@ -200,7 +276,7 @@ def write(data: dict) -> None:
 
 def main() -> None:
     if "--refresh" in sys.argv:
-        data, problems = resolve(read())
+        data, problems, _ = resolve(read())
         for app, entry in [*data["apps"].items(), (SETUP, data["setup"])]:
             print(app, entry["tag"])
         if problems:

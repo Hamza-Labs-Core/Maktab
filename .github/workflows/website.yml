@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       sites: ${{ steps.kept.outputs.sites || steps.build.outputs.sites }}
+      attempt: ${{ github.run_attempt }}
       problems: ${{ steps.kept.outputs.problems || steps.build.outputs.problems }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -51,20 +52,32 @@ jobs:
         id: check
         if: steps.build.outputs.sites != '[]'
         continue-on-error: true
+        env:
+          SITE_TROUBLED: ${{ steps.build.outputs.troubled }}
         run: python -B scripts/site/check.py
-      # A guide comes from another repository, so it must not hold back the downloads.
-      - name: Build again with the previous guides
+      # A guide comes from another repository. An app whose new guide breaks a check keeps
+      # its version and its guide, and the other apps are published.
+      - name: Build again without the guides that fail
         id: kept
-        if: steps.check.outcome == 'failure'
+        if: steps.check.outcome == 'failure' && steps.build.outputs.fresh != ''
         env:
           GH_TOKEN: ${{ github.token }}
           ALL: ${{ github.event_name == 'workflow_dispatch' && '--all' || '' }}
+          FRESH: ${{ steps.build.outputs.fresh }}
         run: |
+          hold=
+          for app in $FRESH; do
+            python -B scripts/site/check_guides.py "${app,,}" || hold="$hold,$app"
+          done
+          # When no guide fails alone, none of the new ones is used.
+          [[ -n "$hold" ]] || hold=",${FRESH// /,}"
           git checkout -- .
           git clean -fdxq website sites scripts/site/guides
-          python -B scripts/site/publish.py --keep-guides $ALL
-      - name: Check the pages with the previous guides
+          python -B scripts/site/publish.py --hold "${hold#,}" $ALL
+      - name: Check the pages without them
         if: steps.check.outcome == 'failure'
+        env:
+          SITE_TROUBLED: ${{ steps.kept.outputs.troubled }}
         run: python -B scripts/site/check.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.build.outputs.sites != '[]'
@@ -87,6 +100,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      # "Re-run failed jobs" keeps the files that this run stored, and the sites can be newer by now.
+      - name: Refuse the files of an earlier attempt
+        if: needs.prepare.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error::These files are from an earlier attempt. Choose Re-run all jobs, or run Publish website again."
+          exit 1
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: sites
