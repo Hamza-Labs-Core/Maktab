@@ -22,7 +22,7 @@ use crate::pixels::{checked_len, Surface};
 use maktab_protocol::web::frame::{
     marks, Caret, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Meta,
     Op, Point, SpanChange, SpanEdit, TextEdit, Typed, Viewport, Window, MAX_CARET_TEXT_BYTES,
-    MAX_LIST_LEVEL,
+    MAX_LIST_LEVEL, MAX_TYPED_RUN_BYTES,
 };
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -30,13 +30,14 @@ use maktab_protocol::web::patch::{
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use nosos_core::edit::{
-    typed_format, DocPos, DocRange, EditChange, EditSession, ParaFormatPatch, RunFormatPatch,
-    MAX_INSERT_BYTES,
+    next_paragraph_format, typed_format, DocPos, DocRange, EditChange, EditSession,
+    ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
 };
 use nosos_core::{Block, Cell as TableCell, Document, DocumentLayout, Format, Paragraph};
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
+use unicode_segmentation::UnicodeSegmentation;
 
 mod caret;
 use caret::{Drawn, Place};
@@ -109,6 +110,8 @@ struct Open {
     /// The engine joins typed text to one undo step only while its look stays the
     /// same, and typed text gets more of a look than was asked for, such as its author.
     typing: Option<(FormatPatch, Format)>,
+    /// The look of the text typed next where Enter started a paragraph.
+    next: Option<NextLook>,
     draft: Option<Draft>,
     /// By revision, where the edit made from there was and where the one that led there.
     left: HashMap<u64, Trace>,
@@ -234,9 +237,15 @@ fn mark_runs(paragraph: &Paragraph) -> Vec<MarkRun> {
 }
 
 /// The look of text typed at `offset`: the one the engine gives it there, with the
-/// switches set for the next typed text on top.
-fn typing_format(paragraph: &Paragraph, offset: usize, patch: FormatPatch) -> Format {
-    let mut format = typed_format(paragraph, offset);
+/// switches set for the next typed text on top. After Enter that is the look of the text
+/// before it, `look`.
+fn typing_format(
+    paragraph: &Paragraph,
+    offset: usize,
+    patch: FormatPatch,
+    look: Option<Format>,
+) -> Format {
+    let mut format = look.unwrap_or_else(|| typed_format(paragraph, offset));
     RunFormatPatch {
         bold: patch.bold,
         italic: patch.italic,
@@ -466,6 +475,84 @@ fn blit(surface: &mut [u8], size: (i64, i64), page: &[u8], page_size: (i64, i64)
     }
 }
 
+/// How far a page may be narrower than the view and still fill it, at 100%. A view is made for
+/// the widest of the usual papers, and beside a narrower one the workspace would be a strip.
+const PAPER_EDGE: f32 = 32.0;
+
+/// Go on with the paper of a page up to the right edge of the surface, when only a strip is
+/// left there.
+fn fill_edge(
+    surface: &mut [u8],
+    size: (i64, i64),
+    page_size: (i64, i64),
+    at: (i64, i64),
+    most: i64,
+) {
+    let (w, h) = size;
+    let right = at.0 + page_size.0;
+    if right <= 0 || right >= w || w - right > most {
+        return;
+    }
+    for y in at.1.max(0)..(at.1 + page_size.1).min(h) {
+        let (last, end) = (
+            ((y * w + right - 1) * 4) as usize,
+            ((y + 1) * w * 4) as usize,
+        );
+        let Some(row) = surface.get_mut(last..end) else {
+            return;
+        };
+        let (paper, strip) = row.split_at_mut(4);
+        for pixel in strip.chunks_exact_mut(4) {
+            pixel.copy_from_slice(paper);
+        }
+    }
+}
+
+/// The look text takes in a paragraph that Enter started, as long as nothing else is done.
+/// The paragraph itself has it nowhere: it has no text yet.
+struct NextLook {
+    cell: Option<CellAt>,
+    block: usize,
+    offset: usize,
+    look: Format,
+}
+
+impl NextLook {
+    /// The look for a command that goes on right there.
+    fn of(self, cell: Option<CellAt>, command: &Command) -> Option<Format> {
+        let (block, offset) = match command {
+            Command::Text(edit) | Command::Type(Typed { edit, .. }) if edit.start == edit.end => {
+                (edit.block, edit.start)
+            }
+            Command::Doc(DocEdit::Split { block, offset }) => (*block, *offset),
+            _ => return None,
+        };
+        let here = (self.cell, self.block, self.offset) == (cell, block as usize, offset as usize);
+        here.then_some(self.look)
+    }
+}
+
+/// How the text of the paragraph looks that Enter is about to start: like the text before it,
+/// unless a style says what comes next. The desktop app keeps the same for its caret.
+fn look_after(session: &EditSession, command: &Command, kept: Option<&Format>) -> Option<Format> {
+    let Command::Doc(DocEdit::Split { block, offset }) = command else {
+        return None;
+    };
+    let Some(Block::Paragraph(paragraph)) = session.document().blocks.get(*block as usize) else {
+        return None;
+    };
+    let length: usize = paragraph.runs.iter().map(|run| run.text.len()).sum();
+    let offset = *offset as usize;
+    if offset < length
+        || paragraph.format.heading > 0
+        || session.next_style(&paragraph.format).is_some()
+    {
+        return None;
+    }
+    kept.cloned()
+        .or_else(|| next_paragraph_format(paragraph, offset))
+}
+
 /// What an edit did, for the shell to describe again.
 struct Did {
     /// The first block that changed, and how many there are now.
@@ -545,17 +632,23 @@ fn text_of(session: &EditSession, block: usize) -> Result<String, WebErrorCode> 
 
 /// Do one edit of the shell, in the document or in the text of one cell. Everything is
 /// validated first: a refused edit leaves the text untouched. `typing` is the look
-/// chosen for the run that is being typed.
+/// chosen for the run that is being typed, `next` the one it has after Enter.
 fn change(
     session: &mut EditSession,
     command: &Command,
     typing: &mut Option<(FormatPatch, Format)>,
+    next: Option<Format>,
 ) -> Result<Did, WebErrorCode> {
     match command {
-        Command::Text(edit) => replace(session, edit, false, FormatPatch::default(), typing),
-        Command::Type(Typed { edit, join, format }) => {
-            replace(session, edit, *join, *format, typing)
+        Command::Text(edit) => {
+            let typed = Typed {
+                edit: edit.clone(),
+                join: false,
+                format: FormatPatch::default(),
+            };
+            replace(session, &typed, is_typed(edit), typing, next)
         }
+        Command::Type(typed) => replace(session, typed, is_run(&typed.edit), typing, next),
         Command::Doc(edit) => {
             *typing = None;
             restructure(session, *edit)
@@ -569,16 +662,18 @@ fn change(
 }
 
 /// Replace a byte range of one paragraph.
-/// `join` lets one inserted character join the undo step of the character typed
-/// right before it. Anything else is an undo step of its own. `format` is set on
-/// the inserted text, over what it would inherit.
+/// `join` lets inserted letters join the undo step of the letter typed right before
+/// them. Anything else is an undo step of its own. `format` is set on the inserted
+/// text, over what it would inherit. `typed` is text that came letter by letter, and
+/// `next` the look it has where Enter started the paragraph.
 fn replace(
     session: &mut EditSession,
-    edit: &TextEdit,
-    join: bool,
-    format: FormatPatch,
+    Typed { edit, join, format }: &Typed,
+    typed: bool,
     typing: &mut Option<(FormatPatch, Format)>,
+    next: Option<Format>,
 ) -> Result<Did, WebErrorCode> {
+    let (join, format) = (*join, *format);
     let chosen = typing.take().filter(|(patch, _)| join && *patch == format);
     let block = edit.block as usize;
     let text = text_of(session, block)?;
@@ -593,24 +688,38 @@ fn replace(
         return Err(WebErrorCode::Conflict);
     }
     let before = session.block_count();
-    // One character typed at the caret starts a typing run, or continues the run
-    // when the shell says so. Anything else stands alone.
-    let typed = is_typed(edit);
+    // Letters typed at the caret start a typing run, or continue the run when the
+    // shell says so. Anything else stands alone.
     if !join {
         session.break_typing_coalesce();
     }
     let explicit = match (chosen, session.document().blocks.get(block)) {
         (Some((_, look)), _) => Some(look),
-        (None, Some(Block::Paragraph(paragraph))) if !format.is_empty() => {
-            Some(typing_format(paragraph, start, format))
+        (None, Some(Block::Paragraph(paragraph))) if !format.is_empty() || next.is_some() => {
+            Some(typing_format(paragraph, start, format, next))
         }
         _ => None,
     };
     let caret = if typed {
-        let at = DocPos::new(block, start);
-        session
-            .insert_text(at, &edit.text, explicit.as_ref(), true)
-            .map_err(error_code)?
+        if text.len() + edit.text.len() > MAX_INSERT_BYTES {
+            return Err(WebErrorCode::Limit);
+        }
+        // One after the other, as if each had come by itself: the engine joins letters only.
+        let first = DocPos::new(block, start);
+        let mut at = first;
+        for letter in edit.text.graphemes(true) {
+            match session.insert_text(at, letter, explicit.as_ref(), true) {
+                Ok(next) => at = next,
+                Err(message) => {
+                    if at != first {
+                        // The document is full. None of it stays.
+                        let _ = session.delete_range(DocRange::new(first, at));
+                    }
+                    return Err(error_code(message));
+                }
+            }
+        }
+        at
     } else {
         session.break_typing_coalesce();
         let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
@@ -658,6 +767,13 @@ fn is_more(command: &Command) -> bool {
 fn is_typed(edit: &TextEdit) -> bool {
     edit.start == edit.end
         && nosos_text::is_single_grapheme(&edit.text)
+        && !edit.text.contains(['\n', '\r'])
+}
+
+/// Whether an edit is some letters typed at the caret, which waited for the engine together.
+fn is_run(edit: &TextEdit) -> bool {
+    edit.start == edit.end
+        && (1..=MAX_TYPED_RUN_BYTES).contains(&edit.text.len())
         && !edit.text.contains(['\n', '\r'])
 }
 
@@ -1043,7 +1159,9 @@ impl Open {
             _ => None,
         }) || makes_paragraphs(command);
         let (before, revision) = (self.session.block_count(), self.session.revision());
-        let did = change(&mut self.session, command, &mut self.typing);
+        let kept = self.next.take().and_then(|next| next.of(None, command));
+        let next = look_after(&self.session, command, kept.as_ref());
+        let did = change(&mut self.session, command, &mut self.typing, kept);
         if did.is_err() && is_more(command) {
             // The parts before it are in: the caret goes to their end.
             self.undone = self.reached.get(&revision).copied();
@@ -1054,6 +1172,12 @@ impl Open {
             focus,
             traces,
         } = did?;
+        self.next = next.zip(traces).map(|(look, (_, reached))| NextLook {
+            cell: None,
+            block: reached.place.block,
+            offset: reached.place.byte,
+            look,
+        });
         self.mark(self.session.last_change());
         if is_more(command) {
             self.session.join_steps();
@@ -1129,8 +1253,11 @@ impl Open {
         let mut failed = None;
         let revision = self.session.revision();
         let mut typing = self.typing.take();
+        let kept = self.next.take().and_then(|next| next.of(Some(at), command));
+        let mut next = None;
         let did = self.session.edit_cell(block, (row, col), |cell| {
-            change(cell, command, &mut typing).map_err(|code| {
+            next = look_after(cell, command, kept.as_ref());
+            change(cell, command, &mut typing, kept).map_err(|code| {
                 failed = Some(code);
                 "refused"
             })
@@ -1146,11 +1273,16 @@ impl Open {
         self.typing = typing;
         self.mark(self.session.last_change());
         // Every edit of a cell is a step of its own. Those of a typed run are one.
-        let goes_on =
-            matches!(command, Command::Type(typed) if typed.join && is_typed(&typed.edit));
+        let goes_on = matches!(command, Command::Type(typed) if typed.join && is_run(&typed.edit));
         if goes_on || is_more(command) {
             self.session.join_steps();
         }
+        self.next = next.zip(did.traces).map(|(look, (_, reached))| NextLook {
+            cell: Some(at),
+            block: reached.place.block,
+            offset: reached.place.byte,
+            look,
+        });
         let traces = did
             .traces
             .map(|(left, reached)| (left.within(at), reached.within(at)));
@@ -1247,13 +1379,19 @@ impl Open {
             DocPos::new(block, place.byte)
         };
         let (start, end) = (at(from), at(to));
+        let next = self.next.as_ref().filter(|next| {
+            start == end
+                && (next.cell, next.block, next.offset)
+                    == (from.cell_at(), start.block, start.offset)
+        });
+        let look = next.map(|next| next.look.clone());
         let show = |session: &mut EditSession| {
             let range = DocRange::new(start, end);
             if text.is_empty() {
                 session.delete_range(range)?;
                 return Ok(());
             }
-            let after = session.replace_selection(range, text, None)?;
+            let after = session.replace_selection(range, text, look.as_ref())?;
             let line = RunFormatPatch {
                 underline: Some(true),
                 ..RunFormatPatch::default()
@@ -1462,6 +1600,7 @@ impl NososAdapter {
             editable,
             held,
             typing: None,
+            next: None,
             draft: None,
             left: HashMap::new(),
             reached: HashMap::new(),
@@ -1531,6 +1670,7 @@ impl EngineSession for NososAdapter {
             editable,
             held: None,
             typing: None,
+            next: None,
             draft: None,
             left: HashMap::new(),
             reached: HashMap::new(),
@@ -1739,6 +1879,8 @@ impl EngineSession for NososAdapter {
                     }
                 }
             }
+            let most = (PAPER_EDGE * scale).ceil() as i64;
+            fill_edge(&mut data, size, page_size, at, most);
             top += page_size.1 + gap;
         }
         Ok(Surface {

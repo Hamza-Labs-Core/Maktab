@@ -10,7 +10,7 @@
 //! boundary by construction.
 
 use super::frame::{FrameMeta, PixelMode, Reader, Writer};
-use super::look::{read_option, write_option, Look, LookChange};
+use super::look::{read_option, write_option, DiagramLook, Look, LookChange, LookRun};
 use super::pack::FaceFamily;
 use super::{LocalFormat, WebErrorCode};
 use alloc::string::String;
@@ -1254,6 +1254,7 @@ pub struct DiagramNodeSummary {
     pub label: String,
     pub rtl: Option<bool>,
     pub locked: bool,
+    pub look: DiagramLook,
 }
 
 /// Summary of one diagram connector with resolved live points.
@@ -1266,6 +1267,7 @@ pub struct DiagramEdgeSummary {
     pub label: String,
     pub rtl: Option<bool>,
     pub orthogonal: bool,
+    pub look: DiagramLook,
 }
 
 /// Summary of one diagram page.
@@ -1419,6 +1421,7 @@ impl SceneReply {
                 w.bool(summary.dirty);
                 w.bool(summary.too_large);
                 w.u32(summary.pages.len() as u32);
+                let mut looks = LookRun::default();
                 for page in &summary.pages {
                     w.u32(page.index);
                     w.str(&page.name);
@@ -1433,6 +1436,7 @@ impl SceneReply {
                         w.str(&node.label);
                         write_opt_bool(w, node.rtl);
                         w.bool(node.locked);
+                        looks.write(w, node.look);
                     }
                     w.u32(page.edges.len() as u32);
                     for edge in &page.edges {
@@ -1446,6 +1450,7 @@ impl SceneReply {
                         w.str(&edge.label);
                         write_opt_bool(w, edge.rtl);
                         w.bool(edge.orthogonal);
+                        looks.write(w, edge.look);
                     }
                 }
             }
@@ -1528,6 +1533,7 @@ impl SceneReply {
                     return Err(WebErrorCode::Limit);
                 }
                 let mut pages = Vec::with_capacity(page_len);
+                let mut looks = LookRun::default();
                 for _ in 0..page_len {
                     let index = r.u32()?;
                     let name = r.string(MAX_SCENE_NAME_BYTES)?;
@@ -1547,6 +1553,7 @@ impl SceneReply {
                             label: r.string(MAX_SCENE_LABEL_BYTES)?,
                             rtl: read_opt_bool(r)?,
                             locked: r.bool()?,
+                            look: looks.read(r)?,
                         });
                     }
                     let edge_len = r.u32()? as usize;
@@ -1569,6 +1576,7 @@ impl SceneReply {
                         let label = r.string(MAX_SCENE_LABEL_BYTES)?;
                         let rtl = read_opt_bool(r)?;
                         let orthogonal = r.bool()?;
+                        let look = looks.read(r)?;
                         edges.push(DiagramEdgeSummary {
                             id,
                             from,
@@ -1577,6 +1585,7 @@ impl SceneReply {
                             label,
                             rtl,
                             orthogonal,
+                            look,
                         });
                     }
                     pages.push(DiagramPageSummary {
@@ -2163,6 +2172,18 @@ mod tests {
             now = next;
         }
         assert_eq!((now.size, now.sizes, now.fill_kind), (40, false, None));
+        for change in [
+            LookChange::LineWidth(10),
+            LookChange::LineWidth(6_400),
+            LookChange::Dashed(true),
+            LookChange::Dashed(false),
+        ] {
+            assert_eq!(
+                roundtrip_request(request(change.clone())),
+                request(change.clone())
+            );
+            assert_eq!(now.with(&change), now, "not on a slide");
+        }
         for larger in [true, false] {
             let step = LookChange::SizeStep(larger);
             assert_eq!(roundtrip_request(request(step.clone())), request(step));
@@ -2172,6 +2193,8 @@ mod tests {
             LookChange::ArabicFont("x".repeat(129)),
             LookChange::Size(39),
             LookChange::Size(4_001),
+            LookChange::LineWidth(9),
+            LookChange::LineWidth(6_401),
         ] {
             let op = SceneOp::Format {
                 target,
@@ -2357,6 +2380,85 @@ mod tests {
         assert_eq!(roundtrip_request(request.clone()), request);
         let reply = Reply::Scene(SceneReply::Losses("• وحدات الماكرو".into()));
         assert_eq!(roundtrip_reply(reply.clone()), reply);
+    }
+
+    #[test]
+    fn the_looks_of_a_diagram_arrive_and_equal_ones_take_one_byte() {
+        let look = DiagramLook {
+            color: [1, 2, 3],
+            fill: Some([4, 5, 6]),
+            outline: Some([7, 8, 9]),
+            width: 150,
+            dashed: false,
+            locked: false,
+        };
+        let line = DiagramLook {
+            fill: None,
+            dashed: true,
+            locked: true,
+            ..look
+        };
+        let node = |id, look| DiagramNodeSummary {
+            id,
+            kind: DiagramNodeKind::Ellipse,
+            bounds: SceneRect::new(0.0, 0.0, 10.0, 10.0).unwrap(),
+            angle: SceneAngle::new(0.0).unwrap(),
+            label: "x".into(),
+            rtl: None,
+            locked: false,
+            look,
+        };
+        let reply = |looks: [DiagramLook; 3]| {
+            Reply::Scene(SceneReply::Diagram(DiagramSummary {
+                rev: 1,
+                format: LocalFormat::Drawio,
+                editable: true,
+                can_undo: false,
+                can_redo: false,
+                partial: false,
+                import_simplified: false,
+                dirty: false,
+                too_large: false,
+                pages: vec![DiagramPageSummary {
+                    index: 0,
+                    name: "x".into(),
+                    width_bits: 960.0f32.to_bits(),
+                    height_bits: 540.0f32.to_bits(),
+                    nodes: vec![node(1, looks[0]), node(2, looks[1])],
+                    edges: vec![DiagramEdgeSummary {
+                        id: 3,
+                        from: None,
+                        to: None,
+                        points: Vec::new(),
+                        label: String::new(),
+                        rtl: None,
+                        orthogonal: false,
+                        look: looks[2],
+                    }],
+                }],
+            }))
+        };
+        let size = |body: Reply| {
+            let mut w = Writer::new();
+            let Reply::Scene(scene) = &body else {
+                unreachable!()
+            };
+            scene.write(&mut w);
+            w.into_bytes().len()
+        };
+        let plain = DiagramLook::default();
+        for looks in [
+            [plain; 3],
+            [look; 3],
+            [look, plain, line],
+            [plain, look, look],
+        ] {
+            assert_eq!(roundtrip_reply(reply(looks)), reply(looks));
+        }
+        let one = size(reply([look, look, look])) - size(reply([plain; 3]));
+        let two = size(reply([look, look, line])) - size(reply([look; 3]));
+        // Two colours that may be missing, one that may not, a number and two marks.
+        assert_eq!((one, two), (3 + 4 + 4 + 4 + 2, 3 + 1 + 4 + 4 + 2));
     }
 
     fn roundtrip_reply(body: Reply) -> Reply {

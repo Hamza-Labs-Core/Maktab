@@ -57,6 +57,9 @@ pub const MAX_EDIT_WATCHDOG_EXTRA_MS: u32 = 60_000;
 pub const CALC_WATCHDOG_MS: u32 = 10_000;
 /// Edits waiting behind the one in flight.
 pub const MAX_QUEUED_EDITS: usize = 64;
+/// Edits of a document that are done one after the other without a page drawn between them,
+/// while more wait. Drawing takes most of the time, and who types fast waits for the last one.
+pub const MAX_UNDRAWN_EDITS: u32 = 16;
 /// Automatic restarts between explicit starts and retries. A worker that keeps
 /// failing after this many recoveries stops and waits for the user.
 pub const MAX_AUTO_RESTARTS: u8 = 2;
@@ -297,7 +300,16 @@ pub enum HostAction {
         thumbnail: bool,
         frame: FrameMeta,
     },
+    /// The slide on screen was drawn smaller than asked, as it was too much work. Call
+    /// [`WorkerSupervisor::sharpen_slide`] in `ms`, unless this is said again before that.
+    SharpenSlide {
+        ms: u32,
+    },
 }
+
+/// The worker tries a slide in its full size again once nobody changed it for 5 seconds. Its
+/// clock starts before the picture is here.
+const SHARPEN_MS: u32 = 5_200;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Pending {
@@ -481,6 +493,10 @@ pub struct WorkerSupervisor {
     /// The slide last asked for in full size, and its longer side in pixels. It is what
     /// the canvas shows, and the only picture that is drawn there.
     shown_slide: Option<(u64, u32)>,
+    /// The picture of it on screen is smaller than asked.
+    is_soft: bool,
+    /// The revision and the view that were asked for once more because of that.
+    sharpened: Option<(u32, u32)>,
     in_flight: Option<InFlight>,
     /// Edits the worker refused, and the ones queued behind them, which were not sent.
     refused: Vec<Op>,
@@ -488,9 +504,15 @@ pub struct WorkerSupervisor {
     /// An acknowledged edit moved blocks, and the nodes after it are still to be
     /// described again. Kept until no edit is queued behind it.
     redescribe: bool,
-    /// A save asked for while edits were still on their way to the worker. With a
-    /// language it first asks what the file would lose.
-    export_waiting: Option<(LocalFormat, Option<bool>)>,
+    /// Saves that wait for edits on their way to the worker, or for the question about an
+    /// earlier one, in the order they were asked for, one for each format. With a language
+    /// a save first asks what the file would lose.
+    export_waiting: VecDeque<(LocalFormat, Option<bool>)>,
+    /// The shell was told what a file in this format would lose, and has not said yet
+    /// whether to write it. Later saves come after it.
+    asking: Option<LocalFormat>,
+    /// Formats of the saves that ended in [`HostAction::ExportFailed`].
+    failed_saves: Vec<LocalFormat>,
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
@@ -498,6 +520,8 @@ pub struct WorkerSupervisor {
     /// picture asked for before that would be thrown away.
     sheet_behind: bool,
     paint_dirty: bool,
+    /// Edits done since the last page that was asked for.
+    undrawn: u32,
     /// The page shows an unfinished word of an input method.
     drafted: bool,
     pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
@@ -560,16 +584,21 @@ impl WorkerSupervisor {
             sorter: VecDeque::new(),
             late: VecDeque::new(),
             shown_slide: None,
+            is_soft: false,
+            sharpened: None,
             in_flight: None,
             refused: Vec::new(),
             queued: VecDeque::new(),
             redescribe: false,
-            export_waiting: None,
+            export_waiting: VecDeque::new(),
+            asking: None,
+            failed_saves: Vec::new(),
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
             sheet_behind: false,
             paint_dirty: false,
+            undrawn: 0,
             drafted: false,
             pdf_tiles: VecDeque::new(),
             pdf_in_flight: 0,
@@ -731,9 +760,12 @@ impl WorkerSupervisor {
         self.pending.clear();
         self.sorter.clear();
         self.late.clear();
+        self.is_soft = false;
+        self.sharpened = None;
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.undrawn = 0;
         self.drafted = false;
         self.sheet_behind = false;
         self.pdf_tiles.clear();
@@ -768,6 +800,9 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
+        self.lose_sent_saves(&mut out);
+        self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
+        self.asking = None;
         self.source = Some(source);
         self.journal.clear();
         self.ledger.abandon();
@@ -1042,11 +1077,8 @@ impl WorkerSupervisor {
     /// Typing on a slide or diagram stays queued and is sent again by itself: each edit
     /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
-        for pending in std::mem::take(&mut self.pending).into_values() {
-            if let Pending::Export(_) | Pending::SceneLosses { .. } = pending {
-                out.push(HostAction::ExportFailed(WebErrorCode::Trap));
-            }
-        }
+        self.lose_sent_saves(out);
+        self.pending.clear();
         if let Some(edit) = self.in_flight.take() {
             self.journal.release(edit.reserved);
             self.queued.push_front(edit.op);
@@ -1059,6 +1091,7 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.undrawn = 0;
         self.drafted = false;
         self.sheet_behind = false;
         self.pdf_tiles.clear();
@@ -1183,7 +1216,7 @@ impl WorkerSupervisor {
         }
         self.invalidate(&mut out);
         self.queued.clear();
-        self.export_waiting = None;
+        self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.stage = Stage::Idle;
         self.source = None;
         self.journal.clear();
@@ -1483,6 +1516,13 @@ impl WorkerSupervisor {
         out
     }
 
+    /// More of the document's text waits than the next edit has, so the page is drawn later.
+    fn hurries(&self) -> bool {
+        self.engine == WebEngine::Nosos
+            && self.queued.len() >= 2
+            && self.undrawn < MAX_UNDRAWN_EDITS
+    }
+
     fn schedule_paint(&mut self, out: &mut Vec<HostAction>) {
         if self.stage != Stage::Ready || !self.visible || self.engine == WebEngine::Wathaeq {
             return;
@@ -1628,6 +1668,10 @@ impl WorkerSupervisor {
     /// Answered with [`HostAction::SceneLosses`], named in Arabic with `rtl`. Then
     /// [`Self::export_when_idle`] writes it. An answer that an edit has overtaken is not
     /// given: it is asked again after that edit, which goes into the file too.
+    ///
+    /// Until the shell writes the file, or says with [`Self::decline_save`] that it does
+    /// not, the saves asked for later wait. So every one of them ends in a file or in
+    /// [`HostAction::ExportFailed`], in the order they were asked for.
     pub fn losses_when_idle(
         &mut self,
         format: LocalFormat,
@@ -1641,15 +1685,97 @@ impl WorkerSupervisor {
         format: LocalFormat,
         ask: Option<bool>,
     ) -> Result<Vec<HostAction>, WebErrorCode> {
+        // The second half of a save the shell was asked about goes before the others.
+        let answered = ask.is_none() && self.asking == Some(format);
+        if answered || ask.is_some() {
+            self.asking = None;
+        }
         if !self.drafts.is_empty() {
             // The file would miss the edits that a fault held back.
             return Err(WebErrorCode::Conflict);
         }
-        if (self.stage == Stage::Ready || self.recovering) && !self.is_idle() {
-            self.export_waiting = Some((format, ask));
+        let asked =
+            |p: &Pending| matches!(p, Pending::SceneLosses { format: f, .. } if *f == format);
+        if ask.is_some() && self.pending.values().any(asked) {
+            // The same save again. Edits made since then are in its file too.
             return Ok(Vec::new());
         }
-        self.save(format, ask)
+        let waits = self.recovering
+            || (self.stage == Stage::Ready
+                && (!self.is_idle() || self.is_asking() || !self.export_waiting.is_empty()));
+        if !waits {
+            return self.save(format, ask);
+        }
+        self.wait_to_save(format, ask, answered);
+        let mut out = Vec::new();
+        self.send_waiting_export(&mut out);
+        Ok(out)
+    }
+
+    /// Put a save in line, or make one of it and the save in the same format that is
+    /// there already.
+    fn wait_to_save(&mut self, format: LocalFormat, ask: Option<bool>, first: bool) {
+        let same = self.export_waiting.iter().position(|save| save.0 == format);
+        let before = same.and_then(|at| self.export_waiting.remove(at));
+        let save = (format, ask.or(before.and_then(|save| save.1)));
+        let at = if first {
+            0
+        } else {
+            same.unwrap_or(self.export_waiting.len())
+        };
+        self.export_waiting.insert(at, save);
+    }
+
+    /// What a file would lose is being asked: the worker, or the user after it.
+    fn is_asking(&self) -> bool {
+        self.asking.is_some()
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::SceneLosses { .. }))
+    }
+
+    /// The user was told what the file would lose and does not want it. The saves asked
+    /// for after it go on.
+    pub fn decline_save(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        self.asking = None;
+        self.send_waiting_export(&mut out);
+        out
+    }
+
+    /// A save has not ended yet.
+    pub fn is_saving(&self) -> bool {
+        !self.export_waiting.is_empty()
+            || self.is_asking()
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Export(_)))
+    }
+
+    /// Take the formats of the saves that failed since this was last asked.
+    pub fn take_failed_saves(&mut self) -> Vec<LocalFormat> {
+        std::mem::take(&mut self.failed_saves)
+    }
+
+    fn save_failed(&mut self, out: &mut Vec<HostAction>, format: LocalFormat, code: WebErrorCode) {
+        if matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7) {
+            self.failed_saves.push(format);
+        }
+        out.push(HostAction::ExportFailed(code));
+    }
+
+    /// The worker that was to answer these saves is gone.
+    fn lose_sent_saves(&mut self, out: &mut Vec<HostAction>) {
+        let sent = |pending: &Pending| match pending {
+            Pending::Export(format) | Pending::SceneLosses { format, .. } => Some(*format),
+            _ => None,
+        };
+        let lost: Vec<_> = self.pending.values().filter_map(sent).collect();
+        for format in lost {
+            self.save_failed(out, format, WebErrorCode::Trap);
+        }
     }
 
     fn save(
@@ -1674,24 +1800,27 @@ impl WorkerSupervisor {
     }
 
     fn send_waiting_export(&mut self, out: &mut Vec<HostAction>) {
-        if !self.is_idle() {
+        if self.stage != Stage::Ready || !self.is_idle() {
             return;
         }
         if !self.drafts.is_empty() {
             // The file would miss the edits the last fault held back.
             return self.drop_waiting_export(out, WebErrorCode::Conflict);
         }
-        if let Some((format, ask)) = self.export_waiting.take() {
+        while !self.is_asking() {
+            let Some((format, ask)) = self.export_waiting.pop_front() else {
+                return;
+            };
             match self.save(format, ask) {
                 Ok(actions) => out.extend(actions),
-                Err(code) => out.push(HostAction::ExportFailed(code)),
+                Err(code) => self.save_failed(out, format, code),
             }
         }
     }
 
     fn drop_waiting_export(&mut self, out: &mut Vec<HostAction>, code: WebErrorCode) {
-        if self.export_waiting.take().is_some() {
-            out.push(HostAction::ExportFailed(code));
+        for (format, _) in std::mem::take(&mut self.export_waiting) {
+            self.save_failed(out, format, code);
         }
     }
 
@@ -2092,6 +2221,37 @@ impl WorkerSupervisor {
         out
     }
 
+    /// The slide on screen is shown larger or smaller now: draw it for that size. Nothing
+    /// happens when it has that size, or when no slide is shown.
+    pub fn slide_long_edge(&mut self, long_edge: u32) -> Vec<HostAction> {
+        match self.shown_slide {
+            Some((slide, old)) if old != long_edge => {
+                self.scene_render_slide(slide, long_edge, false)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The longer side `slide` was last asked for in, if it is the one on screen.
+    pub fn long_edge_of(&self, slide: u64) -> Option<u32> {
+        self.shown_slide
+            .filter(|(shown, _)| *shown == slide)
+            .map(|(_, long_edge)| long_edge)
+    }
+
+    /// Nobody changed the slide for a while. If it was drawn smaller than asked, it may fit in
+    /// its full size by now: ask for it once more, and only once until the next change.
+    pub fn sharpen_slide(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        // A picture that is on its way, or comes after an edit, says for itself how it is.
+        let rests = self.stage == Stage::Ready && self.visible && self.is_idle();
+        if self.is_soft && rests && !self.is_painting() && self.shown_slide.is_some() {
+            self.sharpened = Some((self.rev, self.view));
+            self.schedule_paint(&mut out);
+        }
+        out
+    }
+
     /// Render a single Shara2e7 slide or thumbnail within the shared frame-credit budget.
     pub fn scene_render_slide(
         &mut self,
@@ -2274,10 +2434,12 @@ impl WorkerSupervisor {
                     Command::SceneOp(
                         SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
                     ) => true,
+                    // The open text has the colour of its shape, also after Undo.
+                    Command::SceneOp(SceneOp::Format { .. } | SceneOp::Undo | SceneOp::Redo) => {
+                        true
+                    }
                     // A box on a slide can grow with its text, and text can shrink to fit.
-                    Command::SceneOp(
-                        SceneOp::Type(_) | SceneOp::Format { .. } | SceneOp::Undo | SceneOp::Redo,
-                    ) => self.engine == WebEngine::Shara2e7,
+                    Command::SceneOp(SceneOp::Type(_)) => self.engine == WebEngine::Shara2e7,
                     _ => false,
                 };
                 if edit.op.id != id || self.rev.checked_add(1) != Some(next) {
@@ -2338,7 +2500,12 @@ impl WorkerSupervisor {
                     self.redescribe = false;
                     self.describe(&mut out);
                 }
-                self.schedule_paint(&mut out);
+                if self.hurries() {
+                    self.undrawn += 1;
+                } else {
+                    self.undrawn = 0;
+                    self.schedule_paint(&mut out);
+                }
             }
             (Pending::Edit, Reply::Failed { code, .. }) => {
                 if let Some(edit) = self.in_flight.take() {
@@ -2355,7 +2522,7 @@ impl WorkerSupervisor {
                     self.sheet_behind = true;
                     self.sheet_answered(&mut out, false);
                 }
-                if self.text_left.is_some() {
+                if self.text_left.is_some() || std::mem::take(&mut self.undrawn) > 0 {
                     self.schedule_paint(&mut out);
                 }
                 if std::mem::take(&mut self.redescribe) {
@@ -2397,8 +2564,8 @@ impl WorkerSupervisor {
             (Pending::Export(format), Reply::Bytes { len }) => {
                 out.push(HostAction::Exported { format, len });
             }
-            (Pending::Export(_), Reply::Failed { code, .. }) => {
-                out.push(HostAction::ExportFailed(code));
+            (Pending::Export(format), Reply::Failed { code, .. }) => {
+                self.save_failed(&mut out, format, code);
             }
             (Pending::PdfInspect, Reply::Pdf(PdfReply::Document(summary))) => {
                 out.push(HostAction::PdfDocument(summary));
@@ -2573,6 +2740,10 @@ impl WorkerSupervisor {
                     if !render.thumbnail {
                         if current {
                             self.paint_dirty = false;
+                            self.is_soft = frame.w.max(frame.h) < render.long_edge;
+                            if self.is_soft && self.sharpened != Some((self.rev, self.view)) {
+                                out.push(HostAction::SharpenSlide { ms: SHARPEN_MS });
+                            }
                             self.text_is_drawn(&mut out);
                         } else {
                             self.schedule_paint(&mut out);
@@ -2596,20 +2767,22 @@ impl WorkerSupervisor {
             }
             (Pending::SceneLosses { format, rtl }, Reply::Scene(SceneReply::Losses(losses))) => {
                 if self.is_idle() {
+                    self.asking = Some(format);
                     out.push(HostAction::SceneLosses { format, losses });
                 } else {
-                    // The file waits for the edits on their way, and they may lose more.
-                    // A save pressed since then is the one that counts.
-                    self.export_waiting.get_or_insert((format, Some(rtl)));
+                    // The file waits for the edits on their way, and they may lose more. It
+                    // was asked for before the saves that wait already.
+                    self.wait_to_save(format, Some(rtl), true);
                 }
             }
-            (Pending::SceneLosses { .. }, Reply::Failed { code, .. }) => {
-                out.push(HostAction::ExportFailed(code));
+            (Pending::SceneLosses { format, .. }, Reply::Failed { code, .. }) => {
+                self.save_failed(&mut out, format, code);
+                self.send_waiting_export(&mut out);
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
-                if let Pending::Export(_) | Pending::SceneLosses { .. } = pending {
-                    out.push(HostAction::ExportFailed(WebErrorCode::BadFrame));
+                if let Pending::Export(format) | Pending::SceneLosses { format, .. } = pending {
+                    self.save_failed(&mut out, format, WebErrorCode::BadFrame);
                 }
                 discard(&mut out);
                 self.fail(&mut out, Fault::Decode);
@@ -2716,7 +2889,10 @@ impl WorkerSupervisor {
         }
         if current.is_none() || self.paint_dirty || rev != self.rev {
             self.tiles.clear();
-            self.schedule_paint(out);
+            // Of a page that is only older there is a newer one after the edits that wait.
+            if current.is_none() || self.paint_dirty || !self.hurries() {
+                self.schedule_paint(out);
+            }
         } else if !self.tiles.is_empty() {
             self.next_tile(out);
         } else {

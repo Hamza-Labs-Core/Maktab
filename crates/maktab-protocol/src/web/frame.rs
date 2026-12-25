@@ -174,12 +174,15 @@ pub enum DocEdit {
     },
 }
 
+/// Most letters typed one by one that go as one edit. Longer text was not typed.
+pub const MAX_TYPED_RUN_BYTES: usize = 256;
+
 /// Text typed at the caret.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Typed {
     pub edit: TextEdit,
-    /// The edit may join the undo step of the one before it, when both insert one
-    /// character right after the other.
+    /// The edit may join the undo step of the one before it, when both insert letters
+    /// right after the other. Letters of one word that waited together come as one edit.
     pub join: bool,
     /// Bold, italic or underline switched at the caret before typing, as Word keeps
     /// them for the next typed text. Unset switches follow the text before.

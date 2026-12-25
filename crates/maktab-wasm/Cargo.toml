@@ -24,9 +24,9 @@ jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "1bc6
 jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "1bc6f2edbb278ec300726c1b56e3a5413fc509e9", default-features = false, optional = true }
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
-nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "641f7ee9567c23c1517178582cfe2e901713483f", default-features = false, optional = true }
-nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "641f7ee9567c23c1517178582cfe2e901713483f", default-features = false, optional = true }
-nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "641f7ee9567c23c1517178582cfe2e901713483f", default-features = false, optional = true }
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "ec5797fb9849ca730d1811935176c19f0c584899", default-features = false, optional = true }
+nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "ec5797fb9849ca730d1811935176c19f0c584899", default-features = false, optional = true }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "ec5797fb9849ca730d1811935176c19f0c584899", default-features = false, optional = true }
 # Where the keys bring the caret in Arabic, English and mixed text: the same rules as in
 # the desktop apps. No Slint comes with this feature.
 # This line moves with the engine lines above: the tag is the one in the Cargo.toml of

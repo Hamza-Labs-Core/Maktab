@@ -2297,6 +2297,52 @@ fn a_save_whose_question_is_not_answered_is_told() {
     }
 }
 
+/// Two saves that wait for the same edit are two files. When the edit is refused, or the
+/// document is closed before it is made, both are told to have failed.
+#[test]
+fn every_save_that_waits_for_an_edit_ends_in_a_file_or_a_message() {
+    const FORMATS: [LocalFormat; 2] = [LocalFormat::PlainText, LocalFormat::Docx];
+    let waiting_in = |formats: [LocalFormat; 2], edit: Command| {
+        // The test engine writes only the format it opened, and only if that is text.
+        let mut rig = Rig::new(WebEngine::Nosos);
+        let actions = rig.sup.start(DocSource::Bytes {
+            format: LocalFormat::PlainText,
+            bytes: Rc::from("".as_bytes()),
+        });
+        rig.run(actions);
+        rig.hold = true;
+        rig.edit(edit);
+        for format in formats {
+            assert!(rig.sup.export_when_idle(format).unwrap().is_empty());
+        }
+        assert!(rig.sup.is_saving());
+        rig
+    };
+    let waiting = |edit| waiting_in(FORMATS, edit);
+    // The save that cannot be written takes the other one with it neither before nor after.
+    for formats in [FORMATS, [FORMATS[1], FORMATS[0]]] {
+        let mut rig = waiting_in(formats, insert(0, "both"));
+        rig.release();
+        let failed = &rig.export_failed;
+        assert_eq!(rig.exported, [b"both".to_vec()], "{formats:?}: {failed:?}");
+        // This engine writes text only, and says so.
+        assert_eq!(rig.export_failed, [WebErrorCode::UnsafeExport]);
+        assert!(!rig.sup.is_saving());
+    }
+
+    let mut rig = waiting(insert(99, "x"));
+    rig.release();
+    assert_eq!(rig.export_failed, [WebErrorCode::Conflict; 2]);
+    assert!(rig.exported.is_empty());
+
+    let mut rig = waiting(insert(0, "closed"));
+    let actions = rig.sup.close();
+    rig.run(actions);
+    assert_eq!(rig.export_failed, [WebErrorCode::Cancelled; 2]);
+    assert!(rig.exported.is_empty());
+    assert!(!rig.sup.is_saving());
+}
+
 /// Diagrams, slides and sheets wait for the bold font before they are laid out, other
 /// documents do not load it, and a missing one keeps nobody from opening a file.
 #[test]
@@ -2550,4 +2596,30 @@ fn a_long_text_gives_the_worker_more_time_until_it_is_drawn() {
         rig.watches.last().unwrap().2,
         EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB
     );
+}
+
+/// While letters wait, the page is not drawn after each of them, only now and then and at the
+/// end. One letter alone is drawn at once.
+#[test]
+fn a_page_is_not_drawn_for_every_letter_that_waits() {
+    let mut rig = Rig::new(WebEngine::Nosos);
+    let actions = rig.sup.set_viewport(view(64, 32));
+    rig.run(actions);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let paints = rig.paints;
+    rig.edit(insert(0, "x"));
+    assert_eq!(rig.paints - paints, 1);
+
+    let (paints, drawn) = (rig.paints, rig.drawn.len());
+    rig.hold = true;
+    for _ in 0..40 {
+        rig.edit(insert(0, "x"));
+    }
+    rig.release();
+    assert_eq!(rig.sup.rev(), 41);
+    let count = rig.paints - paints;
+    assert!((2..=8).contains(&count), "{count} pages for 40 letters");
+    assert_eq!(rig.drawn.len() - drawn, count);
+    assert!(!rig.sup.is_painting() && rig.sup.is_settled());
 }

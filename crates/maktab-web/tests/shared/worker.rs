@@ -280,6 +280,7 @@ impl Rig {
                 | HostAction::SceneHit(_)
                 | HostAction::SceneTextStyle(_)
                 | HostAction::SceneLosses { .. }
+                | HostAction::SharpenSlide { .. }
                 | HostAction::DrawSlideFrame { .. } => {}
             }
         }

@@ -829,11 +829,13 @@ fn worker_sources_respect_the_platform_guardrails() {
         root.join("src").join("nosos.rs"),
         root.join("src").join("nosos").join("caret.rs"),
     ];
-    // The Rosoom worker's sources: the session, and the reader that shows what fits
-    // of a diagram too large to read whole. Both build only with the rosoom feature.
+    // The Rosoom worker's sources: the session, the reader that shows what fits of a
+    // diagram too large to read whole, and the looks. They build only with the rosoom
+    // feature.
     let rosoom_files = [
         root.join("src").join("rosoom.rs"),
         root.join("src").join("rosoom_fit.rs"),
+        root.join("src").join("rosoom_look.rs"),
     ];
     let shara2e7_dir = root.join("src").join("shara2e7");
     for (path, text) in &source_files {

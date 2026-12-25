@@ -20,6 +20,16 @@ fn call(target: &JsValue, name: &str, args: &Array) -> Result<Promise, JsValue> 
 }
 
 /// Invoke synchronously during transient user activation, before spawning a future.
+/// Whether the browser lets the page open a file picker now. It does so only for a moment
+/// after the user did something.
+pub fn may_open_picker() -> bool {
+    web_sys::window()
+        .and_then(|win| Reflect::get(&win.navigator(), &"userActivation".into()).ok())
+        .and_then(|activation| Reflect::get(&activation, &"isActive".into()).ok())
+        .and_then(|active| active.as_bool())
+        .unwrap_or(false)
+}
+
 pub fn picker(name: &str, suggested: Option<&str>) -> Option<Result<Promise, JsValue>> {
     let win = web_sys::window()?;
     if !win.is_secure_context() {

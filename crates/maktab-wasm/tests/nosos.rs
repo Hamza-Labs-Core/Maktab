@@ -3818,3 +3818,132 @@ fn tab_leaves_a_cell_from_a_paragraph_without_lines() {
     assert!(tab(&mut page, cell(2, 1), next).is_err());
     assert_eq!(tab(&mut page, cell(2, 1), back), Ok((cell(2, 0), 0)));
 }
+
+/// The look of the text of a body paragraph in the saved file: size, colour and bold.
+fn looks(page: &mut Page, block: usize) -> (String, Option<f32>, Option<[u8; 3]>, bool) {
+    let saved = page.adapter.export(LocalFormat::Docx).unwrap();
+    let doc = nosos_core::parse(&saved).unwrap();
+    let nosos_core::Block::Paragraph(paragraph) = &doc.blocks[block] else {
+        panic!("a paragraph");
+    };
+    let text = |run: &&nosos_core::Run| !run.format.generated_marker && !run.text.is_empty();
+    let runs: Vec<_> = paragraph.runs.iter().filter(text).collect();
+    let format = &runs[0].format;
+    let same = |run: &&nosos_core::Run| {
+        (run.format.size, run.format.color, run.format.bold)
+            == (format.size, format.color, format.bold)
+    };
+    assert!(runs.iter().all(same), "one look");
+    let words = runs.iter().map(|run| run.text.as_str()).collect();
+    (words, format.size, format.color, format.bold)
+}
+
+fn type_word(page: &mut Page, block: u32, start: u32) {
+    let letter = |start: u32, text: &str, join| {
+        Command::Type(Typed {
+            edit: TextEdit {
+                block,
+                start,
+                end: start,
+                text: text.to_owned(),
+            },
+            join,
+            format: FormatPatch::default(),
+        })
+    };
+    page.apply(letter(start, "N", false)).unwrap();
+    page.apply(letter(start + 1, "ext", true)).unwrap();
+}
+
+/// Enter at the end of a paragraph goes on with the look of its text, as in Word and in the
+/// desktop app, unless a style names another one.
+#[test]
+fn text_typed_after_enter_looks_like_the_text_before_it() {
+    let look = "<w:rPr><w:color w:val=\"1F4E79\"/><w:sz w:val=\"36\"/></w:rPr>";
+    let blue = (Some(18.0), Some([0x1F, 0x4E, 0x79]), false);
+    let dressed = |ppr: &str| format!("<w:p>{ppr}<w:r>{look}<w:t>Quote</w:t></w:r></w:p>");
+    let item = "<w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>";
+    for ppr in ["", item] {
+        let mut page = Page::new(&dressed(ppr));
+        let end = page.text(0).len() as u32;
+        let enter = |block, offset| Command::Doc(DocEdit::Split { block, offset });
+        page.apply(enter(0, end)).unwrap();
+        let start = page.text(1).len() as u32;
+        type_word(&mut page, 1, start);
+        assert_eq!(
+            looks(&mut page, 1),
+            ("Next".to_owned(), blue.0, blue.1, blue.2)
+        );
+        // The word is one step to undo, however its letters came.
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!(page.text(1).len() as u32, start);
+    }
+
+    // Two times Enter goes on with it too.
+    let mut page = Page::new(&dressed(""));
+    for (block, offset) in [(0, 5), (1, 0)] {
+        page.apply(Command::Doc(DocEdit::Split { block, offset }))
+            .unwrap();
+    }
+    type_word(&mut page, 2, 0);
+    assert_eq!(looks(&mut page, 2).2, blue.1);
+
+    // Elsewhere the text is as it is there.
+    let body = [dressed(""), paragraph("", false)].concat();
+    let mut page = Page::new(&body);
+    page.apply(Command::Doc(DocEdit::Split {
+        block: 0,
+        offset: 5,
+    }))
+    .unwrap();
+    type_word(&mut page, 2, 0);
+    assert_eq!(looks(&mut page, 2).2, None);
+
+    // A heading goes on with the style it names.
+    let styles = format!(
+        "<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+         <w:name w:val=\"Normal\"/></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading1\">\
+         <w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+         <w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr></w:style></w:styles>"
+    );
+    let related: Related = (
+        "styles.xml",
+        "styles",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        styles.into_bytes(),
+    );
+    let heading = "<w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>";
+    let (adapter, fonts) = opened(&docx_related(&dressed(heading), Some(&related)));
+    let mut page = Page::of(adapter, fonts);
+    page.apply(Command::Doc(DocEdit::Split {
+        block: 0,
+        offset: 5,
+    }))
+    .unwrap();
+    type_word(&mut page, 1, 0);
+    let (words, size, color, bold) = looks(&mut page, 1);
+    assert_eq!((words.as_str(), color, bold), ("Next", None, false));
+    assert_ne!(size, Some(18.0));
+}
+
+/// Beside a page that is a little narrower than the view there is no strip of the workspace.
+#[test]
+fn the_paper_goes_up_to_the_edge_of_a_view_made_for_a_wider_one() {
+    const WORKSPACE: [u8; 4] = [229, 231, 235, 255];
+    let mut page = Page::new(&paragraph("River", false));
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    let mut row = |w: u32| {
+        let view = Viewport {
+            w,
+            h: 8,
+            ..view(0, 1)
+        };
+        let surface = page.adapter.paint(view, &limits, &page.fonts).unwrap();
+        surface.data.as_chunks::<4>().0[..w as usize].to_vec()
+    };
+    let wide = row(1200);
+    let paper = wide.iter().position(|pixel| *pixel == WORKSPACE).unwrap();
+    assert!(row(paper as u32 + 26).iter().all(|pixel| *pixel == wide[0]));
+    // A wider rest is the workspace, as before.
+    assert_eq!(row(paper as u32 + 60)[paper], WORKSPACE);
+}

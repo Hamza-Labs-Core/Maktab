@@ -8,6 +8,7 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
+use maktab_protocol::web::look::{DiagramLook, LookChange};
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
     ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TextSide,
@@ -934,6 +935,193 @@ fn an_open_text_is_told_where_its_moved_shape_is() {
     assert_eq!(place(&shell), (x + 40.0, y + 30.0));
 }
 
+fn ports() -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures/ports.drawio");
+    std::fs::read(path).expect("the fixture")
+}
+
+/// The looks of the first page, shapes first, and the rest of it.
+fn looks(h: &mut RosoomHarness) -> (Vec<DiagramLook>, DiagramSummary) {
+    let mut sum = h.inspect();
+    let page = &mut sum.pages[0];
+    let nodes = page.nodes.iter_mut().map(|n| &mut n.look);
+    let edges = page.edges.iter_mut().map(|e| &mut e.look);
+    let looks = nodes.chain(edges).map(std::mem::take).collect();
+    // These tell of the document, not of what is in it.
+    (sum.rev, sum.dirty, sum.can_undo, sum.can_redo) = (0, false, false, false);
+    (looks, sum)
+}
+
+/// Each choice changes only its own value of its own object, is one undo step, and is in
+/// the file. A worker that gets the same edits ends in the same state.
+#[test]
+fn a_look_in_a_diagram_is_one_step_and_is_saved() {
+    let fingerprint = |reply: Reply| match reply {
+        Reply::Applied { patch, .. } => patch.fingerprint,
+        other => panic!("expected an applied edit, got {other:?}"),
+    };
+    let open = |bytes: &[u8]| {
+        let mut h = RosoomHarness::ready();
+        assert!(matches!(open_bytes(&mut h, bytes), Reply::Opened(_)));
+        h
+    };
+    let mut h = open(&ports());
+    let mut again = open(&ports());
+    let page = h.inspect().pages.remove(0);
+    let node = SceneTarget::Node {
+        page: 0,
+        node: page.nodes[0].id,
+    };
+    let edge = SceneTarget::Edge {
+        page: 0,
+        edge: page.edges[0].id,
+    };
+    let (first, rest) = looks(&mut h);
+    assert_eq!(first[0].fill, Some([0xda, 0xe8, 0xfc]));
+    assert_eq!(first[0].outline, Some([0x6c, 0x8e, 0xbf]));
+    assert!(!first[2].dashed && first[2].fill.is_none());
+
+    let mut now = first.clone();
+    let mut id = 0;
+    for (target, at, change) in [
+        (node, 0, LookChange::Color([0xa0, 0, 0x20])),
+        (node, 0, LookChange::Fill(None)),
+        (node, 0, LookChange::Fill(Some([0xff, 0xf0, 0xc0]))),
+        (node, 0, LookChange::Outline(None)),
+        (node, 0, LookChange::Outline(Some([0, 0x50, 0xc0]))),
+        (node, 0, LookChange::LineWidth(425)),
+        (edge, 2, LookChange::Outline(Some([0x10, 0x80, 0x30]))),
+        (edge, 2, LookChange::LineWidth(300)),
+        (edge, 2, LookChange::Dashed(true)),
+    ] {
+        let before = now.clone();
+        now[at] = now[at].with(&change);
+        assert_ne!(now, before, "{change:?}");
+        let op = SceneOp::Format {
+            target,
+            change: change.clone(),
+        };
+        let mut step = |h: &mut RosoomHarness, again: &mut RosoomHarness, op: SceneOp| {
+            id += 1;
+            let state = fingerprint(h.apply(id, op.clone()));
+            assert_eq!(fingerprint(again.apply(id, op)), state, "{change:?}");
+            state
+        };
+        let on = step(&mut h, &mut again, op.clone());
+        assert_eq!(looks(&mut h), (now.clone(), rest.clone()), "{change:?}");
+        // The same once more is no step of its own: one Undo takes the first one back.
+        assert_eq!(step(&mut h, &mut again, op), on, "{change:?}");
+        let off = step(&mut h, &mut again, SceneOp::Undo);
+        assert_ne!(on, off, "{change:?}");
+        assert_eq!(looks(&mut h), (before, rest.clone()), "{change:?}");
+        assert_eq!(step(&mut h, &mut again, SceneOp::Redo), on, "{change:?}");
+        assert_eq!(looks(&mut h), (now.clone(), rest.clone()), "{change:?}");
+    }
+
+    let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected drawio bytes");
+    };
+    let xml = std::str::from_utf8(&saved).unwrap().to_ascii_lowercase();
+    for part in [
+        "fillcolor=#fff0c0;",
+        "strokecolor=#0050c0;",
+        "strokewidth=4.25;",
+        "fontcolor=#a00020;",
+        "strokecolor=#108030;",
+        "strokewidth=3;",
+        "dashed=1;",
+        // The other shape keeps its own.
+        "fillcolor=#d5e8d4;",
+        "strokecolor=#82b366;",
+    ] {
+        assert!(xml.contains(part), "{part} in {xml}");
+    }
+    assert_eq!(looks(&mut open(&saved)).0, now);
+
+    // No outline comes back as none, and keeps its width.
+    let none = SceneOp::Format {
+        target: node,
+        change: LookChange::Outline(None),
+    };
+    fingerprint(h.apply(100, none));
+    let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected drawio bytes");
+    };
+    let bare = looks(&mut open(&saved)).0[0];
+    assert_eq!((bare.outline, bare.width), (None, 425));
+}
+
+#[test]
+fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
+    let refused = |h: &mut RosoomHarness, target, change: LookChange, wanted| {
+        let before = h.inspect();
+        let op = SceneOp::Format {
+            target,
+            change: change.clone(),
+        };
+        let reply = h.apply(9, op);
+        assert!(
+            matches!(reply, Reply::Failed { code, .. } if code == wanted),
+            "{change:?}: {reply:?}"
+        );
+        assert_eq!(h.inspect(), before, "{change:?}");
+    };
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(open_bytes(&mut h, &ports()), Reply::Opened(_)));
+    let page = h.inspect().pages.remove(0);
+    let node = |page: &maktab_protocol::web::scene::DiagramPageSummary| SceneTarget::Node {
+        page: 0,
+        node: page.nodes[0].id,
+    };
+    let edge = SceneTarget::Edge {
+        page: 0,
+        edge: page.edges[0].id,
+    };
+    for change in [
+        LookChange::Bold(true),
+        LookChange::Size(200),
+        LookChange::Font("Arial".into()),
+        LookChange::Dashed(true),
+    ] {
+        refused(&mut h, node(&page), change, WebErrorCode::Unsupported);
+    }
+    for change in [
+        LookChange::Fill(Some([1; 3])),
+        LookChange::Color([1; 3]),
+        LookChange::Outline(None),
+    ] {
+        refused(&mut h, edge, change, WebErrorCode::Unsupported);
+    }
+    let gone = SceneTarget::Node {
+        page: 0,
+        node: u64::MAX,
+    };
+    refused(&mut h, gone, LookChange::Fill(None), WebErrorCode::Conflict);
+
+    // On a locked layer.
+    let xml = String::from_utf8(ports()).unwrap();
+    let layer = r#"<mxCell id="1" parent="0"/>"#;
+    assert!(xml.contains(layer));
+    let locked = xml.replace(layer, r#"<mxCell id="1" parent="0" style="locked=1;"/>"#);
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        open_bytes(&mut h, locked.as_bytes()),
+        Reply::Opened(_)
+    ));
+    let page = h.inspect().pages.remove(0);
+    assert!(page.nodes[0].look.locked && page.edges[0].look.locked);
+    let target = node(&page);
+    refused(
+        &mut h,
+        target,
+        LookChange::Fill(None),
+        WebErrorCode::Permission,
+    );
+}
+
 /// The answer was on its way when two rows were joined. It says nothing about that, so it
 /// does not count, and the losses are asked for again, in the same language.
 #[test]
@@ -959,6 +1147,105 @@ fn a_diagram_edited_before_its_losses_are_known_is_asked_again() {
     shell.edit(SceneOp::Type(joined));
     shell.let_go();
     assert_eq!(shell.losses, ["• جزء من تنسيق النص الذي عدّلته"]);
+}
+
+/// Save, edit, then export a picture before the save is written: both files come, in the
+/// order they were asked for, whether the save waits for its question or for an edit.
+#[test]
+fn a_save_is_not_lost_to_a_picture_asked_for_after_it() {
+    use LocalFormat::{Drawio, Svg};
+    let cell = r#"<mxCell id="n" value="One" vertex="1" parent="1"><mxGeometry x="40" y="20" width="200" height="120" as="geometry"/></mxCell>"#;
+    let xml = format!(
+        r#"<mxfile><diagram name="Page">{}</diagram></mxfile>"#,
+        model(cell)
+    );
+    let start = |agrees: bool| {
+        let source = DocSource::Bytes {
+            format: Drawio,
+            bytes: xml.as_bytes().into(),
+        };
+        let mut shell = Shell::<RosoomSession, _>::open(
+            WebEngine::Rosoom,
+            RosoomEditorState::default(),
+            source,
+        );
+        shell.agrees = Some(agrees);
+        shell.hold = true;
+        shell
+    };
+    let edit = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let page = shell.editor.active_page_summary().expect("the page");
+        let target = SceneTarget::Node {
+            page: page.index,
+            node: page.nodes[0].id,
+        };
+        let delta = SceneDelta::new(10.0, 0.0).unwrap();
+        shell.edit(SceneOp::Move { target, delta });
+    };
+    let save = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let actions = shell.sup.losses_when_idle(Drawio, false);
+        shell.perform(actions.expect("it is asked, or waits"));
+    };
+    let picture = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let actions = shell.sup.export_when_idle(Svg);
+        shell.perform(actions.expect("it is written, or waits"));
+    };
+
+    // The question was on its way when the edit came.
+    let mut shell = start(true);
+    save(&mut shell);
+    edit(&mut shell);
+    picture(&mut shell);
+    assert!(shell.sup.is_saving());
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+    assert_eq!(shell.losses.len(), 1, "asked once");
+    assert!(!shell.sup.is_saving());
+
+    // The save only waits for the edit. Pressed twice, it is still one.
+    let mut shell = start(true);
+    edit(&mut shell);
+    save(&mut shell);
+    picture(&mut shell);
+    save(&mut shell);
+    picture(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+
+    // Nothing was edited, and the question is still open.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    save(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+
+    // The user does not want the first file. The picture is written all the same.
+    let mut shell = start(false);
+    save(&mut shell);
+    edit(&mut shell);
+    picture(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Svg][..], 0));
+    assert!(!shell.sup.is_saving());
+
+    // The worker breaks with the question. That save is reported, by its format, and the
+    // picture is written by the worker that takes over.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    shell.break_worker();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Svg][..], 1));
+    assert_eq!(shell.sup.take_failed_saves(), [Drawio]);
+
+    // The document is closed: both are reported.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    let actions = shell.sup.close();
+    shell.perform(actions);
+    assert_eq!((shell.saved.len(), shell.lost), (0, 2));
+    assert_eq!(shell.sup.take_failed_saves(), [Drawio, Svg]);
 }
 
 /// The log joins the edits of a visit. A worker that is given the joined edit ends in the

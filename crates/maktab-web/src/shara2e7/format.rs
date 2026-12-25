@@ -1,6 +1,10 @@
-//! What the buttons, lists and fields for the look of a shape hold, and what they mean.
+//! What the buttons, lists and fields for the look of an object hold, and what they mean, on
+//! a slide and in a diagram.
 
-use maktab_protocol::web::look::{Look, LookChange, Rgb, NEW_OUTLINE, TEXT_SIZES};
+use maktab_protocol::web::look::{
+    DiagramLook, Look, LookChange, Rgb, LINE_WIDTHS, NEW_OUTLINE, TEXT_SIZES,
+};
+use maktab_protocol::web::scene::DiagramNodeKind;
 
 /// The value of a list or field when not all of the text has the same.
 pub const MIXED: &str = "-";
@@ -43,10 +47,12 @@ pub enum Field {
     Color,
     Fill,
     Outline,
+    LineWidth,
 }
 
 impl Field {
-    pub const ALL: [Self; 6] = [
+    /// The controls for a shape on a slide.
+    pub const SLIDE: [Self; 6] = [
         Self::Size,
         Self::Font,
         Self::ArabicFont,
@@ -54,6 +60,8 @@ impl Field {
         Self::Fill,
         Self::Outline,
     ];
+    /// The controls for a shape or a connector of a diagram.
+    pub const DIAGRAM: [Self; 4] = [Self::Color, Self::Fill, Self::Outline, Self::LineWidth];
 
     /// The control is a list of names.
     pub fn is_list(self) -> bool {
@@ -69,6 +77,7 @@ impl Field {
             Self::Color => "shapeTextColor",
             Self::Fill => "shapeFill",
             Self::Outline => "shapeOutline",
+            Self::LineWidth => "shapeLineWidth",
         }
     }
 
@@ -83,7 +92,45 @@ impl Field {
             Self::Color => hex(look.color.unwrap_or(NO_COLOR)),
             Self::Fill => hex(look.fill.unwrap_or(NO_FILL)),
             Self::Outline => hex(look.outline.unwrap_or(NEW_OUTLINE)),
+            Self::LineWidth => decimal(look.outline_width, 2),
         }
+    }
+
+    /// What the control holds for `look`, the look of an object in a diagram.
+    pub fn diagram_value(self, look: &DiagramLook) -> String {
+        match self {
+            Self::Color => hex(look.color),
+            Self::Fill => hex(look.fill.unwrap_or(NO_FILL)),
+            Self::Outline => hex(look.outline.unwrap_or(NEW_OUTLINE)),
+            Self::LineWidth => decimal(look.width, 2),
+            Self::Size | Self::Font | Self::ArabicFont => String::new(),
+        }
+    }
+
+    /// The control can change `look`: that of a node of `kind`, or without one of a
+    /// connector.
+    pub fn is_for(self, kind: Option<DiagramNodeKind>, look: &DiagramLook) -> bool {
+        let change = match self {
+            Self::Color => LookChange::Color(NO_COLOR),
+            Self::Fill => LookChange::Fill(Some(NO_FILL)),
+            Self::Outline => LookChange::Outline(Some(NEW_OUTLINE)),
+            Self::LineWidth => LookChange::LineWidth(*LINE_WIDTHS.start()),
+            Self::Size | Self::Font | Self::ArabicFont => return false,
+        };
+        look.takes(kind, &change)
+    }
+
+    /// The smallest and the largest number for this control, for the words that say so.
+    pub fn limits(self) -> Option<(String, String)> {
+        let (range, places) = match self {
+            Self::Size => (TEXT_SIZES, 1),
+            Self::LineWidth => (LINE_WIDTHS, 2),
+            _ => return None,
+        };
+        Some((
+            decimal(*range.start(), places),
+            decimal(*range.end(), places),
+        ))
     }
 
     /// The change a person means by `value` in this control. `None`: it means nothing.
@@ -96,6 +143,7 @@ impl Field {
             Self::Color => LookChange::Color(parse_hex(value)?),
             Self::Fill => LookChange::Fill(Some(parse_hex(value)?)),
             Self::Outline => LookChange::Outline(Some(parse_hex(value)?)),
+            Self::LineWidth => LookChange::LineWidth(parse_decimal(value, 2)?),
         };
         change.is_valid().then_some(change)
     }
@@ -185,14 +233,6 @@ fn parse_hex(text: &str) -> Option<Rgb> {
     Some([r, g, b])
 }
 
-/// The smallest and the largest text size, for the words that say so.
-pub fn size_limits() -> (String, String) {
-    (
-        decimal(*TEXT_SIZES.start(), 1),
-        decimal(*TEXT_SIZES.end(), 1),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,12 +258,12 @@ mod tests {
     #[test]
     fn a_field_holds_the_look_and_gives_the_same_look_back() {
         let look = look();
-        let values = Field::ALL.map(|field| field.value(&look));
+        let values = Field::SLIDE.map(|field| field.value(&look));
         assert_eq!(
             values,
             ["18.5", "", "Amiri", "#0102ff", "#fefefe", "#100000"]
         );
-        for (field, value) in Field::ALL.into_iter().zip(&values) {
+        for (field, value) in Field::SLIDE.into_iter().zip(&values) {
             match field.change(value).expect("a value of its own") {
                 LookChange::Fill(start) => assert_eq!(start, Some(NO_FILL)),
                 change => assert_eq!(look.with(&change), look, "{field:?}"),
@@ -271,7 +311,50 @@ mod tests {
             assert_eq!(size(text), wanted, "{text:?}");
         }
         assert_eq!(Field::Color.change("#12345"), None);
-        assert_eq!(size_limits(), ("4".into(), "400".into()));
+        let limits = |field: Field| field.limits().expect("a number");
+        assert_eq!(limits(Field::Size), ("4".into(), "400".into()));
+        assert_eq!(limits(Field::LineWidth), ("0.1".into(), "64".into()));
+        assert_eq!(Field::Font.limits(), None);
+        for (text, wanted) in [
+            ("0.75", Some(75)),
+            ("٢٫٢٥", Some(225)),
+            ("64", Some(6_400)),
+            ("64.01", None),
+            ("0", None),
+        ] {
+            let change = wanted.map(LookChange::LineWidth);
+            assert_eq!(Field::LineWidth.change(text), change, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_is_only_for_what_the_object_of_a_diagram_has() {
+        use DiagramNodeKind::{Ellipse, TextBox};
+        let look = DiagramLook {
+            color: [1, 2, 3],
+            fill: Some([4, 5, 6]),
+            outline: Some([7, 8, 9]),
+            width: 150,
+            ..DiagramLook::default()
+        };
+        let values = Field::DIAGRAM.map(|field| field.diagram_value(&look));
+        assert_eq!(values, ["#010203", "#040506", "#070809", "1.5"]);
+        for (field, value) in Field::DIAGRAM.into_iter().zip(&values) {
+            let change = field.change(value).expect("a value of its own");
+            assert_eq!(look.with(&change), look, "{field:?}");
+        }
+        let fields = |kind, look| Field::DIAGRAM.map(|field| field.is_for(kind, look));
+        assert_eq!(fields(Some(Ellipse), &look), [true; 4]);
+        assert_eq!(fields(Some(TextBox), &look), [true, false, false, false]);
+        assert_eq!(fields(None, &look), [false, false, true, true]);
+        let bare = look.with(&LookChange::Outline(None));
+        assert_eq!(fields(Some(Ellipse), &bare), [true, true, true, false]);
+        let locked = DiagramLook {
+            locked: true,
+            ..look
+        };
+        assert_eq!(fields(Some(Ellipse), &locked), [false; 4]);
+        assert!(!Field::Size.is_for(Some(Ellipse), &look));
     }
 
     #[test]
