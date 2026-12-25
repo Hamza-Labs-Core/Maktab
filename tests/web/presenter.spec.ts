@@ -214,7 +214,7 @@ for (const engine of [chromium, firefox, webkit]) {
       });
       await app.page.locator("#shara2e7BeginEdit").click();
       const single = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
-      await app.page.locator([macrosPptx, boldPptx].includes(buffer) ? single : open).waitFor();
+      await app.page.locator(buffer !== notesPptx ? single : open).waitFor();
       // Only setup here: the keyboard opens the list wherever the summary is on screen.
       if (!(await app.page.locator("#slideObjects[open]").count())) {
         await app.page.locator("#slideObjectsTitle").press("Enter");
@@ -1523,6 +1523,187 @@ for (const engine of [chromium, firefox, webkit]) {
     await closeDoc(page);
     await load(boldPptx);
     await boldHasMoreInk(page, SCENE.list, SCENE.box);
+    assert.deepEqual(errors, []);
+  });
+
+  /** How far the upper half of the letters of the selected shape lies to the right of the
+   * lower half, in pixels of the page the engine drew, and how much ink there is. */
+  async function lean(page: Page) {
+    return page.evaluate(sel => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      const [on, at] = [canvas.getBoundingClientRect(), document.querySelector(sel)!.getBoundingClientRect()];
+      const [kx, ky] = [canvas.width / on.width, canvas.height / on.height];
+      const [w, h] = [Math.round((at.width - 12) * kx), Math.round((at.height - 12) * ky)];
+      const { data } = canvas.getContext("2d")!.getImageData(
+        Math.round((at.x - on.x + 6) * kx), Math.round((at.y - on.y + 6) * ky), w, h);
+      const rows = Array.from({ length: h }, (_, y) => {
+        let [ink, sum] = [0, 0];
+        for (let x = 0; x < w; x += 1) {
+          const dark = Math.abs(data[(y * w + x) * 4 + 1]! - data[1]!);
+          if (dark > 40) [ink, sum] = [ink + dark, sum + dark * x];
+        }
+        return { ink, sum };
+      }).filter(row => row.ink > 0);
+      const middle = (part: typeof rows) =>
+        part.reduce((all, row) => all + row.sum, 0) / part.reduce((all, row) => all + row.ink, 0);
+      const half = Math.floor(rows.length / 2);
+      return {
+        lean: middle(rows.slice(0, half)) - middle(rows.slice(half)),
+        ink: rows.reduce((all, row) => all + row.ink, 0),
+      };
+    }, SCENE.box);
+  }
+
+  test(name + " the look of a shape: each choice is seen, is one undo step and is saved, in both languages", async t => {
+    const { page, errors, load } = await openNotes(t, boldPptx);
+    const rev = () => num(page, "#shara2e7Editor", "data-deck-rev");
+    const moved = (was: number) => page.waitForFunction(
+      was => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) === was + 1, was);
+    const holds = (id: string, attr: string, want: string) => page.waitForFunction(
+      ([id, attr, want]) => {
+        const el = document.getElementById(id!) as HTMLInputElement | null;
+        return (attr === "value" ? el?.value : el?.getAttribute(attr!)) === want;
+      }, [id, attr, want] as const);
+    const type = async (id: string, text: string) => {
+      await page.locator("#" + id).click();
+      await page.keyboard.press("Control+a");
+      await page.keyboard.type(text);
+      await page.keyboard.press("Enter");
+    };
+    const press = (id: string) => page.locator("#" + id).click();
+    const paint = async (id: string, color: string) => {
+      await page.locator("#" + id).fill(color);
+      await page.locator("#" + id).dispatchEvent("change");
+    };
+
+    await holds("shapeSize", "value", "32");
+    await holds("shapeFont", "value", "");
+    await holds("shapeFill", "value", "#eef2ff");
+    await holds("shapeBold", "aria-pressed", "false");
+    await holds("shapeAlignCenter", "aria-pressed", "true");
+    assert.ok(await page.locator("#shapeNoOutline").isDisabled());
+
+    // [what it does, where it shows, before, after]
+    type Choice = [() => Promise<unknown>, string, string, string, string];
+    const choices: Choice[] = [
+      [() => page.locator("#shapeFont").selectOption("Arial"), "shapeFont", "value", "", "Arial"],
+      [() => page.locator("#shapeArabicFont").selectOption("Amiri"), "shapeArabicFont", "value", "", "Amiri"],
+      [() => type("shapeSize", "٤٠"), "shapeSize", "value", "32", "40"],
+      [() => press("shapeSizeLarger"), "shapeSize", "value", "40", "48"],
+      [() => press("shapeSizeSmaller"), "shapeSize", "value", "48", "40"],
+      [() => press("shapeBold"), "shapeBold", "aria-pressed", "false", "true"],
+      [() => press("shapeItalic"), "shapeItalic", "aria-pressed", "false", "true"],
+      [() => press("shapeUnderline"), "shapeUnderline", "aria-pressed", "false", "true"],
+      [() => paint("shapeTextColor", "#a00020"), "shapeTextColor", "value", "", "#a00020"],
+      [() => press("shapeAlignRight"), "shapeAlignRight", "aria-pressed", "false", "true"],
+      [() => paint("shapeFill", "#fff0c0"), "shapeFill", "value", "#eef2ff", "#fff0c0"],
+      [() => type("shapeOutlineWidth", "3"), "shapeOutlineWidth", "value", "", "3"],
+      [() => paint("shapeOutline", "#0050c0"), "shapeOutline", "value", "#1c2026", "#0050c0"],
+    ];
+    choices[8]![3] = await page.locator("#shapeTextColor").inputValue();
+    for (const [choose, id, attr, before, after] of choices) {
+      await holds(id, attr, before);
+      const was = await rev();
+      await choose();
+      await holds(id, attr, after);
+      await moved(was);
+      // One Undo takes it back, and one Redo brings it again.
+      await page.locator("#shara2e7Undo:enabled").click();
+      await holds(id, attr, before);
+      await moved(was + 1);
+      await page.locator("#shara2e7Redo:enabled").click();
+      await holds(id, attr, after);
+      await moved(was + 2);
+    }
+
+    // A value that means nothing is refused in words, and changes nothing.
+    const was = await rev();
+    await type("shapeSize", "large");
+    await holds("shapeSize", "value", "40");
+    await page.getByText("Type a text size from 4 to 400.").first().waitFor({ state: "attached" });
+    // The keys of PowerPoint, on the slide.
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("Control+b");
+    await holds("shapeBold", "aria-pressed", "false");
+    await moved(was);
+    await page.keyboard.press("Control+b");
+    await holds("shapeBold", "aria-pressed", "true");
+    await moved(was + 1);
+
+    // A value typed for one shape stays with it when another one is pressed.
+    await page.locator("#shapeSize").click();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type("44");
+    await page.locator(SCENE.list).nth(1).click();
+    await holds("shapeSize", "value", "32");
+    await page.locator(SCENE.list).nth(0).click();
+    await holds("shapeSize", "value", "44");
+
+    // What is drawn here comes first, and what is only saved says so, in both languages.
+    for (const lang of ["ar", "en"]) {
+      await page.evaluate(() => document.documentElement.lang) === lang
+        || await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+      await page.locator(`html[lang="${lang}"]`).waitFor();
+      const [only, note] = lang === "ar" ? ["يُحفظ ولا يظهر", "يُحفظ خط Arial في الملف"] : ["saved, not shown", "Arial is saved in the file"];
+      await page.locator("#shapeFontNote").getByText(note).waitFor();
+      for (const [id, shown] of [["shapeFont", "Carlito"], ["shapeArabicFont", "Noto Naskh Arabic"]]) {
+        const names = await page.locator(`#${id} option`).evaluateAll(all => all.map(el => el.textContent ?? ""));
+        assert.equal(names[0], shown);
+        assert.ok(names.length > 8 && names.slice(1).every(name => name.includes(only!)), names.join());
+      }
+      const ids = (await auditIcons(page, lang)).map(icon => icon.id);
+      for (const id of ["shapeBold", "shapeItalic", "shapeUnderline", "shapeAlignLeft", "shapeNoFill", "shapeSizeLarger"]) {
+        assert.ok(ids.includes(id), id);
+      }
+    }
+
+    // On a narrow screen everything is inside its panel and works.
+    await page.setViewportSize({ width: 390, height: 800 });
+    const inside = await page.locator("#shapeLook").evaluate(form => {
+      const box = form.getBoundingClientRect();
+      return [...form.querySelectorAll("select, input, button")].filter(el => {
+        const at = el.getBoundingClientRect();
+        return at.left < box.left - 1 || at.right > box.right + 1 || at.width < 20;
+      }).map(el => el.id);
+    });
+    assert.deepEqual(inside, []);
+    await press("shapeAlignLeft");
+    await holds("shapeAlignLeft", "aria-pressed", "true");
+    await press("shapeUnderline");
+    await holds("shapeUnderline", "aria-pressed", "false");
+    await page.setViewportSize({ width: 1440, height: 1100 });
+
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    const saved = await readDownload(file);
+    await closeDoc(page);
+    await load(saved);
+    for (const [id, attr, want] of [
+      ["shapeFont", "value", "Arial"], ["shapeArabicFont", "value", "Amiri"], ["shapeSize", "value", "44"],
+      ["shapeBold", "aria-pressed", "true"], ["shapeItalic", "aria-pressed", "true"],
+      ["shapeUnderline", "aria-pressed", "false"], ["shapeTextColor", "value", "#a00020"],
+      ["shapeAlignLeft", "aria-pressed", "true"], ["shapeFill", "value", "#fff0c0"],
+      ["shapeOutline", "value", "#0050c0"], ["shapeOutlineWidth", "value", "3"],
+    ] as const) await holds(id, attr, want);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " italic letters lean to the right on the slide, regular and bold", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await inkOfFour(page, SCENE.list, SCENE.box);
+    for (const box of [0, 1]) {
+      await page.locator(SCENE.list).nth(box).click();
+      await page.locator(`#shara2e7ShapeList li:nth-child(${box + 1}) button[aria-pressed="true"]`).waitFor();
+      const before = await lean(page);
+      await page.locator("#shapeItalic").click();
+      let after = before;
+      for (let tries = 0; tries < 50 && after.lean === before.lean; tries += 1) {
+        await page.waitForTimeout(100);
+        after = await lean(page);
+      }
+      assert.ok(after.lean > before.lean + 1, `${box}: ${JSON.stringify({ before, after })}`);
+      // The same letters, as heavy as before.
+      assert.ok(Math.abs(after.ink - before.ink) < before.ink * 0.15, `${box}: ${JSON.stringify({ before, after })}`);
+    }
     assert.deepEqual(errors, []);
   });
 

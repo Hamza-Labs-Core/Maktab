@@ -12,6 +12,7 @@ use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
+use crate::shara2e7_look::{format_shape, hash_look, look_of};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -401,7 +402,7 @@ impl Shara2e7Session {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"shara2e7-v2");
+        buf.extend_from_slice(b"shara2e7-v3");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         match &self.doc {
@@ -439,6 +440,7 @@ impl Shara2e7Session {
                             buf.extend_from_slice(&group.to_le_bytes());
                         }
                         hash_frame(&mut buf, &el.text_frame);
+                        hash_look(&mut buf, el);
                         match &el.kind {
                             ElementKind::Shape { paragraphs, .. } => {
                                 buf.push(1);
@@ -761,6 +763,16 @@ impl Shara2e7Session {
                         session
                             .set_shape_paragraphs(idx, *shape, reconciled)
                             .map_err(|e| map_shara2e7_err(&e))?;
+                        Some(*shape)
+                    }
+                    SceneOp::Format {
+                        target: SceneTarget::Shape { slide, shape },
+                        change,
+                    } => {
+                        let idx = resolve_slide(session, *slide)?;
+                        format_shape(session, idx, *shape, change, NEW_TEXT_PT, |e| {
+                            map_shara2e7_err(&e)
+                        })?;
                         Some(*shape)
                     }
                     SceneOp::Type(edit) => {
@@ -1111,6 +1123,7 @@ impl Shara2e7Session {
                         rtl,
                         editable,
                         line: line_of(el),
+                        look: look_of(el, NEW_TEXT_PT),
                     });
                 }
                 Ok(SlideDetail {

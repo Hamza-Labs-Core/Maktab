@@ -27,6 +27,9 @@ mod rosoom_fit;
 pub mod sfnt;
 #[cfg(feature = "shara2e7")]
 pub mod shara2e7;
+#[cfg(feature = "shara2e7")]
+mod shara2e7_look;
+pub mod slant;
 #[cfg(feature = "wathaeq")]
 pub mod wathaeq;
 #[cfg(target_arch = "wasm32")]

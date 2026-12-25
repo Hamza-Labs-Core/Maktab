@@ -8,10 +8,12 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
+use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::scene::{
     text_sum, DeckSummary, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneReply, SceneRequest,
-    SceneTarget, SlideLayout, SlideShapeKind, TextPlace, TextStand, TextStyle, TypeJoin, TypedText,
+    SceneTarget, SlideLayout, SlideShapeKind, TextPlace, TextSide, TextStand, TextStyle, TypeJoin,
+    TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -735,6 +737,123 @@ fn deck_with_text() -> (Shara2e7Harness, u64, u64) {
     assert!(matches!(added, Reply::Applied { .. }));
     let shape = h.slide_detail(slide).shapes.last().unwrap().id;
     (h, slide, shape)
+}
+
+/// How the last object of `slide` looks.
+fn shape_look(h: &mut Shara2e7Harness, slide: u64) -> Look {
+    let last = h.slide_detail(slide).shapes.pop().unwrap();
+    last.look.expect("an object with a look")
+}
+
+fn format(slide: u64, shape: u64, change: LookChange) -> SceneOp {
+    let target = SceneTarget::Shape { slide, shape };
+    SceneOp::Format { target, change }
+}
+
+/// Each choice changes only its own value, on the slide and in the saved file, and one
+/// Undo takes it back.
+#[test]
+fn every_choice_of_a_look_is_one_undo_step_and_is_saved() {
+    let (mut h, slide, shape) = deck_with_text();
+    let new = shape_look(&mut h, slide);
+    assert_eq!((new.size, new.sizes), (200, false));
+    assert_eq!((new.font.as_deref(), new.bold), (Some(""), Some(false)));
+    assert_eq!(new.side, Some(TextSide::Left));
+    assert_eq!((new.outline_width, new.outline), (113, Some([28, 32, 38])));
+    let mut id = 1;
+    let mut apply = |h: &mut Shara2e7Harness, op| {
+        id += 1;
+        match h.apply(id, op) {
+            Reply::Applied { patch, .. } => patch.fingerprint,
+            other => panic!("expected an applied edit, got {other:?}"),
+        }
+    };
+    let mut look = new;
+    apply(&mut h, SceneOp::Undo);
+    let mut state = apply(&mut h, SceneOp::Redo);
+    for (change, seen) in [
+        (LookChange::Font("Arial".into()), false),
+        (LookChange::ArabicFont("Amiri".into()), false),
+        (LookChange::Size(355), true),
+        // There is no bold font in this test.
+        (LookChange::Bold(true), false),
+        (LookChange::Italic(true), true),
+        (LookChange::Underline(true), true),
+        (LookChange::Color([200, 0, 40]), true),
+        (LookChange::Side(TextSide::Right), true),
+        (LookChange::Fill(None), true),
+        (LookChange::Fill(Some([240, 220, 10])), true),
+        (LookChange::Outline(None), true),
+        (LookChange::OutlineWidth(300), true),
+        (LookChange::Outline(Some([0, 90, 200])), true),
+    ] {
+        let before = slide_pixels(&mut h, slide, false);
+        let next = look.with(&change);
+        let changed = apply(&mut h, format(slide, shape, change.clone()));
+        assert_ne!(changed, state, "{change:?}");
+        assert_eq!(shape_look(&mut h, slide), next, "{change:?}");
+        let after = slide_pixels(&mut h, slide, false);
+        if seen {
+            assert_ne!(before, after, "{change:?} is not seen");
+        }
+        // Chosen again it changes nothing and gets no step.
+        assert_eq!(apply(&mut h, format(slide, shape, change.clone())), changed);
+        assert_eq!(apply(&mut h, SceneOp::Undo), state, "{change:?}");
+        assert_eq!(shape_look(&mut h, slide), look, "{change:?}");
+        assert_eq!(slide_pixels(&mut h, slide, false), before, "{change:?}");
+        assert_eq!(apply(&mut h, SceneOp::Redo), changed, "{change:?}");
+        (look, state) = (next, changed);
+    }
+    assert_eq!(shape_text(&mut h, slide), "Plan");
+
+    let (_, saved) = h.send(Request::Export(LocalFormat::Pptx), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected a saved deck");
+    };
+    let mut again = Shara2e7Harness::ready();
+    let open = Request::Open {
+        format: LocalFormat::Pptx,
+        len: saved.len() as u32,
+    };
+    assert!(matches!(again.send(open, Some(&saved)).0, Reply::Opened(_)));
+    again.apply(1, SceneOp::BeginDeckEdit);
+    let slide = again.inspect().slides[0].id;
+    assert_eq!(shape_look(&mut again, slide), look);
+}
+
+/// Letters in a style of their own show as "not all the same", and one choice makes them
+/// alike without touching the rest of their style. An object without a look says so.
+#[test]
+fn a_look_tells_what_is_not_the_same_everywhere() {
+    let (mut h, slide, shape) = deck_with_text();
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    h.apply(2, format(slide, shape, LookChange::Italic(true)));
+    h.apply(3, typing(on, "Plan", 4..4, "\n", TypeJoin::New));
+    // A line without letters does not count, but its first letter gets the look.
+    h.apply(4, format(slide, shape, LookChange::Size(300)));
+    h.apply(5, typing(on, "Plan\n", 5..5, "Two", TypeJoin::New));
+    let look = shape_look(&mut h, slide);
+    assert_eq!((look.size, look.sizes), (300, false));
+    assert_eq!(look.italic, Some(true));
+    // Typing after a choice is a step of its own.
+    h.apply(6, SceneOp::Undo);
+    assert_eq!(shape_text(&mut h, slide), "Plan\n");
+    assert_eq!(shape_look(&mut h, slide).size, 300);
+
+    let (mut h, slide) = editing("fitted.pptx");
+    let shapes = h.slide_detail(slide).shapes;
+    for shape in &shapes {
+        assert_eq!(shape.look.is_some(), shape.editable);
+        if !shape.editable {
+            assert!(matches!(
+                h.apply(9, format(slide, shape.id, LookChange::Bold(true))),
+                Reply::Failed {
+                    code: WebErrorCode::Unsupported,
+                    ..
+                }
+            ));
+        }
+    }
 }
 
 fn shape_text(h: &mut Shara2e7Harness, slide: u64) -> String {
@@ -1614,6 +1733,28 @@ fn a_save_asks_for_its_losses_after_the_last_edit() {
     assert!(shell.losses.is_empty());
     shell.let_go();
     assert_eq!(shell.losses, ["• Macros"]);
+}
+
+/// A deck without a change loses nothing. When the first one is made while the worker still
+/// looks that up, the file has it too, so the user is asked about the deck with it.
+#[test]
+fn an_edit_made_while_a_save_asks_is_asked_about_too() {
+    for behind in [false, true] {
+        let mut shell = shell_with("macros.pptx");
+        let slide = shell.editor.active_slide_detail().expect("the slide").id;
+        shell.hold = true;
+        let ask = shell.sup.losses_when_idle(LocalFormat::Pptx, false);
+        let ask = ask.expect("it is asked");
+        shell.perform(ask);
+        if behind {
+            let hidden = true;
+            shell.edit(SceneOp::SetSlideHidden { slide, hidden });
+        }
+        assert!(shell.losses.is_empty());
+        shell.let_go();
+        let losses = if behind { "• Macros" } else { "" };
+        assert_eq!(shell.losses, [losses], "asked once");
+    }
 }
 
 /// The field and the outline follow the box as it grows, while the text is still open.

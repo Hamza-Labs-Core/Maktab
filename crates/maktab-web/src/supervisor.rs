@@ -324,8 +324,8 @@ enum Pending {
     SceneFace(FaceFamily),
     SceneBoldFace(FaceFamily),
     SceneRenderSlide(SlideRender),
-    /// Asked before the document is saved in this format.
-    SceneLosses(LocalFormat),
+    /// Asked before the document is saved in this format, with names in Arabic if `true`.
+    SceneLosses(LocalFormat, bool),
 }
 
 /// A picture of a slide the worker is asked for.
@@ -979,7 +979,7 @@ impl WorkerSupervisor {
     /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
         for pending in std::mem::take(&mut self.pending).into_values() {
-            if let Pending::Export(_) | Pending::SceneLosses(_) = pending {
+            if let Pending::Export(_) | Pending::SceneLosses(..) = pending {
                 out.push(HostAction::ExportFailed(WebErrorCode::Trap));
             }
         }
@@ -1557,7 +1557,7 @@ impl WorkerSupervisor {
             &mut out,
             Request::Scene(SceneRequest::Losses { rtl }),
             None,
-            Some((Pending::SceneLosses(format), OPEN_WATCHDOG_MS)),
+            Some((Pending::SceneLosses(format, rtl), OPEN_WATCHDOG_MS)),
         )?;
         Ok(out)
     }
@@ -2128,9 +2128,9 @@ impl WorkerSupervisor {
                         SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
                     ) => true,
                     // A box on a slide can grow with its text, and text can shrink to fit.
-                    Command::SceneOp(SceneOp::Type(_) | SceneOp::Undo | SceneOp::Redo) => {
-                        self.engine == WebEngine::Shara2e7
-                    }
+                    Command::SceneOp(
+                        SceneOp::Type(_) | SceneOp::Format { .. } | SceneOp::Undo | SceneOp::Redo,
+                    ) => self.engine == WebEngine::Shara2e7,
                     _ => false,
                 };
                 if edit.op.id != id || self.rev.checked_add(1) != Some(next) {
@@ -2408,15 +2408,24 @@ impl WorkerSupervisor {
                     self.render_later(render);
                 }
             }
-            (Pending::SceneLosses(format), Reply::Scene(SceneReply::Losses(losses))) => {
-                out.push(HostAction::SceneLosses { format, losses });
+            (Pending::SceneLosses(format, rtl), Reply::Scene(SceneReply::Losses(losses))) => {
+                if envelope.rev == self.rev && self.is_settled() {
+                    out.push(HostAction::SceneLosses { format, losses });
+                } else {
+                    // Something was edited since the question left, and is written too. A
+                    // deck without edits loses nothing, one with an edit may.
+                    match self.losses_when_idle(format, rtl) {
+                        Ok(actions) => out.extend(actions),
+                        Err(code) => out.push(HostAction::ExportFailed(code)),
+                    }
+                }
             }
-            (Pending::SceneLosses(_), Reply::Failed { code, .. }) => {
+            (Pending::SceneLosses(..), Reply::Failed { code, .. }) => {
                 out.push(HostAction::ExportFailed(code));
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
-                if let Pending::Export(_) | Pending::SceneLosses(_) = pending {
+                if let Pending::Export(_) | Pending::SceneLosses(..) = pending {
                     out.push(HostAction::ExportFailed(WebErrorCode::BadFrame));
                 }
                 discard(&mut out);

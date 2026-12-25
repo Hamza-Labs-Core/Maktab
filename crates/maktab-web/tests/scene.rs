@@ -3,10 +3,11 @@
 //! stable IDs, deleted target orphaning, and simplified/flattened save guards.
 #![cfg(not(target_arch = "wasm32"))]
 
+use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
     DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect,
-    SceneTarget, SlideDetail, SlideShapeKind, SlideShapeSummary, SlideSummary, TextPlace,
+    SceneTarget, SlideDetail, SlideShapeKind, SlideShapeSummary, SlideSummary, TextPlace, TextSide,
     TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
@@ -397,6 +398,7 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
             rtl: true,
             editable: true,
             line: None,
+            look: None,
         }],
     };
 
@@ -1146,6 +1148,7 @@ fn detail(id: u64, texts: [&str; 2], notes: &str) -> SlideDetail {
         rtl: false,
         editable: true,
         line: None,
+        look: None,
     };
     SlideDetail {
         id,
@@ -1156,6 +1159,80 @@ fn detail(id: u64, texts: [&str; 2], notes: &str) -> SlideDetail {
         notes: notes.to_owned(),
         shapes: vec![shape(0), shape(1)],
     }
+}
+
+/// A choice shows in the buttons and lists before the deck has it, a second one starts from
+/// there, and a refusal brings the old look back. Typing after it is its own undo step.
+#[test]
+fn a_new_look_shows_at_once_and_ends_the_undo_step_of_the_typing() {
+    let plain = Look {
+        font: Some(String::new()),
+        arabic_font: Some(String::new()),
+        size: 200,
+        sizes: true,
+        bold: Some(false),
+        italic: None,
+        underline: Some(false),
+        color: Some([0; 3]),
+        side: Some(TextSide::Left),
+        fill: None,
+        outline: None,
+        outline_width: 0,
+    };
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(1));
+    let mut slide = detail(11, ["a", "b"], "n");
+    slide.shapes[0].look = Some(plain.clone());
+    state.on_slide_detail(slide, 1);
+    let target = |shape| SceneTarget::Shape { slide: 11, shape };
+    assert_eq!(state.selected_look(), None);
+    state.select_shape(Some(1101));
+    assert_eq!(state.selected_look(), None, "a picture has no look");
+    assert!(state.style_letters("b").is_none());
+    state.select_shape(Some(1100));
+    assert_eq!(state.selected_look(), Some(&plain));
+
+    // Typed twice: one undo step. Then a choice, and the next letter starts another.
+    state.shape_text.open(false);
+    let mut joins = Vec::new();
+    for (text, change) in [
+        ("ab", None),
+        ("abc", Some(LookChange::Size(300))),
+        ("abcd", None),
+        ("abcde", None),
+    ] {
+        state.shape_text.typed(text.into());
+        for op in state.take_text_edits() {
+            joins.push(typed(&op).join);
+            state.sent(op);
+        }
+        if let Some(change) = change {
+            let op = state.format_shape(target(1100), change).expect("a change");
+            state.sent(op);
+        }
+    }
+    assert_eq!(
+        joins,
+        [TypeJoin::New, TypeJoin::Run, TypeJoin::New, TypeJoin::Run]
+    );
+
+    let bold = state.style_letters("b").expect("a change");
+    state.sent(bold.clone());
+    let look = state.selected_look().expect("a look");
+    assert_eq!((look.size, look.sizes, look.bold), (300, false, Some(true)));
+    // The same again changes nothing, and is no edit.
+    assert_eq!(
+        state.format_shape(target(1100), LookChange::Bold(true)),
+        None
+    );
+    assert_eq!(state.format_shape(target(1100), LookChange::Size(1)), None);
+    // A value that was begun for another shape goes there.
+    let other = state.format_shape(target(1101), LookChange::Bold(true));
+    assert!(matches!(other, Some(SceneOp::Format { target: t, .. }) if t == target(1101)));
+
+    let again = state.edits_refused(vec![bold], WebErrorCode::Unsupported);
+    assert!(again.is_empty());
+    assert_eq!(state.selected_look(), Some(&plain));
 }
 
 #[test]

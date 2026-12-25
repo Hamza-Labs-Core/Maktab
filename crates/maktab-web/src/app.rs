@@ -4161,6 +4161,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_save=StoredValue::new_local(Box::new(trigger_save_copy) as Box<dyn Fn()>)
                                 can_save=Signal::derive(save_enabled)
                                 on_start_present=start_presentation
+                                on_error=StoredValue::new_local(Box::new(announce_error) as Box<dyn Fn(String)>)
                             />
                         </Show>
                         <Show when=live(move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && !d.presenter.is_inline_fallback()))>
@@ -4303,6 +4304,22 @@ pub fn AppShell() -> impl IntoView {
                                                 ev.prevent_default();
                                                 let _ = send_scene_op(op);
                                             }
+                                            return;
+                                        }
+                                    }
+                                    // Bold, italic and underlined, as in PowerPoint.
+                                    if is_shara2e7_document.get_untracked()
+                                        && (ev.ctrl_key() || ev.meta_key())
+                                        && !ev.alt_key() && !ev.shift_key()
+                                    {
+                                        let code = ev.code();
+                                        let op = shara2e7_state.with_untracked(|d| {
+                                            let shown = !d.presenter.is_presenting();
+                                            d.style_letters(shortcut_key(&key, &code)).filter(|_| shown)
+                                        });
+                                        if let Some(op) = op {
+                                            ev.prevent_default();
+                                            apply_scene_op.with_value(|f| f(op));
                                             return;
                                         }
                                     }
