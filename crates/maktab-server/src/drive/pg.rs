@@ -184,35 +184,6 @@ fn is_statement(line: &str) -> bool {
     !line.is_empty() && !line.starts_with("--")
 }
 
-#[cfg(test)]
-mod migration_record_tests {
-    use super::{is_statement, with_record};
-
-    #[test]
-    fn every_migration_commits_together_with_its_record() {
-        for migration in crate::MIGRATIONS {
-            let id = migration.id;
-            let sql = migration.sql.replace("\r\n", "\n");
-            for mark in ["BEGIN;", "COMMIT;"] {
-                let found = sql.lines().filter(|line| *line == mark).count();
-                assert_eq!(found, 1, "{id} needs exactly one line {mark}");
-            }
-            let recorded = with_record(id, &sql, "checksum");
-            let record = "BEGIN; INSERT INTO public.schema_migrations (id, sha256) VALUES";
-            assert_eq!(recorded.matches(record).count(), 1, "{id}");
-            let (before, last) = recorded.split_once(record).unwrap();
-            // Before the last transaction: only 0604, whose first one can run twice.
-            assert_eq!(
-                before.lines().any(is_statement),
-                id == "0604_share_audit_regions",
-                "{id}"
-            );
-            let (_, rest) = last.split_once("\nCOMMIT;\n").unwrap();
-            assert!(!rest.lines().any(is_statement), "{id}");
-        }
-    }
-}
-
 /// Proof that a pooled PostgreSQL connection passed full startup verification:
 /// login role is `NOINHERIT`, non-owner, `NOSUPERUSER`, `NOBYPASSRLS`, has zero
 /// `pg_auth_members.inherit_option` grants, is a member of ONLY `role`, and `role` itself
@@ -1896,5 +1867,34 @@ impl DriveTxBackend for PgDriveTx<'_> {
             )
             .map_err(map_pg_err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod migration_record_tests {
+    use super::{is_statement, with_record};
+
+    #[test]
+    fn every_migration_commits_together_with_its_record() {
+        for migration in crate::MIGRATIONS {
+            let id = migration.id;
+            let sql = migration.sql.replace("\r\n", "\n");
+            for mark in ["BEGIN;", "COMMIT;"] {
+                let found = sql.lines().filter(|line| *line == mark).count();
+                assert_eq!(found, 1, "{id} needs exactly one line {mark}");
+            }
+            let recorded = with_record(id, &sql, "checksum");
+            let record = "BEGIN; INSERT INTO public.schema_migrations (id, sha256) VALUES";
+            assert_eq!(recorded.matches(record).count(), 1, "{id}");
+            let (before, last) = recorded.split_once(record).unwrap();
+            // Before the last transaction: only 0604, whose first one can run twice.
+            assert_eq!(
+                before.lines().any(is_statement),
+                id == "0604_share_audit_regions",
+                "{id}"
+            );
+            let (_, rest) = last.split_once("\nCOMMIT;\n").unwrap();
+            assert!(!rest.lines().any(is_statement), "{id}");
+        }
     }
 }

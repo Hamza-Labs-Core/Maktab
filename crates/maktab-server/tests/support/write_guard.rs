@@ -379,6 +379,18 @@ pub fn rust_sql(source: &str) -> String {
     normalize(&sql_of(bytes, &classify(bytes)))
 }
 
+/// The part of a Rust file before its test module. The module must be the last thing in
+/// the file: code after it would be hidden from the guards.
+pub fn without_tests(text: &str) -> Result<&str, &'static str> {
+    let Some((code, tests)) = text.split_once("#[cfg(test)]\nmod ") else {
+        return Ok(text);
+    };
+    match tests.split_once("\n}\n") {
+        Some((_, after)) if after.trim().is_empty() => Ok(code),
+        _ => Err("the test module must be the last thing in the file, or the guards miss code"),
+    }
+}
+
 /// Every function of `src`, without tests, whole.
 pub fn rust_functions() -> Vec<Body> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -394,7 +406,7 @@ pub fn rust_functions() -> Vec<Body> {
         let text = std::fs::read_to_string(&path)
             .expect("source file")
             .replace("\r\n", "\n");
-        let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+        let text = without_tests(&text).unwrap_or_else(|why| panic!("{file}: {why}"));
         let bytes = text.as_bytes();
         let kinds = classify(bytes);
         let code: String = bytes
