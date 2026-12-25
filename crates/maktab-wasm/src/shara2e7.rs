@@ -376,6 +376,11 @@ impl Default for Shara2e7Session {
 }
 
 impl Shara2e7Session {
+    /// A save in this format writes the file as it was opened, because nothing was changed.
+    fn keeps_original(&self, format: LocalFormat) -> bool {
+        !self.dirty && format == self.format && !self.original_bytes.is_empty()
+    }
+
     pub fn new(clock: fn() -> u64) -> Self {
         Self {
             format: LocalFormat::Pptx,
@@ -1401,7 +1406,7 @@ impl EngineSession for Shara2e7Session {
         let started = (self.clock)();
         let doc = self.doc.as_ref().ok_or(WebErrorCode::Conflict)?;
         // Preserve unchanged original bytes byte-for-byte on no-op exports.
-        if !self.dirty && format == self.format && !self.original_bytes.is_empty() {
+        if self.keeps_original(format) {
             tracing::info!(
                 name: "scene.export",
                 engine = WebEngine::Shara2e7.as_str(),
@@ -1536,6 +1541,9 @@ impl EngineSession for Shara2e7Session {
             // The file is saved as it was opened.
             return Ok(String::new());
         };
+        if self.keeps_original(LocalFormat::Pptx) {
+            return Ok(String::new());
+        }
         let lost = loss::message(&session.losses(), session.slide_count(), rtl);
         Ok(clip_utf8(&lost, MAX_LOSSES_BYTES))
     }

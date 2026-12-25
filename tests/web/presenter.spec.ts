@@ -1430,9 +1430,11 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(tall.shape.height > small.shape.height + 30, JSON.stringify([small.shape, tall.shape]));
     assert.equal(tall.handles.length, 8);
     for (const handle of tall.handles) {
+      // Browsers round these: Firefox puts a handle 0.00002 pixels into the box it touches.
+      const { left, top, right, bottom } = handle;
       const { shape } = tall;
       assert.ok(
-        handle.right <= shape.left || handle.left >= shape.right || handle.bottom <= shape.top || handle.top >= shape.bottom,
+        right <= shape.left + 0.01 || left >= shape.right - 0.01 || bottom <= shape.top + 0.01 || top >= shape.bottom - 0.01,
         "a handle covers the text: " + JSON.stringify([handle, shape]));
     }
     await page.keyboard.press("Escape");
@@ -1456,6 +1458,15 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(asked, []);
     await closeDoc(page);
     await load(macrosPptx);
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      return readDownload(file);
+    };
+    // Nothing was changed: the file is written as it was, with its macros, and nothing is asked.
+    assert.ok((await save()).equals(macrosPptx), "the same bytes");
+    assert.deepEqual(asked, []);
+    await typeOver(page, "an edit");
+    await page.keyboard.press("Escape");
     downloads = 0;
     const no = async (word: RegExp) => {
       const count = asked.length;
@@ -1472,10 +1483,6 @@ for (const engine of [chromium, firefox, webkit]) {
     await typeOver(page, "after the no");
     await page.keyboard.press("Escape");
     answer = true;
-    const save = async () => {
-      const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
-      return readDownload(file);
-    };
     const saved = await save();
     assert.equal(asked.length, 3);
     assert.ok(!saved.includes("vbaProject"), "the file is without the macros");
@@ -1484,6 +1491,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(asked.length, 3);
     await closeDoc(page);
     await load(macrosPptx);
+    await typeOver(page, "another deck");
+    await page.keyboard.press("Escape");
     await save();
     assert.equal(asked.length, 4);
     assert.deepEqual(errors, []);
