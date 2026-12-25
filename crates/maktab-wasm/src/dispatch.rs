@@ -814,7 +814,8 @@ impl<E: EngineSession> Dispatcher<E> {
         if surface.w != view.w || surface.h != view.h {
             return Err(WebErrorCode::BadFrame);
         }
-        let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+        let partial = surface.partial;
+        let rgba = pixels::into_straight_rgba8(surface, self.limits.max_surface_px)?;
         let lease = self.next_lease;
         self.next_lease = self.next_lease.wrapping_add(1).max(1);
         self.leases.push((lease, rgba.len()));
@@ -829,7 +830,7 @@ impl<E: EngineSession> Dispatcher<E> {
             w: view.w,
             h: view.h,
             stride: view.w * 4,
-            partial: surface.partial,
+            partial,
             mode,
         };
         let _guard = Self::context(head, None).span().entered();
@@ -915,7 +916,8 @@ impl<E: EngineSession> Dispatcher<E> {
                 let surface = self
                     .document
                     .pdf_render_tile(&req, &self.limits, &self.fonts)?;
-                let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+                let Surface { w, h, partial, .. } = surface;
+                let rgba = pixels::into_straight_rgba8(surface, self.limits.max_surface_px)?;
                 let lease = self.next_lease;
                 self.next_lease = self.next_lease.wrapping_add(1).max(1);
                 self.leases.push((lease, rgba.len()));
@@ -927,10 +929,10 @@ impl<E: EngineSession> Dispatcher<E> {
                     lease,
                     x: req.canvas_x,
                     y: req.canvas_y,
-                    w: surface.w,
-                    h: surface.h,
-                    stride: surface.w * 4,
-                    partial: surface.partial,
+                    w,
+                    h,
+                    stride: w * 4,
+                    partial,
                     mode,
                 };
                 tracing::info!(
@@ -944,11 +946,7 @@ impl<E: EngineSession> Dispatcher<E> {
                     "frame rendered"
                 );
                 let payload = match mode {
-                    PixelMode::Bitmap => Payload::Pixels {
-                        rgba,
-                        w: surface.w,
-                        h: surface.h,
-                    },
+                    PixelMode::Bitmap => Payload::Pixels { rgba, w, h },
                     PixelMode::StraightRgba8 => Payload::Bytes(rgba),
                 };
                 Ok((Reply::Frame(frame), payload))
@@ -1108,7 +1106,8 @@ impl<E: EngineSession> Dispatcher<E> {
                 if self.live_frame_bytes() + len > self.limits.max_frame_cache_bytes {
                     return Err(WebErrorCode::Conflict);
                 }
-                let rgba = pixels::to_straight_rgba8(&surface, self.limits.max_surface_px)?;
+                let Surface { w, h, partial, .. } = surface;
+                let rgba = pixels::into_straight_rgba8(surface, self.limits.max_surface_px)?;
                 let lease = self.next_lease;
                 self.next_lease = self.next_lease.wrapping_add(1).max(1);
                 self.leases.push((lease, rgba.len()));
@@ -1120,10 +1119,10 @@ impl<E: EngineSession> Dispatcher<E> {
                     lease,
                     x: 0,
                     y: 0,
-                    w: surface.w,
-                    h: surface.h,
-                    stride: surface.w * 4,
-                    partial: surface.partial,
+                    w,
+                    h,
+                    stride: w * 4,
+                    partial,
                     mode,
                 };
                 tracing::info!(
@@ -1137,11 +1136,7 @@ impl<E: EngineSession> Dispatcher<E> {
                     "slide frame rendered"
                 );
                 let payload = match mode {
-                    PixelMode::Bitmap => Payload::Pixels {
-                        rgba,
-                        w: surface.w,
-                        h: surface.h,
-                    },
+                    PixelMode::Bitmap => Payload::Pixels { rgba, w, h },
                     PixelMode::StraightRgba8 => Payload::Bytes(rgba),
                 };
                 Ok((Reply::Frame(frame), payload))
@@ -1191,7 +1186,7 @@ impl<E: EngineSession> Dispatcher<E> {
                     None => (None, Payload::None),
                     Some((areas, None)) => (Some(Redrawn { frame: None, areas }), Payload::None),
                     Some((areas, Some(surface))) => {
-                        let (frame, payload) = self.lease_frame(head, started, (0, 0), &surface)?;
+                        let (frame, payload) = self.lease_frame(head, started, (0, 0), surface)?;
                         let frame = Some(frame);
                         (Some(Redrawn { frame, areas }), payload)
                     }
@@ -1219,7 +1214,7 @@ impl<E: EngineSession> Dispatcher<E> {
         if surface.w != w || surface.h != h {
             return Err(WebErrorCode::BadFrame);
         }
-        let (frame, payload) = self.lease_frame(head, started, (x, y), &surface)?;
+        let (frame, payload) = self.lease_frame(head, started, (x, y), surface)?;
         Ok((Reply::Frame(frame), payload))
     }
 
@@ -1239,10 +1234,10 @@ impl<E: EngineSession> Dispatcher<E> {
         head: &EnvelopeHead,
         started: u64,
         (x, y): (i32, i32),
-        surface: &Surface,
+        surface: Surface,
     ) -> Result<(FrameMeta, Payload), WebErrorCode> {
-        let (w, h) = (surface.w, surface.h);
-        let rgba = pixels::to_straight_rgba8(surface, self.limits.max_surface_px)?;
+        let Surface { w, h, partial, .. } = surface;
+        let rgba = pixels::into_straight_rgba8(surface, self.limits.max_surface_px)?;
         let lease = self.next_lease;
         self.next_lease = self.next_lease.wrapping_add(1).max(1);
         self.leases.push((lease, rgba.len()));
@@ -1257,7 +1252,7 @@ impl<E: EngineSession> Dispatcher<E> {
             w,
             h,
             stride: w * 4,
-            partial: surface.partial,
+            partial,
             mode,
         };
         tracing::info!(

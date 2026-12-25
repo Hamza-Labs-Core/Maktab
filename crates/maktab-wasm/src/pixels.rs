@@ -88,6 +88,29 @@ pub fn to_straight_rgba8(surface: &Surface, max_px: u32) -> Result<Vec<u8>, WebE
     Ok(out)
 }
 
+/// The same as [`to_straight_rgba8`], without a second buffer when the surface has no gaps
+/// between its rows. A picture of a large screen has many megabytes.
+pub fn into_straight_rgba8(mut surface: Surface, max_px: u32) -> Result<Vec<u8>, WebErrorCode> {
+    let len = checked_len(surface.w, surface.h, max_px)?;
+    if surface.stride as usize != surface.w as usize * 4 || surface.data.len() != len {
+        return to_straight_rgba8(&surface, max_px);
+    }
+    for px in surface.data.as_chunks_mut::<4>().0 {
+        match px[3] {
+            // Most of them.
+            255 => {}
+            0 => *px = [0; 4],
+            a if surface.premultiplied => {
+                for channel in &mut px[..3] {
+                    *channel = unpremultiply(*channel, a);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(surface.data)
+}
+
 /// Composite straight RGBA8 over an opaque backdrop, as a 2D canvas does. Used to
 /// compare the bitmap and fallback paths on opaque goldens.
 pub fn composite_over(straight: &[u8], backdrop: [u8; 3]) -> Vec<u8> {

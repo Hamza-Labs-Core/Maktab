@@ -20,6 +20,7 @@ use maktab_protocol::web::scene::{
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::rosoom::RosoomSession;
+use maktab_wasm::rosoom_sharp::canvases;
 use maktab_web::recovery::DocSource;
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{DragInput, TextDraft};
@@ -3191,8 +3192,8 @@ fn test_clock() -> u64 {
     })
 }
 
-/// A step of a drag may take 150 ms, and what an edit changed 500 ms. The last area may be begun
-/// just then. After that all of it is drawn again, and what changes next is drawn into that.
+/// A step of a drag may take 150 ms, and what an edit changed 500 ms. The last canvas may be
+/// begun just then. After that all of it is drawn again, and what changes next is drawn into that.
 #[test]
 fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
     const VIEW: Viewport = Viewport {
@@ -3203,7 +3204,7 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
         scale: 5 * Viewport::UNIT_SCALE,
         font_epoch: 1,
     };
-    /// How many areas it draws, or `None` for all of it.
+    /// On how many canvases it draws, or `None` for all of it.
     fn redraw(h: &mut RosoomHarness, base: u32, trial: Option<SceneOp>, step: u64) -> Option<u64> {
         let ask = Redraw {
             page: 0,
@@ -3220,7 +3221,7 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
         };
         let Redrawn { frame, areas } = redrawn?;
         h.release(frame.expect("something changed").lease);
-        Some(areas.len() as u64)
+        Some(canvases(&areas, h.dispatcher.limits().max_surface_px).len() as u64)
     }
     for (is_drag, limit) in [(true, 150), (false, 500)] {
         // A shape with a connector, which is changed or only dragged.
@@ -3242,13 +3243,13 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
             (h, None)
         };
         let (mut h, trial) = begin();
-        let areas = redraw(&mut h, 1, trial, 0).expect("it takes no time");
-        assert!(areas > 0);
+        let count = redraw(&mut h, 1, trial, 0).expect("it takes no time");
+        assert!(count > 0);
 
-        // It looks once at the start and once before each area.
+        // It looks once at the start and once before each canvas.
         let (mut h, trial) = begin();
-        let step = limit / areas;
-        assert_eq!(redraw(&mut h, 1, trial, step), Some(areas), "{limit}");
+        let step = limit / count;
+        assert_eq!(redraw(&mut h, 1, trial, step), Some(count), "{limit}");
         let (mut h, trial) = begin();
         assert_eq!(redraw(&mut h, 1, trial.clone(), step + 1), None, "{limit}");
         // It has nothing to go on from until there is a new one.
