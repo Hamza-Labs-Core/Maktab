@@ -54,7 +54,7 @@ const browser = await playwright[name].launch();
 const origins = new Map<string, string>();
 for (const run of runs) origins.set(run, await serve(run));
 
-async function start(launcher: string) {
+async function openPage(launcher: string) {
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce" });
   const page = await context.newPage();
   if (slowdown > 1) await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: slowdown });
@@ -99,7 +99,7 @@ async function start(launcher: string) {
 }
 
 async function measure(launcher: string) {
-  const { context, page, watch, spent } = await start(launcher);
+  const { context, page, watch, spent } = await openPage(launcher);
   await openSheet(page, "speed.xlsx", XLSX_MIME, xlsx);
   await page.locator("#jadawelGrid").focus();
   await watch("keydown");
@@ -142,7 +142,7 @@ async function measure(launcher: string) {
 }
 
 async function shapes(launcher: string) {
-  const { context, page, watch, spent } = await start(launcher);
+  const { context, page, watch, spent } = await openPage(launcher);
 
   await page.locator("#fileInput").setInputFiles({ name: "speed.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: drawio });
   await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor();
