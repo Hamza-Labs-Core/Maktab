@@ -329,6 +329,8 @@ pub fn AppShell() -> impl IntoView {
     let queue = StoredValue::new_local(VecDeque::<Candidate>::new());
     let active_handle = StoredValue::new_local(None::<JsValue>);
     let pending_index = StoredValue::new_local(None::<usize>);
+    // Files that were chosen while another one was still being read, or a file saved.
+    let chosen_meanwhile = StoredValue::new_local(Vec::<Candidate>::new());
     let downloads = Downloads::new();
     let busy = RwSignal::new(false);
     let queued = RwSignal::new(Vec::<String>::new());
@@ -3152,6 +3154,8 @@ pub fn AppShell() -> impl IntoView {
             let source = item.load().await;
             busy.set(false);
             if !enabled(CommandId::OpenFile) {
+                // It stays in the queue, where it can be seen and opened.
+                sync();
                 return;
             }
             note_loose_work();
@@ -3177,6 +3181,11 @@ pub fn AppShell() -> impl IntoView {
         });
     });
     let ingest = keep(move |files: Vec<Candidate>| {
+        if busy.get_untracked() {
+            // Their turn comes when that is done.
+            chosen_meanwhile.write_value().extend(files);
+            return;
+        }
         if !enabled(CommandId::OpenFile) || files.is_empty() {
             return;
         }
@@ -3208,6 +3217,14 @@ pub fn AppShell() -> impl IntoView {
                 say(|s| &s.toast_unsupported);
             }
         });
+    });
+    Effect::new(move |_| {
+        // Not before a question about the open document is answered, or a word finished.
+        if busy.get() || has_dirty_prompt.get() || is_composing.get() {
+            return;
+        }
+        let files = std::mem::take(&mut *chosen_meanwhile.write_value());
+        ingest(files);
     });
     let ingest_list = keep(move |files: web_sys::FileList, mode| {
         if files.length() as usize > MAX_QUEUE {
