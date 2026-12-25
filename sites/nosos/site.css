@@ -1317,7 +1317,7 @@ html.theme-init #stage-img {
   order: 1;
 }
 
-.feat-copy h3 {
+.feat-copy h2 {
   font-size: clamp(1.38rem, 2.2vw, 1.88rem);
   font-weight: 700;
   line-height: 1.3;
@@ -2180,7 +2180,7 @@ html.theme-init #stage-img {
   max-width: 36ch;
 }
 
-.footer-col h3 {
+.footer-col h2 {
   font-size: 0.96rem;
   font-weight: 700;
   margin-bottom: 12px;

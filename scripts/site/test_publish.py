@@ -1,4 +1,5 @@
 """How the sites follow the releases, with made-up answers from GitHub and the live sites."""
+import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -230,6 +231,13 @@ class Sites(Case):
         self.trees[tree] = files
         self.refs[app, tag] = tree
 
+    def day(self, date) -> None:
+        clock = mock.Mock(wraps=datetime.datetime)
+        clock.now.return_value = datetime.datetime.combine(date, datetime.time(), datetime.timezone.utc)
+        patch = mock.patch.object(publish.datetime, "datetime", clock)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def deploy(self, sites) -> None:
         for site in sites:
             self.web.live[publish.FOLDERS[site] + "state.json"] = publish.state_file(site).read_bytes()
@@ -251,8 +259,14 @@ class Sites(Case):
         self.assertEqual((sites, problems), (list(publish.FOLDERS), []))
         self.deploy(sites)
 
-        # Nothing is new: nothing is published.
+        # Nothing is new: nothing is published, also on another day.
+        first = datetime.date(2030, 1, 2)
+        dates = lambda site: dict(re.findall(r"<loc>https://[^/]+/([^<]*)</loc><lastmod>([^<]+)</lastmod>",
+                                             (publish.folder(site) / "sitemap.xml").read_text(encoding="utf-8")))
+        before = dates("sites/nosos"), dates("sites/jadawel")
+        self.day(first)
         self.assertEqual(publish.prepare(), ([], []))
+        self.assertEqual((dates("sites/nosos"), dates("sites/jadawel")), before)
         self.assertEqual(publish.prepare(everything=True), (list(publish.FOLDERS), []))
 
         # A release and its guide are in every page that names them, without a script.
@@ -269,6 +283,7 @@ class Sites(Case):
         page = lambda *p: apps.SITES_DIR.joinpath(*p).read_text(encoding="utf-8")
         entry = downloads.read()["apps"]["Nosos"]
         for html in (page("nosos", "index.html"), page("nosos", "ar", "index.html"),
+                     (apps.SITE / "en/downloads/index.html").read_text(encoding="utf-8"),
                      (apps.SITE / "downloads/index.html").read_text(encoding="utf-8")):
             for file in entry["files"].values():
                 self.assertIn(f'href="{file["url"]}"', html)
@@ -281,6 +296,12 @@ class Sites(Case):
         for lang in ((), ("ar",)):
             self.assertIn("Zebra42", page("nosos", *lang, "guide", "start-here.html"))
             self.assertIn(self.new[1:], page("nosos", *lang, "guide", "index.html"))
+        # The sitemap gives a new date only to the pages that say something new.
+        nosos, jadawel = dates("sites/nosos"), dates("sites/jadawel")
+        self.assertEqual({p for p, d in nosos.items() if d == "2030-01-02"},
+                         {"", "ar/", "guide/", "ar/guide/", "guide/start-here", "ar/guide/start-here"})
+        self.assertEqual(jadawel, before[1])
+        self.assertIn('"softwareVersion":"%s"' % self.new[1:], page("nosos", "index.html"))
         self.deploy(sites)
 
         # GitHub is down, and the repository still has the older values.

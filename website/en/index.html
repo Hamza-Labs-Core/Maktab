@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Maktab — Free Arabic and English office suite for desktop</title>
+  <meta name="description" content="Six free, open-source office apps in Arabic and English: documents, spreadsheets, slides, diagrams, PDF, and mail. For Windows, macOS, and Linux." />
+  <meta name="robots" content="max-image-preview:large" />
+  <link rel="canonical" href="https://maktab.hamzalabs.dev/en/" />
+  <link rel="alternate" hreflang="en" href="https://maktab.hamzalabs.dev/en/" />
+  <link rel="alternate" hreflang="ar" href="https://maktab.hamzalabs.dev/" />
+  <link rel="alternate" hreflang="x-default" href="https://maktab.hamzalabs.dev/en/" />
+  <meta property="og:url" content="https://maktab.hamzalabs.dev/en/" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="ar_AR" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Maktab" />
+  <meta property="og:title" content="Maktab — Free Arabic and English office suite for desktop" />
+  <meta property="og:description" content="Six free, open-source office apps in Arabic and English: documents, spreadsheets, slides, diagrams, PDF, and mail. For Windows, macOS, and Linux." />
+  <meta property="og:image" content="https://maktab.hamzalabs.dev/img/og-maktab-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="The icons of the six Maktab apps" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Maktab — Free Arabic and English office suite for desktop" />
+  <meta name="twitter:description" content="Six free, open-source office apps in Arabic and English: documents, spreadsheets, slides, diagrams, PDF, and mail. For Windows, macOS, and Linux." />
+  <meta name="twitter:image" content="https://maktab.hamzalabs.dev/img/og-maktab-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../img/maktab.svg" />
+  <link rel="preload" as="image" href="../img/icon3d-bareed-320.webp" imagesrcset="../img/icon3d-bareed-160.webp 160w, ../img/icon3d-bareed-320.webp 320w, ../img/icon3d-bareed-640.webp 640w" imagesizes="(max-width: 760px) 32vw, 220px" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);if(p.get('lang')==='ar'){p.delete('lang');var r=p.toString();location.replace('../'+(r?'?'+r:'')+location.hash);}var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../site.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://maktab.hamzalabs.dev/#organization","name":"Hamza Labs","alternateName":"مختبرات حمزة","url":"https://maktab.hamzalabs.dev/","logo":"https://maktab.hamzalabs.dev/img/maktab.svg","sameAs":["https://github.com/Hamza-Labs-Core"]},{"@type":"WebSite","@id":"https://maktab.hamzalabs.dev/#website","name":"Maktab","alternateName":"مكتب","url":"https://maktab.hamzalabs.dev/","inLanguage":["ar","en"],"publisher":{"@id":"https://maktab.hamzalabs.dev/#organization"}},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Do the apps work offline without an account?","acceptedAnswer":{"@type":"Answer","text":"Yes in Nosos, Jadawel, Shara2e7, Rosoom, and Wathaeq. Checking for updates needs a connection, and Bareed needs a connection to sync and send mail."}},{"@type":"Question","name":"Is there one installer for all six apps?","acceptedAnswer":{"@type":"Answer","text":"Yes, on Windows, macOS, and Linux: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download. Download page"}},{"@type":"Question","name":"Can I use Maktab on the web now?","acceptedAnswer":{"@type":"Answer","text":"In development, not open yet. Web app status"}},{"@type":"Question","name":"Where can I find shortcuts and more help?","acceptedAnswer":{"@type":"Answer","text":"On the Help page you will find full answers and keyboard shortcuts for all six apps."}}]}]}</script>
+</head>
+<body class="page-home" data-fixed-lang="en" data-asset-prefix="../">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <a class="brand" href="./" aria-current="page">
+        <img src="../img/maktab.svg" alt="" width="34" height="34" />
+        Maktab
+        <span class="brand-sub">Hamza Labs</span>
+      </a>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/" data-app-site="nosos">
+              <img src="../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel">
+              <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7">
+              <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom">
+              <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq">
+              <img src="../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="bareed/" data-app-site="bareed">
+              <img src="../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="web/">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">In development</span>
+        </a>
+        <a class="nav-link" href="downloads/">Downloads</a>
+        <a class="nav-link" href="help/">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/" data-app-site="nosos">
+              <img src="../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel">
+              <img src="../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7">
+              <img src="../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom">
+              <img src="../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq">
+              <img src="../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="bareed/" data-app-site="bareed">
+              <img src="../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="./"><span>Home</span></a>
+            <a href="web/">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">In development</span>
+            </a>
+            <a href="downloads/"><span>Downloads</span></a>
+            <a href="help/"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            Desktop office suite · Windows, macOS & Linux
+          </div>
+          <h1>Six desktop office apps built for Arabic from the start.</h1>
+          <p class="hero-lead">Write reports, track spreadsheets, present decks, draw diagrams, review PDFs, and manage email. The five document apps work offline with no account; Bareed connects to the mail accounts you already have.</p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="downloads/">Download Maktab</a>
+          </div>
+          <ul class="hero-facts">
+            <li>Five document apps work offline, no account</li>
+            <li>Arabic & English interface</li>
+            <li>Free and open source (MPL-2.0)</li>
+          </ul>
+        </div>
+
+        <div class="hero-art-box">
+          <div class="hero-cluster" role="img" aria-label="The six Maktab 3D app icons: Shara2e7, Rosoom, Wathaeq, Nosos, Bareed, and Jadawel">
+            <img class="hero-cluster-icon ic-shara2e7" src="../img/icon3d-shara2e7-320.webp" srcset="../img/icon3d-shara2e7-160.webp 160w, ../img/icon3d-shara2e7-320.webp 320w, ../img/icon3d-shara2e7-640.webp 639w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="288" alt="" />
+<img class="hero-cluster-icon ic-rosoom" src="../img/icon3d-rosoom-320.webp" srcset="../img/icon3d-rosoom-160.webp 160w, ../img/icon3d-rosoom-320.webp 320w, ../img/icon3d-rosoom-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+<img class="hero-cluster-icon ic-wathaeq" src="../img/icon3d-wathaeq-320.webp" srcset="../img/icon3d-wathaeq-160.webp 160w, ../img/icon3d-wathaeq-320.webp 320w, ../img/icon3d-wathaeq-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+<img class="hero-cluster-icon ic-nosos" src="../img/icon3d-nosos-320.webp" srcset="../img/icon3d-nosos-160.webp 160w, ../img/icon3d-nosos-320.webp 320w, ../img/icon3d-nosos-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+<img class="hero-cluster-icon ic-bareed" src="../img/icon3d-bareed-320.webp" srcset="../img/icon3d-bareed-160.webp 160w, ../img/icon3d-bareed-320.webp 320w, ../img/icon3d-bareed-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+<img class="hero-cluster-icon ic-jadawel" src="../img/icon3d-jadawel-320.webp" srcset="../img/icon3d-jadawel-160.webp 160w, ../img/icon3d-jadawel-320.webp 320w, ../img/icon3d-jadawel-640.webp 640w" sizes="(max-width: 760px) 32vw, 220px" width="320" height="289" alt="" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="live-stage">
+      <div class="container">
+        <div class="stage-wrap live-stage-wrap">
+          <figure class="stage-frame" id="hero-stage" style="--stage-accent: var(--app-nosos); --stage-text: var(--text-nosos);">
+            <div class="stage-bar">
+              <span class="stage-app-id">
+                <img id="stage-icon" src="../img/nosos.svg" alt="" width="22" height="22" />
+                <span id="stage-title">Nosos · Documents</span>
+                <span class="version-pill" id="stage-ver" style="--app-color: var(--app-nosos);">v0.1.64</span>
+              </span>
+              <a class="stage-app-link" id="stage-link" href="https://nosos.hamzalabs.dev/" data-app-site="nosos">Explore Nosos</a>
+            </div>
+            <div class="stage-screen">
+              <img id="stage-img" src="../img/nosos-en-dark.webp" srcset="../img/nosos-en-dark.webp 1280w, ../img/nosos-en-dark@2x.webp 2560w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="Nosos showing a workshop sales report beside its outline" />
+            </div>
+            <figcaption class="stage-caption" id="stage-caption">
+              A sales report with a list, a quote, and a table, beside the document outline.
+            </figcaption>
+          </figure>
+
+          <div class="stage-dock" role="tablist" aria-label="Choose an app to preview">
+            <button type="button" class="dock-tab" role="tab" aria-selected="true" data-stage-app="nosos" style="--tab-accent: var(--app-nosos);"><img src="../img/nosos.svg" alt="" width="26" height="26" /><span>Nosos</span></button><button type="button" class="dock-tab" role="tab" aria-selected="false" data-stage-app="jadawel" style="--tab-accent: var(--app-jadawel);"><img src="../img/jadawel.svg" alt="" width="26" height="26" /><span>Jadawel</span></button><button type="button" class="dock-tab" role="tab" aria-selected="false" data-stage-app="shara2e7" style="--tab-accent: var(--app-shara2e7);"><img src="../img/shara2e7.svg" alt="" width="26" height="26" /><span>Shara2e7</span></button><button type="button" class="dock-tab" role="tab" aria-selected="false" data-stage-app="rosoom" style="--tab-accent: var(--app-rosoom);"><img src="../img/rosoom.svg" alt="" width="26" height="26" /><span>Rosoom</span></button><button type="button" class="dock-tab" role="tab" aria-selected="false" data-stage-app="wathaeq" style="--tab-accent: var(--app-wathaeq);"><img src="../img/wathaeq.svg" alt="" width="26" height="26" /><span>Wathaeq</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-base" id="apps">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Six apps</span>
+          <h2>Documents, sheets, slides, diagrams, PDFs, and mail</h2>
+          <p>Download only what you need, and open any app to see what it does, its shortcuts, and downloads.</p>
+        </div>
+        <div class="app-cards-grid"><a class="app-hub-card" href="https://nosos.hamzalabs.dev/" data-app-site="nosos" style="--app-color: var(--app-nosos); --app-text: var(--text-nosos);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="../img/nosos.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name">Nosos</span>
+                      <span class="app-hub-role">Documents</span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.64</span>
+                </div>
+                <p class="app-hub-desc">Open local DOCX and ODT files, set direction per paragraph, save DOCX, or export clean text.</p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">DOCX</bdi></span><span class="format-tag code"><bdi dir="ltr">ODT</bdi></span><span class="format-tag code"><bdi dir="ltr">Markdown</bdi></span><span class="format-tag code"><bdi dir="ltr">HTML</bdi></span></div>
+                <span class="app-hub-link">Explore Nosos</span>
+              </div>
+            </a><a class="app-hub-card" href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel" style="--app-color: var(--app-jadawel); --app-text: var(--text-jadawel);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="../img/jadawel.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name">Jadawel</span>
+                      <span class="app-hub-role">Spreadsheets</span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.85</span>
+                </div>
+                <p class="app-hub-desc">Start column A on the right, display Umm al-Qura dates, and save XLSX workbooks.</p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">XLSX</bdi></span><span class="format-tag code"><bdi dir="ltr">CSV</bdi></span><span class="format-tag code"><bdi dir="ltr">TSV</bdi></span></div>
+                <span class="app-hub-link">Explore Jadawel</span>
+              </div>
+            </a><a class="app-hub-card" href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7" style="--app-color: var(--app-shara2e7); --app-text: var(--text-shara2e7);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="../img/shara2e7.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name">Shara2e7</span>
+                      <span class="app-hub-role">Presentations</span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.62</span>
+                </div>
+                <p class="app-hub-desc">Align Arabic headings and lists right to left, then present with F5 while keeping notes private.</p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">PPTX</bdi></span><span class="format-tag code"><bdi dir="ltr">ODP</bdi></span></div>
+                <span class="app-hub-link">Explore Shara2e7</span>
+              </div>
+            </a><a class="app-hub-card" href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom" style="--app-color: var(--app-rosoom); --app-text: var(--text-rosoom);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="../img/rosoom.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name">Rosoom</span>
+                      <span class="app-hub-role">Diagrams</span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.79</span>
+                </div>
+                <p class="app-hub-desc">Draw shapes and curved connectors from the keyboard, label branches in Arabic, and export SVG or PNG.</p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">.drawio</bdi></span><span class="format-tag code"><bdi dir="ltr">SVG</bdi></span><span class="format-tag code"><bdi dir="ltr">PNG</bdi></span></div>
+                <span class="app-hub-link">Explore Rosoom</span>
+              </div>
+            </a><a class="app-hub-card" href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq" style="--app-color: var(--app-wathaeq); --app-text: var(--text-wathaeq);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="../img/wathaeq.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name">Wathaeq</span>
+                      <span class="app-hub-role">PDF Viewer</span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.1.60</span>
+                </div>
+                <p class="app-hub-desc">Search Arabic text, rotate sideways pages, and watermark a separate PDF copy while keeping the original.</p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">PDF</bdi></span></div>
+                <span class="app-hub-link">Explore Wathaeq</span>
+              </div>
+            </a><a class="app-hub-card" href="bareed/" data-app-site="bareed" style="--app-color: var(--app-bareed); --app-text: var(--text-bareed);">
+              <div class="app-hub-body">
+                <div class="app-hub-top">
+                  <div class="app-hub-id">
+                    <img src="../img/bareed.svg" alt="" width="34" height="34" />
+                    <div>
+                      <span class="app-hub-name">Bareed</span>
+                      <span class="app-hub-role">Mail & Calendar</span>
+                    </div>
+                  </div>
+                  <span class="version-pill">v0.6.85</span>
+                </div>
+                <p class="app-hub-desc">Desktop mail and calendar for Outlook, Gmail, Proton, and IMAP with local rules and Hijri dates.</p>
+                <div class="format-row"><span class="format-tag code"><bdi dir="ltr">Outlook</bdi></span><span class="format-tag code"><bdi dir="ltr">Gmail</bdi></span><span class="format-tag code"><bdi dir="ltr">Proton</bdi></span><span class="format-tag code"><bdi dir="ltr">IMAP</bdi></span></div>
+                <span class="app-hub-link">Explore Bareed</span>
+              </div>
+            </a></div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="jobs">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Inside the apps</span>
+          <h2>Five documents inside the apps</h2>
+          <p>Explore a report, an invoice schedule, a slide deck, an approval diagram, and a contract in the apps.</p>
+        </div>
+        <div class="job-tabs" role="tablist" aria-label="Real tasks across apps"><button type="button" class="job-tab" role="tab" aria-selected="true" data-job="report">
+              <img src="../img/nosos.svg" alt="" width="20" height="20" />
+              <span>An Arabic & English report</span>
+            </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="sales">
+              <img src="../img/jadawel.svg" alt="" width="20" height="20" />
+              <span>Invoice deadlines</span>
+            </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="deck">
+              <img src="../img/shara2e7.svg" alt="" width="20" height="20" />
+              <span>A quarterly results deck</span>
+            </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="approval">
+              <img src="../img/rosoom.svg" alt="" width="20" height="20" />
+              <span>Contract approval</span>
+            </button><button type="button" class="job-tab" role="tab" aria-selected="false" data-job="contract">
+              <img src="../img/wathaeq.svg" alt="" width="20" height="20" />
+              <span>A PDF contract</span>
+            </button></div>
+        <div class="job-panels"><div class="job-panel" role="tabpanel" data-job-panel="report">
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-nosos);">
+                  <h3>A quarterly report with Arabic and English on one page</h3>
+                  <p>The studio sold 480 pieces in the second quarter. Compare monthly sales in the table and read the summary in both languages.</p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-nosos);" href="https://nosos.hamzalabs.dev/" data-app-site="nosos">Explore Nosos</a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-nosos);">
+                <img data-shot="nosos-report" src="../img/nosos-report-en-dark.webp" srcset="../img/nosos-report-en-dark.webp 1264w, ../img/nosos-report-en-dark@2x.webp 2528w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1264" height="790" loading="lazy" alt="Pottery sales report with Arabic and English summaries and monthly figures" />
+                <figcaption>
+                  <span>An Arabic & English report</span>
+                  <span class="mono">Nosos · DOCX</span>
+                </figcaption>
+              </figure>
+            </div><div class="job-panel" role="tabpanel" data-job-panel="sales" hidden>
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-jadawel);">
+                  <h3>Hijri and Gregorian due dates side by side</h3>
+                  <p>Compare the same deadline in two calendars for each of 8 invoices. The last column shows which invoices are paid.</p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-jadawel);" href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel">Explore Jadawel</a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-jadawel);">
+                <img data-shot="jadawel-hijri-detail" src="../img/jadawel-hijri-detail-en-dark.webp" srcset="../img/jadawel-hijri-detail-en-dark.webp 1316w, ../img/jadawel-hijri-detail-en-dark@2x.webp 2632w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1316" height="716" loading="lazy" alt="Invoice amounts, Umm al-Qura and Gregorian dates, and payment status" />
+                <figcaption>
+                  <span>Invoice deadlines</span>
+                  <span class="mono">Jadawel · XLSX</span>
+                </figcaption>
+              </figure>
+            </div><div class="job-panel" role="tabpanel" data-job-panel="deck" hidden>
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-shara2e7);">
+                  <h3>Evening service in three figures</h3>
+                  <p>Compare evening ridership with total ridership and the average per sailing. Press F5 to present the slide.</p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-shara2e7);" href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7">Explore Shara2e7</a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-shara2e7);">
+                <img data-shot="shara2e7-slide2" src="../img/shara2e7-slide2-en-dark.webp" srcset="../img/shara2e7-slide2-en-dark.webp 1280w, ../img/shara2e7-slide2-en-dark@2x.webp 2560w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1280" height="720" loading="lazy" alt="Evening service slide with three ridership figures in Shara2e7" />
+                <figcaption>
+                  <span>A quarterly results deck</span>
+                  <span class="mono">Shara2e7 · PPTX</span>
+                </figcaption>
+              </figure>
+            </div><div class="job-panel" role="tabpanel" data-job-panel="approval" hidden>
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-rosoom);">
+                  <h3>Legal review and a budget check lead to one decision</h3>
+                  <p>Follow both paths to the approval decision. The green Yes arrow leads to signing. The dashed Revise arrow sends the contract back for changes.</p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-rosoom);" href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom">Explore Rosoom</a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-rosoom);">
+                <img data-shot="rosoom-detail" src="../img/rosoom-detail-en-dark.webp" srcset="../img/rosoom-detail-en-dark.webp 1280w, ../img/rosoom-detail-en-dark@2x.webp 2560w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="Rosoom contract approval diagram with Yes and Revise arrows" />
+                <figcaption>
+                  <span>Contract approval</span>
+                  <span class="mono">Rosoom · .drawio</span>
+                </figcaption>
+              </figure>
+            </div><div class="job-panel" role="tabpanel" data-job-panel="contract" hidden>
+              <div class="job-header">
+                <div class="job-copy" style="--job-color: var(--app-wathaeq);">
+                  <h3>Zoom in to read prices and terms</h3>
+                  <p>Search for a clause in a PDF with selectable text, rotate pages or add a watermark, and save a separate copy.</p>
+                </div>
+                <a class="btn btn-app" style="--app-btn: var(--btn-wathaeq);" href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq">Explore Wathaeq</a>
+              </div>
+              <figure class="shot-frame job-frame" style="--frame-accent: var(--app-wathaeq);">
+                <img data-shot="wathaeq-detail" src="../img/wathaeq-detail-en-dark.webp" srcset="../img/wathaeq-detail-en-dark.webp 1280w, ../img/wathaeq-detail-en-dark@2x.webp 2560w" sizes="(max-width: 1152px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="Close-up of a recording equipment agreement in Wathaeq" />
+                <figcaption>
+                  <span>A PDF contract</span>
+                  <span class="mono">Wathaeq · PDF</span>
+                </figcaption>
+              </figure>
+            </div></div>
+      </div>
+    </section>
+
+    <section class="section section-base" id="web">
+      <div class="container">
+        <div class="web-callout">
+          <div>
+            <span class="dev-pill">In development, not open yet</span>
+            <h2>Maktab on the web</h2>
+            <p>We’re building a version of Maktab for editing documents, spreadsheets, and presentations in your browser.</p>
+            <a class="btn btn-secondary" href="web/">Web app status</a>
+          </div>
+          <div class="web-status-box">
+            <h3>Desktop apps are available now</h3>
+            <a class="btn btn-primary" href="downloads/">Download desktop apps</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="arabic-first" data-arabic-claim="true">
+      <div class="container feature-split">
+        <div class="feat-copy">
+          <span class="section-kicker">Arabic first</span>
+          <h2>Built for Arabic in every document, sheet, and diagram</h2>
+          <p>We do not just mirror menus. Each app handles direction, Hijri dates, connectors, and search the way Arabic work actually flows.</p>
+          <ul class="feat-list">
+            <li>Independent paragraph direction in Nosos for bilingual pages.</li>
+            <li>Column A on the right and built-in Umm al-Qura dates in Jadawel.</li>
+            <li>Right-to-left approval flows and Arabic connector labels in Rosoom.</li>
+            <li>Right-to-left lists in Shara2e7, plus Arabic search in Wathaeq and Bareed.</li>
+          </ul>
+        </div>
+        <figure class="shot-frame" style="--frame-accent: var(--app-jadawel)">
+          <img data-shot="jadawel-hijri" data-shot-lang="ar" src="../img/jadawel-hijri-ar-dark.webp" srcset="../img/jadawel-hijri-ar-dark.webp 1440w, ../img/jadawel-hijri-ar-dark@2x.webp 2880w" sizes="(max-width: 960px) calc(100vw - 32px), 700px" width="1440" height="900" loading="lazy" alt="Jadawel invoice with Umm al-Qura and Gregorian dates" />
+          <figcaption>
+            <span>Hijri and Gregorian dates on one invoice</span>
+            <span class="mono">Jadawel · .xlsx</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-base" id="trust-download">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Local-first & open source</span>
+          <h2>Open-source desktop apps</h2>
+          <p>Download Maktab for Windows, macOS, or Linux. The five document apps need no account, and Bareed keeps your mail encrypted on your device.</p>
+        </div>
+        <div class="cards-3" style="margin-bottom: 24px;">
+          <article class="info-card">
+            <span class="info-card-num">01</span>
+            <h3>Work offline</h3>
+            <p>Open and edit documents, sheets, slides, diagrams, and PDFs offline with no account. A connection is only needed for updates or syncing mail.</p>
+          </article>
+          <article class="info-card">
+            <span class="info-card-num">02</span>
+            <h3>Open source under MPL-2.0</h3>
+            <p>The source code for the five office apps is public on GitHub under MPL-2.0, with checksum files on Downloads.</p>
+          </article>
+          <article class="info-card">
+            <span class="info-card-num">03</span>
+            <h3>Ready for Windows, macOS & Linux</h3>
+            <p>Ready-to-run packages for Windows x64, macOS arm64, and Linux x64. Install one app or all six.</p>
+          </article>
+        </div>
+        <div class="dl-verify-bar">
+          <span>Get direct downloads for every app and operating system:</span>
+          <a class="btn btn-primary btn-sm" href="downloads/">Open Downloads</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Common questions</span>
+          <h2>Questions before downloading</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Do the apps work offline without an account?</summary>
+            <div class="faq-body">Yes in Nosos, Jadawel, Shara2e7, Rosoom, and Wathaeq. Checking for updates needs a connection, and Bareed needs a connection to sync and send mail.</div>
+          </details>
+          <details class="faq-item">
+            <summary>Is there one installer for all six apps?</summary>
+            <div class="faq-body">Yes, on Windows, macOS, and Linux: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download. <a href="downloads/">Download page</a></div>
+          </details>
+          <details class="faq-item">
+            <summary>Can I use Maktab on the web now?</summary>
+            <div class="faq-body">In development, not open yet. <a href="web/">Web app status</a></div>
+          </details>
+          <details class="faq-item">
+            <summary>Where can I find shortcuts and more help?</summary>
+            <div class="faq-body">On the <a href="help/">Help page</a> you will find full answers and keyboard shortcuts for all six apps.</div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="./">
+            <img src="../img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>Apps</h2>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/" data-app-site="nosos">Nosos — Documents</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7">Shara2e7 — Presentations</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq">Wathaeq — PDF Viewer</a></li>
+            <li><a href="bareed/" data-app-site="bareed">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Web & Downloads</h2>
+          <ul>
+            <li><a href="web/">Maktab on the web — In development</a></li>
+            <li><a href="downloads/">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Help & Source</h2>
+          <ul>
+            <li><a href="help/">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">maktab.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../site.js"></script>
+</body>
+</html>

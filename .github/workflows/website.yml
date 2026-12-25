@@ -110,7 +110,7 @@ jobs:
           dir="${{ matrix.site }}"
           host=${dir##*/}
           if [[ "$dir" == website ]]; then host=maktab; fi
-          for file in index.html ar/index.html guide/index.html ar/guide/index.html state.json guide/assets/state.json; do
+          for file in index.html en/index.html en/downloads/index.html downloads/index.html ar/index.html sitemap.xml guide/sitemap.xml guide/index.html ar/guide/index.html state.json guide/assets/state.json; do
             [[ -f "$dir/$file" ]] || continue
             path=${file%index.html}
             # A new version takes a moment to reach every Cloudflare location.
@@ -122,6 +122,13 @@ jobs:
             echo "::error::https://$host.hamzalabs.dev/$path does not serve the published page"
             exit 1
           done
+          # Cloudflare can put its own lines before ours.
+          if [[ -f "$dir/robots.txt" ]]; then
+            curl --fail --silent --show-error "https://$host.hamzalabs.dev/robots.txt" | tr -d '\r' > robots.txt
+            grep -qxF "Sitemap: https://$host.hamzalabs.dev/sitemap.xml" robots.txt
+            status=$(curl --silent --output /dev/null --write-out '%{http_code}' "https://$host.hamzalabs.dev/no-such-page")
+            [[ "$status" == 404 ]] || { echo "::error::A missing page answers $status"; exit 1; }
+          fi
 
   # Last, so that a problem with one app does not hold back the others.
   report:

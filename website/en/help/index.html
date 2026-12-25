@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Help and keyboard shortcuts — Maktab</title>
+  <meta name="description" content="User guides for the six Maktab apps, answers about offline use, file formats, language, and installing, and every app’s keyboard shortcuts." />
+  <meta name="robots" content="max-image-preview:large" />
+  <link rel="canonical" href="https://maktab.hamzalabs.dev/en/help/" />
+  <link rel="alternate" hreflang="en" href="https://maktab.hamzalabs.dev/en/help/" />
+  <link rel="alternate" hreflang="ar" href="https://maktab.hamzalabs.dev/help/" />
+  <link rel="alternate" hreflang="x-default" href="https://maktab.hamzalabs.dev/en/help/" />
+  <meta property="og:url" content="https://maktab.hamzalabs.dev/en/help/" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="ar_AR" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Maktab" />
+  <meta property="og:title" content="Help and keyboard shortcuts — Maktab" />
+  <meta property="og:description" content="User guides for the six Maktab apps, answers about offline use, file formats, language, and installing, and every app’s keyboard shortcuts." />
+  <meta property="og:image" content="https://maktab.hamzalabs.dev/img/og-maktab-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="The icons of the six Maktab apps" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Help and keyboard shortcuts — Maktab" />
+  <meta name="twitter:description" content="User guides for the six Maktab apps, answers about offline use, file formats, language, and installing, and every app’s keyboard shortcuts." />
+  <meta name="twitter:image" content="https://maktab.hamzalabs.dev/img/og-maktab-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../../img/maktab.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);if(p.get('lang')==='ar'){p.delete('lang');var r=p.toString();location.replace('../../help/'+(r?'?'+r:'')+location.hash);}var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../site.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Maktab","item":"https://maktab.hamzalabs.dev/en/"},{"@type":"ListItem","position":2,"name":"Help","item":"https://maktab.hamzalabs.dev/en/help/"}]},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Do I need an account or internet to use Maktab?","acceptedAnswer":{"@type":"Answer","text":"No for Nosos, Jadawel, Shara2e7, Rosoom, and Wathaeq: open, edit, and save local files offline without an account. A connection is only needed for app updates, and in Bareed to sync and send email."}},{"@type":"Question","name":"What should I know about file formats and export?","acceptedAnswer":{"@type":"Answer","text":"In Nosos, some complex ODT files do not convert cleanly yet and Markdown/HTML exports save words only. In Jadawel, CSV and TSV save only the active sheet's values. In Shara2e7, ODP slides import as pictures in edit mode. In Rosoom, SVG and PNG export one page at a time. In Wathaeq, cropping hides margins and leaves the text in the file. To remove sensitive text, use Black out for good. When you delete private pages, turn on Compact save so that their content does not stay in the file."}},{"@type":"Question","name":"What happens to my work if the computer stops before I save?","acceptedAnswer":{"@type":"Answer","text":"The five document apps keep a copy of what is not saved and offer it the next time you start them. Bareed saves your open drafts in Drafts. After a power cut, the work of the last few seconds can be missing."}},{"@type":"Question","name":"How do I switch language or theme?","acceptedAnswer":{"@type":"Answer","text":"Open Settings in any of the six apps. The other Maktab apps that use the shared Settings follow, also while they are open. Changing the language never alters your document's paragraph or sheet direction."}},{"@type":"Question","name":"Is there a combined suite installer?","acceptedAnswer":{"@type":"Answer","text":"Yes, on Windows, macOS, and Linux: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download. Download page"}},{"@type":"Question","name":"Is Maktab on the web open now?","acceptedAnswer":{"@type":"Answer","text":"In development, not open yet. Web app status"}},{"@type":"Question","name":"How do I report an issue or read the source?","acceptedAnswer":{"@type":"Answer","text":"The repositories are on github.com/Hamza-Labs-Core, and full Bareed details live at bareed.hamzalabs.dev."}}]}]}</script>
+</head>
+<body class="page-help" data-fixed-lang="en" data-asset-prefix="../../" data-link-root="../">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      
+      <a class="brand" href="../">
+        <img src="../../img/maktab.svg" alt="" width="34" height="34" />
+        Maktab
+        <span class="brand-sub">Hamza Labs</span>
+      </a>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/" data-app-site="nosos">
+              <img src="../../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel">
+              <img src="../../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7">
+              <img src="../../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom">
+              <img src="../../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq">
+              <img src="../../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="../bareed/" data-app-site="bareed">
+              <img src="../../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="../web/">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">In development</span>
+        </a>
+        <a class="nav-link" href="../downloads/">Downloads</a>
+        <a class="nav-link" href="../help/" aria-current="page">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../../help/" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/" data-app-site="nosos">
+              <img src="../../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel">
+              <img src="../../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7">
+              <img src="../../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom">
+              <img src="../../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq">
+              <img src="../../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="../bareed/" data-app-site="bareed">
+              <img src="../../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="../"><span>Home</span></a>
+            <a href="../web/">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">In development</span>
+            </a>
+            <a href="../downloads/"><span>Downloads</span></a>
+            <a href="../help/"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <section class="hero">
+      <div class="container hero-single">
+        <div class="eyebrow">Help & shortcuts</div>
+        <h1>Common questions and keyboard shortcuts</h1>
+        <p class="hero-lead">Plain answers about offline use and file formats, followed by keyboard shortcuts for all six apps.</p>
+      </div>
+    </section>
+
+
+    <section class="section section-base" id="guides">
+      <div class="container">
+        <div class="section-head">
+          <h2>App guides</h2>
+        </div>
+        <div class="guide-links"><a class="guide-link" href="https://nosos.hamzalabs.dev/guide/" data-guide-site="nosos">
+              <img src="../../img/nosos.svg" alt="" width="32" height="32" />
+              <span><strong>Nosos guide</strong> <span>Documents</span></span>
+            </a><a class="guide-link" href="https://jadawel.hamzalabs.dev/guide/" data-guide-site="jadawel">
+              <img src="../../img/jadawel.svg" alt="" width="32" height="32" />
+              <span><strong>Jadawel guide</strong> <span>Spreadsheets</span></span>
+            </a><a class="guide-link" href="https://shara2e7.hamzalabs.dev/guide/" data-guide-site="shara2e7">
+              <img src="../../img/shara2e7.svg" alt="" width="32" height="32" />
+              <span><strong>Shara2e7 guide</strong> <span>Presentations</span></span>
+            </a><a class="guide-link" href="https://rosoom.hamzalabs.dev/guide/" data-guide-site="rosoom">
+              <img src="../../img/rosoom.svg" alt="" width="32" height="32" />
+              <span><strong>Rosoom guide</strong> <span>Diagrams</span></span>
+            </a><a class="guide-link" href="https://wathaeq.hamzalabs.dev/guide/" data-guide-site="wathaeq">
+              <img src="../../img/wathaeq.svg" alt="" width="32" height="32" />
+              <span><strong>Wathaeq guide</strong> <span>PDF Viewer</span></span>
+            </a><a class="guide-link" href="https://bareed.hamzalabs.dev/guide/" data-guide-site="bareed">
+              <img src="../../img/bareed.svg" alt="" width="32" height="32" />
+              <span><strong>Bareed guide</strong> <span>Mail & Calendar</span></span>
+            </a></div>
+      </div>
+    </section>
+
+    <section class="section section-band" id="questions">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Common questions</span>
+          <h2>Frequently asked questions</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Do I need an account or internet to use Maktab?</summary>
+            <div class="faq-body">No for Nosos, Jadawel, Shara2e7, Rosoom, and Wathaeq: open, edit, and save local files offline without an account. A connection is only needed for app updates, and in Bareed to sync and send email.</div>
+          </details>
+          <details class="faq-item">
+            <summary>What should I know about file formats and export?</summary>
+            <div class="faq-body">In Nosos, some complex ODT files do not convert cleanly yet and Markdown/HTML exports save words only. In Jadawel, CSV and TSV save only the active sheet's values. In Shara2e7, ODP slides import as pictures in edit mode. In Rosoom, SVG and PNG export one page at a time. In Wathaeq, cropping hides margins and leaves the text in the file. To remove sensitive text, use Black out for good. When you delete private pages, turn on Compact save so that their content does not stay in the file.</div>
+          </details>
+          <details class="faq-item">
+            <summary>What happens to my work if the computer stops before I save?</summary>
+            <div class="faq-body">The five document apps keep a copy of what is not saved and offer it the next time you start them. Bareed saves your open drafts in Drafts. After a power cut, the work of the last few seconds can be missing.</div>
+          </details>
+          <details class="faq-item">
+            <summary>How do I switch language or theme?</summary>
+            <div class="faq-body">Open Settings in any of the six apps. The other Maktab apps that use the shared Settings follow, also while they are open. Changing the language never alters your document's paragraph or sheet direction.</div>
+          </details>
+          <details class="faq-item">
+            <summary>Is there a combined suite installer?</summary>
+            <div class="faq-body">Yes, on Windows, macOS, and Linux: Maktab Setup installs the apps you pick and updates the ones you already have. Each app also has its own download. <a href="../downloads/">Download page</a></div>
+          </details>
+          <details class="faq-item">
+            <summary>Is Maktab on the web open now?</summary>
+            <div class="faq-body">In development, not open yet. <a href="../web/">Web app status</a></div>
+          </details>
+          <details class="faq-item">
+            <summary>How do I report an issue or read the source?</summary>
+            <div class="faq-body">The repositories are on <a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><bdi dir="ltr">github.com/Hamza-Labs-Core</bdi></a>, and full Bareed details live at <a href="https://bareed.hamzalabs.dev/" data-bareed-site rel="noopener noreferrer"><bdi dir="ltr">bareed.hamzalabs.dev</bdi></a>.</div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-base" id="shortcuts">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Shortcuts</span>
+          <h2>Keyboard shortcuts across all six apps</h2>
+        </div>
+        <div class="cards-2"><article class="spec-card" style="border-top: 3px solid var(--app-nosos);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <img src="../../img/nosos.svg" alt="" width="28" height="28" />
+                  <h3 style="margin:0;">Nosos</h3>
+                </div>
+                <a class="stage-app-link" style="--stage-text:var(--text-nosos);" href="https://nosos.hamzalabs.dev/" data-app-site="nosos">Explore Nosos</a>
+              </div>
+              <dl class="spec-dl"><div class="spec-row"><dt><kbd>F12</kbd></dt><dd>Save As</dd></div><div class="spec-row"><dt><kbd>Ctrl+B</kbd></dt><dd>Bold</dd></div><div class="spec-row"><dt><kbd>Ctrl+I</kbd></dt><dd>Italic</dd></div><div class="spec-row"><dt><kbd>Ctrl+U</kbd></dt><dd>Underline</dd></div><div class="spec-row"><dt><kbd>Ctrl+Z</kbd></dt><dd>Undo</dd></div><div class="spec-row"><dt><kbd>Alt+Q</kbd></dt><dd>Find a command</dd></div></dl>
+            </article><article class="spec-card" style="border-top: 3px solid var(--app-jadawel);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <img src="../../img/jadawel.svg" alt="" width="28" height="28" />
+                  <h3 style="margin:0;">Jadawel</h3>
+                </div>
+                <a class="stage-app-link" style="--stage-text:var(--text-jadawel);" href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel">Explore Jadawel</a>
+              </div>
+              <dl class="spec-dl"><div class="spec-row"><dt><kbd>Ctrl+K</kbd></dt><dd>Find a command</dd></div><div class="spec-row"><dt><kbd>F2</kbd></dt><dd>Edit cell</dd></div><div class="spec-row"><dt><kbd>Tab</kbd></dt><dd>Next column</dd></div><div class="spec-row"><dt><kbd>Enter</kbd></dt><dd>Commit cell</dd></div><div class="spec-row"><dt><kbd>Ctrl+Z</kbd></dt><dd>Undo</dd></div><div class="spec-row"><dt><kbd>Ctrl+S</kbd></dt><dd>Save workbook</dd></div></dl>
+            </article><article class="spec-card" style="border-top: 3px solid var(--app-shara2e7);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <img src="../../img/shara2e7.svg" alt="" width="28" height="28" />
+                  <h3 style="margin:0;">Shara2e7</h3>
+                </div>
+                <a class="stage-app-link" style="--stage-text:var(--text-shara2e7);" href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7">Explore Shara2e7</a>
+              </div>
+              <dl class="spec-dl"><div class="spec-row"><dt><kbd>F5</kbd></dt><dd>Present</dd></div><div class="spec-row"><dt><kbd>Shift+F5</kbd></dt><dd>From this slide</dd></div><div class="spec-row"><dt><kbd>Esc</kbd></dt><dd>End show</dd></div><div class="spec-row"><dt><kbd>Ctrl+K</kbd></dt><dd>Find a command</dd></div><div class="spec-row"><dt><kbd>Ctrl+Z</kbd></dt><dd>Undo</dd></div><div class="spec-row"><dt><kbd>Ctrl+S</kbd></dt><dd>Save deck</dd></div></dl>
+            </article><article class="spec-card" style="border-top: 3px solid var(--app-rosoom);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <img src="../../img/rosoom.svg" alt="" width="28" height="28" />
+                  <h3 style="margin:0;">Rosoom</h3>
+                </div>
+                <a class="stage-app-link" style="--stage-text:var(--text-rosoom);" href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom">Explore Rosoom</a>
+              </div>
+              <dl class="spec-dl"><div class="spec-row"><dt><kbd>R</kbd></dt><dd>Rectangle</dd></div><div class="spec-row"><dt><kbd>D</kbd></dt><dd>Diamond</dd></div><div class="spec-row"><dt><kbd>C</kbd></dt><dd>Connect</dd></div><div class="spec-row"><dt><kbd>Ctrl+K</kbd></dt><dd>Find a command</dd></div><div class="spec-row"><dt><kbd>Ctrl+Z</kbd></dt><dd>Undo</dd></div><div class="spec-row"><dt><kbd>Delete</kbd></dt><dd>Delete selected</dd></div></dl>
+            </article><article class="spec-card" style="border-top: 3px solid var(--app-wathaeq);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <img src="../../img/wathaeq.svg" alt="" width="28" height="28" />
+                  <h3 style="margin:0;">Wathaeq</h3>
+                </div>
+                <a class="stage-app-link" style="--stage-text:var(--text-wathaeq);" href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq">Explore Wathaeq</a>
+              </div>
+              <dl class="spec-dl"><div class="spec-row"><dt><kbd>Ctrl+F</kbd></dt><dd>Find</dd></div><div class="spec-row"><dt><kbd>Ctrl+Shift+9</kbd></dt><dd>Toggle dark/white pages (⌘⇧9)</dd></div><div class="spec-row"><dt><kbd>Ctrl+G</kbd></dt><dd>Go to a page</dd></div><div class="spec-row"><dt><kbd>Ctrl++</kbd></dt><dd>Zoom in</dd></div><div class="spec-row"><dt><kbd>Ctrl+-</kbd></dt><dd>Zoom out</dd></div><div class="spec-row"><dt><kbd>Ctrl+K</kbd></dt><dd>Find a command</dd></div></dl>
+            </article><article class="spec-card" style="border-top: 3px solid var(--app-bareed);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <img src="../../img/bareed.svg" alt="" width="28" height="28" />
+                  <h3 style="margin:0;">Bareed</h3>
+                </div>
+                <a class="stage-app-link" style="--stage-text:var(--text-bareed);" href="../bareed/" data-app-site="bareed">Explore Bareed</a>
+              </div>
+              <dl class="spec-dl"><div class="spec-row"><dt><kbd>Ctrl+R</kbd></dt><dd>Reply</dd></div><div class="spec-row"><dt><kbd>Ctrl+Shift+R</kbd></dt><dd>Reply all</dd></div><div class="spec-row"><dt><kbd>Ctrl+F</kbd></dt><dd>Forward</dd></div><div class="spec-row"><dt><kbd>Ctrl+Enter</kbd></dt><dd>Send</dd></div><div class="spec-row"><dt><kbd>Ctrl+E</kbd></dt><dd>Search mail</dd></div><div class="spec-row"><dt><kbd>Ctrl+Z</kbd></dt><dd>Undo</dd></div></dl>
+            </article></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="../">
+            <img src="../../img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>Apps</h2>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/" data-app-site="nosos">Nosos — Documents</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/" data-app-site="jadawel">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/" data-app-site="shara2e7">Shara2e7 — Presentations</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/" data-app-site="rosoom">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/" data-app-site="wathaeq">Wathaeq — PDF Viewer</a></li>
+            <li><a href="../bareed/" data-app-site="bareed">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Web & Downloads</h2>
+          <ul>
+            <li><a href="../web/">Maktab on the web — In development</a></li>
+            <li><a href="../downloads/">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Help & Source</h2>
+          <ul>
+            <li><a href="../help/">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">maktab.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../../site.js"></script>
+</body>
+</html>

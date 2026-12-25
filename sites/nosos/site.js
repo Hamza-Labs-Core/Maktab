@@ -331,7 +331,11 @@
     "web-presenter", "web-rosoom", "web-wathaeq"
   ];
   const SAFE_ROUTES = [
-    "./", "../", "ar/", "web/", "../web/", "downloads/", "../downloads/",
+    "./", "../", "ar/", "en/",
+    "../en/web/", "../en/downloads/", "../en/help/", "../en/bareed/",
+    "../../web/", "../../downloads/", "../../help/", "../../bareed/",
+    "/", "/web/", "/downloads/", "/help/", "/bareed/",
+    "/en/", "/en/web/", "/en/downloads/", "/en/help/", "/en/bareed/", "web/", "../web/", "downloads/", "../downloads/",
     "help/", "../help/", "bareed/", "../bareed/",
     "index.html", "nosos.html", "jadawel.html", "shara2e7.html",
     "rosoom.html", "wathaeq.html", "bareed.html", "web.html",
@@ -341,6 +345,11 @@
     "https://maktab.hamzalabs.dev/downloads/",
     "https://maktab.hamzalabs.dev/help/",
     "https://maktab.hamzalabs.dev/bareed/",
+    "https://maktab.hamzalabs.dev/en/",
+    "https://maktab.hamzalabs.dev/en/web/",
+    "https://maktab.hamzalabs.dev/en/downloads/",
+    "https://maktab.hamzalabs.dev/en/help/",
+    "https://maktab.hamzalabs.dev/en/bareed/",
     "https://nosos.hamzalabs.dev/", "https://nosos.hamzalabs.dev/ar/",
     "https://jadawel.hamzalabs.dev/", "https://jadawel.hamzalabs.dev/ar/",
     "https://shara2e7.hamzalabs.dev/", "https://shara2e7.hamzalabs.dev/ar/",
@@ -465,7 +474,8 @@
   const rawFixed = body.getAttribute("data-fixed-lang");
   const fixedLang = rawFixed === "ar" ? "ar" : (rawFixed === "en" ? "en" : null);
   const previewMode = body.getAttribute("data-preview-mode") === "1";
-  const assetPrefix = body.getAttribute("data-asset-prefix") === "../" ? "../" : "";
+  const assetPrefix = ["../", "../../", "/"].find((x) => x === body.getAttribute("data-asset-prefix")) || "";
+  const linkRoot = ["../", "/", "/en/"].find((x) => x === body.getAttribute("data-link-root")) || "";
   const params = getParams();
 
   const lightMedia = typeof window.matchMedia === "function"
@@ -509,12 +519,12 @@
     const safeSlug = APP_SLUGS.find((s) => s === slug);
     const themeAmp = state.themeExplicit ? ("&theme=" + state.theme) : "";
     const themeQ = state.themeExplicit ? ("?theme=" + state.theme) : "";
-    if (!safeSlug) return previewMode ? ("index.html?lang=" + lang + themeAmp) : (assetPrefix || "./");
+    if (!safeSlug) return previewMode ? ("index.html?lang=" + lang + themeAmp) : (linkRoot || "./");
     if (previewMode) {
       return safeSlug + ".html?lang=" + lang + themeAmp;
     }
     if (safeSlug === "bareed") {
-      return assetPrefix + "bareed/?lang=" + lang + themeAmp;
+      return linkRoot + "bareed/" + themeQ;
     }
     return "https://" + safeSlug + ".hamzalabs.dev/" + (lang === "ar" ? "ar/" : "") + themeQ;
   }
@@ -555,7 +565,7 @@
     const hash = rawHash ? (SAFE_HASHES.find((h) => h === rawHash) || "") : "";
 
     const qs = [];
-    if (base.startsWith("https://maktab.hamzalabs.dev/") || (!base.startsWith("https://") && !fixedLang)) {
+    if (!base.startsWith("https://") && !fixedLang) {
       qs.push("lang=" + state.lang);
     }
     if (state.themeExplicit) {

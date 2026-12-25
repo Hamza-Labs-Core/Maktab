@@ -4,12 +4,14 @@ Run `python scripts/site/apps.py` after changing copy, CSS, JS, screenshots, or 
 
 ## Structure
 
-- `website/` (`maktab.hamzalabs.dev`):
+- `website/` (`maktab.hamzalabs.dev`), Arabic at `/` and English at `/en/`, with the same pages under both:
   - `/` (`website/index.html`) — main suite page
   - `/web/` (`website/web/index.html`) — Maktab on the web (in development)
   - `/downloads/` (`website/downloads/index.html`) — all apps, systems, sizes, versions, the SHA-256 of every file, and `Maktab Setup`
   - `/help/` (`website/help/index.html`) — common questions and keyboard shortcuts
   - `/bareed/` (`website/bareed/index.html`) — Bareed overview linking onward to `bareed.hamzalabs.dev`
+  - `/404.html` and `/en/404.html` — shown for an address that does not exist
+  - Old addresses with `?lang=en` or `?lang=ar` go to the page in that language
 - `sites/<app>/` (`nosos`, `jadawel`, `shara2e7`, `rosoom`, `wathaeq`):
   - `/` (`sites/<app>/index.html`) — English app site at `https://<app>.hamzalabs.dev/`
   - `/ar/` (`sites/<app>/ar/index.html`) — Arabic app site at `https://<app>.hamzalabs.dev/ar/`
@@ -29,6 +31,15 @@ The live sites follow the newest releases by themselves. No commit is needed.
 - `website/downloads.json` in the repository is what a build starts from. The downloads workflow refreshes it every 6 hours in a pull request.
 - Pictures and descriptions of features do not change by themselves. A person updates them in a pull request.
 - Test these rules: `python scripts/site/test_publish.py`
+
+## Search engines and share previews
+
+- Each language of a page has its own address, title and description. `scripts/site/seo.py` writes the canonical link, the language pairs, the share preview, the structured data, `robots.txt` and the sitemaps.
+- Structured data says only what the page shows. Questions are read from the page itself, and versions from the releases. No ratings or reviews.
+- `publish.py` puts a date in the sitemap for each page: the day it last changed in what it says. The sitemaps in the repository have no dates.
+- Titles and descriptions are next to each page's words in `apps.py` (`title_ar`, `desc_ar`, ...). Use words that people search for, only where they are true.
+- `python scripts/site/check_seo.py` checks all of this, and `check.py` runs it too.
+- Share pictures: `img/og-<app>-<ar|en>.png`. `python scripts/site/artwork3d.py --suite-card` makes the two for Maktab.
 
 ## User guides
 

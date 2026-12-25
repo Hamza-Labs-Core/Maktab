@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://shara2e7.hamzalabs.dev/sitemap.xml

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://maktab.hamzalabs.dev/sitemap.xml

@@ -8,6 +8,7 @@ from PIL import Image
 
 from downloads import DATA, SITE, SYSTEMS
 import guides
+import seo
 from pictures import PICTURES
 
 HERE = Path(__file__).resolve().parent
@@ -159,7 +160,8 @@ def mb_str(byte_count: int) -> str:
     return f"{byte_count / 1_000_000:.1f}"
 
 
-def head_script(fixed_lang: str | None) -> str:
+def head_script(fixed_lang: str | None, moved: str | None = None) -> str:
+    """moved is where the other language is, for the old addresses with ?lang=."""
     theme_init = (
         "var q=p.get('theme');var s=localStorage.getItem('maktab_theme');"
         "var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:"
@@ -168,7 +170,12 @@ def head_script(fixed_lang: str | None) -> str:
         "if(t==='light')document.documentElement.classList.add('theme-init');"
     )
     if fixed_lang:
-        return f"<script>(function(){{try{{var p=new URLSearchParams(location.search);{theme_init}}}catch(e){{}}}})();</script>"
+        other = "en" if fixed_lang == "ar" else "ar"
+        go = (
+            f"if(p.get('lang')==='{other}'){{p.delete('lang');var r=p.toString();"
+            f"location.replace('{moved}'+(r?'?'+r:'')+location.hash);}}"
+        ) if moved else ""
+        return f"<script>(function(){{try{{var p=new URLSearchParams(location.search);{go}{theme_init}}}catch(e){{}}}})();</script>"
     return (
         "<script>(function(){try{var p=new URLSearchParams(location.search);"
         "var l=p.get('lang')||localStorage.getItem('maktab_lang')||'ar';"
@@ -192,6 +199,8 @@ class RouteCtx:
         guide_href: str = "guide/",
         lang_href: str | None = None,
         asset_url: str | None = None,
+        root: str | None = None,
+        path: str = "",
     ):
         self.active = active
         self.prefix = prefix
@@ -203,39 +212,49 @@ class RouteCtx:
         self.guide_href = guide_href
         self.lang_href = lang_href or ("ar/" if fixed_lang == "en" else "../")
         self.asset_url = asset_url
+        self.root = prefix if root is None else root  # From this page to the home page in its language
+        self.path = path  # The address of the page, after the host and the language
         self.tr = make_tr(fixed_lang)
+
+    @property
+    def suite_url(self) -> str:
+        return seo.SUITE + ("en/" if self.fixed_lang == "en" else "")
+
+    @property
+    def bareed_href(self) -> str:
+        return "https://bareed.hamzalabs.dev/" + ("ar/" if self.fixed_lang == "ar" else "")
 
     @property
     def home_href(self) -> str:
         if self.preview:
             return "index.html"
         if self.standalone_slug:
-            return "https://maktab.hamzalabs.dev/" + ("?lang=en" if self.fixed_lang == "en" else "")
-        return self.prefix or "./"
+            return self.suite_url
+        return self.root or "./"
 
     @property
     def web_href(self) -> str:
         if self.preview:
             return "web.html"
         if self.standalone_slug:
-            return "https://maktab.hamzalabs.dev/web/" + ("?lang=en" if self.fixed_lang == "en" else "")
-        return f"{self.prefix}web/"
+            return self.suite_url + "web/"
+        return f"{self.root}web/"
 
     @property
     def downloads_href(self) -> str:
         if self.preview:
             return "downloads.html"
         if self.standalone_slug:
-            return "https://maktab.hamzalabs.dev/downloads/" + ("?lang=en" if self.fixed_lang == "en" else "")
-        return f"{self.prefix}downloads/"
+            return self.suite_url + "downloads/"
+        return f"{self.root}downloads/"
 
     @property
     def help_href(self) -> str:
         if self.preview:
             return "help.html"
         if self.standalone_slug:
-            return "https://maktab.hamzalabs.dev/help/" + ("?lang=en" if self.fixed_lang == "en" else "")
-        return f"{self.prefix}help/"
+            return self.suite_url + "help/"
+        return f"{self.root}help/"
 
     def app_href(self, slug: str) -> str:
         if self.preview:
@@ -244,11 +263,11 @@ class RouteCtx:
             if slug == self.standalone_slug:
                 return self.self_href
             if slug == "bareed":
-                return "https://maktab.hamzalabs.dev/bareed/" + ("?lang=en" if self.fixed_lang == "en" else "")
+                return self.suite_url + "bareed/"
             return f"https://{slug}.hamzalabs.dev/{'ar/' if self.fixed_lang == 'ar' else ''}"
         if slug == "bareed":
-            return f"{self.prefix}bareed/"
-        return f"https://{slug}.hamzalabs.dev/ar/"
+            return f"{self.root}bareed/"
+        return f"https://{slug}.hamzalabs.dev/{'' if self.fixed_lang == 'en' else 'ar/'}"
 
     def app_link_attrs(self, slug: str) -> str:
         if self.standalone_slug:
@@ -259,7 +278,27 @@ class RouteCtx:
         """The address of an app's guide. site.js sets the language where a page has both."""
         if self.standalone_slug == slug:
             return f'href="{self.guide_href}"'
-        return f'href="https://{slug}.hamzalabs.dev/ar/guide/" data-guide-site="{slug}"'
+        return f'href="https://{slug}.hamzalabs.dev/{"" if self.fixed_lang == "en" else "ar/"}guide/" data-guide-site="{slug}"'
+
+    def aria(self, ar: str, en: str) -> str:
+        if self.fixed_lang:
+            return f'aria-label="{en if self.fixed_lang == "en" else ar}"'
+        return f'aria-label="{ar}" data-aria-ar="{ar}" data-aria-en="{en}"'
+
+
+def suite_ctx(active: str, lang: str, preview: bool = False) -> RouteCtx:
+    """A page of maktab.hamzalabs.dev. Arabic is at /, English at /en/."""
+    if preview:
+        return RouteCtx(active, preview=True)
+    if active == "404":
+        # Served at any address, so every link starts at the root.
+        return RouteCtx(active, prefix="/", root="/en/" if lang == "en" else "/", fixed_lang=lang, page="404",
+                        lang_href="/" if lang == "en" else "/en/")
+    path = "" if active == "index" else active + "/"
+    root = "../" if path else ""
+    up = root + "../" if lang == "en" else root
+    return RouteCtx(active, prefix=up, root=root, fixed_lang=lang, path=path,
+                    lang_href=up + path if lang == "en" else f"{up}en/{path}")
 
 
 def render_header(ctx: RouteCtx) -> str:
@@ -328,8 +367,8 @@ def render_header(ctx: RouteCtx) -> str:
     guide_mobile = f"""
             <a {ctx.guide_attrs(ctx.active)}{guide_cur}><span>{tr("دليل " + current["ar"], current["en"] + " guide", False)}</span></a>""" if has_guide else ""
 
-    nav_aria = 'aria-label="Primary navigation"' if ctx.fixed_lang == "en" else 'aria-label="التنقل الرئيسي" data-aria-ar="التنقل الرئيسي" data-aria-en="Primary navigation"'
-    menu_aria = 'aria-label="Open menu"' if ctx.fixed_lang == "en" else 'aria-label="فتح القائمة" data-aria-ar="فتح القائمة" data-aria-en="Open menu"'
+    nav_aria = ctx.aria("التنقل الرئيسي", "Primary navigation")
+    menu_aria = ctx.aria("فتح القائمة", "Open menu")
     theme_aria = 'aria-label="Switch to light theme"' if ctx.fixed_lang == "en" else 'aria-label="التبديل إلى المظهر الفاتح"'
 
     return f"""
@@ -404,7 +443,7 @@ def render_footer(ctx: RouteCtx) -> str:
         f'            <li><a href="{ctx.app_href(a["slug"])}"{ctx.app_link_attrs(a["slug"])}>{tr(a["ar"] + " — " + a["ar_role"], a["en"] + " — " + a["en_role"])}</a></li>'
         for a in APPS_META
     )
-    bareed_ext = "https://bareed.hamzalabs.dev/ar/" if ctx.fixed_lang == "ar" else "https://bareed.hamzalabs.dev/"
+    bareed_ext = ctx.bareed_href
     bareed_attr = "" if ctx.fixed_lang else " data-bareed-site"
     guide_li = ""
     if ctx.active in APPS_BY_SLUG and guides.published(ctx.active):
@@ -425,14 +464,14 @@ def render_footer(ctx: RouteCtx) -> str:
         </div>
 
         <div class="footer-col">
-          <h3>{tr("التطبيقات", "Apps", False)}</h3>
+          <h2>{tr("التطبيقات", "Apps", False)}</h2>
           <ul>
 {app_links}
           </ul>
         </div>
 
         <div class="footer-col">
-          <h3>{tr("الويب والتنزيل", "Web & Downloads", False)}</h3>
+          <h2>{tr("الويب والتنزيل", "Web & Downloads", False)}</h2>
           <ul>
             <li><a href="{ctx.web_href}">{tr("مكتب على الويب — قيد التطوير", "Maktab on the web — In development", False)}</a></li>
             <li><a href="{ctx.downloads_href}">{tr("التنزيل لكل الأنظمة", "Downloads for all systems", False)}</a></li>
@@ -441,7 +480,7 @@ def render_footer(ctx: RouteCtx) -> str:
         </div>
 
         <div class="footer-col">
-          <h3>{tr("المساعدة والمصدر", "Help & Source", False)}</h3>
+          <h2>{tr("المساعدة والمصدر", "Help & Source", False)}</h2>
           <ul>{guide_li}
             <li><a href="{ctx.help_href}">{tr("الأسئلة والاختصارات", "Questions & shortcuts", False)}</a></li>
             <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">{tr("الشفرة المصدرية على GitHub", "Source code on GitHub")}</a></li>
@@ -471,6 +510,7 @@ def wrap_html(
     preload_html: str = "",
     late_head: str = "",
     scripts: str = "",
+    graph: list[dict] | None = None,
 ) -> str:
     lang = ctx.fixed_lang or "ar"
     direction = "ltr" if lang == "en" else "rtl"
@@ -487,10 +527,18 @@ def wrap_html(
         body_attrs.append('data-preview-mode="1"')
     if p:
         body_attrs.append(f'data-asset-prefix="{p}"')
+    if ctx.root:
+        body_attrs.append(f'data-link-root="{ctx.root}"')
 
     host = f"https://{ctx.standalone_slug}.hamzalabs.dev" if ctx.standalone_slug else "https://maktab.hamzalabs.dev"
-    og_file = og_image or (f"og-{ctx.standalone_slug}-{lang}.png" if ctx.standalone_slug else "og-maktab.png")
+    og_file = og_image or (f"og-{ctx.standalone_slug or 'maktab'}-{lang}.png")
     og_url = f"{ctx.asset_url or host + '/'}img/{og_file}"
+    app = APPS_BY_SLUG.get(ctx.standalone_slug or ctx.active)
+    if app:
+        image_alt = f"أيقونة {app['ar']}: {app['ar_line']}" if lang == "ar" else f"The {app['en']} icon: {app['en_line']}"
+    else:
+        image_alt = "أيقونات تطبيقات مكتب الستة" if lang == "ar" else "The icons of the six Maktab apps"
+    moved = ctx.lang_href if ctx.fixed_lang and not (ctx.standalone_slug or ctx.page) else None
     late_line = f"\n  {late_head}" if late_head else ""
     preload_line = f"\n  {preload_html}" if preload_html else ""
 
@@ -501,17 +549,10 @@ def wrap_html(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{title}</title>
   <meta name="description" content="{desc}" />
-  <meta property="og:type" content="website" />
-  <meta property="og:title" content="{title}" />
-  <meta property="og:description" content="{desc}" />
-  <meta property="og:image" content="{og_url}" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:image" content="{og_url}" />
+  {seo.head(ctx, title, desc, og_url, image_alt)}
   <link rel="icon" type="image/svg+xml" href="{p}img/{icon}.svg" />{preload_line}
-  {head_script(ctx.fixed_lang)}
-  <link rel="stylesheet" href="{p}site.css" />{late_line}
+  {head_script(ctx.fixed_lang, moved)}
+  <link rel="stylesheet" href="{p}site.css" />{late_line}{seo.script(graph or [])}
 </head>
 <body {' '.join(body_attrs)}>
 {render_header(ctx)}
@@ -663,7 +704,7 @@ def render_app_downloads(ctx: RouteCtx, app_key: str, dl: dict) -> str:
         if app_key == "Bareed"
         else f' · <a href="{repo}/blob/{tag}/LICENSE" rel="noopener noreferrer">{tr("رخصة MPL-2.0", "MPL-2.0 License")}</a>'
     )
-    bareed_ext = "https://bareed.hamzalabs.dev/ar/" if ctx.fixed_lang == "ar" else "https://bareed.hamzalabs.dev/"
+    bareed_ext = ctx.bareed_href
     bareed_attr = "" if ctx.fixed_lang else " data-bareed-site"
     bareed_extra = (
         f' · <a href="{bareed_ext}"{bareed_attr} rel="noopener noreferrer">{tr("موقع بريد الكامل", "Full Bareed website")}</a>'
@@ -817,8 +858,10 @@ APP_PAGES = [
     {
         "key": "Nosos",
         "slug": "nosos",
-        "title_ar": "نصوص — اكتب مستنداتك بالعربية والإنجليزية",
-        "title_en": "Nosos — Write in Arabic and English on one page",
+        "title_ar": "نصوص — محرر مستندات عربي لملفات DOCX وODT",
+        "title_en": "Nosos — Arabic and English word processor for DOCX, ODT",
+        "desc_ar": "محرر مستندات مجاني ومفتوح المصدر للعربية والإنجليزية. افتح ملفات DOCX وODT دون اتصال واضبط اتجاه كل فقرة. لأنظمة Windows وmacOS وLinux.",
+        "desc_en": "Free, open-source word processor for Arabic and English. Open DOCX and ODT files offline and set each paragraph’s direction. Windows, macOS, and Linux.",
         "h1_ar": "نصوص — اكتب بلغتين في صفحة واحدة.",
         "h1_en": "Nosos — Write in two languages on one page.",
         "lead_ar": "افتح ملفات DOCX وODT على جهازك دون حساب ودون اتصال، واضبط اتجاه كل فقرة على حدة، واحفظ بصيغة DOCX أو صدّر النص.",
@@ -826,7 +869,7 @@ APP_PAGES = [
         "facts": [
             ("يعمل على جهازك دون اتصال", "Works offline on your device"),
             ("اتجاه مستقل لكل فقرة", "Independent paragraph direction"),
-            ("رخصة MPL-2.0", "MPL-2.0 open source"),
+            ("مجاني ومفتوح المصدر (MPL-2.0)", "Free and open source (MPL-2.0)"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
         "hero_alt_ar": "نافذة نصوص وفيها تقرير مبيعات دار الخزف بجانب مخطط المستند وجدول المبيعات حسب الفرع",
@@ -918,8 +961,10 @@ APP_PAGES = [
         "key": "Jadawel",
         "slug": "jadawel",
         "cards_first": True,
-        "title_ar": "جداول — أوراق عمل من اليمين إلى اليسار",
-        "title_en": "Jadawel — Spreadsheets with Hijri and Gregorian dates",
+        "title_ar": "جداول — جداول حسابية من اليمين إلى اليسار لملفات XLSX",
+        "title_en": "Jadawel — Right-to-left spreadsheets for XLSX, Hijri dates",
+        "desc_ar": "تطبيق جداول حسابية مجاني ومفتوح المصدر. افتح ملفات XLSX دون اتصال، من اليمين إلى اليسار، مع تواريخ أم القرى. لأنظمة Windows وmacOS وLinux.",
+        "desc_en": "Free, open-source spreadsheet app. Open and save XLSX files offline, with right-to-left sheets and Umm al-Qura Hijri dates. Windows, macOS, and Linux.",
         "h1_ar": "جداول — تابع الأرقام من اليمين إلى اليسار.",
         "h1_en": "Jadawel — Track sales across branches.",
         "lead_ar": "اضبط اتجاه كل ورقة عمل على حدة، واعرض التواريخ بتقويم أم القرى، واستخدم شريط الصيغ وتجميد الأجزاء، واحفظ ملفات XLSX على جهازك.",
@@ -927,7 +972,7 @@ APP_PAGES = [
         "facts": [
             ("العمود A على اليمين", "Per-sheet direction"),
             ("تقويم أم القرى مدمج", "Built-in Umm al-Qura dates"),
-            ("رخصة MPL-2.0", "MPL-2.0 open source"),
+            ("مجاني ومفتوح المصدر (MPL-2.0)", "Free and open source (MPL-2.0)"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
         "hero_alt_ar": "ورقة مبيعات الفروع بالعربية مع العمود A على اليمين وتحديد خلية الإجمالي E15",
@@ -1004,8 +1049,10 @@ APP_PAGES = [
     {
         "key": "Shara2e7",
         "slug": "shara2e7",
-        "title_ar": "شرائح — صمّم عروضك من اليمين وقدّمها بملاحظاتك",
-        "title_en": "Shara2e7 — Build slides and present with private notes",
+        "title_ar": "شرائح — عروض تقديمية عربية لملفات PPTX",
+        "title_en": "Shara2e7 — Arabic and English presentations for PPTX",
+        "desc_ar": "تطبيق عروض تقديمية مجاني ومفتوح المصدر. افتح ملفات PPTX دون اتصال، واكتب الشرائح من اليمين إلى اليسار مع ملاحظاتك. لأنظمة Windows وmacOS وLinux.",
+        "desc_en": "Free, open-source presentation app. Open PPTX files offline, write right-to-left slides, and present with private notes. Windows, macOS, and Linux.",
         "h1_ar": "شرائح — صمّم شرائحك واكتب ملاحظاتك أسفل كل منها.",
         "h1_en": "Shara2e7 — Build slides with your notes under each one.",
         "lead_ar": "اضبط اتجاه العناوين والقوائم العربية من اليمين إلى اليسار، واكتب ملاحظاتك أسفل كل شريحة، واعرض الشرائح للجمهور في نافذة مستقلة.",
@@ -1013,7 +1060,7 @@ APP_PAGES = [
         "facts": [
             ("التعداد العربي من اليمين", "Right-to-left Arabic lists"),
             ("ملاحظات متحدث مستقلة", "Private speaker notes"),
-            ("رخصة MPL-2.0", "MPL-2.0 open source"),
+            ("مجاني ومفتوح المصدر (MPL-2.0)", "Free and open source (MPL-2.0)"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
         "hero_alt_ar": "تطبيق شرائح يعرض شريحة نتائج الربع الثالث من اليمين إلى اليسار مع قائمة الشرائح وملاحظات المتحدث",
@@ -1123,8 +1170,10 @@ APP_PAGES = [
     {
         "key": "Rosoom",
         "slug": "rosoom",
-        "title_ar": "رسوم — ارسم مسارات العمل والموافقات بالعربية",
-        "title_en": "Rosoom — Draw Arabic and English workflows",
+        "title_ar": "رسوم — رسم المخططات بالعربية وفتح ملفات Visio",
+        "title_en": "Rosoom — Arabic diagram editor for draw.io and Visio files",
+        "desc_ar": "تطبيق مجاني ومفتوح المصدر لرسم المخططات. حرّر ملفات .drawio دون اتصال، وافتح رسوم Visio للاطلاع، وصدّر SVG وPNG. لأنظمة Windows وmacOS وLinux.",
+        "desc_en": "Free, open-source diagram app. Edit .drawio files offline, open Visio drawings to view them, and export SVG and PNG. Windows, macOS, and Linux.",
         "h1_ar": "رسوم — ارسم مراحل الموافقة خطوة بعد خطوة.",
         "h1_en": "Rosoom — Draw an approval step by step.",
         "lead_ar": "ارسم مخططات الموافقات والإجراءات من اليمين إلى اليسار بأسهم منحنية وطبقات ومحاذاة ذكية، واحفظ ملفات .drawio أو صدّر SVG وPNG.",
@@ -1133,7 +1182,7 @@ APP_PAGES = [
             ("يفتح ويحفظ ملفات .drawio", "Opens & saves .drawio files"),
             ("أسهم منحنية وطبقات ومحاذاة ذكية", "Curved connectors, layers & smart guides"),
             ("تصدير SVG وPNG", "SVG & PNG export"),
-            ("رخصة MPL-2.0", "MPL-2.0 open source"),
+            ("مجاني ومفتوح المصدر (MPL-2.0)", "Free and open source (MPL-2.0)"),
         ],
         "hero_arabic_claim": False,
         "hero_alt_ar": "تطبيق رسوم يعرض مخطط اعتماد العقود بأسهم منحنية وتسميات عربية وطبقات",
@@ -1250,8 +1299,10 @@ APP_PAGES = [
         "key": "Wathaeq",
         "slug": "wathaeq",
         "cards_first": True,
-        "title_ar": "وثائق — اقرأ ملفات PDF وابحث فيها بالعربية",
-        "title_en": "Wathaeq — Read PDFs and watermark a copy",
+        "title_ar": "وثائق — قارئ PDF عربي مع البحث والحجب النهائي",
+        "title_en": "Wathaeq — PDF reader with Arabic search and redaction",
+        "desc_ar": "قارئ PDF مجاني ومفتوح المصدر يبحث في النص العربي، ويدوّر الصفحات، ويضيف علامة مائية، ويحجب النص نهائيًا، دون اتصال. لأنظمة Windows وmacOS وLinux.",
+        "desc_en": "Free, open-source PDF reader. Search Arabic text, rotate pages, add a watermark, and black out text for good, all offline. Windows, macOS, and Linux.",
         "h1_ar": "وثائق — اقرأ ملفات PDF وفهرسها بجانبها.",
         "h1_en": "Wathaeq — Read a PDF with its outline beside it.",
         "lead_ar": "ابحث في النص العربي داخل ملفات PDF، ودوّر الصفحات المائلة، وأضف علامة مائية إلى نسخة مسوّدة، واحفظ نسخة PDF مستقلة تبقي ملفك الأصلي كما هو.",
@@ -1259,7 +1310,7 @@ APP_PAGES = [
         "facts": [
             ("بحث عربي داخل PDF", "Search inside PDFs"),
             ("يحفظ نسخة مستقلة تحمي الأصل", "Saves a separate copy"),
-            ("رخصة MPL-2.0", "MPL-2.0 open source"),
+            ("مجاني ومفتوح المصدر (MPL-2.0)", "Free and open source (MPL-2.0)"),
             ("Windows · macOS · Linux", "Windows · macOS · Linux"),
         ],
         "hero_alt_ar": "تطبيق وثائق يعرض عقد توريد أجهزة مختبرية بصيغة PDF مع مخطط الأقسام وشريط البحث العربي وزر الصفحة البيضاء",
@@ -1394,8 +1445,10 @@ APP_PAGES = [
         "key": "Bareed",
         "slug": "bareed",
         "cards_first": True,
-        "title_ar": "بريد — بريدك وتقويمك وقواعدك على جهازك",
-        "title_en": "Bareed — Your mail, calendar, and rules on your device",
+        "title_ar": "بريد — تطبيق بريد وتقويم لحسابات Gmail وOutlook وIMAP",
+        "title_en": "Bareed — Desktop mail and calendar for Outlook, Gmail, IMAP",
+        "desc_ar": "تطبيق بريد وتقويم مجاني لسطح المكتب يحفظ رسائلك مشفّرة على جهازك. يدعم Outlook.com وMicrosoft 365 وGmail وProton وIMAP، بالعربية والإنجليزية.",
+        "desc_en": "Free desktop mail and calendar app that keeps your mail encrypted on your device. For Outlook.com, Microsoft 365, Gmail, Proton, and IMAP.",
         "h1_ar": "بريد — بريدك وتقويمك وقواعدك على جهازك.",
         "h1_en": "Bareed — Your mail, calendar, and rules on your device.",
         "lead_ar": "تطبيق بريد وتقويم لسطح المكتب يحفظ رسائلك مشفّرة على جهازك. يدعم Outlook.com وMicrosoft 365 وGmail وProton وأي صندوق بريد IMAP، بالعربية والإنجليزية.",
@@ -1530,7 +1583,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
       <div class="container feature-split{flip}">
         <div class="feat-copy">
           <span class="section-kicker">{tr(sp['k_ar'], sp['k_en'])}</span>
-          <h3>{tr(sp['h_ar'], sp['h_en'])}</h3>
+          <h2>{tr(sp['h_ar'], sp['h_en'])}</h2>
           <p>{tr(sp['p_ar'], sp['p_en'])}</p>
           <ul class="feat-list">{bullets}</ul>
         </div>
@@ -1580,7 +1633,7 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
         for idx, (q_ar, q_en, a_ar, a_en) in enumerate(cfg["faqs"])
     )
 
-    bareed_ext = "https://bareed.hamzalabs.dev/ar/" if ctx.fixed_lang == "ar" else "https://bareed.hamzalabs.dev/"
+    bareed_ext = ctx.bareed_href
     bareed_attr = "" if ctx.fixed_lang else " data-bareed-site"
     extra_cta = (
         f'<a class="btn btn-secondary" href="{bareed_ext}"{bareed_attr} rel="noopener noreferrer">{tr("زيارة bareed.hamzalabs.dev", "Visit bareed.hamzalabs.dev")}</a>'
@@ -1679,13 +1732,46 @@ def render_app_page_html(cfg: dict, dl: dict, ctx: RouteCtx) -> str:
         f'<link rel="preload" as="image" media="(prefers-color-scheme: light)" href="{hero_src1_light}" imagesrcset="{hero_srcset_light}" imagesizes="{hero_sizes}" />\n  '
         f'<link rel="preload" as="image" media="not (prefers-color-scheme: light)" href="{hero_src1_dark}" imagesrcset="{hero_srcset_dark}" imagesizes="{hero_sizes}" />'
     )
-    og_file = f"og-{slug}-{ctx.fixed_lang or 'ar'}.png"
-    return wrap_html(ctx, f"app-{slug}", cfg["title_ar"], cfg["title_en"], cfg["lead_ar"], cfg["lead_en"], slug, main_html, og_image=og_file, preload_html=preload if show_picture else "")
+    lang = ctx.fixed_lang or "ar"
+    og_file = f"og-{slug}-{lang}.png"
+    graph = [] if ctx.preview else [
+        seo.application(a, lang, dl["apps"][key], cfg["desc_" + lang]),
+        seo.breadcrumbs([("مكتب" if lang == "ar" else "Maktab", ctx.suite_url), (a[lang], seo.urls(ctx)[lang])]),
+        seo.questions(main_html),
+    ]
+    return wrap_html(ctx, f"app-{slug}", cfg["title_ar"], cfg["title_en"], cfg["desc_ar"], cfg["desc_en"], slug, main_html, og_image=og_file, preload_html=preload if show_picture else "", graph=graph)
 
 
-def render_home_html(dl: dict, preview: bool = False) -> str:
-    ctx = RouteCtx("index", prefix="", preview=preview)
+def suite_crumbs(ctx: RouteCtx, ar: str, en: str) -> dict:
+    home, name = ("Maktab", en) if ctx.fixed_lang == "en" else ("مكتب", ar)
+    return seo.breadcrumbs([(home, ctx.suite_url), (name, ctx.suite_url + ctx.path)])
+
+
+def render_missing_html(lang: str) -> str:
+    ctx = suite_ctx("404", lang)
     tr = ctx.tr
+    main_html = f"""
+    <section class="hero">
+      <div class="container hero-single">
+        <h1>{tr("هذه الصفحة غير موجودة", "This page does not exist", False)}</h1>
+        <p class="hero-lead">{tr("ربما تغيّر عنوانها. ابدأ من إحدى هذه الصفحات.", "Its address may have changed. Start from one of these pages.", False)}</p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="{ctx.home_href}">{tr("الرئيسية", "Home", False)}</a>
+          <a class="btn btn-secondary" href="{ctx.downloads_href}">{tr("التنزيل", "Downloads", False)}</a>
+          <a class="btn btn-secondary" href="{ctx.help_href}">{tr("المساعدة", "Help", False)}</a>
+        </div>
+      </div>
+    </section>"""
+    return wrap_html(
+        ctx, "page-404", "هذه الصفحة غير موجودة — مكتب", "This page does not exist — Maktab",
+        "ربما تغيّر عنوان الصفحة.", "The address of the page may have changed.", "maktab", main_html,
+    )
+
+
+def render_home_html(dl: dict, lang: str = "ar", preview: bool = False) -> str:
+    ctx = suite_ctx("index", lang, preview)
+    tr = ctx.tr
+    en = lang == "en"
     app_cards = []
     for a in APPS_META:
         tag = dl["apps"][a["key"]]["tag"]
@@ -1695,7 +1781,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
               <div class="app-hub-body">
                 <div class="app-hub-top">
                   <div class="app-hub-id">
-                    <img src="img/{a['slug']}.svg" alt="" width="34" height="34" />
+                    <img src="{ctx.prefix}img/{a['slug']}.svg" alt="" width="34" height="34" />
                     <div>
                       <span class="app-hub-name">{tr(a['ar'], a['en'], False)}</span>
                       <span class="app-hub-role">{tr(a['ar_role'], a['en_role'], False)}</span>
@@ -1742,7 +1828,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
         a = APPS_BY_SLUG[slug]
         job_tabs_html.append(
             f"""<button type="button" class="job-tab" role="tab" aria-selected="{'true' if idx == 0 else 'false'}" data-job="{jid}">
-              <img src="img/{slug}.svg" alt="" width="20" height="20" />
+              <img src="{ctx.prefix}img/{slug}.svg" alt="" width="20" height="20" />
               <span>{tr(ar_tab, en_tab)}</span>
             </button>"""
         )
@@ -1784,12 +1870,12 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           <ul class="hero-facts">
             <li>{tr("تطبيقات الملفات الخمسة دون حساب ودون اتصال", "Five document apps work offline, no account")}</li>
             <li>{tr("واجهة عربية وإنجليزية", "Arabic & English interface")}</li>
-            <li>{tr("مفتوحة المصدر برخصة MPL-2.0", "Open source under MPL-2.0")}</li>
+            <li>{tr("مجانية ومفتوحة المصدر (MPL-2.0)", "Free and open source (MPL-2.0)")}</li>
           </ul>
         </div>
 
         <div class="hero-art-box">
-          <div class="hero-cluster" role="img" aria-label="أيقونات تطبيقات مكتب الستة ثلاثية الأبعاد: شرائح ورسوم ووثائق ونصوص وبريد وجداول" data-aria-ar="أيقونات تطبيقات مكتب الستة ثلاثية الأبعاد: شرائح ورسوم ووثائق ونصوص وبريد وجداول" data-aria-en="The six Maktab 3D app icons: Shara2e7, Rosoom, Wathaeq, Nosos, Bareed, and Jadawel">
+          <div class="hero-cluster" role="img" {ctx.aria("أيقونات تطبيقات مكتب الستة ثلاثية الأبعاد: شرائح ورسوم ووثائق ونصوص وبريد وجداول", "The six Maktab 3D app icons: Shara2e7, Rosoom, Wathaeq, Nosos, Bareed, and Jadawel")}>
             {cluster_icons}
           </div>
         </div>
@@ -1802,22 +1888,22 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           <figure class="stage-frame" id="hero-stage" style="--stage-accent: var(--app-nosos); --stage-text: var(--text-nosos);">
             <div class="stage-bar">
               <span class="stage-app-id">
-                <img id="stage-icon" src="img/nosos.svg" alt="" width="22" height="22" />
-                <span id="stage-title">نصوص · Nosos</span>
+                <img id="stage-icon" src="{ctx.prefix}img/nosos.svg" alt="" width="22" height="22" />
+                <span id="stage-title">{"Nosos · Documents" if en else "نصوص · Nosos"}</span>
                 <span class="version-pill" id="stage-ver" style="--app-color: var(--app-nosos);">{dl['apps']['Nosos']['tag']}</span>
               </span>
               <a class="stage-app-link" id="stage-link" href="{ctx.app_href('nosos')}" data-app-site="nosos">{tr("تعرّف على نصوص", "Explore Nosos", False)}</a>
             </div>
             <div class="stage-screen">
-              <img id="stage-img" src="img/nosos-ar-dark.webp" srcset="img/nosos-ar-dark.webp 1280w, img/nosos-ar-dark@2x.webp 2560w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="تقرير مبيعات دار الخزف في نصوص مع مخطط المستند" />
+              <img id="stage-img" src="{ctx.prefix}img/nosos-{lang}-dark.webp" srcset="{ctx.prefix}img/nosos-{lang}-dark.webp 1280w, {ctx.prefix}img/nosos-{lang}-dark@2x.webp 2560w" sizes="(max-width: 1120px) calc(100vw - 32px), 1080px" width="1280" height="800" loading="lazy" alt="{"Nosos showing a workshop sales report beside its outline" if en else "تقرير مبيعات دار الخزف في نصوص مع مخطط المستند"}" />
             </div>
             <figcaption class="stage-caption" id="stage-caption">
-              تقرير مبيعات فيه قائمة واقتباس وجدول، وبجانبه مخطط المستند.
+              {"A sales report with a list, a quote, and a table, beside the document outline." if en else "تقرير مبيعات فيه قائمة واقتباس وجدول، وبجانبه مخطط المستند."}
             </figcaption>
           </figure>
 
-          <div class="stage-dock" role="tablist" aria-label="اختر تطبيقًا لمعاينته" data-aria-ar="اختر تطبيقًا لمعاينته" data-aria-en="Choose an app to preview">
-            {''.join(f'<button type="button" class="dock-tab" role="tab" aria-selected="{"true" if i == 0 else "false"}" data-stage-app="{a["slug"]}" style="--tab-accent: {a["color"]};"><img src="img/{a["slug"]}.svg" alt="" width="26" height="26" /><span>{tr(a["ar"], a["en"], False)}</span></button>' for i, a in enumerate(APPS_META) if a["shots"])}
+          <div class="stage-dock" role="tablist" {ctx.aria("اختر تطبيقًا لمعاينته", "Choose an app to preview")}>
+            {''.join(f'<button type="button" class="dock-tab" role="tab" aria-selected="{"true" if i == 0 else "false"}" data-stage-app="{a["slug"]}" style="--tab-accent: {a["color"]};"><img src="{ctx.prefix}img/{a["slug"]}.svg" alt="" width="26" height="26" /><span>{tr(a["ar"], a["en"], False)}</span></button>' for i, a in enumerate(APPS_META) if a["shots"])}
           </div>
         </div>
       </div>
@@ -1841,7 +1927,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
           <h2>{tr("خمسة ملفات من داخل التطبيقات", "Five documents inside the apps", False)}</h2>
           <p>{tr("تصفّح تقريرًا وجدول فواتير وعرضًا تقديميًا ومخطط اعتماد وعقدًا من داخل التطبيقات.", "Explore a report, an invoice schedule, a slide deck, an approval diagram, and a contract in the apps.", False)}</p>
         </div>
-        <div class="job-tabs" role="tablist" aria-label="أمثلة لأعمال يومية" data-aria-ar="أمثلة لأعمال يومية" data-aria-en="Real tasks across apps">{''.join(job_tabs_html)}</div>
+        <div class="job-tabs" role="tablist" {ctx.aria("أمثلة لأعمال يومية", "Real tasks across apps")}>{''.join(job_tabs_html)}</div>
         <div class="job-panels">{''.join(job_panels_html)}</div>
       </div>
     </section>
@@ -1867,7 +1953,7 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
       <div class="container feature-split">
         <div class="feat-copy">
           <span class="section-kicker">{tr("العربية أولًا", "Arabic first", False)}</span>
-          <h3>{tr("العربية في صميم كل مستند وجدول ومخطط", "Built for Arabic in every document, sheet, and diagram", False)}</h3>
+          <h2>{tr("العربية في صميم كل مستند وجدول ومخطط", "Built for Arabic in every document, sheet, and diagram", False)}</h2>
           <p>{tr("لا نكتفي بقلب القوائم من اليسار إلى اليمين. كل تطبيق يضبط الاتجاه والتقويم والبحث والأسهم بالطريقة التي يتوقعها الكاتب العربي.", "We do not just mirror menus. Each app handles direction, Hijri dates, connectors, and search the way Arabic work actually flows.", False)}</p>
           <ul class="feat-list">
             <li>{tr("اتجاه مستقل لكل فقرة في «نصوص» لتجمع العربية والإنجليزية في صفحة واحدة.", "Independent paragraph direction in Nosos for bilingual pages.")}</li>
@@ -1945,15 +2031,16 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
     </section>"""
 
     bareed3d = ARTWORK_3D["bareed"]
-    bareed_srcset = ", ".join(f"img/{s['file']} {s['w']}w" for s in bareed3d["sizes"])
-    preload = f'<link rel="preload" as="image" href="img/{bareed3d["sizes"][1]["file"]}" imagesrcset="{bareed_srcset}" imagesizes="(max-width: 760px) 32vw, 220px" />'
+    bareed_srcset = ", ".join(f"{ctx.prefix}img/{s['file']} {s['w']}w" for s in bareed3d["sizes"])
+    preload = f'<link rel="preload" as="image" href="{ctx.prefix}img/{bareed3d["sizes"][1]["file"]}" imagesrcset="{bareed_srcset}" imagesizes="(max-width: 760px) 32vw, 220px" />'
     return wrap_html(
         ctx, "page-home",
-        "مكتب — ستة تطبيقات مكتبية للعربية والإنجليزية",
-        "Maktab — Six desktop office apps in Arabic and English",
-        "مكتب من مختبرات حمزة: ستة تطبيقات مكتبية لسطح المكتب بالعربية والإنجليزية — نصوص، جداول، شرائح، رسوم، وثائق، وبريد.",
-        "Six desktop office apps by Hamza Labs in Arabic and English: Nosos, Jadawel, Shara2e7, Rosoom, Wathaeq, and Bareed.",
-        "maktab", main_html, og_image="og-maktab.png", preload_html=preload,
+        "مكتب — حزمة مكتبية عربية مجانية لأنظمة Windows وmacOS وLinux",
+        "Maktab — Free Arabic and English office suite for desktop",
+        "ستة تطبيقات مكتبية مجانية ومفتوحة المصدر بالعربية والإنجليزية: مستندات وجداول وعروض ومخططات وPDF وبريد. تعمل على Windows وmacOS وLinux.",
+        "Six free, open-source office apps in Arabic and English: documents, spreadsheets, slides, diagrams, PDF, and mail. For Windows, macOS, and Linux.",
+        "maktab", main_html, preload_html=preload,
+        graph=[seo.organization(), seo.website(lang), seo.questions(main_html)],
     )
 
 
@@ -1963,8 +2050,8 @@ def render_home_html(dl: dict, preview: bool = False) -> str:
 WEB_SHOT_SLOTS = ("web-launcher", "web-nosos", "web-jadawel", "web-shara2e7", "web-presenter", "web-rosoom", "web-wathaeq")
 
 
-def render_web_html(preview: bool = False) -> str:
-    ctx = RouteCtx("web", prefix="" if preview else "../", preview=preview)
+def render_web_html(lang: str = "ar", preview: bool = False) -> str:
+    ctx = suite_ctx("web", lang, preview)
     tr = ctx.tr
     main_html = f"""
     <section class="hero">
@@ -1980,16 +2067,17 @@ def render_web_html(preview: bool = False) -> str:
     </section>"""
     return wrap_html(
         ctx, "page-web",
-        "مكتب على الويب (قيد التطوير، غير متاح بعد) — مكتب",
-        "Maktab on the web (In development, not open yet) — Maktab",
-        "مكتب على الويب قيد التطوير وغير متاح بعد.",
-        "Maktab on the web is in development and not open yet.",
+        "مكتب على الويب (قيد التطوير، غير متاح بعد)",
+        "Maktab on the web (in development, not open yet)",
+        "نسخة «مكتب» لتحرير المستندات والجداول والعروض في المتصفح قيد التطوير وغير متاحة بعد. تطبيقات سطح المكتب الستة متاحة للتنزيل الآن.",
+        "A version of Maktab for documents, spreadsheets, and slides in the browser is in development and not open yet. The six desktop apps are ready to download.",
         "maktab", main_html,
+        graph=[suite_crumbs(ctx, "مكتب على الويب", "Maktab on the web")],
     )
 
 
-def render_downloads_html(dl: dict, preview: bool = False) -> str:
-    ctx = RouteCtx("downloads", prefix="" if preview else "../", preview=preview)
+def render_downloads_html(dl: dict, lang: str = "ar", preview: bool = False) -> str:
+    ctx = suite_ctx("downloads", lang, preview)
     tr = ctx.tr
     rows = []
     for a in APPS_META:
@@ -2053,7 +2141,7 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
         </div>
 
         <div class="os-bar">
-          <div class="os-tabs" role="tablist" aria-label="اختر نظام التشغيل" data-aria-ar="اختر نظام التشغيل" data-aria-en="Choose operating system">
+          <div class="os-tabs" role="tablist" {ctx.aria("اختر نظام التشغيل", "Choose operating system")}>
             <button type="button" class="os-tab" role="tab" aria-selected="true" data-os="windows"><bdi dir="ltr">Windows (x64)</bdi></button>
             <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="macos"><bdi dir="ltr">macOS (arm64)</bdi></button>
             <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="linux"><bdi dir="ltr">Linux (x64)</bdi></button>
@@ -2117,16 +2205,20 @@ def render_downloads_html(dl: dict, preview: bool = False) -> str:
 
     return wrap_html(
         ctx, "page-downloads",
-        "التنزيل — تطبيقات مكتب لسطح المكتب",
-        "Downloads — Maktab desktop apps",
-        "تنزيل جميع تطبيقات مكتب على Windows وmacOS وLinux مع الأحجام والإصدارات وبصمات SHA-256.",
-        "Download Maktab apps for Windows, macOS, and Linux with exact sizes, versions, and SHA-256 checksums.",
+        "تنزيل مكتب مجانًا لأنظمة Windows وmacOS وLinux",
+        "Download Maktab free for Windows, macOS, and Linux",
+        "نزّل نصوص وجداول وشرائح ورسوم ووثائق وبريد، أو مثبّتًا واحدًا لها كلها. روابط مباشرة مع حجم كل ملف وإصداره وبصمة SHA-256.",
+        "Download Nosos, Jadawel, Shara2e7, Rosoom, Wathaeq, and Bareed, or one installer for all six. Direct links with the size, version, and SHA-256 of each file.",
         "maktab", main_html,
+        graph=[
+            suite_crumbs(ctx, "التنزيل", "Downloads"),
+            *(seo.application(a, lang, dl["apps"][a["key"]], a[lang + "_line"]) for a in APPS_META),
+        ],
     )
 
 
-def render_help_html(preview: bool = False) -> str:
-    ctx = RouteCtx("help", prefix="" if preview else "../", preview=preview)
+def render_help_html(lang: str = "ar", preview: bool = False) -> str:
+    ctx = suite_ctx("help", lang, preview)
     tr = ctx.tr
     shortcut_groups = []
     for cfg in APP_PAGES:
@@ -2206,7 +2298,7 @@ def render_help_html(preview: bool = False) -> str:
           </details>
           <details class="faq-item">
             <summary>{tr("كيف أبلّغ عن مشكلة أو أراجع الشفرة المصدرية؟", "How do I report an issue or read the source?", False)}</summary>
-            <div class="faq-body">{tr("مستودعات التطبيقات متاحة على ", "The repositories are on ", False)}<a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><bdi dir="ltr">github.com/Hamza-Labs-Core</bdi></a>{tr("، وللمزيد حول «بريد» راجع ", ", and full Bareed details live at ", False)}<a href="https://bareed.hamzalabs.dev/" data-bareed-site rel="noopener noreferrer"><bdi dir="ltr">bareed.hamzalabs.dev</bdi></a>.</div>
+            <div class="faq-body">{tr("مستودعات التطبيقات متاحة على ", "The repositories are on ", False)}<a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><bdi dir="ltr">github.com/Hamza-Labs-Core</bdi></a>{tr("، وللمزيد حول «بريد» راجع ", ", and full Bareed details live at ", False)}<a href="{ctx.bareed_href}" data-bareed-site rel="noopener noreferrer"><bdi dir="ltr">bareed.hamzalabs.dev</bdi></a>.</div>
           </details>
         </div>
       </div>
@@ -2224,11 +2316,12 @@ def render_help_html(preview: bool = False) -> str:
 
     return wrap_html(
         ctx, "page-help",
-        "المساعدة والاختصارات — مكتب",
-        "Help & Shortcuts — Maktab",
-        "الأسئلة الشائعة واختصارات لوحة المفاتيح لجميع تطبيقات مكتب الستة.",
-        "Common questions and keyboard shortcuts across all six Maktab apps.",
+        "المساعدة واختصارات لوحة المفاتيح — مكتب",
+        "Help and keyboard shortcuts — Maktab",
+        "أدلة استخدام تطبيقات مكتب الستة، وإجابات عن العمل دون اتصال وصيغ الملفات واللغة والتثبيت، واختصارات لوحة المفاتيح.",
+        "User guides for the six Maktab apps, answers about offline use, file formats, language, and installing, and every app’s keyboard shortcuts.",
         "maktab", main_html,
+        graph=[suite_crumbs(ctx, "المساعدة", "Help"), seo.questions(main_html)],
     )
 
 
@@ -2286,6 +2379,8 @@ def write_files(directory: Path, files: dict[str, Path | str | bytes], check: bo
             if dest.suffix not in (".webp", ".png", ".svg"):
                 actual = actual.replace(b"\r\n", b"\n")
                 content = content.replace(b"\r\n", b"\n")
+            if dest.name == "sitemap.xml":  # publish.py adds the dates.
+                actual = re.sub(rb"<lastmod>.*?</lastmod>", b"", actual)
             if actual != content:
                 raise SystemExit(f"Stale {dest}. Run python scripts/site/apps.py")
         else:
@@ -2302,15 +2397,17 @@ def build(check: bool = False) -> None:
     bareed_cfg = next(c for c in APP_PAGES if c["slug"] == "bareed")
 
     # 1. Main suite site: website/ (maktab.hamzalabs.dev)
-    suite_files: dict[str, Path | str] = {
-        "index.html": render_home_html(dl),
-        "web/index.html": render_web_html(),
-        "downloads/index.html": render_downloads_html(dl),
-        "help/index.html": render_help_html(),
-        "bareed/index.html": render_app_page_html(bareed_cfg, dl, RouteCtx("bareed", prefix="../")),
-        "site.css": site_css,
-        "site.js": site_js_str,
-    }
+    suite_files: dict[str, Path | str] = {"site.css": site_css, "site.js": site_js_str}
+    for lang, top in (("ar", ""), ("en", "en/")):
+        suite_files |= {
+            f"{top}index.html": render_home_html(dl, lang),
+            f"{top}web/index.html": render_web_html(lang),
+            f"{top}downloads/index.html": render_downloads_html(dl, lang),
+            f"{top}help/index.html": render_help_html(lang),
+            f"{top}bareed/index.html": render_app_page_html(bareed_cfg, dl, suite_ctx("bareed", lang)),
+            f"{top}404.html": render_missing_html(lang),
+        }
+    suite_files |= seo.site_files("maktab", suite_files)
     for svg in IMG_SRC.glob("*.svg"):
         suite_files[f"img/{svg.name}"] = svg
     for webp in IMG_SRC.glob("*.webp"):
@@ -2359,6 +2456,7 @@ def build(check: bool = False) -> None:
                     f2 = IMG_SRC / f"{shot}-{lang}-{mode}@2x.webp"
                     if f2.is_file():
                         files[f"img/{f2.name}"] = f2
+        files |= seo.site_files(slug, files)
         write_files(SITES_DIR / slug, files, check, only=GENERATED)
 
     write_files(SITES_DIR / "bareed", bareed_guide_files(dl) if guides.published("bareed") else {}, check)
@@ -2389,7 +2487,7 @@ def bareed_guide_files(dl: dict, preview: bool = False) -> dict[str, Path | str 
     }
     for svg in IMG_SRC.glob("*.svg"):
         files[f"{assets}img/{svg.name}"] = svg
-    return files
+    return files | seo.site_files("bareed", files)
 
 
 def build_preview(out_dir: Path) -> None:
