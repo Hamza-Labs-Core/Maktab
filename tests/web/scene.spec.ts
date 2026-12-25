@@ -67,9 +67,9 @@ function largeDrawio(): Buffer {
 }
 
 /** Four boxes with the same words, regular and bold, in Latin and in Arabic. */
-function boldDrawio(): Buffer {
+function boldDrawio(color = ""): Buffer {
   const box = (i: number, text: string, bold: number) =>
-    `<mxCell id="b${i}" value="${text}" style="rounded=0;html=1;fontSize=32;fontStyle=${bold};fillColor=#EEF2FF;" vertex="1" parent="1"><mxGeometry x="${40 + (i % 2) * 320}" y="${40 + Math.floor(i / 2) * 140}" width="280" height="100" as="geometry"/></mxCell>`;
+    `<mxCell id="b${i}" value="${text}" style="rounded=0;html=1;fontSize=32;fontStyle=${bold};fillColor=#EEF2FF;${color && `fontColor=${color};`}" vertex="1" parent="1"><mxGeometry x="${40 + (i % 2) * 320}" y="${40 + Math.floor(i / 2) * 140}" width="280" height="100" as="geometry"/></mxCell>`;
   const boxes = ["Contract", "عقد الموافقة"].flatMap((text, i) => [box(2 * i, text, 0), box(2 * i + 1, text, 1)]);
   return Buffer.from(`<mxfile><diagram id="p" name="p"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${boxes.join("")}</root></mxGraphModel></diagram></mxfile>`, "utf8");
 }
@@ -928,6 +928,45 @@ for (const engine of [chromium, firefox, webkit]) {
     });
     await page.locator('#rosoomEditor[data-rosoom-nodes="4"]').waitFor();
     await boldHasMoreInk(page, SCENE.list, SCENE.box);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a diagram opened over another shows nothing of the old one, and never its page without the text", async t => {
+    const { page, errors } = await openPorts(t);
+    // What is on the canvas in each frame of the screen, from when the new shapes are listed.
+    await page.evaluate(() => {
+      const canvas = () => document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      const old = canvas().toDataURL();
+      const state = Object.assign(window as unknown as { __seen: Array<"old" | "empty" | number> }, { __seen: [] });
+      const look = () => {
+        requestAnimationFrame(look);
+        if (!document.querySelector('#rosoomEditor[data-rosoom-nodes="4"]') || state.__seen.length >= 600) return;
+        const c = canvas();
+        const { data } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+        let [solid, letters] = [0, 0];
+        for (let p = 0; p < data.length; p += 4) {
+          if (data[p + 3]! > 0) solid += 1;
+          if (data[p + 3]! > 200 && data[p]! > 150 && data[p + 1]! < 90 && data[p + 2]! < 90) letters += 1;
+        }
+        state.__seen.push(solid === 0 ? "empty" : c.toDataURL() === old ? "old" : letters);
+      };
+      look();
+    });
+    await page.locator("#fileInput").setInputFiles({
+      name: "bold.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: boldDrawio("#D00000"),
+    });
+    // Nobody touches the page, and the text comes by itself.
+    await page.waitForFunction(() => {
+      const last = (window as unknown as { __seen: Array<string | number> }).__seen.slice(-20);
+      return last.length === 20 && last.every(seen => seen === last[0] && typeof seen === "number");
+    });
+    const seen = await page.evaluate(() => (window as unknown as { __seen: Array<"old" | "empty" | number> }).__seen);
+    const all = seen.at(-1) as number;
+    const told = `${seen.filter(s => s === "empty").length} empty of ${seen.length}, then ${[...new Set(seen)].join(", ")}`;
+    console.log(`${name}: the canvas after the new shapes were listed: ${told}`);
+    assert.ok(all > 200, "the text is drawn: " + told);
+    assert.ok(!seen.includes("old"), told);
+    assert.ok(seen.every(s => typeof s !== "number" || s > all * 0.9), told);
     assert.deepEqual(errors, []);
   });
 
