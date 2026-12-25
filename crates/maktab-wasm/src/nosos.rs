@@ -78,6 +78,8 @@ struct Open {
     /// The file as it was opened, returned by an export until something changes.
     original: Vec<u8>,
     editable: bool,
+    /// Why the document is only read, when its author or a signature is the reason.
+    held: Option<PatchStatus>,
     /// The look chosen for the run that is being typed, as the desktop app keeps it.
     /// The engine joins typed text to one undo step only while its look stays the
     /// same, and typed text gets more of a look than was asked for, such as its author.
@@ -566,6 +568,19 @@ impl Open {
                     .map_err(error_code)?;
                 (block, 1, Some(block))
             }
+            DocEdit::Erase { block, start, end } => {
+                let text = self.paragraph(block as usize)?;
+                if start >= end || !stop(&text, start) || !stop(&text, end) {
+                    return Err(WebErrorCode::Conflict);
+                }
+                let block = block as usize;
+                let range = DocRange::new(
+                    DocPos::new(block, start as usize),
+                    DocPos::new(block, end as usize),
+                );
+                self.session.delete_words(range).map_err(error_code)?;
+                (block, 1, Some(block))
+            }
             DocEdit::Undo => {
                 if !self.session.undo() {
                     // Nothing to take back. The operation is refused, not recorded.
@@ -787,9 +802,21 @@ impl NososAdapter {
             return Err(WebErrorCode::Limit);
         }
         let session = EditSession::open(bytes).map_err(error_code)?;
-        // Edit only what can be written back whole: no truncated import, no floating
-        // picture, and nothing the writer would have to drop, such as tracked changes.
+        // The rules of the desktop app. Word's "Restrict editing" lets a file be read, or
+        // only filled in or commented, which is not offered here. An edit would take a
+        // signature away, and that is not done without asking.
+        let held = if session.document().editing_restricted() {
+            Some(PatchStatus::Restricted)
+        } else if session.document().is_signed() {
+            Some(PatchStatus::Signed)
+        } else {
+            None
+        };
+        // Edit only a file that was read whole and that the writer takes as it is. What
+        // the page only shows, such as tracked changes, notes and floating pictures, is
+        // kept by the writer. It can still refuse an edited file, and `export` says so.
         let editable = format == LocalFormat::Docx
+            && held.is_none()
             && session.ensure_editable().is_ok()
             && nosos_core::write::write_docx(session.document()).is_ok();
         let open = Open {
@@ -797,6 +824,7 @@ impl NososAdapter {
             session,
             original: bytes.to_vec(),
             editable,
+            held,
             typing: None,
             layout: RefCell::new(None),
             rasters: RefCell::new(Vec::new()),
@@ -858,6 +886,7 @@ impl EngineSession for NososAdapter {
             session,
             original: Vec::new(),
             editable,
+            held: None,
             typing: None,
             layout: RefCell::new(None),
             rasters: RefCell::new(Vec::new()),
@@ -1098,7 +1127,10 @@ impl EngineSession for NososAdapter {
         // Content that is missing comes first. A document that is only read says so
         // for every window of it, also one that stops before the last block: the two
         // are different facts, and a window is not missing content.
-        let status = if clipped || doc.truncated {
+        // A reason to only read comes before all of it: it holds for the whole document.
+        let status = if let Some(held) = open.held {
+            held
+        } else if clipped || doc.truncated {
             PatchStatus::Partial
         } else if !open.editable {
             PatchStatus::ReadOnly
