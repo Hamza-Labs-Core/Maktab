@@ -9,6 +9,21 @@
 
 Click an empty place to clear the selection.
 
+## Find a shape or a connector
+
+1. Press <kbd>Ctrl+F</kbd>. With nothing selected, the **Find** button is in the inspector too.
+2. Write what you remember of the label or the [data](04-change-properties.md#data), such as `Sara` or `rack 4`. Rosoom looks for all the words on every page and shows this page first. Capital letters make no difference.
+3. Go through the results with <kbd>↑</kbd> and <kbd>↓</kbd>, and press <kbd>Enter</kbd> or click one. Rosoom goes to its page and selects it.
+
+Press <kbd>Ctrl+F</kbd> again to go on with the same words, or <kbd>Esc</kbd> to close the search.
+
+- Hidden shapes are not found.
+- The list shows at most 200 results. Write one more word to find the rest.
+- A shape on a locked layer is found, but not selected. Unlock the layer first.
+- A locked shape in a group or a table selects that group or table.
+
+In a [view-only drawing](11-fix-problems.md#a-file-opens-view-only), such as a Visio drawing, <kbd>Ctrl+F</kbd> or **Find** on the toolbar searches the text on the pages, not the data. A box marks the result until you press <kbd>Esc</kbd>.
+
 ## Move a selection
 
 Drag one of the selected shapes. All of them move together. Hold <kbd>Alt</kbd> while you drag to make a copy.

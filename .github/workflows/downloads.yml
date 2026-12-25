@@ -7,6 +7,7 @@ on:
       - sites/**
       - scripts/site/**
       - .github/workflows/downloads.yml
+      - .github/workflows/website.yml
   schedule:
     - cron: '23 */6 * * *'
   workflow_dispatch:
@@ -25,6 +26,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pillow
+      - name: Test how the sites follow the releases
+        run: python -B scripts/site/test_publish.py
       - name: Read the latest published releases and their guides
         if: github.event_name != 'pull_request'
         env:

@@ -560,3 +560,9 @@
     break-inside: avoid;
   }
 }
+
+/* The place of a link to a heading that had another name. */
+.guide-moved {
+  display: block;
+  scroll-margin-top: 92px;
+}

@@ -16,22 +16,44 @@ The first row stays in place. Sorting moves whole rows, with every column of eac
 
 Jadawel does not sort rows that hold merged cells, array formulas, results of a [formula that fills more than one cell](03-enter-and-edit.md#formulas-that-fill-more-than-one-cell) or hidden rows. It also does not sort a sheet with comments or hyperlinks, or rows of which only some have a formatting rule. Give the rule all the rows first.
 
-### Show only some values
+### Show only some rows
 
-The dialog lists the values of the column. The ticked values stay visible.
+Choose what to look for at the top of the dialog, and then **Apply**. Rows that do not match are hidden, not deleted. Go to another column with **Previous column** or **Next column** and filter that one too: then only rows that match both stay.
 
-- Click a value to tick or untick it.
-- Choose **Select all** or **Select none**.
-- A column with many values has more than one page. Choose **Previous page** or **Next page**.
-- Choose **Apply**.
+- **Values** lists what the column holds. Tick what should stay. Dates are in years, months and days: click the arrow of a year to open it, or tick the whole year.
+- **Condition** compares each cell with what you type: is, is not, greater or less than, contains, begins with, ends with. Choose **And** or **Or** for a second condition. A condition that is empty stands for blank cells. In a text, `*` stands for any characters and `?` for one.
+- **Top** shows the largest or smallest numbers, by number or by percent, or those above or below the average.
+- **Date** shows a period such as last month or this year, or one month or quarter of any year. Weeks begin on Sunday.
+- **Color** shows the rows in which a cell or its text has a color. The colors of tables and formatting rules count too.
+
+For example, to see only orders over 1,000 from last month, choose **Condition**, **is greater than** and `1000` for the amounts, and **Apply**. Open the dialog again on the dates, and choose **Date**, **Last month** and **Apply**.
 
 The toolbar button stays highlighted while a filter is on. To end the filter, open the dialog and choose **Clear filter**.
 
-With the keyboard: use the arrow keys to move through the values, <kbd>Space</kbd> to tick or untick, and <kbd>Enter</kbd> to apply.
+### Search the values
+
+Type in the field above the list. The search does not tell apart letters with and without Arabic marks, or the forms of alef: `احمد` also finds `أحمد`. Months are found by their names. What is found is ticked, and **Apply** shows only that.
+
+### Bring a filter up to date
+
+After an edit, a hidden row appears if it now matches the filter. A visible row that no longer matches stays until you choose **Reapply** in the dialog, or run **Reapply filter** from the command field. Inserting or deleting rows or columns also looks at all rows again. With a heavy filter, such as one over very many rows or long texts, a hidden row may stay hidden until you choose **Reapply**.
+
+Filters by the largest or smallest numbers, by the average, or by a period such as **Last month** keep the limits they had when you applied them. Choose **Reapply** to use the current numbers and date.
+
+### Copy the rows that match
+
+When one filter is not enough, write the conditions in cells and copy the rows that match them:
+
+1. In empty cells, type the title of a column, just as it is in the list, and the condition under it, such as `>1000`, `<>Cairo` or `Cairo`. A text alone finds what begins with it. Conditions in one row must all be true. Of several rows, one is enough.
+2. Click a cell of the list and run **Copy matching rows** from the command field, or choose **Copy rows** in the dialog.
+3. Type the cells with the conditions, and the cell for the copy. It needs empty cells beside the list, on the same sheet.
+4. Tick **Copy repeated rows only once** if you want each row once. Choose **Copy**.
+
+The copy has the values and formats of the rows, not their formulas. Rows that a filter hides are not copied.
 
 ### A filter made in Excel
 
-If the sheet already has an Excel filter rule that Jadawel cannot edit, the dialog says: “This sheet uses an Excel filter rule. Hidden rows stay as saved until you clear the filter.” It offers **Clear filter** and **Cancel** only.
+Jadawel opens the filters of Excel and saves its own so that Excel shows the same ones. A filter by icon, or by hours and minutes, stays in the file but cannot be changed. Then the dialog says: “This sheet uses an Excel filter rule. Hidden rows stay as saved until you clear the filter.” It offers **Clear filter** and **Cancel** only.
 
 ## Format cells as a table
 
@@ -131,9 +153,68 @@ With the keyboard: <kbd>Tab</kbd> moves through the pane. In the list, use the a
 
 A pie chart takes one column of numbers, and none of them may be negative.
 
-- A new chart takes up to 12 columns of numbers and up to 4,096 rows.
+- A new chart takes up to 12 columns of numbers and up to 4,096 rows. You can give it more cells later: up to 64 series of 32,000 values. See **Change a chart** below.
 - The chart changes when you change the numbers it reads.
-- You cannot move, resize, edit or delete a chart. If it is not what you want, press <kbd>Ctrl+Z</kbd> right after you insert it.
 - Save as XLSX to keep the chart in the file. See [Open and save](02-open-and-save.md).
 
 If the selection does not fit, the dialog says: “Select headings, labels and numeric values for the chart.”
+
+## Move, resize, copy or delete a chart
+
+Click a chart to select it. It gets an outline with handles.
+
+- Drag the chart to move it.
+- Drag an edge or a corner to resize it. <kbd>Esc</kbd> while you drag puts it back.
+- Copy, cut and paste it with <kbd>Ctrl+C</kbd>, <kbd>Ctrl+X</kbd> and <kbd>Ctrl+V</kbd>. <kbd>Ctrl+D</kbd> makes a copy right beside it.
+- Press <kbd>Delete</kbd> to delete it. <kbd>Ctrl+Z</kbd> brings it back.
+
+A copied chart can be pasted on any sheet of the same window, and the copy shows the same cells. Another program gets the names and numbers of the chart. If you insert, delete or move cells after you copied it, copy it again.
+
+With the keyboard, run **Next chart** from the command field. A screen reader says the type and the title of the chart. The arrow keys move it, and <kbd>Shift</kbd> with an arrow key resizes it. With <kbd>Ctrl</kbd> too, the steps are smaller. <kbd>Tab</kbd> goes to the next chart, and <kbd>Esc</kbd> back to the cells.
+
+## Change a chart
+
+Double-click a chart, or select it and press <kbd>Enter</kbd>. You can also run **Change chart** from the command field. The settings open in the side pane:
+
+| Setting | What it does |
+| --- | --- |
+| **Type** | Column, line, area or pie |
+| **Title** | The text above the chart. Leave it empty for no title |
+| **Legend** | Where the names of the series are, or none |
+| **Show values on the chart** | Writes the number at every point. A pie chart shows percentages |
+| **Data range** | The cells of the chart, with names in the first row and column. **Use the selected cells** fills it in |
+| **Series** | Add, delete, reorder and color the lines, columns or areas, and choose the cells of their names and values |
+| **Horizontal axis** and **Vertical axis** | Show or hide an axis and its grid lines, give it a title, and set the smallest and largest value and the step |
+| **Start from the right** | Puts the first category on the right, as in a new chart on a right-to-left sheet |
+| **Number format** | How the numbers of the axis look. The last choice writes Arabic digits |
+
+What you type is in the chart when you press <kbd>Enter</kbd> or leave the field. If Jadawel does not know whether the comma in a number like `1,500` separates thousands, it asks you to write the number without it.
+
+The name of a series is a text or a cell. For a cell, start with an equal sign: `=B1`.
+
+### Good to know
+
+- Jadawel changes only the settings that you change. Others that the file has, such as trend lines or rounded corners, stay in it, even if Jadawel does not draw them. When you change the type of a chart, the colors and the values at the points stay, and so do the width and dashes of lines in line and area charts. Settings that the new type does not have go away, and so do shadows and other effects of the series. In a line or area chart, the colors of single points go away, too.
+- In a chart of another type, such as a doughnut or points, you can change the title and the legend, but not the data or the type. The same is true of a chart with two types in one, and of a pivot chart.
+- A chart that two sheets of a file share can be moved, but not changed. Copy it, and change the copy.
+
+## Pictures
+
+Jadawel shows the pictures of a workbook where the file puts them, over the cells or in a cell. They keep their size, and they are cropped, turned, mirrored and faded as the file says. PNG, JPEG, GIF, BMP, WebP, SVG, EMF and WMF pictures are shown. They are printed too.
+
+- To go to the pictures of the sheet one after another, run **Next picture** from the command field. Jadawel selects the cell where the picture begins and says what it shows.
+- A picture in a cell is shown whole, as large as the cell allows. Make the row or the column larger to see more of it. The cell can be copied, moved and sorted like others. What you type there takes the place of the picture.
+- For a picture in a cell, the formula field shows the word “Picture” and its description.
+- A large picture can take a moment to appear. You can go on working.
+
+You cannot insert, move, resize or edit pictures. The file you save keeps the original ones.
+
+Some pictures have a frame in their place, with their name:
+
+- an EMF or WMF drawing with something that Jadawel cannot draw, such as a color gradient or a pattern of lines
+- a damaged picture, one with more than 64 million pixels, or one whose file is larger than 32 MB
+- a picture that is too much for the workbook: all pictures and charts together can take 64 MB in the file, and 128 MB when they are unpacked. The charts of all sheets are read before the first picture.
+- on paper, some of the drawings, when a print has very many large SVG, EMF or WMF drawings. The print window then says that something is missing.
+- a picture that is not in the file but only linked. Jadawel does not fetch it.
+
+An animated GIF shows its first picture. An SVG drawing with text shows the picture that Excel keeps beside it. Borders, shadows and crops to a shape are not shown, and neither are pictures in a group. A formula that brings a picture from another cell shows `#VALUE!`.

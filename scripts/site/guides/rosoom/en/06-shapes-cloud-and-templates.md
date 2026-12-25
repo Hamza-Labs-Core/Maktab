@@ -4,7 +4,9 @@
 
 1. Choose **All shapes** in the library pane.
 2. Type in **Search shapes**. Search works in English and Arabic.
-3. Click a shape to add it to the active layer, or drag it onto the canvas.
+3. Click a shape to add it to the active layer, or drag it to its place on the canvas. See [Draw and connect](03-draw-and-connect.md#add-a-shape).
+
+On a touch screen, hold the shape briefly or move your finger sideways to drag it. A stroke up or down scrolls the list. Cloud icons work the same way.
 
 The shapes are in groups, such as **General**, **Arrows**, **Basic**, **Flowchart**, **Callouts** and **UML**. They are the shapes of draw.io and open there unchanged. Type the name of a group to see its shapes.
 
@@ -14,7 +16,7 @@ With the keyboard, use <kbd>↑</kbd> and <kbd>↓</kbd> in the search field and
 
 A table shows an entity of a database: a name, and a row for each field with its key, its name and its type. Tables from draw.io work the same way, and draw.io can edit the tables you save.
 
-To add one, choose **All shapes**, search for **Table** and click it.
+To add one, choose **All shapes**, search for **Table** and click it or drag it onto the canvas.
 
 - Click the table to select it, click again for the row under the pointer, and once more for the cell. <kbd>Esc</kbd> goes back one step.
 - Double-click a cell to write in it, or select the cell and type. <kbd>Enter</kbd> finishes. <kbd>Tab</kbd> finishes and goes to the next cell.
@@ -32,7 +34,7 @@ With the keyboard, press <kbd>Enter</kbd> to go into a selected table and into i
 
 A pool shows who does what: each lane belongs to a person or a department and holds their steps. Pools from draw.io work the same way, and draw.io can edit the pools you save.
 
-To add one, choose **All shapes**, search for **lanes**, and click **Horizontal lanes** or **Vertical lanes**. It starts with three lanes.
+To add one, choose **All shapes**, search for **lanes**, and click **Horizontal lanes** or **Vertical lanes**, or drag it onto the canvas. It starts with three lanes.
 
 - Drag a shape onto a lane. The lane that takes it is marked, and from then on the shape moves with it. Drag the shape off the pool to take it out.
 - Click the pool to select it, and click again for the lane under the pointer. <kbd>Esc</kbd> goes back to the pool. Change the names under **Label** in the inspector.
@@ -51,7 +53,7 @@ The keys are under [Keyboard shortcuts](09-keyboard-shortcuts.md#in-a-pool).
 
 1. Choose **Cloud** in the library pane.
 2. Type in **Search cloud icons**, or choose a provider: **Kubernetes**, **AWS**, **Azure**, **Google Cloud**, **Microsoft**, **Oracle**, **Cisco** or **Other**.
-3. Click an icon to place it on the active layer.
+3. Click an icon to place it on the active layer, or drag it to its place on the canvas.
 
 To get a provider's official icon set, choose **Get the official … set**. A window shows the provider's terms.
 

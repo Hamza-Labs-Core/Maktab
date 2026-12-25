@@ -170,15 +170,15 @@
 
     <section class="section section-band" id="by-os">
       <div class="container">
-        <div class="setup-banner" id="setup-banner" hidden>
+        <div class="setup-banner" id="setup-banner">
           <div>
-            <h2><span class="ar">مثبّت واحد للتطبيقات الستة</span><span class="en">One installer for all six apps</span></h2>
+            <h2><span class="ar">مثبّت واحد للتطبيقات الستة</span><span class="en">One installer for all six apps</span> <span class="version-pill"><bdi dir="ltr">v0.9.42</bdi></span></h2>
             <p class="suite-dl-note"><span class="ar">اختر ما تريده من التطبيقات الستة. يثبّت غير الموجود منها ويحدّث المثبّت لديك.</span><span class="en">Pick any of the six apps. It installs the ones you don’t have and updates the ones you do.</span></p>
           </div>
           <div class="setup-links">
-            <a class="btn btn-primary" data-setup="windows" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest"><span class="ar">تنزيل لنظام <bdi dir="ltr">Windows</bdi></span><span class="en">Download for Windows</span></a>
-            <a class="btn btn-secondary" data-setup="macos" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest"><span class="ar">تنزيل لنظام <bdi dir="ltr">macOS</bdi></span><span class="en">Download for macOS</span></a>
-            <a class="btn btn-secondary" data-setup="linux" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/latest"><span class="ar">تنزيل لنظام <bdi dir="ltr">Linux</bdi></span><span class="en">Download for Linux</span></a>
+            <a class="btn btn-primary btn-dl" data-setup="windows" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-windows-x64.exe"><span class="ar"><span class="btn-label">تنزيل لنظام <bdi dir="ltr">Windows</bdi></span> <span class="btn-size">(22.2 ميجابايت)</span></span><span class="en"><span class="btn-label">Download for Windows</span> <span class="btn-size">(22.2 MB)</span></span></a>
+            <a class="btn btn-secondary btn-dl" data-setup="macos" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-macos-arm64.zip"><span class="ar"><span class="btn-label">تنزيل لنظام <bdi dir="ltr">macOS</bdi></span> <span class="btn-size">(10.6 ميجابايت)</span></span><span class="en"><span class="btn-label">Download for macOS</span> <span class="btn-size">(10.6 MB)</span></span></a>
+            <a class="btn btn-secondary btn-dl" data-setup="linux" href="https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-linux-x64.tar.gz"><span class="ar"><span class="btn-label">تنزيل لنظام <bdi dir="ltr">Linux</bdi></span> <span class="btn-size">(14.3 ميجابايت)</span></span><span class="en"><span class="btn-label">Download for Linux</span> <span class="btn-size">(14.3 MB)</span></span></a>
           </div>
           <p class="suite-dl-note setup-how" data-setup-how="macos" hidden><span class="ar">لأجهزة <bdi dir="ltr">Mac</bdi> بمعالج <bdi dir="ltr">Apple silicon</bdi>. هذه النسخة غير موثّقة لدى <bdi dir="ltr">Apple</bdi>، فإذا منع النظام فتحها، فافتح إعدادات النظام ثم «الخصوصية والأمن» واختر «فتح على أي حال».</span><span class="en">For Macs with Apple silicon. This version is not notarized by Apple. If macOS blocks it, open System Settings, then Privacy & Security, and choose Open Anyway.</span></p>
           <p class="suite-dl-note setup-how" data-setup-how="linux" hidden><span class="ar">لأنظمة <bdi dir="ltr">Linux x64</bdi>. فك ضغط الملف، ثم شغّل <bdi dir="ltr">MaktabSetup-linux-x64</bdi> بحسابك المعتاد دون <bdi dir="ltr">sudo</bdi>.</span><span class="en">For Linux x64. Extract the file, then run MaktabSetup-linux-x64 from your own account, without sudo.</span></p>
@@ -190,7 +190,7 @@
             <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="macos"><bdi dir="ltr">macOS (arm64)</bdi></button>
             <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="linux"><bdi dir="ltr">Linux (x64)</bdi></button>
           </div>
-          <span class="suite-dl-note" id="setup-note"><span class="ar">لكل تطبيق ملف تثبيت مستقل.</span><span class="en">Each app has its own installer.</span></span>
+          <span class="suite-dl-note"><span class="ar">لكل تطبيق ملف تثبيت مستقل.</span><span class="en">Each app has its own installer.</span></span>
         </div>
 
         <div class="dl-grid" id="dl-grid"></div>
@@ -222,11 +222,11 @@
                   <span><span class="ar">نصوص</span><span class="en">Nosos</span></span>
                 </a>
               </td>
-              <td class="mono"><bdi dir="ltr">v0.1.60</bdi></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.60/NososSetup-0.1.60-windows-x64.exe"><bdi dir="ltr">.exe · 50.1 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.60/Nosos-0.1.60-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 28.3 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.60/Nosos-0.1.60-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 32.4 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.60/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
+              <td class="mono"><bdi dir="ltr">v0.1.64</bdi></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.64/NososSetup-0.1.64-windows-x64.exe"><bdi dir="ltr">.exe · 50.5 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.64/Nosos-0.1.64-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 28.8 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.64/Nosos-0.1.64-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 32.9 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.64/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
             </tr><tr>
               <td>
                 <a href="https://jadawel.hamzalabs.dev/ar/" data-app-site="jadawel" style="display:inline-flex;align-items:center;gap:8px;">
@@ -234,11 +234,11 @@
                   <span><span class="ar">جداول</span><span class="en">Jadawel</span></span>
                 </a>
               </td>
-              <td class="mono"><bdi dir="ltr">v0.1.74</bdi></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.74/JadawelSetup-0.1.74-windows-x64.exe"><bdi dir="ltr">.exe · 50.1 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.74/Jadawel-0.1.74-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 26.2 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.74/Jadawel-0.1.74-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 30.8 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.74/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
+              <td class="mono"><bdi dir="ltr">v0.1.85</bdi></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.85/JadawelSetup-0.1.85-windows-x64.exe"><bdi dir="ltr">.exe · 52.5 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.85/Jadawel-0.1.85-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 28.6 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.85/Jadawel-0.1.85-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 33.2 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.85/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
             </tr><tr>
               <td>
                 <a href="https://shara2e7.hamzalabs.dev/ar/" data-app-site="shara2e7" style="display:inline-flex;align-items:center;gap:8px;">
@@ -246,11 +246,11 @@
                   <span><span class="ar">شرائح</span><span class="en">Shara2e7</span></span>
                 </a>
               </td>
-              <td class="mono"><bdi dir="ltr">v0.1.58</bdi></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.58/Shara2e7Setup-0.1.58-windows-x64.exe"><bdi dir="ltr">.exe · 51.0 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.58/Shara2e7-0.1.58-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 29.1 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.58/Shara2e7-0.1.58-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 33.1 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.58/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
+              <td class="mono"><bdi dir="ltr">v0.1.62</bdi></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.62/Shara2e7Setup-0.1.62-windows-x64.exe"><bdi dir="ltr">.exe · 51.5 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.62/Shara2e7-0.1.62-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 29.6 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.62/Shara2e7-0.1.62-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 33.7 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.62/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
             </tr><tr>
               <td>
                 <a href="https://rosoom.hamzalabs.dev/ar/" data-app-site="rosoom" style="display:inline-flex;align-items:center;gap:8px;">
@@ -258,11 +258,11 @@
                   <span><span class="ar">رسوم</span><span class="en">Rosoom</span></span>
                 </a>
               </td>
-              <td class="mono"><bdi dir="ltr">v0.1.71</bdi></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.71/RosoomSetup-0.1.71-windows-x64.exe"><bdi dir="ltr">.exe · 48.4 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.71/Rosoom-0.1.71-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 26.7 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.71/Rosoom-0.1.71-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 31.1 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.71/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
+              <td class="mono"><bdi dir="ltr">v0.1.79</bdi></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.79/RosoomSetup-0.1.79-windows-x64.exe"><bdi dir="ltr">.exe · 49.4 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.79/Rosoom-0.1.79-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 27.5 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.79/Rosoom-0.1.79-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 32.0 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.79/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
             </tr><tr>
               <td>
                 <a href="https://wathaeq.hamzalabs.dev/ar/" data-app-site="wathaeq" style="display:inline-flex;align-items:center;gap:8px;">
@@ -270,11 +270,11 @@
                   <span><span class="ar">وثائق</span><span class="en">Wathaeq</span></span>
                 </a>
               </td>
-              <td class="mono"><bdi dir="ltr">v0.1.54</bdi></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.54/WathaeqSetup-0.1.54-windows-x64.exe"><bdi dir="ltr">.exe · 44.9 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.54/Wathaeq-0.1.54-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 22.0 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.54/Wathaeq-0.1.54-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 27.0 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.54/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
+              <td class="mono"><bdi dir="ltr">v0.1.60</bdi></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.60/WathaeqSetup-0.1.60-windows-x64.exe"><bdi dir="ltr">.exe · 46.2 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.60/Wathaeq-0.1.60-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 23.4 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.60/Wathaeq-0.1.60-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 28.5 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.60/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
             </tr><tr>
               <td>
                 <a href="../bareed/" data-app-site="bareed" style="display:inline-flex;align-items:center;gap:8px;">
@@ -282,11 +282,11 @@
                   <span><span class="ar">بريد</span><span class="en">Bareed</span></span>
                 </a>
               </td>
-              <td class="mono"><bdi dir="ltr">v0.6.74</bdi></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.74/BareedSetup-0.6.74-windows-x64.exe"><bdi dir="ltr">.exe · 62.2 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.74/BareedSetup-0.6.74-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 49.7 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.74/BareedSetup-0.6.74-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 59.4 MB</bdi></a></td>
-              <td><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.74/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
+              <td class="mono"><bdi dir="ltr">v0.6.85</bdi></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.85/BareedSetup-0.6.85-windows-x64.exe"><bdi dir="ltr">.exe · 62.7 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.85/BareedSetup-0.6.85-macos-arm64.tar.gz"><bdi dir="ltr">.tar.gz · 50.1 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.85/BareedSetup-0.6.85-linux-x64.tar.gz"><bdi dir="ltr">.tar.gz · 59.7 MB</bdi></a></td>
+              <td><a href="https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.85/SHA256SUMS.txt" rel="noopener noreferrer"><bdi dir="ltr">SHA256SUMS.txt</bdi></a></td>
             </tr></tbody>
           </table>
         </div>
@@ -297,13 +297,13 @@
       <div class="container">
         <div class="section-head">
           <span class="section-kicker"><span class="ar">التحقق من التنزيل</span><span class="en">Verify downloads</span></span>
-          <h2><span class="ar">التحقق من بصمة <bdi dir="ltr">SHA-256</bdi> قبل التثبيت</span><span class="en">Check SHA-256 checksums before installing</span></h2>
+          <h2><span class="ar">التحقق من بصمة <bdi class="keep" dir="ltr"><bdi dir="ltr">SHA-256</bdi></bdi> قبل التثبيت</span><span class="en">Check SHA-256 checksums before installing</span></h2>
           <p><span class="ar">نزّل ملف <bdi dir="ltr">SHA256SUMS.txt</bdi> المرافق للتطبيق وقارن البصمة بالملف الذي نزّلته.</span><span class="en">Download the app's SHA256SUMS.txt file and compare the hash against the package you downloaded.</span></p>
         </div>
         <div class="cards-3">
           <article class="info-card">
             <h3><bdi dir="ltr">Windows (PowerShell)</bdi></h3>
-            <pre class="code-block">Get-FileHash .\NososSetup-0.1.60-windows-x64.exe -Algorithm SHA256</pre>
+            <pre class="code-block">Get-FileHash .\NososSetup-0.1.64-windows-x64.exe -Algorithm SHA256</pre>
           </article>
           <article class="info-card">
             <h3><bdi dir="ltr">macOS (Terminal)</bdi></h3>
@@ -314,6 +314,29 @@
             <pre class="code-block">sha256sum -c SHA256SUMS.txt --ignore-missing</pre>
           </article>
         </div>
+        <h3 class="sum-head"><span class="ar">بصمات <bdi dir="ltr">SHA-256</bdi> لكل ملف</span><span class="en">SHA-256 of every file</span></h3>
+        <div class="faq-list"><details class="faq-item">
+            <summary><span class="ar">مثبّت «مكتب»</span><span class="en">Maktab Setup</span> <bdi dir="ltr">v0.9.42</bdi></summary>
+            <div class="faq-body"><dl class="sum-list"><dt><bdi dir="ltr">MaktabSetup-windows-x64.exe</bdi></dt><dd><bdi class="mono" dir="ltr">bd7e6d791621184481a7bcbaf12c7970cb0c9e4a5bd7e29a5886c53a8a3d094b</bdi></dd><dt><bdi dir="ltr">MaktabSetup-macos-arm64.zip</bdi></dt><dd><bdi class="mono" dir="ltr">6e3f7befbaa86b22ba55453d3b5cb8f747458ac1a66a5075f4ddb717e3ceafdc</bdi></dd><dt><bdi dir="ltr">MaktabSetup-linux-x64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">b323d014e8cf75d45dbb5258c861b85008c0cbb858555e49d49b13da3a95eed4</bdi></dd></dl></div>
+          </details><details class="faq-item">
+            <summary><span class="ar">نصوص</span><span class="en">Nosos</span> <bdi dir="ltr">v0.1.64</bdi></summary>
+            <div class="faq-body"><dl class="sum-list"><dt><bdi dir="ltr">NososSetup-0.1.64-windows-x64.exe</bdi></dt><dd><bdi class="mono" dir="ltr">80555e8ac7ba3508ed952c218e2d3596c1406a8f304dd2690f88fcb0e54543e1</bdi></dd><dt><bdi dir="ltr">Nosos-0.1.64-macos-arm64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">d8db4c1c70b3f40edf784e5b3cd90ba2413ae79f879c7664520901e80d90710a</bdi></dd><dt><bdi dir="ltr">Nosos-0.1.64-linux-x64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">a5cc877dd355dd999877b3a7a50ee9b4ff7dac19731e3a77ef8fe52fd2f80324</bdi></dd></dl></div>
+          </details><details class="faq-item">
+            <summary><span class="ar">جداول</span><span class="en">Jadawel</span> <bdi dir="ltr">v0.1.85</bdi></summary>
+            <div class="faq-body"><dl class="sum-list"><dt><bdi dir="ltr">JadawelSetup-0.1.85-windows-x64.exe</bdi></dt><dd><bdi class="mono" dir="ltr">45585b70bc71abace62858d0d04a4f653f78b98a6acfcb945b5f93e3ff34f40f</bdi></dd><dt><bdi dir="ltr">Jadawel-0.1.85-macos-arm64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">6f5dd6d461373c89a677511c32e680516a13f13a390943bf66d564f2b21679a8</bdi></dd><dt><bdi dir="ltr">Jadawel-0.1.85-linux-x64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">575d8d64c87fd94a8255d0b4ac877ba48c3245907f610fb2a8e6e34dc2015865</bdi></dd></dl></div>
+          </details><details class="faq-item">
+            <summary><span class="ar">شرائح</span><span class="en">Shara2e7</span> <bdi dir="ltr">v0.1.62</bdi></summary>
+            <div class="faq-body"><dl class="sum-list"><dt><bdi dir="ltr">Shara2e7Setup-0.1.62-windows-x64.exe</bdi></dt><dd><bdi class="mono" dir="ltr">93957c4eb4bac5632e0b07d04ae2e18b090c08f23388a0636d44afce034dec64</bdi></dd><dt><bdi dir="ltr">Shara2e7-0.1.62-macos-arm64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">6e324f71a8ed4025dba275fbdbdb9fb1232b017db870358bf42ce520c217fbf0</bdi></dd><dt><bdi dir="ltr">Shara2e7-0.1.62-linux-x64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">3a1527d95db66514d9385d119555b413321aad77bc92fff4aff9ade155e6a485</bdi></dd></dl></div>
+          </details><details class="faq-item">
+            <summary><span class="ar">رسوم</span><span class="en">Rosoom</span> <bdi dir="ltr">v0.1.79</bdi></summary>
+            <div class="faq-body"><dl class="sum-list"><dt><bdi dir="ltr">RosoomSetup-0.1.79-windows-x64.exe</bdi></dt><dd><bdi class="mono" dir="ltr">8ded5f27566f5b739530f10dfcca9485d43a911e60707b7e80e32a6941cc3354</bdi></dd><dt><bdi dir="ltr">Rosoom-0.1.79-macos-arm64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">dbdd42972acfdbb3c8b77c0496bcaafd135645c2bc8430a52a7b23400c374010</bdi></dd><dt><bdi dir="ltr">Rosoom-0.1.79-linux-x64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">877e206e0aacd07ad10dc204ccafa75f3bbd08a39dd6bf54c4464cebf293e914</bdi></dd></dl></div>
+          </details><details class="faq-item">
+            <summary><span class="ar">وثائق</span><span class="en">Wathaeq</span> <bdi dir="ltr">v0.1.60</bdi></summary>
+            <div class="faq-body"><dl class="sum-list"><dt><bdi dir="ltr">WathaeqSetup-0.1.60-windows-x64.exe</bdi></dt><dd><bdi class="mono" dir="ltr">6f693f0798a32245fa0f977fe698b6c423882fafd0d13330a3528dd03cb36e9e</bdi></dd><dt><bdi dir="ltr">Wathaeq-0.1.60-macos-arm64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">209404fce4e2581952a1d0c7a0a68259145b9fef1174ba68dfb73d63ae3c08d9</bdi></dd><dt><bdi dir="ltr">Wathaeq-0.1.60-linux-x64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">37e966109d508f84383595ffd99b4c28d110da967b6fa49a08317649073f797d</bdi></dd></dl></div>
+          </details><details class="faq-item">
+            <summary><span class="ar">بريد</span><span class="en">Bareed</span> <bdi dir="ltr">v0.6.85</bdi></summary>
+            <div class="faq-body"><dl class="sum-list"><dt><bdi dir="ltr">BareedSetup-0.6.85-windows-x64.exe</bdi></dt><dd><bdi class="mono" dir="ltr">c2761614c56650530c07387f6484ee9bcbee26c2b3795322e75e0b03c6fac14a</bdi></dd><dt><bdi dir="ltr">BareedSetup-0.6.85-macos-arm64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">cb43452c5dfaabdcb25a5f17b5c815b9ba4b3cacc45999eec1814b6977d7bc40</bdi></dd><dt><bdi dir="ltr">BareedSetup-0.6.85-linux-x64.tar.gz</bdi></dt><dd><bdi class="mono" dir="ltr">61a5df66d1a128049aa5338faa79acad73c53b9ef2cda0d7f56eac57ad899cc1</bdi></dd></dl></div>
+          </details></div>
       </div>
     </section>
   </main>

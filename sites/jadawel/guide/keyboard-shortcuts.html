@@ -187,7 +187,7 @@
       </div>
       <div class="guide-main">
         <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="enter-and-edit">Enter and edit data</a></li><li><a href="format-cells">Format cells</a></li><li><a href="sheets-rows-and-columns">Sheets, rows and columns</a></li><li><a href="sort-filter-and-charts">Sort, filter, tables and charts</a></li><li><a href="find-and-copy">Find, replace, copy and paste</a></li><li><a href="settings-and-themes">Settings, panes and zoom</a></li><li><a href="keyboard-shortcuts" aria-current="page">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol></details>
-        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#anywhere-in-the-window">Anywhere in the window</a></li><li class="toc-2"><a href="#in-the-grid">In the grid</a></li><li class="toc-2"><a href="#while-you-edit-a-cell">While you edit a cell</a></li><li class="toc-2"><a href="#in-the-find-box">In the find box</a></li><li class="toc-2"><a href="#in-the-sort-and-filter-dialog">In the sort and filter dialog</a></li><li class="toc-2"><a href="#in-a-dialog">In a dialog</a></li></ul></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#anywhere-in-the-window">Anywhere in the window</a></li><li class="toc-2"><a href="#in-the-grid">In the grid</a></li><li class="toc-2"><a href="#when-a-chart-is-selected">When a chart is selected</a></li><li class="toc-2"><a href="#while-you-edit-a-cell">While you edit a cell</a></li><li class="toc-2"><a href="#in-the-find-box">In the find box</a></li><li class="toc-2"><a href="#in-the-list-of-a-cell">In the list of a cell</a></li><li class="toc-2"><a href="#in-the-sort-and-filter-dialog">In the sort and filter dialog</a></li><li class="toc-2"><a href="#in-a-dialog">In a dialog</a></li></ul></details>
         <article class="guide-article">
           <p class="guide-crumb"><a href="./">Jadawel guide</a></p>
 <h1 id="keyboard-shortcuts">Keyboard shortcuts</h1>
@@ -207,6 +207,8 @@
 <tr><td><kbd>Ctrl+H</kbd></td><td>Find and replace</td></tr>
 <tr><td><kbd>Ctrl+Shift+L</kbd></td><td>Sort and filter</td></tr>
 <tr><td><kbd>Alt+F1</kbd></td><td>Insert chart</td></tr>
+<tr><td><kbd>Alt+=</kbd> (<kbd>Option+=</kbd> on a Mac)</td><td>AutoSum</td></tr>
+<tr><td><kbd>Shift+F3</kbd></td><td>Insert function, when the find box is closed</td></tr>
 <tr><td><kbd>Ctrl+T</kbd> or <kbd>Ctrl+L</kbd></td><td>Format as table, or change the table</td></tr>
 <tr><td><kbd>Ctrl+B</kbd></td><td>Bold</td></tr>
 <tr><td><kbd>Ctrl+I</kbd></td><td>Italic</td></tr>
@@ -254,10 +256,25 @@
 <tr><td><kbd>Ctrl+0</kbd></td><td>Hide columns</td></tr>
 <tr><td>Menu key or <kbd>Shift+F10</kbd></td><td>Open the menu of the selected columns or rows</td></tr>
 <tr><td><kbd>F2</kbd></td><td>Edit the cell</td></tr>
+<tr><td><kbd>Alt+↓</kbd> (<kbd>Option+↓</kbd> on a Mac)</td><td>Open the list of the cell, if it has one</td></tr>
 <tr><td>Any character</td><td>Start typing in the cell</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>Cancel what you typed, or cancel a cut</td></tr>
 <tr><td><kbd>Ctrl</kbd> + mouse wheel</td><td>Zoom in or out</td></tr>
 </tbody></table></div>
+<h2 id="when-a-chart-is-selected">When a chart is selected <a class="guide-anchor" href="#when-a-chart-is-selected" aria-label="Link to this section: When a chart is selected">#</a></h2>
+<div class="guide-table" tabindex="0" role="region" aria-label="When a chart is selected"><table><thead><tr><th scope="col">Keys</th><th scope="col">What it does</th></tr></thead><tbody>
+<tr><td>Arrow keys</td><td>Move the chart</td></tr>
+<tr><td><kbd>Shift</kbd> + arrow keys</td><td>Make the chart larger or smaller</td></tr>
+<tr><td><kbd>Ctrl</kbd> with these keys</td><td>Smaller steps</td></tr>
+<tr><td><kbd>Tab</kbd>, <kbd>Shift+Tab</kbd></td><td>Go to the next or the previous chart</td></tr>
+<tr><td><kbd>Enter</kbd> or <kbd>F2</kbd></td><td>Change the chart</td></tr>
+<tr><td><kbd>Ctrl+C</kbd>, <kbd>Ctrl+X</kbd>, <kbd>Ctrl+V</kbd></td><td>Copy, cut and paste the chart</td></tr>
+<tr><td><kbd>Ctrl+D</kbd></td><td>Make a copy beside it</td></tr>
+<tr><td><kbd>Delete</kbd> or <kbd>Backspace</kbd></td><td>Delete the chart</td></tr>
+<tr><td><kbd>Ctrl+PageUp</kbd>, <kbd>Ctrl+PageDown</kbd></td><td>Go to the previous or the next sheet</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Go back to the cells</td></tr>
+</tbody></table></div>
+<p>Keys that change cells do nothing while a chart is selected.</p>
 <h2 id="while-you-edit-a-cell">While you edit a cell <a class="guide-anchor" href="#while-you-edit-a-cell" aria-label="Link to this section: While you edit a cell">#</a></h2>
 <div class="guide-table" tabindex="0" role="region" aria-label="While you edit a cell"><table><thead><tr><th scope="col">Keys</th><th scope="col">What it does</th></tr></thead><tbody>
 <tr><td><kbd>Enter</kbd></td><td>Keep the change and move down</td></tr>
@@ -267,6 +284,8 @@
 <tr><td><kbd>Shift</kbd> with an arrow, after you pick a cell</td><td>Pick more cells</td></tr>
 <tr><td><kbd>Ctrl</kbd> with an arrow, while you pick cells</td><td>Go to the edge of the filled cells</td></tr>
 <tr><td><kbd>Ctrl+Page Up</kbd>, <kbd>Ctrl+Page Down</kbd> in a formula</td><td>Pick cells on the sheet before or after</td></tr>
+<tr><td><kbd>Tab</kbd>, when there is a list at the formula</td><td>Take the first one, or the one you chose</td></tr>
+<tr><td><kbd>↑</kbd>, <kbd>↓</kbd>, when there is a list at the formula</td><td>Choose from the list. <kbd>Enter</kbd> takes it</td></tr>
 <tr><td><kbd>F2</kbd></td><td>Switch the arrow keys between the cells and the text</td></tr>
 </tbody></table></div>
 <p>When the arrow keys move through the text, which the status bar shows as <strong>Edit</strong>:</p>
@@ -286,12 +305,21 @@
 <tr><td><kbd>Esc</kbd></td><td>Close the find box</td></tr>
 <tr><td><kbd>Tab</kbd>, <kbd>Shift+Tab</kbd></td><td>Move between the box and its buttons</td></tr>
 </tbody></table></div>
+<h2 id="in-the-list-of-a-cell">In the list of a cell <a class="guide-anchor" href="#in-the-list-of-a-cell" aria-label="Link to this section: In the list of a cell">#</a></h2>
+<div class="guide-table" tabindex="0" role="region" aria-label="In the list of a cell"><table><thead><tr><th scope="col">Keys</th><th scope="col">What it does</th></tr></thead><tbody>
+<tr><td>Any character</td><td>Look for an item</td></tr>
+<tr><td><kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>PageUp</kbd>, <kbd>PageDown</kbd></td><td>Move through the items</td></tr>
+<tr><td><kbd>Enter</kbd> or <kbd>Tab</kbd></td><td>Put the item in the cell</td></tr>
+<tr><td><kbd>Esc</kbd> or <kbd>Alt+↑</kbd></td><td>Close the list</td></tr>
+</tbody></table></div>
 <h2 id="in-the-sort-and-filter-dialog">In the sort and filter dialog <a class="guide-anchor" href="#in-the-sort-and-filter-dialog" aria-label="Link to this section: In the sort and filter dialog">#</a></h2>
 <div class="guide-table" tabindex="0" role="region" aria-label="In the sort and filter dialog"><table><thead><tr><th scope="col">Keys</th><th scope="col">What it does</th></tr></thead><tbody>
-<tr><td>Arrow keys</td><td>Move through the values</td></tr>
+<tr><td><kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>PageUp</kbd>, <kbd>PageDown</kbd>, <kbd>Home</kbd>, <kbd>End</kbd></td><td>Move through a list</td></tr>
+<tr><td><kbd>→</kbd>, <kbd>←</kbd></td><td>Open or close a year or a month</td></tr>
 <tr><td><kbd>Space</kbd></td><td>Tick or untick a value</td></tr>
+<tr><td><kbd>Tab</kbd>, <kbd>Shift+Tab</kbd></td><td>Move between the list, the fields and the buttons</td></tr>
 <tr><td><kbd>Enter</kbd></td><td>Apply</td></tr>
-<tr><td><kbd>Esc</kbd></td><td>Cancel</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Close the list of conditions, or cancel</td></tr>
 </tbody></table></div>
 <h2 id="in-a-dialog">In a dialog <a class="guide-anchor" href="#in-a-dialog" aria-label="Link to this section: In a dialog">#</a></h2>
 <div class="guide-table" tabindex="0" role="region" aria-label="In a dialog"><table><thead><tr><th scope="col">Keys</th><th scope="col">What it does</th></tr></thead><tbody>
@@ -302,7 +330,7 @@
         </article>
         <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="settings-and-themes"><span>Previous</span><strong>Settings, panes and zoom</strong></a><a class="guide-next" rel="next" href="not-supported-yet"><span>Next</span><strong>Not supported yet</strong></a></nav>
       </div>
-      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#anywhere-in-the-window">Anywhere in the window</a></li><li class="toc-2"><a href="#in-the-grid">In the grid</a></li><li class="toc-2"><a href="#while-you-edit-a-cell">While you edit a cell</a></li><li class="toc-2"><a href="#in-the-find-box">In the find box</a></li><li class="toc-2"><a href="#in-the-sort-and-filter-dialog">In the sort and filter dialog</a></li><li class="toc-2"><a href="#in-a-dialog">In a dialog</a></li></ul></nav>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#anywhere-in-the-window">Anywhere in the window</a></li><li class="toc-2"><a href="#in-the-grid">In the grid</a></li><li class="toc-2"><a href="#when-a-chart-is-selected">When a chart is selected</a></li><li class="toc-2"><a href="#while-you-edit-a-cell">While you edit a cell</a></li><li class="toc-2"><a href="#in-the-find-box">In the find box</a></li><li class="toc-2"><a href="#in-the-list-of-a-cell">In the list of a cell</a></li><li class="toc-2"><a href="#in-the-sort-and-filter-dialog">In the sort and filter dialog</a></li><li class="toc-2"><a href="#in-a-dialog">In a dialog</a></li></ul></nav>
     </div>
   </main>
 

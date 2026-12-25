@@ -227,6 +227,15 @@ def slugify(heading: str) -> str:
 # A page keeps one address, also when an older release has it under another file name.
 SAME_PAGE = {"fixing-problems": "fix-problems"}
 
+# Links to a heading that has another name now, or is gone, still lead to its place:
+# (app, page) -> old address: the address now, or "" for the top of the page.
+MOVED = {
+    ("jadawel", "sort-filter-and-charts"): {
+        "show-only-some-values": "show-only-some-rows", "إظهار-بعض-القيم-فقط": "إظهار-بعض-الصفوف-فقط",
+    },
+    ("wathaeq", "not-supported-yet"): {"other": "", "أخرى": ""},
+}
+
 
 class Page:
     def __init__(self, name: str, source: str):
@@ -408,6 +417,7 @@ class Renderer:
                 self.heading, self.tables = text, 0
                 label = escape(TEXT[self.lang]["anchor"].format(text))
                 mark = f' <a class="guide-anchor" href="#{escape(anchor)}" aria-label="{label}">#</a>' if level > 1 else ""
+                out.append(self.moved(level, anchor))
                 out.append(f'<h{level} id="{escape(anchor)}">{self.inline(node[2])}{mark}</h{level}>')
             elif kind == "p":
                 m = INLINE.fullmatch(node[1])
@@ -436,7 +446,17 @@ class Renderer:
                 self.tables += 1
                 label = escape(self.heading + (f" ({self.tables})" if self.tables > 1 else ""))
                 out.append(f'<div class="guide-table" tabindex="0" role="region" aria-label="{label}"><table><thead><tr>{head}</tr></thead><tbody>\n{rows}</tbody></table></div>')
-        return "\n".join(out)
+        return "\n".join(x for x in out if x)
+
+    def moved(self, level: int, anchor: str) -> str:
+        """The old addresses of a heading. One that has no heading left is at the top."""
+        now = {a for _, a, _ in self.page.heads}
+        return "".join(
+            f'<span class="guide-moved" id="{escape(old)}"></span>'
+            for old, new in MOVED.get((self.guide.slug, self.page.slug), {}).items()
+            if old not in now and bool(re.search("[a-z]", old)) == (self.lang == "en")
+            and (new == anchor or level == 1 and new not in now)
+        )
 
     def body(self) -> str:
         return self.blocks(self.page.nodes, iter(self.page.heads))
@@ -530,6 +550,18 @@ def fetch(app: str, tree: str) -> dict[str, bytes]:
     return files
 
 
+def install(app: str, tree: str) -> None:
+    """Replace the copy of one guide. Nothing changes when the new one is broken."""
+    slug = app.lower()
+    files = fetch(app, tree)
+    Guide(slug, files)
+    shutil.rmtree(COPIES / slug, ignore_errors=True)
+    for path, data in files.items():
+        dest = COPIES / slug / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+
+
 def update(app: str, tag: str, old: dict | None, override: str | None) -> dict | None:
     """The record of one app after copying its guide, when it changed."""
     slug = app.lower()
@@ -544,19 +576,19 @@ def update(app: str, tag: str, old: dict | None, override: str | None) -> dict |
         commit = old["commit"]  # Other changes on main do not move the pin.
     if not old or old["tree"] != tree:
         try:
-            files = fetch(app, tree)
-            Guide(slug, files)
+            install(app, tree)
         except (GuideError, UnicodeDecodeError) as e:
             # One bad page must not hold back the download links or the other guides.
             print(f"::warning::{app} {ref}: keeping the previous guide. {e}")
             return old
-        shutil.rmtree(COPIES / slug, ignore_errors=True)
-        for path, data in files.items():
-            dest = COPIES / slug / path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
     print(app, ref, commit[:8])
     return {"ref": ref, "commit": commit, "tree": tree} | ({} if ref == tag else {"after": tag})
+
+
+def save_record(entries: dict[str, dict]) -> None:
+    RECORD.parent.mkdir(exist_ok=True)
+    RECORD.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8", newline="\n")
+    load.cache_clear()
 
 
 def refresh(overrides: dict[str, str]) -> None:
@@ -565,10 +597,7 @@ def refresh(overrides: dict[str, str]) -> None:
     old = record() if RECORD.exists() else {}
     with ThreadPoolExecutor(3) as pool:
         entries = dict(zip(APPS, pool.map(lambda app: update(app, tags[app], old.get(app.lower()), overrides.get(app)), APPS)))
-    entries = {app.lower(): entry for app, entry in entries.items() if entry}
-    RECORD.parent.mkdir(exist_ok=True)
-    RECORD.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8", newline="\n")
-    load.cache_clear()
+    save_record({app.lower(): entry for app, entry in entries.items() if entry})
 
 
 # --- Pages --------------------------------------------------------------------
