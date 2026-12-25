@@ -1,15 +1,17 @@
-use crate::{InitError, TelemetryConfig};
 use serde_json::{Map, Value};
 use tracing::{
     field::{Field, Visit},
-    span::{Attributes, Id},
-    Event,
+    span::Attributes,
+    Event, Metadata,
 };
-use tracing_subscriber::{layer::Context, Layer, Registry};
 use uuid::Uuid;
 
-#[cfg(not(target_arch = "wasm32"))]
-use tracing_appender::rolling::{RollingFileAppender, Rotation};
+/// Events of servers and native apps only: signing in, signatures, Drive, storage, uploads,
+/// sharing and search. Nothing in the browser sends them, so it does not have their codes.
+const HAS_SERVER_EVENTS: bool = cfg!(not(target_arch = "wasm32"));
+
+/// The span whose fields say to which request everything in it belongs.
+const REQUEST_SPAN: &str = "maktab.request";
 
 /// Never format arbitrary Debug/Display values, including the implicit message.
 /// Only typed correlation data and fixed diagnostic categories cross this boundary.
@@ -120,43 +122,6 @@ impl Visit for SafeFields {
             (field.name(), value),
             ("region", "me-ksa" | "eu" | "us" | "ae")
                 | ("environment", "production" | "stage" | "qa")
-                // S04-01 `auth.start`, `oidc.keys`, `auth.callback` and `session.end`.
-                | (
-                    "outcome",
-                    "started"
-                        | "rejected"
-                        | "established"
-                        | "accepted"
-                        | "refreshed"
-                        | "not_modified"
-                        | "unavailable"
-                        | "unknown_kid"
-                        | "rate_limited"
-                        | "denied"
-                        | "ambiguous"
-                        | "revoked"
-                        | "expired"
-                        | "rotated"
-                )
-                | (
-                    "reason",
-                    "invalid_transaction"
-                        | "invalid_issuer"
-                        | "invalid_claims"
-                        | "step_up"
-                        | "unavailable"
-                        | "logout"
-                        | "idle_timeout"
-                        | "absolute_timeout"
-                        | "binding_changed"
-                        | "membership_changed"
-                        | "privilege_change"
-                        | "org_change"
-                        | "upstream_inactive"
-                        | "upstream_logout"
-                        | "fixation"
-                )
-                | ("upstream", "revoked" | "failed" | "unsupported" | "none")
                 | ("service", "storage" | "backup" | "telemetry")
                 | (
                     "engine",
@@ -181,7 +146,11 @@ impl Visit for SafeFields {
                         | "recovered"
                         | "quarantined"
                         | "redirected_to_copy"
+                        // `present.state` and `pdf.open`, `pdf.save` and `pdf.organize`.
+                        | "rejected"
+                        | "denied"
                 )
+                | ("reason", "none")
                 | (
                     "code",
                     "bad_version"
@@ -201,7 +170,8 @@ impl Visit for SafeFields {
                 )
         ) || worker_code(field.name(), value, self.allow_manifest)
             || (self.allow_text && text_code(field.name(), value))
-            || sign_code(field.name(), value)
+            || (HAS_SERVER_EVENTS
+                && (auth_code(field.name(), value) || sign_code(field.name(), value)))
             || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
             || (self.allow_storage && storage_code(field.name(), value))
             || (self.allow_upload && upload_code(field.name(), value))
@@ -216,6 +186,47 @@ impl Visit for SafeFields {
             self.fields.insert(field.name().into(), value.into());
         }
     }
+}
+
+/// S04-01 sign-in events (`auth.start`, `oidc.keys`, `auth.callback` and `session.end`).
+fn auth_code(name: &str, value: &str) -> bool {
+    matches!(
+        (name, value),
+        (
+            "outcome",
+            "started"
+                | "rejected"
+                | "established"
+                | "accepted"
+                | "refreshed"
+                | "not_modified"
+                | "unavailable"
+                | "unknown_kid"
+                | "rate_limited"
+                | "denied"
+                | "ambiguous"
+                | "revoked"
+                | "expired"
+                | "rotated"
+        ) | (
+            "reason",
+            "invalid_transaction"
+                | "invalid_issuer"
+                | "invalid_claims"
+                | "step_up"
+                | "unavailable"
+                | "logout"
+                | "idle_timeout"
+                | "absolute_timeout"
+                | "binding_changed"
+                | "membership_changed"
+                | "privilege_change"
+                | "org_change"
+                | "upstream_inactive"
+                | "upstream_logout"
+                | "fixation"
+        ) | ("upstream", "revoked" | "failed" | "unsupported" | "none")
+    )
 }
 
 /// S01-02 worker events (`worker.start`, `pack.verify`, `render.frame`, `worker.trap`
@@ -500,44 +511,6 @@ fn collab_code(name: &str, value: &str) -> bool {
     }
 }
 
-pub(crate) struct JsonLayer {
-    #[cfg(not(target_arch = "wasm32"))]
-    file: std::sync::Mutex<RollingFileAppender>,
-}
-
-impl JsonLayer {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn new(config: TelemetryConfig) -> Result<Self, InitError> {
-        let file = RollingFileAppender::builder()
-            .rotation(Rotation::DAILY)
-            .filename_prefix("maktab")
-            .filename_suffix("json")
-            .build(config.log_dir)?;
-        Ok(Self {
-            file: std::sync::Mutex::new(file),
-        })
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn new(_: TelemetryConfig) -> Result<Self, InitError> {
-        Ok(Self {})
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn write(&self, line: &str) {
-        use std::io::Write;
-        let mut file = self.file.lock().unwrap_or_else(|err| err.into_inner());
-        if writeln!(file, "{line}").is_err() {
-            let _ = writeln!(std::io::stderr(), "maktab telemetry write failed");
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn write(&self, line: &str) {
-        web_sys::console::log_1(&line.into());
-    }
-}
-
 fn timestamp_ms() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -588,53 +561,47 @@ fn is_engine_internal_target(target: &str) -> bool {
         || target.starts_with("resvg::")
 }
 
-impl Layer<Registry> for JsonLayer {
-    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, Registry>) {
-        if is_engine_internal_target(attrs.metadata().target()) {
-            return;
-        }
-        let span_name = attrs.metadata().name();
-        let mut fields = SafeFields {
-            allow_drive_gateway: is_drive_gateway_event(span_name),
-            allow_collab: is_collab_event(span_name),
-            ..SafeFields::default()
-        };
-        attrs.record(&mut fields);
-        if let Some(span) = ctx.span(id) {
-            span.extensions_mut().insert(fields);
-        }
-    }
+/// Whether Maktab's log has lines of this span or event at all. Unnamed tracing events (e.g.
+/// default `"event /path/to/file.rs:line"` names) and engine-internal diagnostics from upstream
+/// PDF/render crates are dropped, so build paths and third-party tracing never enter it.
+pub(crate) fn is_wanted(meta: &Metadata<'_>) -> bool {
+    is_valid_event_name(meta.name()) && !is_engine_internal_target(meta.target())
+}
 
-    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, Registry>) {
-        let meta = event.metadata();
-        let event_name = meta.name();
-        // Drop unnamed tracing events (e.g. default `"event /path/to/file.rs:line"` names)
-        // and engine-internal diagnostics from upstream PDF/render crates so build paths
-        // and third-party tracing never enter Maktab's structured telemetry stream.
-        if !is_valid_event_name(event_name) || is_engine_internal_target(meta.target()) {
-            return;
-        }
-        let mut fields = SafeFields::default();
-        if let Some(scope) = ctx.event_scope(event) {
-            for span in scope.from_root() {
-                if span.name() != "maktab.request" {
-                    if let Some(parent) = span.extensions().get::<SafeFields>() {
-                        fields.fields.extend(parent.fields.clone());
-                    }
-                }
-            }
-        }
-        let allow_drive_gateway = is_drive_gateway_event(event_name);
-        let mut own = SafeFields {
-            fields: Map::new(),
-            allow_native: event_name.starts_with("native."),
-            allow_drive: allow_drive_gateway
+/// What a span adds to the events inside it.
+pub(crate) fn span_fields(attrs: &Attributes<'_>) -> Map<String, Value> {
+    let mut fields = SafeFields::default();
+    if !is_engine_internal_target(attrs.metadata().target()) {
+        let span_name = attrs.metadata().name();
+        fields.allow_drive_gateway = HAS_SERVER_EVENTS && is_drive_gateway_event(span_name);
+        fields.allow_collab = is_collab_event(span_name);
+        attrs.record(&mut fields);
+    }
+    fields.fields
+}
+
+/// The line of one event that [`is_wanted`]. `scope` has the names and the fields of the spans
+/// it is in, from the outermost one.
+pub(crate) fn event_line(event: &Event<'_>, scope: &[(&str, Map<String, Value>)]) -> String {
+    let meta = event.metadata();
+    let event_name = meta.name();
+    let mut fields = Map::new();
+    for (_, parent) in scope.iter().filter(|(name, _)| *name != REQUEST_SPAN) {
+        fields.extend(parent.clone());
+    }
+    let allow_drive_gateway = HAS_SERVER_EVENTS && is_drive_gateway_event(event_name);
+    let mut own = SafeFields {
+        fields: Map::new(),
+        allow_native: HAS_SERVER_EVENTS && event_name.starts_with("native."),
+        allow_drive: HAS_SERVER_EVENTS
+            && (allow_drive_gateway
                 || event_name.starts_with("drive.")
                 || matches!(
                     event_name,
                     "tree.move" | "quota.reserve" | "blob.finalize" | "trash.purge"
-                ),
-            allow_storage: matches!(
+                )),
+        allow_storage: HAS_SERVER_EVENTS
+            && matches!(
                 event_name,
                 "storage.authorize"
                     | "kms.unwrap"
@@ -643,7 +610,8 @@ impl Layer<Registry> for JsonLayer {
                     | "storage.blob"
                     | "rotation.commit"
             ),
-            allow_upload: matches!(
+        allow_upload: HAS_SERVER_EVENTS
+            && matches!(
                 event_name,
                 "upload.reserve"
                     | "upload.receive"
@@ -652,52 +620,45 @@ impl Layer<Registry> for JsonLayer {
                     | "quota.charge"
                     | "audit.checkpoint"
             ),
-            allow_manifest: event_name == "pack.verify",
-            allow_collab: is_collab_event(event_name),
-            allow_share: matches!(
+        allow_manifest: event_name == "pack.verify",
+        allow_collab: is_collab_event(event_name),
+        allow_share: HAS_SERVER_EVENTS
+            && matches!(
                 event_name,
                 "acl.resolve" | "invite.accept" | "link.redeem" | "gateway.check"
             ),
-            allow_drive_gateway,
-            allow_text: matches!(
-                event_name,
-                "nosos.open" | "nosos.layout" | "nosos.export" | "ime.commit" | "ime.conflict"
-            ),
-            allow_pdf: matches!(
-                event_name,
-                "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"
-            ),
-            allow_sheet: matches!(
-                event_name,
-                "grid.open" | "grid.paint" | "formula.recalc" | "clock.invalid" | "sheet.export"
-            ),
-            allow_search_templates: matches!(
+        allow_drive_gateway,
+        allow_text: matches!(
+            event_name,
+            "nosos.open" | "nosos.layout" | "nosos.export" | "ime.commit" | "ime.conflict"
+        ),
+        allow_pdf: matches!(
+            event_name,
+            "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"
+        ),
+        allow_sheet: matches!(
+            event_name,
+            "grid.open" | "grid.paint" | "formula.recalc" | "clock.invalid" | "sheet.export"
+        ),
+        allow_search_templates: HAS_SERVER_EVENTS
+            && matches!(
                 event_name,
                 "index.publish" | "search.authorize" | "search.rank" | "template.clone"
             ),
-            allow_scene: matches!(
-                event_name,
-                "scene.open" | "scene.commit" | "scene.partial" | "present.state" | "scene.export"
-            ),
-        };
-        event.record(&mut own);
-        fields.fields.extend(own.fields);
-        // The nearest enclosing `maktab.request` span is authoritative over outer spans,
-        // child spans, and event fields.
-        if let Some(scope) = ctx.event_scope(event) {
-            if let Some(request_span) = scope.into_iter().find(|s| s.name() == "maktab.request") {
-                if let Some(request_fields) = request_span.extensions().get::<SafeFields>() {
-                    fields.fields.extend(request_fields.fields.clone());
-                }
-            }
-        }
-        fields
-            .fields
-            .insert("timestamp_ms".into(), timestamp_ms().into());
-        fields
-            .fields
-            .insert("level".into(), meta.level().as_str().into());
-        fields.fields.insert("event".into(), event_name.into());
-        self.write(&Value::Object(fields.fields).to_string());
+        allow_scene: matches!(
+            event_name,
+            "scene.open" | "scene.commit" | "scene.partial" | "present.state" | "scene.export"
+        ),
+    };
+    event.record(&mut own);
+    fields.extend(own.fields);
+    // The nearest enclosing `maktab.request` span is authoritative over outer spans,
+    // child spans, and event fields.
+    if let Some((_, request)) = scope.iter().rev().find(|(name, _)| *name == REQUEST_SPAN) {
+        fields.extend(request.clone());
     }
+    fields.insert("timestamp_ms".into(), timestamp_ms().into());
+    fields.insert("level".into(), meta.level().as_str().into());
+    fields.insert("event".into(), event_name.into());
+    Value::Object(fields).to_string()
 }

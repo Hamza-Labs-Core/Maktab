@@ -17,7 +17,7 @@ use crate::rosoom_hold::{Hand, Moved};
 use crate::rosoom_line::LineParts;
 use crate::{rosoom_line, rosoom_look};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
-use maktab_protocol::web::line::{LineAsk, LineHold, LineMove, LineView, NEAR_PARTS};
+use maktab_protocol::web::line::{LineAct, LineAsk, LineHold, LineMove, LineView, NEAR_PARTS};
 use maktab_protocol::web::look::LookChange;
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -80,8 +80,8 @@ pub struct RosoomSession {
     look: Option<Look>,
     /// The selected connector as it is at this revision.
     line: Option<(u32, Arc<LineParts>)>,
-    /// What the last edit moved of a connector.
-    moved: Option<Moved>,
+    /// What the last edits moved of a connector.
+    moved: Moved,
     /// The label the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
     clock: fn() -> u64,
@@ -590,7 +590,7 @@ impl RosoomSession {
             saved_plain: HashSet::new(),
             look: None,
             line: None,
-            moved: None,
+            moved: Moved::default(),
             text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -723,7 +723,7 @@ impl RosoomSession {
         };
         Ok(line.and_then(|line| {
             let hand = Hand::new(session, &line, op.pixel);
-            let hold = Moved::held_by(self.moved.as_ref(), &line, op);
+            let hold = self.moved.held_by(&line, op)?;
             hand.edit(hold.0, hand.find(hold)?, &op.act)
         }))
     }
@@ -950,7 +950,13 @@ impl RosoomSession {
             _ => return Err(WebErrorCode::Unsupported),
         };
 
-        self.moved = held.map(|(line, (_, now))| Moved::new(line, now));
+        match held {
+            Some((line, (_, now))) => {
+                let is_there = line.act != LineAct::Remove;
+                self.moved.add(line, is_there.then_some(now));
+            }
+            None => self.moved.forget(),
+        }
         self.rev = self.rev.saturating_add(match &op.command {
             Command::SceneOp(op) => op.steps(),
             _ => 1,
@@ -1337,7 +1343,7 @@ impl EngineSession for RosoomSession {
         self.active_page = 0;
         self.rev = 0;
         self.line = None;
-        self.moved = None;
+        self.moved.forget();
         self.dirty = false;
         self.last_partial = false;
         self.too_large = false;
@@ -1417,7 +1423,7 @@ impl EngineSession for RosoomSession {
         self.active_page = 0;
         self.rev = 0;
         self.line = None;
-        self.moved = None;
+        self.moved.forget();
         self.dirty = false;
         self.last_partial = false;
         self.too_large = false;
@@ -1559,7 +1565,7 @@ impl EngineSession for RosoomSession {
         self.active_page = 0;
         self.rev = 0;
         self.line = None;
-        self.moved = None;
+        self.moved.forget();
         self.dirty = false;
         self.last_partial = false;
         self.too_large = false;
@@ -1650,7 +1656,7 @@ impl EngineSession for RosoomSession {
         let Some(RosoomDoc::Editable(session)) = &self.doc else {
             return Err(WebErrorCode::Permission);
         };
-        Ok(line.map(|line| Hand::new(session, &line, ask.pixel).view(ask, self.moved.as_ref())))
+        Ok(line.map(|line| Hand::new(session, &line, ask.pixel).view(ask, &self.moved)))
     }
 
     fn scene_hit_test(

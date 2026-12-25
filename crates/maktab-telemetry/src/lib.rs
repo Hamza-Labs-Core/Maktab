@@ -3,9 +3,12 @@ use maktab_protocol::{
     ActorId, DocumentId, HomeRegion, OperationId, RequestId, TenantId, WorkspaceId,
 };
 use tracing::Subscriber;
-use tracing_subscriber::layer::SubscriberExt;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod file;
 mod layer;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod page;
 mod secret;
 
 pub use secret::SecretString;
@@ -92,8 +95,16 @@ pub fn init_web_telemetry() -> Result<(), InitError> {
     init_telemetry(TelemetryConfig {})
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn subscriber(config: TelemetryConfig) -> Result<impl Subscriber + Send + Sync, InitError> {
-    Ok(tracing_subscriber::registry().with(layer::JsonLayer::new(config)?))
+    use tracing_subscriber::layer::SubscriberExt;
+    Ok(tracing_subscriber::registry().with(file::JsonLayer::new(config)?))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn subscriber(_: TelemetryConfig) -> Result<impl Subscriber + Send + Sync, InitError> {
+    let write = |line: &str| web_sys::console::log_1(&line.into());
+    Ok(page::PageSubscriber::new(write))
 }
 
 #[cfg(test)]

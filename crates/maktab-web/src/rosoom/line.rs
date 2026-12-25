@@ -61,10 +61,16 @@ impl RosoomEditorState {
         })
     }
 
-    /// The document tells about a connector. `is_last`: nothing else was asked since.
+    /// The document tells about a connector. `is_last`: nothing else was asked since. It says
+    /// where the focus is now, but it gives none: after a deletion the question that was asked
+    /// before it is still answered.
     pub fn on_line(&mut self, rev: u32, view: Option<Box<LineView>>, is_last: bool) {
         self.line.view = view.map(|view| (rev, view));
-        if is_last && self.line_rev().is_some() && self.gesture.is_none() {
+        if is_last
+            && self.line.focus.is_some()
+            && self.line_rev().is_some()
+            && self.gesture.is_none()
+        {
             let focus = self.line().and_then(|view| {
                 let mark = view.marks.get(view.focus? as usize)?;
                 Some(hold_of(mark))

@@ -753,6 +753,62 @@ fn keys_ahead_of_the_worker_move_the_part_they_are_on() {
     assert_eq!(focused(&shell), Some(BEND(1)));
 }
 
+/// Several edits have no answer yet, and the keys go back to a part that was moved before the
+/// last of them. A middle made into a bend stays that bend, and no third one is made.
+#[test]
+fn keys_that_come_back_to_a_part_still_move_that_part() {
+    let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
+    select_line(&mut shell);
+    let leg = shell.editor.line_marks()[mark_of(&shell, LEG(0)).unwrap()].at;
+    shell.hold = true;
+    for _ in 0..2 {
+        focus(&mut shell, LEG(0));
+        key(&mut shell, by(0.0, 10.0));
+        focus(&mut shell, BEND(0));
+        key(&mut shell, by(10.0, 0.0));
+    }
+    shell.let_go();
+    show_drag(&mut shell);
+    assert_eq!(done(&shell), (4, 4));
+    let now = bends(&shell);
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert!(is_near(now[0], at(leg.x(), leg.y() + 20.0)), "{now:?}");
+    assert!(is_near(now[1], at(140.0, 100.0)), "{now:?}");
+    assert_eq!(focused(&shell), Some(BEND(1)));
+    // What was called so before is no part of it any more once the page knows them all.
+    focus(&mut shell, BEND(0));
+    key(&mut shell, by(0.0, 10.0));
+    let now = bends(&shell);
+    assert!(is_near(now[0], at(leg.x(), leg.y() + 30.0)), "{now:?}");
+    assert!(is_near(now[1], at(140.0, 100.0)), "{now:?}");
+}
+
+/// A bend is taken out, and the page still shows it. What is sent for it then goes to no
+/// other bend.
+#[test]
+fn a_key_for_a_bend_that_is_gone_moves_no_other() {
+    let mut shell = open_shell(&one_line("html=1;", &[(90, 100), (120, 140)]));
+    select_line(&mut shell);
+    let was = bends(&shell);
+    assert_eq!(was.len(), 2);
+    shell.hold = true;
+    focus(&mut shell, BEND(0));
+    key(&mut shell, LineAct::Remove);
+    focus(&mut shell, BEND(0));
+    key(&mut shell, by(0.0, 10.0));
+    focus(&mut shell, BEND(1));
+    key(&mut shell, by(10.0, 0.0));
+    shell.let_go();
+    show_drag(&mut shell);
+    let now = bends(&shell);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert!(
+        is_near(now[0], at(was[1].x() + 10.0, was[1].y())),
+        "{now:?}"
+    );
+    assert_eq!(done(&shell).1, 2, "the key in between was no edit");
+}
+
 /// Undo moves the middle that has the focus along with the bend beside it. The focus stays.
 #[test]
 fn undo_leaves_the_focus_on_its_part() {

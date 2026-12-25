@@ -25,13 +25,15 @@ pub enum Held {
     Whole,
 }
 
-/// What the last edit moved: what the page still calls it, and what it is now.
-#[derive(Clone, Copy, Debug)]
+/// More parts than this are not moved before the page has an answer.
+const MOST_MOVED: usize = 64;
+
+/// What the edits of one connector moved since anything else was edited. The page can be some
+/// of them behind: what it still calls each part, and what that is now, if it is there.
+#[derive(Debug, Default)]
 pub struct Moved {
-    page: u32,
-    edge: u64,
-    was: LineHold,
-    now: LineHold,
+    line: (u32, u64),
+    parts: Vec<(LineHold, Option<LineHold>)>,
 }
 
 /// How a drag goes on: where the pointer is and what pulls at it.
@@ -309,7 +311,7 @@ impl<'a> Hand<'a> {
     }
 
     /// What the page holds, wherever it is now. An end is an end wherever it is. A part that
-    /// the last edit moved (`moved`) is the nearest one of the kind it became. Any other part
+    /// an edit moved meanwhile (`moved`) is the nearest one of the kind it became. Any other part
     /// that is not at its place got another number, or its place changed with a part beside it.
     pub fn find(&self, (hold, moved): (LineHold, bool)) -> Option<Held> {
         let part = match hold.handle {
@@ -596,18 +598,17 @@ impl<'a> Hand<'a> {
     }
 
     /// What is shown of it.
-    pub fn view(&self, ask: &LineAsk, moved: Option<&Moved>) -> LineView {
+    pub fn view(&self, ask: &LineAsk, moved: &Moved) -> LineView {
         let line = self.line;
-        let now = |hold| Moved::now(moved, line, hold);
         let drag = ask.drag.and_then(|op| Some((op, drag_of(&op.act)?)));
-        let held =
-            drag.and_then(|(op, drag)| Some((self.find(Moved::held_by(moved, line, &op))?, drag)));
+        let held = drag.and_then(|(op, drag)| Some((self.find(moved.held_by(line, &op)?)?, drag)));
         let used = match held {
             Some((held, _)) => Some(held),
             None => ask.focus.and_then(|focus| {
                 let start = Held::Handle(LineHandle::Start);
                 let gone = focus.handle.map(|_| start);
-                self.find(now(focus)).or(gone)
+                let now = moved.now(line, focus);
+                now.and_then(|now| self.find(now)).or(gone)
             }),
         };
         let used = used.and_then(|held| match held {
@@ -652,32 +653,50 @@ fn end_look(is_attached: bool) -> LineLook {
 }
 
 impl Moved {
-    pub fn new(op: &LineMove, now: LineHold) -> Self {
-        Self {
-            page: op.page,
-            edge: op.edge,
-            was: op.hold,
-            now,
-        }
+    pub fn forget(&mut self) {
+        *self = Self::default();
     }
 
-    /// `hold` as it is called now, and whether it is what the last edit moved. The page can
-    /// have it at a place on the way, where it was shown while it was dragged.
-    fn now(moved: Option<&Self>, line: &LineParts, hold: LineHold) -> (LineHold, bool) {
-        let last =
-            moved.filter(|m| (m.page, m.edge, m.was.handle) == (line.page, line.edge, hold.handle));
-        match last {
-            Some(last) if last.was == hold => (last.now, true),
-            last => (hold, last.is_some()),
+    /// `op` is done, and what it held is `now`. `None`: it is gone.
+    pub fn add(&mut self, op: &LineMove, now: Option<LineHold>) {
+        if self.line != (op.page, op.edge) {
+            self.forget();
+            self.line = (op.page, op.edge);
         }
+        self.parts.retain(|(was, _)| *was != op.hold);
+        if self.parts.len() == MOST_MOVED {
+            self.parts.remove(0);
+        }
+        self.parts.push((op.hold, now));
+    }
+
+    /// `hold` as it is called now, and whether an edit has moved it since the page was told.
+    /// The page can have it at a place on the way, where it was shown while it was dragged.
+    /// `None`: it was taken out.
+    fn now(&self, line: &LineParts, hold: LineHold) -> Option<(LineHold, bool)> {
+        // What is there under its name and at its place is what a page means that knows the
+        // line as it is, whatever had that name and place before.
+        let is_there = |(part, at): &(LinePart, ScenePoint)| {
+            hold.handle == Some(LineHandle::Part(*part)) && apart(*at, hold.at) < 0.01
+        };
+        if self.line != (line.page, line.edge) || line.grips.iter().any(is_there) {
+            return Some((hold, false));
+        }
+        let mut parts = self.parts.iter();
+        if let Some((_, now)) = parts.find(|(was, _)| *was == hold) {
+            return now.map(|now| (now, true));
+        }
+        let last = self.parts.last();
+        let is_moved = last.is_some_and(|(was, now)| was.handle == hold.handle && now.is_some());
+        Some((hold, is_moved))
     }
 
     /// What `op` holds. A pointer that comes down again takes what is there now, a key goes
-    /// on with what the key before it moved.
-    pub fn held_by(moved: Option<&Self>, line: &LineParts, op: &LineMove) -> (LineHold, bool) {
+    /// on with what the keys before it moved.
+    pub fn held_by(&self, line: &LineParts, op: &LineMove) -> Option<(LineHold, bool)> {
         match op.act {
-            LineAct::Drag { .. } if op.hold.handle.is_none() => (op.hold, false),
-            _ => Self::now(moved, line, op.hold),
+            LineAct::Drag { .. } if op.hold.handle.is_none() => Some((op.hold, false)),
+            _ => self.now(line, op.hold),
         }
     }
 }

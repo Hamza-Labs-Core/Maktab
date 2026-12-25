@@ -339,6 +339,25 @@ fn the_focus_goes_where_the_worker_says_and_a_key_names_what_it_had() {
     assert_eq!(state.line_key(down), None, "something is dragged");
 }
 
+/// After a deletion nothing has the focus. The answer to what was asked before it still names
+/// a handle, and that one does not get it.
+#[test]
+fn a_late_answer_after_a_deletion_gives_nothing_the_focus() {
+    let mut state = selected();
+    state.focus_line(1);
+    let op = state.line_key(LineAct::Remove).expect("an edit");
+    state.sent(op);
+    assert!(!state.holds_line_focus());
+    state.on_summary(diagram(2));
+    state.on_line(2, Some(Box::new(view(Some(2)))), true);
+    assert_eq!(state.line_focus(), None);
+    assert!(!state.holds_line_focus());
+    assert_eq!(state.line_key(LineAct::Remove), None);
+    // It can have the focus again.
+    state.focus_line(2);
+    assert_eq!(state.line_focus(), Some(2));
+}
+
 /// A handle that gets the focus is seen: the page goes along, and only then.
 #[test]
 fn the_page_moves_to_a_handle_that_is_out_of_sight() {

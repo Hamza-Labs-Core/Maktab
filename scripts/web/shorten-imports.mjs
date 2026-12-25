@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** The parts of a module: the kind of each, and what is in it. */
-function* sections(wasm) {
+export function* sections(wasm) {
   let at = 8;
   while (at < wasm.length) {
     const kind = wasm[at];
@@ -24,7 +24,7 @@ function* sections(wasm) {
 }
 
 /** A number of the module, and where it ends. */
-function leb(bytes, at) {
+export function leb(bytes, at) {
   let value = 0;
   for (let shift = 0; ; shift += 7) {
     const byte = bytes[at++];
@@ -33,7 +33,7 @@ function leb(bytes, at) {
   }
 }
 
-function toLeb(value) {
+export function toLeb(value) {
   const out = [];
   do {
     out.push((value & 127) | (value > 127 ? 128 : 0));
@@ -42,7 +42,7 @@ function toLeb(value) {
   return Buffer.from(out);
 }
 
-const sized = bytes => Buffer.concat([toLeb(bytes.length), bytes]);
+export const sized = bytes => Buffer.concat([toLeb(bytes.length), bytes]);
 
 /** Where the type of an import ends that starts at `at`, after its names. */
 function pastType(bytes, at) {
