@@ -673,7 +673,7 @@ fn worker_sources_respect_the_platform_guardrails() {
         root.join("src").join("rosoom.rs"),
         root.join("src").join("rosoom_fit.rs"),
     ];
-    let shara2e7_file = root.join("src").join("shara2e7.rs");
+    let shara2e7_dir = root.join("src").join("shara2e7");
     for (path, text) in &source_files {
         for needle in always_forbidden {
             if needle == "jadawel-core" && path.starts_with(&jadawel_dir) {
@@ -752,7 +752,7 @@ fn worker_sources_respect_the_platform_guardrails() {
                 );
             }
         }
-        if path != &shara2e7_file {
+        if !path.starts_with(&shara2e7_dir) {
             for engine_crate in [
                 "shara2e7-core",
                 "shara2e7_core",

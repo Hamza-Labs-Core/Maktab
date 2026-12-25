@@ -8,11 +8,13 @@
 //! exports supported changes via `write_pptx_bytes` while preserving original bytes on
 //! no-op exports.
 
+mod look;
+
 use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
-use crate::shara2e7_look::{format_shape, hash_look, look_of};
+use look::{format_shape, hash_look, look_of};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
