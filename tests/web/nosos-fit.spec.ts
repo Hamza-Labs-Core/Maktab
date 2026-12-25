@@ -511,6 +511,50 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(await press(3) > 0, "a double tap there");
   });
 
+  test(`${name} a double click with a hair of the wheel in between still selects a word`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    await openFile(page, "wheel.docx", docx(Array.from({ length: 200 }, (_, index) => paragraph(`Line${index} and words`)).join("")));
+    await rich(page, { rev: "0" });
+    await still(page);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    const scroll = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll"));
+    // On the first word of a line.
+    await page.mouse.move(canvas.x + 72 + 16, canvas.y + 200);
+    const press = async (clickCount: number) => {
+      await page.mouse.down({ clickCount });
+      await page.mouse.up({ clickCount });
+      await still(page);
+      const [start, end] = await selection(page);
+      return end - start;
+    };
+    /** Between two clicks of a double click the wheel turns. How far the page went, and what is selected. */
+    const between = async (by: number) => {
+      assert.equal(await press(1), 0, "one click selects nothing");
+      const was = await scroll();
+      await page.evaluate(() => {
+        const heard = window as unknown as { heard: boolean };
+        heard.heard = false;
+        window.addEventListener("wheel", () => { heard.heard = true; }, { once: true });
+      });
+      await page.mouse.wheel(0, by);
+      await page.waitForFunction(() => (window as unknown as { heard: boolean }).heard);
+      await still(page);
+      return [Math.abs(await scroll() - was), await press(2)] as const;
+    };
+    const [top, up] = await between(-300);
+    assert.equal(top, 0, "it is at the top already");
+    assert.ok(up > 0, "a word, at the top");
+    const [little, hair] = await between(1);
+    assert.ok(little < 4, `a hair: ${little}`);
+    assert.ok(hair > 0, "a word, after a hair of the wheel");
+    const [far, other] = await between(300);
+    assert.ok(far > 100, `the page went on: ${far}`);
+    assert.equal(other, 0, "other text is there now");
+  });
+
   test(`${name} a tap brings the caret also when the browser makes no press of the mouse of it`, async t => {
     const { page, finger, zoom, seen } = await phone(t, ["First", "Second", "Third"].map(text => paragraph(text)).join(""));
     const [x, y] = [seen.x + 60, seen.y + (72 + 8) * await zoom()];
