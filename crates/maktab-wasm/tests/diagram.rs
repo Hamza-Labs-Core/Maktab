@@ -13,9 +13,9 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::line::LineRoute;
 use maktab_protocol::web::look::{DiagramLook, Letters, LookChange};
 use maktab_protocol::web::scene::{
-    text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
-    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, SceneTrial, TextPlace,
-    TextSide, TextStand, TextStyle, TypeJoin, TypedText,
+    text_sum, DiagramNodeKind, DiagramSummary, PortRef, Redraw, Redrawn, SceneAngle, SceneDelta,
+    SceneOp, ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, SceneTrial,
+    TextPlace, TextSide, TextStand, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -2954,4 +2954,505 @@ fn the_last_place_of_a_drag_is_always_drawn_and_nothing_jumps_back() {
     let_go_of_it(&mut shell);
     assert_eq!(shell.sup.rev(), 3);
     assert!(*shell.screens.last().unwrap() == both);
+}
+
+/// The parts a resting diagram is put together from on a 4K and an 8K screen are one
+/// picture: where they meet, lines, arrows and letters go on without a step.
+#[test]
+fn the_parts_of_a_sharp_picture_meet_without_a_step() {
+    let mut h = open_to_edit(&wired_diagram());
+    let mut part = |view: Viewport| {
+        let request = SceneRequest::RenderTile {
+            page: 0,
+            view,
+            picture: 1,
+        };
+        match h.send(Request::Scene(request), None) {
+            (Reply::Frame(meta), Payload::Bytes(pixels)) => {
+                h.release(meta.lease);
+                assert!(!meta.partial);
+                assert_eq!(
+                    (meta.x, meta.y, meta.w, meta.h),
+                    (view.x, view.y, view.w, view.h)
+                );
+                pixels
+            }
+            (reply, _) => panic!("no picture: {reply:?}"),
+        }
+    };
+    let mut same = |parts: &[Viewport], whole: Viewport| {
+        let expected = part(whole);
+        let mut colors = 0;
+        let mut seen = 0;
+        for tile in parts {
+            let pixels = part(*tile);
+            let (left, right) = (
+                tile.x.max(whole.x),
+                (tile.x + tile.w as i32).min(whole.x + whole.w as i32),
+            );
+            let (top, bottom) = (
+                tile.y.max(whole.y),
+                (tile.y + tile.h as i32).min(whole.y + whole.h as i32),
+            );
+            if left >= right {
+                continue;
+            }
+            for y in top..bottom {
+                let row = |of: &Viewport| {
+                    let start = (y - of.y) as usize * of.w as usize + (left - of.x) as usize;
+                    start * 4..(start + (right - left) as usize) * 4
+                };
+                let (one, other) = (&pixels[row(tile)], &expected[row(&whole)]);
+                assert!(
+                    one == other,
+                    "row {y} of {tile:?} is another one in {whole:?}"
+                );
+                colors += one
+                    .as_chunks::<4>()
+                    .0
+                    .windows(2)
+                    .filter(|p| p[0] != p[1])
+                    .count();
+                seen += one.len();
+            }
+        }
+        assert_eq!(seen, expected.len(), "all of it was compared");
+        assert!(colors > 500, "something is drawn there: {colors}");
+    };
+    // The middle of a word, with a line through it, is where four parts meet.
+    let screen = |w: u32, h: u32, scale: f64, meet: (i32, i32)| Viewport {
+        x: (150.0 * scale) as i32 - meet.0,
+        y: (170.0 * scale) as i32 - meet.1,
+        w,
+        h,
+        scale: (scale * f64::from(Viewport::UNIT_SCALE)) as u32,
+        font_epoch: 1,
+    };
+    let view = screen(3840, 2160, 9.6, (1920, 1440));
+    let parts = maktab_web::compositor::plan_grid(view);
+    assert_eq!(parts.len(), 6);
+    // Cut elsewhere, so that each edge of the parts is in the middle of a picture.
+    for (top, h) in [(0, 500), (500, 700), (1200, 960)] {
+        let y = view.y + top;
+        same(&parts, Viewport { y, h, ..view });
+    }
+    let view = screen(7680, 4320, 19.2, (3840, 2592));
+    let around = Viewport {
+        x: view.x + 3840 - 400,
+        y: view.y + 2592 - 400,
+        w: 800,
+        h: 800,
+        ..view
+    };
+    let meets = |at: i32, len: u32, from: i32| at == from || at + len as i32 == from;
+    let parts: Vec<Viewport> = maktab_web::compositor::plan_grid(view)
+        .into_iter()
+        .filter(|t| meets(t.x, t.w, view.x + 3840) && meets(t.y, t.h, view.y + 2592))
+        .collect();
+    assert_eq!(parts.len(), 4);
+    same(&parts, around);
+}
+
+/// The parts of a sharp picture are drawn from one prepared page. It is never an old one,
+/// even when no other picture comes between.
+#[test]
+fn the_parts_of_a_sharp_picture_are_of_the_page_as_it_is() {
+    let part = |h: &mut RosoomHarness| {
+        let view = Viewport {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 520,
+            scale: 2 * Viewport::UNIT_SCALE,
+            font_epoch: 1,
+        };
+        let request = SceneRequest::RenderTile {
+            page: 0,
+            view,
+            picture: 1,
+        };
+        match h.send(Request::Scene(request), None) {
+            (Reply::Frame(meta), Payload::Bytes(pixels)) => {
+                h.release(meta.lease);
+                pixels
+            }
+            (reply, _) => panic!("no picture: {reply:?}"),
+        }
+    };
+    let mut h = open_to_edit(&wired_diagram());
+    let first = part(&mut h);
+    assert!(part(&mut h) == first, "again from the prepared page");
+    let target = h.inspect().pages[0].nodes[2].id;
+    let target = SceneTarget::Node {
+        page: 0,
+        node: target,
+    };
+    let move_it = SceneOp::Move {
+        target,
+        delta: SceneDelta::new(20.0, 10.0).unwrap(),
+    };
+    h.apply(1, move_it);
+    let moved = part(&mut h);
+    assert!(moved != first);
+    // The shell shows the text itself now, and then no more.
+    h.send(Request::Scene(SceneRequest::EditText(Some(target))), None);
+    let bare = part(&mut h);
+    assert!(bare != moved);
+    h.send(Request::Scene(SceneRequest::EditText(None)), None);
+    assert!(part(&mut h) == moved);
+    h.apply(2, SceneOp::Undo);
+    assert!(part(&mut h) == first);
+}
+
+/// The same with a picture of pixels, one of lines, a dashed shape, and connectors between them:
+/// a straight dashed one, one with round corners and a curved one. draw.io's shadows are not
+/// drawn by the engine; one is asked for, for the day it does.
+fn varied_diagram() -> String {
+    const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAA5klEQVR42hXOQREAMQgEwRMREYhABCIQgQhEIAIRiIgXbvLqqv3Mft8ncb4JQUVDx/hk85stbBy8+H1n4hwJQUVDP7JxZhMLGwcvEqAgFFDRRNZllmETCxsHr7yCUlAKqCprOusYmFjYOHj1FYyCUTBZtVlDR1KbWNg4eO0VnILLis8qGjoGJhY2Dl5/hZA9McupVTR0DEwsbOTD3niFnD1JARUNHQMTCxsHb75CUSgKqGjoGJhY2Dh46xWaQlNARUPHwMTCxsHbrzAUhgIqGjoGJhY2Dt55hUvhUkBFQ8fAxMLGwYs/xGdDrSgAZ08AAAAASUVORK5CYII=";
+    const LINES: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOS41IiBmaWxsPSIjZmZmM2JmIiBzdHJva2U9IiNlODU5MGMiIHN0cm9rZS13aWR0aD0iMS4zIiBzdHJva2UtZGFzaGFycmF5PSIzIDIiLz48cGF0aCBkPSJNNSAxN0M5IDMgMTUgMjEgMTkgNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTg2NGFiIi8+PC9zdmc+";
+    let shape = |id: &str, style: &str, x: i32, y: i32| {
+        format!(
+            r#"<mxCell id="{id}" value="" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="{y}" width="44" height="36" as="geometry"/></mxCell>"#
+        )
+    };
+    let line = |id: &str, style: &str, from: &str, to: &str| {
+        format!(
+            r#"<mxCell id="{id}" value="" style="{style}html=1;" edge="1" source="{from}" target="{to}" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>"#
+        )
+    };
+    let cells = [
+        shape(
+            "p",
+            &format!("shape=image;image=data:image/png,{PIXELS};"),
+            15,
+            90,
+        ),
+        shape(
+            "v",
+            &format!("shape=image;image=data:image/svg+xml,{LINES};"),
+            235,
+            90,
+        ),
+        shape(
+            "d",
+            "ellipse;dashed=1;shadow=1;fillColor=#ffe3e3;strokeColor=#c92a2a;",
+            20,
+            145,
+        ),
+        line(
+            "pv",
+            "dashed=1;edgeStyle=none;strokeColor=#5f3dc4;endArrow=open;",
+            "p",
+            "v",
+        ),
+        line(
+            "dv",
+            "rounded=1;edgeStyle=orthogonalEdgeStyle;strokeWidth=2;",
+            "d",
+            "v",
+        ),
+        line(
+            "dc",
+            "curved=1;dashed=1;dashPattern=1 3;endArrow=diamond;",
+            "d",
+            "c",
+        ),
+    ]
+    .concat();
+    wired_diagram().replace("</root>", &format!("{cells}</root>"))
+}
+
+/// All of a sharp picture, drawn anew.
+fn sharp_pixels(h: &mut RosoomHarness, view: Viewport, picture: u32) -> Vec<u8> {
+    let request = SceneRequest::RenderTile {
+        page: 0,
+        view,
+        picture,
+    };
+    match h.send(Request::Scene(request), None) {
+        (Reply::Frame(meta), Payload::Bytes(pixels)) => {
+            h.release(meta.lease);
+            pixels
+        }
+        (reply, _) => panic!("no picture: {reply:?}"),
+    }
+}
+
+std::thread_local! {
+    /// What the clock shows next, and how much later it is each time somebody looks at it.
+    static CLOCK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((1_000, 0)) };
+}
+
+fn test_clock() -> u64 {
+    CLOCK.with(|clock| {
+        let (now, step) = clock.get();
+        clock.set((now + step, step));
+        now
+    })
+}
+
+/// A step of a drag may take 150 ms, and what an edit changed 500 ms. The last area may be begun
+/// just then. After that all of it is drawn again, and what changes next is drawn into that.
+#[test]
+fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
+    const VIEW: Viewport = Viewport {
+        x: -40,
+        y: -30,
+        w: 1500,
+        h: 1000,
+        scale: 5 * Viewport::UNIT_SCALE,
+        font_epoch: 1,
+    };
+    /// How many areas it draws, or `None` for all of it.
+    fn redraw(h: &mut RosoomHarness, base: u32, trial: Option<SceneOp>, step: u64) -> Option<u64> {
+        let ask = Redraw {
+            page: 0,
+            view: VIEW,
+            base,
+            picture: base + 1,
+            trial: trial.map(|op| Box::new(SceneTrial::Edit(op))),
+        };
+        CLOCK.set((1_000, step));
+        let answer = h.send(Request::Scene(SceneRequest::Redraw(Box::new(ask))), None);
+        CLOCK.set((1_000, 0));
+        let Reply::Scene(SceneReply::Redrawn(redrawn)) = answer.0 else {
+            panic!("{:?}", answer.0);
+        };
+        let Redrawn { frame, areas } = redrawn?;
+        h.release(frame.expect("something changed").lease);
+        Some(areas.len() as u64)
+    }
+    for (is_drag, limit) in [(true, 150), (false, 500)] {
+        // A shape with a connector, which is changed or only dragged.
+        let begin = || {
+            let mut h = open_to_edit(&wired_diagram());
+            h.dispatcher.set_clock(test_clock);
+            let op = SceneOp::Move {
+                target: SceneTarget::Node {
+                    page: 0,
+                    node: h.inspect().pages[0].nodes[0].id,
+                },
+                delta: SceneDelta::new(12.0, 30.0).unwrap(),
+            };
+            sharp_pixels(&mut h, VIEW, 1);
+            if is_drag {
+                return (h, Some(op));
+            }
+            assert!(matches!(h.apply(1, op), Reply::Applied { .. }));
+            (h, None)
+        };
+        let (mut h, trial) = begin();
+        let areas = redraw(&mut h, 1, trial, 0).expect("it takes no time");
+        assert!(areas > 0);
+
+        // It looks once at the start and once before each area.
+        let (mut h, trial) = begin();
+        let step = limit / areas;
+        assert_eq!(redraw(&mut h, 1, trial, step), Some(areas), "{limit}");
+        let (mut h, trial) = begin();
+        assert_eq!(redraw(&mut h, 1, trial.clone(), step + 1), None, "{limit}");
+        // It has nothing to go on from until there is a new one.
+        assert_eq!(redraw(&mut h, 1, trial, 0), None, "{limit}");
+        sharp_pixels(&mut h, VIEW, 2);
+        let back = SceneOp::Rotate {
+            target: SceneTarget::Node {
+                page: 0,
+                node: h.inspect().pages[0].nodes[0].id,
+            },
+            angle: SceneAngle::new(20.0).unwrap(),
+        };
+        assert!(redraw(&mut h, 2, Some(back), 0).is_some(), "{limit}");
+    }
+}
+
+/// A picture with every pixel of a large screen gets only what changes: edits, their undo and
+/// the steps of a drag. After each it is the one that is drawn anew, to the last pixel, also
+/// when some of them never got on screen.
+///
+/// Only in a picture made of pixels a few may be one level of 255 aside. The engine works out
+/// their colors from where they are on the canvas, which is another one for each area, with
+/// numbers of 24 bits. Gradients and hatches are rounded in the same way; there are none here.
+/// Its own test, `every_paint_goes_on_in_the_next_picture`, allows as much for all of them.
+#[test]
+fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
+    const VIEW: Viewport = Viewport {
+        x: -40,
+        y: -30,
+        w: 1500,
+        h: 1000,
+        scale: 5 * Viewport::UNIT_SCALE,
+        font_epoch: 1,
+    };
+    fn anew(h: &mut RosoomHarness, picture: u32) -> Vec<u8> {
+        sharp_pixels(h, VIEW, picture)
+    }
+    // One is drawn into, and the other makes a new picture of the same each time.
+    let mut h = open_to_edit(&varied_diagram());
+    let mut other = open_to_edit(&varied_diagram());
+    let ids: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+    assert_eq!(ids.len(), 6);
+    let mut screen = anew(&mut h, 1);
+    assert!(anew(&mut other, 1) == screen);
+    let (mut base, mut number, mut id) = (1, 1, 0);
+    let (mut drawn_into, mut left_out, mut fewest) = (0, 0, u32::MAX);
+    let mut seed = 0x2545_f491_u32;
+    let mut any = |below: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % below
+    };
+    let mut undoable = 0;
+    for step in 0..60 {
+        let target = SceneTarget::Node {
+            page: 0,
+            node: ids[any(6) as usize],
+        };
+        let mut by = || any(41) as f32 - 20.0;
+        let (x, y) = (by(), by());
+        let op = match any(6) {
+            0 | 1 if undoable > 0 => SceneOp::Undo,
+            2 => SceneOp::Rotate {
+                target,
+                angle: SceneAngle::new(any(90) as f32).unwrap(),
+            },
+            3 => SceneOp::Resize {
+                target,
+                bounds: SceneRect::new(60.0 + x, 60.0 + y, 90.0 + x, 50.0 + y).unwrap(),
+            },
+            _ => SceneOp::Move {
+                target,
+                delta: SceneDelta::new(x, y).unwrap(),
+            },
+        };
+        let is_undo = op == SceneOp::Undo;
+        let is_trial = !is_undo && any(2) == 0;
+        let mut apply = |h: &mut RosoomHarness, op: SceneOp| {
+            id += 1;
+            matches!(h.apply(id, op), Reply::Applied { .. })
+        };
+        // An edit that changes nothing is refused in both.
+        let made = apply(&mut other, op.clone());
+        if !is_trial {
+            assert_eq!(apply(&mut h, op.clone()), made, "{step}: {op:?}");
+        }
+        if !made {
+            continue;
+        }
+        number += 1;
+        let expected = anew(&mut other, number);
+        let summary = other.inspect();
+        let image = summary.pages[0].nodes.iter().find(|n| n.id == ids[3]);
+        let (place, angle) = image.map(|n| (n.bounds, n.angle.degrees())).unwrap();
+        if is_trial {
+            assert!(apply(&mut other, SceneOp::Undo));
+        } else if is_undo {
+            undoable -= 1;
+        } else {
+            undoable += 1;
+        }
+        let ask = Redraw {
+            page: 0,
+            view: VIEW,
+            base,
+            picture: number,
+            trial: is_trial.then(|| Box::new(SceneTrial::Edit(op.clone()))),
+        };
+        let answer = h.send(Request::Scene(SceneRequest::Redraw(Box::new(ask))), None);
+        let Reply::Scene(SceneReply::Redrawn(redrawn)) = answer.0 else {
+            panic!("{step}: {:?}", answer.0);
+        };
+        let lease = redrawn.as_ref().and_then(|of| of.frame.as_ref());
+        if let Some(lease) = lease.map(|frame| frame.lease) {
+            h.release(lease);
+        }
+        let Some(Redrawn { frame, areas }) = redrawn else {
+            // Nearly all of it has changed.
+            screen = anew(&mut h, number);
+            base = number;
+            assert!(is_trial || screen == expected, "{step}: {op:?}");
+            continue;
+        };
+        // The page was too late for some of them.
+        if any(4) == 0 {
+            left_out += 1;
+            continue;
+        }
+        if let (Some(frame), Payload::Bytes(pixels)) = (frame, &answer.1) {
+            assert!(!frame.partial);
+            for area in &areas {
+                assert!(area.fits((VIEW.w, VIEW.h), (frame.w, frame.h)));
+                for row in 0..area.h {
+                    let at = |wide: u32, x: u32, y: u32| {
+                        let start = ((y + row) * wide + x) as usize * 4;
+                        start..start + area.w as usize * 4
+                    };
+                    screen[at(VIEW.w, area.x, area.y)]
+                        .copy_from_slice(&pixels[at(frame.w, area.from.0, area.from.1)]);
+                }
+            }
+            fewest = fewest.min(areas.iter().map(|area| area.w * area.h).sum());
+        }
+        base = number;
+        drawn_into += 1;
+        let in_image = |x: u32, y: u32| {
+            let unit = |at: u32, from: i32| (at as f32 + 0.5 + from as f32) / 5.0;
+            let (w, h) = (place.w() / 2.0, place.h() / 2.0);
+            let x = unit(x, VIEW.x) - place.x() - w;
+            let y = unit(y, VIEW.y) - place.y() - h;
+            let (sin, cos) = angle.to_radians().sin_cos();
+            // Turned back, and with the pixels its edges go through.
+            (x * cos + y * sin).abs() < w + 0.3 && (y * cos - x * sin).abs() < h + 0.3
+        };
+        let (mut rounded, mut others) = (0, Vec::new());
+        assert_eq!(screen.len(), expected.len());
+        let row = VIEW.w as usize * 4;
+        let rows = screen.chunks_exact(row).zip(expected.chunks_exact(row));
+        for (y, (is, anew)) in (0u32..).zip(rows).filter(|(_, (is, anew))| is != anew) {
+            let pixels = is.as_chunks::<4>().0.iter().zip(anew.as_chunks::<4>().0);
+            for (x, (is, anew)) in (0u32..).zip(pixels).filter(|(_, (is, anew))| is != anew) {
+                let near = is.iter().zip(anew).all(|(a, b)| a.abs_diff(*b) <= 1);
+                if near && in_image(x, y) {
+                    rounded += 1;
+                    continue;
+                }
+                let is_drawn = areas
+                    .iter()
+                    .any(|a| (a.x..a.x + a.w).contains(&x) && (a.y..a.y + a.h).contains(&y));
+                others.push((x, y, *is, *anew, is_drawn));
+            }
+        }
+        assert!(
+            others.is_empty(),
+            "{step}: {op:?} in {areas:?}: {} pixels differ, and {rounded} by rounding in {place:?} \
+             at {angle}; left, top, the color on screen and anew, and if it is in an area: {:?}",
+            others.len(),
+            &others[..others.len().min(24)]
+        );
+        let most = place.w() * place.h() * 25.0 / 1000.0;
+        assert!(rounded as f32 <= most, "{step}: {op:?}: {rounded} pixels");
+    }
+    assert!(drawn_into > 25 && left_out > 3, "{drawn_into} {left_out}");
+    assert!(fewest < VIEW.w * VIEW.h / 4, "{fewest}");
+
+    // A picture it does not know is drawn anew, and so is one with another page before it.
+    let ask = |base| {
+        Request::Scene(SceneRequest::Redraw(Box::new(Redraw {
+            page: 0,
+            view: VIEW,
+            base,
+            picture: number + 1,
+            trial: None,
+        })))
+    };
+    assert_eq!(
+        h.send(ask(number + 7), None).0,
+        Reply::Scene(SceneReply::Redrawn(None))
+    );
+    anew(&mut h, number);
+    page_pixels(&mut h);
+    assert_eq!(
+        h.send(ask(number), None).0,
+        Reply::Scene(SceneReply::Redrawn(None))
+    );
 }

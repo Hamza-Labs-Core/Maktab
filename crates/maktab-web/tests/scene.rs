@@ -3249,3 +3249,100 @@ fn a_canvas_too_large_for_one_picture_keeps_its_shape() {
         }
     }
 }
+
+/// What one picture leaves of the pixels of a 4K and an 8K screen, and that a diagram that
+/// rests has all of them.
+#[test]
+fn a_diagram_that_rests_has_every_pixel_of_a_large_screen() {
+    use maktab_protocol::web::frame::Viewport;
+    use maktab_web::compositor::{
+        plan_grid, sharp_size, surface_size, to_whole, whole_step, MAX_SHARP_PX, MAX_SURFACE_PX,
+        SMALL_SHARP_PX,
+    };
+    for (screen, all, share) in [(2.0, (3840, 2160), 0.711), (4.0, (7680, 4320), 0.356)] {
+        let (w, _, usual) = surface_size((1920, 1080), screen);
+        assert!((f64::from(w) / f64::from(all.0) - share).abs() < 0.001);
+        let room = [0.0, 0.0, 1920.0, 1080.0];
+        let sharp = sharp_size(room, screen, usual, MAX_SHARP_PX).unwrap();
+        assert_eq!((sharp.w, sharp.h, sharp.ratio), (all.0, all.1, screen));
+        // A browser that refuses so many gets fewer, or keeps the usual picture.
+        let less = sharp_size(room, screen, usual, SMALL_SHARP_PX).unwrap();
+        assert!(less.w * less.h <= SMALL_SHARP_PX && less.ratio > usual);
+        assert_eq!(sharp_size(room, screen, usual, 0), None);
+
+        let view = Viewport {
+            x: -7,
+            y: 13,
+            w: all.0,
+            h: all.1,
+            scale: 1,
+            font_epoch: 0,
+        };
+        let tiles = plan_grid(view);
+        assert!(tiles.iter().all(|t| t.w * t.h <= MAX_SURFACE_PX / 2));
+        let covered: u32 = tiles.iter().map(|t| t.w * t.h).sum();
+        assert_eq!(covered, all.0 * all.1);
+        // Each one starts where its neighbours end, or at an edge of the whole.
+        for t in &tiles {
+            let ends = |at: i32, from: i32, end: &dyn Fn(&Viewport) -> i32| {
+                at == from || tiles.iter().any(|other| end(other) == at)
+            };
+            assert!(ends(t.x, view.x, &|o| o.x + o.w as i32));
+            assert!(ends(t.y, view.y, &|o| o.y + o.h as i32));
+        }
+    }
+    // Where a pixel of CSS and one of the screen start together, there is nothing to correct.
+    for (screen, step) in [
+        (1.0, 1.0),
+        (2.0, 1.0),
+        (4.0, 1.0),
+        (1.5, 2.0),
+        (4.0 / 3.0, 3.0),
+        (1.25, 4.0),
+        (1.1, 1.0),
+    ] {
+        assert_eq!(whole_step(screen), step, "{screen}");
+        for at in [0.0, 142.125, 143.5, 144.0, 230.4] {
+            let start = at + to_whole(at, step);
+            assert!(start >= at && start < at + step);
+            assert!((start / step - (start / step).round()).abs() < 1e-9);
+            if screen == 1.1 {
+                continue;
+            }
+            let room = [start, start, 2000.0 * step, 1500.0 * step];
+            let size = sharp_size(room, screen, 0.5, u32::MAX).unwrap();
+            assert!(size.inset.0.max(size.inset.1) < 1e-6);
+            let sides = [size.w, size.h].map(f64::from);
+            assert!((sides[0] - room[2] * screen).abs() < 1e-6);
+            assert!((sides[1] - room[3] * screen).abs() < 1e-6);
+        }
+    }
+    // Only whole pixels of the screen, or the canvas would not fit in its place.
+    let sharp = |room, screen, usual| sharp_size(room, screen, usual, MAX_SHARP_PX);
+    let at = |room, screen, usual| {
+        let size = sharp(room, screen, usual).unwrap();
+        assert_eq!(size.ratio, screen);
+        let near = |inset: f64| (inset * 1000.0).round() / 1000.0;
+        (size.w, size.h, near(size.inset.0), near(size.inset.1))
+    };
+    assert_eq!(
+        at([0.0, 0.0, 2500.0, 1800.0], 1.1, 0.9),
+        (2750, 1980, 0.0, 0.0)
+    );
+    assert_eq!(
+        at([0.0, 0.0, 2000.9, 1200.3], 1.5, 1.2),
+        (3001, 1800, 0.0, 0.0)
+    );
+    // It starts at a whole one too: at 151.5 and 300.6 of the screen, up to 3151.5 and 2100.6.
+    assert_eq!(
+        at([101.0, 200.4, 2000.0, 1200.0], 1.5, 1.2),
+        (2999, 1799, 0.5, 0.4)
+    );
+    // Where the usual picture has them all, there is no other.
+    assert_eq!(sharp([0.0, 0.0, 1200.0, 800.0], 2.0, 2.0), None);
+    assert_eq!(sharp([0.0, 0.0, 1200.0, 800.0], 0.5, 1.0), None);
+    assert_eq!(sharp([0.0, 0.0, 0.0, 800.0], 2.0, 1.0), None);
+    // More than an 8K screen has is not drawn.
+    let size = sharp([10.3, 20.7, 3000.0, 2000.0], 4.0, 0.8).unwrap();
+    assert!(size.w * size.h <= MAX_SHARP_PX && size.ratio < 4.0);
+}

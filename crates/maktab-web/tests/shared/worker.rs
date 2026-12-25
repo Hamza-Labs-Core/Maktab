@@ -7,6 +7,7 @@ pub(crate) use maktab_protocol::web::frame::{
     MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 pub(crate) use maktab_protocol::web::pack::{hex, FaceFamily, PackId, PackRef};
+pub(crate) use maktab_protocol::web::scene::RedrawnArea;
 pub(crate) use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 pub(crate) use maktab_wasm::adapter::TestAdapter;
 pub(crate) use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -77,6 +78,14 @@ pub(crate) struct Rig {
     pub(crate) pack_requests: Vec<PackId>,
     pub(crate) statuses: Vec<EngineStatus>,
     pub(crate) drawn: Vec<(FrameMeta, i32, i32)>,
+    /// The parts of sharp pictures that were drawn, where, and whether one was the last.
+    pub(crate) sharp: Vec<(FrameMeta, i32, i32, bool)>,
+    /// The shell cannot draw them.
+    pub(crate) fail_sharp: bool,
+    /// What was drawn into the sharp picture on screen.
+    pub(crate) patched: Vec<Vec<RedrawnArea>>,
+    /// How often the shell was told to ask for a sharp picture in a while.
+    pub(crate) rests: usize,
     pub(crate) discarded: usize,
     pub(crate) rejected: Vec<WebErrorCode>,
     pub(crate) export_failed: Vec<WebErrorCode>,
@@ -134,6 +143,10 @@ impl Rig {
             pack_requests: Vec::new(),
             statuses: Vec::new(),
             drawn: Vec::new(),
+            sharp: Vec::new(),
+            fail_sharp: false,
+            patched: Vec::new(),
+            rests: 0,
             discarded: 0,
             rejected: Vec::new(),
             export_failed: Vec::new(),
@@ -229,6 +242,28 @@ impl Rig {
                     assert!(payload.take().is_some(), "a frame is drawn exactly once");
                     self.drawn.push((frame, dx, dy));
                 }
+                HostAction::DrawSharp {
+                    frame,
+                    dx,
+                    dy,
+                    last,
+                } => {
+                    assert!(payload.take().is_some(), "a frame is drawn exactly once");
+                    if self.fail_sharp {
+                        queue.extend(self.sup.drop_sharp(true));
+                    } else {
+                        self.sharp.push((frame, dx, dy, last));
+                    }
+                }
+                HostAction::PatchSharp { areas, .. } => {
+                    assert!(payload.take().is_some(), "a frame is drawn exactly once");
+                    if self.fail_sharp {
+                        queue.extend(self.sup.drop_sharp(true));
+                    } else {
+                        self.patched.push(areas);
+                    }
+                }
+                HostAction::Sharpen { .. } => self.rests += 1,
                 HostAction::Discard => {
                     assert!(payload.take().is_some(), "a payload is closed exactly once");
                     self.discarded += 1;
@@ -289,7 +324,6 @@ impl Rig {
                 | HostAction::SceneLine { .. }
                 | HostAction::SceneTextStyle(_)
                 | HostAction::SceneLosses { .. }
-                | HostAction::SharpenSlide { .. }
                 | HostAction::DrawSlideFrame { .. } => {}
             }
         }
@@ -304,7 +338,11 @@ impl Rig {
         let paint = matches!(request.body, Request::Paint(_));
         let slide = matches!(
             request.body,
-            Request::Scene(maktab_protocol::web::scene::SceneRequest::RenderSlide { .. })
+            Request::Scene(
+                maktab_protocol::web::scene::SceneRequest::RenderSlide { .. }
+                    | maktab_protocol::web::scene::SceneRequest::RenderTile { .. }
+                    | maktab_protocol::web::scene::SceneRequest::Redraw(_)
+            )
         );
         if (paint || slide) && self.refuse_pictures {
             let refusal = request.head().with(Reply::Failed {

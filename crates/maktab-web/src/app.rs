@@ -72,7 +72,7 @@ use crate::wathaeq::viewer::{PageFailed, PageNavOutcome, SummaryFollowup, Wathae
 use crate::wathaeq::views::{PdfOverlayView, WathaeqViewActions, WathaeqViewerView};
 use crate::worker_host::{
     EngineEvent, EngineHost, EngineView, PdfHostEvent, SceneHostEvent, SheetHostEvent, CANVAS_ID,
-    SEMANTICS_ID,
+    SEMANTICS_ID, SHARP_ID,
 };
 use js_sys::{Array, Date, Object, Reflect};
 use leptos::ev;
@@ -444,7 +444,11 @@ pub fn AppShell() -> impl IntoView {
     let invoker = StoredValue::new_local(None::<web_sys::HtmlElement>);
 
     tooltip::install();
-    Effect::new(move |_| apply_document_locale(locale.get()));
+    Effect::new(move |_| {
+        apply_document_locale(locale.get());
+        // The columns beside the canvas change sides, and are not equally wide.
+        engine_host.get_value().may_have_moved();
+    });
     Effect::new(move |_| apply_document_theme(theme.get()));
     Effect::new(move |_| {
         if palette_open.get() {
@@ -4972,6 +4976,7 @@ pub fn AppShell() -> impl IntoView {
                                     }
                                 }
                             >
+                                <canvas class="sharp-canvas" id=SHARP_ID aria-hidden="true" width="0" height="0" hidden></canvas>
                                 <canvas
                                     class="engine-canvas"
                                     id=CANVAS_ID

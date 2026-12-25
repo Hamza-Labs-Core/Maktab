@@ -6,7 +6,7 @@
 //! Exception text, stacks and message contents never reach telemetry: every browser
 //! failure is reduced to a fixed fault kind.
 
-use crate::compositor::{self, CachedTile};
+use crate::compositor::{self, CachedTile, SharpSize};
 use crate::font_cache::{
     fetch_pack, IdbPackStore, LoadAction, PackLoader, PackSource, ReleaseManifest,
 };
@@ -48,13 +48,16 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
-    Event, FontFace, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, ResizeObserver,
-    Worker, WorkerOptions, WorkerType,
+    Event, FontFace, HtmlCanvasElement, ImageBitmap, MediaQueryList, MessageEvent, MessagePort,
+    ResizeObserver, Worker, WorkerOptions, WorkerType,
 };
 use zeroize::Zeroize;
 
 /// Element identifiers owned by the engine panel.
 pub const CANVAS_ID: &str = "engineCanvas";
+/// A diagram that rests, in all pixels of the screen. It is seen instead of [`CANVAS_ID`]
+/// once it is complete, and is hidden with the next picture there.
+pub const SHARP_ID: &str = "engineSharp";
 pub const SEMANTICS_ID: &str = "engineSemantics";
 
 /// Furthest the view scrolls, in document pixels. Far past any page the engine lays out.
@@ -341,6 +344,12 @@ struct Inner {
     pdf_drawn: bool,
     /// Canvas pixels for each CSS pixel, as the canvas was last measured.
     canvas_ratio: Option<f64>,
+    /// Pixels of the screen for each CSS pixel, as they were then.
+    screen_ratio: Option<f64>,
+    /// Tells when the screen has another number of them.
+    screen_query: Option<MediaQueryList>,
+    /// The most pixels for a diagram that rests. Less once the browser refused so many.
+    most_sharp: u32,
     pdf_cache_rev: Option<u32>,
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
@@ -418,6 +427,12 @@ fn canvas() -> Option<HtmlCanvasElement> {
     canvas_by_id(CANVAS_ID)
 }
 
+fn hide_sharp() {
+    if let Some(sharp) = canvas_by_id(SHARP_ID) {
+        sharp.set_hidden(true);
+    }
+}
+
 /// The outline does not show a paragraph that is gone.
 fn forget_outline(document: &web_sys::Document, node: &web_sys::Element) {
     let id = node.id().replacen("engine-node-", "outline-", 1);
@@ -431,6 +446,26 @@ fn stage() -> Option<web_sys::Element> {
     canvas()?.parent_element()
 }
 
+/// The canvas of a diagram starts and ends where a pixel of CSS and one of the screen do.
+/// Browsers do not agree on which of the two they move a canvas to that starts between them,
+/// and the sharp picture would be blurred or beside the usual one.
+fn align_stage(device_ratio: f64) {
+    let Some(stage) = stage().and_then(|stage| stage.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let Some(panel) = stage.parent_element() else {
+        return;
+    };
+    // The panel stays where it is when the stage moves in it.
+    let room = panel.get_bounding_client_rect();
+    let step = compositor::whole_step(device_ratio);
+    let [top, left] = [room.top(), room.left()].map(|at| compositor::to_whole(at, step));
+    let style = stage.style();
+    let _ = style.set_property("--whole-from", &format!("{top}px 0 0 {left}px"));
+    let _ = style.set_property("--whole-step", &format!("{step}px"));
+}
+
 /// Give `canvas` room for `w` by `h` pixels. Another size also clears it.
 fn fit_canvas(canvas: &HtmlCanvasElement, w: u32, h: u32) {
     if canvas.width() != w {
@@ -438,6 +473,43 @@ fn fit_canvas(canvas: &HtmlCanvasElement, w: u32, h: u32) {
     }
     if canvas.height() != h {
         canvas.set_height(h);
+    }
+}
+
+/// Give back the memory of the sharp picture. With `keep` the canvas under it gets what is
+/// on it first.
+fn give_back(sharp: &HtmlCanvasElement, keep: bool) {
+    if let Some(usual) = canvas().filter(|_| keep && !sharp.hidden()) {
+        compositor::keep_sharp(sharp, &usual);
+    }
+    sharp.set_hidden(true);
+    fit_canvas(sharp, 0, 0);
+}
+
+/// The canvas for a sharp picture has this size and place, or none.
+/// It gets them with the first part, as they take much memory.
+/// With `keep` the canvas under it gets what was on it first.
+fn place_sharp(size: Option<SharpSize>, keep: bool) {
+    let Some(sharp) = canvas_by_id(SHARP_ID) else {
+        return;
+    };
+    let SharpSize { w, h, ratio, inset } = size.unwrap_or(SharpSize {
+        w: 0,
+        h: 0,
+        ratio: 1.0,
+        inset: (0.0, 0.0),
+    });
+    if (sharp.width(), sharp.height()) != (w, h) {
+        give_back(&sharp, keep);
+    }
+    for (side, px) in [
+        ("width", f64::from(w)),
+        ("height", f64::from(h)),
+        ("left", inset.0),
+        ("top", inset.1),
+    ] {
+        let px = format!("{}px", px / ratio);
+        let _ = sharp.style().set_property(side, &px);
     }
 }
 
@@ -587,6 +659,7 @@ fn clear_surface() {
         // Assigning the width resets the backing store.
         canvas.set_width(canvas.width());
     }
+    hide_sharp();
 }
 
 impl EngineHost {
@@ -623,6 +696,9 @@ impl EngineHost {
             pdf_canvas: None,
             pdf_drawn: false,
             canvas_ratio: None,
+            screen_ratio: None,
+            screen_query: None,
+            most_sharp: compositor::MAX_SHARP_PX,
             pdf_cache_rev: None,
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
@@ -646,10 +722,26 @@ impl EngineHost {
             let visible = web_sys::window()
                 .and_then(|window| window.document())
                 .is_none_or(|document| !document.hidden());
+            if visible && host.is_on_another_screen() {
+                // Before it draws, or it would draw twice.
+                host.measure();
+            }
             let actions = host.with_supervisor(|supervisor| supervisor.set_visible(visible));
             host.run(actions, None);
+            if !visible {
+                // What is drawn again for it is drawn when somebody sees it.
+                let actions = host.drop_sharp(false);
+                host.run(actions, None);
+            }
         });
         host.listen("resize", false, EngineHost::measure);
+        // Who moved the window to another screen comes back to it.
+        host.listen("focus", false, |host| {
+            if host.is_on_another_screen() {
+                host.measure();
+            }
+        });
+        host.watch_screen();
         host
     }
 
@@ -673,6 +765,45 @@ impl EngineHost {
             Some(window.add_event_listener_with_callback(event, function))
         };
         listener.forget();
+    }
+
+    /// Measure again when the window goes to a screen with other pixels: its size in CSS
+    /// pixels stays, and nothing else would tell.
+    fn watch_screen(&self) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let query = format!("(resolution: {}dppx)", window.device_pixel_ratio());
+        let query = window.match_media(&query).ok().flatten();
+        let before = std::mem::replace(&mut self.0.borrow_mut().screen_query, query.clone());
+        if let Some(before) = before {
+            // It would tell again when the window comes back.
+            before.set_onchange(None);
+        }
+        let Some(query) = query else {
+            return;
+        };
+        let weak = self.weak();
+        let moved = Closure::once_into_js(move || {
+            if let Some(inner) = weak.upgrade() {
+                let host = EngineHost(inner);
+                host.measure();
+                host.watch_screen();
+            }
+        });
+        query.set_onchange(Some(moved.unchecked_ref()));
+    }
+
+    /// Whether the screen has other pixels than when it was measured, and the browser did not
+    /// say so: it may not know the query, or not find an odd number like 1.100000023 again.
+    fn is_on_another_screen(&self) -> bool {
+        let now = web_sys::window().map(|window| window.device_pixel_ratio());
+        let before = self.0.borrow().screen_ratio;
+        let is_another = before.is_some() && before != now;
+        if is_another {
+            self.watch_screen();
+        }
+        is_another
     }
 
     fn weak(&self) -> Weak<RefCell<Inner>> {
@@ -876,6 +1007,7 @@ impl EngineHost {
             }
             inner.resize_scheduled = false;
         }
+        place_sharp(None, false);
         self.run(actions, None);
         if engine != WebEngine::Wathaeq {
             self.observe_canvas();
@@ -1216,7 +1348,7 @@ impl EngineHost {
     }
 
     /// Ask for the slide once more in `ms`, unless another picture comes smaller than asked.
-    fn sharpen_slide_in(&self, ms: u32) {
+    fn sharpen_in(&self, ms: u32) {
         let count = {
             let mut inner = self.0.borrow_mut();
             inner.soft_slides = inner.soft_slides.wrapping_add(1);
@@ -1230,7 +1362,12 @@ impl EngineHost {
                     .filter(|inner| inner.borrow().soft_slides == count)
                 {
                     let host = EngineHost(inner);
-                    let actions = host.with_supervisor(WorkerSupervisor::sharpen_slide);
+                    let engine = host.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
+                    if host.is_on_another_screen() || engine == Some(WebEngine::Rosoom) {
+                        // Nothing says so when the canvas moved and is as large as before.
+                        host.measure();
+                    }
+                    let actions = host.with_supervisor(WorkerSupervisor::sharpen);
                     host.run(actions, None);
                 }
             },
@@ -1527,6 +1664,7 @@ impl EngineHost {
             inner.resize_scheduled = false;
         }
         clear_surface();
+        place_sharp(None, false);
         self.place_picture();
         self.publish();
     }
@@ -1843,6 +1981,10 @@ impl EngineHost {
         // Before anything is measured: a fitted page has another canvas.
         self.place_picture();
         let raw_ratio = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
+        self.0.borrow_mut().screen_ratio = Some(raw_ratio);
+        if engine == Some(WebEngine::Rosoom) {
+            align_stage(raw_ratio);
+        }
         let (w, h, ratio) = if engine == Some(WebEngine::Jadawel) {
             crate::jadawel::jadawel_surface_geometry(
                 canvas.client_width().max(0) as u32,
@@ -1891,14 +2033,100 @@ impl EngineHost {
             let zoom = f64::from(zoom);
             (zoom, f64::from(x) * zoom, f64::from(y) * zoom)
         });
-        Some(Viewport {
-            x: (x * ratio).round() as i32,
-            y: (y * ratio).round() as i32,
+        let view = |(w, h, ratio): (u32, u32, f64), x: f64, y: f64| Viewport {
+            x: x.round() as i32,
+            y: y.round() as i32,
             w,
             h,
             scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)).round() as u32,
             font_epoch: 0,
-        })
+        };
+        let usual = view((w, h, ratio), x * ratio, y * ratio);
+        if engine == Some(WebEngine::Rosoom) {
+            let room = canvas.get_bounding_client_rect();
+            let most = self.0.borrow().most_sharp;
+            let size = compositor::sharp_size(
+                [room.left(), room.top(), room.width(), room.height()],
+                raw_ratio,
+                ratio,
+                most,
+            );
+            place_sharp(size, self.usual_is_old());
+            // From where the usual one starts, which is rounded to its larger pixels. Nothing
+            // moves when it gets sharp.
+            let sharp = size.map(|size| {
+                let from = |px: i32, inset: f64| f64::from(px) / ratio * size.ratio + inset;
+                view(
+                    (size.w, size.h, size.ratio),
+                    from(usual.x, size.inset.0),
+                    from(usual.y, size.inset.1),
+                )
+            });
+            let actions = self.with_supervisor(|supervisor| supervisor.set_sharp(sharp));
+            self.run(actions, None);
+        }
+        Some(usual)
+    }
+
+    /// Whether only the sharp picture shows the last changes.
+    fn usual_is_old(&self) -> bool {
+        let inner = self.0.borrow();
+        inner
+            .supervisor
+            .as_ref()
+            .is_some_and(WorkerSupervisor::usual_is_old)
+    }
+
+    /// Give back the memory of the sharp picture until there is another one.
+    #[must_use]
+    fn drop_sharp(&self, failed: bool) -> Vec<HostAction> {
+        if let Some(sharp) = canvas_by_id(SHARP_ID) {
+            give_back(&sharp, self.usual_is_old());
+        }
+        self.with_supervisor(|supervisor| supervisor.drop_sharp(failed))
+    }
+
+    /// Draw a part of the sharp picture, and show it once it has all of them.
+    /// What is to be done after it comes after what waits already.
+    fn draw_sharp(
+        &self,
+        frame: &FrameMeta,
+        payload: &JsValue,
+        at: (i32, i32),
+        last: bool,
+    ) -> Vec<HostAction> {
+        let of = {
+            let inner = self.0.borrow();
+            inner.supervisor.as_ref().and_then(WorkerSupervisor::sharp)
+        };
+        let (Some(sharp), Some(of)) = (canvas_by_id(SHARP_ID), of) else {
+            compositor::dispose(payload);
+            return Vec::new();
+        };
+        // The one before may still be there, and nobody sees two of them mixed.
+        sharp.set_hidden(true);
+        let size = (of.w, of.h);
+        match compositor::draw_sharp(&sharp, size, frame, payload, at.0, at.1) {
+            Ok(()) => {
+                sharp.set_hidden(!last);
+                return Vec::new();
+            }
+            // The picture there is stays, or a smaller one takes its place.
+            Err(WebErrorCode::Limit) => fit_canvas(&sharp, 0, 0),
+            // Once says nothing about the next one.
+            Err(_) => return self.drop_sharp(true),
+        }
+        let actions = self.with_supervisor(|supervisor| supervisor.set_sharp(None));
+        {
+            let mut inner = self.0.borrow_mut();
+            inner.most_sharp = if inner.most_sharp > compositor::SMALL_SHARP_PX {
+                compositor::SMALL_SHARP_PX
+            } else {
+                0
+            };
+        }
+        self.schedule_measure();
+        actions
     }
 
     /// Attach a `ResizeObserver` to the engine canvas so container or window resizes
@@ -1918,7 +2146,20 @@ impl EngineHost {
         });
         if let Ok(observer) = ResizeObserver::new(cb.as_ref().unchecked_ref()) {
             observer.observe(&el);
+            // A diagram's canvas can move in it without another size.
+            if let Some(panel) = stage().and_then(|stage| stage.parent_element()) {
+                observer.observe(&panel);
+            }
             self.0.borrow_mut().canvas_observer = Some((observer, cb));
+        }
+    }
+
+    /// What is beside the canvas changed. A diagram is measured again: its canvas may be at
+    /// another place and as large as before, and no observer tells that.
+    pub fn may_have_moved(&self) {
+        let engine = self.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
+        if engine == Some(WebEngine::Rosoom) {
+            self.schedule_measure();
         }
     }
 
@@ -2129,6 +2370,7 @@ impl EngineHost {
                                 // A frame whose pixels do not match its own header
                                 // came from a broken worker.
                                 let drawn = compositor::draw(&canvas, &frame, payload, dx, dy);
+                                hide_sharp();
                                 // What is on screen is this frame, or after a failed
                                 // draw not a frame that could be called partial.
                                 {
@@ -2149,6 +2391,28 @@ impl EngineHost {
                                 self.0.borrow_mut().partial = false;
                                 compositor::dispose(payload);
                             }
+                        }
+                    }
+                }
+                HostAction::DrawSharp {
+                    frame,
+                    dx,
+                    dy,
+                    last,
+                } => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        queue.extend(self.draw_sharp(&frame, payload, (dx, dy), last));
+                    }
+                }
+                HostAction::PatchSharp { frame, areas } => {
+                    if let Some(payload) = payload.filter(|_| !consumed) {
+                        consumed = true;
+                        let patched = canvas_by_id(SHARP_ID)
+                            .map(|sharp| compositor::patch_sharp(&sharp, &frame, &areas, payload));
+                        if patched != Some(Ok(())) {
+                            compositor::dispose(payload);
+                            queue.extend(self.drop_sharp(true));
                         }
                     }
                 }
@@ -2407,7 +2671,7 @@ impl EngineHost {
                 }
                 HostAction::SceneTextDrawn => self.emit_scene(SceneHostEvent::TextDrawn),
                 HostAction::SceneTextNotDrawn => self.emit_scene(SceneHostEvent::TextNotDrawn),
-                HostAction::SharpenSlide { ms } => self.sharpen_slide_in(ms),
+                HostAction::Sharpen { ms } => self.sharpen_in(ms),
                 action @ (HostAction::SceneFace(family) | HostAction::SceneBoldFace(family)) => {
                     let bold = matches!(action, HostAction::SceneBoldFace(_));
                     if let Some(file) = payload

@@ -33,6 +33,96 @@ pub fn surface_size(css: (u32, u32), device_ratio: f64) -> (u32, u32, f64) {
     ((css_w * ratio) as u32, (css_h * ratio) as u32, ratio)
 }
 
+/// The most device pixels a diagram is drawn in once it rests: all those of an 8K screen.
+pub const MAX_SHARP_PX: u32 = 7680 * 4320;
+
+/// What Safari gives one canvas on a phone or tablet. More of it stays empty.
+pub const SMALL_SHARP_PX: u32 = 4096 * 4096;
+
+/// The largest of the pictures a sharp one is put together from. The worker answers nothing
+/// else while it draws one.
+const SHARP_TILE: (u32, u32) = (2048, 1024);
+
+/// The fewest pixels of CSS, up to 4, that are whole pixels of a screen with `device_ratio` to
+/// each: 2 at 1.5 and 4 at 1.25. At 1.1 there are none, and it is 1.
+pub fn whole_step(device_ratio: f64) -> f64 {
+    let is_whole = |step: &f64| (step * device_ratio - (step * device_ratio).round()).abs() < 0.001;
+    [1.0, 2.0, 3.0, 4.0]
+        .into_iter()
+        .find(is_whole)
+        .unwrap_or(1.0)
+}
+
+/// How far it is from `at` to the next multiple of `step`.
+pub fn to_whole(at: f64, step: f64) -> f64 {
+    ((at / step - 0.001).ceil() * step - at).max(0.0)
+}
+
+/// The canvas of a picture of a diagram that rests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SharpSize {
+    pub w: u32,
+    pub h: u32,
+    /// Its pixels to one of CSS.
+    pub ratio: f64,
+    /// How far it starts from the left and the top of the usual canvas, in its own pixels.
+    pub inset: (f64, f64),
+}
+
+/// [`surface_size`] for the picture of a diagram that rests: each device pixel that is wholly
+/// in `room`, the left, top, width and height of the usual canvas on the page, has its own, up
+/// to `most` of them. It starts at a whole one, or a browser could blur it. `None` where the
+/// usual picture, with `usual` pixels to one of CSS, is as sharp already.
+pub fn sharp_size(room: [f64; 4], device_ratio: f64, usual: f64, most: u32) -> Option<SharpSize> {
+    let [left, top, css_w, css_h] = room;
+    // The browser's own zoom multiplies what the screen has.
+    let whole = device_ratio.clamp(1.0, 8.0);
+    let ratio = whole.min((f64::from(most) / (css_w * css_h)).sqrt());
+    let side = |from: f64, css: f64| {
+        if ratio < whole {
+            return (0.0, (css * ratio) as u32);
+        }
+        // A side of 500 pixels at 1.1 is not exactly 550.
+        let start = (from * ratio - 0.001).ceil();
+        let end = ((from + css) * ratio + 0.001).floor();
+        ((start - from * ratio).max(0.0), (end - start) as u32)
+    };
+    let ((x, w), (y, h)) = (side(left, css_w), side(top, css_h));
+    (ratio > usual * 1.01 && w > 0 && h > 0).then_some(SharpSize {
+        w,
+        h,
+        ratio,
+        inset: (x, y),
+    })
+}
+
+/// The pictures a sharp one is put together from, the top left one first. They have whole
+/// pixels as edges and are all about as large.
+pub fn plan_grid(view: Viewport) -> Vec<Viewport> {
+    let columns = view.w.div_ceil(SHARP_TILE.0);
+    let rows = view.h.div_ceil(SHARP_TILE.1);
+    // Where a part starts. The one after it starts where it ends.
+    let edge = |whole: u32, parts: u32, i: u32| {
+        (u64::from(whole) * u64::from(i) / u64::from(parts.max(1))) as u32
+    };
+    // Plain loops, as chained iterators made the launcher larger.
+    let mut parts = Vec::new();
+    for row in 0..rows {
+        let top = edge(view.h, rows, row);
+        for column in 0..columns {
+            let left = edge(view.w, columns, column);
+            parts.push(Viewport {
+                x: view.x.saturating_add_unsigned(left),
+                y: view.y.saturating_add_unsigned(top),
+                w: edge(view.w, columns, column + 1) - left,
+                h: edge(view.h, rows, row + 1) - top,
+                ..view
+            });
+        }
+    }
+    parts
+}
+
 /// The same canvas with at most `most` device pixels to one of `css`, which can be less than
 /// one: a large page that is enlarged on a phone is drawn a little softer.
 pub fn at_most(css: (u32, u32), surface: (u32, u32, f64), most: f64) -> (u32, u32, f64) {
@@ -169,14 +259,15 @@ pub fn plan_tiles(view: Viewport, max_px: u32) -> Vec<Viewport> {
 
 #[cfg(target_arch = "wasm32")]
 pub use dom::{
-    dispose, draw, draw_and_retain, draw_cached, draw_rgba_letterboxed, draw_to_canvases,
-    resize_keeping, supports_bitmap, CachedTile,
+    dispose, draw, draw_and_retain, draw_cached, draw_rgba_letterboxed, draw_sharp,
+    draw_to_canvases, keep_sharp, patch_sharp, resize_keeping, supports_bitmap, CachedTile,
 };
 
 #[cfg(target_arch = "wasm32")]
 mod dom {
     use js_sys::{ArrayBuffer, Reflect, Uint8Array};
     use maktab_protocol::web::frame::{FrameMeta, PixelMode};
+    use maktab_protocol::web::scene::RedrawnArea;
     use maktab_protocol::web::WebErrorCode;
     use wasm_bindgen::{Clamped, JsCast, JsValue};
     use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, ImageData};
@@ -426,6 +517,108 @@ mod dom {
                     .map_err(|_| WebErrorCode::Unsupported)
             }
         }
+    }
+
+    /// [`draw`] a part of a picture of `size` on a canvas that nobody sees yet. It gets that
+    /// size first. `Limit` when the browser has no such canvas: it does not say so, but
+    /// nothing that is drawn on it stays.
+    pub fn draw_sharp(
+        canvas: &HtmlCanvasElement,
+        size: (u32, u32),
+        frame: &FrameMeta,
+        payload: &JsValue,
+        dx: i32,
+        dy: i32,
+    ) -> Result<(), WebErrorCode> {
+        if (canvas.width(), canvas.height()) != size {
+            canvas.set_width(size.0);
+            canvas.set_height(size.1);
+            let (x, y) = (f64::from(size.0) - 1.0, f64::from(size.1) - 1.0);
+            let stays = context_2d(canvas).is_some_and(|context| {
+                context.fill_rect(x, y, 1.0, 1.0);
+                context
+                    .get_image_data(x, y, 1.0, 1.0)
+                    .is_ok_and(|pixel| pixel.data().get(3) == Some(&255))
+            });
+            if !stays {
+                dispose(payload);
+                return Err(WebErrorCode::Limit);
+            }
+        }
+        draw(canvas, frame, payload, dx, dy)
+    }
+
+    /// Put `areas` of `payload` in the sharp picture, in one step. The others stay as they are.
+    pub fn patch_sharp(
+        canvas: &HtmlCanvasElement,
+        frame: &FrameMeta,
+        areas: &[RedrawnArea],
+        payload: &JsValue,
+    ) -> Result<(), WebErrorCode> {
+        let context = context_2d(canvas).ok_or(WebErrorCode::Unsupported);
+        let image = match frame.mode {
+            PixelMode::Bitmap => None,
+            PixelMode::StraightRgba8 => {
+                let buffer = payload.dyn_ref::<ArrayBuffer>();
+                let bytes = Uint8Array::new(buffer.ok_or(WebErrorCode::BadFrame)?).to_vec();
+                let bytes = Clamped(bytes.as_slice());
+                let image = ImageData::new_with_u8_clamped_array_and_sh(bytes, frame.w, frame.h);
+                Some(image.map_err(|_| WebErrorCode::BadFrame)?)
+            }
+        };
+        let patched = context.and_then(|context| {
+            for area in areas {
+                let [x, y, w, h] = [area.x, area.y, area.w, area.h].map(f64::from);
+                let (from_x, from_y) = (f64::from(area.from.0), f64::from(area.from.1));
+                let drawn = if let Some(image) = &image {
+                    context
+                        .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
+                            image,
+                            x - from_x,
+                            y - from_y,
+                            from_x,
+                            from_y,
+                            w,
+                            h,
+                        )
+                } else {
+                    let bitmap = payload.dyn_ref::<ImageBitmap>();
+                    let bitmap = bitmap.ok_or(WebErrorCode::BadFrame)?;
+                    // Pixel for pixel: a browser must not mix in what is beside the area.
+                    context.set_image_smoothing_enabled(false);
+                    context.clear_rect(x, y, w, h);
+                    context.draw_image_with_image_bitmap_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                        bitmap, from_x, from_y, w, h, x, y, w, h,
+                    )
+                };
+                drawn.map_err(|_| WebErrorCode::Unsupported)?;
+            }
+            Ok(())
+        });
+        dispose(payload);
+        patched
+    }
+
+    /// What the sharp picture shows goes on the usual canvas under it, a little softer.
+    pub fn keep_sharp(sharp: &HtmlCanvasElement, usual: &HtmlCanvasElement) {
+        let (from, to) = (
+            sharp.get_bounding_client_rect(),
+            usual.get_bounding_client_rect(),
+        );
+        let Some(context) = context_2d(usual).filter(|_| from.width() > 0.0 && to.width() > 0.0)
+        else {
+            return;
+        };
+        let (w, h) = (f64::from(usual.width()), f64::from(usual.height()));
+        let (across, down) = (w / to.width(), h / to.height());
+        context.clear_rect(0.0, 0.0, w, h);
+        let _ = context.draw_image_with_html_canvas_element_and_dw_and_dh(
+            sharp,
+            (from.left() - to.left()) * across,
+            (from.top() - to.top()) * down,
+            from.width() * across,
+            from.height() * down,
+        );
     }
 
     /// Draw a full slide or thumbnail frame to zero or more canvases, resizing each canvas
