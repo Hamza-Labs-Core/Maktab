@@ -181,6 +181,8 @@ mod wired {
         /// Presses the browser counts with the last one that were on other text: the page was
         /// moved in between.
         apart: i32,
+        /// How the page was at the last press: its top, its left and its zoom.
+        page: [f64; 3],
     }
 
     /// The second finger on the page, and how the page was when it came.
@@ -1032,11 +1034,25 @@ mod wired {
                 return;
             }
             // Two quick taps with a scroll between them are no double tap, wherever they are on
-            // the screen: each brings the caret.
+            // the screen: each brings the caret. A trackpad tells of a hair of a scroll all the
+            // time, and the page can also go to its caret by itself: neither counts.
             let before = ev.detail() - 1;
-            if before < 1 || !self.follow.get_value() {
-                self.drag.update_value(|drag| drag.apart = before.max(0));
-            }
+            let fit = self.fit();
+            let page = [
+                f64::from(self.host.get_value().scroll()),
+                fit.left,
+                fit.zoom,
+            ];
+            let was = self.drag.get_value().page;
+            let by = (page[0] - was[0]).abs().max((page[1] - was[1]).abs()) * fit.zoom;
+            let moved = by > 4.0 || (page[2] - was[2]).abs() > 0.02;
+            let anew = before < 1 || moved && !self.follow.get_value();
+            self.drag.update_value(|drag| {
+                drag.page = page;
+                if anew {
+                    drag.apart = before.max(0);
+                }
+            });
             self.end_word();
             self.focus_pressed();
             let unit = match (before - self.drag.get_value().apart).rem_euclid(3) {
