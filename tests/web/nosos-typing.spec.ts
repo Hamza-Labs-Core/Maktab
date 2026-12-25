@@ -651,6 +651,14 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.deepEqual(await paragraphs(page), [typed]);
     });
 
+    test(`${name} ${lang} a document that starts with a table is reached by keyboard too`, async t => {
+      const { page } = await start(t, engine, table([[["A1", false], ["B1", false]]]) + paragraph(word, rtl), lang);
+      await overlay(page).focus();
+      await at(page, 1, word);
+      await page.keyboard.type("x");
+      await nodeIs(page, 1, "x" + word);
+    });
+
     test(`${name} ${lang} a text of many pages is pasted whole, as one step`, async t => {
       const { page } = await start(t, engine, paragraph(word, rtl) + paragraph("After", rtl), lang);
       // More than the engine takes at once, twice over: about 300,000 bytes.
