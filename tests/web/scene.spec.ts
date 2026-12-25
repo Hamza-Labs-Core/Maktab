@@ -970,6 +970,79 @@ for (const engine of [chromium, firefox, webkit]) {
     }
   });
 
+  test(name + " letters without a colour are white on a dark page and black on a light one, also while typed", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    // The page decides, not the look of the app, so each is with the other one here.
+    for (const [lang, word, line] of [["en", "Plan", "Revise"], ["ar", "خطة", "إعادة"]] as const) {
+      await setLang(page, lang);
+      for (const [theme, paper, ink] of [["light", "#1C1F24", 255], ["dark", "#FFFFFF", 0]] as const) {
+        if (await page.locator("html").getAttribute("data-theme") !== theme) await page.locator("#themeToggle").click();
+        await page.locator(`html[data-theme="${theme}"]`).waitFor();
+        const source = `<mxfile><diagram name="Page"><mxGraphModel pageWidth="320" pageHeight="200" background="${paper}">
+          <root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" value="${word}" vertex="1" parent="1" style="text;html=0;align=center;verticalAlign=middle;fontSize=40;"><mxGeometry x="20" y="20" width="280" height="60" as="geometry"/></mxCell>
+          <mxCell id="e" value="${line}" edge="1" parent="1" style="curved=1;html=0;strokeWidth=2.5;strokeColor=#698EFF;fontSize=40;rosoomAutoCurve=1;"><mxGeometry relative="1" as="geometry"><mxPoint x="10" y="150" as="sourcePoint"/><mxPoint x="310" y="150" as="targetPoint"/></mxGeometry></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`;
+        await page.locator("#fileInput").setInputFiles({
+          name: "page.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: Buffer.from(source),
+        });
+        await page.locator('#rosoomEditor[data-rosoom-nodes="1"][data-rosoom-edges="1"]').waitFor();
+        await page.locator("#rosoomFitPage").click();
+        /** Wait until the upper and the lower half of the page have letters or none. */
+        const letters = (upper: boolean, lower: boolean) => page.waitForFunction(([ink, ...wanted]) => {
+          const c = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+          const { data } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+          const rows: number[] = [];
+          let named = 0;
+          for (let y = 0; y < c.height; y++) {
+            let own = 0, sheet = 0;
+            for (let i = y * c.width * 4; i < (y + 1) * c.width * 4; i += 4) {
+              if (data[i + 3] !== 255) continue;
+              sheet++;
+              if (data[i] === ink && data[i + 1] === ink && data[i + 2] === ink) own++;
+              // The dark blue the engine gave such labels before.
+              if (data[i] === 35 && data[i + 1] === 57 && data[i + 2] === 82) named++;
+            }
+            if (sheet) rows.push(own);
+          }
+          const half = rows.length >> 1;
+          const sum = (part: number[]) => part.reduce((a, b) => a + b, 0);
+          const found = [sum(rows.slice(0, half)), sum(rows.slice(half))];
+          return rows.length > 100 && !named && found.every((n, i) => wanted[i] ? n > 40 : n === 0);
+        }, [ink, upper, lower] as const);
+        await letters(true, true);
+        for (const [kind, text] of [["node", word], ["edge", line]] as const) {
+          await page.locator(`#rosoomOutlineList [data-target-kind="${kind}"] button`).first().press("F2");
+          const field = page.locator("#sceneText");
+          await page.locator("#sceneText:focus").waitFor();
+          await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+          const color = () => field.evaluate(el => getComputedStyle(el).color);
+          assert.equal(await field.inputValue(), text);
+          assert.equal(await color(), `rgb(${ink}, ${ink}, ${ink})`, `${kind} in ${lang} on ${paper}`);
+          // The field stands in for the drawn letters.
+          await letters(kind !== "node", kind !== "edge");
+          await field.fill(text + "2");
+          assert.equal(await color(), `rgb(${ink}, ${ink}, ${ink})`);
+          await page.keyboard.press("Enter");
+          await page.locator("#sceneText").waitFor({ state: "hidden" });
+          await letters(true, true);
+        }
+        // What is only shown is not saved.
+        const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+        const saved = (await readDownload(file)).toString("utf8");
+        assert.ok(saved.includes(word + "2") && saved.includes(line + "2"), saved);
+        assert.doesNotMatch(saved, /fontColor/);
+        await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+        await closeDoc(page);
+      }
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
   test(name + " diagram pages as tabs, zoom by buttons, list, Ctrl+wheel and pinch, and fit", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();

@@ -1123,6 +1123,89 @@ fn what_the_shell_has_no_tools_for_is_shown_and_kept() {
     }
 }
 
+/// The colour of `word` as the engine draws it.
+fn drawn_in(items: &[rosoom_core::Item], word: &str) -> Option<[u8; 4]> {
+    items.iter().find_map(|item| match item {
+        rosoom_core::Item::Text(text) if text.text == word => {
+            let own = text.runs.first().and_then(|run| run.color);
+            Some(own.unwrap_or(text.color))
+        }
+        rosoom_core::Item::Group { items, .. } => drawn_in(items, word),
+        _ => None,
+    })
+}
+
+#[test]
+fn letters_are_typed_in_the_colour_they_are_drawn_in() {
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    const WHITE: [u8; 4] = [255; 4];
+    // The words, with their colours on a light page and on a dark one.
+    let words = [
+        ("Free", BLACK, WHITE),
+        ("حر", BLACK, WHITE),
+        // These have a shape behind them, their own or another one.
+        ("Night", BLACK, WHITE),
+        ("Card", BLACK, BLACK),
+        ("On the card", BLACK, BLACK),
+        // These have a colour of their own.
+        ("Named", [0x23, 0x39, 0x52, 255], [0x23, 0x39, 0x52, 255]),
+        ("Red", [0xCC, 0, 0, 255], [0xCC, 0, 0, 255]),
+        ("Black", BLACK, BLACK),
+        ("Revise", BLACK, WHITE),
+    ];
+    let shape = |word: &str, style: &str, [x, y, w, h]: [i32; 4]| {
+        format!(
+            r#"<mxCell id="{x}.{y}" value="{word}" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>"#
+        )
+    };
+    let red = "&lt;font color=&quot;#CC0000&quot;&gt;Red&lt;/font&gt;";
+    let black = "&lt;font color=&quot;#000000&quot;&gt;Black&lt;/font&gt;";
+    let cells = [
+        shape("Free", "text;html=0;", [20, 20, 100, 30]),
+        shape("حر", "text;html=0;", [140, 20, 100, 30]),
+        shape("Night", "html=0;fillColor=#102030;", [260, 20, 100, 40]),
+        shape("Card", "html=0;fillColor=#FFF2CC;verticalAlign=top;", [20, 80, 200, 100]),
+        shape("On the card", "text;html=0;", [40, 130, 120, 30]),
+        shape("Named", "text;html=0;fontColor=#233952;", [260, 80, 100, 30]),
+        shape(red, "text;html=1;", [260, 120, 100, 30]),
+        shape(black, "text;html=1;", [260, 160, 100, 30]),
+        r##"<mxCell id="line" value="Revise" style="curved=1;html=0;strokeColor=#698EFF;rosoomAutoCurve=1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="20" y="230" as="sourcePoint"/><mxPoint x="360" y="230" as="targetPoint"/></mxGeometry></mxCell>"##.to_owned(),
+    ]
+    .concat();
+    for (background, dark) in [("", false), ("#FFFFFF", false), ("#1C1F24", true)] {
+        let mut model = model(&cells);
+        if !background.is_empty() {
+            let with = format!("<mxGraphModel background=\"{background}\"");
+            model = model.replacen("<mxGraphModel", &with, 1);
+        }
+        let xml = format!(r#"<mxfile><diagram name="Ink">{model}</diagram></mxfile>"#);
+        let drawn = rosoom_core::parse(xml.as_bytes()).expect("a diagram");
+        let mut h = RosoomHarness::ready();
+        assert!(matches!(
+            open_bytes(&mut h, xml.as_bytes()),
+            Reply::Opened(_)
+        ));
+        let page = h.inspect().pages.remove(0);
+        let nodes = page.nodes.iter().map(|node| SceneTarget::Node {
+            page: 0,
+            node: node.id,
+        });
+        let edges = page.edges.iter().map(|edge| SceneTarget::Edge {
+            page: 0,
+            edge: edge.id,
+        });
+        let targets: Vec<_> = nodes.chain(edges).collect();
+        assert_eq!(targets.len(), words.len());
+        for (target, (word, on_light, on_dark)) in targets.into_iter().zip(words) {
+            let ink = if dark { on_dark } else { on_light };
+            let style = label_style(&mut h, Some(target)).expect("a style");
+            assert_eq!(style.color, ink, "{word} typed on {background:?}");
+            let there = drawn_in(&drawn.pages[0].items, word);
+            assert_eq!(there, Some(ink), "{word} drawn on {background:?}");
+        }
+    }
+}
+
 /// The formatting of a label depends on every change of its text, so a visit joined in
 /// the log has to end with the same formatting as its letters did one by one.
 #[test]

@@ -176,15 +176,19 @@ fn hash_text(buf: &mut Vec<u8>, text: &str) {
     buf.extend_from_slice(text.as_bytes());
 }
 
-/// `page` with nothing but the label of `target`, which is [`PROBE`].
+/// `page` with only one label, that of `target`, which is [`PROBE`]. The other shapes stay:
+/// letters without a colour of their own get one that can be read on what is under them.
 fn only_label(page: &DiagramPage, target: SceneTarget) -> DiagramPage {
     let mut only = page.clone();
     match target {
         SceneTarget::Node { node, .. } => {
-            only.nodes.retain(|n| n.id == node);
             only.edges.clear();
             for n in &mut only.nodes {
-                PROBE.clone_into(&mut n.label);
+                if n.id == node {
+                    PROBE.clone_into(&mut n.label);
+                } else {
+                    leave_label_out(&mut n.label);
+                }
                 n.html_label = None;
             }
         }
@@ -1309,10 +1313,14 @@ impl EngineSession for RosoomSession {
         // Formatting inside the label counts when all of it has the same.
         if let Some(face) = page.typeface(letters) {
             text.size = face.size;
-            text.color = face.color;
             text.bold = face.bold;
             text.italic = face.italic;
             text.underline = face.underline;
+        }
+        // The colour as well. Without one, `text` has the one the engine draws it in.
+        let own = text.runs.first().and_then(|run| run.color);
+        if let Some(own) = own.filter(|own| text.runs.iter().all(|r| r.color == Some(*own))) {
+            text.color = own;
         }
         let mut style = style_of(target, &text, at)?;
         style.rtl = rtl;

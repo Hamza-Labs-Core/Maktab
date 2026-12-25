@@ -301,6 +301,20 @@ async function main() {
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-rosoom-typing-${tag}.png`);
         await closeIfOpen(page);
 
+        // The same diagram on the other page: dark in the light look, light in the dark one.
+        await page.locator("#fileInput").setInputFiles({
+          name: "page.drawio",
+          mimeType: "application/vnd.jgraph.mxfile",
+          buffer: desktopSample((lang === "ar" ? "اعتماد_العقود" : "Contract_approval") + (theme === "dark" ? "" : "-dark") + ".drawio"),
+        });
+        await page.locator("#rosoomEditor").waitFor({ timeout: 20_000 });
+        await page.locator('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])').waitFor({ timeout: 20_000 });
+        await page.locator("#rosoomFitPage").click();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: join(outDir, `web-rosoom-other-page-${tag}.png`) });
+        await closeIfOpen(page);
+
         // 6. Wathaeq PDF
         await page.locator("#fileInput").setInputFiles({
           name: lang === "ar" ? "اتفاقية التوريد.pdf" : "Supply agreement.pdf",
