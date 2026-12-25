@@ -92,7 +92,7 @@ impl Journal {
             Command::SceneOp(op) => op.heap_bytes(),
             Command::Doc(_) => 0,
             Command::Span(edit) => match &edit.change {
-                SpanChange::Replace(text) => text.capacity(),
+                SpanChange::Replace(text) | SpanChange::More(text) => text.capacity(),
                 _ => 0,
             },
             Command::Within(_, command) | Command::Over(_, command) => {

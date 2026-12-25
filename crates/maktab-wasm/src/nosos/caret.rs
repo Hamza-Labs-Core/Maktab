@@ -7,7 +7,7 @@
 
 use super::{
     direction, is_stop, list_level, mark_runs, paragraph_rtl, paragraph_text, NososAdapter, Open,
-    PAGE_GAP, PX_PER_PT,
+    Trace, PAGE_GAP, PX_PER_PT,
 };
 use crate::fonts::FontStore;
 use maktab_kit::caret::{self as rules, outer, step, step_word, toward, word_beside, Rows, Spot};
@@ -76,7 +76,7 @@ impl Place {
         }
     }
 
-    fn point(&self) -> TextPoint {
+    pub(super) fn point(&self) -> TextPoint {
         TextPoint {
             block: self.cell.map_or(self.block, |cell| cell.2) as u32,
             byte: self.byte as u32,
@@ -84,7 +84,7 @@ impl Place {
         }
     }
 
-    fn cell_at(&self) -> Option<CellAt> {
+    pub(super) fn cell_at(&self) -> Option<CellAt> {
         self.cell.map(|(row, col, _)| CellAt {
             block: self.block as u32,
             row: row as u32,
@@ -1048,7 +1048,7 @@ impl Open {
     }
 
     /// The nearest place in the paragraph of `place` where a caret can be.
-    fn fit(&self, mut place: Place) -> Result<Place, WebErrorCode> {
+    pub(super) fn fit(&self, mut place: Place) -> Result<Place, WebErrorCode> {
         let paragraph =
             paragraph_at(self.doc(), place.block, place.cell).ok_or(WebErrorCode::Conflict)?;
         let text = paragraph_text(paragraph);
@@ -1063,6 +1063,22 @@ impl Open {
     /// and so does doing it again when only the look changed.
     pub(super) fn selected(&mut self, before: u64, cell: Option<CellAt>, selection: Selection) {
         let now = self.session.revision();
+        if let Some(trace) = self.undone.as_mut() {
+            if let Some(ends) = trace.ends {
+                // Numbers and bullets changed: what was selected still is, beside them.
+                let moved = |mut point: TextPoint| {
+                    let end = ends.iter().find(|end| end.0 == point.block as usize);
+                    let by = end.map_or(0, |end| end.1);
+                    point.byte = (point.byte as usize).saturating_add_signed(by) as u32;
+                    Place::new(cell, point)
+                };
+                trace.place = moved(selection.focus);
+                trace.from = Some(moved(selection.anchor));
+                if now != before {
+                    self.reached.insert(now, *trace);
+                }
+            }
+        }
         if now == before {
             return;
         }
@@ -1077,7 +1093,7 @@ impl Open {
         }
         if let Some(trace) = self.reached.get_mut(&now) {
             // Where a number or bullet went, the places are not the same any more.
-            if trace.look.is_some() && trace.longer == 0 {
+            if trace.look.is_some() && trace.longer == 0 && trace.ends.is_none() {
                 *trace = Trace {
                     place,
                     from,
@@ -1195,7 +1211,11 @@ impl Open {
 /// The formatting that all of the selected text has.
 fn common_marks(stretches: &[(&Paragraph, Range<usize>, Joint)]) -> u8 {
     let mut common = None;
+    let mut list = 0;
     for (paragraph, range, _) in stretches {
+        if list_level(paragraph).is_some() {
+            list = marks::MARKER;
+        }
         let mut start = 0;
         for run in mark_runs(paragraph) {
             let part = start..run.end as usize;
@@ -1205,7 +1225,7 @@ fn common_marks(stretches: &[(&Paragraph, Range<usize>, Joint)]) -> u8 {
             }
         }
     }
-    common.unwrap_or(0) & !(marks::OBJECT | marks::FIELD)
+    (common.unwrap_or(0) & !(marks::OBJECT | marks::FIELD | marks::MARKER)) | list
 }
 
 impl NososAdapter {

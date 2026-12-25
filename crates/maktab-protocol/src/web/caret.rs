@@ -163,7 +163,8 @@ pub struct CaretView {
     /// Where the selection starts. The same point as the caret's without one.
     pub anchor: TextPoint,
     pub trail: Trail,
-    /// [`marks`](super::frame::marks) that all of the selected text has.
+    /// [`marks`](super::frame::marks) that all of the selected text has. `MARKER` is there
+    /// when any of the selected paragraphs is a list item.
     pub marks: u8,
     /// Left, top, width and height of what is selected inside the band.
     pub rects: Vec<[i32; 4]>,
@@ -177,6 +178,11 @@ pub enum SpanChange {
     Format(FormatPatch),
     /// Take away all formatting of characters.
     Clear,
+    /// The next part of a text too long for one edit. It goes in where the part before it
+    /// ended, and both are one step to undo.
+    More(String),
+    /// Every list item a level deeper, or with `false` a level back, as far as it goes.
+    Shift(bool),
 }
 
 /// One change of a stretch of text, also over several paragraphs: one step to undo.
@@ -204,6 +210,14 @@ impl SpanEdit {
                 patch.write(w);
             }
             SpanChange::Clear => w.u8(3),
+            SpanChange::More(text) => {
+                w.u8(4);
+                w.str(text);
+            }
+            SpanChange::Shift(deeper) => {
+                w.u8(5);
+                w.bool(*deeper);
+            }
         }
     }
 
@@ -214,6 +228,8 @@ impl SpanEdit {
             1 => SpanChange::Replace(r.string(max)?),
             2 => SpanChange::Format(FormatPatch::read(r)?),
             3 => SpanChange::Clear,
+            4 => SpanChange::More(r.string(max)?),
+            5 => SpanChange::Shift(r.bool()?),
             _ => return Err(WebErrorCode::BadFrame),
         };
         // One that runs backwards or changes nothing is not canonical.

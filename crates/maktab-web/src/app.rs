@@ -22,7 +22,9 @@ use crate::icons;
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
 use crate::jadawel::queue::{SheetEffect, SheetInput};
-use crate::jadawel::semantics::{announce_active_cell, announce_recalc_status, sheet_edit_refusal};
+use crate::jadawel::semantics::{
+    announce_active_cell, announce_recalc_status, sheet_edit_refusal, sheet_save_refusal,
+};
 use crate::jadawel::views::{
     focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
 };
@@ -779,6 +781,7 @@ pub fn AppShell() -> impl IntoView {
     };
     let sync_sheet_viewport = move || {
         let dark = theme.get_untracked() == Theme::Dark;
+        let arabic = locale.get_untracked() == Locale::Ar;
         let canvas_size = document()
             .get_element_by_id(CANVAS_ID)
             .map(|el| {
@@ -789,6 +792,7 @@ pub fn AppShell() -> impl IntoView {
         let (view, at, zoom) = sheet_grid
             .try_update(|g| {
                 g.dark = dark;
+                g.arabic = arabic;
                 if let Some((w, h)) = canvas_size {
                     g.viewport_w = w;
                     g.viewport_h = h;
@@ -812,8 +816,10 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     Effect::new(move |_| {
-        let dark = theme.get() == Theme::Dark;
-        if is_sheet_document.get_untracked() && sheet_grid.with_untracked(|g| g.dark != dark) {
+        let look = (theme.get() == Theme::Dark, locale.get() == Locale::Ar);
+        if is_sheet_document.get_untracked()
+            && sheet_grid.with_untracked(|g| (g.dark, g.arabic) != look)
+        {
             sync_sheet_viewport();
         }
     });
@@ -1136,11 +1142,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SheetHostEvent::ExportFailed(code) => {
-                if code == WebErrorCode::UnsafeExport || code == WebErrorCode::Permission {
-                    say(|s| &s.sheet_export_refused);
-                } else {
-                    say(|s| &s.save_failed);
-                }
+                announce_error(strings.with_untracked(|s| sheet_save_refusal(s, code)));
             }
             SheetHostEvent::Conflict => {
                 sheet_grid.update(|g| g.recovery_conflict = true);
@@ -2525,7 +2527,10 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     let on_engine_event = move |event: EngineEvent| {
-        rich.event(&event);
+        // A plain note has its own text field: what the engine refuses of it is not lost.
+        if engine_view.with_untracked(|view| view.rich) {
+            rich.event(&event);
+        }
         match event {
             EngineEvent::Advanced { .. } => {
                 // A sheet or PDF edit is held by the worker only: the document has
@@ -3796,8 +3801,8 @@ pub fn AppShell() -> impl IntoView {
     // Register only while a local draft would be lost on navigation, or text that is not in
     // the document yet.
     let unsaved = Memo::new(move |_| {
-        let waits = engine_view.with(|view| view.rich && view.drafts);
-        is_dirty.get() || rich.loose.get() || waits
+        let waits = engine_view.with(|view| view.rich && (view.drafts || rich.loose.get()));
+        is_dirty.get() || waits
     });
     Effect::new(move |_| {
         if unsaved.get() {

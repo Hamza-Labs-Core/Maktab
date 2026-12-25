@@ -14,6 +14,9 @@ env:
   STABLE_RUST: "1.100.1"
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # For the launcher only. Leptos then keeps parts of a page behind one common type instead of
+  # writing its code again for every combination of elements, which is much less to download.
+  LAUNCHER_RUSTFLAGS: -D warnings --cfg erase_components
 
 jobs:
   edge-gateway-and-web-tests:
@@ -65,6 +68,8 @@ jobs:
           done
       - name: Build release wasm32 launcher
         run: cargo build -p maktab-web --profile wasm-release --target wasm32-unknown-unknown
+        env:
+          RUSTFLAGS: ${{ env.LAUNCHER_RUSTFLAGS }}
       - name: Generate JS glue with the resolved wasm-bindgen version
         run: |
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
@@ -240,7 +245,7 @@ jobs:
       - name: Build the local room and browser examples
         run: |
           cargo build -p maktab-sdk --example shared_room
-          cargo build -p maktab-web --target wasm32-unknown-unknown --profile wasm-release
+          RUSTFLAGS="$LAUNCHER_RUSTFLAGS" cargo build -p maktab-web --target wasm32-unknown-unknown --profile wasm-release
           RUSTFLAGS='-D warnings --cfg getrandom_backend="wasm_js"' cargo build -p maktab-sdk --example shared_replica --target wasm32-unknown-unknown --profile wasm-release
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
           cargo install wasm-bindgen-cli --locked --version "=$VERSION"
@@ -339,9 +344,26 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      - name: Fetch the pinned public document fonts
+        run: |
+          python3 -B scripts/ci/test_nosos_fonts.py
+          python3 -B scripts/ci/nosos_fonts.py target/nosos-fonts
       - run: cargo clippy -p maktab-wasm --features jadawel --all-targets -- -D warnings
+      # The desktop has its fonts built in, so it needs a build of its own.
+      - name: Write down how the desktop draws a sheet
+        run: cargo test -p maktab-wasm --features desktop-fonts --test sheet_fonts
+        env:
+          MAKTAB_DESKTOP_SHEET: ${{ github.workspace }}/target/desktop-sheet.txt
+      - name: Write down how the desktop makes room for what is typed
+        run: cargo test -p maktab-wasm --features desktop-fonts --test sheet_sizes
+        env:
+          MAKTAB_DESKTOP_SIZES: ${{ github.workspace }}/target/desktop-sizes.txt
       - name: Test the worker crate with the Jadawel engine
         run: cargo test -p maktab-wasm --features jadawel
+        env:
+          MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts
+          MAKTAB_DESKTOP_SHEET: ${{ github.workspace }}/target/desktop-sheet.txt
+          MAKTAB_DESKTOP_SIZES: ${{ github.workspace }}/target/desktop-sizes.txt
 
   # The Rosoom diagram engine behind the worker session, natively.
   rosoom-engine:

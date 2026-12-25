@@ -18,8 +18,7 @@ use crate::graphemes::{diff_edit, floor_boundary, word_around, GraphemeIndex, Sn
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
-    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_COMMAND_TEXT_BYTES,
-    MAX_LIST_LEVEL,
+    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_LIST_LEVEL, MAX_PARAGRAPH_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
 use maktab_protocol::web::WebErrorCode;
@@ -391,17 +390,34 @@ fn shorten(text: &mut String, bytes: u32) {
     text.truncate(floor_boundary(text, left));
 }
 
+/// An edit without the cell it is in and what was selected.
+fn bare(mut command: &Command) -> &Command {
+    while let Command::Within(_, inside) | Command::Over(_, inside) = command {
+        command = inside;
+    }
+    command
+}
+
+/// Whether the first of these edits goes on with a long text whose start is in already.
+fn goes_on(commands: &[Command]) -> bool {
+    commands.first().is_some_and(|command| {
+        matches!(
+            bare(command),
+            Command::Span(SpanEdit {
+                change: SpanChange::More(_),
+                ..
+            })
+        )
+    })
+}
+
 /// The text somebody typed in these edits, without what they took away again themselves.
 fn typed_in(commands: &[Command]) -> String {
     let mut text = String::new();
     // Where the next letter is if it goes on from the last one.
     let mut end = None;
     for command in commands {
-        let mut command = command;
-        while let Command::Within(_, inside) | Command::Over(_, inside) = command {
-            command = inside;
-        }
-        match command {
+        match bare(command) {
             Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
                 if end == Some((edit.block, edit.end)) {
                     shorten(&mut text, edit.end.saturating_sub(edit.start));
@@ -422,7 +438,7 @@ fn typed_in(commands: &[Command]) -> String {
                 end = Some((block.saturating_add(1), 0));
             }
             Command::Span(SpanEdit {
-                change: SpanChange::Replace(part),
+                change: SpanChange::Replace(part) | SpanChange::More(part),
                 ..
             }) => {
                 text.push_str(part);
@@ -710,7 +726,7 @@ impl RichDocument {
     /// The marks of the selection, in UTF-16 units: what the toolbar shows as pressed.
     pub fn marks(&self, select: (u32, u32)) -> u8 {
         if select == self.select && self.wide().is_some() {
-            return self.common;
+            return self.common & !marks::MARKER;
         }
         let (start, end) = self.bytes(select.0, select.1);
         let shown = self.marks_in(start, end);
@@ -1742,23 +1758,54 @@ impl RichDocument {
         if from.0 == to.0 && !text.contains('\n') {
             return self.put_in(from.1, to.1, text);
         }
+        // A paragraph longer than the engine holds is refused before any part of the text
+        // is sent, so that none of it goes in.
+        let behind = bytes_of(&self.text).saturating_sub(to.1);
+        let tail = (to.0 == self.block).then_some(behind);
+        let last = text.matches('\n').count();
+        let long = text.split('\n').enumerate().any(|(at, line)| {
+            let head = if at == 0 { from.1 } else { 0 };
+            let tail = tail.filter(|_| at == last).unwrap_or(0);
+            line.len() + head as usize + tail as usize > MAX_PARAGRAPH_BYTES
+        });
+        if long {
+            let again = std::mem::take(&mut self.again);
+            if again {
+                self.keep(&text);
+            }
+            return Step {
+                render: true,
+                notice: Some(if again {
+                    Notice::Untaken
+                } else {
+                    Notice::Rejected
+                }),
+                ..Step::handled()
+            };
+        }
         self.erasing = None;
         // Over several paragraphs only the engine knows what is there afterwards. What is
         // behind the caret is, counted from the end, where it was: the number or bullet a
         // new paragraph starts with is not known here.
-        let tail = (to.0 == self.block).then(|| bytes_of(&self.text).saturating_sub(to.1));
         let mut commands = Vec::new();
         let (mut at, mut end, mut rest) = (from, to, text.as_str());
         loop {
-            let mut cut = rest.len().min(MAX_COMMAND_TEXT_BYTES);
+            let mut cut = rest.len().min(MAX_PARAGRAPH_BYTES);
             if cut < rest.len() {
-                cut = floor_boundary(rest, cut);
+                // After a whole paragraph, or else between two letters with their marks.
+                let line = rest.as_bytes()[..cut].iter().rposition(|b| *b == b'\n');
+                cut = line.map_or_else(|| floor_boundary(rest, cut), |at| at + 1);
             }
             let (part, next) = rest.split_at(cut);
             commands.push(Command::Span(SpanEdit {
                 from: at,
                 to: end,
-                change: SpanChange::Replace(part.to_owned()),
+                change: if commands.is_empty() {
+                    SpanChange::Replace(part.to_owned())
+                } else {
+                    // The engine knows better than this where the part before it ended.
+                    SpanChange::More(part.to_owned())
+                },
             }));
             at = match part.rsplit_once('\n') {
                 Some((lines, last)) => {
@@ -1985,6 +2032,32 @@ impl RichDocument {
         step
     }
 
+    /// Every list item of a selection over several paragraphs a level deeper or back. What
+    /// is selected stays selected: the engine says where it is beside the new numbers.
+    fn shift(&mut self, deeper: bool) -> Step {
+        let (from, to) = self.ends();
+        self.picked = self.picked();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.unsure();
+        let level = self.list.map(|level| {
+            if deeper {
+                (level + 1).min(MAX_LIST_LEVEL)
+            } else {
+                level.saturating_sub(1)
+            }
+        });
+        Step {
+            intents: self.send(vec![Command::Span(SpanEdit {
+                from,
+                to,
+                change: SpanChange::Shift(deeper),
+            })]),
+            render: true,
+            notice: level.map(|level| Notice::List(Some(level))),
+            ..Step::handled()
+        }
+    }
+
     /// Put the paragraph at a list level, or take it out of its list. The engine
     /// numbers the list again, so the paragraph is read again: the caret stays
     /// in the text where it was, whatever its marker now reads.
@@ -2063,7 +2136,8 @@ impl RichDocument {
             return self.take(Held::Move(motion, false));
         }
         // Outside a list, Tab is the page's: it moves focus, even while settling.
-        if matches!(key, Key::Indent | Key::Outdent) && self.list.is_none() {
+        let items = self.wide().is_some() && self.common & marks::MARKER != 0;
+        if matches!(key, Key::Indent | Key::Outdent) && self.list.is_none() && !items {
             return Step::default();
         }
         if self.waits() {
@@ -2095,6 +2169,7 @@ impl RichDocument {
             Key::Backspace if collapsed && self.list.is_some() && start <= self.marker_end() => {
                 self.list_edit(None, start)
             }
+            Key::Indent | Key::Outdent if wide => self.shift(key == Key::Indent),
             Key::Indent => match self.list {
                 Some(level) if level < MAX_LIST_LEVEL => self.list_edit(Some(level + 1), start),
                 // As deep as a list goes: Tab stays in the item.
@@ -2240,8 +2315,12 @@ impl RichDocument {
         // without it is not known, so what was typed in them is kept for its author. So is
         // what a stopped worker left behind, or was kept before.
         let again = std::mem::take(&mut self.again) || self.unacked == 0;
-        let untaken = (again || lost.len() > 1) && self.untaken(lost);
+        // A long text whose start is in already: the rest of it is kept, and the caret
+        // goes to the end of what is in, which the engine knows.
+        let part = goes_on(lost);
+        let untaken = (again || part || lost.len() > 1) && self.untaken(lost);
         self.void();
+        self.undone = part;
         // A row that is not added is not gone to.
         self.held
             .retain(|what| *what != Held::Move(Motion::NextCell, false));
@@ -2310,6 +2389,7 @@ impl RichDocument {
         let wanted = self.typing.back().copied();
         let typing = std::mem::take(&mut self.typing);
         self.void();
+        self.undone = goes_on(lost);
         self.typing = typing;
         self.unacked = left;
         self.settling = true;

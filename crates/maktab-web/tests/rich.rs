@@ -7,7 +7,7 @@
 
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
-    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit,
+    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_PARAGRAPH_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -2513,6 +2513,10 @@ fn a_word_is_what_the_rules_of_unicode_say() {
         "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947} \u{D55C}\u{AE00} \u{D55C}",
         "\u{65E5}\u{672C}\u{8A9E}\u{306E}\u{6587} \u{30AB}\u{30BF}\u{30AB}\u{30CA} \u{E20}\u{E32}\u{E29}\u{E32}",
         "\u{1F468}\u{200D}\u{1F469} ok\u{1F600}ok \u{1F1F8}\u{1F1E6}",
+        // Hebrew short forms, with their own signs and with the ones on a keyboard.
+        "\u{5E6}\u{5D4}\u{5F4}\u{5DC} \u{5E6}\u{5D4}\"\u{5DC} \u{5E8}\u{5F3} \u{5E8}' \"\u{5E9}\u{5DC}\" a\"b",
+        // Signs that are not seen, inside a word, behind it and beside a mark in it.
+        "so\u{AD}ft \u{643}\u{200F}\u{62A}\u{61C}\u{628}\u{200F} a\u{200E}'\u{200E}b 1\u{200E},\u{2060}5 \u{200E}a\u{202A}b\u{202C}, c",
         "",
     ] {
         for at in (0..=sample.len()).filter(|at| is_boundary(sample, *at)) {
@@ -2525,4 +2529,117 @@ fn a_word_is_what_the_rules_of_unicode_say() {
             assert_eq!(word_around(sample, at), wanted, "{at} in {sample:?}");
         }
     }
+}
+
+/// A text longer than the engine takes at once is sent in parts it takes, cut after a
+/// paragraph or between letters with their marks. What does not go in is kept.
+#[test]
+fn a_long_paste_is_cut_into_parts_and_what_is_refused_of_it_is_kept() {
+    let part = |command: &Command| match command {
+        Command::Span(SpanEdit {
+            change: SpanChange::Replace(text) | SpanChange::More(text),
+            ..
+        }) => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    // A letter with three marks: seven bytes that stay together, and never fit evenly.
+    let letter = "e\u{301}\u{302}\u{303}";
+    let line = letter.repeat(MAX_PARAGRAPH_BYTES / letter.len() - 1);
+    let texts = [
+        format!("{line}\n{line}\nend"),
+        format!("ab\n{line}\n\n{line}"),
+        format!("{}\n", "short line\n".repeat(40_000)),
+        format!("one\n{}", "\u{645}\u{64F}".repeat(MAX_PARAGRAPH_BYTES / 4)),
+    ];
+    for text in &texts {
+        let mut doc = placed(3, 1, 0, "");
+        let sent = edits(&doc.text(text, (0, 0)));
+        assert!(sent.len() > 1);
+        let parts: Vec<String> = sent.iter().map(part).collect();
+        assert_eq!(&parts.concat(), text);
+        for (index, text) in parts.iter().enumerate() {
+            assert!(!text.is_empty() && text.len() <= MAX_PARAGRAPH_BYTES);
+            assert!(!text.starts_with(['\u{301}', '\u{302}', '\u{303}', '\u{64F}']));
+            let more = matches!(&sent[index], Command::Span(edit) if matches!(edit.change, SpanChange::More(_)));
+            assert_eq!(more, index > 0);
+        }
+        // The first part is in and the next is not: the rest is kept, that is said, and the
+        // engine is asked where the text that is in ends.
+        doc.advanced(false);
+        let step = doc.rejected(WebErrorCode::Limit, &sent[1..]);
+        assert_eq!(step.notice, Some(Notice::Untaken));
+        assert_eq!(doc.draft(), Some(&*parts[1..].concat()));
+        assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+        // Also when it is the last one.
+        let mut doc = placed(3, 1, 0, "");
+        let sent = edits(&doc.text(text, (0, 0)));
+        for _ in 1..sent.len() {
+            doc.advanced(false);
+        }
+        let step = doc.rejected(WebErrorCode::Limit, &sent[sent.len() - 1..]);
+        assert_eq!(step.notice, Some(Notice::Untaken));
+        assert_eq!(doc.draft(), parts.last().map(String::as_str));
+    }
+
+    // A paragraph no document holds: nothing of it is sent, so the document is as it was.
+    let long = format!("a\n{}", "x".repeat(MAX_PARAGRAPH_BYTES + 1));
+    let mut doc = placed(3, 1, 0, "");
+    let step = doc.text(&long, (0, 0));
+    assert!(step.intents.is_empty());
+    assert_eq!(step.notice, Some(Notice::Rejected));
+    // With what stands before and behind the caret it is too long as well.
+    let full = "x".repeat(MAX_PARAGRAPH_BYTES);
+    for text in [format!("{full}\n"), format!("\n{full}")] {
+        let step = placed(3, 1, 1, "ab").text(&text, (1, 1));
+        assert!(step.intents.is_empty());
+        assert_eq!(step.notice, Some(Notice::Rejected));
+        assert!(!placed(3, 1, 0, "").text(&text, (0, 0)).intents.is_empty());
+    }
+}
+
+/// Tab and Shift+Tab over several list items, as in Word: all of them, as one step.
+#[test]
+fn tab_over_several_list_items_moves_all_of_them() {
+    let ends = |level| {
+        let runs = [(4, marks::MARKER), (8, 0)];
+        chosen(
+            point(1, 5),
+            formatted(3, "3.  Item", &runs, level),
+            marks::MARKER,
+        )
+    };
+    for (key, deeper, level) in [(Key::Indent, true, 1), (Key::Outdent, false, 0)] {
+        // The caret can stand behind the list.
+        for list in [Some(0), None] {
+            let mut doc = placed(5, 3, 8, "3.  Item");
+            doc.go(Motion::Up, true, (8, 8));
+            doc.viewed(doc.asked(), ends(list));
+            assert_eq!(doc.marks((4, 8)), 0);
+            let select = doc.surface().unwrap().select;
+            let step = doc.key(key, select);
+            assert!(step.handled);
+            let [Command::Over(selection, edit)] = &sent(&step)[..] else {
+                panic!("{step:?}");
+            };
+            assert_eq!(selection.anchor, point(1, 5));
+            let Command::Span(edit) = &**edit else {
+                panic!("{edit:?}");
+            };
+            assert_eq!((edit.from.0, edit.to.0), (1, 3));
+            assert_eq!(edit.change, SpanChange::Shift(deeper));
+            assert_eq!(step.notice, list.map(|_| Notice::List(Some(level))));
+            // The engine says where the selection is now. What is typed meanwhile waits.
+            assert!(doc.text("x", select).intents.is_empty());
+            let step = doc.advanced(true);
+            assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+            let step = doc.viewed(doc.asked(), ends(Some(level)));
+            assert_eq!(edits(&step).len(), 1);
+        }
+    }
+    // Without a list item in it Tab is the page's.
+    let mut doc = placed(5, 3, 2, "Text");
+    doc.go(Motion::Up, true, (2, 2));
+    doc.viewed(doc.asked(), chosen(point(1, 1), caret(3, 2, "Text"), 0));
+    let select = doc.surface().unwrap().select;
+    assert_eq!(doc.key(Key::Indent, select), Step::default());
 }
