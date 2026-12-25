@@ -978,6 +978,34 @@ fn a_fill_that_is_no_colour_is_named_and_can_be_replaced() {
     assert_eq!(again, none);
 }
 
+/// The same fills in open shapes, whose outlines have ends. The engine draws an end as a filled
+/// shape, and that is not taken for the fill: the pattern is still named as a special one.
+#[test]
+fn the_ends_of_an_outline_are_not_taken_for_a_fill() {
+    let (mut h, slide) = editing("fills-with-line-ends.pptx");
+    let mut kinds = Vec::new();
+    // What is not clear at once is known after the next request.
+    for _ in 0..2 {
+        let shapes = h.slide_detail(slide).shapes;
+        kinds = shapes
+            .into_iter()
+            .map(|shape| shape.look.unwrap())
+            .map(|look| (look.fill_kind, look.fill))
+            .collect();
+    }
+    assert_eq!(
+        kinds,
+        [
+            (Some(FillKind::Picture), None),
+            (Some(FillKind::Gradient), None),
+            (Some(FillKind::Other), None),
+            (None, Some([0xEE, 0xF2, 0xFF])),
+            (None, None),
+            (None, None),
+        ]
+    );
+}
+
 /// Each shape that is not clear is drawn alone, which takes long for a large photo. So only a
 /// few are for one request. The others are told as a special fill until their turn comes.
 #[test]
