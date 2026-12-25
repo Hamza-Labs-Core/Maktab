@@ -1,0 +1,30 @@
+name: Speed of the launcher
+on:
+  push:
+    branches: [measure/launcher]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Fetch the launchers that CI built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while read -r name run; do
+            gh run download "$run" -n staged-web-shell -D "target/$name"
+          done < tests/web/speed-runs.txt
+      - run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
+      - run: bash scripts/ci/install-browsers.sh ${{ matrix.browser }}
+      - run: node --experimental-strip-types tests/web/speed.ts ${{ matrix.browser }}
