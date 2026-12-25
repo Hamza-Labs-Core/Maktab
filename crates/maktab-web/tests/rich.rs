@@ -634,10 +634,9 @@ fn letters_typed_over_a_selection_are_all_kept_in_their_order() {
     doc.advanced(true);
     let step = located(&mut doc, caret(1, 5, "Secoarth"));
     let sent = edits(&step);
-    // They waited together, so they go together: one step to undo after the one that replaced
-    // the selection, as when each went alone.
-    let plain = FormatPatch::default();
-    assert_eq!(sent, [typed_with(1, 5, "bc", false, plain)]);
+    // They waited together, so they go together, and are one step to undo with the letter that
+    // replaced the selection.
+    assert_eq!(sent, [typed(1, 5, "bc")]);
     let surface = doc.surface().unwrap();
     assert_eq!(
         (surface.text.as_str(), surface.select),
@@ -3260,7 +3259,10 @@ fn a_word_typed_over_a_selection_goes_on() {
     let step = doc.input("yone x", (1, 1));
     assert_eq!(edits(&step), [text(1, 0, 0, "y")]);
     let mut doc = picked();
-    doc.key(Key::Delete, (4, 7));
+    // The browser deletes it, and says so.
+    assert!(!doc.key(Key::Delete, (4, 7)).handled);
+    let step = doc.input("one ", (4, 4));
+    assert_eq!(edits(&step), [text(1, 4, 7, "")]);
     let step = doc.input("one y", (5, 5));
     assert_eq!(edits(&step), [text(1, 4, 4, "y")]);
     let mut doc = picked();
@@ -3386,4 +3388,49 @@ fn what_has_no_room_to_wait_is_said() {
         assert_eq!(doc.text("a", (0, 0)).notice, None, "no letter is lost");
     }
     assert_eq!(doc.draft(), None);
+}
+
+/// A word composed while something waits is still typed: the letters behind it go on with it.
+#[test]
+fn a_word_composed_while_something_waits_goes_on() {
+    let word = chosen(point(1, 4), caret(1, 7, "one two"), 0);
+    let compose = |doc: &mut RichDocument, value: &str| {
+        doc.composition_start();
+        assert!(doc.composition_end(value, (3, 3)).intents.is_empty());
+    };
+    // The place of the press is not known yet.
+    let mut doc = placed(3, 1, 0, "one two");
+    doc.press(HERE, Unit::Word, Reach::New, (0, 0));
+    compose(&mut doc, &format!("{COMPOSED}one two"));
+    doc.text("\u{62A}", (0, 0));
+    let step = doc.viewed(doc.asked(), word.clone());
+    assert_eq!(
+        edits(&step),
+        [text(1, 4, 7, COMPOSED), typed(1, 10, "\u{62A}")]
+    );
+
+    // Nor is there a document: then all of it goes in at once.
+    let mut doc = RichDocument::new();
+    doc.suspend();
+    doc.press(HERE, Unit::Word, Reach::New, (0, 0));
+    compose(&mut doc, COMPOSED);
+    doc.text("\u{62A}", (0, 0));
+    assert!(matches!(asks(&doc.resume())[..], [CaretAsk::Hit { .. }]));
+    let step = doc.viewed(doc.asked(), word.clone());
+    let all = format!("{COMPOSED}\u{62A}");
+    assert_eq!(edits(&step), [text(1, 4, 7, &all)]);
+    assert_eq!(
+        edits(&doc.text("\u{628}", (8, 8))),
+        [typed(1, 12, "\u{628}")]
+    );
+
+    // What was pasted there is no word that goes on.
+    let mut doc = RichDocument::new();
+    doc.suspend();
+    doc.press(HERE, Unit::Word, Reach::New, (0, 0));
+    doc.text("pasted", (0, 0));
+    doc.resume();
+    let step = doc.viewed(doc.asked(), word);
+    assert_eq!(edits(&step), [text(1, 4, 7, "pasted")]);
+    assert_eq!(edits(&doc.text("y", (10, 10))), [text(1, 10, 10, "y")]);
 }

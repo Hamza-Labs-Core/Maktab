@@ -1259,13 +1259,30 @@ for (const engine of [chromium, firefox, webkit]) {
         assert.equal(await page.locator("#draftText").textContent(), text, what);
         await page.waitForFunction(
           wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted,
-          s.richUnopened + " " + s.saveFailed);
+          (what === "broken" ? s.richNotOpened : s.richUnopened) + " " + s.saveFailed);
         assert.equal(await page.locator("#draftApply").isDisabled(), true, what);
         assert.equal(await page.locator("#caretOverlay").isVisible(), false, what);
         await page.waitForTimeout(300);
         assert.equal(downloads, 0, what + ": no file without the text");
         await page.locator("#draftDiscard").click();
         await page.locator("#draftReview").waitFor({ state: "hidden" });
+        await closeDocument(page);
+      }
+
+      // A word that is still composed then is over. The page can save and close as before.
+      for (const [file, what] of [[signed, "signed"], [broken, "broken"]] as const) {
+        const release = await holdWorker(page);
+        await openFile(page, "agreement.docx", file);
+        await page.locator("#caretOverlay:focus").waitFor();
+        await drive(page, [{ kind: "start" }, { kind: "input", value: text, composing: true }]);
+        await release();
+        await page.locator("#draftReview").waitFor({ state: "visible" });
+        assert.equal(await page.locator("#draftText").textContent(), text, what);
+        await page.locator("#draftDiscard").click();
+        await page.locator("#draftReview").waitFor({ state: "hidden" });
+        await page.locator("#btnSaveTop:not([disabled])").waitFor();
+        const [copy] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+        assert.deepEqual(readFileSync(await copy.path()), file, what);
         await closeDocument(page);
       }
     });

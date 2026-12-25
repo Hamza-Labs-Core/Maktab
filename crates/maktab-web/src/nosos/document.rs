@@ -69,6 +69,9 @@ pub enum Reach {
 enum Held {
     Key(Key),
     Text(String),
+    /// Text that was typed as one word: composed by an input method, or letters that came one
+    /// by one. What is typed right behind it goes on with it, as behind a letter.
+    Composed(String),
     Move(Motion, bool),
     Press(Point, Unit, Reach),
     All,
@@ -98,6 +101,18 @@ struct Swap {
     /// It is not in the document in any other form, as what somebody composed: it is kept
     /// when it cannot go in.
     composed: bool,
+}
+
+/// Whether it is a word an input method composed, or a letter.
+fn is_typed(what: &Held) -> bool {
+    match what {
+        Held::Composed(_) => true,
+        Held::Text(text) => {
+            let mut letters = text.graphemes(true);
+            letters.next().is_some() && letters.next().is_none() && !text.contains(['\n', '\r'])
+        }
+        _ => false,
+    }
 }
 
 /// Most that is held at once. More is typed only where nobody looks at the page.
@@ -1033,7 +1048,9 @@ impl RichDocument {
         let mut full = None;
         if self.held.len() < MAX_HELD {
             self.held.push_back(what);
-        } else if let (Held::Text(text), Some(Held::Text(last))) = (&what, self.held.back_mut()) {
+        } else if let (Held::Text(text), Some(Held::Text(last) | Held::Composed(last))) =
+            (&what, self.held.back_mut())
+        {
             // No letter is dropped, however many wait.
             last.push_str(text);
         } else if !matches!(what, Held::Press(.., Reach::Drag)) {
@@ -1049,7 +1066,7 @@ impl RichDocument {
         let texts = self
             .held
             .iter()
-            .filter(|what| matches!(what, Held::Text(_)))
+            .filter(|what| matches!(what, Held::Text(_) | Held::Composed(_)))
             .count();
         // Said with the first letter that waits, and not with every one.
         let said = self.blocked && texts == 1;
@@ -1109,9 +1126,21 @@ impl RichDocument {
     /// What was done in between keeps its place.
     fn join_held(&mut self) {
         for what in std::mem::take(&mut self.held) {
-            if let (Held::Text(more), Some(Held::Text(text))) = (&what, self.held.back_mut()) {
+            let typed = is_typed(&what) && self.held.back().is_some_and(is_typed);
+            if let (
+                Held::Text(more) | Held::Composed(more),
+                Some(Held::Text(text) | Held::Composed(text)),
+            ) = (&what, self.held.back_mut())
+            {
                 if text.len() + more.len() <= MAX_PARAGRAPH_BYTES {
+                    let mut text = std::mem::take(text);
                     text.push_str(more);
+                    self.held.pop_back();
+                    self.held.push_back(if typed {
+                        Held::Composed(text)
+                    } else {
+                        Held::Text(text)
+                    });
                     continue;
                 }
             }
@@ -1154,7 +1183,10 @@ impl RichDocument {
             anchor: self.anchor.unwrap_or(focus),
             focus,
         });
-        let writes = matches!(what, Held::Text(_) | Held::Paste(_) | Held::Swap(_));
+        let writes = matches!(
+            what,
+            Held::Text(_) | Held::Composed(_) | Held::Paste(_) | Held::Swap(_)
+        );
         let moving = (!writes).then(|| what.clone());
         let ask = match what {
             Held::Key(key) => {
@@ -1167,6 +1199,12 @@ impl RichDocument {
                 };
             }
             Held::Text(text) => return self.insert(&text),
+            Held::Composed(text) => {
+                self.composed = true;
+                let step = self.insert(&text);
+                self.composed = false;
+                return step;
+            }
             Held::Swap(swap) => return self.swap(swap),
             Held::Paste(own) => {
                 let text = self.clip.clone().unwrap_or(own);
@@ -1695,7 +1733,7 @@ impl RichDocument {
     /// The text that would be lost with something that waits and cannot be done.
     fn text_of(&self, what: Held) -> Option<String> {
         match what {
-            Held::Text(text) => Some(text),
+            Held::Text(text) | Held::Composed(text) => Some(text),
             Held::Paste(own) => Some(self.clip.clone().unwrap_or(own)),
             Held::Swap(swap) => Some(swap.text),
             Held::Key(Key::Enter) if self.draft.is_some() => Some("\n".to_owned()),
@@ -1722,7 +1760,11 @@ impl RichDocument {
     /// What was done to the input element, to be done to the text when its turn comes.
     fn held_input(&self, value: &str, composed: bool) -> Option<Held> {
         if let Some((_, _, text)) = self.composed(value) {
-            return Some(Held::Text(text));
+            return Some(if composed {
+                Held::Composed(text)
+            } else {
+                Held::Text(text)
+            });
         }
         let edit = diff_edit(&self.text, value, 0)?;
         Some(Held::Swap(Swap {
@@ -2658,7 +2700,7 @@ impl RichDocument {
     fn waiting(&mut self, text: &mut String) {
         while let Some(what) = self.held.front() {
             match what {
-                Held::Text(more) => text.push_str(more),
+                Held::Text(more) | Held::Composed(more) => text.push_str(more),
                 Held::Key(Key::Enter) => text.push('\n'),
                 Held::Key(Key::Backspace) => {
                     let last = text.graphemes(true).next_back().map_or(0, bytes_of);

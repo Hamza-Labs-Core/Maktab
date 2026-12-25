@@ -3739,6 +3739,46 @@ fn a_word_typed_over_a_selection_is_one_step() {
     }
 }
 
+/// The same in a list, over one item and over two: their numbers come and go with them.
+#[test]
+fn a_word_typed_over_list_items_is_one_step() {
+    for word in ["River", ARABIC_WORD] {
+        let body: String = (0..3).map(|_| list_item(word, 0)).collect();
+        let mut page = Page::new(&body);
+        let clean = page.adapter.fingerprint();
+        let (first, second) = (page.text(0), page.text(1));
+        assert!(first.len() > word.len(), "the number is in the text");
+        let start = (first.len() - word.len()) as u32;
+        for to in [(0, first.len() as u32), (1, second.len() as u32)] {
+            let over = Selection {
+                anchor: at(0, start),
+                focus: at(to.0, to.1),
+            };
+            let edit = Command::Span(SpanEdit {
+                from: (0, start),
+                to,
+                change: SpanChange::Replace("a".to_owned()),
+            });
+            page.apply(Command::Over(over, Box::new(edit))).unwrap();
+            page.apply(typed(1, 0, start + 1, "bc").command).unwrap();
+            let done = page.adapter.fingerprint();
+            assert!(page.text(0).ends_with("abc"));
+            page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+            assert_eq!(page.adapter.fingerprint(), clean);
+            assert_eq!(
+                (page.text(0), page.text(1)),
+                (first.clone(), second.clone())
+            );
+            let back = page.ask(CaretAsk::Changed(at(2, 0)));
+            assert_eq!((back.anchor.block, back.anchor.byte), (0, start));
+            assert_eq!((back.caret.point.block, back.caret.point.byte), to);
+            page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+            assert_eq!(page.adapter.fingerprint(), done);
+            page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        }
+    }
+}
+
 /// A text longer than the engine takes at once comes in parts. It is there as a whole, also
 /// behind the numbers of a list and in a cell, and one step takes it back.
 #[test]

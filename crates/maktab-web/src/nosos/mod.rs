@@ -537,6 +537,12 @@ mod wired {
             self.notice.set(None);
             self.pressed.set(0);
             self.said.set(String::new());
+            // On a phone the keys would stay up over a page nobody has tapped.
+            if by_finger() && in_textbox() {
+                if let Some(area) = self.area.get_untracked() {
+                    let _ = area.blur();
+                }
+            }
         }
 
         /// Follow the engine: geometry is void while its worker restarts.
@@ -1017,18 +1023,16 @@ mod wired {
         /// keyboard went to something else since. `opener` is what had it then. On a phone that
         /// would bring the keys up over the page: there it waits for a tap.
         pub fn greet(&self, opener: Option<&Element>) {
-            let by_finger = window()
-                .match_media("(pointer: coarse)")
-                .ok()
-                .flatten()
-                .is_some_and(|query| query.matches());
+            if by_finger() {
+                return;
+            }
             let taken = document().active_element().is_some_and(|el| {
                 let body = el.tag_name().eq_ignore_ascii_case("body");
                 // What is not shown any more, such as a card of the start page, has it no more.
                 let shown = el.get_bounding_client_rect().width() > 0.0;
                 !body && shown && opener != Some(&el)
             });
-            if !by_finger && !taken {
+            if !taken {
                 self.focus();
             }
             // It can have the keyboard since the document before, and hears of no focus then.
@@ -1233,6 +1237,15 @@ mod wired {
     fn in_textbox() -> bool {
         let active = document().active_element();
         active.is_some_and(|el| el.id() == semantics::OVERLAY_ID)
+    }
+
+    /// The page is used with fingers, as on a phone.
+    fn by_finger() -> bool {
+        window()
+            .match_media("(pointer: coarse)")
+            .ok()
+            .flatten()
+            .is_some_and(|query| query.matches())
     }
 
     /// A Mac, where Option goes by words and Command to the ends.

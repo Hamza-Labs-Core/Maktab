@@ -2781,7 +2781,12 @@ pub fn AppShell() -> impl IntoView {
         if rich.status(view) && !save_waits.get_untracked() {
             // After why it is only read, which would take its place. A save that waits
             // says it itself.
-            let why = text_now(strings, |s| &s.rich_unopened);
+            // One that did not open can still be opened with Retry.
+            let why = if view.status.is_terminal() {
+                text_now(strings, |s| &s.rich_not_opened)
+            } else {
+                text_now(strings, |s| &s.rich_unopened)
+            };
             set_timeout(move || announce_error(why), std::time::Duration::ZERO);
         }
         let changed = {
@@ -2804,10 +2809,15 @@ pub fn AppShell() -> impl IntoView {
         // Edits moved on, or wait for the user's choice.
         settle_sheet();
     });
-    Effect::new(move |_| {
-        if engine_view.get().rich {
+    Effect::new(move |was: Option<bool>| {
+        let edited = engine_view.get().rich;
+        if edited {
             set_is_composing.set(rich.composing.get());
+        } else if was == Some(true) {
+            // It is only read, or did not open: the word that was composed for it is over.
+            set_is_composing.set(false);
         }
+        edited
     });
     Effect::new(move |_| {
         let Some((notice, count)) = rich.notice.get() else {
@@ -3445,6 +3455,8 @@ pub fn AppShell() -> impl IntoView {
             let why = strings.with_untracked(|s| {
                 let kept = if edited {
                     &s.rich_untaken
+                } else if stopped {
+                    &s.rich_not_opened
                 } else {
                     &s.rich_unopened
                 };

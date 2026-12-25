@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
 import {
-  at, caretBox, closeDocument, documentXml, docx, drive, fingers, locales, nodeIs, open, openFile, overlay, paragraph, paragraphs, picture, rev, revIs,
+  at, caretBox, closeDocument, documentXml, docx, drive, fingers, fontPack, locales, nodeIs, open, openFile, overlay, paragraph, paragraphs, picture, rev, revIs,
   rich, save, select, selectEnd, selection, serve, setLang, slowWorker, still, table, textOf, twoPages,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
@@ -697,6 +697,101 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(textOf(documentXml(readFileSync(await saved.path()))), wanted.join(""));
       assert.equal(await page.locator("#draftReview").isVisible(), false, "nothing was left out");
       assert.equal(downloads, 1, "one save, one file");
+    });
+
+    test(`${name} ${lang} undo takes back a whole word typed over list items`, async t => {
+      const list = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+      const item = (text: string) => rtl
+        ? paragraph(text, true).replace("<w:pPr>", `<w:pPr>${list}`)
+        : paragraph(text).replace("<w:p>", `<w:p><w:pPr>${list}</w:pPr>`);
+      const texts = [1, 2, 3].map(index => `${word} ${index}`);
+      const { page } = await start(t, engine, texts.map(item).join(""), lang);
+      await page.evaluate(() => {
+        const now = Date.now();
+        Date.now = () => now;
+      });
+      const before = await paragraphs(page);
+      await overlay(page).focus();
+      await at(page, 0, texts[0]);
+      await key(page, "Shift+ArrowDown");
+      await key(page, "Shift+End");
+      await at(page, 1, texts[1]);
+      await still(page);
+      const marks = () => page.locator("#docSelection").getAttribute("d");
+      const selected = await marks();
+      assert.ok(selected);
+      for (const act of ["typed", "again"]) {
+        if (act === "typed") await page.keyboard.type(other[lang]);
+        else await page.keyboard.press("Control+y");
+        await page.waitForFunction(() => document.querySelectorAll("#engineSemantics > p").length === 2);
+        await at(page, 0, other[lang]);
+        await still(page);
+        await key(page, "Control+z");
+        await at(page, 1, texts[1]);
+        await still(page);
+        assert.deepEqual(await paragraphs(page), before, act);
+        assert.equal(await marks(), selected, act);
+      }
+    });
+
+    test(`${name} ${lang} what is done before the first page is drawn outlives a worker that breaks, and fonts that do not come`, async t => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      let { page } = await open(browser, origin);
+      await setLang(page, lang);
+      const typed = other[lang];
+      const file = docx(paragraph(word, rtl) + paragraph(word, rtl));
+
+      // Without its fonts nothing opens. That is said, and Retry still opens it.
+      const fonts = (url: URL) => url.pathname === fontPack;
+      await page.route(fonts, route => route.fulfill({ status: 503 }));
+      const release = await holdWorker(page);
+      await openFile(page, "early.docx", file);
+      await page.locator("#caretOverlay:focus").waitFor();
+      await page.keyboard.type(typed);
+      await release();
+      await page.locator('#enginePanel[data-engine-status="fonts-unavailable"]').waitFor();
+      await page.locator("#draftReview").waitFor({ state: "visible" });
+      assert.equal(await page.locator("#draftText").textContent(), typed);
+      await page.waitForFunction(
+        wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted, locales[lang].richNotOpened);
+      await page.unroute(fonts);
+      await page.locator("#engineRetry").click();
+      await rich(page, { rev: "0" });
+      await overlay(page).focus();
+      await at(page, 0, word);
+      await page.locator("#draftApply:not([disabled])").click();
+      await nodeIs(page, 0, typed + word);
+      await page.locator("#draftReview").waitFor({ state: "hidden" });
+
+      // The worker breaks with the first message on its way to it. A text that is pasted, a
+      // new line and letters wait for the next one.
+      ({ page } = await open(browser, origin));
+      await setLang(page, lang);
+      await holdWorker(page);
+      await page.evaluate(() => {
+        const state = window as unknown as { posted: number };
+        state.posted = 0;
+        const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+        Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+          state.posted += 1;
+          post.apply(this, args);
+        } as typeof Worker.prototype.postMessage;
+      });
+      await openFile(page, "early.docx", file);
+      await page.locator("#caretOverlay:focus").waitFor();
+      await pasteText(page, `${typed} ${typed}`);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => (window as unknown as { posted: number }).posted > 0);
+      assert.ok(await page.evaluate(() => (window as unknown as { __break: () => number }).__break()) > 0);
+      await page.keyboard.type(typed);
+      await nodeIs(page, 1, typed + word);
+      await at(page, 1, typed + word);
+      await still(page);
+      assert.deepEqual(await paragraphs(page), [`${typed} ${typed}`, typed + word, word]);
+      assert.deepEqual(await selection(page), [typed.length, typed.length]);
+      assert.equal(await page.locator("#draftReview").isVisible(), false, "nothing was left out");
     });
 
     test(`${name} ${lang} what is done before the first page is drawn is not done to another document`, async t => {
@@ -1517,6 +1612,25 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(await act(false) > 0);
     await goOn();
     await at(page, 0, "Three 0");
+  });
+
+  test(`${name} on a phone another document does not keep the keyboard of the one before`, async t => {
+    const { page, canvas } = await start(t, engine, paragraph("First"));
+    await fingers(page);
+    await page.mouse.click(canvas.x + 120, canvas.y + 80);
+    await page.locator('#caretOverlay:focus[data-block="0"]').waitFor();
+    await openFile(page, "second.docx", docx(paragraph("Second") + paragraph("Last")));
+    await nodeIs(page, 0, "Second");
+    await rich(page, { rev: "0" });
+    await still(page);
+    assert.equal(await page.locator("#caretOverlay:focus").count(), 0, "no keys without a tap");
+    assert.equal(await overlay(page).getAttribute("data-block"), null, "no caret");
+    assert.equal(await page.locator("#enginePanel").getAttribute("data-engine-scroll"), "0");
+    // A tap brings both.
+    await page.mouse.click(canvas.x + 120, canvas.y + 80);
+    await page.locator('#caretOverlay:focus[data-block="0"]').waitFor();
+    await page.keyboard.type("x");
+    await page.waitForFunction(() => document.querySelector("#engine-node-0")?.textContent?.length === 7);
   });
 
   test(`${name} a finger that rests while a word is composed ends the word and selects`, async t => {
