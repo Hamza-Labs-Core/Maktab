@@ -442,6 +442,26 @@ fn stage() -> Option<web_sys::Element> {
     canvas()?.parent_element()
 }
 
+/// The canvas of a diagram starts and ends where a pixel of CSS and one of the screen do.
+/// Browsers do not agree on which of the two they move a canvas to that starts between them,
+/// and the sharp picture would be blurred or beside the usual one.
+fn align_stage(device_ratio: f64) {
+    let Some(stage) = stage().and_then(|stage| stage.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let Some(panel) = stage.parent_element() else {
+        return;
+    };
+    // The panel stays where it is when the stage moves in it.
+    let room = panel.get_bounding_client_rect();
+    let step = compositor::whole_step(device_ratio);
+    let [top, left] = [room.top(), room.left()].map(|at| compositor::to_whole(at, step));
+    let style = stage.style();
+    let _ = style.set_property("--whole-from", &format!("{top}px 0 0 {left}px"));
+    let _ = style.set_property("--whole-step", &format!("{step}px"));
+}
+
 /// Give `canvas` room for `w` by `h` pixels. Another size also clears it.
 fn fit_canvas(canvas: &HtmlCanvasElement, w: u32, h: u32) {
     if canvas.width() != w {
@@ -1912,6 +1932,9 @@ impl EngineHost {
         // Before anything is measured: a fitted page has another canvas.
         self.place_picture();
         let raw_ratio = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
+        if engine == Some(WebEngine::Rosoom) {
+            align_stage(raw_ratio);
+        }
         let (w, h, ratio) = if engine == Some(WebEngine::Jadawel) {
             crate::jadawel::jadawel_surface_geometry(
                 canvas.client_width().max(0) as u32,
@@ -1960,14 +1983,15 @@ impl EngineHost {
             let zoom = f64::from(zoom);
             (zoom, f64::from(x) * zoom, f64::from(y) * zoom)
         });
-        let view = |(w, h, ratio): (u32, u32, f64), inset: (f64, f64)| Viewport {
-            x: (x * ratio + inset.0).round() as i32,
-            y: (y * ratio + inset.1).round() as i32,
+        let view = |(w, h, ratio): (u32, u32, f64), x: f64, y: f64| Viewport {
+            x: x.round() as i32,
+            y: y.round() as i32,
             w,
             h,
             scale: (ratio * zoom * f64::from(Viewport::UNIT_SCALE)).round() as u32,
             font_epoch: 0,
         };
+        let usual = view((w, h, ratio), x * ratio, y * ratio);
         if engine == Some(WebEngine::Rosoom) {
             let room = canvas.get_bounding_client_rect();
             let most = self.0.borrow().most_sharp;
@@ -1978,11 +2002,20 @@ impl EngineHost {
                 most,
             );
             place_sharp(size);
-            let sharp = size.map(|size| view((size.w, size.h, size.ratio), size.inset));
+            // From where the usual one starts, which is rounded to its larger pixels. Nothing
+            // moves when it gets sharp.
+            let sharp = size.map(|size| {
+                let from = |px: i32, inset: f64| f64::from(px) / ratio * size.ratio + inset;
+                view(
+                    (size.w, size.h, size.ratio),
+                    from(usual.x, size.inset.0),
+                    from(usual.y, size.inset.1),
+                )
+            });
             let actions = self.with_supervisor(|supervisor| supervisor.set_sharp(sharp));
             self.run(actions, None);
         }
-        Some(view((w, h, ratio), (0.0, 0.0)))
+        Some(usual)
     }
 
     /// Give back the memory of the sharp picture until there is another one.

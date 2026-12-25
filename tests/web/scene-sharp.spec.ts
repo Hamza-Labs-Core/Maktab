@@ -35,7 +35,7 @@ function markedDrawio(): Buffer {
     + `</root></mxGraphModel></diagram></mxfile>`, "utf8");
 }
 
-/** Where a color starts and ends in both canvases, in CSS pixels of the place they are in. */
+/** Where a color starts and ends in both canvases, in CSS pixels of the page. */
 const placeOf = (page: Page, color: [number, number, number]) => page.evaluate(color => {
   const [usual, sharp] = ["engineCanvas", "engineSharp"].map(id => {
     const canvas = document.getElementById(id) as HTMLCanvasElement;
@@ -51,7 +51,7 @@ const placeOf = (page: Page, color: [number, number, number]) => page.evaluate(c
       box[3] = Math.max(box[3]!, y + 1);
     }
     const room = canvas.getBoundingClientRect();
-    return { box: box.map((at, i) => at * (i % 2 ? room.height / h : room.width / w)), pixel: room.width / w };
+    return { box: box.map((at, i) => i % 2 ? room.top + at * room.height / h : room.left + at * room.width / w), pixel: room.width / w };
   });
   return { usual: usual!.box, sharp: sharp!.box, pixel: usual!.pixel };
 }, color);
@@ -82,18 +82,22 @@ const sizes = (page: Page) => page.evaluate(() => {
     sharp: [sharp!.width, sharp!.height], usual: [usual!.width, usual!.height],
     at: [px(at.left), px(at.top)], from: [px(room.left), px(room.top)],
     place: [px(at.width), px(at.height)], room: [px(room.width), px(room.height)],
-    seen: getComputedStyle(usual!).opacity,
+    seen: getComputedStyle(usual!).opacity, ratio: devicePixelRatio,
   };
 });
 
 /** Every pixel of the screen that is wholly in the place has its own in the canvas. */
 async function hasEveryPixel(page: Page, t: TestContext) {
-  const { sharp, usual, place, room, at, from, seen } = await sizes(page);
+  const { sharp, usual, place, room, at, from, seen, ratio } = await sizes(page);
   t.diagnostic(`canvas ${sharp.join("x")} instead of ${usual.join("x")}, ${Math.round(100 * usual[0]! / room[0]!)} % per side; the place starts at ${from.join(" ")} of the screen`);
   for (const side of [0, 1]) {
     const first = Math.ceil(from[side]! - 0.01);
     assert.equal(sharp[side], Math.floor(from[side]! + room[side]! + 0.01) - first, `${sharp} from ${from}, ${room}`);
     assert.ok(Math.abs(at[side]! - first) < 0.1, `it starts at ${at} of the screen, not at a whole pixel`);
+    // Browsers move a canvas to a pixel of CSS or to one of the screen. Here that is the same.
+    for (const edge of [from[side]!, from[side]! + room[side]!]) {
+      for (const px of [edge, edge / ratio]) assert.ok(Math.abs(px - Math.round(px)) < 0.05, `the place is ${room} from ${from}, not at whole pixels`);
+    }
     assert.ok(Math.abs(place[side]! - sharp[side]!) < 0.1, `${sharp} are shown in ${place}`);
     assert.ok(usual[side]! < sharp[side]!);
   }
@@ -131,10 +135,10 @@ async function isOnTheScreen(page: Page) {
     const canvas = document.querySelector<HTMLCanvasElement>("#engineSharp")!;
     const drawn = canvas.getContext("2d")!.getImageData(x, y, side, side).data;
     /** The pixels that are not the same, where they are, and by how much at most, when the
-     * screen is thought to be so many pixels aside. */
-    const compare = (right: number, down: number) => {
+     * screen is thought to be so many pixels aside. The outermost `edge` rows are left out. */
+    const compare = (right: number, down: number, edge: number) => {
       const found = { other: 0, box: [side, side, -1, -1], most: 0 };
-      for (let row = 2; row < side - 2; row++) for (let column = 2; column < side - 2; column++) {
+      for (let row = edge; row < side - edge; row++) for (let column = edge; column < side - edge; column++) {
         const [a, b] = [(row * side + column) * 4, ((row + down) * side + column + right) * 4];
         const off = Math.max(...[0, 1, 2].map(k => Math.abs(drawn[a + k]! - screen[b + k]!)));
         found.most = Math.max(found.most, off);
@@ -144,11 +148,13 @@ async function isOnTheScreen(page: Page) {
       }
       return found;
     };
-    const here = compare(0, 0);
+    const here = compare(0, 0, 2);
     let ink = 0;
     for (let i = 0; i < drawn.length; i += 4) if (drawn[i]! + drawn[i + 1]! + drawn[i + 2]! < 700) ink += 1;
     // Which of these it is, if they differ: moved, or something on top.
-    const aside = here.other ? [-1, 0, 1].flatMap(down => [-1, 0, 1].map(right => `${right},${down}: ${compare(right, down).other}`)) : [];
+    const steps = [-4, -3, -2, -1, 0, 1, 2, 3, 4];
+    const aside = here.other ? steps.flatMap(down => steps.map(right => ({ right, down, other: compare(right, down, 4).other })))
+      .sort((a, b) => a.other - b.other).slice(0, 5).map(({ right, down, other }) => `${right},${down}: ${other}`) : [];
     const at = canvas.getBoundingClientRect();
     const middle = [0, 1].map(k => (here.box[k]! + here.box[k + 2]!) / 2);
     const top = document.elementsFromPoint(at.left + (x + middle[0]!) / devicePixelRatio, at.top + (y + middle[1]!) / devicePixelRatio)
@@ -160,12 +166,14 @@ async function isOnTheScreen(page: Page) {
   assert.equal(seen.other, 0, `pixels of the screen that are not the ones of the canvas: ${JSON.stringify({ ...seen, ...spot })}`);
 }
 
+type Times = { parts: number[]; ends: number[]; edits: number[]; drawn: number[]; middle: number };
+
 /** Writes down how long an edit, each part and a whole sharp picture take, and an edit that
  * is made while the second part is drawn. */
 async function writeTimes(page: Page, t: TestContext, screen: string) {
   await page.evaluate(() => {
-    const all = window as unknown as { parts: number[]; ends: number[]; edits: number[]; middle: number };
-    Object.assign(all, { parts: [], ends: [], edits: [], middle: 0 });
+    const all = window as unknown as Times;
+    Object.assign(all, { parts: [], ends: [], edits: [], drawn: [], middle: 0 });
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
       // As in `holdWorker`: 40 and 12 is a part of a sharp picture.
@@ -181,29 +189,53 @@ async function writeTimes(page: Page, t: TestContext, screen: string) {
       }
       (post as (...a: unknown[]) => void).apply(this, args);
     } as typeof post;
+    // The usual picture comes in one of these two ways.
+    for (const way of ["drawImage", "putImageData"] as const) {
+      const draw = CanvasRenderingContext2D.prototype[way] as unknown as (...a: unknown[]) => void;
+      Object.assign(CanvasRenderingContext2D.prototype, {
+        [way](this: CanvasRenderingContext2D, ...args: unknown[]) {
+          draw.apply(this, args);
+          if (this.canvas.id === "engineCanvas") all.drawn.push(performance.now());
+        },
+      });
+    }
     const canvas = document.querySelector<HTMLCanvasElement>("#engineSharp")!;
     new MutationObserver(() => { if (!canvas.hidden) all.ends.push(performance.now()); })
       .observe(canvas, { attributeFilter: ["hidden"] });
-    new MutationObserver(() => all.edits.push(performance.now()))
-      .observe(document.querySelector("#rosoomEditor")!, { attributeFilter: ["data-rosoom-rev"] });
+    // The number is written more than once for one edit.
+    const editor = document.querySelector("#rosoomEditor")!;
+    let rev = editor.getAttribute("data-rosoom-rev");
+    new MutationObserver(() => {
+      const now = editor.getAttribute("data-rosoom-rev");
+      if (now !== rev) all.edits.push(performance.now());
+      rev = now;
+    }).observe(editor, { attributeFilter: ["data-rosoom-rev"] });
   });
   const start = async (button: string, middle: number) => page.evaluate(([button, middle]) => {
-    Object.assign(window, { parts: [], ends: [], edits: [], middle });
+    Object.assign(window, { parts: [], ends: [], edits: [], drawn: [], middle });
     const now = performance.now();
     document.querySelector<HTMLElement>(button)!.click();
     return now;
   }, [button, middle] as const);
-  const read = async (edits: number) => (await page.waitForFunction(edits => {
-    const all = window as unknown as { parts: number[]; ends: number[]; edits: number[]; middle: number };
-    return all.edits.length >= edits && all.ends.length && all.ends.at(-1)! > all.edits.at(-1)! && all;
-  }, edits)).evaluate(({ parts, ends, edits, middle }) => ({ parts, ends, edits, middle }));
-  const from = await start("#rosoomAddRect", 0);
-  const { parts, ends, edits } = await read(1);
-  const stops = [...parts.slice(1), ends.at(-1)!].map((end, i) => Math.round(end - parts[i]!));
-  t.diagnostic(`${screen}: an edit at rest ${Math.round(edits[0]! - from)} ms; ${parts.length} parts in ${Math.round(ends.at(-1)! - parts[0]!)} ms, each ${stops.join(" ")} ms; sharp ${Math.round(ends.at(-1)! - edits[0]!)} ms after the edit, with 150 ms of rest`);
+  /** When the edit that was made at `from`, or in the middle, was taken, was on the usual
+   * canvas and was sharp. */
+  const read = async (from: number | null) => (await page.waitForFunction(from => {
+    const { parts, ends, edits, drawn, middle } = window as unknown as Times;
+    const made = from ?? middle;
+    if (made <= 0) return false;
+    const taken = edits.find(at => at >= made);
+    // The number may come before the picture or after it.
+    const usual = drawn.find(at => at >= made);
+    const sharp = taken && usual && ends.find(at => at >= Math.max(taken, usual));
+    return sharp ? { made, taken, usual, sharp, parts: parts.filter(at => at >= usual) } : false;
+  }, from)).evaluate(found => found as { made: number; taken: number; usual: number; sharp: number; parts: number[] });
+  const ms = (from: number, to: number) => Math.round(to - from);
+  const { made, taken, usual, sharp, parts } = await read(await start("#rosoomAddRect", 0));
+  const each = parts.map((from, i) => ms(from, parts[i + 1] ?? sharp));
+  t.diagnostic(`${screen}: an edit at rest is taken after ${ms(made, taken)} ms and on the usual canvas after ${ms(made, usual)} ms; ${parts.length} parts in ${ms(parts[0]!, sharp)} ms, each ${each.join(" ")} ms; sharp ${ms(usual, sharp)} ms after the usual picture, with 150 ms of rest`);
   await start("#rosoomUndo", -1);
-  const second = await read(2);
-  t.diagnostic(`${screen}: an edit while the second part is drawn ${Math.round(second.edits[1]! - second.middle)} ms`);
+  const second = await read(null);
+  t.diagnostic(`${screen}: an edit while the second part is drawn is taken after ${ms(second.made, second.taken)} ms and on the usual canvas after ${ms(second.made, second.usual)} ms`);
 }
 
 /** Name every sharp picture that is shown from now on, the same one with the same name. */

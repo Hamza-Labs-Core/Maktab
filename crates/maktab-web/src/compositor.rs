@@ -43,6 +43,21 @@ pub const SMALL_SHARP_PX: u32 = 4096 * 4096;
 /// else while it draws one.
 const SHARP_TILE: (u32, u32) = (2048, 1024);
 
+/// The fewest pixels of CSS, up to 4, that are whole pixels of a screen with `device_ratio` to
+/// each: 2 at 1.5 and 4 at 1.25. At 1.1 there are none, and it is 1.
+pub fn whole_step(device_ratio: f64) -> f64 {
+    let is_whole = |step: &f64| (step * device_ratio - (step * device_ratio).round()).abs() < 0.001;
+    [1.0, 2.0, 3.0, 4.0]
+        .into_iter()
+        .find(is_whole)
+        .unwrap_or(1.0)
+}
+
+/// How far it is from `at` to the next multiple of `step`.
+pub fn to_whole(at: f64, step: f64) -> f64 {
+    ((at / step - 0.001).ceil() * step - at).max(0.0)
+}
+
 /// The canvas of a picture of a diagram that rests.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SharpSize {

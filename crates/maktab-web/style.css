@@ -2964,6 +2964,15 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 #rosoomToolbar .icon-btn:hover { border-color: var(--accent-rosoom); }
 .scene-canvas-stage:not(.slide-stage) { flex: 1; min-height: 0; }
 .scene-canvas-stage:not(.slide-stage) .engine-canvas { height: 100%; border: 0; border-radius: 0; }
+/* Bars and columns have parts of a pixel. The shell measures them (`align_stage`), and the
+   canvas starts and ends at whole pixels of CSS and of the screen. */
+.scene-canvas-stage:not(.slide-stage) { margin: var(--whole-from, 0); }
+@supports (height: round(down, 100%, 1px)) {
+  .scene-canvas-stage:not(.slide-stage) .engine-canvas {
+    width: round(down, 100%, var(--whole-step, 1px));
+    height: round(down, 100%, var(--whole-step, 1px));
+  }
+}
 
 
 @media (max-width: 1200px) {
