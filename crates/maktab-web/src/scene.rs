@@ -317,6 +317,9 @@ pub struct TextDraft {
     /// What the user sees where they type.
     pub text: String,
     saved: String,
+    /// What the letters in the field were typed on, when the document has made another
+    /// text of it and a word being composed keeps the field from showing that.
+    under: Option<String>,
     /// Replies older than this revision still carry the text from before the commit.
     sent_rev: Option<u32>,
     /// The caret is in the text, on the page.
@@ -531,6 +534,58 @@ pub fn in_field(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Where byte `at` of the text `old` is in `new`, which the document made of it. The rows
+/// of a list may have got other marks, and those are at the start of a row. The desktop
+/// has the same rule.
+pub fn follow(old: &str, new: &str, at: usize) -> usize {
+    let head = old.get(..at).unwrap_or(old);
+    if new.starts_with(head) {
+        return head.len();
+    }
+    let row = head.matches('\n').count();
+    let rest = &old[head.len()..];
+    let to_end = rest.find('\n').unwrap_or(rest.len());
+    let mut start = 0;
+    for (i, line) in new.split('\n').enumerate() {
+        if i == row {
+            let mut at = start + line.len().saturating_sub(to_end);
+            while !new.is_char_boundary(at) {
+                at -= 1;
+            }
+            return at;
+        }
+        start += line.len() + 1;
+    }
+    new.len()
+}
+
+/// [`follow`] for a place in a text field, which counts in UTF-16.
+pub fn follow_in_field(old: &str, new: &str, at: u32) -> u32 {
+    let mut units = 0;
+    let byte = old.char_indices().find(|(_, c)| {
+        let here = units;
+        units += c.len_utf16() as u32;
+        here >= at
+    });
+    let to = follow(old, new, byte.map_or(old.len(), |(byte, _)| byte));
+    new[..to].encode_utf16().count() as u32
+}
+
+/// `now` with what was typed in `under` to make `text` of it. The document made `now` of
+/// `under` meanwhile. When it has other rows the places are not known, and `text` stays.
+fn typed_on(under: &str, text: &str, now: &str) -> String {
+    let Some(edit) = diff_edit(under, text, 0) else {
+        return now.to_owned();
+    };
+    let rows = |text: &str| text.matches('\n').count();
+    if rows(under) != rows(now) {
+        return text.to_owned();
+    }
+    let start = follow(under, now, edit.start as usize);
+    let end = follow(under, now, edit.end as usize).max(start);
+    [&now[..start], edit.text.as_str(), &now[end..]].concat()
+}
+
 impl TextDraft {
     /// Show the text of a newly selected item.
     pub fn load(&mut self, text: &str) {
@@ -558,6 +613,7 @@ impl TextDraft {
         self.open &= self.rejected;
         self.composing = false;
         self.joins = false;
+        self.catch_up();
     }
 
     /// The text cannot be typed in any more.
@@ -574,9 +630,13 @@ impl TextDraft {
     /// The field now reads `text`. A text that is only entered and left stays as it is,
     /// also when the field shows its line breaks in its own way.
     pub fn typed(&mut self, text: String) {
-        if in_field(&self.text) == text {
-            return;
+        if in_field(&self.text) != text {
+            self.change(text);
         }
+        self.catch_up();
+    }
+
+    fn change(&mut self, text: String) {
         // Nothing of the old text is left: it is written anew.
         self.anew |= !has_letters(&text)
             || diff_edit(&self.text, &text, 0)
@@ -586,6 +646,17 @@ impl TextDraft {
             self.rejected = false;
         }
         self.text = text;
+    }
+
+    /// Put what was typed on the text the document made meanwhile, now that no word is
+    /// being composed.
+    fn catch_up(&mut self) {
+        if self.composing {
+            return;
+        }
+        if let Some(under) = self.under.take() {
+            self.text = typed_on(&under, &self.text, &self.saved);
+        }
     }
 
     /// The text to look after when another item is selected now: the document at `rev`
@@ -635,6 +706,7 @@ impl TextDraft {
     pub fn take_back(&mut self) {
         if self.rejected {
             self.text.clone_from(&self.saved);
+            self.under = None;
             self.held = false;
             self.rejected = false;
             self.lock();
@@ -670,18 +742,24 @@ impl TextDraft {
     }
 
     /// The document at `rev` holds `text` for the item that is still selected. The box
-    /// follows it, after an Undo for example, unless the user is typing.
+    /// follows it, after an Undo for example, unless the user is typing. What the document
+    /// made of the last edit is followed then too: a list can have got other numbers.
     pub fn sync(&mut self, text: &str, rev: u32) {
         if self.sent_rev.is_some_and(|sent| rev < sent) {
             return;
         }
-        self.sent_rev = None;
-        if !self.is_unsaved() && self.text != text {
-            self.text = text.to_owned();
+        let own = self.sent_rev.take().is_some();
+        if self.saved == text {
+            return;
         }
-        if self.saved != text {
-            self.saved = text.to_owned();
-            self.run = None;
+        let follows = own || self.composing || !self.is_unsaved();
+        let old = std::mem::replace(&mut self.saved, text.to_owned());
+        self.run = None;
+        if follows {
+            if self.under.is_none() {
+                self.under = Some(old);
+            }
+            self.catch_up();
         }
     }
 
@@ -715,6 +793,7 @@ impl TextDraft {
             steps: 1,
         });
         self.saved.clone_from(&self.text);
+        self.under = None;
         self.sent_rev = Some(rev);
         Some(op)
     }
@@ -722,6 +801,7 @@ impl TextDraft {
     /// The edit was refused: the box keeps the typed text, still unsaved.
     pub fn refused(&mut self, document_text: &str) {
         self.saved = document_text.to_owned();
+        self.under = None;
         self.sent_rev = None;
         self.run = None;
         self.held = self.is_unsaved();

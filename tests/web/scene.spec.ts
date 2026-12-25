@@ -29,7 +29,7 @@ import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
+  textStaysInSight, theCaretStaysInAList, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -968,6 +968,44 @@ for (const engine of [chromium, firefox, webkit]) {
       }
       await context.close();
     }
+  });
+
+  test(name + " the caret stays with its letters when a list gets other numbers or loses a bullet, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    const open = async (file: string | Buffer) => {
+      const label = String(file).replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      const source = `<mxfile><diagram name="List"><mxGraphModel pageWidth="400" pageHeight="260">
+        <root><mxCell id="0"/><mxCell id="1" parent="0"/>
+        <mxCell id="n" value="${label}" vertex="1" parent="1" style="html=1;fontSize=16;"><mxGeometry x="20" y="20" width="360" height="200" as="geometry"/></mxCell>
+        </root></mxGraphModel></diagram></mxfile>`;
+      if (await page.locator("#rosoomEditor[data-rosoom-nodes]").isVisible()) await closeDoc(page);
+      await page.locator("#fileInput").setInputFiles({
+        name: "list.drawio", mimeType: "application/vnd.jgraph.mxfile",
+        buffer: typeof file === "string" ? Buffer.from(source) : file,
+      });
+      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+      await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+      await page.locator("#rosoomEditText:enabled").waitFor();
+    };
+    const save = async () => {
+      const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      const file = await readDownload(download);
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+      return { file, markup: file.toString("utf8").replaceAll("&lt;", "<").replaceAll("&gt;", ">") };
+    };
+    for (const [lang, rows, words] of [
+      ["en", ["One", "Two", "Three", "Four"], ["My ", " more", "ルート"]],
+      ["ar", ["واحد", "اثنان", "ثلاثة", "أربعة"], ["رقم ", " أيضًا", "مرحبا"]],
+    ] as const) {
+      await setLang(page, lang);
+      await theCaretStaysInAList(page, open, save, rows, words);
+      await closeDoc(page);
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
   });
 
   test(name + " letters without a colour are white on a dark page and black on a light one, also while typed", async t => {

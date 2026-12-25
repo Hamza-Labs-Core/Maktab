@@ -19,10 +19,10 @@ use maktab_protocol::web::patch::{
     MAX_PATCH_NODES,
 };
 use maktab_protocol::web::scene::{
-    DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary,
-    SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect, SceneReply,
-    SceneTarget, TextPlace, TextSide, TextStyle, TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS,
-    MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
+    text_sum, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
+    DiagramSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect,
+    SceneReply, SceneTarget, TextPlace, TextSide, TextStyle, TypeJoin, MAX_DIAGRAM_PAGES,
+    MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{DiagramPage, DiagramSession, Lettering, NodeKind, Port};
@@ -61,6 +61,8 @@ pub struct RosoomSession {
     registered_epoch: u32,
     /// The label the last edit typed, while its undo step can still take more typing.
     typing: Option<Typing>,
+    /// The last label the engine kept in another way than it was asked to.
+    asked: Option<Asked>,
     /// The label the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
     clock: fn() -> u64,
@@ -349,6 +351,14 @@ struct Typing {
     step: bool,
 }
 
+/// A label the engine kept in another way than it was typed: the rows of a list are
+/// numbered anew. An edit sent before that was known goes on from the typed text.
+struct Asked {
+    target: SceneTarget,
+    typed: String,
+    kept: String,
+}
+
 impl Default for RosoomSession {
     fn default() -> Self {
         Self::new(no_clock)
@@ -393,6 +403,7 @@ impl RosoomSession {
             svg_fonts_epoch: 0,
             registered_epoch: 0,
             typing: None,
+            asked: None,
             text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -401,7 +412,7 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v2");
+        buf.extend_from_slice(b"rosoom-v3");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
@@ -463,6 +474,11 @@ impl RosoomSession {
                             Some(false) => 1,
                             Some(true) => 2,
                         });
+                        // Typing keeps the formatting inside these labels too. The engine
+                        // gives it out only as a part of all it knows about the connector.
+                        if !(edge.label.is_empty() && edge.labels.is_empty()) {
+                            hash_text(&mut buf, &format!("{edge:?}"));
+                        }
                     }
                 }
             }
@@ -602,7 +618,12 @@ impl RosoomSession {
                         };
                         let (now, rtl) =
                             label_of(session.pages(), target).ok_or(WebErrorCode::Conflict)?;
-                        let next = edit.apply(now)?;
+                        let ahead = self.asked.as_ref().filter(|asked| {
+                            asked.target == target
+                                && asked.kept == now
+                                && text_sum(now) != edit.base
+                        });
+                        let next = edit.apply(ahead.map_or(now, |asked| asked.typed.as_str()))?;
                         let rtl = edit.rtl.or(rtl);
                         // Typing goes on in the undo step it started: that step is taken
                         // back first, so one Undo later brings the old label back whole.
@@ -611,7 +632,7 @@ impl RosoomSession {
                         let undone = joins && session.undo();
                         let step = label_of(session.pages(), target) != Some((next.as_str(), rtl));
                         if step {
-                            if let Err(code) = set_label(session, target, next, rtl) {
+                            if let Err(code) = set_label(session, target, next.clone(), rtl) {
                                 if undone {
                                     session.redo();
                                 }
@@ -622,6 +643,13 @@ impl RosoomSession {
                             place: edit.place,
                             step,
                         });
+                        self.asked = label_of(session.pages(), target)
+                            .filter(|(kept, _)| *kept != next)
+                            .map(|(kept, _)| Asked {
+                                target,
+                                kept: kept.to_owned(),
+                                typed: next,
+                            });
                         Some(target.semantic_id())
                     }
                     SceneOp::DeleteTarget { target } => match *target {
@@ -1279,6 +1307,7 @@ impl EngineSession for RosoomSession {
         self.left_out = false;
         self.svg_fonts_epoch = 0;
         self.typing = None;
+        self.asked = None;
         self.text_open = None;
     }
 
