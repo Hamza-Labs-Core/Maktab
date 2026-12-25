@@ -1603,6 +1603,46 @@ async function besideKept(page: Page, name: string, box?: number[]) {
   }, [name, box] as const);
 }
 
+/** A text entered again shows at once when nothing was changed, and after its shape was moved
+ * only once the engine has said where it is now: never at the old place. In both languages. */
+export async function aTextEnteredAgainIsNotShownWhereItWas(page: Page, scene: { list: string; box: string }) {
+  const field = page.locator(".scene-text");
+  const opacity = () => field.evaluate((el: HTMLElement) => el.style.opacity);
+  const leave = async () => {
+    await page.keyboard.press("Escape");
+    await page.locator("#sceneText").waitFor({ state: "hidden" });
+  };
+  for (const lang of ["ar", "en"]) {
+    await setLang(page, lang);
+    await page.locator(scene.list).nth(1).click();
+    await page.locator(scene.list).first().click();
+    await page.locator(scene.box).waitFor();
+    await openText(page);
+    await textIsOver(page, scene.box);
+    await leave();
+
+    let letGo = await holdWorker(page);
+    await openText(page);
+    assert.equal(await opacity(), "1", lang + ": nothing was changed");
+    await leave();
+    await letGo();
+
+    const engine = page.locator("#enginePanel");
+    const rev = Number(await engine.getAttribute("data-engine-rev"));
+    const old = (await page.locator(scene.box).boundingBox())!.x;
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.locator(`#enginePanel[data-engine-rev="${rev + 1}"]`).waitFor();
+    assert.ok((await page.locator(scene.box).boundingBox())!.x > old + 1, lang + ": the shape was moved");
+    letGo = await holdWorker(page);
+    await openText(page);
+    assert.equal(await opacity(), "0", lang + ": the field is not shown where the text was");
+    await letGo();
+    await textIsOver(page, scene.box);
+    await leave();
+  }
+}
+
 /** Typing is over before the engine has said how the text looks, and then before the page is
  * drawn without the old text. What was typed is seen all the same until the page has it, and
  * the old text is not: a copy of the field is over it all the time. In both languages. */
@@ -1611,8 +1651,9 @@ export async function typedTextStaysWhenTheEngineIsLate(page: Page, scene: { lis
     await setLang(page, lang);
     for (const late of ["the look", "the picture"]) {
       const how = `${lang}, without ${late}`;
-      const first = page.locator(scene.list).first();
-      if (await first.getAttribute("aria-pressed") !== "true") await first.click();
+      // Coming from another shape, the look of this text is not known yet.
+      await page.locator(scene.list).nth(1).click();
+      await page.locator(scene.list).first().click();
       await page.locator(scene.box).waitFor();
       await wholePage(page);
       await keepPicture(page, how);

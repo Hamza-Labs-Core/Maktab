@@ -344,6 +344,8 @@ pub struct TextDraft {
     pub open: bool,
     /// How the engine draws the text. It is asked when the caret goes in.
     pub style: Option<TextStyle>,
+    /// Something was changed after the engine said that, so it can be drawn otherwise now.
+    style_is_old: bool,
     /// A word is being composed with an input method.
     pub composing: bool,
     /// All of the old text was replaced, so the direction follows the new one.
@@ -624,9 +626,25 @@ impl TextDraft {
 
     /// Put the caret in the text. `anew` when the first key replaces all of it.
     pub fn open(&mut self, anew: bool) {
+        if self.style_is_old && !self.open {
+            // The field would stand where the text was. The page shows it until the engine
+            // has answered.
+            self.style = None;
+        }
         self.open = true;
         self.joins = false;
         self.anew = anew || !has_letters(&self.text);
+    }
+
+    /// The engine said how it draws the text. `is_last`: no edit is on its way.
+    pub fn is_drawn(&mut self, style: TextStyle, is_last: bool) {
+        self.style = Some(style);
+        self.style_is_old = !is_last;
+    }
+
+    /// An edit was sent that can give the text another place or look.
+    pub fn can_look_otherwise(&mut self) {
+        self.style_is_old = true;
     }
 
     /// Something else was changed. What is typed next is a new undo step.

@@ -1199,6 +1199,72 @@ fn a_text_written_anew_takes_the_direction_of_its_letters() {
     assert!(draft.is_rtl());
 }
 
+/// Entered again, a text shows at once where it is known to be, and never where it was.
+#[test]
+fn a_text_entered_again_is_not_shown_with_an_old_look() {
+    let style = |target| {
+        let bounds = SceneRect::new(0.0, 0.0, 100.0, 40.0).unwrap();
+        TextStyle::new(target, bounds, SceneAngle::new(0.0).unwrap(), 12.0).unwrap()
+    };
+    let moved = |target| SceneOp::Move {
+        target,
+        delta: SceneDelta::new(10.0, 0.0).unwrap(),
+    };
+    let word = |target| {
+        SceneOp::Type(TypedText {
+            place: TextPlace::On(target),
+            base: 0,
+            start: 0,
+            end: 0,
+            text: "a".into(),
+            rtl: None,
+            join: TypeJoin::New,
+            steps: 1,
+        })
+    };
+
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(1, false));
+    state.select(Some(NODE));
+    let known = Some(style(NODE));
+    let again = |state: &mut RosoomEditorState| {
+        state.label.close();
+        state.label.open(false);
+        state.label.style
+    };
+    state.label.open(false);
+    state.label.is_drawn(style(NODE), true);
+    assert_eq!(again(&mut state), known, "nothing was changed");
+    state.sent(word(NODE));
+    assert_eq!(again(&mut state), known, "typing moves no label");
+    for op in [moved(NODE), moved(OTHER_NODE), SceneOp::Undo, SceneOp::Redo] {
+        state.sent(op.clone());
+        assert_eq!(state.label.style, known, "an open text stays in sight");
+        state.label.open(false);
+        assert_eq!(state.label.style, known, "a click in it changes nothing");
+        assert_eq!(again(&mut state), None, "after {op:?}");
+        // This answer was given before the document had the change.
+        state.label.is_drawn(style(NODE), false);
+        assert_eq!(again(&mut state), None, "an old answer after {op:?}");
+        state.label.is_drawn(style(NODE), true);
+        assert_eq!(again(&mut state), known, "answered after {op:?}");
+    }
+
+    // On a slide typing can give the box another size.
+    let mut state = typing_in_a_shape("one");
+    let target = state.text_target().unwrap();
+    for op in [word(target), moved(target), SceneOp::Undo] {
+        state.shape_text.is_drawn(style(target), true);
+        state.shape_text.close();
+        state.shape_text.open(false);
+        assert_eq!(state.shape_text.style, Some(style(target)));
+        state.sent(op.clone());
+        state.shape_text.close();
+        state.shape_text.open(false);
+        assert_eq!(state.shape_text.style, None, "after {op:?}");
+    }
+}
+
 #[test]
 fn a_word_being_composed_and_a_refused_text_wait() {
     let mut draft = TextDraft::default();

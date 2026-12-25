@@ -29,7 +29,7 @@ import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
   boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, typedTextStaysWhenTheEngineIsLate, theCaretStaysInAList, thePictureKeepsItsSize, theKeysUndoAndRedo, pressStep, watchStepKeys, titleKeepsItsStart, typeOver, waitNum,
+  textStaysInSight, aTextEnteredAgainIsNotShownWhereItWas, typedTextStaysWhenTheEngineIsLate, theCaretStaysInAList, thePictureKeepsItsSize, theKeysUndoAndRedo, pressStep, watchStepKeys, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 import {
   aDragGivenUpLeavesNothing, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
@@ -929,6 +929,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
   test(name + " typed text stays in sight in a diagram when the engine is late, in both languages", async t => {
     const { page, errors } = await openPorts(t);
+    await aTextEnteredAgainIsNotShownWhereItWas(page, SCENE);
     await typedTextStaysWhenTheEngineIsLate(page, SCENE);
     assert.deepEqual(errors, []);
   });

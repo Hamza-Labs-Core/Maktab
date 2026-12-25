@@ -42,7 +42,7 @@ use crate::recovery::DocSource;
 use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
+    acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, Steps, TextDraft, WaitingText,
 };
 use crate::scene_views::{
     drop_left_text, is_in_scene_text, slide_size, text_is_drawn, InlineAudienceView,
@@ -1743,14 +1743,20 @@ pub fn AppShell() -> impl IntoView {
                 send_typed(false);
             }
             SceneHostEvent::TextStyle(style) => {
-                let set = |draft: &mut TextDraft| match style {
-                    Some(_) => draft.style = style,
+                let set = |draft: &mut TextDraft, is_last| match style {
+                    Some(style) => draft.is_drawn(style, is_last),
                     None => draft.close(),
                 };
                 if is_rosoom_document.get_untracked() {
-                    rosoom_state.update(|st| set(&mut st.label));
+                    rosoom_state.update(|st| {
+                        let is_last = st.sent_edits().is_empty();
+                        set(&mut st.label, is_last);
+                    });
                 } else {
-                    shara2e7_state.update(|st| set(&mut st.shape_text));
+                    shara2e7_state.update(|st| {
+                        let is_last = st.sent_edits().is_empty();
+                        set(&mut st.shape_text, is_last);
+                    });
                 }
             }
             SceneHostEvent::SlideDetail { rev, detail } => {

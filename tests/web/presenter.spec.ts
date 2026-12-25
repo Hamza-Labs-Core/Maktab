@@ -28,7 +28,7 @@ import {
   stagedDocument,
   stagedLauncher,
 } from "./measure-transfer.ts";
-import { typedTextStaysWhenTheEngineIsLate } from "./scene-kit.ts";
+import { aTextEnteredAgainIsNotShownWhereItWas, typedTextStaysWhenTheEngineIsLate } from "./scene-kit.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
@@ -1222,6 +1222,7 @@ for (const engine of [chromium, firefox, webkit]) {
 
   test(name + " typed text stays in sight on a slide when the engine is late, in both languages", async t => {
     const { page, errors } = await openNotes(t, fittedPptx);
+    await aTextEnteredAgainIsNotShownWhereItWas(page, SCENE);
     await typedTextStaysWhenTheEngineIsLate(page, SCENE);
     assert.deepEqual(errors, []);
   });

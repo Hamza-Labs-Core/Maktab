@@ -257,6 +257,10 @@ impl RosoomEditorState {
         if matches!(op, SceneOp::Format { .. } | SceneOp::FormatAll { .. }) {
             self.label.end_step();
         }
+        // The box of a label does not grow with what is typed.
+        if !matches!(op, SceneOp::Type(_)) {
+            self.label.can_look_otherwise();
+        }
         self.sent.push(next_rev, op);
         if let Some(summary) = self.summary.as_mut() {
             show_sent(summary, &self.sent.newest());
