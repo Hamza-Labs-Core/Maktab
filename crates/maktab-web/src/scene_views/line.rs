@@ -6,6 +6,7 @@ use super::{
     set_text, sync_attached, wheel_over_canvas, Listeners, LocalCb, SceneSurface,
 };
 use crate::locale::LocaleStrings;
+use crate::rosoom::keys::HeldKey;
 use crate::rosoom::line::look_name;
 use crate::rosoom::RosoomEditorState;
 use leptos::html::Div;
@@ -281,6 +282,7 @@ pub(super) fn show_line(
                 bag.on(&button, "focus", move |_| {
                     let known = surface.rosoom.with_untracked(RosoomEditorState::line_focus);
                     if known != Some(index) {
+                        surface.held.update_value(HeldKey::let_go);
                         surface.rosoom.update(|st| st.focus_line(index));
                         show_focus(surface);
                     }

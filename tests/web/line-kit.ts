@@ -282,6 +282,13 @@ export async function aHeldArrowKeyIsOneStep(page: Page) {
       await page.keyboard.press("PageUp");
       await focused(page, "bend-0");
     }],
+    // Nothing is pressed for it: a screen reader can do that.
+    ["another handle and back", 2, async () => {
+      await page.locator(handle("end")).focus();
+      await focused(page, "end");
+      await page.locator(handle("bend-0")).focus();
+      await focused(page, "bend-0");
+    }],
     // The key can be let go there, and nobody tells the page.
     ["another window", 2, () => page.evaluate(() => void window.dispatchEvent(new Event("blur")))],
     ["another tab", 2, () => page.evaluate(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))],
