@@ -1,9 +1,8 @@
 """Keep the engines of the web editors at the released versions of the apps.
 
-    engines.py report         which engine version the web uses, and whether a newer one is released
-    engines.py built          which engines the build in this folder contains, from Cargo.lock
-    engines.py commit Nosos   the commit that the web uses, as an output of a workflow step
-    engines.py update         a pull request for every app with a newer release
+    engines.py report   which engine version the web uses, and whether a newer one is released
+    engines.py built    which engines the build in this folder contains, from Cargo.lock
+    engines.py update   a pull request for every app with a newer release
 
 The web uses the engines as git dependencies, pinned by commit in Cargo.toml. A release counts
 under the same rule as on the website: only once every part of it is there (scripts/site/downloads.py).
@@ -26,6 +25,7 @@ from downloads import Problem, api, latest  # noqa: E402
 
 APPS = ["Nosos", "Jadawel", "Shara2e7", "Wathaeq", "Rosoom"]
 OWNER = "https://github.com/Hamza-Labs-Core/"
+WORKFLOWS = ".github/workflows"
 PIN = re.compile(r'(git = "' + re.escape(OWNER) + r'(\w+)"[^\n}]*?rev = ")([0-9a-f]{40})(")')
 # GitHub starts no workflow for what GITHUB_TOKEN pushes, except those that are asked for by
 # name. These are all that a pull request of a person starts.
@@ -61,19 +61,33 @@ def pins(texts: list[str] | None = None) -> dict[str, str]:
 
 
 def move(app: str, commit: str) -> None:
-    for path in manifests():
-        text = path.read_text(encoding="utf-8")
-        moved = PIN.sub(lambda m: m[1] + commit + m[4] if m[2] == app else m[0], text)
-        if moved != text:
-            path.write_text(moved, encoding="utf-8", newline="\n")
+    """Every file that names the commit, such as a script that fetches fonts of the engine. The
+    workflows stay: GitHub refuses a push of GITHUB_TOKEN that changes one, whatever its rights."""
+    pinned = pins()[app]
+    for name in run("git", "grep", "-lF", pinned, "--", ".", f":!{WORKFLOWS}").splitlines():
+        path = ROOT / name
+        path.write_bytes(path.read_bytes().replace(pinned.encode(), commit.encode()))
+
+
+def left(app: str, commit: str, ref: str) -> list[str]:
+    """The lines of the workflows at `ref` that fetch something of this app at another commit."""
+    lines = run("git", "grep", "-nE", "-A1", f"repository: {OWNER[19:]}{app}$", ref, "--", WORKFLOWS, check=False)
+    found = re.findall(r"^\S+?:(\S+?)-(\d+)-\s+ref: ([0-9a-f]{40})$", lines, re.M)
+    return [f"{name} line {number}" for name, number, at in found if at != commit]
 
 
 def version_at(app: str, commit: str) -> str:
-    try:
-        text = base64.b64decode(api(app, f"contents/Cargo.toml?ref={commit}")["content"]).decode()
-        return tomllib.loads(text)["workspace"]["package"]["version"]
-    except (KeyError, TypeError, ValueError) as e:
-        raise Problem(f"cannot read the version of {app} at {commit[:8]}: {e}") from e
+    """For people only. The apps keep it in different places."""
+    for folder in ("", f"{app.lower()}-core/", "core/"):
+        try:
+            text = base64.b64decode(api(app, f"contents/{folder}Cargo.toml?ref={commit}")["content"]).decode()
+            manifest = tomllib.loads(text)
+            version = manifest.get("package", {}).get("version") or manifest["workspace"]["package"]["version"]
+            if isinstance(version, str):
+                return version
+        except (Problem, KeyError, TypeError, ValueError):
+            continue
+    return "version not known"
 
 
 def released(app: str, pinned: str) -> tuple[str, str, int]:
@@ -167,7 +181,17 @@ def update(app: str) -> None:
     for check in CHECKS:
         if run("gh", "run", "list", "--workflow", check, "--commit", tip, "--limit", "1", "--json", "databaseId") == "[]":
             run("gh", "workflow", "run", check, "--ref", branch)
-    body = (
+    todo = left(app, commit, tip)
+    by_hand = (
+        f"**To do by hand first:** write `{commit}` in {' and '.join(todo)}. These lines fetch files of the engine "
+        "and must name the same commit, or the checks fail. GitHub does not let a workflow change workflows, so this "
+        "could not be done here.\n\n"
+        if todo
+        else ""
+    )
+    if todo:
+        print(f"::warning title={app} {tag} needs a change by hand::Write {commit} in {' and '.join(todo)} on {branch}")
+    body = by_hand + (
         f"{app} {tag} is released. This moves all crates of its engine from {pinned[:8]} to the commit of that release "
         f"({ahead} commits: {OWNER}{app}/compare/{pinned}...{commit}).\n\n"
         "Before you merge: read what changed in the engine's files, calculation, layout and limits, and compare the "
@@ -195,8 +219,6 @@ def main() -> None:
             report()
         case ["built"]:
             built()
-        case ["commit", app] if app in APPS:
-            print(f"commit={pins()[app]}")
         case ["update"]:
             failed = False
             for app in APPS:
