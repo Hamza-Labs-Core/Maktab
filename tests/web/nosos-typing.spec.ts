@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
 import {
-  at, caretBox, documentXml, docx, drive, nodeIs, open, openFile, overlay, paragraph, paragraphs, picture, rev, revIs,
+  at, caretBox, documentXml, docx, drive, locales, nodeIs, open, openFile, overlay, paragraph, paragraphs, picture, rev, revIs,
   rich, save, select, selectEnd, selection, serve, setLang, slowWorker, still, table, textOf, twoPages,
 } from "./nosos-kit.ts";
 
@@ -651,6 +651,39 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.deepEqual(await paragraphs(page), [typed]);
     });
 
+    test(`${name} ${lang} a text of many pages is pasted whole, as one step`, async t => {
+      const { page } = await start(t, engine, paragraph(word, rtl) + paragraph("After", rtl), lang);
+      // More than the engine takes at once, twice over: about 300,000 bytes.
+      const line = (index: number) => `${index} ${other[lang]} `.repeat(rtl ? 5_000 : 9_000).trim();
+      const lines = Array.from({ length: 5 }, (_, index) => line(index + 1));
+      assert.ok(Buffer.byteLength(lines.join("\n")) > 2 * 128 * 1024);
+      await overlay(page).focus();
+      await at(page, 0, word);
+      await key(page, "End");
+      await page.evaluate(text => {
+        const data = new DataTransfer();
+        data.setData("text/plain", text);
+        const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+        // Firefox takes no text with an event a page makes.
+        if (paste.clipboardData?.getData("text/plain") !== text) {
+          Object.defineProperty(paste, "clipboardData", { value: data });
+        }
+        document.activeElement!.dispatchEvent(paste);
+      }, "\n" + lines.join("\n") + "\n" + word);
+      // What is typed right behind it goes in after its last letter.
+      await page.keyboard.type("x");
+      await at(page, 6, word + "x");
+      await still(page);
+      assert.equal(await page.locator("#draftReview button").count(), 0, "nothing was left out");
+      const saved = documentXml((await save(page)).bytes);
+      assert.equal(textOf(saved), word + lines.join("") + word + "x" + "After");
+      await key(page, "Control+z");
+      await still(page);
+      await key(page, "Control+z");
+      await still(page);
+      assert.deepEqual(await paragraphs(page), [word, "After"]);
+    });
+
     test(`${name} ${lang} keys go by lines, words, pages and to the ends`, async t => {
       const filler = Array.from({ length: 70 }, (_, index) => paragraph(`${word} ${index}`, rtl)).join("");
       const text = `${word} ABC ${word}`;
@@ -829,5 +862,34 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.ok(times[10] <= 100, `${kind}, half of the letters: ${times.map(Math.round).join(", ")}`);
       assert.ok(times[17] <= 250, `${kind}, all but two letters: ${times.map(Math.round).join(", ")}`);
     }
+  });
+
+  // A form feed is nothing the engine writes. In a note the page's own text field has it.
+  test(`${name} what the engine refuses of a plain note is not said to be left out`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    await page.locator("#fileInput").setInputFiles(
+      { name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("one") });
+    const note = page.locator("#editorSurface");
+    await note.waitFor();
+    const engineIs = (sync: boolean) =>
+      page.locator(`#enginePanel[data-engine-status="ready"][data-engine-sync="${sync}"]`).waitFor({ state: "attached" });
+    await engineIs(true);
+    const asks = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    assert.equal(await asks(), false);
+    const text = "one\ftwo";
+    await note.fill(text);
+    // The engine has refused it.
+    await engineIs(false);
+    assert.equal(await note.inputValue(), text);
+    assert.equal(await asks(), true, "it is not saved yet");
+    const said = await page.locator("#statusFile").textContent() ?? "";
+    assert.ok(![locales.en.richUntaken, locales.en.richRejected].some(words => said.includes(words)), said);
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    assert.equal(readFileSync(await file.path()).toString(), text);
+    await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+    assert.equal(await asks(), false, "it is saved");
   });
 }

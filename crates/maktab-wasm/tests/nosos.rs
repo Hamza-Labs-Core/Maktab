@@ -10,7 +10,7 @@ mod support;
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch,
     MarkRun, Motion, Op, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, Viewport,
-    Window,
+    Window, MAX_PARAGRAPH_BYTES,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId};
 use maktab_protocol::web::patch::{Affinity, PatchStatus, Role, Selection, TextPoint};
@@ -3549,4 +3549,85 @@ fn paragraphs_are_put_in_behind_the_end_of_the_text() {
         assert_eq!(page.adapter.block_count(), 4);
         assert_eq!(page.text(3), texts[3]);
     }
+}
+
+/// A text longer than the engine takes at once comes in parts. It is there as a whole, also
+/// behind the numbers of a list and in a cell, and one step takes it back.
+#[test]
+fn a_long_text_goes_in_part_by_part_as_one_step() {
+    let more = |text: &str| {
+        // Where the part before it ended the shell does not know.
+        Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (0, 0),
+            change: SpanChange::More(text.to_owned()),
+        })
+    };
+    let undo = Command::Doc(DocEdit::Undo);
+    let big = "word ".repeat(20_000);
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let end = word.len() as u32;
+        let mut page = Page::new(&[paragraph(word, rtl), paragraph("After", false)].concat());
+        let clean = page.adapter.fingerprint();
+        page.show(None, (0, end), (0, end));
+        page.span(SpanChange::Replace(format!("{big}\n{word}")))
+            .unwrap();
+        page.apply(more(&format!(" one\n{big}"))).unwrap();
+        page.apply(more("two\n")).unwrap();
+        page.apply(more("three")).unwrap();
+        assert_eq!(page.adapter.block_count(), 5);
+        assert_eq!(page.text(0), format!("{word}{big}"));
+        assert_eq!(page.text(1), format!("{word} one"));
+        assert_eq!(page.text(2), format!("{big}two"));
+        assert_eq!(page.text(3), "three");
+        assert_eq!(page.text(4), "After");
+        let whole = page.adapter.fingerprint();
+        page.apply(undo.clone()).unwrap();
+        assert_eq!(page.adapter.fingerprint(), clean);
+        page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+        assert_eq!(page.adapter.fingerprint(), whole);
+
+        // A part that is refused leaves the ones before it, and the caret is behind them.
+        let full = "x".repeat(MAX_PARAGRAPH_BYTES);
+        page.apply(more("!")).unwrap();
+        assert_eq!(page.apply(more(&full)), Err(WebErrorCode::Limit));
+        assert_eq!(page.text(3), "three!");
+        let caret = page.ask(CaretAsk::Changed(at(0, 0))).caret.point;
+        assert_eq!((caret.block, caret.byte), (3, 6));
+    }
+
+    let mut page = Page::new(&[list_item("Alpha", 0), list_item("Beta", 0)].concat());
+    let clean = page.adapter.fingerprint();
+    let end = page.text(0).len() as u32;
+    page.show(None, (0, end), (0, end));
+    page.span(SpanChange::Replace("\nOne\n".into())).unwrap();
+    page.apply(more("Two")).unwrap();
+    let texts: Vec<String> = (0..4).map(|block| page.text(block)).collect();
+    assert_eq!(texts, ["1.  Alpha", "2.  One", "3.  Two", "4.  Beta"]);
+    page.apply(undo.clone()).unwrap();
+    assert_eq!(page.adapter.fingerprint(), clean);
+
+    let mut page = Page::new(&[table(), paragraph("After", false)].concat());
+    let clean = page.adapter.fingerprint();
+    let cell = CellAt {
+        block: 0,
+        row: 1,
+        col: 0,
+    };
+    let within = |command| Command::Within(cell, Box::new(command));
+    page.show(Some(cell), (0, 0), (0, 0));
+    let first = Command::Span(SpanEdit {
+        from: (0, 0),
+        to: (0, 0),
+        change: SpanChange::Replace("One\n".into()),
+    });
+    page.apply(within(first)).unwrap();
+    page.apply(within(more("Two\nThree"))).unwrap();
+    page.apply(within(more("!"))).unwrap();
+    page.show(Some(cell), (1, 0), (1, 0));
+    assert_eq!(page.at.caret.text, "Two");
+    page.show(Some(cell), (2, 0), (2, 0));
+    assert!(page.at.caret.text.starts_with("Three!"));
+    page.apply(undo).unwrap();
+    assert_eq!(page.adapter.fingerprint(), clean);
 }

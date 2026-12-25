@@ -7,7 +7,7 @@
 
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
-    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit,
+    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_PARAGRAPH_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -2434,6 +2434,10 @@ fn a_word_is_what_the_rules_of_unicode_say() {
         "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947} \u{D55C}\u{AE00} \u{D55C}",
         "\u{65E5}\u{672C}\u{8A9E}\u{306E}\u{6587} \u{30AB}\u{30BF}\u{30AB}\u{30CA} \u{E20}\u{E32}\u{E29}\u{E32}",
         "\u{1F468}\u{200D}\u{1F469} ok\u{1F600}ok \u{1F1F8}\u{1F1E6}",
+        // Hebrew short forms, with their own signs and with the ones on a keyboard.
+        "\u{5E6}\u{5D4}\u{5F4}\u{5DC} \u{5E6}\u{5D4}\"\u{5DC} \u{5E8}\u{5F3} \u{5E8}' \"\u{5E9}\u{5DC}\" a\"b",
+        // Signs that are not seen, inside a word, behind it and beside a mark in it.
+        "so\u{AD}ft \u{643}\u{200F}\u{62A}\u{61C}\u{628}\u{200F} a\u{200E}'\u{200E}b 1\u{200E},\u{2060}5 \u{200E}a\u{202A}b\u{202C}, c",
         "",
     ] {
         for at in (0..=sample.len()).filter(|at| is_boundary(sample, *at)) {
@@ -2445,5 +2449,71 @@ fn a_word_is_what_the_rules_of_unicode_say() {
                 .map(|(start, end, _)| (start, end));
             assert_eq!(word_around(sample, at), wanted, "{at} in {sample:?}");
         }
+    }
+}
+
+/// A text longer than the engine takes at once is sent in parts it takes, cut after a
+/// paragraph or between letters with their marks. What does not go in is kept.
+#[test]
+fn a_long_paste_is_cut_into_parts_and_what_is_refused_of_it_is_kept() {
+    let part = |command: &Command| match command {
+        Command::Span(SpanEdit {
+            change: SpanChange::Replace(text) | SpanChange::More(text),
+            ..
+        }) => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    // A letter with three marks: seven bytes that stay together, and never fit evenly.
+    let letter = "e\u{301}\u{302}\u{303}";
+    let line = letter.repeat(MAX_PARAGRAPH_BYTES / letter.len() - 1);
+    let texts = [
+        format!("{line}\n{line}\nend"),
+        format!("ab\n{line}\n\n{line}"),
+        format!("{}\n", "short line\n".repeat(40_000)),
+        format!("one\n{}", "\u{645}\u{64F}".repeat(MAX_PARAGRAPH_BYTES / 4)),
+    ];
+    for text in &texts {
+        let mut doc = placed(3, 1, 0, "");
+        let sent = edits(&doc.text(text, (0, 0)));
+        assert!(sent.len() > 1);
+        let parts: Vec<String> = sent.iter().map(part).collect();
+        assert_eq!(&parts.concat(), text);
+        for (index, text) in parts.iter().enumerate() {
+            assert!(!text.is_empty() && text.len() <= MAX_PARAGRAPH_BYTES);
+            assert!(!text.starts_with(['\u{301}', '\u{302}', '\u{303}', '\u{64F}']));
+            let more = matches!(&sent[index], Command::Span(edit) if matches!(edit.change, SpanChange::More(_)));
+            assert_eq!(more, index > 0);
+        }
+        // The first part is in and the next is not: the rest is kept, that is said, and the
+        // engine is asked where the text that is in ends.
+        doc.advanced(false);
+        let step = doc.rejected(WebErrorCode::Limit, &sent[1..]);
+        assert_eq!(step.notice, Some(Notice::Untaken));
+        assert_eq!(doc.draft(), Some(&*parts[1..].concat()));
+        assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+        // Also when it is the last one.
+        let mut doc = placed(3, 1, 0, "");
+        let sent = edits(&doc.text(text, (0, 0)));
+        for _ in 1..sent.len() {
+            doc.advanced(false);
+        }
+        let step = doc.rejected(WebErrorCode::Limit, &sent[sent.len() - 1..]);
+        assert_eq!(step.notice, Some(Notice::Untaken));
+        assert_eq!(doc.draft(), parts.last().map(String::as_str));
+    }
+
+    // A paragraph no document holds: nothing of it is sent, so the document is as it was.
+    let long = format!("a\n{}", "x".repeat(MAX_PARAGRAPH_BYTES + 1));
+    let mut doc = placed(3, 1, 0, "");
+    let step = doc.text(&long, (0, 0));
+    assert!(step.intents.is_empty());
+    assert_eq!(step.notice, Some(Notice::Rejected));
+    // With what stands before and behind the caret it is too long as well.
+    let full = "x".repeat(MAX_PARAGRAPH_BYTES);
+    for text in [format!("{full}\n"), format!("\n{full}")] {
+        let step = placed(3, 1, 1, "ab").text(&text, (1, 1));
+        assert!(step.intents.is_empty());
+        assert_eq!(step.notice, Some(Notice::Rejected));
+        assert!(!placed(3, 1, 0, "").text(&text, (0, 0)).intents.is_empty());
     }
 }

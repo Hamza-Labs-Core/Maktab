@@ -177,6 +177,9 @@ pub enum SpanChange {
     Format(FormatPatch),
     /// Take away all formatting of characters.
     Clear,
+    /// The next part of a text too long for one edit. It goes in where the part before it
+    /// ended, and both are one step to undo.
+    More(String),
 }
 
 /// One change of a stretch of text, also over several paragraphs: one step to undo.
@@ -204,6 +207,10 @@ impl SpanEdit {
                 patch.write(w);
             }
             SpanChange::Clear => w.u8(3),
+            SpanChange::More(text) => {
+                w.u8(4);
+                w.str(text);
+            }
         }
     }
 
@@ -214,6 +221,7 @@ impl SpanEdit {
             1 => SpanChange::Replace(r.string(max)?),
             2 => SpanChange::Format(FormatPatch::read(r)?),
             3 => SpanChange::Clear,
+            4 => SpanChange::More(r.string(max)?),
             _ => return Err(WebErrorCode::BadFrame),
         };
         // One that runs backwards or changes nothing is not canonical.

@@ -1048,7 +1048,7 @@ impl Open {
     }
 
     /// The nearest place in the paragraph of `place` where a caret can be.
-    fn fit(&self, mut place: Place) -> Result<Place, WebErrorCode> {
+    pub(super) fn fit(&self, mut place: Place) -> Result<Place, WebErrorCode> {
         let paragraph =
             paragraph_at(self.doc(), place.block, place.cell).ok_or(WebErrorCode::Conflict)?;
         let text = paragraph_text(paragraph);

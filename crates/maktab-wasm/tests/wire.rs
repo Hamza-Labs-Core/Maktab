@@ -221,6 +221,7 @@ fn caret_requests() -> Vec<Request> {
             ),
         ),
         change(0xE3, span(SpanChange::Clear)),
+        change(0xE6, span(SpanChange::More("b\n".into()))),
         doc_op(0xE4, DocEdit::AddRow { block: 4 }),
         ask(
             None,
@@ -768,6 +769,7 @@ fn caret_question_and_span_vectors_are_stable() {
         changed(0xE1, &[&[8], from_to, &[1, 2, 0, 0, 0, b'a', b'\n']]),
         changed(0xE2, &[&[9], CELL_BYTES, &[8], from_to, &[2, 2, 0, 0]]),
         changed(0xE3, &[&[8], from_to, &[3]]),
+        changed(0xE6, &[&[8], from_to, &[4, 2, 0, 0, 0, b'b', b'\n']]),
         changed(0xE4, &[&[5, 8, 4, 0, 0, 0]]),
         asked(None, &[&[7, 3, 0, 0, 0, 14, 0, 0, 0, 0]]),
     ];

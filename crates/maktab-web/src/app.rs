@@ -2527,7 +2527,10 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     let on_engine_event = move |event: EngineEvent| {
-        rich.event(&event);
+        // A plain note has its own text field: what the engine refuses of it is not lost.
+        if engine_view.with_untracked(|view| view.rich) {
+            rich.event(&event);
+        }
         match event {
             EngineEvent::Advanced { .. } => {
                 // A sheet or PDF edit is held by the worker only: the document has
@@ -3798,8 +3801,8 @@ pub fn AppShell() -> impl IntoView {
     // Register only while a local draft would be lost on navigation, or text that is not in
     // the document yet.
     let unsaved = Memo::new(move |_| {
-        let waits = engine_view.with(|view| view.rich && view.drafts);
-        is_dirty.get() || rich.loose.get() || waits
+        let waits = engine_view.with(|view| view.rich && (view.drafts || rich.loose.get()));
+        is_dirty.get() || waits
     });
     Effect::new(move |_| {
         if unsaved.get() {

@@ -34,6 +34,9 @@ pub const ENVELOPE_LEN: usize = 2 + 16 + 4 + 4 + 4 + 4;
 /// Largest text payload carried inline by one command.
 pub const MAX_COMMAND_TEXT_BYTES: usize = 192 * 1024;
 
+/// Most text the document engine takes in one edit, and the longest paragraph it holds.
+pub const MAX_PARAGRAPH_BYTES: usize = 128 * 1024;
+
 /// Release shared by the shell, every worker build and the staged manifest.
 /// A mismatch stops the handshake before any input is transferred.
 pub const WEB_RELEASE: &str = "0.2.0-s01-02";

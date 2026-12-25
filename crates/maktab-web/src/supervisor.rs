@@ -1220,7 +1220,7 @@ impl WorkerSupervisor {
                 Command::SceneOp(op) => !op.is_within_limits(),
                 Command::Scene(_) | Command::Doc(_) => false,
                 Command::Span(edit) => {
-                    matches!(&edit.change, SpanChange::Replace(text) if text.len() > MAX_COMMAND_TEXT_BYTES)
+                    matches!(&edit.change, SpanChange::Replace(text) | SpanChange::More(text) if text.len() > MAX_COMMAND_TEXT_BYTES)
                 }
                 Command::Within(_, command) => oversized(command),
             }

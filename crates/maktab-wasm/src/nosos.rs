@@ -41,6 +41,9 @@ use std::sync::atomic::AtomicBool;
 mod caret;
 use caret::{Drawn, Place};
 
+/// The shell cuts a long text into parts of this size.
+const _: () = assert!(maktab_protocol::web::frame::MAX_PARAGRAPH_BYTES == MAX_INSERT_BYTES);
+
 /// Document pixels per point: pages are laid out in points and shown at 96 dpi.
 const PX_PER_PT: f32 = 96.0 / 72.0;
 
@@ -628,6 +631,17 @@ fn replace(
     })
 }
 
+/// Whether an edit is a further part of a long text.
+fn is_more(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Span(SpanEdit {
+            change: SpanChange::More(_),
+            ..
+        })
+    )
+}
+
 /// Whether an edit is one character typed at the caret.
 fn is_typed(edit: &TextEdit) -> bool {
     edit.start == edit.end
@@ -652,7 +666,7 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
     let look = Trace::look(from, to, end);
     session.break_typing_coalesce();
     let did = match &edit.change {
-        SpanChange::Replace(text) => {
+        SpanChange::Replace(text) | SpanChange::More(text) => {
             if text.len() > MAX_INSERT_BYTES {
                 return Err(WebErrorCode::Limit);
             }
@@ -980,24 +994,58 @@ impl Open {
         self.reached.retain(|revision, _| kept.contains(revision));
     }
 
+    /// The next part of a long text, at the place where the part before it ended: only the
+    /// engine knows how long the number or bullet of a new paragraph is.
+    fn next_part(&self, command: &Command, cell: Option<CellAt>) -> Option<Command> {
+        let Command::Span(SpanEdit {
+            change: change @ SpanChange::More(_),
+            ..
+        }) = command
+        else {
+            return None;
+        };
+        let at = self.reached.get(&self.session.revision())?.place;
+        // Behind the number or bullet, not in front of it.
+        let at = self.fit(at).ok()?;
+        if at.cell_at() != cell {
+            return None;
+        }
+        let point = at.point();
+        Some(Command::Span(SpanEdit {
+            from: (point.block, point.byte),
+            to: (point.block, point.byte),
+            change: change.clone(),
+        }))
+    }
+
     /// Apply one edit and describe what it changed.
     fn change(&mut self, command: &Command) -> Result<Patch, WebErrorCode> {
         self.drop_draft();
         if let Command::Within(cell, command) = command {
             return self.change_cell(*cell, command);
         }
+        let part = self.next_part(command, None);
+        let command = part.as_ref().unwrap_or(command);
         let told = in_own_way(command, |block| match self.doc().blocks.get(block) {
             Some(Block::Paragraph(paragraph)) => Some(&**paragraph),
             _ => None,
         });
         let (before, revision) = (self.session.block_count(), self.session.revision());
+        let did = change(&mut self.session, command, &mut self.typing);
+        if did.is_err() && is_more(command) {
+            // The parts before it are in: the caret goes to their end.
+            self.undone = self.reached.get(&revision).copied();
+        }
         let Did {
             from,
             count,
             focus,
             traces,
-        } = change(&mut self.session, command, &mut self.typing)?;
+        } = did?;
         self.mark(self.session.last_change());
+        if is_more(command) {
+            self.session.join_steps();
+        }
         match command {
             Command::Doc(DocEdit::Undo) => self.turned(true),
             Command::Doc(DocEdit::Redo) => self.turned(false),
@@ -1048,6 +1096,8 @@ impl Open {
     /// if they were a document, so what works on the page works there too.
     fn change_cell(&mut self, at: CellAt, command: &Command) -> Result<Patch, WebErrorCode> {
         let (block, row, col) = (at.block as usize, at.row as usize, at.col as usize);
+        let part = self.next_part(command, Some(at));
+        let command = part.as_ref().unwrap_or(command);
         if let Command::Doc(DocEdit::MergePrevious { block: paragraph }) = command {
             let before = (paragraph.checked_sub(1)).ok_or(WebErrorCode::Conflict)? as usize;
             if !self
@@ -1073,6 +1123,9 @@ impl Open {
                 "refused"
             })
         });
+        if failed.is_some() && is_more(command) {
+            self.undone = self.reached.get(&revision).copied();
+        }
         let did = match (did, failed) {
             (_, Some(code)) => return Err(code),
             (Err(message), _) => return Err(error_code(message)),
@@ -1081,7 +1134,9 @@ impl Open {
         self.typing = typing;
         self.mark(self.session.last_change());
         // Every edit of a cell is a step of its own. Those of a typed run are one.
-        if matches!(command, Command::Type(typed) if typed.join && is_typed(&typed.edit)) {
+        let goes_on =
+            matches!(command, Command::Type(typed) if typed.join && is_typed(&typed.edit));
+        if goes_on || is_more(command) {
             self.session.join_steps();
         }
         let traces = did
