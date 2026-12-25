@@ -348,6 +348,8 @@ pub fn AppShell() -> impl IntoView {
     let export_pending = StoredValue::new_local(None::<u32>);
     let export_tick = RwSignal::new(0u32);
     let engine_saved = RwSignal::new(true);
+    // Why the engine did not write the edited document, until it does.
+    let save_refused = RwSignal::new(None::<WebErrorCode>);
     let worker_content_changed = move |dirty: bool| {
         let mut sup = supervisor.write_value();
         sup.worker_content_changed(dirty);
@@ -2221,6 +2223,7 @@ pub fn AppShell() -> impl IntoView {
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
+                    save_refused.set(None);
                     let rtl = st.locale == Locale::Ar;
                     let document = if source.original_bytes.is_empty() {
                         if source.format == LocalFormat::Docx {
@@ -2267,6 +2270,7 @@ pub fn AppShell() -> impl IntoView {
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
+                    save_refused.set(None);
                     pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
@@ -2318,6 +2322,8 @@ pub fn AppShell() -> impl IntoView {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum SavePlan {
         Unavailable,
+        /// The engine did not write the edited document. Saving says why and asks again.
+        Refused(WebErrorCode),
         NoWriter,
         RestrictedPdf,
         TruncatedSheet,
@@ -2421,7 +2427,7 @@ pub fn AppShell() -> impl IntoView {
         if ctx.can_export {
             Session
         } else if sup.engine_draft_stale() {
-            Unavailable
+            save_refused.get().map_or(Unavailable, Refused)
         } else {
             NoWriter
         }
@@ -2490,9 +2496,21 @@ pub fn AppShell() -> impl IntoView {
                     let _ = supervisor.write_value().record_engine_draft(rev, bytes);
                     set_is_dirty.set(supervisor.read_value().has_unsaved());
                 }
+                save_refused.set(None);
                 ensure_export();
             }
-            EngineEvent::ExportFailed(_) => export_pending.set_value(None),
+            EngineEvent::ExportFailed(code) => {
+                export_pending.set_value(None);
+                // A worker that stopped is started again and asked again. Anything else
+                // is said once, and stays beside the save button until a file is made.
+                let news = save_refused.get_untracked() != Some(code);
+                if code != WebErrorCode::Trap && engine_view.get_untracked().rich && news {
+                    save_refused.set(Some(code));
+                    announce_error(
+                        strings.with_untracked(|s| semantics::refusal_text(code, s).to_owned()),
+                    );
+                }
+            }
             _ => {}
         }
         engine_saved.set(!supervisor.read_value().engine_draft_stale());
@@ -2547,6 +2565,21 @@ pub fn AppShell() -> impl IntoView {
             Notice::TooLong => |s| &s.rich_too_long,
             _ => |s| &s.rich_rejected,
         });
+    });
+    // A document that is only read says why when it opens, as the desktop app does.
+    let held = Memo::new(move |_| engine_view.get().held);
+    Effect::new(move |_| {
+        if let Some(reason) = held.get() {
+            let text =
+                strings.with_untracked(|s| semantics::reading_text(Some(reason), s).to_owned());
+            announce(
+                set_status_live,
+                set_status_assertive,
+                set_toast_message,
+                text,
+                false,
+            );
+        }
     });
     let engine_mode = move || {
         let view = engine_view.get();
@@ -2906,6 +2939,9 @@ pub fn AppShell() -> impl IntoView {
         let text = move |pick: Pick| Some(text_live(strings, pick));
         let ar = locale.get() == Locale::Ar;
         match save_plan.get() {
+            SavePlan::Refused(code) => {
+                Some(strings.with(|s| semantics::refusal_text(code, s).to_owned()))
+            }
             SavePlan::NoWriter => text(|s| &s.binary_draft),
             SavePlan::RestrictedPdf => text(|s| &s.pdf_save_refused),
             SavePlan::TruncatedSheet => text(|s| &s.sheet_export_refused),
@@ -2975,6 +3011,13 @@ pub fn AppShell() -> impl IntoView {
             }
             SavePlan::Scene(format) => {
                 export_scene.with_value(|f| f(format));
+                return;
+            }
+            SavePlan::Refused(code) => {
+                announce_error(
+                    strings.with_untracked(|s| semantics::refusal_text(code, s).to_owned()),
+                );
+                ensure_export();
                 return;
             }
             SavePlan::Session => {}

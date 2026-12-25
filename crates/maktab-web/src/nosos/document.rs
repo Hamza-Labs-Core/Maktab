@@ -196,6 +196,8 @@ pub struct RichDocument {
     pending: Option<Pending>,
     /// Milliseconds of the clock the shell last passed in.
     now: u64,
+    /// The next change of the surface deletes text nobody selected.
+    erasing: bool,
 }
 
 /// A format patch with one of bold, italic or underline set, or left alone.
@@ -276,6 +278,12 @@ impl RichDocument {
     /// The time now, in milliseconds. A pause ends a typing run.
     pub fn tick(&mut self, now_ms: u64) {
         self.now = now_ms;
+    }
+
+    /// The browser is about to change the surface. `erasing` when it deletes beside the
+    /// caret, with nothing selected: a letter with Backspace, a word with Ctrl.
+    pub fn before_input(&mut self, erasing: bool) {
+        self.erasing = erasing;
     }
 
     /// The caret moved without an edit, by arrow key or pointer: typing after it
@@ -680,10 +688,23 @@ impl RichDocument {
                 if breaks {
                     self.break_run();
                 }
-                let command = self.typed(TextEdit {
-                    block: self.block,
-                    ..edit
-                });
+                let erased = std::mem::take(&mut self.erasing)
+                    && edit.text.is_empty()
+                    && edit.start < edit.end;
+                let command = if erased {
+                    // A picture that stands there was not selected either: it stays.
+                    self.break_run();
+                    Command::Doc(DocEdit::Erase {
+                        block: self.block,
+                        start: edit.start,
+                        end: edit.end,
+                    })
+                } else {
+                    self.typed(TextEdit {
+                        block: self.block,
+                        ..edit
+                    })
+                };
                 Step {
                     intents: vec![Intent::Edit(command)],
                     render: breaks,
