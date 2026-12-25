@@ -2688,6 +2688,7 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 .engine-panel .engine-stage.rich[data-fits] { overflow: hidden; overflow: clip; background: var(--doc-paper); }
 .engine-panel .engine-stage.rich[data-fits] :is(.engine-canvas, .engine-overlay) { min-width: 0; transform-origin: 0 0; }
 .engine-stage.rich[data-fits] .engine-canvas { touch-action: none; }
+.engine-stage.rich[data-fits][data-browser-zooms] .engine-canvas { touch-action: pinch-zoom; }
 .engine-stage.rich[data-fits] :is(.engine-overlay, .doc-selection) { overflow: visible; }
 .rich-btn[hidden] { display: none; }
 @media screen {

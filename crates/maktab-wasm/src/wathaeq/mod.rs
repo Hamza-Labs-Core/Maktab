@@ -357,7 +357,7 @@ impl WathaeqSession {
             blocks: slots.live().len().min(u32::MAX as usize) as u32,
             editable: !self.locked && security.can_save_incremental,
             rtl,
-            across: [0; 3],
+            across: [0; 4],
             fingerprint: self.fingerprint().unwrap_or([0; 32]),
         })
     }

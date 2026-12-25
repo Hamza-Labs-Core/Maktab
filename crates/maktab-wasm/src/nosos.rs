@@ -304,18 +304,21 @@ fn document_rtl(doc: &Document) -> bool {
     })
 }
 
-/// The widest page of the document, and where text starts and ends on any of them.
-fn across(doc: &Document) -> [u32; 3] {
+/// The widest page of the document, where text starts and ends on any of them, and the pixels
+/// of the largest.
+fn across(doc: &Document) -> [u32; 4] {
     let px = |points: f32| (points * PX_PER_PT).round().max(0.0) as u32;
-    let (mut page, mut start, mut end) = (0, u32::MAX, 0);
+    let whole = |points: f32| (points * PX_PER_PT).ceil().max(0.0) as u32;
+    let (mut page, mut start, mut end, mut most) = (0, u32::MAX, 0, 0);
     let sections = doc.sections.iter().map(|(_, section)| section);
     for section in sections.chain([&doc.section]) {
         let [_, right, _, left] = section.margins;
         page = page.max(px(section.width));
         start = start.min(px(left));
         end = end.max(px(section.width - right));
+        most = most.max(whole(section.width).saturating_mul(whole(section.height)));
     }
-    [page, start.min(end), end]
+    [page, start.min(end), end, most]
 }
 
 /// Canonical state of the document: its blocks in order with their text and the

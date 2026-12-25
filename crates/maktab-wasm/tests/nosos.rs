@@ -4357,8 +4357,14 @@ fn a_document_says_how_wide_its_pages_and_their_text_are() {
              w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
         )
     };
-    assert_eq!(across(&section(12240, 15840, 1440, 1440)), [816, 96, 720]);
-    assert_eq!(across(&section(11906, 16838, 1440, 720)), [794, 96, 746]);
+    assert_eq!(
+        across(&section(12240, 15840, 1440, 1440)),
+        [816, 96, 720, 816 * 1056]
+    );
+    assert_eq!(
+        across(&section(11906, 16838, 1440, 720)),
+        [794, 96, 746, 794 * 1123]
+    );
     // Of two kinds of pages the wider one counts, and all of the text.
     let two = format!(
         "<w:p><w:pPr>{}</w:pPr></w:p>{}{}",
@@ -4366,7 +4372,7 @@ fn a_document_says_how_wide_its_pages_and_their_text_are() {
         paragraph("Lake", false),
         section(15840, 12240, 1440, 1440)
     );
-    assert_eq!(across(&two), [1056, 48, 960]);
+    assert_eq!(across(&two), [1056, 48, 960, 816 * 1056]);
 }
 
 /// At a scale that is no whole number every page is drawn where the caret and a press are
@@ -4402,5 +4408,34 @@ fn pages_are_drawn_where_they_are_at_every_scale() {
                 "line {row} at {scale}"
             );
         }
+    }
+}
+
+/// A phone draws a page that was made larger at the most the kept pages have room for. Every
+/// paper is drawn then, and the next step of scrolling does not draw it again.
+#[test]
+fn large_papers_are_drawn_at_the_scale_a_phone_asks_for() {
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    // Legal, Tabloid and A3, with the scale the shell takes for them, in 1/65536.
+    for (w, h, scale) in [
+        (12240, 20160, 181_000),
+        (15840, 24480, 144_000),
+        (16838, 23811, 141_000),
+    ] {
+        let sizes = format!("<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"/></w:sectPr>");
+        let (mut adapter, fonts) = opened(&docx(&(paragraph("River", false) + &sizes)));
+        let view = Viewport {
+            x: 0,
+            y: 0,
+            w: 1146,
+            h: 1800,
+            scale,
+            font_epoch: 0,
+        };
+        let surface = adapter.paint(view, &limits, &fonts).unwrap();
+        assert!(!surface.partial, "{w} by {h}");
+        let pixels = surface.data.as_chunks::<4>().0;
+        assert!(pixels.iter().all(|pixel| *pixel != [229, 231, 235, 255]));
+        assert!(pixels.iter().any(|pixel| pixel[0] < 96), "{w} by {h}");
     }
 }

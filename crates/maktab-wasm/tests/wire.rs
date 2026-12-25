@@ -463,7 +463,7 @@ fn every_reply() -> Vec<Reply> {
             blocks: 12,
             editable: true,
             rtl: true,
-            across: [816, 96, 720],
+            across: [816, 96, 720, 861_696],
             fingerprint: [0x5A; 32],
         }),
         Reply::NeedPack(PackId::Base),

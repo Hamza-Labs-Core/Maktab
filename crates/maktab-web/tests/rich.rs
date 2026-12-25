@@ -19,7 +19,7 @@ use maktab_web::locale::{Locale, LocaleStrings};
 use maktab_web::nosos::document::{
     key_of, motion_of, Intent, Key, Notice, Reach, RichDocument, Step, MAX_AHEAD, RUN_PAUSE_MS,
 };
-use maktab_web::nosos::fit::Fit;
+use maktab_web::nosos::fit::{most_scale, Fit};
 use maktab_web::nosos::semantics::{self, Mode};
 use maktab_web::session::{InMemorySessionPort, PreparedSave, SessionSupervisor};
 
@@ -3554,7 +3554,7 @@ fn the_part_of_the_page_above_the_keys_of_a_phone_is_what_is_seen() {
 }
 
 /// A page of Letter paper with margins of an inch.
-const LETTER: [u32; 3] = [816, 96, 720];
+const LETTER: [u32; 4] = [816, 96, 720, 816 * 1056];
 
 /// On a phone whole lines are in view. The margins go out of view before letters get smaller
 /// than needed, and a page that has room is shown as on a computer.
@@ -3577,15 +3577,15 @@ fn a_page_opens_fitted_to_a_narrow_view() {
     // Where all of the page can be read, all of it is in view.
     assert_eq!(Fit::new(LETTER, 750.0).seen(), [0.0, 816.0]);
     // A page that has room, an engine without pages, and a view that is not laid out.
-    for (across, width) in [(LETTER, 816.0), ([0; 3], 353.0), (LETTER, 0.0)] {
+    for (across, width) in [(LETTER, 816.0), ([0; 4], 353.0), (LETTER, 0.0)] {
         assert_eq!(Fit::new(across, width), Fit::default());
     }
     // Margins that make no sense break nothing.
     for across in [
-        [816, 700, 700],
-        [816, 900, 100],
-        [816, 0, 2000],
-        [u32::MAX; 3],
+        [816, 700, 700, 0],
+        [816, 900, 100, 1],
+        [816, 0, 2000, 9],
+        [u32::MAX; 4],
     ] {
         let fit = Fit::new(across, 353.0);
         assert!(
@@ -3643,5 +3643,29 @@ fn the_caret_comes_into_view_across_and_a_turned_phone_keeps_what_was_chosen() {
     assert_eq!(turned.fitted(), Fit::new(LETTER, 764.0));
     // Wide enough for the page, and with another document.
     assert_eq!(larger.refit(LETTER, 827.0), Fit::default());
-    assert_eq!(larger.refit([0; 3], 382.0), Fit::default());
+    assert_eq!(larger.refit([0; 4], 382.0), Fit::default());
+}
+
+/// The engine keeps 32 MiB of drawn pages and draws none of more than 16 million pixels or
+/// 8192 along a side. No paper is asked for at a larger scale than that.
+#[test]
+fn a_page_is_asked_for_no_larger_than_the_engine_keeps() {
+    for (w, h) in [
+        (816.0, 1056.0),
+        (793.7, 1122.5),
+        (816.0, 1344.0),
+        (1056.0, 1632.0),
+        (1122.5, 1587.4),
+        (2112.0, 2112.0),
+        (96.0, 2112.0),
+    ] {
+        let pixels = f64::ceil(w) * f64::ceil(h);
+        let scale = most_scale([w as u32, 0, w as u32, pixels as u32]);
+        let (across, down) = ((w * scale).ceil(), (h * scale).ceil());
+        assert!(across * down * 4.0 <= 32.0 * 1024.0 * 1024.0, "{w} by {h}");
+        assert!(across.max(down) <= 8192.0, "{w} by {h}");
+    }
+    // Ordinary paper is as sharp as a phone with three pixels for one, up to its own size.
+    assert!(most_scale(LETTER) >= 3.0);
+    assert!(most_scale([0; 4]) > 1.0);
 }

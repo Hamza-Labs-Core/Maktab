@@ -244,6 +244,14 @@ mod wired {
             .map_or(0.0, |seen| seen.height() * seen.scale())
     }
 
+    /// The browser itself made the page larger, as some do for a field that gets the keyboard.
+    /// Its two fingers are the way back, so they are not taken from it then.
+    fn browser_zooms() -> bool {
+        window()
+            .visual_viewport()
+            .is_some_and(|seen| seen.scale() > 1.01)
+    }
+
     /// Through the style object: the content policy refuses style attributes.
     fn set_style(el: &Element, style: &str) {
         if let Some(el) = el.dyn_ref::<web_sys::HtmlElement>() {
@@ -560,6 +568,9 @@ mod wired {
         /// The keys of a phone came or went, it was turned, or the browser zoomed. Only the
         /// first two bring the caret into view: who zooms looks at something else.
         fn on_window(&self) {
+            if let Some(stage) = canvas().and_then(|canvas| canvas.parent_element()) {
+                set_flag(&stage, "data-browser-zooms", browser_zooms());
+            }
             let editor = *self;
             // Once the page has its new size.
             request_animation_frame(move || {
@@ -956,6 +967,10 @@ mod wired {
                     }
                     // The first one neither rests nor scrolls any more.
                     touch.turn = touch.turn.wrapping_add(1);
+                    if browser_zooms() {
+                        touch.id = None;
+                        return;
+                    }
                     touch.moved = true;
                     let _ = touch.pinch.get_or_insert(Pinch {
                         id: ev.pointer_id(),

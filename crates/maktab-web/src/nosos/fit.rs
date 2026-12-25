@@ -14,6 +14,18 @@ const PAD: f64 = 8.0;
 /// The largest a page gets.
 const MOST: f64 = 3.0;
 
+/// Most pixels the engine draws for a page of a phone: as many as it keeps for the next time.
+/// More would be drawn anew at every step of scrolling, and far more not at all. The edges of
+/// a page that is no whole number of pixels are taken off.
+const PAGE_PIXELS: f64 = 32.0 * 1024.0 * 1024.0 / 4.0 * 0.998;
+
+/// How many pixels a page is drawn with at most for each of its own, along one side. What is
+/// shown larger is stretched. No side gets longer than the engine takes either.
+pub fn most_scale(across: [u32; 4]) -> f64 {
+    let pixels = f64::from(across[3].max(1));
+    (PAGE_PIXELS / pixels).sqrt().min(3.8)
+}
+
 /// The part of the page that is in view across, and how large it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fit {
@@ -48,8 +60,8 @@ impl Default for Fit {
 
 impl Fit {
     /// The fitted page. `across` is the width of the page, and where its text starts and ends.
-    pub fn new(across: [u32; 3], width: f64) -> Self {
-        let [page, start, end] = across.map(f64::from);
+    pub fn new(across: [u32; 4], width: f64) -> Self {
+        let [page, start, end, _] = across.map(f64::from);
         if width <= 0.0 || page <= width {
             return Self::default();
         }
@@ -74,7 +86,7 @@ impl Fit {
 
     /// The same page in a view of another width, as after a phone was turned. What was fitted
     /// stays fitted.
-    pub fn refit(self, across: [u32; 3], width: f64) -> Self {
+    pub fn refit(self, across: [u32; 4], width: f64) -> Self {
         let new = Self::new(across, width);
         if (new.page, new.width, new.home) == (self.page, self.width, self.home) {
             return self;

@@ -12,7 +12,7 @@ use crate::font_cache::{
 };
 use crate::graphemes::diff_edit;
 use crate::jadawel::queue::{NavKind, NavRequest};
-use crate::nosos::fit::Fit;
+use crate::nosos::fit::{most_scale, Fit};
 use crate::recovery::DocSource;
 use crate::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
@@ -58,10 +58,6 @@ pub const SEMANTICS_ID: &str = "engineSemantics";
 
 /// Furthest the view scrolls, in document pixels. Far past any page the engine lays out.
 const MAX_SCROLL: i32 = 4_000_000;
-
-/// Most canvas pixels for each pixel of a document that is made larger. A page has more than
-/// its renderer draws beyond that.
-const MAX_PAGE_SCALE: f64 = 4.0;
 
 /// Surface used when the canvas has not been laid out yet.
 const FALLBACK_SURFACE: (u32, u32) = (640, 160);
@@ -305,8 +301,8 @@ struct Inner {
     partial: bool,
     /// Vertical scroll of the view, in document pixels.
     scroll: i32,
-    /// The widest page of a document, and where its text starts and ends.
-    across: [u32; 3],
+    /// The widest page of a document, where its text starts and ends, and its pixels.
+    across: [u32; 4],
     fit: Fit,
     /// Zoom, left and top edge of the picture that was asked for last, and of the one that is
     /// on the canvas.
@@ -599,7 +595,7 @@ impl EngineHost {
             held: None,
             partial: false,
             scroll: 0,
-            across: [0; 3],
+            across: [0; 4],
             fit: Fit::default(),
             asked: [1.0, 0.0, 0.0],
             shown: [1.0, 0.0, 0.0],
@@ -703,9 +699,9 @@ impl EngineHost {
                     && inner.format == Some(LocalFormat::Docx)
                     && meta.editable
                     && meta.format == LocalFormat::Docx;
-                inner.supposed = false;
+                let first = std::mem::replace(&mut inner.supposed, false);
                 inner.blocks = meta.blocks;
-                std::mem::replace(&mut inner.across, meta.across) != meta.across
+                std::mem::replace(&mut inner.across, meta.across) != meta.across || first
             } else {
                 false
             }
@@ -844,7 +840,7 @@ impl EngineHost {
             inner.held = None;
             inner.partial = false;
             inner.scroll = 0;
-            inner.across = [0; 3];
+            inner.across = [0; 4];
             inner.fit = Fit::default();
             inner.scene_view = None;
             inner.rich = false;
@@ -1486,7 +1482,7 @@ impl EngineHost {
             inner.supposed = false;
             inner.blocks = 0;
             inner.scroll = 0;
-            inner.across = [0; 3];
+            inner.across = [0; 4];
             inner.fit = Fit::default();
             inner.scene_view = None;
             inner.pdf_tile_cache.clear();
@@ -1743,7 +1739,7 @@ impl EngineHost {
         let across = if inner.rich && crate::nosos::by_finger() {
             inner.across
         } else {
-            [0; 3]
+            [0; 4]
         };
         if width > 0 {
             inner.fit = inner.fit.refit(across, f64::from(width));
@@ -1814,7 +1810,13 @@ impl EngineHost {
         if engine.is_none_or(|e| e == WebEngine::Wathaeq) {
             return None;
         }
+        // A phone fits the page first. Asked for before, it would be drawn twice.
+        if self.0.borrow().supposed && crate::nosos::by_finger() {
+            return None;
+        }
         let fit = self.refit();
+        // Before anything is measured: a fitted page has another canvas.
+        self.place_picture();
         let raw_ratio = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
         let (w, h, ratio) = if engine == Some(WebEngine::Jadawel) {
             crate::jadawel::jadawel_surface_geometry(
@@ -1825,7 +1827,11 @@ impl EngineHost {
             )
         } else {
             let ratio = raw_ratio.clamp(1.0, 4.0);
-            let ratio = ratio.min((MAX_PAGE_SCALE / fit.zoom).max(1.0));
+            let ratio = if fit.is_narrow() {
+                ratio.min(most_scale(self.0.borrow().across) / fit.zoom)
+            } else {
+                ratio
+            };
             let scaled = |css: i32| (f64::from(css.max(0)) * ratio).round() as u32;
             let (mut w, mut h) = (
                 scaled(canvas.client_width()),
@@ -1922,7 +1928,6 @@ impl EngineHost {
         let Some(viewport) = self.measure_viewport() else {
             return;
         };
-        self.place_picture();
         let engine = self.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
         if engine == Some(WebEngine::Shara2e7) {
             self.schedule_slide_room();

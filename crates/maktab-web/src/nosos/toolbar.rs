@@ -56,6 +56,20 @@ fn take_stop(bar: &Element, button: &Element) {
     let _ = button.set_attribute("tabindex", "0");
 }
 
+/// Keep the tab stop on a button that can be used, or Tab passes by the toolbar. While none
+/// can, it stays where it was, unless that button is gone.
+fn keep_stop(bar: &Element) {
+    let find = |what: &str| bar.query_selector(what).ok().flatten();
+    if find("[tabindex='0']:not([disabled])").is_some() {
+        return;
+    }
+    let gone = find("[tabindex='0']:not([hidden])").is_none();
+    let other = find("button:not([disabled])").or_else(|| find("button").filter(|_| gone));
+    if let Some(other) = other {
+        take_stop(bar, &other);
+    }
+}
+
 /// A button pressed in the toolbar becomes its tab stop.
 fn used(ev: &MouseEvent) {
     let bar = ev
@@ -284,6 +298,7 @@ pub fn RichToolbar(
         listeners.set_value(bag);
 
         // Only for a page that is wider than its view.
+        let around = bar.clone();
         let fit = Memo::new(move |_| view.with(|view| (view.fit.is_narrow(), view.fit.moved)));
         Effect::new(move |_| {
             let (narrow, moved) = fit.get();
@@ -295,8 +310,15 @@ pub fn RichToolbar(
                 };
                 crate::scene_views::dress(&zoom, glyph, label);
             });
+            if !narrow && document().active_element().as_ref() == Some(&zoom) {
+                // The keyboard stays in the toolbar.
+                if let Some(bar) = around.dyn_ref::<HtmlElement>() {
+                    let _ = bar.focus();
+                }
+            }
             set_flag(&zoom, "hidden", !narrow);
             set_flag(&zoom, "disabled", !narrow);
+            keep_stop(&around);
         });
         Effect::new(move |_| {
             let s = strings.get();
@@ -343,6 +365,7 @@ pub fn RichToolbar(
                 },
             );
             set_text(&announce, &editor.said.get());
+            keep_stop(&bar);
         });
     });
 

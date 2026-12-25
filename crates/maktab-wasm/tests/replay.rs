@@ -85,7 +85,7 @@ fn an_opened_text_file_replays_and_exports_byte_for_byte() {
             (format, blocks, editable, rtl),
             (LocalFormat::PlainText, 1, true, true)
         );
-        assert_eq!(across, [0; 3], "a note has no pages");
+        assert_eq!(across, [0; 4], "a note has no pages");
 
         // The unchanged document exports exactly the original bytes.
         let Some((Reply::Bytes { len }, Payload::Bytes(bytes))) =
