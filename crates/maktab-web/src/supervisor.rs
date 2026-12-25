@@ -453,8 +453,8 @@ pub struct WorkerSupervisor {
     /// An acknowledged edit moved blocks, and the nodes after it are still to be
     /// described again. Kept until no edit is queued behind it.
     redescribe: bool,
-    /// A save asked for while edits were still on their way to the worker. With a language it first asks what the
-    /// file would lose.
+    /// A save asked for while edits were still on their way to the worker. With a
+    /// language it first asks what the file would lose.
     export_waiting: Option<(LocalFormat, Option<bool>)>,
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
