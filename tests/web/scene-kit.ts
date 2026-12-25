@@ -287,16 +287,84 @@ export async function closingAsksAboutTypedText(page: Page, load: (file?: Buffer
   await typeAndClose(" too");
   await dialog.getByRole("button", { name: "Stay on current file", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.locator("#btnSaveTop").click(),
-  ]);
+  const saved = await saveAndClose(page, () => page.locator("#btnSaveTop").click());
+  await load(saved);
+  assert.equal(await shown(), before + " kept too", "the saved file has all that was typed");
+}
+
+/** Wait until nothing is unsaved. If that never comes, say what still is. */
+async function allSaved(page: Page) {
+  await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" }).catch(async err => {
+    const state = await page.evaluate(() => {
+      const data = (sel: string) => ({ ...document.querySelector<HTMLElement>(sel)?.dataset });
+      return {
+        unsaved: data("#modeChip").unsaved,
+        engine: data("#enginePanel"),
+        editor: { ...data("#rosoomEditor"), ...data("#shara2e7Editor") },
+        field: document.querySelector<HTMLTextAreaElement>("#sceneText")?.value,
+        focus: document.activeElement?.id,
+      };
+    });
+    throw new Error("still marked unsaved after Save: " + JSON.stringify(state), { cause: err });
+  });
+}
+
+/** Save with `press`, then close without being asked. Returns the saved file. */
+async function saveAndClose(page: Page, press: () => Promise<unknown>): Promise<Buffer> {
+  const [download] = await Promise.all([page.waitForEvent("download"), press()]);
   const chunks: Buffer[] = [];
   for await (const chunk of await download.createReadStream()) chunks.push(Buffer.from(chunk));
-  await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+  await allSaved(page);
   await page.locator("#btnCloseDoc").click();
-  await closed();
-  assert.equal(await dialog.count(), 0, "saved text is not asked about");
-  await load(Buffer.concat(chunks));
-  assert.equal(await shown(), before + " kept too", "the saved file has all that was typed");
+  await page.locator("#btnOpenTop:focus").waitFor();
+  assert.equal(await page.getByRole("alertdialog").count(), 0, "a saved file is not asked about");
+  return Buffer.concat(chunks);
+}
+
+/** Hold every message to the worker, in order, until the returned function sends them. */
+async function holdWorker(page: Page): Promise<() => Promise<number>> {
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    const held: Array<() => void> = [];
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      held.push(() => (post as (...a: unknown[]) => void).apply(this, args));
+    } as typeof post;
+    (window as unknown as { __release: () => number }).__release = () => {
+      Worker.prototype.postMessage = post;
+      held.forEach(send => send());
+      return held.length;
+    };
+  });
+  return () => page.evaluate(() => (window as unknown as { __release: () => number }).__release());
+}
+
+/**
+ * Close is pressed while the typed text is still on its way to a slow worker, then Stay
+ * and Save. With `early`, Save too is pressed before the worker has the text. The file
+ * has all of it, and nothing stays marked as unsaved.
+ */
+export async function slowTextIsSavedAfterStay(page: Page, load: (file?: Buffer) => Promise<void>, early: boolean) {
+  const words = " on its way";
+  const dialog = page.getByRole("alertdialog", { name: /unsaved edits/i });
+  await openText(page);
+  const before = await page.locator("#sceneText").inputValue();
+  await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+  const rev = await page.locator("#enginePanel").getAttribute("data-engine-rev");
+  const release = await holdWorker(page);
+  await page.keyboard.type(words);
+  await page.locator("#btnCloseDoc").click();
+  await dialog.waitFor({ timeout: 2_000 });
+  assert.equal(await page.locator("#enginePanel").getAttribute("data-engine-rev"), rev, "the text is still on its way");
+  await dialog.getByRole("button", { name: "Stay on current file", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const save = () => page.locator("#btnSaveTop").click();
+  const send = async () => assert.ok((await release()) > 0, "the text was held back");
+  if (!early) await send();
+  const file = await saveAndClose(page, async () => {
+    await save();
+    if (early) await send();
+  });
+  await load(file);
+  await openText(page);
+  assert.equal(await page.locator("#sceneText").inputValue(), before + words, "the file has the late text");
 }

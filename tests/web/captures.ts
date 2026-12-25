@@ -247,7 +247,8 @@ async function main() {
         await page.screenshot({ path: join(outDir, `web-shara2e7-${tag}.png`) });
 
         await page.locator("#slideObjectsTitle").press("Enter");
-        await page.locator("#shara2e7ShapeList button:has(bdi:not(:empty))").first().click();
+        // A shape without text is listed by its size and place: take the first that has text.
+        await page.locator("#shara2e7ShapeList button").filter({ hasNotText: /^[\d.]+ × / }).first().click();
         await page.locator("#shara2e7EditText:enabled").waitFor();
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-shara2e7-typing-${tag}.png`);
         // The pictures after this one show the deck as it was opened.

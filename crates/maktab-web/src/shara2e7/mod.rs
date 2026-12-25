@@ -5,7 +5,9 @@ pub mod audience;
 pub mod presenter;
 pub mod slides;
 
-use crate::scene::{DragInput, Gesture, ResizeHandle, SentEdits, SnapGuide, TextDraft};
+use crate::scene::{
+    unsaved_kind, DragInput, Gesture, ResizeHandle, SentEdits, SnapGuide, TextDraft,
+};
 use maktab_protocol::web::scene::{
     DeckSummary, PresentState, SceneAngle, SceneOp, ScenePoint, SceneRect, SceneTarget,
     SlideDetail, SlideShapeSummary, SlideSummary, TextPlace,
@@ -157,13 +159,18 @@ impl Shara2e7EditorState {
 
     /// Edits or typing not yet saved as a presentation.
     pub fn has_unsaved_work(&self) -> bool {
+        !self.unsaved().is_empty()
+    }
+
+    /// What is not saved: an `edit`, one `sent` and not confirmed, or `typed` text.
+    pub fn unsaved(&self) -> &'static str {
         let edited = self
             .summary
             .as_ref()
             .is_some_and(|s| s.editing && s.dirty && s.rev != self.saved_rev);
         let typed =
             self.can_edit_slide_text() && (self.shape_text.is_unsaved() || self.notes.is_unsaved());
-        edited || !self.sent.is_empty() || typed
+        unsaved_kind(typed, !self.sent.is_empty(), edited)
     }
 
     /// The selected shape, when its text can be typed into.

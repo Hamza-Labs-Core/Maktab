@@ -31,7 +31,7 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver,
   textStaysInSight, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -897,9 +897,68 @@ for (const engine of [chromium, firefox, webkit]) {
     await popup.close();
   });
 
+  test(name + " text typed in a shape narrower than a letter is seen, at either edge of the slide", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    // The first shape of each deck is a thin bar: at the right edge, then at the left one.
+    for (const [file, words] of [["مرافئ.pptx", "نص"], ["Tideline.pptx", "bar"]] as const) {
+      const { context, page, errors } = await openApp(browser, origin);
+      await page.locator("#fileInput").setInputFiles({
+        name: file,
+        mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        buffer: readFileSync(new URL("./fixtures/desktop/" + file, import.meta.url)),
+      });
+      await page.locator("#shara2e7BeginEdit").click();
+      await page.locator('#shara2e7Editor[data-deck-editing="true"]').waitFor();
+      if (!(await page.locator("#slideObjects[open]").count())) {
+        await page.locator("#slideObjectsTitle").press("Enter");
+      }
+      const bar = page.locator("#shara2e7ShapeList button").first();
+      await bar.click();
+      await page.locator("#shara2e7EditText:enabled").waitFor();
+      const box = (await page.locator("#shara2e7SelectionOverlay").boundingBox())!;
+      assert.ok(box.width < 20, `the bar is ${box.width} wide`);
+      await page.locator("#pdfViewport").focus();
+      await page.keyboard.press("F2");
+      // Only now the field has the place and size the engine gave it.
+      await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+      await page.locator("#sceneText:focus").waitFor();
+      await page.keyboard.type(words);
+      const seen = await page.locator("#sceneText").evaluate((el: HTMLTextAreaElement) => {
+        const at = el.getBoundingClientRect();
+        const slide = document.querySelector("#engineCanvas")!.getBoundingClientRect();
+        return {
+          text: el.value,
+          letters: at.width / parseFloat(getComputedStyle(el).fontSize),
+          left: at.left - slide.left,
+          right: slide.right - at.right,
+          cut: el.scrollWidth - el.clientWidth,
+        };
+      });
+      assert.equal(seen.text, words);
+      assert.ok(seen.letters > 4, `room for ${seen.letters} letters`);
+      assert.ok(seen.left > -2 && seen.right > -2, `on the slide: ${JSON.stringify(seen)}`);
+      assert.ok(seen.cut <= 1, "nothing of it is cut");
+      await bar.getByText(words, { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("#sceneText").waitFor({ state: "hidden" });
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  });
+
   test(name + " a deck closed right after typing asks, and keeps or drops the text as told", async t => {
     const { page, errors, load } = await openNotes(t);
     await closingAsksAboutTypedText(page, load);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a deck saved after Stay, while its text was on its way, is not marked unsaved", async t => {
+    const { page, errors, load } = await openNotes(t);
+    await slowTextIsSavedAfterStay(page, load, false);
+    await page.keyboard.press("Escape");
+    await slowTextIsSavedAfterStay(page, load, true);
     assert.deepEqual(errors, []);
   });
 

@@ -27,7 +27,7 @@ import {
 import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver,
   textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -673,6 +673,14 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " a diagram closed right after typing asks, and keeps or drops the text as told", async t => {
     const { page, errors, load } = await openPorts(t);
     await closingAsksAboutTypedText(page, load);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a diagram saved after Stay, while its text was on its way, is not marked unsaved", async t => {
+    const { page, errors, load } = await openPorts(t);
+    await slowTextIsSavedAfterStay(page, load, false);
+    await page.keyboard.press("Escape");
+    await slowTextIsSavedAfterStay(page, load, true);
     assert.deepEqual(errors, []);
   });
 

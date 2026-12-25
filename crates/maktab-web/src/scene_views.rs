@@ -16,7 +16,9 @@ use crate::rosoom::tools::{
     hit_test_page_node,
 };
 use crate::rosoom::RosoomEditorState;
-use crate::scene::{DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX};
+use crate::scene::{
+    field_span, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX,
+};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
     add_shape_on_slide, add_slide_after, delete_slide_if_allowed, hit_test_slide_shape,
@@ -3081,10 +3083,17 @@ impl TextShown {
             (TextSide::Justify, _) => "justify",
         };
         let pick = |on: bool, value: &'static str| if on { value } else { "" };
+        let (left, width) = field_span(
+            rect.x(),
+            rect.w(),
+            style.inset.x() * k,
+            style.size() * k,
+            canvas_size().0,
+        );
         for (prop, value) in [
-            ("left", format!("{:.1}px", rect.x())),
+            ("left", format!("{left:.1}px")),
             ("top", format!("{:.1}px", rect.y())),
-            ("width", format!("{:.1}px", rect.w())),
+            ("width", format!("{width:.1}px")),
             ("height", format!("{:.1}px", rect.h())),
             (
                 "transform",

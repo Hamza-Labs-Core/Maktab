@@ -1469,3 +1469,17 @@ fn pinching_keeps_the_page_point_under_the_moving_midpoint() {
         "focal point drifted: before={page_before:?} after={page_after:?}"
     );
 }
+
+#[test]
+fn a_shape_too_narrow_for_a_letter_gets_a_field_that_shows_the_text() {
+    use maktab_web::scene::field_span;
+    // Room for a letter between the margins: the field is the shape.
+    assert_eq!(field_span(100.0, 60.0, 10.0, 20.0, 960.0), (100.0, 60.0));
+    // A thin bar in the middle: the field is centred on it.
+    assert_eq!(field_span(500.0, 10.0, 10.0, 20.0, 960.0), (435.0, 140.0));
+    // At either edge of the page it stays on the page.
+    assert_eq!(field_span(0.0, 10.0, 10.0, 20.0, 960.0), (0.0, 140.0));
+    assert_eq!(field_span(950.0, 10.0, 10.0, 20.0, 960.0), (820.0, 140.0));
+    // Letters larger than the page start at its edge.
+    assert_eq!(field_span(5.0, 10.0, 10.0, 20.0, 100.0).0, 0.0);
+}

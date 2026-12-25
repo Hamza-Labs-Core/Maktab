@@ -358,16 +358,17 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.loose_work = loose;
     }
 
-    /// Replacing or closing the document now would lose work.
+    /// Replacing or closing the document now would lose work. Only this counts loose
+    /// work: that was true when the user was asked, and says nothing about later.
     pub fn has_unsaved_work(&self) -> bool {
-        self.has_unsaved()
+        self.has_unsaved() || (self.loose_work && self.active_source.is_some())
     }
 
     pub fn request_close(&mut self) -> Result<(), WebErrorCode> {
         if self.in_flight_save.is_some() || self.pending_replace.is_some() {
             return Err(WebErrorCode::Conflict);
         }
-        if self.has_unsaved() {
+        if self.has_unsaved_work() {
             self.pending_close = true;
             self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
             return Ok(());
@@ -402,7 +403,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         let Some(next) = self.queued_activations.pop_front() else {
             return Ok(());
         };
-        if self.has_unsaved() && self.active_source.is_some() {
+        if self.has_unsaved_work() && self.active_source.is_some() {
             self.pending_replace = Some(next);
             self.focus.enter_modal(FocusTarget::DirtyPromptCancelButton);
             return Ok(());
@@ -573,11 +574,10 @@ impl<P: SessionPort> SessionSupervisor<P> {
         self.scene_unsaved = on && self.active_source.is_some();
     }
 
-    /// Edits that closing or replacing the document would lose.
+    /// The document holds edits not saved as a file: what the unsaved mark shows.
     pub fn has_unsaved(&self) -> bool {
         (self.state.is_dirty() && (self.state.saved != 0 || !self.at_original()))
             || self.scene_unsaved
-            || (self.loose_work && self.active_source.is_some())
     }
 
     /// True while the retained file is older than the document. Saving waits for it.
@@ -1054,7 +1054,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
 
     /// Close the active document, dropping all local buffers and handles after confirmation.
     pub fn close_document(&mut self, allow_discard_dirty: bool) -> Result<(), WebErrorCode> {
-        if self.has_unsaved() && !allow_discard_dirty {
+        if self.has_unsaved_work() && !allow_discard_dirty {
             return Err(WebErrorCode::Conflict);
         }
         self.loose_work = false;

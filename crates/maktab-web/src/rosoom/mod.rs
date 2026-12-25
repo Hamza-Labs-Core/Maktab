@@ -4,7 +4,7 @@ pub mod outline;
 pub mod tools;
 
 use crate::scene::{
-    DragInput, Gesture, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft,
+    unsaved_kind, DragInput, Gesture, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft,
 };
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
@@ -125,11 +125,17 @@ impl RosoomEditorState {
 
     /// Edits or typing not yet saved in the diagram's own format.
     pub fn has_unsaved_work(&self) -> bool {
+        !self.unsaved().is_empty()
+    }
+
+    /// What is not saved: an `edit`, one `sent` and not confirmed, or `typed` text.
+    pub fn unsaved(&self) -> &'static str {
         let edited = self
             .summary
             .as_ref()
             .is_some_and(|s| s.editable && s.dirty && s.rev != self.saved_rev);
-        edited || !self.sent.is_empty() || (self.can_edit() && self.label.is_unsaved())
+        let typed = self.can_edit() && self.label.is_unsaved();
+        unsaved_kind(typed, !self.sent.is_empty(), edited)
     }
 
     /// Show page `index` from its top left corner at the same zoom. Nothing stays

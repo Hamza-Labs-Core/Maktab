@@ -3596,6 +3596,16 @@ pub fn AppShell() -> impl IntoView {
                     class="state-icon mode-chip"
                     class:dirty=live(move || is_dirty.get())
                     id="modeChip"
+                    data-unsaved=live(move || {
+                        let scene = if is_rosoom_document.get() {
+                            rosoom_state.with(RosoomEditorState::unsaved)
+                        } else if is_shara2e7_document.get() {
+                            shara2e7_state.with(Shara2e7EditorState::unsaved)
+                        } else {
+                            ""
+                        };
+                        if scene.is_empty() && is_dirty.get() { "document" } else { scene }
+                    })
                     role="img"
                     aria-label=live(mode_label)
                     aria-describedby="tip-mode"

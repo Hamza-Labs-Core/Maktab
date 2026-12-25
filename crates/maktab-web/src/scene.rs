@@ -422,6 +422,28 @@ impl TextDraft {
     }
 }
 
+/// The name of what is not saved, the furthest from the file first. Empty for nothing.
+pub fn unsaved_kind(typed: bool, sent: bool, edited: bool) -> &'static str {
+    match (typed, sent, edited) {
+        (true, ..) => "typed",
+        (_, true, _) => "sent",
+        (.., true) => "edit",
+        _ => "",
+    }
+}
+
+/// Where a text is typed: the left edge and the width of its field. A shape too narrow
+/// for one letter between its margins gets a wider field, kept on a page `page` wide, or
+/// the text and its caret would not be seen at all.
+pub fn field_span(x: f32, w: f32, margin: f32, letter: f32, page: f32) -> (f32, f32) {
+    if w - 2.0 * margin >= letter {
+        return (x, w);
+    }
+    let wide = 6.0 * letter + 2.0 * margin;
+    let left = (x + (w - wide) / 2.0).min(page - wide).max(0.0);
+    (left, wide)
+}
+
 fn has_letters(text: &str) -> bool {
     text.chars().any(char::is_alphabetic)
 }
