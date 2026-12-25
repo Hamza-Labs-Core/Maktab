@@ -851,6 +851,12 @@ fn the_worker_hands_over_only_the_fonts_it_draws_with() {
     ));
 }
 
+thread_local! {
+    /// How many pixels the page of a slide covers. As in the browser, the page asks for its
+    /// slide in the size it has at that moment.
+    static PAGE_EDGE: std::cell::Cell<u32> = const { std::cell::Cell::new(320) };
+}
+
 impl Editor for Shara2e7EditorState {
     fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -859,7 +865,7 @@ impl Editor for Shara2e7EditorState {
                 self.on_summary(summary);
                 if let Some(slide) = self.active_slide {
                     out.extend(sup.scene_slide_detail(slide));
-                    out.extend(sup.scene_render_slide(slide, 320, false));
+                    out.extend(sup.scene_render_slide(slide, PAGE_EDGE.get(), false));
                 }
             }
             HostAction::SceneSlideDetail { rev, detail } => self.on_slide_detail(detail, rev),
@@ -1667,6 +1673,7 @@ fn a_shown_slide_is_drawn_once_a_change_and_only_in_its_own_size() {
     // The page is larger or the screen denser: asked for once, in the pixels it covers, and
     // every change after that has this size.
     for edge in [1440, 2048, 960] {
+        PAGE_EDGE.set(edge);
         fresh(&mut shell);
         for _ in 0..3 {
             let actions = shell.sup.slide_long_edge(edge);
