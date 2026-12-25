@@ -14,7 +14,7 @@ import { diagramRev, isDiagramRev, openApp, serve } from "./diagram-kit.ts";
 const SHARP = "#engineSharp:not([hidden])";
 const EIGHT_K = { height: 1080, deviceScaleFactor: 4 };
 /** The most CSS pixels something may be aside in the sharp picture. */
-const APART = 0.15;
+const APART = 0.1;
 
 /** A page full of arrows and words, with slanted lines from side to side, so that something
  * crosses every edge between two parts. */
@@ -27,6 +27,17 @@ function fullDrawio(): Buffer {
   cells.push(...Array.from({ length: 28 }, (_, i) =>
     `<mxCell id="l${i}" style="endArrow=none;strokeColor=#1864ab;html=1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="5" y="${10 + i * 30}" as="sourcePoint"/><mxPoint x="1595" y="${50 + i * 30}" as="targetPoint"/></mxGeometry></mxCell>`));
   return Buffer.from(`<mxfile><diagram id="p" name="p"><mxGraphModel pageWidth="1600" pageHeight="900"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join("")}</root></mxGraphModel></diagram></mxfile>`, "utf8");
+}
+
+/** Left, top, right and bottom of the green shape of `markedDrawio`, in CSS pixels of the page. */
+const EDGES = [213, 117, 544, 290];
+
+/** How far the middle and the size of something with these `EDGES` are moved because the engine
+ * draws an upright or level edge at the nearest quarter of a pixel. The larger the pixels, the
+ * more that is: up to 0.1 CSS pixels for each edge in the usual picture. */
+function rounding(ratio: number): number[] {
+  const [left, top, right, bottom] = EDGES.map(at => Math.round(4 * at * ratio) / 4 / ratio - at) as [number, number, number, number];
+  return [(left + right) / 2, (top + bottom) / 2, right - left, bottom - top];
 }
 
 /** A green shape without a border and a violet arrow, apart from each other. */
@@ -84,7 +95,7 @@ const placeOf = (page: Page, color: [number, number, number]) => page.evaluate(c
       return [room.left + x / ratio, room.top + y / ratio, long(xx, x), long(yy, y)];
     };
     return {
-      place: measure(0, 0), aside: id === "engineSharp" ? measure(ratio / 2 % 1, ratio / 2 % 1) : [],
+      ratio, place: measure(0, 0), aside: id === "engineSharp" ? measure(ratio / 2 % 1, ratio / 2 % 1) : [],
       // What is missing in the canvas, or too much, as its sides are whole.
       rest: [room.width * ratio - w, room.height * ratio - h],
     };
@@ -333,12 +344,16 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator(SHARP).waitFor({ state: "attached" });
     for (const [what, color] of [["shape", [0, 160, 0]], ["arrow", [192, 0, 192]]] as const) {
       const { usual, sharp } = await placeOf(page, [...color]);
-      const off = (from: number[]) => usual.place.map((at, i) => at - from[i]!);
+      // A slanted line crosses pixels at every part of them, so nothing is left of it there.
+      const [usually, sharply] = [usual, sharp].map(({ ratio }) => what === "shape" ? rounding(ratio) : [0, 0, 0, 0]) as [number[], number[]];
+      const off = (from: number[]) => usual.place.map((at, i) => at - usually[i]! - (from[i]! - sharply[i]!));
       const [found, moved] = [off(sharp.place), off(sharp.aside)];
       const say = (all: number[]) => all.map(at => at.toFixed(3)).join(" ");
-      const all = `${what}: middle and size ${say(usual.place)} and ${say(sharp.place)}, so ${say(found)} apart; half a CSS pixel aside it would be ${say(moved)}; rounded ${say(usual.rest)} and ${say(sharp.rest)}`;
+      const all = `${what}: middle and size ${say(usual.place)} and ${say(sharp.place)}, so ${say(found)} apart; half a CSS pixel aside it would be ${say(moved)}; edges moved by ${say(usually)} and ${say(sharply)}; rounded ${say(usual.rest)} and ${say(sharp.rest)}`;
       t.diagnostic(all);
       assert.ok(sharp.place[2]! > 100 && sharp.place[3]! > 50, all);
+      // As large as in the file: a page that is not shown in its own size has other edges.
+      if (what === "shape") assert.ok([2, 3].every(i => Math.abs(sharp.place[i]! - sharply[i]! - (EDGES[i]! - EDGES[i - 2]!)) <= APART), all);
       assert.ok(found.every(by => Math.abs(by) <= APART), all);
       assert.ok(moved.slice(0, 2).every(by => Math.abs(by) > 2 * APART), `it would not be noticed: ${all}`);
       assert.ok([...usual.rest, ...sharp.rest].every(by => Math.abs(by) < 1), `stretched: ${all}`);
