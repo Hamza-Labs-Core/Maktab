@@ -491,6 +491,7 @@ pub struct Texts {
     pub save_closed: String,
     pub save_not_made: String,
     pub save_answer_first: String,
+    pub save_finish_word: String,
     pub save_without_draft: String,
     pub rosoom_zoom_in: String,
     pub rosoom_zoom_out: String,

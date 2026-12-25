@@ -518,7 +518,11 @@ pub fn AppShell() -> impl IntoView {
     // A save that succeeded. Text a document keeps for review is not in the file.
     let say_saved = move |pick: Pick| {
         let mut said = text_now(strings, pick);
-        if rich.draft.with_untracked(Option::is_some) {
+        // A Word document keeps it in `rich`, a plain note in `ime_draft`.
+        if [rich.draft, ime_draft]
+            .iter()
+            .any(|draft| draft.with_untracked(Option::is_some))
+        {
             said.push_str(". ");
             said.push_str(&text_now(strings, |s| &s.save_without_draft));
         }
@@ -3814,8 +3818,12 @@ pub fn AppShell() -> impl IntoView {
                 if ctx.has_document || palette {
                     ev.prevent_default();
                 }
-                if !ctx.has_document || composing {
+                // A key held down is one save, not one for every repeat.
+                if !ctx.has_document || ev.repeat() {
                     return;
+                }
+                if composing {
+                    return say(|s| &s.save_finish_word);
                 }
                 if ctx.modal_open {
                     return say(|s| &s.save_answer_first);

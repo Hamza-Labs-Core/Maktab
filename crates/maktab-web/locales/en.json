@@ -304,6 +304,7 @@
   "saveClosed": "The document closed before your save was finished, so no file was saved.",
   "saveNotMade": "No file was saved.",
   "saveAnswerFirst": "Answer the question about your unsaved edits first, then save.",
+  "saveFinishWord": "Finish the word you are typing first, then save.",
   "saveWithoutDraft": "Your last entry, shown in the box, is not in the file.",
   "sceneResize": "Resize",
   "sceneRotate": "Rotate",
