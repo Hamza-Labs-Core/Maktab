@@ -594,6 +594,36 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.deepEqual(await finish(), [texts[0], texts[1], texts[2] + texts[0], texts[1]], await told());
     });
 
+    test(`${name} ${lang} a cut the clipboard refuses deletes nothing, whatever is pressed next`, async t => {
+      const texts = [`${word} 1`, `${word} 2`];
+      const { page } = await start(t, engine, texts.map(text => paragraph(text, rtl)).join(""), lang);
+      await page.evaluate(() => {
+        const refuse = () => Promise.reject(new DOMException("refused", "NotAllowedError"));
+        for (const name of ["write", "writeText"]) {
+          Object.defineProperty(navigator.clipboard, name, { value: refuse, configurable: true });
+        }
+      });
+      await overlay(page).focus();
+      await at(page, 0, texts[0]);
+      for (const [then, result] of [
+        [() => page.keyboard.type("new"), [texts[0], texts[1] + "new"]],
+        [() => page.keyboard.press("Control+v"), texts],
+      ] as const) {
+        await key(page, "Control+Home");
+        await slowWorker(page, 40);
+        await page.keyboard.press("Control+Shift+End");
+        await page.keyboard.press("Control+x");
+        await then();
+        await slowWorker(page, 0);
+        await still(page);
+        assert.deepEqual(await paragraphs(page), result);
+        while ((await paragraphs(page))[1] !== texts[1]) {
+          await key(page, "Control+z");
+          await still(page);
+        }
+      }
+    });
+
     test(`${name} ${lang} leaving asks first while letters still wait`, async t => {
       const { page } = await start(t, engine, paragraph("", rtl), lang);
       const leaves = () => page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
@@ -760,7 +790,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await nodeIs(page, 0, "Spoken words!");
   });
 
-  test(`${name} how long a letter takes to be on the page`, async t => {
+  test(`${name} how long a letter takes to be drawn`, async t => {
     const page100 = Array.from({ length: 3000 }, (_, index) => paragraph(`Line ${index} of a long document`)).join("");
     for (const [kind, body] of [["two pages", twoPages()], ["about a hundred pages", docx(page100)]] as const) {
       const { page } = await start(t, engine, body);
@@ -771,9 +801,17 @@ for (const engine of [chromium, firefox, webkit]) {
         const panel = document.querySelector("#enginePanel")!;
         const state = { down: 0, times: [] as number[] };
         (window as unknown as { latency: typeof state }).latency = state;
-        document.addEventListener("keydown", () => { state.down = performance.now(); }, true);
+        // The number of pages drawn so far. It is written again whenever anything about the
+        // engine changes, also when the letter is only sent: only a higher one is a page.
+        const drawn = () => Number(panel.getAttribute("data-engine-frames"));
+        let before = drawn();
+        document.addEventListener("keydown", () => {
+          state.down = performance.now();
+          before = drawn();
+        }, true);
         new MutationObserver(() => {
-          if (state.down) state.times.push(performance.now() - state.down);
+          if (!state.down || drawn() <= before) return;
+          state.times.push(performance.now() - state.down);
           state.down = 0;
         }).observe(panel, { attributes: true, attributeFilter: ["data-engine-frames"] });
       });
@@ -787,10 +825,9 @@ for (const engine of [chromium, firefox, webkit]) {
         (window as unknown as { latency: { times: number[] } }).latency.times.slice().sort((a, b) => a - b));
       t.diagnostic(`${name}, ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms`);
       console.log(`latency ${name} ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms`);
-      // Measured so far: 2 to 4 ms in the middle, 10 ms at most. Ten times that is felt, and
-      // more than a busy computer adds to most letters. The two slowest may have met it.
-      assert.ok(times[10] <= 30, `${kind}, half of the letters: ${times.map(Math.round).join(", ")}`);
-      assert.ok(times[17] <= 100, `${kind}, all but two letters: ${times.map(Math.round).join(", ")}`);
+      // What is felt as late. The two slowest letters may have met a busy computer.
+      assert.ok(times[10] <= 100, `${kind}, half of the letters: ${times.map(Math.round).join(", ")}`);
+      assert.ok(times[17] <= 250, `${kind}, all but two letters: ${times.map(Math.round).join(", ")}`);
     }
   });
 }

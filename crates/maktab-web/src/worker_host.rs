@@ -21,7 +21,7 @@ use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    CaretRequest, CaretView, Command, FrameMeta, PdfEdit, PixelMode, Viewport,
+    CaretRequest, CaretView, Command, FrameMeta, Op, PdfEdit, PixelMode, Viewport,
     MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
 use maktab_protocol::web::pack::FaceFamily;
@@ -850,15 +850,26 @@ impl EngineHost {
         }
     }
 
-    /// The cell entries the worker refused, and the edits that were not sent because of
-    /// that: entries come back to be offered again, other edits are sent again.
-    pub fn take_refused_sheet_edits(&self) -> Vec<GridEdit> {
+    fn take_refused(&self) -> Vec<Op> {
         self.0
             .borrow_mut()
             .supervisor
             .as_mut()
             .map(WorkerSupervisor::take_refused)
             .unwrap_or_default()
+    }
+
+    /// The edit of a document the worker refused, then the ones that were not sent because
+    /// of that.
+    pub fn take_refused_edits(&self) -> Vec<Command> {
+        let ops = self.take_refused().into_iter();
+        ops.map(|op| op.command).collect()
+    }
+
+    /// The cell entries the worker refused, and the edits that were not sent because of
+    /// that: entries come back to be offered again, other edits are sent again.
+    pub fn take_refused_sheet_edits(&self) -> Vec<GridEdit> {
+        self.take_refused()
             .into_iter()
             .filter_map(|op| match op.command {
                 Command::Grid(edit) => Some(edit),
@@ -870,12 +881,7 @@ impl EngineHost {
     /// The slide or diagram edit the worker refused, then the ones that were not sent
     /// because of that.
     pub fn take_refused_scene_edits(&self) -> Vec<SceneOp> {
-        self.0
-            .borrow_mut()
-            .supervisor
-            .as_mut()
-            .map(WorkerSupervisor::take_refused)
-            .unwrap_or_default()
+        self.take_refused()
             .into_iter()
             .filter_map(|op| match op.command {
                 Command::SceneOp(op) => Some(op),

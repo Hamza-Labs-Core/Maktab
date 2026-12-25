@@ -14,7 +14,7 @@
 //! up, also after a worker restart.
 
 use crate::commands::shortcut_key;
-use crate::graphemes::{diff_edit, floor_boundary, GraphemeIndex, Snap};
+use crate::graphemes::{diff_edit, floor_boundary, word_around, GraphemeIndex, Snap};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
@@ -77,10 +77,11 @@ enum Held {
     Erase(bool),
     /// A word put in place of one that stands there, by an input method or a dictionary.
     Swap(Swap),
-    /// Take what is selected to the clipboard. With `true` it is deleted then.
-    Copy(bool),
-    /// What was copied here last, pasted before the clipboard had it.
-    Paste,
+    /// Take what is selected to the clipboard, under this number. With `true` it is
+    /// deleted then.
+    Copy(bool, u32),
+    /// Paste what was copied before it, or this if nothing was: the clipboard had it then.
+    Paste(String),
 }
 
 /// Text in place of a stretch beside the caret, which something still waits before.
@@ -93,7 +94,8 @@ struct Swap {
     /// Byte the replaced stretch starts at.
     start: u32,
     text: String,
-    /// Somebody composed it: it is not in the document in any other form.
+    /// It is not in the document in any other form, as what somebody composed: it is kept
+    /// when it cannot go in.
     composed: bool,
 }
 
@@ -329,17 +331,17 @@ pub struct RichDocument {
     /// An edit was taken back or done again, or made where only the engine knows what
     /// comes of it. The engine says where that was.
     undone: bool,
-    /// Edits on their way, in order. When one is refused, what was typed in those behind
-    /// it is kept from here.
-    sent: VecDeque<Command>,
     /// Edits of a stopped worker wait for a decision. Until then no other can go.
     blocked: bool,
     /// What is selected is on its way to the clipboard. With `true` it is deleted then.
     taking: Option<bool>,
-    /// Number of the last time something was taken there.
+    /// Number of the copy that is, or was last, on its way there, and of the last one asked for.
     takes: u32,
-    /// What was taken there last.
-    clip: String,
+    copies: u32,
+    /// What the copies that still wait have put there.
+    clip: Option<String>,
+    /// The kept text was put in again. Refused once more, it is kept once more.
+    again: bool,
 }
 
 /// A format patch with one of bold, italic or underline set, or left alone.
@@ -388,7 +390,7 @@ fn shorten(text: &mut String, bytes: u32) {
 }
 
 /// The text somebody typed in these edits, without what they took away again themselves.
-fn typed_in<'a>(commands: impl IntoIterator<Item = &'a Command>) -> String {
+fn typed_in(commands: &[Command]) -> String {
     let mut text = String::new();
     // Where the next letter is if it goes on from the last one.
     let mut end = None;
@@ -462,11 +464,14 @@ impl RichDocument {
             || !self.held.is_empty()
     }
 
-    /// Something typed or changed is not in the engine's document yet. A caret on its way
-    /// is not such a thing.
+    /// Something typed or changed is not in the engine's document yet, or was refused and is
+    /// kept beside it. A caret on its way is not such a thing.
     pub fn is_loose(&self) -> bool {
         let moves = |what: &Held| matches!(what, Held::Move(..) | Held::Press(..) | Held::All);
-        self.unacked > 0 || self.is_composing() || !self.held.iter().all(moves)
+        self.unacked > 0
+            || self.draft.is_some()
+            || self.is_composing()
+            || !self.held.iter().all(moves)
     }
 
     /// Number of the last question to the engine.
@@ -721,14 +726,9 @@ impl RichDocument {
 
     /// The word the caret is inside of, not at an edge of, as Word formats it.
     fn word_at(&self, at: u32) -> Option<(u32, u32)> {
-        let at = at as usize;
-        let marker = self.marker_end() as usize;
-        self.text
-            .split_word_bound_indices()
-            .find(|(start, word)| *start < at && at < start + word.len())
-            .filter(|(_, word)| word.chars().any(char::is_alphanumeric))
-            .map(|(start, word)| (start.max(marker) as u32, (start + word.len()) as u32))
-            .filter(|(start, _)| (*start as usize) < at)
+        let (start, end) = word_around(&self.text, at as usize)?;
+        let start = (start as u32).max(self.marker_end());
+        (start < at).then_some((start, end as u32))
     }
 
     /// Set or clear marks over a byte range of the known formatting, before the
@@ -989,7 +989,7 @@ impl RichDocument {
         while self.quiet() {
             let waits = matches!(
                 self.held.front(),
-                Some(Held::Move(..) | Held::Press(..) | Held::All | Held::Word(_) | Held::Copy(_))
+                Some(Held::Move(..) | Held::Press(..) | Held::All | Held::Word(_) | Held::Copy(..))
             );
             if (waits && self.unacked > 0) || self.unacked >= MAX_AHEAD {
                 break;
@@ -1025,17 +1025,20 @@ impl RichDocument {
             }
             Held::Text(text) => return self.insert(&text),
             Held::Swap(swap) => return self.swap(swap),
-            Held::Paste => {
-                let clip = self.clip.clone();
-                return self.insert(&clip);
+            Held::Paste(own) => {
+                let text = self.clip.clone().unwrap_or(own);
+                if text.is_empty() {
+                    return Step::handled();
+                }
+                return self.insert(&text);
             }
-            Held::Copy(cut) => {
+            Held::Copy(cut, number) => {
                 let (from, to) = self.ends();
                 let Some(selection) = selection.filter(|_| from != to) else {
                     return Step::handled();
                 };
                 self.taking = Some(cut);
-                self.takes = self.takes.wrapping_add(1);
+                self.takes = number;
                 return Step {
                     intents: vec![Intent::Ask(CaretAsk::Copy(selection))],
                     ..Step::handled()
@@ -1144,23 +1147,61 @@ impl RichDocument {
     /// once it is there. The same text is taken and deleted, whatever is selected by then.
     pub fn copy(&mut self, cut: bool, select: (u32, u32)) -> Step {
         self.adopt(select);
-        self.take(Held::Copy(cut))
+        if !self.is_copying() {
+            self.clip = None;
+        }
+        self.copies = self.copies.wrapping_add(1);
+        self.take(Held::Copy(cut, self.copies))
     }
 
-    /// Number of the last time something was taken to the clipboard.
+    /// Number of the last copy that was asked for.
+    pub fn copies(&self) -> u32 {
+        self.copies
+    }
+
+    /// Number of the copy whose text the engine is asked for.
     pub fn takes(&self) -> u32 {
         self.takes
     }
 
     /// The clipboard does not have yet what was copied here.
     pub fn is_copying(&self) -> bool {
-        self.taking.is_some() || self.held.iter().any(|what| matches!(what, Held::Copy(_)))
+        self.taking.is_some() || self.held.iter().any(|what| matches!(what, Held::Copy(..)))
     }
 
-    /// Paste what is still on its way to the clipboard.
-    pub fn paste(&mut self, select: (u32, u32)) -> Step {
+    /// Paste what is still on its way to the clipboard. `own` is what the clipboard has
+    /// now, for when nothing comes of the copy.
+    pub fn paste(&mut self, own: &str, select: (u32, u32)) -> Step {
         self.adopt(select);
-        self.take(Held::Paste)
+        self.take(Held::Paste(own.to_owned()))
+    }
+
+    /// The clipboard did not take the text. A paste that waits for it is dropped, and what
+    /// else was done since is not done to the selection, which is still there.
+    fn uncopied(&mut self) {
+        self.clip = None;
+        let copy = |what: &Held| matches!(what, Held::Copy(..));
+        let mut mine = true;
+        self.held.retain(|what| {
+            mine &= !copy(what);
+            !(mine && matches!(what, Held::Paste(_)))
+        });
+        let (_, (block, byte)) = self.ends();
+        self.anchor = None;
+        self.rects.clear();
+        self.trail = Trail::default();
+        self.beside = false;
+        self.wanted = Some(downstream(block, byte));
+        if block == self.block {
+            let at = GraphemeIndex::new(&self.text)
+                .snap_utf8(byte, Snap::Back)
+                .utf16;
+            self.select = (at, at);
+        } else {
+            // Its text is not known here.
+            self.settling = true;
+            self.epoch = self.epoch.wrapping_add(1);
+        }
     }
 
     /// The clipboard has this text now, or did not take it.
@@ -1171,12 +1212,19 @@ impl RichDocument {
         let Some(cut) = self.taking.take() else {
             return Step::default();
         };
-        let has = text.is_some();
-        self.clip = text.unwrap_or_default();
-        let step = if !has {
+        let step = if text.is_none() {
+            // A copy with nothing behind it can be tried again: its selection stays.
+            let intents = if cut || !self.held.is_empty() {
+                self.uncopied();
+                self.locate()
+            } else {
+                Vec::new()
+            };
             Step {
+                intents,
+                handled: true,
+                render: true,
                 notice: Some(Notice::Uncopied),
-                ..Step::handled()
             }
         } else if cut {
             self.erasing = Some(false);
@@ -1184,6 +1232,9 @@ impl RichDocument {
         } else {
             Step::handled()
         };
+        if text.is_some() {
+            self.clip = text;
+        }
         self.replay(step)
     }
 
@@ -1731,14 +1782,15 @@ impl RichDocument {
 
     /// An `input` event with the surface's whole value and its selection.
     pub fn input(&mut self, value: &str, select: (u32, u32)) -> Step {
-        if !self.is_composing() && !self.can_edit() {
-            // Typing waits for the paragraph: the surface goes back to what is known.
+        // The paragraph can be another one when this gets its turn. Then the text is kept.
+        let blind = !self.is_composing() && !self.can_edit();
+        if blind && self.window.is_none() {
             return Step::render();
         }
         let outcome = self.reconciler.input(value, &self.text);
         if matches!(outcome, Outcome::Commit { .. }) && self.waits() {
             // It takes its turn after what the engine is asked.
-            let step = match self.held_input(value, false) {
+            let step = match self.held_input(value, blind) {
                 Some(what) => self.take(what),
                 None => Step::handled(),
             };
@@ -1774,9 +1826,10 @@ impl RichDocument {
             Some(cell) if command.fits_in_cell() => Command::Within(cell, Box::new(command)),
             _ => command,
         };
-        let commands: Vec<Command> = commands.into_iter().map(command).collect();
-        self.sent.extend(commands.iter().cloned());
-        commands.into_iter().map(Intent::Edit).collect()
+        commands
+            .into_iter()
+            .map(|edit| Intent::Edit(command(edit)))
+            .collect()
     }
 
     /// Take away all formatting of characters, as the desktop app does: without a
@@ -2122,7 +2175,6 @@ impl RichDocument {
     /// because every edit moves the lines under it.
     pub fn advanced(&mut self, idle: bool) -> Step {
         self.typing.pop_front();
-        self.sent.pop_front();
         if !idle {
             self.unacked = self.unacked.saturating_sub(1).max(1);
             // The next edit is with the engine already: the caret goes with it.
@@ -2139,8 +2191,8 @@ impl RichDocument {
             });
         }
         self.unacked = 0;
+        self.again = false;
         self.typing.clear();
-        self.sent.clear();
         if self.quiet() && !self.held.is_empty() {
             return self.replay(Step::default());
         }
@@ -2151,12 +2203,14 @@ impl RichDocument {
     }
 
     /// The engine refused an edit. The document is as it was before it, so what the
-    /// surface assumed is thrown away and read again.
-    pub fn rejected(&mut self, code: WebErrorCode) -> Step {
+    /// surface assumed is thrown away and read again. `lost` is that edit and the ones
+    /// behind it, which are not sent any more.
+    pub fn rejected(&mut self, code: WebErrorCode, lost: &[Command]) -> Step {
         // The edits behind it were made to a text that is not there. Where they would go
-        // without it is not known, so what was typed in them is kept for its author.
-        let sent = std::mem::take(&mut self.sent);
-        let untaken = sent.len() > 1 && self.untaken(&sent);
+        // without it is not known, so what was typed in them is kept for its author. So is
+        // what a stopped worker left behind, or was kept before.
+        let again = std::mem::take(&mut self.again) || self.unacked == 0;
+        let untaken = (again || lost.len() > 1) && self.untaken(lost);
         self.void();
         // A row that is not added is not gone to.
         self.held
@@ -2180,12 +2234,13 @@ impl RichDocument {
 
     /// Keep what was typed in edits that do not go in, and what still waits right behind
     /// them. True when there was anything.
-    fn untaken(&mut self, sent: &VecDeque<Command>) -> bool {
-        let mut text = typed_in(sent);
+    fn untaken(&mut self, lost: &[Command]) -> bool {
+        let mut text = typed_in(lost);
         if text.is_empty() {
             return false;
         }
-        while let Some(what) = self.held.front() {
+        // Old edits have nothing to do with what is typed now.
+        while let Some(what) = self.held.front().filter(|_| self.unacked > 0) {
             match what {
                 Held::Text(more) => text.push_str(more),
                 Held::Key(Key::Enter) => text.push('\n'),
@@ -2202,17 +2257,14 @@ impl RichDocument {
         true
     }
 
-    /// The last `count` edits did not get as far as the engine. The ones before them did
+    /// The last edits, `lost`, did not get as far as the engine. The ones before them did
     /// and are still answered: only after that is it known what the text is, and the
     /// caret stays where the last of them put it.
-    pub fn refused(&mut self, count: u32, code: WebErrorCode) -> Step {
-        let left = self.unacked.saturating_sub(count);
-        let waiting = self.held.len();
-        let kept = self.sent.len().saturating_sub(count as usize);
-        let sent = self.sent.split_off(kept);
-        let more = self.untaken(&sent) && (count > 1 || self.held.len() < waiting);
+    pub fn refused(&mut self, lost: &[Command], code: WebErrorCode) -> Step {
+        let left = self.unacked.saturating_sub(lost.len() as u32);
+        let more = self.untaken(lost);
         if left == 0 {
-            let step = self.rejected(code);
+            let step = self.rejected(code, &[]);
             return Step {
                 notice: if more {
                     Some(Notice::Untaken)
@@ -2222,15 +2274,13 @@ impl RichDocument {
                 ..step
             };
         }
-        for _ in 0..count {
+        for _ in lost {
             self.typing.pop_back();
         }
         let wanted = self.typing.back().copied();
         let typing = std::mem::take(&mut self.typing);
-        let sent = std::mem::take(&mut self.sent);
         self.void();
         self.typing = typing;
-        self.sent = sent;
         self.unacked = left;
         self.settling = true;
         self.wanted = wanted.or(self.stable).or(self.wanted);
@@ -2257,7 +2307,6 @@ impl RichDocument {
     fn void(&mut self) {
         self.unacked = 0;
         self.typing.clear();
-        self.sent.clear();
         self.break_run();
         self.join_tail = None;
         self.seek = 0;
@@ -2276,12 +2325,16 @@ impl RichDocument {
             return Step::default();
         }
         self.suspended = true;
+        // The answer to a copy does not come any more.
+        let taking = self.taking.take();
+        if taking.is_some() {
+            self.uncopied();
+        }
         self.void();
         self.asking = false;
         self.drafted = false;
         Step {
-            // Its answer does not come any more.
-            notice: self.taking.take().map(|_| Notice::Uncopied),
+            notice: taking.map(|_| Notice::Uncopied),
             ..Step::render()
         }
     }
@@ -2317,6 +2370,7 @@ impl RichDocument {
         };
         self.adopt(select);
         self.break_run();
+        self.again = true;
         self.insert(&draft)
     }
 }
