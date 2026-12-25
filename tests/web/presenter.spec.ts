@@ -32,7 +32,7 @@ import {
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 
@@ -1218,6 +1218,12 @@ for (const engine of [chromium, firefox, webkit]) {
     await slides.nth(0).locator(".slide-select-btn").click();
     await first.getByText(old, { exact: true }).waitFor();
     assert.ok(await text.isHidden());
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a text box on a card is moved by its frame and the card stays: mouse, finger, typing, turned", async t => {
+    const { page, errors } = await openNotes(t);
+    await theFrameHoldsATextOnACard(page, SCENE, "#shara2e7AddShape");
     assert.deepEqual(errors, []);
   });
 

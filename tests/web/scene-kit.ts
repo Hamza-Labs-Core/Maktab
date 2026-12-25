@@ -607,7 +607,7 @@ const cursorAt = (page: Page, at: Spot) => page.evaluate(
   ([x, y]) => getComputedStyle(document.elementFromPoint(x!, y!)!).cursor, at as [number, number]);
 
 /** Press at a point with one finger and let go, `by` pixels further in both directions. */
-async function finger(page: Page, at: Spot, by = 0) {
+export async function finger(page: Page, at: Spot, by = 0) {
   await page.evaluate(([x, y, by]) => {
     const on = document.elementFromPoint(x!, y!)!;
     const steps: Array<[string, number]> = by
@@ -870,15 +870,10 @@ export async function theFrameLosesNoLetter(page: Page, scene: SceneUnderTest, b
   assert.equal(await text.inputValue(), "مرحبا slow");
 }
 
-/**
- * The frame of the selected shape reaches out of it. Whatever else is there is still taken
- * by a press, with the mouse and with a finger: a shape that touches it, and a small one on
- * top of it, also when the selected one is turned. `add` is the button for one more shape.
- */
-export async function theFrameGivesWayToOtherShapes(page: Page, scene: SceneUnderTest, add: string) {
-  const { text, entry, angle, place, choose, open, name, back, moved } = hands(page, scene);
+/** Three shapes at least, and what it takes to arrange them. `add` is the button for one more. */
+async function layout(page: Page, scene: SceneUnderTest, add: string) {
+  const { entry, choose } = hands(page, scene);
   const { list, box, app } = scene;
-  const [big, side, small] = [0, 1, 2] as const;
   while (await page.locator(list).count() < 3) {
     const n = await page.locator(list).count();
     await page.locator(add).click();
@@ -914,6 +909,19 @@ export async function theFrameGivesWayToOtherShapes(page: Page, scene: SceneUnde
   const onFrame = async (at: Spot) => assert.ok(
     await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)!.hasAttribute("data-edge"), at as [number, number]),
     "the press is on the frame");
+  return { chosen, size, put, onFrame };
+}
+
+/**
+ * The frame of the selected shape reaches out of it. Whatever else is there is still taken
+ * by a press, with the mouse and with a finger: a shape that touches it, and a small one on
+ * top of it, also when the selected one is turned. `add` is the button for one more shape.
+ */
+export async function theFrameGivesWayToOtherShapes(page: Page, scene: SceneUnderTest, add: string) {
+  const { text, entry, angle, place, choose, open, name, back, moved } = hands(page, scene);
+  const { list, box, app } = scene;
+  const [big, side, small] = [0, 1, 2] as const;
+  const { chosen, size, put, onFrame } = await layout(page, scene, add);
   /** A press and a drag at `spot`, while the big shape is selected, are for shape `i`. */
   const isFor = async (i: number, spot: () => Promise<Spot>, what: string) => {
     await choose(i);
@@ -1024,6 +1032,81 @@ export async function theFrameGivesWayToOtherShapes(page: Page, scene: SceneUnde
     ];
   };
   await isFor(small, corner, "a shape that touches a turned one");
+}
+
+/**
+ * A text box on a card: its frame moves the text box and leaves the card where it is, with
+ * the mouse and with a finger, selected or while its text is typed, and turned. Away from
+ * the frame a press takes the card.
+ */
+export async function theFrameHoldsATextOnACard(page: Page, scene: SceneUnderTest, add: string) {
+  const { text, entry, angle, place, choose, open, name, back, moved } = hands(page, scene);
+  const { box, app } = scene;
+  const { chosen, size, put, onFrame } = await layout(page, scene, add);
+  const [card, aside, note] = [0, 1, 2] as const;
+  await size(note, 120, 30);
+  await put(note, [520, 330]);
+  await size(aside, 160, 70);
+  await put(aside, [560, 200]);
+  await size(card, 300, 200);
+  await put(card, [260, 200]);
+  const lying = await place();
+  await put(note, [260, 200]);
+  await open();
+  const own = await text.inputValue();
+  await page.keyboard.press("Escape");
+  await text.waitFor({ state: "hidden" });
+  const old = (await entry(note).locator("bdi").textContent())!;
+  const beside = () => pointOf(page, box, angle, [0.2, 0], [0, -4]);
+
+  for (const turned of [false, true]) {
+    if (turned) {
+      await dragBy(page, `#${app}RotateHandle`, 30, 15);
+      assert.ok((await place())[4]! > 20, `turned to ${(await place())[4]}`);
+    }
+    const was = await place();
+    for (const hand of ["the mouse", "a finger"] as const) {
+      for (const typing of [false, true]) {
+        const how = `${hand}, ${typing ? "typing" : "selected"}, turned by ${was[4]}`;
+        if (typing) {
+          await open();
+          await page.keyboard.press("ControlOrMeta+End");
+          await page.keyboard.type("+");
+        }
+        const at = await beside();
+        await onFrame(at);
+        if (hand === "the mouse") await dragFrom(page, at, 40, 30);
+        else await finger(page, at, 40);
+        await chosen(note);
+        await moved(was, how);
+        await choose(card);
+        assert.deepEqual(await place(), lying, `the card stays: ${how}`);
+        await choose(note);
+        await back(was);
+        if (typing) {
+          await name(note, own + "+");
+          await page.locator(`#${app}Undo:enabled`).click();
+          await name(note, old);
+        }
+      }
+    }
+    // A tap and a double-click there open the text of the box, not that of the card.
+    for (const press of [
+      async () => finger(page, await beside()),
+      async () => { const at = await beside(); await page.mouse.dblclick(at[0], at[1]); },
+    ]) {
+      await press();
+      await page.locator("#sceneText:focus").waitFor();
+      await chosen(note);
+      assert.equal(await text.inputValue(), own);
+      await page.keyboard.press("Escape");
+      await text.waitFor({ state: "hidden" });
+    }
+    const away = await pointOf(page, box, angle, [0.2, 0], [0, -20]);
+    await page.mouse.click(away[0], away[1]);
+    await chosen(card);
+    await choose(note);
+  }
 }
 
 /** Another button than the main one on the frame neither ends the typing nor moves anything. */

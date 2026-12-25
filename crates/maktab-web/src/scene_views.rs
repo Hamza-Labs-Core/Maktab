@@ -2331,6 +2331,13 @@ pub fn is_in_scene_text(ev: &Event) -> bool {
         .is_some()
 }
 
+/// The event happened on the frame around the selection.
+fn is_on_frame(ev: &Event) -> bool {
+    ev.target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .is_some_and(|el| el.has_attribute("data-edge"))
+}
+
 impl SceneSurface {
     fn change_text(&self, change: &dyn Fn(&mut TextDraft)) {
         if self.is_rosoom.get_untracked() {
@@ -2459,13 +2466,15 @@ impl SceneSurface {
             let reach = EDGE_REACH_PX * scale;
             let hit = self
                 .rosoom
-                .with_untracked(|st| st.target_at(point, reach, false));
+                .with_untracked(|st| st.target_at(point, reach, is_on_frame(ev)));
             if hit.is_none() || !leave_for_another(&save_text) {
                 return;
             }
             self.rosoom.update(|st| st.select(hit));
         } else if self.is_shara2e7.get_untracked() {
-            let hit = self.deck.with_untracked(|st| st.target_at(point, false));
+            let hit = self
+                .deck
+                .with_untracked(|st| st.target_at(point, is_on_frame(ev)));
             let hit = hit.map(|(_, shape)| shape);
             if hit.is_none() || !leave_for_another(&save_text) {
                 return;
@@ -2545,10 +2554,7 @@ impl SceneSurface {
             return;
         };
         let id = Some(ev.pointer_id());
-        let on_frame = ev
-            .target()
-            .and_then(|t| t.dyn_into::<Element>().ok())
-            .is_some_and(|el| el.has_attribute("data-edge"));
+        let on_frame = is_on_frame(ev);
         // What was typed is sent before the drag begins, so it is the step before it.
         let leave = |same: bool| {
             self.tapped.set_value(same && ev.pointer_type() == "touch");
@@ -2567,12 +2573,8 @@ impl SceneSurface {
             };
             ev.prevent_default();
             if leave(self.rosoom.with_untracked(|st| st.selected == Some(target))) {
-                self.rosoom.update(|st| match target {
-                    // A connector goes where its shapes go.
-                    SceneTarget::Edge { .. } => st.select(hit),
-                    _ => {
-                        let _ = st.begin_drag(target, point, id);
-                    }
+                self.rosoom.update(|st| {
+                    let _ = st.begin_drag(target, point, id);
                 });
             }
         } else if self.is_shara2e7.get_untracked() {
@@ -2691,6 +2693,7 @@ impl SceneSurface {
         if pointer.is_some_and(|id| !gesture.follows(id)) {
             return false;
         }
+        self.tapped.set_value(false);
         self.rosoom.update(RosoomEditorState::cancel_drag);
         self.deck.update(Shara2e7EditorState::cancel_drag);
         true

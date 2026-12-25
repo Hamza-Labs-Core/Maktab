@@ -567,6 +567,43 @@ fn the_frame_of_a_node_gives_way_to_what_else_is_there() {
     assert_eq!(at(&state, 130.0, 163.0), of(3));
     assert_eq!(at(&state, 200.0, 97.0), of(1));
 
+    // The card it lies on gives way, but not to what is below the card. A connector on
+    // the card still wins, and so does a card that does not surround it or lies in front.
+    let mut summary = state.summary.clone().unwrap();
+    let text = node(101, 100.0, 100.0, 120.0, 60.0, 30.0);
+    let mut card = node(5, 60.0, 40.0, 300.0, 180.0, 0.0);
+    let below = node(1, 60.0, 40.0, 60.0, 200.0, 0.0);
+    summary.pages[0].nodes = vec![below.clone(), card.clone(), text.clone()];
+    let mut on_card = RosoomEditorState::default();
+    on_card.on_summary(summary.clone());
+    on_card.select(Some(NODE));
+    assert_eq!(
+        at(&on_card, 100.0, 145.0),
+        of(101),
+        "on the card, over the one below"
+    );
+    assert_eq!(at(&on_card, 228.0, 138.0), line);
+    assert_eq!(on_card.target_at(pt(100.0, 145.0), 12.0, false), of(5));
+    on_card.label.open(false);
+    assert_eq!(at(&on_card, 100.0, 145.0), of(101));
+    on_card.label.close();
+    summary.rev = 2;
+    summary.pages[0].nodes = vec![below.clone(), text.clone(), card.clone()];
+    on_card.on_summary(summary.clone());
+    assert_eq!(at(&on_card, 100.0, 145.0), of(5), "in front");
+    card.bounds = SceneRect::new(60.0, 40.0, 100.0, 180.0).unwrap();
+    summary.rev = 3;
+    summary.pages[0].nodes = vec![below, card, text];
+    on_card.on_summary(summary);
+    assert_eq!(at(&on_card, 100.0, 145.0), of(5), "only partly under it");
+
+    // A connector is pressed, not dragged.
+    let edge = SceneTarget::Edge { page: 0, edge: 7 };
+    state.begin_drag(edge, pt(300.0, 130.0), Some(1)).unwrap();
+    assert_eq!(state.selected, line);
+    state.update_drag(pt(350.0, 170.0), GRID).unwrap();
+    assert_eq!(state.finish_drag().unwrap(), None);
+
     // Turned by a quarter it is 60 wide and 120 high around (160, 130).
     let mut summary = state.summary.clone().unwrap();
     summary.pages[0].nodes = vec![
@@ -612,6 +649,27 @@ fn the_frame_of_a_shape_gives_way_to_what_else_is_there() {
     state.shape_text.open(false);
     assert_eq!(at(&state, 130.0, 157.0), Some((11, 1100)));
     assert_eq!(at(&state, 130.0, 163.0), Some((11, 1102)));
+
+    // The card it lies on gives way, unless it only surrounds a part of it.
+    for (width, taken) in [(300.0, 1100), (100.0, 1105)] {
+        let mut slide = detail(11, ["a", "b"], "n");
+        let first = slide.shapes[0].clone();
+        slide.shapes[0].id = 1105;
+        slide.shapes[0].bounds = SceneRect::new(60.0, 40.0, width, 180.0).unwrap();
+        slide.shapes[1] = SlideShapeSummary {
+            bounds: SceneRect::new(100.0, 100.0, 120.0, 60.0).unwrap(),
+            angle: SceneAngle::new(30.0).unwrap(),
+            ..first
+        };
+        let mut state = Shara2e7EditorState::default();
+        state.on_summary(deck(1));
+        state.on_slide_detail(slide, 1);
+        state.select_shape(Some(1100));
+        assert_eq!(at(&state, 100.0, 145.0), Some((11, taken)));
+        assert_eq!(state.target_at(pt(100.0, 145.0), false), Some((11, 1105)));
+        state.shape_text.open(false);
+        assert_eq!(at(&state, 100.0, 145.0), Some((11, taken)));
+    }
 }
 
 /// Drag `handle` of a box at (100, 100) sized 200 x 100, turned by `angle`.

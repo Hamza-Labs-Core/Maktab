@@ -5,8 +5,8 @@ pub mod tools;
 
 use crate::rosoom::tools::{hit_test_page_edge, hit_test_page_node};
 use crate::scene::{
-    hit_test_rotated_rect, take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText,
-    Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
+    hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
+    LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
@@ -92,8 +92,8 @@ impl RosoomEditorState {
 
     /// What a press at `point` takes: the topmost node there, else a connector within
     /// `reach`. On the frame of the selection (`on_frame`), which is wider than the node,
-    /// the selected node is taken where nothing else is, and all along its own border
-    /// while its text is open.
+    /// the selected node is taken where nothing else is but what it lies on, such as a
+    /// card, and all along its own border while its text is open.
     pub fn target_at(&self, point: ScenePoint, reach: f32, on_frame: bool) -> Option<SceneTarget> {
         let list = self.active_page_summary().filter(|_| self.can_edit())?;
         let page = list.index;
@@ -103,7 +103,23 @@ impl RosoomEditorState {
         {
             return self.selected;
         }
+        // Of the two, the first in the list lies behind.
+        let carries_own = |hit: &u64| {
+            own.is_some_and(|own| {
+                let mut nodes = list.nodes.iter();
+                nodes
+                    .find(|n| n.id == own.id || n.id == *hit)
+                    .is_some_and(|n| {
+                        n.id != own.id
+                            && surrounds(
+                                (n.bounds, n.angle.degrees()),
+                                (own.bounds, own.angle.degrees()),
+                            )
+                    })
+            })
+        };
         hit_test_page_node(list, point)
+            .filter(|hit| !carries_own(hit))
             .map(|node| SceneTarget::Node { page, node })
             .or_else(|| {
                 hit_test_page_edge(list, point, reach).map(|edge| SceneTarget::Edge { page, edge })
@@ -653,6 +669,10 @@ impl RosoomEditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
+        if matches!(gesture.target, SceneTarget::Edge { .. }) {
+            // A connector goes where its shapes go.
+            return Ok(None);
+        }
         let page = self.active_page_summary();
         let node = page.and_then(|p| {
             p.nodes

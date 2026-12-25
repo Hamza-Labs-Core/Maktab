@@ -177,6 +177,22 @@ pub fn hit_test_rotated_rect(point: ScenePoint, rect: SceneRect, rotation_deg: f
     lx >= rect.x() && lx <= rect.x() + rect.w() && ly >= rect.y() && ly <= rect.y() + rect.h()
 }
 
+/// All of the turned rectangle `inner` lies on the turned rectangle `outer`, give or take
+/// half a unit.
+pub fn surrounds(outer: (SceneRect, f32), inner: (SceneRect, f32)) -> bool {
+    let (rect, deg) = inner;
+    let (hw, hh) = (rect.w() * 0.5, rect.h() * 0.5);
+    let center = (rect.x() + hw, rect.y() + hh);
+    let (dx, dy) = ((hw - 0.5).max(0.0), (hh - 0.5).max(0.0));
+    [(-dx, -dy), (dx, -dy), (dx, dy), (-dx, dy)]
+        .into_iter()
+        .all(|(x, y)| {
+            let (x, y) = rotate_point((center.0 + x, center.1 + y), center, deg);
+            ScenePoint::new(x, y)
+                .is_ok_and(|corner| hit_test_rotated_rect(corner, outer.0, outer.1))
+        })
+}
+
 /// Snap a coordinate value to `grid` when `grid > 0.0`.
 pub fn snap_value(value: f32, grid: f32) -> f32 {
     if !value.is_finite() || !grid.is_finite() || grid <= 0.0 {

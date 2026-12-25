@@ -6,8 +6,8 @@ pub mod presenter;
 pub mod slides;
 
 use crate::scene::{
-    hit_test_rotated_rect, take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText,
-    Refusal, ResizeHandle, SentEdits, SnapGuide, TextDraft, WaitingText,
+    hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
+    LeftText, Refusal, ResizeHandle, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
 use maktab_protocol::web::scene::{
     DeckSummary, PresentState, SceneAngle, SceneOp, ScenePoint, SceneRect, SceneTarget,
@@ -123,7 +123,8 @@ impl Shara2e7EditorState {
 
     /// The shape a press at `point` takes, with its slide: the topmost one there. On the
     /// frame of the selection (`on_frame`), which is wider than the shape, the selected
-    /// one is taken where no other is, and all along its own border while its text is open.
+    /// one is taken where no other is but what it lies on, such as a card, and all along its
+    /// own border while its text is open.
     pub fn target_at(&self, point: ScenePoint, on_frame: bool) -> Option<(u64, u64)> {
         let detail = self
             .active_slide_detail()
@@ -132,9 +133,24 @@ impl Shara2e7EditorState {
         let typing = own.filter(|sh| {
             self.shape_text.open && hit_test_rotated_rect(point, sh.bounds, sh.angle.degrees())
         });
+        // Of the two, the first in the list lies behind.
+        let carries_own = |hit: &u64| {
+            own.is_some_and(|own| {
+                let mut shapes = detail.shapes.iter();
+                shapes
+                    .find(|sh| sh.id == own.id || sh.id == *hit)
+                    .is_some_and(|sh| {
+                        sh.id != own.id
+                            && surrounds(
+                                (sh.bounds, sh.angle.degrees()),
+                                (own.bounds, own.angle.degrees()),
+                            )
+                    })
+            })
+        };
         let shape = typing
             .map(|sh| sh.id)
-            .or_else(|| slides::hit_test_slide_shape(detail, point))
+            .or_else(|| slides::hit_test_slide_shape(detail, point).filter(|hit| !carries_own(hit)))
             .or(own.map(|sh| sh.id))?;
         Some((detail.id, shape))
     }

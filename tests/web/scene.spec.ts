@@ -28,7 +28,7 @@ import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -810,6 +810,15 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Escape");
     await line.getByText("n", { exact: true }).waitFor();
     assert.deepEqual(await page.locator(SCENE.list + " bdi").allTextContents(), names);
+    // A finger that drags it does nothing. A tap on it opens its text.
+    const text = page.locator("#sceneText");
+    await text.waitFor({ state: "hidden" });
+    await finger(page, [x, y], 40);
+    assert.ok(await text.isHidden());
+    await finger(page, [x, y]);
+    await page.locator("#sceneText:focus").waitFor();
+    assert.equal(await text.inputValue(), "n");
+    await page.keyboard.press("Escape");
     await page.locator(SCENE.list).first().click();
     await page.locator(box).waitFor();
     assert.deepEqual(await place(), was);
@@ -827,6 +836,12 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " the wheel over the frame of a shape scrolls and zooms the diagram", async t => {
     const { page, errors } = await openPorts(t);
     await theWheelWorksOverTheFrame(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a text box on a card is moved by its frame and the card stays: mouse, finger, typing, turned", async t => {
+    const { page, errors } = await openPorts(t);
+    await theFrameHoldsATextOnACard(page, SCENE, "#rosoomAddRect");
     assert.deepEqual(errors, []);
   });
 
