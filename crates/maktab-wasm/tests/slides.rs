@@ -1725,24 +1725,29 @@ fn a_shown_slide_is_drawn_once_a_change_and_only_in_its_own_size() {
     }
 }
 
-/// The engine refuses a picture that is too much work. A slide full of large shapes is over
-/// that limit on a dense screen only, and was drawn before.
-#[test]
-fn a_very_full_slide_is_drawn_smaller_and_not_left_out() {
-    let (mut h, slide, _) = deck_with_text();
-    let size = |h: &mut Shara2e7Harness| {
-        let ask = SceneRequest::RenderSlide {
-            slide,
-            long_edge: 2048,
-            thumbnail: false,
-        };
-        let Reply::Frame(meta) = h.send(Request::Scene(ask), None).0 else {
-            panic!("expected a picture");
-        };
-        h.release(meta.lease);
-        (meta.w, meta.h)
+thread_local! {
+    static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The size a slide comes in when 2048 pixels are asked for.
+fn size_on_a_dense_screen(h: &mut Shara2e7Harness, slide: u64) -> (u32, u32) {
+    let ask = SceneRequest::RenderSlide {
+        slide,
+        long_edge: 2048,
+        thumbnail: false,
     };
-    assert_eq!(size(&mut h), (2048, 1152));
+    let Reply::Frame(meta) = h.send(Request::Scene(ask), None).0 else {
+        panic!("expected a picture");
+    };
+    h.release(meta.lease);
+    (meta.w, meta.h)
+}
+
+/// A slide with 110 shapes as large as itself, and these shapes.
+fn very_full_slide() -> (Shara2e7Harness, u64, Vec<SceneTarget>) {
+    let (mut h, slide, _) = deck_with_text();
+    h.dispatcher.set_clock(|| NOW.get());
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
     for n in 0..110 {
         let add = SceneOp::AddSlideShape {
             slide,
@@ -1753,7 +1758,54 @@ fn a_very_full_slide_is_drawn_smaller_and_not_left_out() {
         };
         assert!(matches!(h.apply(100 + n, add), Reply::Applied { .. }));
     }
-    assert_eq!(size(&mut h), (1280, 720));
+    let shapes = h.slide_detail(slide).shapes;
+    let shapes = (shapes.iter().skip(1))
+        .map(|s| SceneTarget::Shape { slide, shape: s.id })
+        .collect();
+    (h, slide, shapes)
+}
+
+/// The engine refuses a picture that is too much work. A slide full of large shapes is over
+/// that limit on a dense screen only, and was drawn before.
+#[test]
+fn a_very_full_slide_is_drawn_smaller_and_not_left_out() {
+    let (mut h, slide, shapes) = very_full_slide();
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+
+    // The full size would fit after these, but while somebody works on the slide it is not
+    // tried: a try can cost a whole drawing for each letter.
+    let small = SceneRect::new(10.0, 10.0, 20.0, 20.0).unwrap();
+    for (n, target) in shapes.iter().take(60).enumerate() {
+        let resize = SceneOp::Resize {
+            target: *target,
+            bounds: small,
+        };
+        assert!(matches!(
+            h.apply(2 + n as u8, resize),
+            Reply::Applied { .. }
+        ));
+    }
+    for _ in 0..3 {
+        NOW.set(NOW.get() + 4_000);
+        assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+    }
+    // After a pause it is.
+    NOW.set(NOW.get() + 5_000);
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
+}
+
+#[test]
+fn a_full_slide_that_loses_much_is_sharp_at_once() {
+    let (mut h, slide, shapes) = very_full_slide();
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+    for (n, target) in shapes.iter().take(60).enumerate() {
+        let delete = SceneOp::DeleteTarget { target: *target };
+        assert!(matches!(
+            h.apply(2 + n as u8, delete),
+            Reply::Applied { .. }
+        ));
+    }
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
 }
 
 #[test]

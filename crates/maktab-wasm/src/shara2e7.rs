@@ -69,6 +69,8 @@ pub struct Shara2e7Session {
     typing: Option<Typing>,
     /// The text the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
+    /// The slide that was too much work in the size it is shown in.
+    smaller: Option<Smaller>,
     clock: fn() -> u64,
     cancel: Arc<AtomicBool>,
 }
@@ -140,19 +142,70 @@ fn map_shara2e7_err(err: &impl core::fmt::Display) -> WebErrorCode {
     }
 }
 
+/// How long nobody changed a slide before it is tried in its full size again.
+const FULL_SIZE_PAUSE_MS: u64 = 5_000;
+
+/// The size a slide could be drawn in, when the one asked for was too much work.
+#[derive(Clone, Copy)]
+struct Smaller {
+    slide: u64,
+    asked: u32,
+    edge: u32,
+    /// How much was on the slide then.
+    items: usize,
+    /// When it was last drawn.
+    at: u64,
+}
+
+impl Smaller {
+    /// The full size would be refused again, and finding that out can cost a whole drawing.
+    fn still_holds(&self, slide: u64, asked: u32, items: usize, now: u64) -> bool {
+        self.slide == slide
+            && self.asked <= asked
+            && self.items.abs_diff(items) <= self.items / 10
+            && now.saturating_sub(self.at) < FULL_SIZE_PAUSE_MS
+    }
+}
+
 /// Draw at `edge`. The engine refuses a picture that is too much work, and the work grows with
 /// the size: a very full slide is then drawn smaller, as softer is better than not at all.
+/// Tells the size of the last try too.
 fn draw_within_limit<T>(
     edge: u32,
     mut draw: impl FnMut(u32) -> Result<T, WebErrorCode>,
-) -> Result<T, WebErrorCode> {
-    let mut drawn = draw(edge);
+) -> (u32, Result<T, WebErrorCode>) {
+    let mut last = (edge, draw(edge));
     for smaller in [1280, 960] {
-        if smaller < edge && matches!(drawn, Err(WebErrorCode::Limit)) {
-            drawn = draw(smaller);
+        if smaller < edge && matches!(last.1, Err(WebErrorCode::Limit)) {
+            last = (smaller, draw(smaller));
         }
     }
-    drawn
+    last
+}
+
+/// Draw a slide at `edge`, or right away in the smaller size that worked a moment ago.
+fn draw_known<T>(
+    smaller: &mut Option<Smaller>,
+    clock: fn() -> u64,
+    (slide, edge, items): (u64, u32, usize),
+    is_thumb: bool,
+    draw: impl FnMut(u32) -> Result<T, WebErrorCode>,
+) -> Result<T, WebErrorCode> {
+    if is_thumb {
+        return draw_within_limit(edge, draw).1;
+    }
+    let known = smaller.filter(|old| old.still_holds(slide, edge, items, clock()));
+    let (drawn, picture) = draw_within_limit(known.map_or(edge, |old| old.edge), draw);
+    if picture.is_ok() {
+        *smaller = (drawn < edge).then(|| Smaller {
+            slide,
+            asked: edge,
+            edge: drawn,
+            items: known.map_or(items, |old| old.items),
+            at: clock(),
+        });
+    }
+    picture
 }
 
 fn text_is_rtl(text: &str) -> bool {
@@ -409,6 +462,7 @@ impl Shara2e7Session {
             registered_epoch: 0,
             typing: None,
             text_open: None,
+            smaller: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -1165,10 +1219,16 @@ impl Shara2e7Session {
                 if is_thumb && edge <= DEFAULT_THUMB_EDGE {
                     thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
                 } else {
-                    draw_within_limit(edge, |edge| {
-                        render_cancellable(&slide, edge, &|| cancel.load(Ordering::Relaxed))
-                            .map_err(|e| map_shara2e7_err(&e))
-                    })
+                    draw_known(
+                        &mut self.smaller,
+                        self.clock,
+                        (slide_id, edge, slide.page.items.len()),
+                        is_thumb,
+                        |edge| {
+                            render_cancellable(&slide, edge, &|| cancel.load(Ordering::Relaxed))
+                                .map_err(|e| map_shara2e7_err(&e))
+                        },
+                    )
                 }
             }
             Shara2e7Doc::Editing { session, .. } => {
@@ -1188,10 +1248,16 @@ impl Shara2e7Session {
                 if is_thumb && edge <= DEFAULT_THUMB_EDGE {
                     thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
                 } else {
-                    draw_within_limit(edge, |edge| {
-                        render_cancellable(&slide, edge, &|| cancel.load(Ordering::Relaxed))
-                            .map_err(|e| map_shara2e7_err(&e))
-                    })
+                    draw_known(
+                        &mut self.smaller,
+                        self.clock,
+                        (slide_id, edge, slide.page.items.len()),
+                        is_thumb,
+                        |edge| {
+                            render_cancellable(&slide, edge, &|| cancel.load(Ordering::Relaxed))
+                                .map_err(|e| map_shara2e7_err(&e))
+                        },
+                    )
                 }
             }
         }
@@ -1489,6 +1555,7 @@ impl EngineSession for Shara2e7Session {
         self.truncated = false;
         self.typing = None;
         self.text_open = None;
+        self.smaller = None;
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {

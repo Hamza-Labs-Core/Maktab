@@ -1532,10 +1532,19 @@ export async function thePictureKeepsItsSize(
     await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
   });
   const save = () => Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
-  // The first saved copy puts a button to download it again above the page. A diagram or slide
-  // fills the room that is left, so its picture is smaller from then on.
-  await save();
+  // The first saved copy puts a button to download it again above the page. While the button
+  // takes no room, nothing but the text may be different after that save either.
+  await page.evaluate(() => {
+    const sheet = document.styleSheets[0]!;
+    sheet.insertRule("#retryDownload { position: absolute !important; pointer-events: none; }", sheet.cssRules.length);
+  });
+  await type("the first Save", save);
   await page.locator("#retryDownload").waitFor();
+  await page.evaluate(() => {
+    const sheet = document.styleSheets[0]!;
+    sheet.deleteRule(sheet.cssRules.length - 1);
+  });
+  // A diagram or slide fills the room that is left, so its picture is smaller from then on.
   await twoFrames(page);
   const smaller = await sized();
   await page.waitForFunction(([w, h]) => {

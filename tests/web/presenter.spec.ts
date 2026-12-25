@@ -1202,6 +1202,25 @@ for (const engine of [chromium, firefox, webkit]) {
     }
     assert.ok(sizes[0]! < sizes[1]! && sizes[1]! < sizes[2]!, sizes.join(", "));
     assert.equal(sizes[3], 2048, "the most the worker draws");
+    // While a window is being resized the slide waits, and is drawn once when that is over.
+    const { draws, breaks } = await page.evaluate(async () => {
+      let draws = 0, breaks = 0;
+      const watch = new MutationObserver(() => { draws += 1; });
+      watch.observe(document.querySelector("#engineCanvas")!, { attributes: true, attributeFilter: ["width"] });
+      const wait = (ms: number) => new Promise(done => setTimeout(done, ms));
+      for (let n = 0, last = performance.now(); n < 20; n += 1) {
+        Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.1 + n / 50 });
+        window.dispatchEvent(new Event("resize"));
+        await wait(40);
+        // A slow computer can make a pause of its own, and the slide may use it.
+        if (performance.now() - last >= 140) breaks += 1;
+        last = performance.now();
+      }
+      await wait(1_000);
+      watch.disconnect();
+      return { draws, breaks };
+    });
+    assert.ok(draws >= 1 && draws <= 1 + breaks, `drawn ${draws} times, with ${breaks} breaks`);
     await dense(page, 1);
     const inEditor = await slideOnScreen(page);
     await drawn(page, "#engineCanvas", inEditor);

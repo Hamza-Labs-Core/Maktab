@@ -313,7 +313,8 @@ struct Inner {
     audience_port: Option<MessagePort>,
     canvas_observer: Option<CanvasObserver>,
     resize_scheduled: bool,
-    room_scheduled: bool,
+    /// Counts what may have changed the page of a slide, so that only the last one is told.
+    room_changes: u32,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -518,7 +519,7 @@ impl EngineHost {
             audience_port: None,
             canvas_observer: None,
             resize_scheduled: false,
-            room_scheduled: false,
+            room_changes: 0,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -1008,16 +1009,21 @@ impl EngineHost {
         self.run(actions, None);
     }
 
-    /// Say once the size has settled a little that the page of a slide has another one.
+    /// Say once the size has stayed the same for a moment that the page of a slide has another one.
     fn schedule_slide_room(&self) {
-        if std::mem::replace(&mut self.0.borrow_mut().room_scheduled, true) {
-            return;
-        }
+        let change = {
+            let mut inner = self.0.borrow_mut();
+            inner.room_changes = inner.room_changes.wrapping_add(1);
+            inner.room_changes
+        };
         let weak = self.weak();
         set_timeout(
             move || {
-                if let Some(inner) = weak.upgrade() {
-                    inner.borrow_mut().room_scheduled = false;
+                // A window that is still being resized is waited for.
+                if let Some(inner) = weak
+                    .upgrade()
+                    .filter(|inner| inner.borrow().room_changes == change)
+                {
                     EngineHost(inner).emit_scene(SceneHostEvent::SlideRoom);
                 }
             },
