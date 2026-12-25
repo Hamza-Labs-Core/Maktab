@@ -131,4 +131,19 @@ export async function settled(page: Page) {
   await page.waitForFunction(ready);
 }
 
+/**
+ * The view is settled and the newest picture of it is on the canvas, with one more drawn than
+ * `after`. Returns how many were drawn.
+ */
+export async function drawn(page: Page, after = 0): Promise<number> {
+  await page.waitForFunction((after) => {
+    const panel = document.querySelector("#enginePanel");
+    return document.querySelector("#jadawelWorkspace")?.getAttribute("data-sheet-settled") === "true" &&
+      panel?.getAttribute("data-engine-status") === "ready" &&
+      Number(panel.getAttribute("data-engine-frames")) > after &&
+      document.querySelector("#engineCanvas")?.getAttribute("data-painting") === "false";
+  }, after);
+  return Number(await page.locator("#enginePanel").getAttribute("data-engine-frames"));
+}
+
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

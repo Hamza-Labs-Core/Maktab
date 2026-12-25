@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
-import { dir, openApp, openSheet, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
+import { dir, drawn, openApp, openSheet, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
 import { buildLargeXlsx } from "./fixtures/generate-large.ts";
 import {
   buildKeyboardNavXlsx,
@@ -649,23 +649,12 @@ for (const engine of [chromium, firefox, webkit]) {
       await settled(page);
       assert.equal(await page.locator("#grid-cell-r1-c0").innerText(), "7");
       if (inFrame !== null) {
-        // The picture can come a little after the cells. It is there once it stays the same.
-        const still = async () => {
-          let [before, now] = ["", await pixels(page)];
-          for (let tries = 0; tries < 50 && now !== before; tries += 1) {
-            await page.waitForTimeout(100);
-            [before, now] = [now, await pixels(page)];
-          }
-          return now;
-        };
-        const english = await still();
+        // The worker answers with the cells first and with the picture after them.
+        const frames = await drawn(page);
+        const english = await pixels(page);
         await setLang(page, "ar");
-        await settled(page);
-        let arabic = await still();
-        for (let tries = 0; tries < 50 && inFrame && arabic === english; tries += 1) {
-          await page.waitForTimeout(100);
-          arabic = await still();
-        }
+        await drawn(page, frames);
+        const arabic = await pixels(page);
         assert.equal(arabic !== english, inFrame, `${what}: the text in the frame`);
       }
       assert.deepEqual(errors, []);

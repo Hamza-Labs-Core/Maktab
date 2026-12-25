@@ -550,6 +550,16 @@ impl EngineHost {
     }
 
     fn publish(&self) {
+        // On the canvas itself and not in the view: nothing in the shell depends on it, so a
+        // frame does not make the shell render twice.
+        if let Some(canvas) = canvas() {
+            let inner = self.0.borrow();
+            let painting = inner
+                .supervisor
+                .as_ref()
+                .is_some_and(WorkerSupervisor::is_painting);
+            let _ = canvas.set_attribute("data-painting", if painting { "true" } else { "false" });
+        }
         let (view, notify) = {
             let mut inner = self.0.borrow_mut();
             let inner = &mut *inner;
