@@ -3469,3 +3469,49 @@ fn a_letter_typed_in_front_of_the_same_one_is_before_the_caret() {
     let step = doc.input("alll", (4, 4));
     assert_eq!(edits(&step), [text(1, 3, 3, "l")]);
 }
+
+/// The document turns out to be only read while a word is composed. The word is kept once, also
+/// when the browser tells of its end afterwards, in whatever order.
+#[test]
+fn a_word_whose_end_is_told_late_is_kept_once() {
+    let units = COMPOSED.encode_utf16().count() as u32;
+    let at = (units, units);
+    type Late = fn(&mut RichDocument, (u32, u32)) -> [Step; 2];
+    let orders: [Late; 2] = [
+        |doc, at| [doc.composition_end(COMPOSED, at), doc.input(COMPOSED, at)],
+        |doc, at| [doc.input(COMPOSED, at), doc.composition_end(COMPOSED, at)],
+    ];
+    for late in orders {
+        let mut doc = RichDocument::new();
+        doc.suspend();
+        doc.composition_start();
+        doc.blur(COMPOSED, at);
+        doc.unopened();
+        assert_eq!(doc.draft(), Some(COMPOSED));
+        for step in late(&mut doc, at) {
+            assert!(step.intents.is_empty() && step.notice.is_none());
+        }
+        assert_eq!(doc.draft(), Some(COMPOSED));
+        // A new word is a new one, also the same again.
+        doc.composition_start();
+        doc.composition_end(COMPOSED, at);
+        assert_eq!(doc.draft(), Some(COMPOSED.repeat(2).as_str()));
+    }
+}
+
+/// The keys of a phone lie over the page: only what is above them counts as seen.
+#[test]
+fn the_part_of_the_page_above_the_keys_of_a_phone_is_what_is_seen() {
+    // Nothing covers it: the window ends below the page.
+    assert_eq!(semantics::seen_height(560, 100.0, 800.0), 560);
+    assert_eq!(semantics::seen_height(560, 100.0, 660.0), 560);
+    // Half of it is covered, also by parts of a pixel.
+    assert_eq!(semantics::seen_height(560, 100.0, 380.5), 280);
+    // Next to nothing or nothing is left: one line has room.
+    assert_eq!(semantics::seen_height(560, 100.0, 90.0), 40);
+    assert_eq!(semantics::seen_height(20, 100.0, 90.0), 20);
+    // The caret goes above them.
+    let caret = [100, 400, 1, 20];
+    assert_eq!(semantics::scroll_into_view(caret, 0, 560), None);
+    assert_eq!(semantics::scroll_into_view(caret, 0, 280), Some(164));
+}

@@ -154,6 +154,16 @@ pub fn scroll_into_view(caret: [i32; 4], scroll: i32, height: i32) -> Option<i32
     }
 }
 
+/// How much of a view of this `height` is seen: an on-screen keyboard lies over the page in
+/// some browsers, and does not make it smaller. `top` is where the view starts and `end`
+/// where the visible part of the window stops. Where next to nothing is left of the view it
+/// is not the keyboard that covers it, and one line still has to have room.
+pub fn seen_height(height: i32, top: f64, end: f64) -> i32 {
+    const LINE: i32 = 40;
+    let seen = (end - top).floor().clamp(0.0, f64::from(i32::MAX)) as i32;
+    seen.max(LINE).min(height)
+}
+
 /// What a screen reader says after a change the user cannot see from the text:
 /// a format switched, or a list level. Levels are counted from one, in the reader's
 /// digits. Other notices are errors, shown and said by the shell.

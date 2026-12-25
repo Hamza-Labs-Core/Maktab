@@ -1278,6 +1278,10 @@ for (const engine of [chromium, firefox, webkit]) {
         await release();
         await page.locator("#draftReview").waitFor({ state: "visible" });
         assert.equal(await page.locator("#draftText").textContent(), text, what);
+        // Some browsers tell of the end of the word only now, and of the word once more.
+        await setValue(page, text);
+        await drive(page, [{ kind: "end" }, { kind: "input", value: text }, { kind: "end" }]);
+        assert.equal(await page.locator("#draftText").textContent(), text, what + ": it is there once");
         await page.locator("#draftDiscard").click();
         await page.locator("#draftReview").waitFor({ state: "hidden" });
         await page.locator("#btnSaveTop:not([disabled])").waitFor();

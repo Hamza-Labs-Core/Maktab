@@ -102,6 +102,7 @@
   "richClearFormat": "إزالة التنسيق",
   "richUndo": "تراجع",
   "richRedo": "إعادة",
+  "richLeave": "ينقلك Escape أو F6 إلى شريط الأدوات ويعيدك منه.",
   "richSurfaceLabel": "نص المستند",
   "richParagraphLabel": "الفقرة {n} من {total}",
   "richCellLabel": "الجدول، الصف {row}، العمود {col}، الفقرة {n} من {total}",

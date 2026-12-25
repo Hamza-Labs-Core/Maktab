@@ -4375,7 +4375,9 @@ pub fn AppShell() -> impl IntoView {
                         on:click=move |_| {
                             trigger_save_copy();
                             if engine_view.get_untracked().rich {
-                                rich.focus();
+                                if !rich.waits_for_tap() {
+                                    rich.focus();
+                                }
                             } else if editable.get_untracked() {
                                 if let Some(surface) = editor_ref.get_untracked() {
                                     let _ = surface.focus();

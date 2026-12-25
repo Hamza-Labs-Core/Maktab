@@ -202,6 +202,16 @@ mod wired {
         canvas().map_or(0, |canvas| canvas.client_height())
     }
 
+    /// The part of the view above the keys of a phone.
+    fn seen_height() -> i32 {
+        let height = view_height();
+        let (Some(canvas), Some(seen)) = (canvas(), window().visual_viewport()) else {
+            return height;
+        };
+        let top = canvas.get_bounding_client_rect().top() + f64::from(canvas.client_top());
+        semantics::seen_height(height, top, seen.offset_top() + seen.height())
+    }
+
     /// Through the style object: the content policy refuses style attributes.
     fn set_style(el: &Element, style: &str) {
         if let Some(el) = el.dyn_ref::<web_sys::HtmlElement>() {
@@ -447,12 +457,8 @@ mod wired {
                     area.set_value("");
                 }
             }
-            if let (Some(surface), true) = (surface.as_ref(), self.follow.get_value()) {
-                let host = self.host.get_value();
-                let to = semantics::scroll_into_view(surface.caret, host.scroll(), view_height());
-                if let Some(top) = to {
-                    host.scroll_to(top);
-                }
+            if surface.is_some() {
+                self.bring();
             }
             if self.draft.with_untracked(|old| *old != draft) {
                 self.draft.set(draft);
@@ -464,6 +470,30 @@ mod wired {
                 self.show_across();
             }
             self.surface.set(surface);
+        }
+
+        /// Bring the caret into the part of the page that is seen, while the view goes along.
+        fn bring(&self) {
+            let Some(caret) = self.doc.read_value().caret() else {
+                return;
+            };
+            let host = self.host.get_value();
+            let to = semantics::scroll_into_view(caret, host.scroll(), seen_height());
+            if let (Some(top), true) = (to, self.follow.get_value()) {
+                host.scroll_to(top);
+            }
+        }
+
+        /// The keys of a phone came or went, or it was turned.
+        fn on_window(&self) {
+            let editor = *self;
+            // Once the page has its new size.
+            request_animation_frame(move || {
+                if editor.touch.try_get_value().is_some() && in_textbox() {
+                    editor.bring();
+                    editor.place();
+                }
+            });
         }
 
         /// Put the input element, the caret and the selection where the engine says.
@@ -483,7 +513,7 @@ mod wired {
             let at = at.unwrap_or_default();
             set_style(
                 &area,
-                &semantics::overlay_style(at, scroll, Some(view_height())),
+                &semantics::overlay_style(at, scroll, Some(seen_height())),
             );
             let place = semantics::overlay_style(at, scroll, None);
             if caret.get_attribute("data-at").as_deref() != Some(&place) {
@@ -1097,6 +1127,17 @@ mod wired {
             let command = ev.ctrl_key() || ev.meta_key();
             let (name, code, shift) = (ev.key(), ev.code(), ev.shift_key());
             let select = self.selection();
+            if !command && !option && matches!(name.as_str(), "Escape" | "F6") {
+                if self.doc.read_value().is_composing() {
+                    // The input method has it.
+                    return;
+                }
+                // Tab can belong to the text. This is the way out, as in a sheet.
+                if to_toolbar() {
+                    ev.prevent_default();
+                }
+                return;
+            }
             let handled = if let Some(motion) = motion_of(&name, command, option, mac) {
                 self.act(&mut |doc| doc.go(motion, shift, select))
             } else if (command || option) && matches!(name.as_str(), "Backspace" | "Delete") {
@@ -1222,6 +1263,7 @@ mod wired {
                 "copy" | "cut" => of(ev, |ev| self.on_copy(ev, kind == "cut")),
                 "select" => self.on_selection(),
                 "selectionchange" if in_textbox() => self.on_selection(),
+                "resize" | "scroll" => self.on_window(),
                 "mouseup" => self.on_drop(),
                 "mousemove" => of(ev, |ev| self.on_drag(ev)),
                 "pointermove" => of(ev, |ev| self.on_touch_move(ev)),
@@ -1245,6 +1287,23 @@ mod wired {
     fn in_textbox() -> bool {
         let active = document().active_element();
         active.is_some_and(|el| el.id() == semantics::OVERLAY_ID)
+    }
+
+    /// The keyboard goes to the toolbar, or to the button that closes the document while
+    /// nothing in the toolbar can be used. False when neither takes it.
+    fn to_toolbar() -> bool {
+        const STOPS: &str = "#richToolbar [tabindex=\"0\"]:not([disabled])";
+        [STOPS, "#richToolbar button:not([disabled])", "#btnCloseDoc"]
+            .into_iter()
+            .any(|stop| {
+                let Some(el) = document().query_selector(stop).ok().flatten() else {
+                    return false;
+                };
+                if let Some(el) = el.dyn_ref::<web_sys::HtmlElement>() {
+                    let _ = el.focus();
+                }
+                !in_textbox()
+            })
     }
 
     /// The page is used with fingers, as on a phone.
@@ -1289,6 +1348,7 @@ mod wired {
                 attr(&el, "autocapitalize", "off");
                 attr(&el, "rows", "1");
                 attr(&el, "aria-multiline", "true");
+                attr(&el, "aria-describedby", "richLeave");
                 let mut bag = Listeners::default();
                 // One listener for all of them: each one of its own costs the download.
                 let hear = move |ev: Event| editor.on_event(&ev);
@@ -1316,6 +1376,10 @@ mod wired {
                     "pointercancel",
                 ] {
                     bag.on(&document(), name, hear);
+                }
+                if let Some(seen) = window().visual_viewport() {
+                    bag.on(&seen, "resize", hear);
+                    bag.on(&seen, "scroll", hear);
                 }
                 if let Some(stage) = canvas().and_then(|canvas| canvas.parent_element()) {
                     // Not on the whole page: there a browser does not let it be prevented.
@@ -1396,6 +1460,9 @@ mod wired {
                 node_ref=editor.area
             />
             <div class="doc-caret" id=semantics::CARET_ID aria-hidden="true" hidden></div>
+            <span id="richLeave" hidden>
+                {Box::new(move || strings.get().rich_leave) as Box<dyn Fn() -> String + Send + Sync>}
+            </span>
         }
     }
 

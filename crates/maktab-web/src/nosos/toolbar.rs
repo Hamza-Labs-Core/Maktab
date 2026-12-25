@@ -165,6 +165,11 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
         attr(&bar, "aria-controls", "caretOverlay");
         bag.on(&bar, "keydown", move |ev| {
             if let Ok(kev) = ev.dyn_into::<KeyboardEvent>() {
+                let plain = !kev.ctrl_key() && !kev.alt_key() && !kev.meta_key();
+                if plain && matches!(kev.key().as_str(), "Escape" | "F6") {
+                    kev.prevent_default();
+                    return editor.focus();
+                }
                 rove(&kev);
             }
         });

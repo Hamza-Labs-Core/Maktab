@@ -102,6 +102,7 @@
   "richClearFormat": "Clear formatting",
   "richUndo": "Undo",
   "richRedo": "Redo",
+  "richLeave": "Escape or F6 goes to the toolbar and back.",
   "richSurfaceLabel": "Document text",
   "richParagraphLabel": "Paragraph {n} of {total}",
   "richCellLabel": "Table row {row}, column {col}, paragraph {n} of {total}",
