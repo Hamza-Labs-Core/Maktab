@@ -216,9 +216,8 @@ fn rtl_frozen_merged_xlsx() -> Vec<u8> {
     sh.rows.insert(
         3,
         RowSpec {
-            height_px: None,
             hidden: true,
-            default_style_id: None,
+            ..Default::default()
         },
     );
     sh.set_cell(
