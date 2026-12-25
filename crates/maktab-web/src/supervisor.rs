@@ -1299,10 +1299,11 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Send the pending drafts again, in order, after an explicit choice.
+    /// Send the pending drafts again, in order, after an explicit choice. While the new
+    /// worker still starts they wait for it: the choice is offered from the fault on.
     pub fn retry_drafts(&mut self) -> Vec<HostAction> {
         let mut out = Vec::new();
-        if self.stage == Stage::Ready {
+        if !matches!(self.stage, Stage::Idle | Stage::Failed) {
             self.queued.extend(self.drafts.drain(..));
             self.pump_edits(&mut out);
         }
@@ -2233,9 +2234,9 @@ impl WorkerSupervisor {
                         SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
                     ) => true,
                     // A box on a slide can grow with its text, and text can shrink to fit.
-                    Command::SceneOp(SceneOp::Type(_) | SceneOp::Undo | SceneOp::Redo) => {
-                        self.engine == WebEngine::Shara2e7
-                    }
+                    Command::SceneOp(
+                        SceneOp::Type(_) | SceneOp::Format { .. } | SceneOp::Undo | SceneOp::Redo,
+                    ) => self.engine == WebEngine::Shara2e7,
                     _ => false,
                 };
                 if edit.op.id != id || self.rev.checked_add(1) != Some(next) {

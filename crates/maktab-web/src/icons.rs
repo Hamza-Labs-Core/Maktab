@@ -222,8 +222,40 @@ pub const FIT_PAGE: &str = icon!(
     r#"<path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="8" y="7" width="8" height="10" rx="1"/>"#
 );
 
+/// Bold letters: a B.
+pub const BOLD: &str = icon!(
+    r#"<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z" stroke-width="2.6"/>"#
+);
+
+/// Italic letters: a leaning I.
+pub const ITALIC: &str = icon!(r#"<path d="M10 5h8M6 19h8M14 5l-4 14"/>"#);
+
+/// Underlined letters: a U on a line.
+pub const UNDERLINE: &str = icon!(r#"<path d="M7 4v7a5 5 0 0 0 10 0V4M6 20h12"/>"#);
+
+/// Larger text: an A with a plus.
+pub const TEXT_LARGER: &str = icon!(r#"<path d="M3 19l6-14 6 14M5.2 14h7.6M19 4v6M16 7h6"/>"#);
+
+/// Smaller text: an A with a minus.
+pub const TEXT_SMALLER: &str = icon!(r#"<path d="M5 19l5-11 5 11M6.8 15h6.4M16 7h6"/>"#);
+
+/// Lines that start on the left.
+pub const ALIGN_LEFT: &str = icon!(r#"<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>"#);
+
+/// Lines in the middle.
+pub const ALIGN_CENTER: &str = icon!(r#"<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>"#);
+
+/// Lines that end on the right.
+pub const ALIGN_RIGHT: &str = icon!(r#"<path d="M4 6h16M10 10h10M4 14h16M10 18h10"/>"#);
+
+/// Lines as wide as the text box.
+pub const JUSTIFY: &str = icon!(r#"<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>"#);
+
+/// No colour: a crossed out circle.
+pub const NONE: &str = icon!(r#"<circle cx="12" cy="12" r="8"/><path d="M6.4 17.6L17.6 6.4"/>"#);
+
 /// Every icon, for tests that check the set stays well-formed.
-pub const ALL: [&str; 49] = [
+pub const ALL: [&str; 59] = [
     CHECK,
     SAVE,
     EDIT,
@@ -273,4 +305,14 @@ pub const ALL: [&str; 49] = [
     ZOOM_IN,
     ZOOM_OUT,
     FIT_PAGE,
+    BOLD,
+    ITALIC,
+    UNDERLINE,
+    TEXT_LARGER,
+    TEXT_SMALLER,
+    ALIGN_LEFT,
+    ALIGN_CENTER,
+    ALIGN_RIGHT,
+    JUSTIFY,
+    NONE,
 ];
