@@ -8,10 +8,11 @@ import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
 import { buildKeyboardNavXlsx } from "./fixtures/generate-sparse.ts";
 import { countPictures, neverEmpty, seenFrames, watchFrames } from "./frames.ts";
-import { drawn, openApp, openSheet, serve, XLSX_MIME } from "./jadawel-kit.ts";
+import { drawn, openApp, openSheet, serve, settled, XLSX_MIME } from "./jadawel-kit.ts";
 import {
   at, fixture, nodeIs, open, openFile, overlay, rich, selectEnd, serve as serveNosos, setLang, twoPages,
 } from "./nosos-kit.ts";
+import { holdWorker } from "./scene-kit.ts";
 
 const active = (page: Page) => page.locator("#jadawelWorkspace").getAttribute("data-sheet-active");
 
@@ -92,7 +93,9 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator("#sheetUndoBtn").click();
       await shows("12");
       await drawn(page, before);
-      await look("Undo", { still: true });
+      // A picture too many would come now.
+      await page.waitForTimeout(500);
+      await look("Undo", { pictures: 1, still: true });
 
       // In a window of another size the old picture stays at the start corner, so what is
       // clicked before the new one is there is what was under the pointer.
@@ -110,10 +113,107 @@ for (const engine of [chromium, firefox, webkit]) {
         await drawn(page);
       }
       await look("a window of another size");
+
+      // The browser's zoom changes how many pixels the canvas has for each one on the page.
+      // While the worker is slow, the old picture is as large on the page as it was, at the
+      // corner where the sheet starts, and a click meets what is under the pointer.
+      await toFree();
+      const old = (await page.locator("#engineCanvas").boundingBox())!;
+      const release = await holdWorker(page);
+      await watchFrames(page);
+      await page.evaluate(() => Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.25 }));
+      const pixels = await page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) => el.width);
+      await page.setViewportSize({ width: 1600, height: 1000 });
+      await page.waitForFunction(old => document.querySelector<HTMLCanvasElement>("#engineCanvas")!.width > old * 1.25, pixels);
+      const kept = await page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) => {
+        const { data } = el.getContext("2d")!.getImageData(0, 20, el.width, 1);
+        const coloured = Array.from({ length: el.width }, (_, x) => data[x * 4 + 3]! > 0);
+        return { from: coloured.indexOf(true), to: coloured.lastIndexOf(true) + 1, width: el.width };
+      });
+      await clickFromStart(page, 150, 120);
+      await release();
+      const wide = old.width * 1.25;
+      const [from, to] = rtl === "true" ? [kept.width - wide, kept.width] : [0, wide];
+      if (Math.abs(kept.from - from) > 2 || Math.abs(kept.to - to) > 2) {
+        wrong.push(`the old picture at another zoom: ${JSON.stringify(kept)}, not ${from} to ${to}`);
+      }
+      await page.locator(`#jadawelWorkspace[data-sheet-active="${there}"]`).waitFor();
+      await drawn(page);
+      await look("another zoom of the browser");
+      await page.evaluate(() => Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 }));
+
+      // On a phone too, the cell editor lies exactly on the formula bar.
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await toFree();
+        const box = (id: string) => page.locator(id).evaluate((el) => {
+          const { left, top, right, bottom } = el.getBoundingClientRect();
+          return [left, top, right, bottom].map(Math.round);
+        });
+        const sheet = await box("#engineCanvas");
+        const bar = await box("#sheetFormulaInput");
+        await page.keyboard.type("9");
+        const editor = await box("#sheetInlineEditor");
+        const off = editor.some((edge, i) => Math.abs(edge - bar[i]!) > 1);
+        if (off) wrong.push(`${width}: the editor at ${editor}, the formula bar at ${bar}`);
+        if (editor[0]! < 0 || editor[2]! > width) wrong.push(`${width}: the editor leaves the window, ${editor}`);
+        const onTop = await page.evaluate(([l, t, r, b]) =>
+          document.elementFromPoint((l! + r!) / 2, (t! + b!) / 2)?.id, editor);
+        if (onTop !== "sheetInlineEditor") wrong.push(`${width}: ${onTop} lies on the editor`);
+        const after = await box("#engineCanvas");
+        if (String(after) !== String(sheet)) wrong.push(`${width}: typing moved the sheet, ${sheet} to ${after}`);
+        await page.keyboard.press("Escape");
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      if (lang === "en") {
+        // A fill the worker refuses.
+        await page.locator("#sheetNameBox").fill("J1");
+        await page.locator("#sheetNameBox").press("Enter");
+        await page.locator('#jadawelWorkspace[data-sheet-active="J1"]').waitFor();
+        await page.locator("#jadawelGrid").focus();
+        await settled(page);
+        await watchFrames(page);
+        await page.keyboard.press("Shift+ArrowDown");
+        await page.keyboard.press("Control+d");
+        await page.waitForFunction(() => /merged cells need to be the same size/.test(document.body.innerText));
+        await settled(page);
+        await page.waitForTimeout(300);
+        await look("a refused fill");
+      }
+
+      // Another file: from its first picture on.
+      await page.locator("#btnCloseDoc").click();
+      await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"] .btn-primary').click();
+      await page.locator("#btnOpenTop:focus").waitFor();
+      await watchFrames(page);
+      await openSheet(page, "another.xlsx", XLSX_MIME, file);
+      await drawn(page);
+      await page.waitForTimeout(1000);
+      await look("another file");
       assert.deepEqual(wrong, []);
       assert.deepEqual(errors, []);
     });
   }
+
+  test(`${name} a sheet is not blank while its worker starts again`, async t => {
+    const { state, origin } = await serve(t);
+    state.traps = [40];
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await openApp(browser, origin, false, countPictures);
+    await openSheet(page, "frames.xlsx", XLSX_MIME, buildKeyboardNavXlsx());
+    await drawn(page);
+    await watchFrames(page);
+    const panel = page.locator("#enginePanel");
+    for (let i = 0; i < 100 && await panel.getAttribute("data-engine-generation") === "1"; i += 1) {
+      await page.locator(i % 2 ? "#sheetZoomOut" : "#sheetZoomIn").click();
+      await page.waitForTimeout(60);
+    }
+    await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await drawn(page);
+    await neverEmpty(page, "a crash");
+  });
 
   for (const lang of ["en", "ar"]) {
     test(`${name} a document is never blank: ${lang}`, async t => {

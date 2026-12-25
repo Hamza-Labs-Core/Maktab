@@ -102,6 +102,8 @@ pub enum PdfHostEvent {
         tiles_drawn: u64,
     },
     TileDiscarded,
+    /// The page in view cannot be shown. The canvas is empty and has its size.
+    PageFailed,
     Exported {
         format: LocalFormat,
         bytes: Vec<u8>,
@@ -300,6 +302,10 @@ struct Inner {
     /// The size of the canvas for the page that is on its way. It is set with the first
     /// part of that page, so the page before it stays until then.
     pdf_canvas: Option<(u32, u32)>,
+    /// A part of the page that was asked for last is on the canvas.
+    pdf_drawn: bool,
+    /// Canvas pixels for each CSS pixel, as the canvas was last measured.
+    canvas_ratio: Option<f64>,
     pdf_cache_rev: Option<u32>,
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
@@ -517,6 +523,8 @@ impl EngineHost {
             pdf_tile_cache: TileCache::default(),
             pdf_shown: false,
             pdf_canvas: None,
+            pdf_drawn: false,
+            canvas_ratio: None,
             pdf_cache_rev: None,
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
@@ -1150,7 +1158,11 @@ impl EngineHost {
         let canvas = canvas();
         let (w, h) = (canvas_w.clamp(1, 2048), canvas_h.clamp(1, 2048));
         let waits = self.0.borrow().pdf_shown && tiles.iter().any(|tile| !tile.thumbnail);
-        self.0.borrow_mut().pdf_canvas = waits.then_some((w, h));
+        {
+            let mut inner = self.0.borrow_mut();
+            inner.pdf_canvas = waits.then_some((w, h));
+            inner.pdf_drawn = false;
+        }
         if let Some(canvas) = canvas.as_ref().filter(|_| !waits) {
             canvas.set_width(w);
             canvas.set_height(h);
@@ -1171,7 +1183,7 @@ impl EngineHost {
                     if let Some(canvas) = target.filter(|canvas| {
                         if !tile.thumbnail {
                             begin_pdf_page(canvas, &mut inner.pdf_canvas);
-                            inner.pdf_shown = true;
+                            (inner.pdf_shown, inner.pdf_drawn) = (true, true);
                         }
                         compositor::draw_cached(canvas, cached, tile.canvas_x, tile.canvas_y)
                             .is_ok()
@@ -1526,7 +1538,9 @@ impl EngineHost {
                     .and_then(|document| document.get_element_by_id("jadawelWorkspace"))
                     .and_then(|sheet| sheet.get_attribute("data-sheet-rtl"))
                     .is_some_and(|rtl| rtl == "true");
-            compositor::resize_keeping(&canvas, w, h, from_right);
+            let before = self.0.borrow_mut().canvas_ratio.replace(ratio);
+            let scale = before.map_or(1.0, |before| ratio / before);
+            compositor::resize_keeping(&canvas, w, h, scale, from_right);
         }
         let (scroll, scene) = {
             let inner = self.0.borrow();
@@ -1811,7 +1825,7 @@ impl EngineHost {
                                 {
                                     let mut inner = self.0.borrow_mut();
                                     begin_pdf_page(&canvas, &mut inner.pdf_canvas);
-                                    inner.pdf_shown = true;
+                                    (inner.pdf_shown, inner.pdf_drawn) = (true, true);
                                 }
                                 match compositor::draw_and_retain(&canvas, &frame, payload, dx, dy)
                                 {
@@ -1987,6 +2001,22 @@ impl EngineHost {
                 }
                 HostAction::PdfUnlockFailed(code) => {
                     self.emit_pdf(PdfHostEvent::UnlockFailed(code));
+                }
+                HostAction::PdfPageFailed => {
+                    // Parts kept from before may be on the canvas: then the page is shown.
+                    let failed = {
+                        let mut inner = self.0.borrow_mut();
+                        if !inner.pdf_drawn {
+                            if let Some(canvas) = canvas() {
+                                begin_pdf_page(&canvas, &mut inner.pdf_canvas);
+                            }
+                            inner.pdf_shown = false;
+                        }
+                        !inner.pdf_drawn
+                    };
+                    if failed {
+                        self.emit_pdf(PdfHostEvent::PageFailed);
+                    }
                 }
                 HostAction::PdfTileDiscarded => {
                     self.emit_pdf(PdfHostEvent::TileDiscarded);

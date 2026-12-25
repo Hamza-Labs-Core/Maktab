@@ -223,6 +223,8 @@ pub enum HostAction {
     },
     /// A delayed PDF tile from an older view or revision was closed and discarded.
     PdfTileDiscarded,
+    /// Every part of the page in view has ended, and none could be drawn.
+    PdfPageFailed,
     /// Jadawel workbook metadata, sheet list and recalculation summary.
     SheetWorkbook(WorkbookSummary),
     /// Jadawel bounded virtual grid patch for the active viewport.
@@ -474,6 +476,8 @@ pub struct WorkerSupervisor {
     paint_dirty: bool,
     pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
     pdf_in_flight: usize,
+    /// Parts of the page in view that have not ended yet. None is counted once one is drawn.
+    pdf_page_open: usize,
     recovering: bool,
     restarts_in_episode: u8,
     auto_restarts: u8,
@@ -540,6 +544,7 @@ impl WorkerSupervisor {
             paint_dirty: false,
             pdf_tiles: VecDeque::new(),
             pdf_in_flight: 0,
+            pdf_page_open: 0,
             recovering: false,
             restarts_in_episode: 0,
             auto_restarts: 0,
@@ -685,6 +690,7 @@ impl WorkerSupervisor {
         self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
+        self.pdf_page_open = 0;
         self.caps = None;
         self.rev = 0;
         self.font_epoch = 0;
@@ -1007,6 +1013,7 @@ impl WorkerSupervisor {
         self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
+        self.pdf_page_open = 0;
         self.waiting_pack = None;
     }
 
@@ -1731,6 +1738,7 @@ impl WorkerSupervisor {
             let _ = self.send(&mut out, Request::Cancel(req_id), None, None);
         }
         self.view = self.view.wrapping_add(1);
+        self.pdf_page_open = tiles.iter().filter(|req| !req.thumbnail).count();
         self.pdf_tiles = tiles.into_iter().map(|req| (req, 0)).collect();
         self.pump_pdf_tiles(&mut out);
         out
@@ -1914,8 +1922,24 @@ impl WorkerSupervisor {
             if sent.is_ok() {
                 self.pdf_in_flight += 1;
             } else {
+                let lost = std::iter::once(&tile)
+                    .chain(self.pdf_tiles.iter().map(|(tile, _)| tile))
+                    .filter(|tile| !tile.thumbnail)
+                    .count();
                 self.pdf_tiles.clear();
+                self.pdf_parts_failed(out, lost);
                 break;
+            }
+        }
+    }
+
+    /// So many parts of the page in view will not come. After the last one the page is told,
+    /// unless a part was drawn.
+    fn pdf_parts_failed(&mut self, out: &mut Vec<HostAction>, parts: usize) {
+        if self.pdf_page_open > 0 && parts > 0 {
+            self.pdf_page_open = self.pdf_page_open.saturating_sub(parts);
+            if self.pdf_page_open == 0 {
+                out.push(HostAction::PdfPageFailed);
             }
         }
     }
@@ -2368,12 +2392,15 @@ impl WorkerSupervisor {
             }
             (Pending::PdfTile { req, retries }, Reply::Failed { code, .. }) => {
                 self.pdf_in_flight = self.pdf_in_flight.saturating_sub(1);
-                if code == WebErrorCode::Conflict
-                    && envelope.view == self.view
-                    && envelope.rev == self.rev
-                    && retries < MAX_PDF_TILE_CONFLICT_RETRIES
-                {
-                    self.pdf_tiles.push_front((req, retries + 1));
+                // An answer for an older view says nothing about the page in view.
+                if envelope.view == self.view && envelope.rev == self.rev {
+                    if matches!(code, WebErrorCode::Conflict | WebErrorCode::Cancelled)
+                        && retries < MAX_PDF_TILE_CONFLICT_RETRIES
+                    {
+                        self.pdf_tiles.push_front((req, retries + 1));
+                    } else {
+                        self.pdf_parts_failed(&mut out, usize::from(!req.thumbnail));
+                    }
                 }
                 self.pump_pdf_tiles(&mut out);
             }
@@ -2657,6 +2684,9 @@ impl WorkerSupervisor {
         }
         let current = view == self.view && rev == self.rev;
         if current {
+            if !req.thumbnail {
+                self.pdf_page_open = 0;
+            }
             out.push(HostAction::DrawPdfTile {
                 frame,
                 dx: frame.x,
