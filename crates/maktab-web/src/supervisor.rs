@@ -290,6 +290,9 @@ pub enum HostAction {
     },
     /// The page on screen has everything that was typed before the caret left a text.
     SceneTextDrawn,
+    /// The page on screen stays as it is, without what was typed: the worker has stopped, or it
+    /// refuses the picture for good.
+    SceneTextNotDrawn,
     /// The payload of the message being handled is the engine's font of this family.
     SceneFace(FaceFamily),
     /// The same, in bold.
@@ -1079,6 +1082,7 @@ impl WorkerSupervisor {
         self.drop_waiting_export(out, WebErrorCode::Trap);
         self.stage = Stage::Failed;
         self.recovering = false;
+        self.text_is_not_drawn(out);
         self.set_status(out, status);
     }
 
@@ -2210,6 +2214,8 @@ impl WorkerSupervisor {
                 }
                 self.ask_text_style(&mut out);
                 self.schedule_paint(&mut out);
+            } else if self.stage == Stage::Failed {
+                self.text_is_not_drawn(&mut out);
             }
         }
         out
@@ -2591,6 +2597,8 @@ impl WorkerSupervisor {
                 self.tiles.clear();
                 if std::mem::take(&mut self.paint_dirty) {
                     self.schedule_paint(&mut out);
+                } else {
+                    self.text_is_not_drawn(&mut out);
                 }
             }
             (Pending::Describe, Reply::Semantics(patch)) => out.push(HostAction::Patch(patch)),
@@ -2812,6 +2820,8 @@ impl WorkerSupervisor {
                     self.schedule_paint(&mut out);
                 } else if retryable && !render.again {
                     self.render_later(render);
+                } else if !render.thumbnail {
+                    self.text_is_not_drawn(&mut out);
                 }
             }
             (Pending::SceneLosses { format, rtl }, Reply::Scene(SceneReply::Losses(losses))) => {
@@ -2957,6 +2967,14 @@ impl WorkerSupervisor {
         if self.text_left.is_some_and(|last| !self.is_waiting(last)) {
             self.text_left = None;
             out.push(HostAction::SceneTextDrawn);
+        }
+    }
+
+    /// No picture with what was typed is on its way. One that comes after all, for a later
+    /// edit or from a worker started again, is still told of.
+    fn text_is_not_drawn(&self, out: &mut Vec<HostAction>) {
+        if self.text_left.is_some() {
+            out.push(HostAction::SceneTextNotDrawn);
         }
     }
 

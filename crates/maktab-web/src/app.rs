@@ -1801,6 +1801,8 @@ pub fn AppShell() -> impl IntoView {
             SceneHostEvent::SlideFrame { .. } => {}
             SceneHostEvent::SlideRoom => fit_slide.with_value(|fit| fit()),
             SceneHostEvent::TextDrawn => text_is_drawn(),
+            // What hides the old text would stay for good.
+            SceneHostEvent::TextNotDrawn => drop_left_text(".covers"),
             SceneHostEvent::FontReady => {
                 // The field is measured again with its own font.
                 rosoom_state.update(|_| {});

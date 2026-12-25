@@ -2105,6 +2105,51 @@ fn a_left_text_is_called_drawn_only_when_the_page_has_its_last_edit() {
     assert_eq!(rig.text_drawn.len(), before + 1);
 }
 
+/// What hides the old text on the page goes away then. It would stay for good.
+#[test]
+fn a_left_text_that_cannot_be_drawn_is_told_of() {
+    let slide = Some(SceneTarget::Shape { slide: 1, shape: 1 });
+    let node = Some(SceneTarget::Node { page: 0, node: 1 });
+    for (engine, target) in [(WebEngine::Rosoom, node), (WebEngine::Shara2e7, slide)] {
+        let mut rig = Rig::new(engine);
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        let edit_text = |rig: &mut Rig, target| {
+            let actions = rig.sup.scene_edit_text(target);
+            rig.run(actions);
+            std::mem::take(&mut rig.text_not_drawn)
+        };
+
+        // The picture is refused for good. On a slide it is asked for twice before.
+        rig.refuse_pictures = true;
+        let actions = if engine == WebEngine::Rosoom {
+            rig.sup.set_viewport(view(320, 96))
+        } else {
+            rig.sup.scene_render_slide(1, 960, false)
+        };
+        rig.run(actions);
+        edit_text(&mut rig, target);
+        rig.text_drawn.clear();
+        assert_eq!(edit_text(&mut rig, None), 1, "{engine:?}");
+        assert!(rig.text_drawn.is_empty(), "{engine:?}");
+
+        // The worker stops before it answers. Once it has stopped, leaving a text says so too.
+        edit_text(&mut rig, target);
+        rig.hold = true;
+        assert_eq!(edit_text(&mut rig, None), 0, "a picture is on its way");
+        rig.fault(Fault::WorkerError);
+        assert_eq!(rig.text_not_drawn, 0, "a new worker draws it");
+        rig.fault(Fault::WorkerError);
+        assert!(matches!(
+            rig.statuses.last(),
+            Some(EngineStatus::Stopped(_))
+        ));
+        assert_eq!(std::mem::take(&mut rig.text_not_drawn), 1, "{engine:?}");
+        edit_text(&mut rig, target);
+        assert_eq!(edit_text(&mut rig, None), 1, "{engine:?}");
+    }
+}
+
 #[test]
 fn the_first_text_typed_brings_the_fonts_the_engine_draws_with() {
     use maktab_protocol::web::scene::SceneTarget;

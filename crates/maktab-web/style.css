@@ -1875,6 +1875,10 @@ html[dir="rtl"] .icon-dir {
   text-align: center;
 }
 
+.scene-text-left.covers textarea {
+  text-align: inherit;
+}
+
 :is(.scene-text, .scene-text-left) textarea {
   /* WebKit gives a text field no cursor of its own to go by. */
   cursor: text;

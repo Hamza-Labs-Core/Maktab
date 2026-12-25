@@ -172,6 +172,8 @@ pub enum SceneHostEvent {
     },
     /// The page on screen has the text the caret left.
     TextDrawn,
+    /// It will not have it for now, and shows the old text.
+    TextNotDrawn,
     /// The engine's fonts can be used for the text being typed.
     FontReady,
     /// The page a slide is shown on may have another size now.
@@ -2379,6 +2381,7 @@ impl EngineHost {
                     self.emit_scene(SceneHostEvent::Losses { format, losses });
                 }
                 HostAction::SceneTextDrawn => self.emit_scene(SceneHostEvent::TextDrawn),
+                HostAction::SceneTextNotDrawn => self.emit_scene(SceneHostEvent::TextNotDrawn),
                 HostAction::SharpenSlide { ms } => self.sharpen_slide_in(ms),
                 action @ (HostAction::SceneFace(family) | HostAction::SceneBoldFace(family)) => {
                     let bold = matches!(action, HostAction::SceneBoldFace(_));

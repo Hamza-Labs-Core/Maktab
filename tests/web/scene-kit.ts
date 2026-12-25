@@ -430,15 +430,21 @@ async function saveAndClose(page: Page, press: () => Promise<unknown>): Promise<
 }
 
 /** Hold every message to the worker, in order, until the returned function sends them. */
-export async function holdWorker(page: Page): Promise<() => Promise<number>> {
-  await page.evaluate(() => {
+export async function holdWorker(page: Page, from: "now" | "the picture" = "now"): Promise<() => Promise<number>> {
+  await page.evaluate(from => {
     const post = Worker.prototype.postMessage;
     const held: Array<() => void> = [];
     let last: Worker | undefined;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
       last = this;
+      // What is asked comes after the envelope of 34 bytes: 6 is a part of a diagram, 40 and 3
+      // or 4 a slide or another page. Small pictures of slides are for the list.
+      const [asked, scene, ...more] = new Uint8Array((args[0] as { header?: ArrayBuffer }).header ?? []).subarray(34);
+      const isPicture = asked === 6 || asked === 40 && (scene === 4 || scene === 3 && more[12] === 0);
+      if (from === "the picture" && !held.length && !isPicture) return (post as (...a: unknown[]) => void).apply(this, args);
       held.push(() => (post as (...a: unknown[]) => void).apply(this, args));
     } as typeof post;
+    (window as unknown as { __isHeld: () => boolean }).__isHeld = () => held.length > 0;
     // The page starts a worker again that says nothing for five seconds, and a busy machine
     // can take that long for what a test does meanwhile. The time counts from the release.
     const [later, stop] = [window.setTimeout, window.clearTimeout];
@@ -473,7 +479,7 @@ export async function holdWorker(page: Page): Promise<() => Promise<number>> {
       held.forEach(send => send());
       return held.length;
     };
-  });
+  }, from);
   return () => page.evaluate(() => (window as unknown as { __release: () => number }).__release());
 }
 
@@ -1601,17 +1607,6 @@ async function besideKept(page: Page, name: string, box?: number[]) {
  * drawn without the old text. What was typed is seen all the same until the page has it, and
  * the old text is not: a copy of the field is over it all the time. In both languages. */
 export async function typedTextStaysWhenTheEngineIsLate(page: Page, scene: { list: string; box: string }) {
-  await page.evaluate(() => {
-    const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
-    const held: Array<() => void> = [];
-    const late = { on: false, letGo: (keep: number) => { for (const send of held.splice(0, held.length - keep)) send(); } };
-    Object.assign(window, { __late: late, __heldBack: held });
-    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
-      if (late.on) held.push(() => post.apply(this, args));
-      else post.apply(this, args);
-    } as typeof Worker.prototype.postMessage;
-  });
-  const letGo = (keep: number) => page.evaluate(keep => (window as any).__late.letGo(keep), keep);
   for (const [lang, typed] of [["ar", " نص"], ["en", " abc"]] as const) {
     await setLang(page, lang);
     for (const late of ["the look", "the picture"]) {
@@ -1621,13 +1616,11 @@ export async function typedTextStaysWhenTheEngineIsLate(page: Page, scene: { lis
       await page.locator(scene.box).waitFor();
       await wholePage(page);
       await keepPicture(page, how);
-      await page.evaluate(() => { (window as any).__late.on = true; });
+      const letGo = await holdWorker(page, late === "the look" ? "now" : "the picture");
       await openText(page);
       const opacity = () => page.locator(".scene-text").evaluate((el: HTMLElement) => el.style.opacity);
       if (late === "the picture") {
-        // The last question is for the picture. The answers to those before it come.
-        await twoFrames(page);
-        await letGo(1);
+        await page.waitForFunction(() => (window as unknown as { __isHeld: () => boolean }).__isHeld());
         await page.waitForFunction(() => document.querySelector<HTMLElement>(".scene-text")!.style.opacity === "1");
       } else {
         assert.equal(await opacity(), "0", how);
@@ -1676,20 +1669,20 @@ export async function typedTextStaysWhenTheEngineIsLate(page: Page, scene: { lis
         return {
           off: [at!.x + at!.width / 2 - on!.x - on!.width / 2, at!.y + at!.height / 2 - on!.y - on!.height / 2],
           size: [letters!.width, letters!.height], text: area.value, dir: area.dir,
-          opacity: look.opacity, back: look.backgroundColor, ink: getComputedStyle(area).color,
+          align: getComputedStyle(area).textAlign, opacity: look.opacity, back: look.backgroundColor, ink: getComputedStyle(area).color,
         };
       }, scene.box);
       const said = `${how}: ${JSON.stringify(seen)}`;
       assert.equal(seen.text, text, said);
       assert.ok(seen.off.every(by => Math.abs(by) < 6), said);
       assert.ok(seen.size.every(px => px > 8), said);
+      if (late === "the look") assert.equal(seen.align, "center", said);
       assert.ok(seen.opacity === "1" && /^rgb\(/.test(seen.back) && seen.back !== seen.ink, said);
       // The page below it is still the one from before the typing.
       const below = await besideKept(page, how);
       assert.deepEqual([below.other, below.inText], [0, 0], how + ": " + JSON.stringify(below));
 
-      await page.evaluate(() => { (window as any).__late.on = false; });
-      await letGo(0);
+      await letGo();
       await page.locator(".scene-text-left").waitFor({ state: "detached" });
       assert.ok((await besideKept(page, how)).other > 20, how + ": the page has the letters");
       await twoFrames(page);
@@ -1702,6 +1695,24 @@ export async function typedTextStaysWhenTheEngineIsLate(page: Page, scene: { lis
       assert.equal(watched.old, 0, `${how}: the old text was seen in ${watched.old} of ${watched.looks} looks`);
     }
   }
+
+  // The engine stops for good: no picture will come, so nothing may hide the page any more.
+  await holdWorker(page);
+  await openText(page);
+  await page.keyboard.type(" z");
+  await page.keyboard.press("Escape");
+  await page.locator(".scene-text-left.covers").waitFor({ state: "attached" });
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    (window as unknown as { __break: () => number }).__break();
+    // The one started in its place breaks too.
+    Worker.prototype.postMessage = function (this: Worker) {
+      Worker.prototype.postMessage = post;
+      setTimeout(() => this.dispatchEvent(new Event("error", { cancelable: true })));
+    } as typeof post;
+  });
+  await page.locator('#enginePanel[data-engine-status="stopped"]').waitFor();
+  await page.locator(".scene-text-left.covers").waitFor({ state: "detached" });
 }
 
 /** However typing ends, the page is drawn again in the size and place it had: nothing but
