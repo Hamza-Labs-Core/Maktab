@@ -1,0 +1,72 @@
+name: Measure the launcher
+on:
+  push:
+    branches: [measure/launcher]
+permissions:
+  contents: read
+env:
+  STABLE_RUST: "1.100.1"
+  CARGO_TERM_COLOR: always
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: main, flags: "", opt: z }
+          - { name: erased, flags: "--cfg erase_components", opt: z }
+          - { name: opt-s, flags: "", opt: s }
+          - { name: erased-opt-s, flags: "--cfg erase_components", opt: s }
+          - { name: abort, flags: "-Zunstable-options -Cpanic=immediate-abort", opt: z, std: true }
+          - { name: erased-abort, flags: "--cfg erase_components -Zunstable-options -Cpanic=immediate-abort", opt: z, std: true }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.STABLE_RUST }}
+          targets: wasm32-unknown-unknown
+          components: rust-src
+      - name: Build with names
+        env:
+          RUSTFLAGS: -D warnings -Csymbol-mangling-version=v0 ${{ matrix.flags }}
+          CARGO_PROFILE_WASM_RELEASE_OPT_LEVEL: ${{ matrix.opt }}
+          CARGO_PROFILE_WASM_RELEASE_STRIP: "none"
+          BOOT: ${{ matrix.std }}
+        run: |
+          [ "$BOOT" = true ] && export RUSTC_BOOTSTRAP=1 && STD="-Zbuild-std=std,panic_abort"
+          cargo build -p maktab-web --profile wasm-release --target wasm32-unknown-unknown $STD
+          VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-unknown-linux-musl.tar.gz" | tar -xz --strip-components=1 -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/wasm-bindgen" --target web --out-dir target/out --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
+      - name: Compare what wasm-opt makes of it
+        run: |
+          TAG=version_134.a
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$TAG/binaryen-$TAG-x86_64-linux.tar.gz" -o target/b.tgz
+          echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  target/b.tgz" | sha256sum -c -
+          mkdir target/b && tar -xzf target/b.tgz --strip-components=1 -C target/b
+          F="--enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue"
+          IN=target/out/maktab-web_bg.wasm
+          try() { n=$1; shift; target/b/bin/wasm-opt $F "$@" $IN -o target/$n.wasm && echo "SIZE $n $(stat -c %s target/$n.wasm) $(gzip -9 -c target/$n.wasm | wc -c)"; }
+          echo "SIZE js $(stat -c %s target/out/maktab-web.js) $(gzip -9 -c target/out/maktab-web.js | wc -c)"
+          try today -Oz --converge &
+          try once -Oz &
+          try os -Os --converge &
+          try o3 -O3 -Oz --converge &
+          wait
+          try gufa -Oz --gufa-optimizing -Oz --converge &
+          try similar -Oz --merge-similar-functions -Oz --converge &
+          try unused -Oz --low-memory-unused --converge &
+          try nolicm -Oz --converge --reorder-functions-by-name &
+          wait
+          target/b/bin/wasm-opt $F -g -Oz --converge $IN -o target/named.wasm
+      - name: Parts
+        run: python3 scripts/ci/launcher_parts.py target/named.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: named-${{ matrix.name }}
+          path: |
+            target/named.wasm
+            target/out/maktab-web.js
+          retention-days: 3
