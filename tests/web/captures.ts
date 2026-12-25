@@ -223,6 +223,14 @@ async function main() {
         await page.waitForTimeout(600);
         await page.mouse.move(0, 0);
         await page.screenshot({ path: join(outDir, `web-jadawel-${tag}.png`) });
+        if (theme === "light") {
+          // On a phone, with the notice about saved results above the sheet.
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.locator("#sheetCacheOnlyBanner").waitFor();
+          await page.waitForTimeout(700);
+          await page.screenshot({ path: join(outDir, `phone-jadawel-${lang}.png`) });
+          await page.setViewportSize({ width: 1440, height: 900 });
+        }
         await closeIfOpen(page);
 
         // 4. Shara2e7 Editor + Presenter

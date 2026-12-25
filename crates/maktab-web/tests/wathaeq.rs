@@ -53,6 +53,8 @@ struct PdfRig {
     conflict_on_tile: Option<usize>,
     /// Tiles the worker never draws: of this page, and whether its previews or the page.
     refuse: Option<(PageSlotId, bool)>,
+    /// Of those, only the parts in this row of tiles.
+    refuse_row: Option<u32>,
     pages_failed: usize,
     fail_next_inspect: bool,
     tile_requests: usize,
@@ -88,6 +90,7 @@ impl PdfRig {
             trap_on_tile: None,
             conflict_on_tile: None,
             refuse: None,
+            refuse_row: None,
             pages_failed: 0,
             fail_next_inspect: false,
             tile_requests: 0,
@@ -286,7 +289,9 @@ impl PdfRig {
             return Some((actions.into(), None));
         }
         if let Request::Pdf(maktab_protocol::web::pdf::PdfRequest::RenderTile(tile)) = &req.body {
-            if self.refuse == Some((tile.key.slot, tile.thumbnail)) {
+            if self.refuse == Some((tile.key.slot, tile.thumbnail))
+                && self.refuse_row.is_none_or(|row| row == tile.key.y)
+            {
                 let reply = req
                     .head()
                     .with(maktab_protocol::web::frame::Reply::Failed {
@@ -394,6 +399,19 @@ fn a_page_the_worker_refuses_is_told_once_and_only_for_the_page_in_view() {
     rig.refuse = Some((one, true));
     show(&mut rig, one);
     assert_eq!(rig.pages_failed, 2);
+
+    // Only the top of the page cannot be drawn: told once, after the rest is there.
+    rig.refuse = Some((two, false));
+    rig.refuse_row = Some(0);
+    let _ = rig.viewer.select_slot(two);
+    rig.viewer.viewport_h = 800;
+    let parts = rig.viewer.plan_active_tiles();
+    let rest = parts.iter().filter(|part| part.key.y != 0).count();
+    assert!(rest > 0 && rest < parts.len(), "{rest} of {}", parts.len());
+    let drawn = rig.drawn.len();
+    let actions = rig.sup.set_pdf_tiles(parts);
+    rig.run(actions);
+    assert_eq!((rig.pages_failed, rig.drawn.len()), (3, drawn + rest));
 }
 
 #[test]

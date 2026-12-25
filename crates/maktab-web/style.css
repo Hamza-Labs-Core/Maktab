@@ -2779,8 +2779,8 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   background: var(--bg-pane);
   padding-inline: 12px;
 }
-:is(#sheetCacheOnlyBanner, #sheetIncompleteBanner) { display: flex; align-items: center; padding: 0 8px; font-size: 13px; }
-#sheetDismissCache { margin-inline-start: auto; font-size: 20px; }
+:is(#sheetCacheOnlyBanner, #sheetIncompleteBanner) { display: flex; flex-wrap: nowrap; align-items: center; padding: 0 8px; font-size: 13px; }
+#sheetDismissCache { flex: none; margin-inline-start: auto; font-size: 20px; }
 #sheetCacheOnlyBanner[hidden], #sheetToolbar [hidden] { display: none; }
 #jadawelWorkspace:not(:has(#sheetGridMode[aria-pressed="true"])) #jadawelGrid {
   position: absolute;
