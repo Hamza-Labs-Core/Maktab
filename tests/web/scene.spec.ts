@@ -566,6 +566,60 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
     assert.deepEqual(errors, []);
   });
+
+  test(name + " a diagram that cannot be edited says why, and a hidden label is told, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    const open = (cells: string) => page.locator("#fileInput").setInputFiles({
+      name: "groups.drawio", mimeType: "application/vnd.jgraph.mxfile",
+      buffer: Buffer.from(`<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel>`, "utf8"),
+    });
+    const box = (id: string, parent: string, style = "") =>
+      `<mxCell id="${id}" value="${id}" style="${style}" vertex="1" parent="${parent}"><mxGeometry x="40" y="40" width="120" height="60" as="geometry"/></mxCell>`;
+    const told = async (banner: string, words: Record<string, RegExp>) => {
+      for (const [lang, text] of Object.entries(words)) {
+        await setLang(page, lang);
+        await page.locator(banner).waitFor();
+        assert.match(await page.locator(banner).innerText(), text);
+      }
+    };
+
+    await open(box("a", "1", `myKey=${"x".repeat(5000)};`));
+    await told("#rosoomViewOnlyBanner", {
+      en: /viewing only\. The style of a shape is too long\. You can still save a copy/,
+      ar: /للعرض فقط\. نمط أحد الأشكال أطول من اللازم\. ما زال/,
+    });
+    assert.ok(await page.locator("#rosoomReadOnlySvgBanner").isHidden(), "it is no SVG");
+    assert.ok(await page.locator("#rosoomHiddenLabelBanner").isHidden());
+    assert.ok(await page.locator("#rosoomAddRect").isDisabled());
+    await closeDoc(page);
+
+    // A group without a size: its label is not shown, and it cannot get one here.
+    await open('<mxCell id="g" value="Bare" style="group;transparentBounds=1;" vertex="1" parent="1"><mxGeometry as="geometry"/></mxCell>'
+      + box("inside", "g"));
+    await told("#rosoomHiddenLabelBanner", {
+      en: /label of a group is not shown here/,
+      ar: /لا تظهر هنا تسمية إحدى المجموعات/,
+    });
+    assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
+    await closeDoc(page);
+
+    // A group with a size and no label can be selected and moved, not typed in.
+    await open('<mxCell id="g" value="" style="group;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="300" height="200" as="geometry"/></mxCell>'
+      + box("inside", "g"));
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+    assert.ok(await page.locator("#rosoomHiddenLabelBanner").isHidden());
+    const items = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
+    await items.filter({ hasText: "inside" }).click();
+    await page.locator("#rosoomEditText:enabled").waitFor();
+    await items.filter({ hasNotText: "inside" }).click();
+    await page.locator("#rosoomEditText:disabled").waitFor();
+    await page.locator("#rosoomNudgeRight:enabled").waitFor();
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " digits 1 to 5 typed in a label keep the open diagram", async t => {
     const { page, open } = await openPorts(t);
     await openText(page);

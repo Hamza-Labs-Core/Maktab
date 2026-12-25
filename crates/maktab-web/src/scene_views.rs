@@ -461,8 +461,10 @@ pub fn RosoomEditorView(
                 let (b_simp, _) = mk_banner(&d, "pdf-banner", "rosoomSimplifiedBanner", "status");
                 let (b_svg, _) = mk_banner(&d, "pdf-banner", "rosoomReadOnlySvgBanner", "status");
                 let (b_view, _) = mk_banner(&d, "pdf-banner", "rosoomViewOnlyBanner", "status");
+                let (b_label, _) = mk_banner(&d, "pdf-banner", "rosoomHiddenLabelBanner", "status");
                 let _ = banners.append_child(&b_view);
                 let _ = banners.append_child(&b_part);
+                let _ = banners.append_child(&b_label);
                 let _ = banners.append_child(&b_simp);
                 let _ = banners.append_child(&b_svg);
                 let _ = sec.append_child(&banners);
@@ -763,6 +765,7 @@ pub fn RosoomEditorView(
                     s.rosoom_simplified_warning.as_str(),
                 ),
                 ("rosoomReadOnlySvgBanner", s.rosoom_read_only_svg.as_str()),
+                ("rosoomHiddenLabelBanner", s.rosoom_hidden_label.as_str()),
             ] {
                 if let Some(span) = by_id(bid).and_then(|b| b.first_element_child()) {
                     set_text(&span, txt);
@@ -830,8 +833,13 @@ pub fn RosoomEditorView(
                 set_flag(
                     &el,
                     "hidden",
-                    !st.summary.as_ref().is_some_and(|x| !x.editable),
+                    !st.summary
+                        .as_ref()
+                        .is_some_and(|x| !x.editable && x.format == LocalFormat::Svg),
                 );
+            }
+            if let Some(el) = by_id("rosoomHiddenLabelBanner") {
+                set_flag(&el, "hidden", !st.hides_a_label());
             }
             if let Some(el) = by_id("rosoomConnectBtn") {
                 strings.with(|s| {
@@ -848,12 +856,15 @@ pub fn RosoomEditorView(
                 .as_ref()
                 .is_some_and(|x| x.too_large)
                 .then_some(WebErrorCode::Limit);
-            sync_view_only(
-                &d,
-                "rosoomViewOnlyBanner",
-                st.inspect_failed.or(too_large),
-                strings,
-            );
+            let failed = st.inspect_failed.or(too_large);
+            sync_view_only(&d, "rosoomViewOnlyBanner", failed, strings);
+            let why = st.why_view_only(locale.get() == Locale::Ar);
+            if let (None, Some(why), Some(banner)) = (failed, why, by_id("rosoomViewOnlyBanner")) {
+                set_flag(&banner, "hidden", false);
+                if let Some(span) = banner.first_element_child() {
+                    strings.with(|s| set_text(&span, &s.rosoom_view_only.replace("{why}", why)));
+                }
+            }
             sync_pages(&d, st, &pages_sig);
             for id in [
                 "rosoomAddRect",
@@ -880,7 +891,10 @@ pub fn RosoomEditorView(
                     set_flag(&el, "disabled", !has_node);
                 }
             }
-            for id in ["rosoomBringFront", "rosoomSendBack", "rosoomEditText"] {
+            if let Some(el) = by_id("rosoomEditText") {
+                set_flag(&el, "disabled", st.text_target().is_none());
+            }
+            for id in ["rosoomBringFront", "rosoomSendBack"] {
                 if let Some(el) = by_id(id) {
                     set_flag(&el, "disabled", !has_sel);
                 }

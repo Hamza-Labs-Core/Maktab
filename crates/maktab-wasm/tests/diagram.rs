@@ -20,6 +20,7 @@ use maktab_web::recovery::DocSource;
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::TextDraft;
 use maktab_web::supervisor::{HostAction, WorkerSupervisor};
+use rosoom_core::refusal::Refusal;
 use shell::{typed_text_outlives_its_worker, Editor, Shell};
 use support::drawn_base_pack;
 
@@ -685,6 +686,135 @@ fn readonly_diagram_over_page_cap_reports_partial_and_create_clears_too_large_fl
     assert!(fresh.editable);
     assert!(!fresh.too_large);
     assert!(!fresh.partial);
+}
+
+#[test]
+fn a_diagram_the_engine_cannot_edit_opens_for_viewing_and_says_why() {
+    let shape = |id: &str, style: &str, x: &str| {
+        format!(
+            r#"<mxCell id="{id}" value="A" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="0" width="80" height="40" as="geometry"/></mxCell>"#
+        )
+    };
+    let good = shape("good", "", "200");
+    let layer = format!(
+        r#"<mxCell id="l" value="{}" parent="0"/>"#,
+        "name ".repeat(40)
+    );
+    let long = format!("myKey={};", "x".repeat(5_000));
+    for (why, cells) in [
+        (Refusal::LayerName, layer),
+        (Refusal::LongStyle, shape("a", &long, "0")),
+        (Refusal::SameId, shape("a", "", "0").repeat(2)),
+        (Refusal::Unusual, shape("a", "fontSize=600;", "0")),
+        (
+            Refusal::Hidden,
+            r#"<mxCell id="x" parent="1" visible="0"/>"#.to_owned(),
+        ),
+    ] {
+        let xml = model(&(good.clone() + &cells));
+        let mut h = RosoomHarness::ready();
+        assert!(
+            matches!(open_bytes(&mut h, xml.as_bytes()), Reply::Opened(meta) if !meta.editable),
+            "{why:?}"
+        );
+        let sum = h.inspect();
+        assert!(!sum.editable && !sum.too_large, "{why:?}");
+        assert_eq!(
+            sum.view_only,
+            [why.reason(false), why.reason(true)],
+            "{why:?}"
+        );
+        assert!(matches!(render_page(&mut h, 0), Reply::Frame(_)));
+        match h.send(Request::Export(LocalFormat::Drawio), None) {
+            (Reply::Bytes { .. }, Payload::Bytes(bytes)) => assert_eq!(bytes, xml.as_bytes()),
+            other => panic!("expected the original bytes, got {other:?}"),
+        }
+        // The next diagram does not keep the reason.
+        assert!(matches!(
+            open_bytes(&mut h, model(&good).as_bytes()),
+            Reply::Opened(meta) if meta.editable
+        ));
+        assert_eq!(h.inspect().view_only, ["", ""]);
+    }
+}
+
+#[test]
+fn a_group_takes_a_label_only_where_draw_io_shows_one() {
+    let group = |id: &str, label: &str, style: &str, at: &str| {
+        format!(
+            r#"<mxCell id="{id}" value="{label}" style="group;{style}" vertex="1" parent="1"><mxGeometry {at} as="geometry"/></mxCell><mxCell id="in-{id}" value="In {id}" vertex="1" parent="{id}"><mxGeometry x="20" y="40" width="60" height="30" as="geometry"/></mxCell>"#
+        )
+    };
+    let team = group(
+        "team",
+        "Team",
+        "fontSize=14;",
+        r#"x="100" y="100" width="200" height="120""#,
+    );
+    let plain = group(
+        "plain",
+        "",
+        "",
+        r#"x="400" y="100" width="200" height="120""#,
+    );
+    let bare = group("bare", "Bare", "transparentBounds=1;", "");
+    let mut h = RosoomHarness::ready();
+    let xml = model(&(team + &plain));
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Opened(meta) if meta.editable
+    ));
+    let page = h.inspect().pages.remove(0);
+    assert!(!page.hides_a_label, "every label is shown");
+    let id = |mute: bool, label: &str| {
+        let mut found = page
+            .nodes
+            .iter()
+            .filter(|n| n.mute == mute && n.label == label);
+        let node = found.next().expect("the group is listed").id;
+        assert!(found.next().is_none());
+        SceneTarget::Node { page: 0, node }
+    };
+    let (team_at, plain_at) = (id(false, "Team"), id(true, ""));
+
+    // The group without a label has nothing to type in, and takes none.
+    assert!(label_style(&mut h, Some(plain_at)).is_none());
+    let before = h.inspect();
+    let label = SceneOp::Label {
+        target: plain_at,
+        text: "new".into(),
+        rtl: None,
+    };
+    let typed = SceneOp::Type(typed_in(plain_at, "", (0, 0), "new", TypeJoin::New));
+    for (i, op) in [label, typed].into_iter().enumerate() {
+        assert!(matches!(
+            h.apply(1 + i as u8, op),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+    }
+    assert_eq!(h.inspect(), before, "a refused label changes nothing");
+
+    // The one with a label is edited like a shape.
+    assert!(label_style(&mut h, Some(team_at)).is_some());
+    let typed = typed_in(team_at, "Team", (4, 4), " one", TypeJoin::New);
+    state_after(h.apply(3, SceneOp::Type(typed)));
+    match h.send(Request::Export(LocalFormat::Drawio), None) {
+        (Reply::Bytes { .. }, Payload::Bytes(bytes)) => {
+            let saved = String::from_utf8(bytes).unwrap();
+            assert!(saved.contains("Team one"), "{saved}");
+        }
+        other => panic!("expected the edited bytes, got {other:?}"),
+    }
+
+    // A label that is not shown is told about.
+    assert!(matches!(
+        open_bytes(&mut h, model(&bare).as_bytes()),
+        Reply::Opened(meta) if meta.editable
+    ));
+    assert!(h.inspect().pages[0].hides_a_label);
 }
 
 #[test]

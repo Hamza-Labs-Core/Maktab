@@ -241,6 +241,8 @@
   "rosoomExportSvg": "Export single-page SVG",
   "rosoomSimplifiedWarning": "Simplified import · Save a separate copy to protect the original file.",
   "rosoomReadOnlySvg": "Read-only SVG preview · Rendered safely with no active scripts.",
+  "rosoomViewOnly": "This diagram is open for viewing only. {why} You can still save a copy.",
+  "rosoomHiddenLabel": "The label of a group is not shown here. It stays in the file, but not in copies or new groups.",
   "rosoomPartialWarning": "Some parts of this diagram could not be shown or listed here.",
   "rosoomNudgeUp": "Move up",
   "rosoomNudgeDown": "Move down",
