@@ -8,8 +8,8 @@
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
 use maktab_protocol::web::scene::{
-    text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget,
-    TextPlace, TextStyle, TypeJoin, TypedText,
+    is_near_line, text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect,
+    SceneTarget, TextPlace, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::WebErrorCode;
 use std::borrow::Cow;
@@ -175,6 +175,22 @@ pub fn hit_test_rotated_rect(point: ScenePoint, rect: SceneRect, rotation_deg: f
         (point.x(), point.y())
     };
     lx >= rect.x() && lx <= rect.x() + rect.w() && ly >= rect.y() && ly <= rect.y() + rect.h()
+}
+
+/// `point` is no further than `reach` from the line between two corners of `rect`, turned
+/// about the middle. The line `rises` or falls from left to right.
+pub fn hit_test_diagonal(
+    point: ScenePoint,
+    (rect, deg): (SceneRect, f32),
+    rises: bool,
+    reach: f32,
+) -> bool {
+    let (left, right) = (rect.x(), rect.x() + rect.w());
+    let (top, bottom) = (rect.y(), rect.y() + rect.h());
+    let center = ((left + right) * 0.5, (top + bottom) * 0.5);
+    let (start, end) = if rises { (bottom, top) } else { (top, bottom) };
+    let point = rotate_point((point.x(), point.y()), center, -deg);
+    is_near_line(point, (left, start), (right, end), reach)
 }
 
 /// All of the turned rectangle `inner` lies on the turned rectangle `outer`, give or take
@@ -982,30 +998,31 @@ impl Gesture {
         self.pointer_id.is_none_or(|own| own == id)
     }
 
-    /// The item, now at `rect` and turned by `deg`, is as the drag found it. What was
+    /// The item, now at `rect` and turned by `deg`, is where the drag found it. What was
     /// typed or refused meanwhile has not moved it, so the drag still means what it did.
+    /// A box that grew with its text has kept a side, a corner or its middle in place.
     pub fn finds(&self, rect: SceneRect, deg: f32) -> bool {
         let near = |a: f32, b: f32| (a - b).abs() < 0.25;
         let same = |from: SceneRect| {
-            near(from.x(), rect.x())
-                && near(from.y(), rect.y())
-                && near(from.w(), rect.w())
-                && near(from.h(), rect.h())
+            let at = |b: SceneRect, x: f32, y: f32| {
+                let center = (b.x() + b.w() * 0.5, b.y() + b.h() * 0.5);
+                rotate_point((b.x() + b.w() * x, b.y() + b.h() * y), center, deg)
+            };
+            let parts = [0.0, 0.5, 1.0];
+            parts.iter().any(|&x| {
+                parts.iter().any(|&y| {
+                    let (was, is) = (at(from, x, y), at(rect, x, y));
+                    near(was.0, is.0) && near(was.1, is.1)
+                })
+            })
         };
         match self.kind {
             GestureKind::Move { initial } => initial.is_some_and(same),
             GestureKind::Resize {
                 initial, angle_deg, ..
             } => same(initial) && near(angle_deg, deg),
-            GestureKind::Rotate {
-                center,
-                initial_deg,
-                ..
-            } => {
-                near(center.x(), rect.x() + rect.w() * 0.5)
-                    && near(center.y(), rect.y() + rect.h() * 0.5)
-                    && near(initial_deg, deg)
-            }
+            // It turns about its middle, wherever that is now.
+            GestureKind::Rotate { initial_deg, .. } => near(initial_deg, deg),
             // It holds on to a node, wherever that is.
             GestureKind::Connect { .. } => true,
         }

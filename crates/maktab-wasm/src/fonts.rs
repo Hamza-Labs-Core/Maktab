@@ -36,6 +36,26 @@ pub struct Face {
     data: Vec<u8>,
 }
 
+/// One face as the text engine gets it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EngineFace<'a> {
+    /// The family it stands for.
+    pub family: FaceFamily,
+    pub weight: u16,
+    pub italic: bool,
+    pub index: u32,
+    pub data: &'a [u8],
+}
+
+/// The families the engine looks for besides Carlito, each for well-known fonts: Cambria,
+/// Arial, Times New Roman and Courier New.
+const LATIN_FAMILIES: [FaceFamily; 4] = [
+    FaceFamily::Caladea,
+    FaceFamily::LiberationSans,
+    FaceFamily::LiberationSerif,
+    FaceFamily::LiberationMono,
+];
+
 /// A glyph resolved from the installed faces, before shaping.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Glyph {
@@ -120,6 +140,16 @@ impl Face {
         &self.data
     }
 
+    fn named(&self, family: FaceFamily, weight: u16) -> EngineFace<'_> {
+        EngineFace {
+            family,
+            weight,
+            italic: self.italic,
+            index: self.index,
+            data: &self.data,
+        }
+    }
+
     fn parse(&self) -> Option<Sfnt<'_>> {
         self.layout.view(&self.data)
     }
@@ -153,6 +183,36 @@ impl FontStore {
 
     pub fn faces(&self) -> impl Iterator<Item = &Face> {
         self.packs.iter().flat_map(|(_, _, faces)| faces.iter())
+    }
+
+    /// What the text engine is to know: every face, and those made from them.
+    ///
+    /// - Arabic in bold. The Arabic face is a variable font, and the engine sets it to the
+    ///   weight it is registered with.
+    /// - Carlito again under the name of each Latin family that is not here, once it is
+    ///   here in bold. A text in Arial or Times New Roman asks for one of these. Without
+    ///   any face of its family, the engine takes the regular Carlito, bold or not.
+    pub fn engine_faces(&self) -> Vec<EngineFace<'_>> {
+        let all = |family: FaceFamily| self.faces().filter(move |face| face.family == family);
+        let bold = |family| all(family).any(|face| face.weight >= 600 && !face.italic);
+        let mut out: Vec<_> = self
+            .faces()
+            .map(|face| face.named(face.family, face.weight))
+            .collect();
+        if !bold(FaceFamily::NotoNaskhArabic) {
+            let naskh =
+                all(FaceFamily::NotoNaskhArabic).find(|face| face.weight == 400 && !face.italic);
+            out.extend(naskh.map(|face| face.named(face.family, 700)));
+        }
+        if bold(FaceFamily::Carlito) {
+            for family in LATIN_FAMILIES {
+                if all(family).next().is_none() {
+                    let carlito = all(FaceFamily::Carlito);
+                    out.extend(carlito.map(|face| face.named(family, face.weight)));
+                }
+            }
+        }
+        out
     }
 
     /// First installed face that maps this character. Base faces are searched first.
