@@ -31,7 +31,7 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  aWordFinishedLateStaysInItsText, boldHasMoreInk,
+  aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
@@ -48,9 +48,15 @@ const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.met
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
 
 async function serve(t: TestContext) {
-  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const state = {
+    served: [] as Array<{ path: string; bytes: number }>,
+    traps: [] as number[],
+    /** The bold font is not answered before this is done. */
+    bold: Promise.resolve(),
+  };
   const server = createServer(async (req, res) => {
     const reqPath = req.url!;
+    if (reqPath.startsWith("/assets/pack-weights.")) await state.bold;
     let injected = false;
     const response = await handleRequest(new Request("https://" + CANONICAL_HOST + reqPath, { method: req.method }), {
       ASSETS: {
@@ -193,8 +199,9 @@ for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
 
   /** notes.pptx, or another deck, open for editing with its first shape selected. */
-  async function openNotes(t: TestContext, first: Buffer = notesPptx) {
-    const { origin } = await serve(t);
+  async function openNotes(t: TestContext, first: Buffer = notesPptx, bold?: Promise<void>) {
+    const { origin, state } = await serve(t);
+    if (bold) state.bold = bold;
     const browser = await engine.launch();
     t.after(() => browser.close());
     const app = await openApp(browser, origin);
@@ -524,7 +531,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await closeDoc(page);
 
     // 5. Worker trap during inline presentation blanks audience, requires explicit Resume, leaks zero notes.
-    state.traps.push(18);
+    // The bold font is one more message before the show starts.
+    state.traps.push(19);
     const trapCtx = await openApp(browser, origin);
     await trapCtx.page.evaluate(() => {
       window.open = () => null;
@@ -1423,9 +1431,11 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(tall.shape.height > small.shape.height + 30, JSON.stringify([small.shape, tall.shape]));
     assert.equal(tall.handles.length, 8);
     for (const handle of tall.handles) {
+      // Browsers round these: Firefox puts a handle 0.00002 pixels into the box it touches.
+      const { left, top, right, bottom } = handle;
       const { shape } = tall;
       assert.ok(
-        handle.right <= shape.left || handle.left >= shape.right || handle.bottom <= shape.top || handle.top >= shape.bottom,
+        right <= shape.left + 0.01 || left >= shape.right - 0.01 || bottom <= shape.top + 0.01 || top >= shape.bottom - 0.01,
         "a handle covers the text: " + JSON.stringify([handle, shape]));
     }
     await page.keyboard.press("Escape");
@@ -1449,6 +1459,15 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(asked, []);
     await closeDoc(page);
     await load(macrosPptx);
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      return readDownload(file);
+    };
+    // Nothing was changed: the file is written as it was, with its macros, and nothing is asked.
+    assert.ok((await save()).equals(macrosPptx), "the same bytes");
+    assert.deepEqual(asked, []);
+    await typeOver(page, "an edit");
+    await page.keyboard.press("Escape");
     downloads = 0;
     const no = async (word: RegExp) => {
       const count = asked.length;
@@ -1465,10 +1484,6 @@ for (const engine of [chromium, firefox, webkit]) {
     await typeOver(page, "after the no");
     await page.keyboard.press("Escape");
     answer = true;
-    const save = async () => {
-      const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
-      return readDownload(file);
-    };
     const saved = await save();
     assert.equal(asked.length, 3);
     assert.ok(!saved.includes("vbaProject"), "the file is without the macros");
@@ -1477,6 +1492,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(asked.length, 3);
     await closeDoc(page);
     await load(macrosPptx);
+    await typeOver(page, "another deck");
+    await page.keyboard.press("Escape");
     await save();
     assert.equal(asked.length, 4);
     assert.deepEqual(errors, []);
@@ -1490,6 +1507,22 @@ for (const engine of [chromium, firefox, webkit]) {
     await openText(page);
     await page.waitForFunction(() => ["400", "700", "400 700"].every(weight =>
       [...document.fonts].some(f => f.family.includes("Maktab") && f.status === "loaded" && f.weight.replace("normal", "400").replace(/^bold$/, "700") === weight)));
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a bold font that does not arrive leaves a deck with regular letters, and the next one has it", async t => {
+    let arrive = () => {};
+    const { page, errors, load } = await openNotes(t, boldPptx, new Promise<void>(done => { arrive = done; }));
+    t.after(() => arrive());
+    const [latin, latinBold] = await inkOfFour(page, SCENE.list, SCENE.box);
+    assert.ok(Math.abs(latinBold - latin) < latin * 0.05, "regular letters: " + [latin, latinBold]);
+
+    const late = page.waitForResponse(res => res.url().includes("/assets/pack-weights.") && res.ok());
+    arrive();
+    await (await late).finished();
+    await closeDoc(page);
+    await load(boldPptx);
+    await boldHasMoreInk(page, SCENE.list, SCENE.box);
     assert.deepEqual(errors, []);
   });
 

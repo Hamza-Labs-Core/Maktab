@@ -99,12 +99,12 @@ fn map_jadawel_error(err: &JadawelError) -> WebErrorCode {
 /// so Arabic + Latin cells shape exclusively from external packs.
 fn register_fonts(fonts: &FontStore) {
     let registry = FontRegistry::default();
-    for (face, weight) in fonts.engine_faces() {
+    for face in fonts.engine_faces() {
         let _ = registry.register(
             face.family.name(),
-            weight,
+            face.weight,
             face.italic,
-            face.data(),
+            face.data,
             face.index,
         );
     }

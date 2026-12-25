@@ -790,7 +790,8 @@ fn the_engines_get_bold_arabic_from_the_variable_font() {
     let faces = |store: &FontStore| {
         store
             .engine_faces()
-            .map(|(face, weight)| (face.family, weight))
+            .into_iter()
+            .map(|face| (face.family, face.weight))
             .collect::<Vec<_>>()
     };
     let (latin, arabic) = (FaceFamily::Carlito, FaceFamily::NotoNaskhArabic);
@@ -803,17 +804,34 @@ fn the_engines_get_bold_arabic_from_the_variable_font() {
         weight: 700,
         ..support::face(family, data)
     };
+    let families = [
+        FaceFamily::LiberationSans,
+        FaceFamily::LiberationSerif,
+        FaceFamily::LiberationMono,
+    ];
     let weights = support::pack(
         PackId::Weights,
         1,
         &[
             bold(latin, support::latin_font()),
             bold(arabic, support::arabic_font()),
+            // A family that is here is not stood in for.
+            bold(FaceFamily::Caladea, support::latin_font()),
         ],
     );
     store.install(&weights.key, &weights.compressed).unwrap();
-    assert_eq!(
-        faces(&store),
-        [(latin, 400), (arabic, 400), (latin, 700), (arabic, 700)]
+    let mut all = vec![
+        (latin, 400),
+        (arabic, 400),
+        (latin, 700),
+        (arabic, 700),
+        (FaceFamily::Caladea, 700),
+    ];
+    // Text in Arial, Times New Roman or Courier New is drawn with Carlito, and in bold too.
+    all.extend(
+        families
+            .map(|family| [(family, 400), (family, 700)])
+            .concat(),
     );
+    assert_eq!(faces(&store), all);
 }

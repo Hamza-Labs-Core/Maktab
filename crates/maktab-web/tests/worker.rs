@@ -2272,12 +2272,144 @@ fn the_bold_font_comes_before_a_diagram_deck_or_sheet_is_opened() {
         assert_eq!(rig.faces.len(), 2);
         assert_eq!(rig.bold_faces.len(), usize::from(there));
 
-        // A worker that takes over lays the document out as the one before it did.
-        rig.weights = Some(bold.clone());
+        // A worker that takes over lays the document out as the one before it did, even
+        // when the bold font can no longer be loaded, or only now can be.
+        rig.weights = (!there).then(|| bold.clone());
         rig.pack_requests.clear();
+        rig.posts.clear();
         rig.fault(Fault::WorkerError);
         assert_eq!(rig.sup.stage(), Stage::Ready);
-        let again = if there { packs } else { vec![PackId::Base] };
-        assert_eq!(rig.pack_requests, again);
+        assert_eq!(rig.pack_requests, [PackId::Base]);
+        assert_eq!(opened(&rig.posts), order, "{engine:?} {there}");
     }
+}
+
+/// A diagram or deck of `Rig` that can have the bold font, not opened yet.
+fn rig_with_bold() -> Rig {
+    let bold = support::pack(
+        PackId::Weights,
+        1,
+        &[support::FaceSpec {
+            weight: 700,
+            ..support::face(FaceFamily::Carlito, support::latin_font())
+        }],
+    );
+    let mut rig = Rig::new(WebEngine::Shara2e7);
+    rig.sup = WorkerSupervisor::new(
+        WebEngine::Shara2e7,
+        WORKER_PATH.to_owned(),
+        vec![rig.base.key, bold.key],
+        SESSION,
+        false,
+    );
+    rig.weights = Some(bold);
+    rig
+}
+
+#[test]
+fn a_bold_font_that_stalls_does_not_keep_a_deck_from_opening() {
+    let mut rig = rig_with_bold();
+    rig.stalled_weights = true;
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Installing);
+    let (generation, request, _) = *rig
+        .watches
+        .iter()
+        .find(|(.., ms)| *ms == BOLD_WAIT_MS)
+        .expect("the wait has a limit");
+    let actions = rig.sup.timed_out(SESSION, generation, request);
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+
+    // What comes later is for the next document. This one keeps the letters it has.
+    let posts = rig.posts.len();
+    let bytes: Rc<[u8]> = rig.weights.as_ref().unwrap().compressed.clone().into();
+    let actions = rig.sup.pack_loaded(PackId::Weights, bytes);
+    assert!(actions.is_empty());
+    rig.stalled_weights = false;
+    rig.pack_requests.clear();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.pack_requests, [PackId::Base]);
+    let bold = |(request, _): &(Request, bool)| matches!(request, Request::Install(key) if key.id == PackId::Weights);
+    assert!(!rig.posts[posts..].iter().any(bold));
+
+    // With the font there in time, the limit changes nothing.
+    let mut rig = rig_with_bold();
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    let (generation, request, _) = *rig
+        .watches
+        .iter()
+        .find(|(.., ms)| *ms == BOLD_WAIT_MS)
+        .expect("the wait has a limit");
+    assert!(rig.sup.timed_out(SESSION, generation, request).is_empty());
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+}
+
+/// Edits made to a document with bold letters are not done again in one without them.
+#[test]
+fn edits_are_kept_when_a_new_worker_refuses_the_bold_font() {
+    use maktab_protocol::web::frame::SceneEdit;
+    let mut rig = rig_with_bold();
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    rig.edit(Command::Scene(SceneEdit {
+        node: 1,
+        dx: 5,
+        dy: 5,
+    }));
+    assert_eq!(rig.sup.rev(), 1);
+    rig.refuse_weights = true;
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.status(), EngineStatus::FontsUnavailable);
+
+    // The next try has it again, and everything is there.
+    rig.refuse_weights = false;
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.rev(), 1);
+}
+
+/// A number typed into a sheet can widen its column, and a bold one needs another width.
+#[test]
+fn a_sheet_keeps_its_bold_font_for_a_new_worker_or_its_edits() {
+    use maktab_protocol::web::frame::SheetEdit;
+    let mut rig = rig_with_bold();
+    let packs = vec![rig.base.key, rig.weights.as_ref().unwrap().key];
+    rig.engine = WebEngine::Jadawel;
+    rig.sup = WorkerSupervisor::new(
+        WebEngine::Jadawel,
+        WORKER_PATH.to_owned(),
+        packs,
+        SESSION,
+        false,
+    );
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    rig.edit(Command::Sheet(SheetEdit {
+        sheet: 0,
+        row: 0,
+        col: 0,
+        input: "1234567890".into(),
+    }));
+    assert_eq!(rig.sup.rev(), 1);
+
+    // The font is no longer there to load. The bytes from before are used.
+    let weights = rig.weights.take();
+    rig.fault(Fault::WorkerError);
+    assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 1));
+
+    // The new worker does not take them. That is said, and nothing is lost.
+    rig.weights = weights;
+    rig.refuse_weights = true;
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.status(), EngineStatus::FontsUnavailable);
+    rig.refuse_weights = false;
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 1));
 }

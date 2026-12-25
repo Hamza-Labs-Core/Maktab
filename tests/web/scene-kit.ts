@@ -70,9 +70,8 @@ export async function handleNames(page: Page, overlay: string) {
     })));
 }
 
-/** Four boxes hold the same words: Latin and Latin in bold, Arabic and Arabic in bold. The
- * bold ones have clearly more ink on the page the engine drew. */
-export async function boldHasMoreInk(page: Page, list: string, box: string) {
+/** How much ink the text of the first four shapes has on the page the engine drew. */
+export async function inkOfFour(page: Page, list: string, box: string) {
   const ink: number[] = [];
   for (let i = 0; i < 4; i += 1) {
     await page.locator(list).nth(i).click();
@@ -94,8 +93,15 @@ export async function boldHasMoreInk(page: Page, list: string, box: string) {
       return sum;
     }, box));
   }
-  const [latin, latinBold, arabic, arabicBold] = ink as [number, number, number, number];
-  assert.ok(latin > 100 && arabic > 100, "both texts are drawn: " + ink);
+  assert.ok(ink.every(sum => sum > 100), "every text is drawn: " + ink);
+  return ink as [number, number, number, number];
+}
+
+/** Four boxes hold the same words: Latin and Latin in bold, Arabic and Arabic in bold. The
+ * bold ones have clearly more ink on the page the engine drew. */
+export async function boldHasMoreInk(page: Page, list: string, box: string) {
+  const ink = await inkOfFour(page, list, box);
+  const [latin, latinBold, arabic, arabicBold] = ink;
   assert.ok(latinBold > latin * 1.12, "bold Latin has more ink: " + ink);
   assert.ok(arabicBold > arabic * 1.12, "bold Arabic has more ink: " + ink);
 }
