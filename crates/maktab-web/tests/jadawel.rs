@@ -641,8 +641,12 @@ struct Keyboard {
 
 impl Keyboard {
     fn at(row: u32, col: u32, merges: bool) -> Self {
+        Self::on(false, row, col, merges)
+    }
+
+    fn on(rtl: bool, row: u32, col: u32, merges: bool) -> Self {
         let mut grid = JadawelGridState::default();
-        grid.on_summary(sample_summary(false, true, false));
+        grid.on_summary(sample_summary(rtl, true, false));
         grid.select_cell(row, col, false);
         let mut keyboard = Self {
             grid,
@@ -716,9 +720,11 @@ impl Keyboard {
 
     /// A click on the picture of the sheet.
     fn click(&mut self, x: i32, y: i32) -> Vec<SheetEffect> {
+        let width = self.grid.viewport_w;
         self.send(SheetInput::Click {
             x,
             y,
+            width,
             extend: false,
         })
     }
@@ -780,9 +786,10 @@ impl Keyboard {
         let at = self.grid.active_cell();
         self.formula.set_active_cell(at);
         let (r0, c0, r1, c1) = self.grid.selection_bounds();
+        let rtl = self.grid.is_rtl();
         assert!(self.grid.on_patch(GridPatch {
             sheet: vp.sheet,
-            rtl: false,
+            rtl,
             protected: false,
             active: at,
             active_row_index: at.row.0,
@@ -2020,6 +2027,44 @@ fn a_click_takes_its_turn_in_the_view_the_steps_before_it_leave() {
     k.grid.on_click_answer(click.id, Some((2, 1)));
     assert_eq!(k.grid.run(&mut k.formula, k.date), [Sync]);
     assert_eq!((k.grid.active_row, k.grid.active_col), (2, 1));
+}
+
+#[test]
+fn a_click_is_as_far_from_the_start_of_the_sheet_in_a_window_of_another_size() {
+    for (rtl, narrow, wide) in [(false, 150, 150), (true, 610, 950)] {
+        let click = |width: u32| SheetInput::Click {
+            x: if rtl { width as i32 - 150 } else { 150 },
+            y: 120,
+            width,
+            extend: false,
+        };
+        let place = |out: &[SheetEffect]| {
+            let ask = Keyboard::asked_click(out).expect("the worker is asked");
+            (ask.viewport.width_px, ask.x, ask.y)
+        };
+
+        // The page has its new width already, and the sheet still counts with the old one.
+        for (known, now, x) in [(1100, 760, wide), (760, 1100, narrow)] {
+            let mut k = Keyboard::on(rtl, 0, 0, false);
+            assert!(k.grid.set_viewport_size(known, 400));
+            assert_eq!(place(&k.send(click(now))), (known, x, 120), "rtl {rtl}");
+
+            // A worker that was started again is asked about the same place.
+            assert!(k.grid.set_viewport_size(now, 400));
+            k.grid.on_worker_restarted();
+            let x = if now == 760 { narrow } else { wide };
+            assert_eq!(place(&k.show("", None)), (now, x, 120), "rtl {rtl}");
+        }
+
+        // The width changes while the click waits for a jump.
+        let mut k = Keyboard::on(rtl, 0, 0, false);
+        assert!(k.grid.set_viewport_size(1100, 400));
+        let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+        assert_eq!(k.send(click(1100)), [SheetEffect::Held]);
+        assert!(k.grid.set_viewport_size(760, 400));
+        assert_eq!(k.answer(ask, 49, 0), []);
+        assert_eq!(place(&k.show("", None)), (760, narrow, 120), "rtl {rtl}");
+    }
 }
 
 #[test]

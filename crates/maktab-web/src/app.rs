@@ -2950,11 +2950,16 @@ pub fn AppShell() -> impl IntoView {
             let rect = el.get_bounding_client_rect();
             let x = (ev.client_x() as f64 - rect.left()).round() as i32;
             let y = (ev.client_y() as f64 - rect.top()).round() as i32;
-            let extend = ev.shift_key();
+            let click = SheetInput::Click {
+                x,
+                y,
+                width: rect.width().round() as u32,
+                extend: ev.shift_key(),
+            };
             // The click takes its turn after what came before it. Only the worker can say
             // which cell is there; the queue keeps its turn until it does.
             let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
-                g.input(f, SheetInput::Click { x, y, extend }, local_civil_date())
+                g.input(f, click, local_civil_date())
             });
             let finish_first = effects.contains(&SheetEffect::FinishFirst);
             run_sheet_effects(effects);
