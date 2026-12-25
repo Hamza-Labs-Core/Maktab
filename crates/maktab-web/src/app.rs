@@ -3244,6 +3244,7 @@ pub fn AppShell() -> impl IntoView {
             SaveBlock::Question => |s| &s.save_answer_first,
             SaveBlock::Recovering => |s| &s.recovery_hint,
             SaveBlock::Busy => |s| &s.save_busy,
+            SaveBlock::Waiting => |s| &s.save_waits,
         });
     };
     // Saving is not possible now. Either it is in a moment, or the user is told why not.
@@ -3252,7 +3253,9 @@ pub fn AppShell() -> impl IntoView {
         if !ctx.has_document {
             return;
         }
-        if let Some(block) = save_block(ctx, false, busy.get_untracked()) {
+        if let Some(block) =
+            save_block(ctx, false, busy.get_untracked(), save_waits.get_untracked())
+        {
             return say_blocked(block);
         }
         if save_plan.get_untracked() == SavePlan::Unavailable {
@@ -3991,7 +3994,9 @@ pub fn AppShell() -> impl IntoView {
                     || reconciler.read_value().is_composing()
                     || rich.composing.get_untracked()
                     || pdf_search.with_untracked(|s| s.is_composing);
-                if let Some(block) = save_block(ctx, word, busy.get_untracked()) {
+                if let Some(block) =
+                    save_block(ctx, word, busy.get_untracked(), save_waits.get_untracked())
+                {
                     return say_blocked(block);
                 }
                 if palette {

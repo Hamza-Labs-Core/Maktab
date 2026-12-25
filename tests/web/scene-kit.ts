@@ -503,6 +503,7 @@ export async function breakWorker(page: Page) {
   });
   assert.ok(lost > 0, "an edit was on its way");
   await page.locator("#engineRecover").waitFor();
+  await page.locator("#engineRecover").scrollIntoViewIfNeeded();
   return {
     go: () => page.evaluate(() => (window as unknown as { __go: () => void }).__go()),
     fail: async () => {
@@ -512,11 +513,21 @@ export async function breakWorker(page: Page) {
   };
 }
 
-/** Where "Recover edits" and "Discard pending edits" are on the screen. */
-export async function recoveryButtons(page: Page) {
-  const [recover, discard] = [page.locator("#engineRecover"), page.locator("#engineDiscard")];
-  await recover.scrollIntoViewIfNeeded();
-  return { recover: (await recover.boundingBox())!, discard: await discard.boundingBox() };
+/**
+ * Where "Recover edits" and "Discard pending edits" are laid out, and the bar on the screen. A
+ * button is drawn a little smaller while it is pressed, which does not change its place.
+ */
+export function recoveryButtons(page: Page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector(".engine-bar")!;
+    const { x, y } = bar.getBoundingClientRect();
+    const place = (id: string) => {
+      const el = document.getElementById(id)!;
+      return el.hidden ? null
+        : [el.offsetLeft - bar.scrollLeft, el.offsetTop - bar.scrollTop, el.offsetWidth, el.offsetHeight];
+    };
+    return { bar: [x, y], recover: place("engineRecover"), discard: place("engineDiscard") };
+  });
 }
 
 /**
@@ -525,8 +536,8 @@ export async function recoveryButtons(page: Page) {
  */
 export async function pressRecoverWhileItGetsReady(page: Page, go: () => Promise<unknown>, text: string) {
   const where = await recoveryButtons(page);
-  assert.ok(where.discard, "both buttons are there");
-  const { x, y, width, height } = where.recover;
+  assert.ok(where.recover && where.discard, "both buttons are there");
+  const { x, y, width, height } = (await page.locator("#engineRecover").boundingBox())!;
   await page.mouse.move(x + width / 2, y + height / 2);
   await page.mouse.down();
   await go();

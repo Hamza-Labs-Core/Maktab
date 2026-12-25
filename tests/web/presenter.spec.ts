@@ -2333,11 +2333,12 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator("#shapeItalic").click();
       await page.setViewportSize({ width, height: 720 });
       const { fail } = await breakWorker(page);
-      const { recover } = await recoveryButtons(page);
+      const where = await recoveryButtons(page);
+      assert.ok(where.recover && where.discard, "both buttons are there");
       await fail();
       await page.locator('#enginePanel[data-engine-status="stopped"]').waitFor();
       await page.locator("#engineRetry").waitFor();
-      assert.deepEqual(await recoveryButtons(page), { recover, discard: null }, "at " + width);
+      assert.deepEqual(await recoveryButtons(page), { ...where, discard: null }, "at " + width);
       assert.deepEqual(errors, []);
     }
   });
