@@ -515,4 +515,54 @@ for (const engine of [chromium, firefox, webkit]) {
       console.log(`latency ${name} ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms`);
     }
   });
+
+  test(`${name} a finger scrolls the page, a tap types, and the caret stays in a narrow view`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const context = await browser.newContext({
+      locale: "en-US", viewport: { width: 390, height: 780 }, reducedMotion: "reduce", hasTouch: true,
+    });
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.locator("#btnOpenMain").waitFor();
+    const text = "A line that is wider than the screen of a phone, by a good deal, as most are";
+    const rest = Array.from({ length: 70 }, (_, index) => paragraph(`Line ${index}`)).join("");
+    await openFile(page, "phone.docx", docx(paragraph(text) + rest));
+    await rich(page, { rev: "0" });
+    await still(page);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    const scroll = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll"));
+    const finger = (kind: string, y: number) => page.locator("#engineCanvas").dispatchEvent(kind, {
+      pointerId: 7, pointerType: "touch", isPrimary: true, clientX: 150, clientY: y, bubbles: true,
+    });
+    const from = canvas.y + 300;
+    await finger("pointerdown", from);
+    for (const by of [20, 80, 160]) await finger("pointermove", from - by);
+    await finger("pointerup", from - 160);
+    await page.waitForFunction(() =>
+      document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll") === "160");
+    await finger("pointerdown", from - 160);
+    await finger("pointermove", from + 40);
+    await finger("pointerup", from + 40);
+    await page.waitForFunction(() =>
+      document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll") === "0");
+
+    // A tap puts the caret in the line, and the end of the line is brought into view.
+    await page.touchscreen.tap(150, canvas.y + 104);
+    await at(page, 0, text);
+    await key(page, "End");
+    await still(page);
+    const inView = async () => {
+      const x = (await caretBox(page)).x;
+      return x >= 0 && x <= 390;
+    };
+    assert.ok(await inView(), "the end of the line is in view");
+    await page.keyboard.type("!");
+    await nodeIs(page, 0, text + "!");
+    await key(page, "Home");
+    await still(page);
+    assert.ok(await inView(), "the start of the line is in view");
+    assert.equal(await scroll(), 0);
+  });
 }

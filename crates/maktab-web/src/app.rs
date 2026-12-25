@@ -4363,6 +4363,11 @@ pub fn AppShell() -> impl IntoView {
                                     aria-hidden="true"
                                     on:click=on_canvas_click
                                     on:mousedown=on_canvas_press
+                                    on:pointerdown=move |ev: ev::PointerEvent| {
+                                        if engine_view.get_untracked().rich {
+                                            rich.touch(&ev);
+                                        }
+                                    }
                                     on:wheel=on_canvas_wheel
                                 ></canvas>
                                 <div class="engine-overlay" hidden=live(move || !engine_view.get().rich)>
