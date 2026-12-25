@@ -178,7 +178,7 @@ fn hash_port(buf: &mut Vec<u8>, end: Option<(u64, Port)>) {
     }
 }
 
-fn hash_text(buf: &mut Vec<u8>, text: &str) {
+pub(crate) fn hash_text(buf: &mut Vec<u8>, text: &str) {
     buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
     buf.extend_from_slice(text.as_bytes());
 }
@@ -421,7 +421,7 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v4");
+        buf.extend_from_slice(b"rosoom-v5");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
@@ -663,8 +663,12 @@ impl RosoomSession {
                         Some(target.semantic_id())
                     }
                     SceneOp::Format { target, change } => {
-                        rosoom_look::format(session, *target, change)?;
+                        rosoom_look::format(session, &[*target], change)?;
                         Some(target.semantic_id())
+                    }
+                    SceneOp::FormatAll { targets, change } => {
+                        rosoom_look::format(session, targets, change)?;
+                        targets.first().map(|target| target.semantic_id())
                     }
                     SceneOp::DeleteTarget { target } => match *target {
                         SceneTarget::Node { page, node } => {

@@ -201,7 +201,7 @@ impl Shara2e7EditorState {
     /// What Ctrl with `key` does to the letters of the selected shape: bold, italic and
     /// underlined.
     pub fn style_letters(&self, key: &str) -> Option<SceneOp> {
-        let change = format::letter_style(self.selected_look()?, key)?;
+        let change = format::letter_style(&self.selected_look()?.into(), key)?;
         self.format_shape(self.selected()?, change)
     }
 

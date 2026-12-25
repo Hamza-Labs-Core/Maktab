@@ -50,6 +50,8 @@ const commands = {
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
     "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +
     "rosoomDelete rosoomUndo rosoomRedo rosoomExportSvg rosoomEditText " +
+    "rosoomSelectSeveral shapeSizeSmaller shapeSize shapeSizeLarger shapeBold shapeItalic shapeUnderline " +
+    "shapeFont shapeAlignLeft shapeAlignCenter shapeAlignRight shapeJustify " +
     "shapeTextColor shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth shapeDashed " +
     "rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
 };
@@ -322,6 +324,28 @@ async function main() {
         await page.waitForTimeout(500);
         await page.screenshot({ path: join(outDir, `web-rosoom-look-390-${tag}.png`) });
         await page.setViewportSize(wide);
+        // Two shapes at once, of which one is bold.
+        const shapes = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
+        const isBold = () => page.locator("#shapeBold").getAttribute("aria-pressed");
+        const first = await isBold();
+        await shapes.nth(1).click();
+        await page.locator("#shapeBold:enabled").waitFor();
+        const alike = await isBold() === first;
+        if (alike) {
+          await page.locator("#shapeBold").click();
+          await page.locator(`#shapeBold:not([aria-pressed="${first}"])`).waitFor();
+        }
+        await shapes.first().click({ modifiers: ["Shift"] });
+        await page.locator('#shapeBold[aria-pressed="mixed"]').waitFor();
+        await page.locator(".scene-also-frame").waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: join(outDir, `web-rosoom-several-${tag}.png`) });
+        if (alike) {
+          await page.locator("#rosoomUndo:enabled").click();
+          await page.locator(`#shapeBold[aria-pressed="${first}"]`).waitFor();
+        }
+        await shapes.first().click();
         await captureTyping(page, lang === "ar" ? "نكتب هنا" : "typed here", `web-rosoom-typing-${tag}.png`);
         await closeIfOpen(page);
 

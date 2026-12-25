@@ -257,8 +257,13 @@ pub const NONE: &str = icon!(r#"<circle cx="12" cy="12" r="8"/><path d="M6.4 17.
 /// A line in dashes.
 pub const DASHED: &str = icon!(r#"<path d="M3 12h4M10 12h4M17 12h4"/>"#);
 
+/// Two shapes, both ticked: select more than one.
+pub const SELECT_SEVERAL: &str =
+    icon!(r#"<path d="M3 3h11v11H3zM18 9h3v12H9v-3M6 8.5l2 2 3.5-4"/>"#);
+
 /// Every icon, for tests that check the set stays well-formed.
-pub const ALL: [&str; 60] = [
+pub const ALL: [&str; 61] = [
+    SELECT_SEVERAL,
     DASHED,
     CHECK,
     SAVE,

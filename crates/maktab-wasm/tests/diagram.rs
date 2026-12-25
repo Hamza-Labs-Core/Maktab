@@ -8,7 +8,7 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
-use maktab_protocol::web::look::{DiagramLook, LookChange};
+use maktab_protocol::web::look::{DiagramLook, Letters, LookChange};
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
     ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TextSide,
@@ -994,6 +994,20 @@ fn a_look_in_a_diagram_is_one_step_and_is_saved() {
         (edge, 2, LookChange::Outline(Some([0x10, 0x80, 0x30]))),
         (edge, 2, LookChange::LineWidth(300)),
         (edge, 2, LookChange::Dashed(true)),
+        (node, 0, LookChange::Font("Carlito".into())),
+        (node, 0, LookChange::Size(185)),
+        (node, 0, LookChange::SizeStep(true)),
+        (node, 0, LookChange::SizeStep(false)),
+        (node, 0, LookChange::Bold(true)),
+        (node, 0, LookChange::Italic(true)),
+        (node, 0, LookChange::Underline(true)),
+        (node, 0, LookChange::Bold(false)),
+        (node, 0, LookChange::Side(TextSide::Left)),
+        (edge, 2, LookChange::Font("Noto Naskh Arabic".into())),
+        (edge, 2, LookChange::Size(160)),
+        (edge, 2, LookChange::SizeStep(true)),
+        (edge, 2, LookChange::Bold(true)),
+        (edge, 2, LookChange::Underline(true)),
     ] {
         let before = now.clone();
         now[at] = now[at].with(&change);
@@ -1032,6 +1046,13 @@ fn a_look_in_a_diagram_is_one_step_and_is_saved() {
         "strokecolor=#108030;",
         "strokewidth=3;",
         "dashed=1;",
+        "fontfamily=carlito;",
+        "fontsize=18.5;",
+        "fontstyle=6;",
+        "align=left;",
+        "fontfamily=noto naskh arabic;",
+        "fontsize=18;",
+        "fontstyle=5;",
         // The other shape keeps its own.
         "fillcolor=#d5e8d4;",
         "strokecolor=#82b366;",
@@ -1081,9 +1102,9 @@ fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
         edge: page.edges[0].id,
     };
     for change in [
-        LookChange::Bold(true),
-        LookChange::Size(200),
-        LookChange::Font("Arial".into()),
+        LookChange::ArabicFont("Amiri".into()),
+        LookChange::Size(4_000),
+        LookChange::Side(TextSide::Justify),
         LookChange::Dashed(true),
     ] {
         refused(&mut h, node(&page), change, WebErrorCode::Unsupported);
@@ -1092,6 +1113,7 @@ fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
         LookChange::Fill(Some([1; 3])),
         LookChange::Color([1; 3]),
         LookChange::Outline(None),
+        LookChange::Side(TextSide::Left),
     ] {
         refused(&mut h, edge, change, WebErrorCode::Unsupported);
     }
@@ -1114,12 +1136,164 @@ fn a_look_a_diagram_cannot_have_is_refused_and_changes_nothing() {
     let page = h.inspect().pages.remove(0);
     assert!(page.nodes[0].look.locked && page.edges[0].look.locked);
     let target = node(&page);
-    refused(
-        &mut h,
-        target,
-        LookChange::Fill(None),
-        WebErrorCode::Permission,
+    for change in [LookChange::Fill(None), LookChange::Bold(true)] {
+        refused(&mut h, target, change, WebErrorCode::Permission);
+    }
+}
+
+/// All of several objects get a new look or none does, and one Undo takes it from all.
+#[test]
+fn several_objects_get_a_look_in_one_step_or_not_at_all() {
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(open_bytes(&mut h, &ports()), Reply::Opened(_)));
+    let page = h.inspect().pages.remove(0);
+    let node = |at: usize| SceneTarget::Node {
+        page: 0,
+        node: page.nodes[at].id,
+    };
+    let edge = SceneTarget::Edge {
+        page: 0,
+        edge: page.edges[0].id,
+    };
+    let mut id = 0;
+    let mut apply = |h: &mut RosoomHarness, op: SceneOp| {
+        id += 1;
+        h.apply(id, op)
+    };
+    let size = LookChange::Size(200);
+    let bigger = SceneOp::Format {
+        target: node(0),
+        change: size,
+    };
+    assert!(matches!(apply(&mut h, bigger), Reply::Applied { .. }));
+    let (start, rest) = looks(&mut h);
+    let (both, all) = (vec![node(0), node(1)], vec![node(0), node(1), edge]);
+    for (targets, change) in [
+        (&all, LookChange::Bold(true)),
+        (&all, LookChange::Font("Carlito".into())),
+        // From different sizes, each gets the next one of its own.
+        (&all, LookChange::SizeStep(true)),
+        (&all, LookChange::LineWidth(250)),
+        (&both, LookChange::Side(TextSide::Right)),
+        (&both, LookChange::Fill(Some([1, 2, 3]))),
+        (&both, LookChange::Color([3, 2, 1])),
+    ] {
+        let mut wanted = start.clone();
+        for look in &mut wanted[..targets.len()] {
+            *look = look.with(&change);
+        }
+        assert_ne!(wanted, start, "{change:?}");
+        let op = SceneOp::FormatAll {
+            targets: targets.clone(),
+            change: change.clone(),
+        };
+        let reply = apply(&mut h, op);
+        assert!(
+            matches!(reply, Reply::Applied { .. }),
+            "{change:?}: {reply:?}"
+        );
+        assert_eq!(looks(&mut h), (wanted.clone(), rest.clone()), "{change:?}");
+        apply(&mut h, SceneOp::Undo);
+        assert_eq!(looks(&mut h), (start.clone(), rest.clone()), "{change:?}");
+        apply(&mut h, SceneOp::Redo);
+        assert_eq!(looks(&mut h), (wanted, rest.clone()), "{change:?}");
+        apply(&mut h, SceneOp::Undo);
+    }
+    // One of them cannot have it, or is not there.
+    let gone = SceneTarget::Node {
+        page: 0,
+        node: u64::MAX,
+    };
+    let before = h.inspect();
+    for (targets, change, wanted) in [
+        (all, LookChange::Fill(None), WebErrorCode::Unsupported),
+        (
+            vec![node(0), gone],
+            LookChange::Bold(true),
+            WebErrorCode::Conflict,
+        ),
+        (
+            vec![node(0), SceneTarget::Node { page: 1, node: 1 }],
+            LookChange::Bold(true),
+            WebErrorCode::Conflict,
+        ),
+    ] {
+        let reply = apply(&mut h, SceneOp::FormatAll { targets, change });
+        assert!(
+            matches!(reply, Reply::Failed { code, .. } if code == wanted),
+            "{reply:?}"
+        );
+        assert_eq!(h.inspect(), before);
+    }
+}
+
+/// Words inside a label can look different from the rest: that is told, and a choice makes
+/// them all the same. A font that is not here keeps its name in the file.
+#[test]
+fn a_label_with_several_looks_says_so_and_a_missing_font_keeps_its_name() {
+    let cells = r#"
+        <mxCell id="a" value="&lt;b&gt;Bold&lt;/b&gt; plain" style="html=1;fontFamily=Georgia;" vertex="1" parent="1"><mxGeometry x="40" y="40" width="160" height="60" as="geometry"/></mxCell>
+        <mxCell id="b" value="&lt;font style=&quot;font-size: 20px&quot;&gt;Large&lt;/font&gt; small" style="html=1;" vertex="1" parent="1"><mxGeometry x="40" y="160" width="160" height="60" as="geometry"/></mxCell>"#;
+    let xml = format!(
+        r#"<mxfile><diagram name="Words">{}</diagram></mxfile>"#,
+        model(cells)
     );
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        open_bytes(&mut h, xml.as_bytes()),
+        Reply::Opened(_)
+    ));
+    let page = h.inspect().pages.remove(0);
+    let node = |at: usize| SceneTarget::Node {
+        page: 0,
+        node: page.nodes[at].id,
+    };
+    let letters = |h: &mut RosoomHarness, at: usize| looks(h).0[at].letters.expect("a label");
+    let font = |letters: Letters| letters.font.map(|name| name.as_str().to_owned());
+    let format = |h: &mut RosoomHarness, id, at, change| {
+        let target = node(at);
+        h.apply(id, SceneOp::Format { target, change })
+    };
+    let first = letters(&mut h, 0);
+    assert_eq!((first.bold, first.italic), (None, Some(false)));
+    assert_eq!(font(first).as_deref(), Some("Georgia"));
+    let second = letters(&mut h, 1);
+    assert_eq!((second.size, second.sizes), (120, true));
+
+    let step = format(&mut h, 1, 1, LookChange::SizeStep(true));
+    assert!(
+        matches!(
+            step,
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ),
+        "{step:?}"
+    );
+    for (id, at, change) in [
+        (2, 0, LookChange::Italic(true)),
+        (3, 0, LookChange::Bold(true)),
+        (4, 1, LookChange::Size(140)),
+    ] {
+        let reply = format(&mut h, id, at, change);
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    }
+    let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("expected drawio bytes");
+    };
+    let xml = std::str::from_utf8(&saved).unwrap();
+    assert!(xml.contains("fontFamily=Georgia"), "{xml}");
+    let mut again = RosoomHarness::ready();
+    assert!(matches!(open_bytes(&mut again, &saved), Reply::Opened(_)));
+    for h in [&mut h, &mut again] {
+        let first = letters(h, 0);
+        assert_eq!((first.bold, first.italic), (Some(true), Some(true)));
+        assert_eq!(font(first).as_deref(), Some("Georgia"));
+        let second = letters(h, 1);
+        assert_eq!((second.size, second.sizes), (140, false));
+    }
 }
 
 /// The answer was on its way when two rows were joined. It says nothing about that, so it
