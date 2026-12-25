@@ -102,7 +102,17 @@ fn placed(_blocks: u32, block: u32, byte: u32, text: &str) -> RichDocument {
     doc
 }
 
+/// The edits, without what was selected when they were made.
 fn edits(step: &Step) -> Vec<Command> {
+    let bare = |command| match command {
+        Command::Over(_, command) => *command,
+        other => other,
+    };
+    sent(step).into_iter().map(bare).collect()
+}
+
+/// The edits as they are sent.
+fn sent(step: &Step) -> Vec<Command> {
     step.intents
         .iter()
         .filter_map(|intent| match intent {
@@ -1994,4 +2004,64 @@ fn a_letter_is_taken_away_also_when_the_key_had_to_wait() {
             })]
         );
     }
+}
+
+/// What was selected goes along with the edit, for undo. An edit at a caret says nothing.
+#[test]
+fn an_edit_of_a_selection_says_what_was_selected() {
+    let over = |anchor, focus| Selection { anchor, focus };
+    let chosen = |step: &Step| -> Vec<Option<Selection>> {
+        sent(step)
+            .iter()
+            .map(|command| match command {
+                Command::Over(selection, _) => Some(*selection),
+                _ => None,
+            })
+            .collect()
+    };
+    let within = Some(over(point(1, 4), point(1, 7)));
+    let picked = || {
+        let mut doc = placed(3, 1, 0, "one two");
+        doc.selected((4, 7));
+        doc
+    };
+    // Typed over with the letter it starts with: less is replaced than was selected.
+    let step = picked().input("one t", (5, 5));
+    assert_eq!(edits(&step), [text(1, 5, 7, "")]);
+    assert_eq!(chosen(&step), [within]);
+    assert_eq!(chosen(&picked().key(Key::Bold, (4, 7))), [within]);
+    assert_eq!(chosen(&picked().key(Key::Clear, (4, 7))), [within]);
+    assert_eq!(chosen(&picked().text("a\nb", (4, 7))), [within]);
+    assert_eq!(chosen(&picked().erase(true, (4, 7))), [within]);
+
+    // Backwards over two paragraphs, as it was selected.
+    let mut doc = placed(3, 1, 0, "one two");
+    doc.go(Motion::Up, true, (0, 0));
+    let mut answer = view(caret(0, 2, "above"));
+    answer.anchor = point(1, 3);
+    doc.viewed(doc.asked(), answer);
+    let step = doc.key(Key::Delete, doc.surface().unwrap().select);
+    assert_eq!(chosen(&step), [Some(over(point(1, 3), point(0, 2)))]);
+
+    // At a caret: a letter, a word made bold, one deleted, and the letter after a selection
+    // was typed over.
+    let mut doc = placed(3, 1, 7, "one two");
+    assert_eq!(chosen(&doc.input("one twos", (8, 8))), [None]);
+    assert_eq!(
+        chosen(&placed(3, 1, 5, "one two").key(Key::Bold, (5, 5))),
+        [None]
+    );
+    doc.before_input(true);
+    assert_eq!(chosen(&doc.input("one two", (7, 7))), [None]);
+    let mut doc = picked();
+    assert_eq!(chosen(&doc.input("one x", (5, 5))), [within]);
+    assert_eq!(chosen(&doc.input("one xy", (6, 6))), [None]);
+
+    // The answer to undo can have a selection. It is the one in the text box then.
+    doc.key(Key::Undo, (6, 6));
+    doc.advanced(true);
+    let mut answer = view(caret(1, 7, "one two"));
+    answer.anchor = point(1, 4);
+    doc.viewed(doc.asked(), answer);
+    assert_eq!(doc.surface().unwrap().select, (4, 7));
 }

@@ -222,6 +222,13 @@ fn caret_requests() -> Vec<Request> {
         ),
         change(0xE3, span(SpanChange::Clear)),
         doc_op(0xE4, DocEdit::AddRow { block: 4 }),
+        change(
+            0xE5,
+            Command::Over(
+                stretch(),
+                Box::new(Command::Within(CELL, Box::new(span(SpanChange::Clear)))),
+            ),
+        ),
         ask(
             None,
             CaretAsk::Changed(TextPoint {
@@ -769,6 +776,10 @@ fn caret_question_and_span_vectors_are_stable() {
         changed(0xE2, &[&[9], CELL_BYTES, &[8], from_to, &[2, 2, 0, 0]]),
         changed(0xE3, &[&[8], from_to, &[3]]),
         changed(0xE4, &[&[5, 8, 4, 0, 0, 0]]),
+        changed(
+            0xE5,
+            &[&[10], STRETCH, &[9], CELL_BYTES, &[8], from_to, &[3]],
+        ),
         asked(None, &[&[7, 3, 0, 0, 0, 14, 0, 0, 0, 0]]),
     ];
     for (request, bytes) in caret_requests().into_iter().zip(expected) {
@@ -791,6 +802,20 @@ fn caret_question_and_span_vectors_are_stable() {
         changed(
             1,
             &[&[9], CELL_BYTES, &[9], CELL_BYTES, &[8], from_to, &[3]],
+        ),
+        // One selection only, around an edit, and of something.
+        changed(1, &[&[10], STRETCH, &[10], STRETCH, &[8], from_to, &[3]]),
+        changed(1, &[&[10], STRETCH, &[5, 4]]),
+        changed(
+            1,
+            &[
+                &[10],
+                &STRETCH[..STRETCH.len() / 2],
+                &STRETCH[..STRETCH.len() / 2],
+                &[8],
+                from_to,
+                &[3],
+            ],
         ),
         asked(None, &[&[3], STRETCH, &[18, 0, 0, 0, 0, 0, 0, 0]]),
         asked(

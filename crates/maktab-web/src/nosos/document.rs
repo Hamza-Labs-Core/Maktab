@@ -302,6 +302,8 @@ pub struct RichDocument {
     erasing: Option<bool>,
     /// An edit was taken back or done again. The engine says where that was.
     undone: bool,
+    /// What is selected as the next edit is made. Taking that back selects it again.
+    picked: Option<Selection>,
 }
 
 /// A format patch with one of bold, italic or underline set, or left alone.
@@ -1271,9 +1273,11 @@ impl RichDocument {
 
     /// Send an edit of this paragraph that makes it `value`.
     fn commit(&mut self, edit: TextEdit, value: &str, select: (u32, u32)) -> Step {
+        let picked = self.picked();
         // Whatever the browser calls it: keyboards of phones delete by composing less.
         let nothing = std::mem::take(&mut self.erasing)
             .unwrap_or(self.select.0 == self.select.1 && self.anchor.is_none());
+        self.picked = picked.filter(|_| !nothing);
         self.shift_marks(edit.start, edit.end, bytes_of(&edit.text));
         value.clone_into(&mut self.text);
         self.select = select;
@@ -1318,6 +1322,18 @@ impl RichDocument {
         self.rects.clear();
         self.trail = Trail::default();
         self.beside = point.byte > 0;
+    }
+
+    /// What is selected, from where to where it was selected.
+    fn picked(&self) -> Option<Selection> {
+        if let (Some(anchor), Some(focus)) = (self.anchor, self.wanted) {
+            return Some(Selection { anchor, focus });
+        }
+        let (start, end) = self.bytes(self.select.0, self.select.1);
+        (start != end).then(|| Selection {
+            anchor: downstream(self.block, start),
+            focus: downstream(self.block, end),
+        })
     }
 
     /// Put text in place of some of this paragraph.
@@ -1405,6 +1421,7 @@ impl RichDocument {
                 break;
             }
         }
+        self.picked = self.picked();
         self.over = from.0 != to.0;
         self.break_run();
         self.settling = true;
@@ -1467,9 +1484,15 @@ impl RichDocument {
             Some(cell) if command.fits_in_cell() => Command::Within(cell, Box::new(command)),
             _ => command,
         };
+        // Only the first of several is made from the selection.
+        let mut picked = self.picked.take();
         commands
             .into_iter()
-            .map(|c| Intent::Edit(command(c)))
+            .map(|c| match picked.take() {
+                Some(selection) => Command::Over(selection, Box::new(command(c))),
+                None => command(c),
+            })
+            .map(Intent::Edit)
             .collect()
     }
 
@@ -1477,6 +1500,7 @@ impl RichDocument {
     /// selection that of the whole paragraph.
     fn clear(&mut self) -> Step {
         let (from, to) = self.ends();
+        self.picked = self.picked();
         self.break_run();
         self.common = 0;
         let part = if from == to {
@@ -1516,6 +1540,11 @@ impl RichDocument {
         patch: FormatPatch,
         select: (u32, u32),
     ) -> Step {
+        self.picked = if select.0 == select.1 {
+            None
+        } else {
+            self.picked()
+        };
         self.select = select;
         self.break_run();
         self.paint(start, end, patch);
@@ -1550,6 +1579,7 @@ impl RichDocument {
             let ((start, end), (from, to)) = (self.bytes(select.0, select.1), self.ends());
             self.paint(start, end, patch);
             self.break_run();
+            self.picked = self.picked();
             return Step {
                 intents: self.send(vec![Command::Span(SpanEdit {
                     from,

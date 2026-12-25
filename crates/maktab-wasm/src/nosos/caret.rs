@@ -1059,14 +1059,51 @@ impl Open {
         Ok(place)
     }
 
-    /// Where the caret goes after an edit was taken back or done again: to that edit, as
-    /// in Word. When only the look changed there, a caret that was there stays.
-    fn changed_place(&self, cell: Option<CellAt>, point: TextPoint) -> Result<Place, WebErrorCode> {
+    /// What was selected when the last edit was made. Taking it back selects that again,
+    /// and so does doing it again when only the look changed.
+    pub(super) fn selected(&mut self, before: u64, cell: Option<CellAt>, selection: Selection) {
+        let now = self.session.revision();
+        if now == before {
+            return;
+        }
+        let place = Place::new(cell, selection.focus);
+        let from = Some(Place::new(cell, selection.anchor));
+        if let Some(trace) = self.left.get_mut(&before) {
+            *trace = Trace {
+                place,
+                from,
+                ..*trace
+            };
+        }
+        if let Some(trace) = self.reached.get_mut(&now) {
+            // Where a number or bullet went, the places are not the same any more.
+            if trace.look.is_some() && trace.longer == 0 {
+                *trace = Trace {
+                    place,
+                    from,
+                    ..*trace
+                };
+            }
+        }
+    }
+
+    /// Where the selection starts and the caret goes after an edit was taken back or done
+    /// again: to that edit, with what was selected then, as in Word and the desktop app.
+    /// When only the look changed, a caret that was there stays.
+    fn changed_place(
+        &self,
+        cell: Option<CellAt>,
+        point: TextPoint,
+    ) -> Result<(Place, Place), WebErrorCode> {
         let was = Place::new(cell, point);
+        let one = |place: Result<Place, WebErrorCode>| place.map(|place| (place, place));
         let Some(trace) = self.undone else {
-            return self.fit(was);
+            return one(self.fit(was));
         };
         let to = trace.place;
+        if let Some(from) = trace.from {
+            return Ok((self.fit(from)?, self.fit(to)?));
+        }
         let paragraph = |place: &Place| place.cell.map_or(place.block, |cell| cell.2);
         let beside = match (was.cell, to.cell) {
             (Some(a), Some(b)) => (was.block, a.0, a.1) == (to.block, b.0, b.1),
@@ -1079,12 +1116,12 @@ impl Open {
                 } else {
                     0
                 };
-                self.fit(Place {
+                one(self.fit(Place {
                     byte: was.byte.saturating_add_signed(longer),
                     ..was
-                })
+                }))
             }
-            _ => self.fit(to),
+            _ => one(self.fit(to)),
         }
     }
 
@@ -1207,8 +1244,9 @@ impl NososAdapter {
                 open.reach(focus.block, fonts, clock)?;
             }
             CaretAsk::Changed(point) => {
-                let place = open.changed_place(ask.cell, *point)?;
-                open.reach(place.block, fonts, clock)?;
+                let (anchor, focus) = open.changed_place(ask.cell, *point)?;
+                open.reach(anchor.block, fonts, clock)?;
+                open.reach(focus.block, fonts, clock)?;
             }
             CaretAsk::Move {
                 selection,
@@ -1249,7 +1287,14 @@ impl NososAdapter {
                     trail: Trail::default(),
                 }
             }
-            CaretAsk::Changed(point) => Chosen::at(open.changed_place(ask.cell, *point)?),
+            CaretAsk::Changed(point) => {
+                let (anchor, focus) = open.changed_place(ask.cell, *point)?;
+                Chosen {
+                    anchor,
+                    focus,
+                    trail: Trail::default(),
+                }
+            }
             CaretAsk::Hit { point, unit, base } => {
                 let base = base.map(|base| open.chosen(ask.cell, base)).transpose()?;
                 let drawn = Drawn::new(open.doc(), &laid.layout).growing(base.map(|b| b.0));

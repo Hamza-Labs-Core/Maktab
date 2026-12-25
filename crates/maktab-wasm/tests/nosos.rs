@@ -3470,3 +3470,99 @@ fn paragraphs_are_put_in_behind_the_end_of_the_text() {
         assert_eq!(page.text(3), texts[3]);
     }
 }
+
+/// Undo selects again what was selected, in its direction, also after typing went on. Redo
+/// brings the caret, and the selection when only the look changed. As in the desktop app.
+#[test]
+fn undo_selects_again_what_the_edit_was_made_on() {
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let end = word.len() as u32;
+        let paragraphs: String = (0..3).map(|_| paragraph(word, rtl)).collect();
+        let mut page = Page::new(&[paragraphs, table(), paragraph("After", false)].concat());
+        let undo = Command::Doc(DocEdit::Undo);
+        let redo = Command::Doc(DocEdit::Redo);
+        let ends = |view: &CaretView| {
+            let place = |point: TextPoint| (point.block, point.byte);
+            (view.cell, place(view.anchor), place(view.caret.point))
+        };
+        let far = at(4, 2);
+        let over = |anchor, focus, edit| Command::Over(Selection { anchor, focus }, Box::new(edit));
+        let cell = CellAt {
+            block: 3,
+            row: 1,
+            col: 0,
+        };
+        let replaced = |text: &str| {
+            Command::Span(SpanEdit {
+                from: (0, 0),
+                to: (1, end),
+                change: SpanChange::Replace(text.to_owned()),
+            })
+        };
+        let bold = Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (1, end),
+            change: SpanChange::Format(BOLD),
+        });
+        let in_cell = Command::Within(cell, Box::new(replace(1, 0, 0, 2, "z").command));
+        let caret = |cell, block, byte| (cell, (block, byte), (block, byte));
+        let cases = [
+            (
+                over(at(1, end), at(0, 0), replaced("x")),
+                (None, (1, end), (0, 0)),
+                caret(None, 0, 1),
+            ),
+            (
+                over(at(0, 0), at(1, end), bold),
+                (None, (0, 0), (1, end)),
+                (None, (0, 0), (1, end)),
+            ),
+            (
+                over(at(0, 0), at(0, 2), in_cell),
+                (Some(cell), (0, 0), (0, 2)),
+                caret(Some(cell), 0, 1),
+            ),
+        ];
+        let clean = page.adapter.fingerprint();
+        for (edit, back, again) in cases {
+            page.apply(edit.clone()).unwrap();
+            page.apply(undo.clone()).unwrap();
+            assert_eq!(page.adapter.fingerprint(), clean);
+            page.at.cell = None;
+            assert_eq!(
+                ends(page.ask(CaretAsk::Changed(far))),
+                back,
+                "undo {edit:?}"
+            );
+            assert!(!page.at.rects.is_empty(), "it is drawn: {edit:?}");
+            page.apply(redo.clone()).unwrap();
+            page.at.cell = None;
+            assert_eq!(
+                ends(page.ask(CaretAsk::Changed(far))),
+                again,
+                "redo {edit:?}"
+            );
+            page.apply(undo.clone()).unwrap();
+        }
+        // The word typed over a selection is one step with it or a step of its own: at its
+        // last step back the selection is there.
+        page.apply(over(
+            at(0, 0),
+            at(0, end),
+            replace(1, 0, 0, end, "a").command,
+        ))
+        .unwrap();
+        page.apply(typed(1, 0, 1, "b").command).unwrap();
+        while page.adapter.fingerprint() != clean {
+            page.apply(undo.clone()).unwrap();
+        }
+        assert_eq!(
+            ends(page.ask(CaretAsk::Changed(far))),
+            (None, (0, 0), (0, end))
+        );
+        // The same edit made at a caret says nothing of a selection any more.
+        page.apply(replace(1, 0, 0, end, "a").command).unwrap();
+        page.apply(undo).unwrap();
+        assert_eq!(ends(page.ask(CaretAsk::Changed(far))), caret(None, 0, end));
+    }
+}

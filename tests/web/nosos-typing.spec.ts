@@ -411,6 +411,43 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal((await paragraphs(page))[60], `${word} 59`, "nothing went in where the caret was");
     });
 
+    test(`${name} ${lang} undo selects again what was selected`, async t => {
+      const texts = [`${word} 1`, `${word} 2`, `${word} 3`];
+      const { page } = await start(t, engine, texts.map(text => paragraph(text, rtl)).join(""), lang);
+      const marks = () => page.locator("#docSelection").getAttribute("d");
+      await overlay(page).focus();
+      await at(page, 0, texts[0]);
+      await key(page, "Home");
+      await key(page, "Shift+ArrowDown");
+      await key(page, "Shift+End");
+      await at(page, 1, texts[1]);
+      await still(page);
+      const selected = await marks();
+      assert.ok(selected);
+      for (const act of ["Delete", "x", "Control+b"]) {
+        const count = await rev(page);
+        await page.keyboard.press(act);
+        await revIs(page, count + 1);
+        await still(page);
+        // From somewhere else. Bold is taken back where it is.
+        if (act !== "Control+b") {
+          await key(page, "Control+End");
+          await still(page);
+        }
+        await key(page, "Control+z");
+        await at(page, 1, texts[1]);
+        await still(page);
+        assert.deepEqual(await paragraphs(page), texts, act);
+        assert.equal(await marks(), selected, act);
+        assert.equal(await page.locator("#docCaret").isVisible(), false, act);
+      }
+      // What is typed next goes in its place, in one step.
+      await page.keyboard.type("y");
+      await nodeIs(page, 0, "y");
+      await still(page);
+      assert.deepEqual(await paragraphs(page), ["y", texts[2]]);
+    });
+
     test(`${name} ${lang} deleting a word leaves the text box that stands in it`, async t => {
       const shape = '<w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:100pt;height:50pt">' +
         "<v:textbox><w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></v:textbox>" +

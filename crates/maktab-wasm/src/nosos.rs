@@ -448,6 +448,8 @@ struct Did {
 #[derive(Clone, Copy)]
 struct Trace {
     place: Place,
+    /// Where what was selected begins. It ends at `place`.
+    from: Option<Place>,
     /// Only the look changed, from this paragraph on to the one of `place`. A caret in
     /// between is at the change already and stays.
     look: Option<usize>,
@@ -469,6 +471,7 @@ impl Trace {
                     Affinity::Downstream
                 },
             },
+            from: None,
             look: None,
             longer: 0,
         }
@@ -952,6 +955,18 @@ impl Open {
     /// Apply one edit and describe what it changed.
     fn change(&mut self, command: &Command) -> Result<Patch, WebErrorCode> {
         self.drop_draft();
+        if let Command::Over(selection, command) = command {
+            let (before, cell) = (
+                self.session.revision(),
+                match command.as_ref() {
+                    Command::Within(cell, _) => Some(*cell),
+                    _ => None,
+                },
+            );
+            let patch = self.change(command)?;
+            self.selected(before, cell, *selection);
+            return Ok(patch);
+        }
         if let Command::Within(cell, command) = command {
             return self.change_cell(*cell, command);
         }

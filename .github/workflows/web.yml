@@ -88,7 +88,7 @@ jobs:
             # sibling engine, a UI toolkit, a runtime or system fonts.
             FORBIDDEN=(slint loro yrs tokio rayon "rsa v0.")
             if [ "$engine" != nosos ] && [ "$engine" != jadawel ] && [ "$engine" != rosoom ] && [ "$engine" != shara2e7 ]; then
-              FORBIDDEN+=(nosos-text)
+              FORBIDDEN+=(nosos-text unicode-segmentation)
             fi
             if [ "$engine" != nosos ]; then
               FORBIDDEN+=(nosos-core nosos-render)
