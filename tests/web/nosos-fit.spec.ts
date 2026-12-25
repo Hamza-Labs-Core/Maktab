@@ -771,8 +771,11 @@ for (const engine of [chromium, firefox, webkit]) {
     await still(page);
     assert.equal(await block(page), 1);
     // At the end of the last line. The browser makes no press of the mouse of these fingers.
-    const box = await caretBox(page);
-    const [x, y] = [Math.round(box.x + 40), Math.round(box.y + box.height / 2)];
+    const behind = async () => {
+      const box = await caretBox(page);
+      return [Math.round(box.x + 40), Math.round(box.y + box.height / 2)] as const;
+    };
+    let [x, y] = await behind();
     const slowTap = () => finger(["down", 7, x, y], ["up", 7, x, y]);
     await key(page, "ArrowUp");
     await still(page);
@@ -793,10 +796,17 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual([...xml.matchAll(/<w:r\b(?:(?!<\/w:r>)[^])*?<\/w:r>/g)].map(([run]) => run)
       .filter(run => /<w:b(?: w:val="(?:1|true)")?\/>/.test(run)).map(run => /<w:t\b[^>]*>([^<]*)/.exec(run)?.[1]), ["x"], xml);
 
+    // The first saved copy put a button above the page, so the lines are further down now.
+    await page.locator("#retryDownload").waitFor();
+    await key(page, "End");
+    await still(page);
+    assert.equal(await block(page), 1);
+    [x, y] = await behind();
     // A word whose worker broke is kept beside the document.
     await key(page, "ArrowUp");
     await key(page, "Home");
     await still(page);
+    const line = await caretBox(page);
     await holdWorker(page);
     await drive(page, [{ kind: "start" }, { kind: "input", value: "keptFirst words", composing: true }]);
     await page.waitForTimeout(300);
@@ -808,13 +818,28 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#draftApply:not([disabled])").waitFor();
     await still(page);
     assert.equal(await block(page), 0);
+    const now = await caretBox(page);
+    assert.ok(Math.abs(now.x - line.x) < 1 && Math.abs(now.y - line.y) < 1,
+      `the page stays where it is when the kept word is shown: from ${line.x}, ${line.y} to ${now.x}, ${now.y}`);
     // The engine is held, so the tap surely is still looked up when the button is let go.
     const release = await holdWorker(page);
     await slowTap();
     await page.locator("#draftApply").click();
     assert.equal(await page.locator("#draftText").textContent(), "kept", "it is seen until it goes in");
     await release();
-    await nodeIs(page, 1, "Last wordsxkept");
+    await nodeIs(page, 1, "Last wordsxkept").catch(async error => {
+      const state = await page.evaluate(() => {
+        const caret = document.querySelector("#caretOverlay") as HTMLTextAreaElement;
+        const { x, y } = document.querySelector("#docCaret")!.getBoundingClientRect();
+        return {
+          lines: [0, 1].map(index => document.querySelector("#engine-node-" + index)?.textContent),
+          block: caret.getAttribute("data-block"), at: caret.selectionStart, busy: caret.getAttribute("aria-busy"), drawn: [x, y],
+          kept: document.querySelector("#draftReview:not([hidden]) #draftText")?.textContent ?? "not shown any more",
+          insert: document.querySelector("#draftApply")?.hasAttribute("disabled") ? "disabled" : "enabled",
+        };
+      });
+      throw new Error(`the kept word is not where was tapped, at ${x}, ${y}: ${JSON.stringify(state)}`, { cause: error });
+    });
     await nodeIs(page, 0, "First words");
     await page.locator("#draftReview").waitFor({ state: "hidden" });
   });
