@@ -1200,6 +1200,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await openText(page);
     await text.fill(["refused words", ...Array.from({ length: 600 }, (_, i) => "line " + i)].join("\n"));
     await slides.nth(2).locator(".slide-select-btn").click();
+    // However long that took, the page has not given up the worker.
+    assert.ok(await page.evaluate(() => (window as unknown as { __limits: number }).__limits) > 0, "the time limit is held too");
     await release();
     const seen = () => page.evaluate(() => ({
       asked: (window as unknown as { __asked: number }).__asked,
