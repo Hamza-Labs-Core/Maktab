@@ -315,7 +315,13 @@ for (const engine of [chromium, firefox, webkit]) {
       await over("Control+x", [texts[0], "", texts[3]]);
 
       // Twice a word, three times the paragraph, Ctrl+A everything.
-      const inWord = (rtl ? canvas.x + canvas.width - 96 - 12 : canvas.x + 96 + 12);
+      // Just inside the first letter: how wide the margin is, is for the file to say. The
+      // press was once counted from a margin of an inch, and met the number after a word as
+      // short as the Arabic one.
+      await press(page, startSide, lines[1]);
+      await still(page);
+      assert.deepEqual(await selection(page), [0, 0]);
+      const inWord = (await caretBox(page)).x + (rtl ? -5 : 5);
       await press(page, inWord, lines[1], { clickCount: 2 });
       await still(page);
       assert.equal(texts[1].slice(...(await selection(page) as [number, number])).trim(), word);
@@ -726,6 +732,14 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(saved.match(/<w:ilvl w:val="0"\/>/g)?.length, 1);
     });
 
+    test(`${name} ${lang} a document that starts with a table is reached by keyboard too`, async t => {
+      const { page } = await start(t, engine, table([[["A1", false], ["B1", false]]]) + paragraph(word, rtl), lang);
+      await overlay(page).focus();
+      await at(page, 1, word);
+      await page.keyboard.type("x");
+      await nodeIs(page, 1, "x" + word);
+    });
+
     test(`${name} ${lang} a text of many pages is pasted whole, as one step`, async t => {
       const { page } = await start(t, engine, paragraph(word, rtl) + paragraph("After", rtl), lang);
       // More than the engine takes at once, twice over: about 300,000 bytes.
@@ -747,9 +761,19 @@ for (const engine of [chromium, firefox, webkit]) {
       }, "\n" + lines.join("\n") + "\n" + word);
       // What is typed right behind it goes in after its last letter.
       await page.keyboard.type("x");
-      await at(page, 6, word + "x");
+      await at(page, 6, word + "x").catch(async error => {
+        // Whether the letter is gone, or waits because the worker was started again.
+        const state = await page.evaluate(() => {
+          const area = document.querySelector("#caretOverlay") as HTMLTextAreaElement;
+          return { panel: { ...(document.querySelector("#enginePanel") as HTMLElement).dataset },
+            caret: { ...area.dataset }, value: area.value.slice(-40),
+            draft: document.querySelector("#draftReview")?.textContent?.slice(0, 80) };
+        });
+        throw Error(`${error.message}\n${JSON.stringify(state)}`);
+      });
       await still(page);
-      assert.equal(await page.locator("#draftReview button").count(), 0, "nothing was left out");
+      // Its two buttons are always in the page. What is left out makes it visible.
+      assert.equal(await page.locator("#draftReview").isVisible(), false, "nothing was left out");
       const saved = documentXml((await save(page)).bytes);
       assert.equal(textOf(saved), word + lines.join("") + word + "x" + "After");
       await key(page, "Control+z");
@@ -907,14 +931,43 @@ for (const engine of [chromium, firefox, webkit]) {
       await still(page);
       await page.evaluate(() => {
         const panel = document.querySelector("#enginePanel")!;
-        const state = { down: 0, times: [] as number[] };
+        type Step = "sent" | "edited" | "asked" | "placed" | "arrived" | "shown";
+        const state = { down: 0, times: [] as number[], steps: {} as Partial<Record<Step, number[]>> };
         (window as unknown as { latency: typeof state }).latency = state;
+        // Where the time goes, from the messages to the engine and back: the byte behind
+        // their envelope says what they are (frame.rs). Only the first of each counts.
+        // The time of the key is kept apart: `down` is over once the page is drawn.
+        let seen = new Set<Step>();
+        let pressed = 0;
+        const step = (name: Step, when: number) => {
+          if (!pressed || seen.has(name)) return;
+          seen.add(name);
+          (state.steps[name] ??= []).push(when - pressed);
+        };
+        const kind = (message: { header: ArrayBuffer }) => new Uint8Array(message.header)[34];
+        const heard = new WeakSet<Worker>();
+        const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+        Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+          if (!heard.has(this)) {
+            heard.add(this);
+            // After the page's own listener, so the picture is on the page by then.
+            this.addEventListener("message", ev => {
+              const name = ({ 5: "edited", 15: "placed", 6: "arrived" } as const)[kind(ev.data)];
+              if (name) step(name, ev.timeStamp);
+              if (name === "arrived") step("shown", performance.now());
+            });
+          }
+          const name = ({ 5: "sent", 6: "asked" } as const)[kind(args[0] as { header: ArrayBuffer })];
+          if (name) step(name, performance.now());
+          return post.apply(this, args);
+        } as typeof Worker.prototype.postMessage;
         // The number of pages drawn so far. It is written again whenever anything about the
         // engine changes, also when the letter is only sent: only a higher one is a page.
         const drawn = () => Number(panel.getAttribute("data-engine-frames"));
         let before = drawn();
         document.addEventListener("keydown", () => {
-          state.down = performance.now();
+          state.down = pressed = performance.now();
+          seen = new Set();
           before = drawn();
         }, true);
         new MutationObserver(() => {
@@ -932,7 +985,12 @@ for (const engine of [chromium, firefox, webkit]) {
       const times = await page.evaluate(() =>
         (window as unknown as { latency: { times: number[] } }).latency.times.slice().sort((a, b) => a - b));
       t.diagnostic(`${name}, ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms`);
-      console.log(`latency ${name} ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms`);
+      // Half of the letters got this far in this time after the key.
+      const steps = await page.evaluate(() =>
+        Object.entries((window as unknown as { latency: { steps: Record<string, number[]> } }).latency.steps)
+          .map(([step, all]) => [step, all.sort((a, b) => a - b)[all.length >> 1]] as const)
+          .sort((a, b) => a[1] - b[1]).map(([step, ms]) => `${step} ${ms.toFixed(0)}`).join(", "));
+      console.log(`latency ${name} ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms (${steps})`);
       // What is felt as late. The two slowest letters may have met a busy computer.
       assert.ok(times[10] <= 100, `${kind}, half of the letters: ${times.map(Math.round).join(", ")}`);
       assert.ok(times[17] <= 250, `${kind}, all but two letters: ${times.map(Math.round).join(", ")}`);
@@ -972,7 +1030,8 @@ for (const engine of [chromium, firefox, webkit]) {
       document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll") === "0");
 
     // A tap puts the caret in the line, and the end of the line is brought into view.
-    await page.touchscreen.tap(150, canvas.y + 104);
+    // The margin of a file that names none is 72 pixels, and the first line is right under it.
+    await page.touchscreen.tap(150, canvas.y + 72 + 8);
     await at(page, 0, text);
     await key(page, "End");
     await still(page);
@@ -989,7 +1048,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await scroll(), 0);
   });
 
-  // A form feed is nothing the engine writes. In a note the page's own text field has it.
+  // The engine of a plain note takes any text, a form feed too, up to the size of a file.
+  // So the refusal is said here in its place.
   test(`${name} what the engine refuses of a plain note is not said to be left out`, async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
@@ -1004,7 +1064,17 @@ for (const engine of [chromium, firefox, webkit]) {
     await engineIs(true);
     const asks = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
     assert.equal(await asks(), false);
-    const text = "one\ftwo";
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        const asked = new Uint8Array((args[0] as { header: ArrayBuffer }).header);
+        // An edit is 5. The answer has the same envelope, then: failed, a conflict, for good.
+        if (asked[34] !== 5) return post.apply(this, args);
+        const header = new Uint8Array([...asked.slice(0, 34), 10, 8, 0]).buffer;
+        setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { header } })));
+      } as typeof Worker.prototype.postMessage;
+    });
+    const text = "one two";
     await note.fill(text);
     // The engine has refused it.
     await engineIs(false);

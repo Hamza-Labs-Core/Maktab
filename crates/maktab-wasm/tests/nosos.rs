@@ -2771,6 +2771,19 @@ fn a_question_about_a_place_that_is_gone_is_refused() {
         .is_err());
     }
     assert_eq!(page.at.trail, Trail::default());
+
+    // A table is there and has no paragraph of its own: the shell goes on behind it.
+    let (mut adapter, fonts) = opened(&docx(&[table(), paragraph("After", false)].concat()));
+    let mut show = |block| {
+        let start = Selection {
+            anchor: at(block, 0),
+            focus: at(block, 0),
+        };
+        ask(&mut adapter, &fonts, None, CaretAsk::Show(start)).map(|view| view.caret.text)
+    };
+    assert_eq!(show(0), Err(WebErrorCode::Unsupported));
+    assert_eq!(show(1), Ok("After".to_owned()));
+    assert_eq!(show(2), Err(WebErrorCode::Conflict));
 }
 /// The main part of a saved file.
 fn main_xml(bytes: &[u8]) -> String {
@@ -3703,10 +3716,11 @@ fn a_long_text_goes_in_part_by_part_as_one_step() {
     page.apply(undo.clone()).unwrap();
     assert_eq!(page.adapter.fingerprint(), clean);
 
-    let mut page = Page::new(&[table(), paragraph("After", false)].concat());
+    // The caret starts in the first paragraph: a table there has none of its own.
+    let mut page = Page::new(&[paragraph("Before", false), table()].concat());
     let clean = page.adapter.fingerprint();
     let cell = CellAt {
-        block: 0,
+        block: 1,
         row: 1,
         col: 0,
     };

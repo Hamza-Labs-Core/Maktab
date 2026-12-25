@@ -116,8 +116,8 @@ fn word_goes_on(text: &str, at: usize) -> bool {
     let back = text[..at].graphemes(true).rev().filter_map(first);
     let mut back = back.filter(seen);
     if text[at..].starts_with(unseen) {
-        // It belongs to what it follows.
-        return back.next().is_some_and(|c| c == '_' || c.is_alphanumeric());
+        // It belongs to what it follows, whatever that is.
+        return at > 0;
     }
     let mut on = text[at..].graphemes(true).filter_map(first).filter(seen);
     match (back.next(), on.next()) {

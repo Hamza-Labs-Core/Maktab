@@ -1047,10 +1047,15 @@ impl Open {
         self.fit(Place::new(cell, point))
     }
 
-    /// The nearest place in the paragraph of `place` where a caret can be.
+    /// The nearest place in the paragraph of `place` where a caret can be. A table or a page
+    /// break has none, which is told apart from a block that is not there: who looks for the
+    /// first paragraph goes on behind it.
     pub(super) fn fit(&self, mut place: Place) -> Result<Place, WebErrorCode> {
-        let paragraph =
-            paragraph_at(self.doc(), place.block, place.cell).ok_or(WebErrorCode::Conflict)?;
+        let paragraph = paragraph_at(self.doc(), place.block, place.cell);
+        let paragraph = paragraph.ok_or(match self.doc().blocks.get(place.block) {
+            Some(_) if place.cell.is_none() => WebErrorCode::Unsupported,
+            _ => WebErrorCode::Conflict,
+        })?;
         let text = paragraph_text(paragraph);
         let byte = place.byte.min(text.len());
         let byte = nosos_text::clamp_grapheme_boundary(&text, byte);

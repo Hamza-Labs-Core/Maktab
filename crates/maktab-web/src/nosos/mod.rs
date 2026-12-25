@@ -1196,7 +1196,7 @@ mod wired {
                         surface.blocks,
                     ),
                 },
-                None => s.rich_surface_label,
+                None => s.rich_surface_label.clone(),
             };
             el.set_class_name(if composing {
                 "caret-overlay composing"
