@@ -904,6 +904,36 @@ fn text_typed_in_a_diagram_outlives_its_worker() {
     });
 }
 
+/// A text the document refused stays open while its shape is moved. Its field follows.
+#[test]
+fn an_open_text_is_told_where_its_moved_shape_is() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures/ports.drawio");
+    let source = DocSource::Bytes {
+        format: LocalFormat::Drawio,
+        bytes: std::fs::read(path).expect("the fixture").into(),
+    };
+    let mut shell =
+        Shell::<RosoomSession, _>::open(WebEngine::Rosoom, RosoomEditorState::default(), source);
+    let page = shell.editor.active_page_summary().expect("the page");
+    let target = SceneTarget::Node {
+        page: page.index,
+        node: page.nodes[0].id,
+    };
+    shell.editor.select(Some(target));
+    shell.enter_text();
+    let place = |shell: &Shell<RosoomSession, RosoomEditorState>| {
+        let style = shell.editor.label.style.expect("the style of the text");
+        (style.bounds.x(), style.bounds.y())
+    };
+    let (x, y) = place(&shell);
+    shell.edit(SceneOp::Move {
+        target,
+        delta: SceneDelta::new(40.0, 30.0).unwrap(),
+    });
+    assert_eq!(place(&shell), (x + 40.0, y + 30.0));
+}
+
 /// The log joins the edits of a visit. A worker that is given the joined edit ends in the
 /// same state as the one that saw every letter, and Undo and Redo do the same there.
 #[test]
