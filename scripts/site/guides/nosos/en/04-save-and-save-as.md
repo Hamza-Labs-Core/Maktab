@@ -44,7 +44,11 @@ When you click **Close** with unsaved changes, Nosos asks whether to save them, 
 
 ## Your work if Nosos closes unexpectedly
 
-While a document has unsaved changes, Nosos keeps a copy of it in its own folder, every 10 seconds. The next time Nosos opens that document, or starts with no document, a box says **Unsaved work was found**, with the name of the file and how long ago the copy was made.
+While a document has unsaved changes, Nosos keeps a copy of it in its own folder, every 10 seconds. The next time Nosos opens that document, or starts with no document, a box says **Unsaved work was found**, with the name of the file, its folder and how long ago the copy was made.
+
+Nosos also makes the copy at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. On a Mac, **Quit** from the Dock asks about unsaved changes, as **Close** does.
+
+On Linux this depends on the desktop. Some close apps at sign-out without telling them first. Then the changes of the last 10 seconds can be missing.
 
 - **Restore** brings the work back. It is not saved until you save it.
 - **Delete the copy** throws the work away.

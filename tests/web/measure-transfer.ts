@@ -100,9 +100,10 @@ export function gzipSizeOfFile(filePath: string): number {
 export function stagedLauncher(dir: string): TransferAsset[] {
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
   const expected = new Set(["style.css", "maktab-web.js", "launcher.js", "maktab-web_bg.wasm",
-    "ui-ar-en.woff2"]);
+    "ui-ar-en.woff2", "icon.svg"]);
   const results: TransferAsset[] = [
-    { path: "/", encodedBytes: gzipSizeOfFile(join(dir, "index.html")), kind: "launcher" },
+    // The page is sent with no-transform, so nothing compresses it on the way.
+    { path: "/", encodedBytes: readFileSync(join(dir, "index.html")).length, kind: "launcher" },
     { path: "/manifest.json", encodedBytes: gzipSizeOfFile(join(dir, "manifest.json")), kind: "launcher" },
   ];
   for (const path of manifest.launcher) {

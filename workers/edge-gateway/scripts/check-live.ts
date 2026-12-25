@@ -10,13 +10,21 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CANONICAL_HOST, STRICT_CSP, type ReleaseManifest } from "../src/shell.ts";
+import { CANONICAL_HOST, PAGE_CACHE_CONTROL, STRICT_CSP, type ReleaseManifest } from "../src/shell.ts";
 
 export const WEBSITE_URL = "https://maktab.hamzalabs.dev/";
 export type Get = (url: string) => Promise<Response>;
 
 const sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
-const getLive: Get = url => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
+// Ask the way a browser does: Cloudflare adds scripts only to pages it sends to browsers.
+export const BROWSER_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9",
+};
+const getLive: Get = url => fetch(url, {
+  headers: BROWSER_HEADERS, redirect: "manual", signal: AbortSignal.timeout(30_000),
+});
 
 /** Everything wrong with the published preview; empty when it serves the staged files. */
 export async function checkShell(dir: string, get: Get = getLive): Promise<string[]> {
@@ -30,11 +38,19 @@ export async function checkShell(dir: string, get: Get = getLive): Promise<strin
       const response = await get(`https://${CANONICAL_HOST}${path}`);
       const body = new Uint8Array(await response.arrayBuffer());
       expect("status", response.status, 200);
+      // The hash below covers any change to the page. This shows what was added, such as a script.
+      if (path === "/") {
+        const staged = new Set(readFileSync(join(dir, "index.html"), "utf8").split("\n"));
+        for (const line of new TextDecoder().decode(body).split("\n")) {
+          if (!staged.has(line)) problems.push(`/: not in the staged page: ${line.slice(0, 300)}`);
+        }
+      }
       // The page and the manifest have no hash in the manifest: compare the staged files.
       expect("SHA-256", sha(body), entry.sha256 ?? sha(readFileSync(join(dir, path === "/" ? "index.html" : path))));
       for (const [name, wanted] of [
         ["content-type", entry.contentType],
-        ["cache-control", entry.immutable ? "public, max-age=31536000, immutable" : "no-cache"],
+        ["cache-control", path === "/" ? PAGE_CACHE_CONTROL
+          : entry.immutable ? "public, max-age=31536000, immutable" : "no-cache"],
         ["content-security-policy", STRICT_CSP],
         ["referrer-policy", "no-referrer"],
         ["x-content-type-options", "nosniff"],

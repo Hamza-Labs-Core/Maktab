@@ -19,6 +19,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+H</kbd> | Find and replace |
 | <kbd>Ctrl+Shift+L</kbd> | Sort and filter |
 | <kbd>Alt+F1</kbd> | Insert chart |
+| <kbd>Alt+=</kbd> (<kbd>Option+=</kbd> on a Mac) | AutoSum |
+| <kbd>Shift+F3</kbd> | Insert function, when the find box is closed |
 | <kbd>Ctrl+T</kbd> or <kbd>Ctrl+L</kbd> | Format as table, or change the table |
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
@@ -68,9 +70,27 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+0</kbd> | Hide columns |
 | Menu key or <kbd>Shift+F10</kbd> | Open the menu of the selected columns or rows |
 | <kbd>F2</kbd> | Edit the cell |
+| <kbd>Alt+↓</kbd> (<kbd>Option+↓</kbd> on a Mac) | Open the list of the cell, if it has one |
 | Any character | Start typing in the cell |
 | <kbd>Esc</kbd> | Cancel what you typed, or cancel a cut |
 | <kbd>Ctrl</kbd> + mouse wheel | Zoom in or out |
+
+## When a chart is selected
+
+| Keys | What it does |
+| --- | --- |
+| Arrow keys | Move the chart |
+| <kbd>Shift</kbd> + arrow keys | Make the chart larger or smaller |
+| <kbd>Ctrl</kbd> with these keys | Smaller steps |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Go to the next or the previous chart |
+| <kbd>Enter</kbd> or <kbd>F2</kbd> | Change the chart |
+| <kbd>Ctrl+C</kbd>, <kbd>Ctrl+X</kbd>, <kbd>Ctrl+V</kbd> | Copy, cut and paste the chart |
+| <kbd>Ctrl+D</kbd> | Make a copy beside it |
+| <kbd>Delete</kbd> or <kbd>Backspace</kbd> | Delete the chart |
+| <kbd>Ctrl+PageUp</kbd>, <kbd>Ctrl+PageDown</kbd> | Go to the previous or the next sheet |
+| <kbd>Esc</kbd> | Go back to the cells |
+
+Keys that change cells do nothing while a chart is selected.
 
 ## While you edit a cell
 
@@ -83,6 +103,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Shift</kbd> with an arrow, after you pick a cell | Pick more cells |
 | <kbd>Ctrl</kbd> with an arrow, while you pick cells | Go to the edge of the filled cells |
 | <kbd>Ctrl+Page Up</kbd>, <kbd>Ctrl+Page Down</kbd> in a formula | Pick cells on the sheet before or after |
+| <kbd>Tab</kbd>, when there is a list at the formula | Take the first one, or the one you chose |
+| <kbd>↑</kbd>, <kbd>↓</kbd>, when there is a list at the formula | Choose from the list. <kbd>Enter</kbd> takes it |
 | <kbd>F2</kbd> | Switch the arrow keys between the cells and the text |
 
 When the arrow keys move through the text, which the status bar shows as **Edit**:
@@ -106,14 +128,25 @@ When the arrow keys move through the text, which the status bar shows as **Edit*
 | <kbd>Esc</kbd> | Close the find box |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Move between the box and its buttons |
 
+## In the list of a cell
+
+| Keys | What it does |
+| --- | --- |
+| Any character | Look for an item |
+| <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>PageUp</kbd>, <kbd>PageDown</kbd> | Move through the items |
+| <kbd>Enter</kbd> or <kbd>Tab</kbd> | Put the item in the cell |
+| <kbd>Esc</kbd> or <kbd>Alt+↑</kbd> | Close the list |
+
 ## In the sort and filter dialog
 
 | Keys | What it does |
 | --- | --- |
-| Arrow keys | Move through the values |
+| <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>PageUp</kbd>, <kbd>PageDown</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> | Move through a list |
+| <kbd>→</kbd>, <kbd>←</kbd> | Open or close a year or a month |
 | <kbd>Space</kbd> | Tick or untick a value |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Move between the list, the fields and the buttons |
 | <kbd>Enter</kbd> | Apply |
-| <kbd>Esc</kbd> | Cancel |
+| <kbd>Esc</kbd> | Close the list of conditions, or cancel |
 
 ## In a dialog
 

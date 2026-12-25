@@ -139,6 +139,13 @@ for (const engine of [chromium, firefox, webkit]) {
     for (const suffix of ["/", ".js", ".css", ".wasm", ".woff2", "manifest.json"]) {
       assert.ok(transfers.some(x => x.path.endsWith(suffix)), suffix);
     }
+    // The tab icon loads as an image under the page's own security policy.
+    assert.ok(await page.evaluate(async () => {
+      const icon = new Image();
+      icon.src = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href;
+      await icon.decode();
+      return icon.naturalWidth > 0;
+    }));
     assert.ok(await page.locator("#btnSaveTop").isDisabled());
     for (const role of ["banner", "main", "toolbar", "complementary", "status"] as const) {
       assert.ok(await page.getByRole(role, { name: /.+/ }).first().isVisible(), role);

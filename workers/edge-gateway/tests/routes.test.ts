@@ -302,7 +302,7 @@ describe("S03-01 Wrangler deployment inventory & KSA residency guardrails", () =
     assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
     assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
     assert.equal(res.headers.get("X-Robots-Tag"), "noindex");
-    assert.equal(res.headers.get("Cache-Control"), "no-cache");
+    assert.equal(res.headers.get("Cache-Control"), "public, no-cache, no-transform");
 
     // Share, sign, auth, and internal endpoints are rejected with zero reflection.
     for (const bad of [

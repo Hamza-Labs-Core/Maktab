@@ -4,6 +4,14 @@
 
 Click a preset in the library pane: **Rounded**, **Decision**, **Ellipse**, **Rectangle**, **Cylinder**, **Slanted** or **Text**. **Link** starts the connect tool. The shape appears on the page and is selected.
 
+To choose the place yourself, drag the preset onto the canvas:
+
+- The shape shows where it will land, with the guides you see when you move a shape. A lane that will take it is marked.
+- Let go to add it, then type to write its label. <kbd>Ctrl+Z</kbd> takes the shape away again.
+- To cancel, press <kbd>Esc</kbd> or let go outside the canvas.
+
+Shapes under **All shapes** and icons under **Cloud** can be dragged the same way.
+
 You can also use the toolbar: **Shape** adds a rounded rectangle, and **Decision** adds a diamond.
 
 For more shapes, see [Shape library, cloud icons and templates](06-shapes-cloud-and-templates.md).

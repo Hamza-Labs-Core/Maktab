@@ -12,3 +12,6 @@ node_modules/
 dist/
 __pycache__/
 shots/
+# Written by scripts/site/publish.py. Only the live sites have it.
+/website/state.json
+/sites/**/state.json

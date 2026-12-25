@@ -201,6 +201,11 @@ def check_static(slug: str, folder: Path) -> None:
             if target.fragment and found.suffix == ".html":
                 assert unquote(target.fragment) in read(found).ids, f"dead anchor: {where}"
 
+    for (app, name), places in guides.MOVED.items():
+        if app == slug:
+            known = [i for route in routes.values() for i in read(find_file(folder, route + name)).ids]
+            assert set(places) <= set(known), (slug, name, "an old address leads nowhere")
+
     for name in names:
         built = {}
         for lang, route in routes.items():

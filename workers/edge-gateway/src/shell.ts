@@ -66,6 +66,13 @@ export const STRICT_CSP = [
   "form-action 'none'",
 ].join("; ");
 
+/**
+ * The page is checked again on every visit, and nothing on the way may change it. Without
+ * `public` and `no-transform`, Cloudflare adds its Web Analytics script for real browsers:
+ * https://developers.cloudflare.com/web-analytics/get-started/
+ */
+export const PAGE_CACHE_CONTROL = "public, no-cache, no-transform";
+
 export const DEFAULT_MANIFEST: ReleaseManifest = release;
 const HASHED_ASSET = /^\/assets\/[a-z0-9_-]+\.([0-9a-f]{12})\.[a-z0-9]+$/;
 
@@ -229,7 +236,9 @@ export async function handleRequest(request: Request, env: EdgeEnv): Promise<Res
   outHeaders.set("Content-Type", entry.contentType);
   outHeaders.set(
     "Cache-Control",
-    entry.immutable && HASHED_ASSET.test(pathname) ? "public, max-age=31536000, immutable" : "no-cache",
+    pathname === "/"
+      ? PAGE_CACHE_CONTROL
+      : entry.immutable && HASHED_ASSET.test(pathname) ? "public, max-age=31536000, immutable" : "no-cache",
   );
   for (const preserved of ["etag", "content-encoding", "vary", "last-modified"]) {
     const val = assetResponse.headers.get(preserved);
