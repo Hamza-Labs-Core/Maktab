@@ -3271,7 +3271,8 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
 ///
 /// Only in a picture made of pixels a few may be one level of 255 aside. The engine works out
 /// their colors from where they are on the canvas, which is another one for each area, with
-/// numbers of 24 bits. Its own test, `every_paint_goes_on_in_the_next_picture`, allows as much.
+/// numbers of 24 bits. Gradients and hatches are rounded in the same way; there are none here.
+/// Its own test, `every_paint_goes_on_in_the_next_picture`, allows as much for all of them.
 #[test]
 fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
     const VIEW: Viewport = Viewport {

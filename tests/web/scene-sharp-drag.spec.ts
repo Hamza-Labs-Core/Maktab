@@ -16,9 +16,13 @@ import { openText } from "./scene-kit.ts";
 
 const SHARP = "#engineSharp:not([hidden])";
 
+/** When a changed part of the picture was asked for, when the worker answered, and when all of
+ * it was on the canvas. 0: not yet. */
+type Step = { asked: number; answered: number; drawn: number };
 type Watch = {
-  /** When a changed part of the picture was asked for, and when one was drawn. */
-  asked: number[]; drawn: number[];
+  steps: Step[];
+  /** When something was drawn in the sharp picture last. */
+  last: number;
   /** How often the usual picture was drawn, and the sharp one was gone. */
   usual: number; gone: number;
 };
@@ -26,28 +30,36 @@ type Watched = { sharpWatch: Watch };
 
 const watch = (page: Page) => page.evaluate(() => {
   const all = window as unknown as Watched;
-  all.sharpWatch = { asked: [], drawn: [], usual: 0, gone: 0 };
+  all.sharpWatch = { steps: [], last: 0, usual: 0, gone: 0 };
+  const heard = new WeakSet<Worker>();
   const post = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+    if (!heard.has(this)) {
+      heard.add(this);
+      // Before the page itself hears of it.
+      this.addEventListener("message", () => {
+        const step = all.sharpWatch.steps.at(-1);
+        if (step && !step.drawn) step.answered = performance.now();
+      }, { capture: true });
+    }
     // As in `holdWorker`: 40 and 13 asks for what changed in a sharp picture.
     const [asked, scene] = new Uint8Array((args[0] as { header?: ArrayBuffer }).header ?? []).subarray(34);
-    if (asked === 40 && scene === 13) all.sharpWatch.asked.push(performance.now());
+    if (asked === 40 && scene === 13) all.sharpWatch.steps.push({ asked: performance.now(), answered: 0, drawn: 0 });
     (post as (...a: unknown[]) => void).apply(this, args);
   } as typeof post;
-  let isNoted = false;
   for (const way of ["drawImage", "putImageData"] as const) {
     const draw = CanvasRenderingContext2D.prototype[way] as unknown as (...a: unknown[]) => void;
     Object.assign(CanvasRenderingContext2D.prototype, {
       [way](this: CanvasRenderingContext2D, ...args: unknown[]) {
         draw.apply(this, args);
-        if (this.canvas.id === "engineCanvas") all.sharpWatch.usual += 1;
-        if (this.canvas.id !== "engineSharp" || isNoted) return;
-        // All areas of one answer are one picture.
-        isNoted = true;
-        queueMicrotask(() => {
-          isNoted = false;
-          all.sharpWatch.drawn.push(performance.now());
-        });
+        const seen = all.sharpWatch;
+        if (this.canvas.id === "engineCanvas") seen.usual += 1;
+        if (this.canvas.id !== "engineSharp") return;
+        // Noted here and not later: the next question is posted right after it. An answer can
+        // have more than one area, and the last of them counts.
+        seen.last = performance.now();
+        const step = seen.steps.at(-1);
+        if (step) step.drawn = seen.last;
       },
     });
   }
@@ -57,17 +69,17 @@ const watch = (page: Page) => page.evaluate(() => {
 });
 
 const startAgain = (page: Page) => page.evaluate(() => {
-  (window as unknown as Watched).sharpWatch = { asked: [], drawn: [], usual: 0, gone: 0 };
+  (window as unknown as Watched).sharpWatch = { steps: [], last: 0, usual: 0, gone: 0 };
 });
 
 const watched = (page: Page) => page.evaluate(() => (window as unknown as Watched).sharpWatch);
 
 /** Nothing has been asked for or drawn for a while. */
 const isStill = (page: Page) => page.waitForFunction(() => {
-  const { asked, drawn } = (window as unknown as Watched).sharpWatch;
-  const [ask, draw] = [asked.at(-1) ?? 0, drawn.at(-1) ?? 0];
+  const { steps, last } = (window as unknown as Watched).sharpWatch;
+  const step = steps.at(-1);
   // Without a change there is an answer, but nothing is drawn.
-  return performance.now() - Math.max(ask, draw) > (draw >= ask ? 300 : 2_000);
+  return performance.now() - Math.max(step?.asked ?? 0, last) > (step && !step.drawn ? 2_000 : 300);
 });
 
 /** The sharp picture on screen: the same one has the same name. */
@@ -94,32 +106,138 @@ async function drawAnew(page: Page) {
   await page.locator(SHARP).waitFor({ state: "attached" });
 }
 
-/** What the screen shows around a place, without the handles. */
-async function screen(page: Page, [x, y]: [number, number]): Promise<Buffer> {
-  const clip = await page.evaluate(([x, y]) => {
-    const { left, top, right, bottom } = document.querySelector("#engineSharp")!.getBoundingClientRect();
+type Place = { x: number; y: number; width: number; height: number };
+type Shot = {
+  png: Buffer; clip: Place;
+  /** Everything but the canvases that is seen there, and where. */
+  things: Record<string, string>;
+};
+
+/** What lies over a diagram and is not a part of it: the frame and the handles of what is
+ * selected, the frame while something is dragged, and the names of the handles. */
+const MARKS = [".scene-selection-overlay", ".scene-line", ".scene-drag-ghost", ".tip"];
+
+/** What the screen shows around a place, without the `MARKS` or with them. */
+async function screen(page: Page, [x, y]: [number, number], marks: "without marks" | "with marks"): Promise<Shot> {
+  // The page allows no style of others (`style-src 'self'`), so the `style` of a screenshot
+  // is not one either. A sheet that a script makes is.
+  const left = await page.evaluate(([names, hide]) => {
+    if (!hide) return [];
+    const sheet = new CSSStyleSheet();
+    // A name that is open would stay for a while, and only then go.
+    sheet.replaceSync(`#pdfViewport :is(${names}), #pdfViewport :is(${names}) * { opacity: 0 !important; transition: none !important; }`);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    return [...document.querySelectorAll(`#pdfViewport :is(${names})`)]
+      .filter(el => getComputedStyle(el).opacity !== "0").map(el => el.id || el.className);
+  }, [MARKS.join(), marks === "without marks"] as const);
+  assert.deepEqual(left, [], "they are not seen");
+  const { clip, things } = await page.evaluate(([x, y]) => {
+    const canvas = document.querySelector("#engineSharp")!;
+    const { left, top, right, bottom } = canvas.getBoundingClientRect();
     const [width, height] = [600, 400];
     const within = (at: number, from: number, to: number) => Math.round(Math.max(from, Math.min(at, to)));
-    return { x: within(x! - width / 2, left, right - width), y: within(y! - height / 2, top, bottom - height), width, height };
+    const clip = { x: within(x! - width / 2, left, right - width), y: within(y! - height / 2, top, bottom - height), width, height };
+    const things: Record<string, string> = {};
+    const times: Record<string, number> = {};
+    for (const el of document.querySelectorAll("body *")) {
+      const at = el.getBoundingClientRect();
+      const isThere = at.width > 0 && at.height > 0 && at.left < clip.x + width && at.right > clip.x
+        && at.top < clip.y + height && at.bottom > clip.y;
+      if (!isThere || el.contains(canvas) || el instanceof HTMLCanvasElement) continue;
+      if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const own = el.getAttribute("data-line-part") ?? el.getAttribute("data-edge") ?? "";
+      const name = `${el.id || el.getAttribute("class") || el.tagName} ${own}`.trim();
+      const look = el.matches(":hover") ? ", under the pointer" : "";
+      times[name] = (times[name] ?? 0) + 1;
+      things[times[name] > 1 ? `${name} (${times[name]})` : name] =
+        [at.x, at.y, at.width, at.height].map(px => px.toFixed(2)).join(" ") + look;
+    }
+    return { clip, things };
   }, [x, y]);
-  return page.screenshot({
-    clip, scale: "device", style: "#pdfViewport :not(canvas):not(:has(canvas)) { opacity: 0 !important; }",
-  });
+  const png = await page.screenshot({ clip, scale: "device" });
+  if (marks === "without marks") {
+    await page.evaluate(() => { document.adoptedStyleSheets = document.adoptedStyleSheets.slice(0, -1); });
+  }
+  return { png, clip, things };
 }
 
-const middle = (times: number[]) => Math.round([...times].sort((a, b) => a - b)[Math.floor(times.length / 2)] ?? 0);
+/** How many pixels of two screenshots are not the same, by how much, where, and what is there.
+ * Nothing if all of them are. With `shows`, that part of both of them can be looked at. */
+async function apart(page: Page, before: Shot, after: Shot, shows?: (picture: string) => void): Promise<string> {
+  assert.deepEqual(after.clip, before.clip, "it is the same place");
+  if (before.png.equals(after.png)) return "";
+  type Pixels = { copy: HTMLCanvasElement; w: number; h: number; data: Uint8ClampedArray };
+  const found = await page.evaluate(async ([one, two, x, y]) => {
+    const [a, b] = await Promise.all([one, two].map(async png => {
+      const bytes = Uint8Array.from(atob(png), letter => letter.charCodeAt(0));
+      const picture = await createImageBitmap(new Blob([bytes], { type: "image/png" }), { colorSpaceConversion: "none" });
+      const copy = document.createElement("canvas");
+      [copy.width, copy.height] = [picture.width, picture.height];
+      const context = copy.getContext("2d", { willReadFrequently: true })!;
+      context.drawImage(picture, 0, 0);
+      return { copy, w: copy.width, h: copy.height, data: context.getImageData(0, 0, copy.width, copy.height).data };
+    })) as [Pixels, Pixels];
+    let [count, most, worst] = [0, 0, 0];
+    const box = [a.w, a.h, -1, -1] as [number, number, number, number];
+    const [ones, others] = [a, b].map(({ data }) => new Uint32Array(data.buffer)) as [Uint32Array, Uint32Array];
+    for (let i = 0; i < a.data.length; i += 4) {
+      if (ones[i / 4] === others[i / 4]) continue;
+      const off = Math.max(...[0, 1, 2, 3].map(k => Math.abs(a.data[i + k]! - b.data[i + k]!)));
+      count += 1;
+      if (off > most) [most, worst] = [off, i];
+      const [column, row] = [(i / 4) % a.w, Math.floor(i / 4 / a.w)];
+      box.splice(0, 4, Math.min(box[0], column), Math.min(box[1], row), Math.max(box[2], column), Math.max(box[3], row));
+    }
+    const ratio = devicePixelRatio;
+    const [column, row] = [(worst / 4) % a.w, Math.floor(worst / 4 / a.w)];
+    const [left, top] = [x + column / ratio, y + row / ratio];
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineSharp")!;
+    const from = canvas.getBoundingClientRect();
+    const own = canvas.getContext("2d")!
+      .getImageData(Math.floor((left - from.left) * ratio + 0.01), Math.floor((top - from.top) * ratio + 0.01), 1, 1).data;
+    // Both, side by side, around the middle of what is not the same.
+    const [w, h] = [Math.min(160, a.w), Math.min(160, a.h)];
+    const start = (low: number, high: number, side: number, all: number) =>
+      Math.max(0, Math.min(Math.round((low + high - side) / 2), all - side));
+    const [cx, cy] = [start(box[0], box[2], w, a.w), start(box[1], box[3], h, a.h)];
+    const both = document.createElement("canvas");
+    [both.width, both.height] = [2 * w, h];
+    [a, b].forEach(({ copy }, i) => both.getContext("2d")!.drawImage(copy, cx, cy, w, h, i * w, 0, w, h));
+    return {
+      count, all: a.w * a.h, most, size: [a.w, a.h, b.w, b.h],
+      box: [x + box[0] / ratio, y + box[1] / ratio, x + (box[2] + 1) / ratio, y + (box[3] + 1) / ratio],
+      worst: [left, top], colors: [a, b].map(({ data }) => [...data.subarray(worst, worst + 4)].join(" ")), own: [...own].join(" "),
+      picture: both.toDataURL(),
+    };
+  }, [before.png.toString("base64"), after.png.toString("base64"), before.clip.x, before.clip.y] as [string, string, number, number]);
+  shows?.(found.picture);
+  const names = [...new Set([...Object.keys(before.things), ...Object.keys(after.things)])];
+  const other = names.filter(name => before.things[name] !== after.things[name])
+    .map(name => `${name}: ${before.things[name] ?? "not there"} -> ${after.things[name] ?? "not there"}`);
+  const at = (px: number[]) => px.map(px => px.toFixed(2)).join(" ");
+  return `${found.count} of ${found.all} pixels (${found.size.join(" ")}) are not the same, by ${found.most} of 255 at most. They are from ${at(found.box.slice(0, 2))} to ${at(found.box.slice(2))}, in CSS pixels. `
+    + `The one at ${at(found.worst)} was ${found.colors[0]} and is ${found.colors[1]}, and the canvas has ${found.own} there. `
+    + `What moved, came or went: ${other.join("; ") || "nothing"}. What else is there: ${names.filter(name => before.things[name] === after.things[name]).join(", ") || "nothing"}`;
+}
 
-/** How long each step took from the question to the picture. */
-function steps({ asked, drawn }: Watch): number[] {
-  return asked.flatMap((from, i) => {
-    const at = drawn.find(at => at >= from);
-    return at !== undefined && at <= (asked[i + 1] ?? Infinity) ? [at - from] : [];
-  });
+const middle = (times: number[]) => [...times].sort((a, b) => a - b)[Math.floor(times.length / 2)] ?? 0;
+
+/** What a drag feels like: how long each step took from the question to the picture, how much of
+ * that was the worker, and how many pictures there were in a second. */
+function speed({ steps }: Watch): string {
+  const drawn = steps.filter(step => step.drawn);
+  const whole = drawn.map(step => step.drawn - step.asked);
+  const worker = drawn.map(step => step.answered - step.asked);
+  const between = drawn.slice(1).map((step, i) => step.drawn - drawn[i]!.drawn);
+  const all = (times: number[]) => times.map(time => time.toFixed(0)).join(" ");
+  return `${drawn.length} pictures of ${steps.length} steps of a drag, each ${middle(whole).toFixed(0)} ms from the question to the picture, at most ${Math.max(0, ...whole).toFixed(0)} ms, ${whole.filter(time => time > 150).length} over 150 ms; `
+    + (between.length ? `${(1_000 / middle(between)).toFixed(1)} pictures in a second; ` : "")
+    + `${all(whole)}; of that the worker ${all(worker)}; between two pictures ${all(between)}`;
 }
 
 function staysSharp(seen: Watch, what: string) {
   assert.deepEqual([seen.gone, seen.usual], [0, 0], `${what}: how often the sharp picture was gone, and the usual one was drawn; ${JSON.stringify(seen)}`);
-  assert.ok(seen.drawn.length > 0, `${what}: it is seen`);
+  assert.ok(seen.last > 0, `${what}: it is seen`);
 }
 
 async function open(t: TestContext, engine: BrowserType, height: number, deviceScaleFactor: number) {
@@ -172,12 +290,12 @@ async function dragsStaySharp(page: Page, t: TestContext, what: string) {
     await holdAndMove(page, held, by, 30);
     const during = await picture(page);
     const seen = await watched(page);
-    const times = steps(seen);
-    t.diagnostic(`${name}: ${times.length} steps of a drag, each ${middle(times)} ms from the question to the picture, at most ${Math.round(Math.max(0, ...times))} ms; ${times.map(Math.round).join(" ")}`);
+    t.diagnostic(`${name}: ${speed(seen)}`);
     staysSharp(seen, name);
     assert.notEqual(during, rest, `${name}: it is seen while it is dragged`);
     assert.equal(await diagramRev(page), rev, `${name}: the document has nothing of it yet`);
-    const shot = await screen(page, pointer);
+    const shot = await screen(page, pointer, "without marks");
+    const marked = await screen(page, pointer, "with marks");
 
     await page.mouse.up();
     await page.keyboard.up("Alt");
@@ -186,7 +304,10 @@ async function dragsStaySharp(page: Page, t: TestContext, what: string) {
     staysSharp(await watched(page), name);
     await drawAnew(page);
     assert.equal(await picture(page), during, `${name}: all of it drawn anew is the same`);
-    assert.ok(shot.equals(await screen(page, pointer)), `${name}: the screen shows the same at rest`);
+    const other = await apart(page, shot, await screen(page, pointer, "without marks"), picture => t.diagnostic(`${name}: ${picture}`));
+    assert.equal(other, "", `${name}: the screen shows the same at rest`);
+    // The marks may change, as the pointer lets go of one. Said, not demanded.
+    t.diagnostic(`${name}, with its marks: ${await apart(page, marked, await screen(page, pointer, "with marks")) || "the same"}`);
 
     await page.locator("#rosoomUndo:enabled").click();
     await isDiagramRev(page, rev + 2);

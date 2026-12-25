@@ -3430,9 +3430,10 @@ fn a_change_that_hangs_in_a_sharp_picture_does_not_stop_the_editor() {
     rig.hold = false;
     let drawn = rig.drawn.len();
     let actions = rig.sup.timed_out(SESSION, generation, request);
-    rig.run(actions);
+    run_in_order(&mut rig, actions);
     assert_eq!(rig.sup.stage(), Stage::Ready);
     assert!(rig.sup.drafts().is_empty() && rig.sup.is_idle());
+    assert!(rig.rejected.is_empty(), "{:?}", rig.rejected);
     assert_eq!(rig.sup.rev(), 1);
     assert!(rig.drawn.len() > drawn && !rig.sup.usual_is_old());
     // The restart it has for something else is still there.
