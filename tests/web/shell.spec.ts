@@ -10,6 +10,7 @@ import {
 } from "./measure-transfer.ts";
 import { dropClasses, dropImports } from "../../scripts/web/drop-unused.mjs";
 import { shorten, sized, toLeb } from "../../scripts/web/shorten-imports.mjs";
+import { reorder, sortFunctions } from "../../scripts/web/sort-functions.mjs";
 import { crateOf, functionSizes, sizeList } from "../../scripts/web/wasm-sizes.mjs";
 
 describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () => {
@@ -250,7 +251,9 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
   // `live` only boxes the closure it is given.
   assert.match(app, /fn live<T>\(value: impl Fn\(\) -> T \+ Send \+ Sync \+ 'static\) -> Live<T> \{\s*Box::new\(value\)\s*\}/);
   assert.match(app, /if cmd == CommandId::SaveCopy \{\s*return untrack\(save_enabled\)/);
-  assert.match(app, /let trigger_save_copy = move \|\|[\s\S]*?match save_plan\.get_untracked\(\)/);
+  // `keep` only holds the closure it is given.
+  assert.match(app, /fn keep<F: 'static>\(closure: F\) -> &'static F \{\s*Box::leak\(Box::new\(closure\)\)\s*\}/);
+  assert.match(app, /let trigger_save_copy = keep\(move \|\|[\s\S]*?match save_plan\.get_untracked\(\)/);
   assert.doesNotMatch(app, /id="btnSaveDoc"/);
   assert.match(app, /if !enabled\(CommandId::SaveCopy\)/);
   assert.match(app, /prepare_recovery_copy\(\)/);
@@ -385,4 +388,48 @@ return given;
     "// SPDX-License-Identifier: MIT", "/** @preserve Some library */", "/* Licensed under the Apache License */"]) {
     assert.throws(() => shorten(`${note}\n${script}`, module), /A license in the script/, note);
   }
+});
+
+it("puts the functions of the launcher in another order, and each is still called where it was", () => {
+  const text = (value: string) => [value.length, ...Buffer.from(value)];
+  const part = (kind: number, ...bytes: number[]) => [kind, bytes.length, ...bytes];
+  // It takes `tell`, which has the number 0. Its own three functions are 1 to 3.
+  const module = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...part(1, 2, 0x60, 0, 0, 0x60, 1, 0x7f, 0),
+    ...part(2, 1, ...text("m"), ...text("tell"), 0, 1),
+    ...part(3, 3, 0, 1, 0),
+    ...part(4, 1, 0x70, 0, 1),
+    ...part(6, 1, 0x7f, 0, 0x41, 5, 0x0b),
+    ...part(7, 1, ...text("go"), 0, 1),
+    // The third one runs at the start, and is the one in the table.
+    ...part(8, 3),
+    ...part(9, 1, 0, 0x41, 0, 0x0b, 1, 3),
+    ...part(10, 3,
+      // Gives 7 to the second one, then calls what is in the table.
+      ...sized(Buffer.from([0, 0x41, 7, 0x10, 2, 0x41, 0, 0x11, 0, 0, 0x0b])),
+      // Tells what it is given.
+      ...sized(Buffer.from([0, 0x20, 0, 0x10, 0, 0x0b])),
+      // Has a local, and tells 9.
+      ...sized(Buffer.from([1, 1, 0x7f, 0x41, 9, 0x10, 0, 0x0b])))]);
+  const told = (wasm: Buffer) => {
+    const list: number[] = [];
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(wasm), { m: { tell: (n: number) => list.push(n) } });
+    (exports.go as () => void)();
+    return list;
+  };
+  assert.deepEqual(told(module), [9, 7, 9]);
+  const seen = new Set<string>();
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    const made = reorder(module, order);
+    assert.deepEqual(told(made), [9, 7, 9], String(order));
+    seen.add(made.toString("hex"));
+  }
+  assert.equal(seen.size, 6);
+  assert.ok(reorder(module, [0, 1, 2]).equals(module));
+  assert.deepEqual(told(sortFunctions(module)), [9, 7, 9]);
+
+  // What it does not know stops the build.
+  assert.throws(() => reorder(module, [0, 1]), /one place/);
+  assert.throws(() => reorder(module, [0, 1, 1]), /one place/);
+  assert.throws(() => sortFunctions(Buffer.concat([module, Buffer.from(part(0, ...text("name")))])), /names or notes/);
 });

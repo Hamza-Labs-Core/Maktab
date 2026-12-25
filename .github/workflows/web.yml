@@ -105,7 +105,8 @@ jobs:
           echo "${BINARYEN_SHA256}  target/binaryen.tar.gz" | sha256sum -c -
           mkdir -p target/binaryen
           tar -xzf target/binaryen.tar.gz --strip-components=1 -C target/binaryen
-          target/binaryen/bin/wasm-opt -Oz --converge --reorder-functions-by-name --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
+          # A longer function that is called once stays on its own: it packs better than inside its caller.
+          target/binaryen/bin/wasm-opt -Oz --converge --one-caller-inline-max-function-size=40 --reorder-functions-by-name --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
           # Sorted by name, the copies of one generic function are side by side and compress better.
           if grep -aqF 'reactive_graph[' target/web-bindgen/maktab-web_bg.opt.wasm; then
             echo "The launcher still has the names of its functions" >&2
@@ -116,6 +117,8 @@ jobs:
         run: |
           node scripts/web/drop-unused.mjs imports target/web-bindgen
           node scripts/web/shorten-imports.mjs target/web-bindgen
+      - name: Put functions that look alike side by side, which makes the download smaller
+        run: node scripts/web/sort-functions.mjs target/web-bindgen/maktab-web_bg.wasm
       - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
           for engine in nosos wathaeq jadawel rosoom shara2e7; do

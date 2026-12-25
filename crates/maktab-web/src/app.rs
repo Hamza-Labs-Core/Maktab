@@ -291,6 +291,18 @@ fn live<T>(value: impl Fn() -> T + Send + Sync + 'static) -> Live<T> {
     Box::new(value)
 }
 
+/// A closure that others call. It stays in one place for as long as the page is open, and
+/// whoever calls it holds only where that is.
+///
+/// A closure that is `Copy` carries every signal it uses, and those of the closures it calls.
+/// The palette had 600 of them in it that way, and each place that passed it on had the code
+/// that copies them one by one. That was half of [`AppShell`].
+///
+/// Only for what is made once: it is never dropped.
+fn keep<F: 'static>(closure: F) -> &'static F {
+    Box::leak(Box::new(closure))
+}
+
 /// Root Leptos 0.8 CSR component for the anonymous Maktab web shell.
 #[component]
 pub fn AppShell() -> impl IntoView {
@@ -473,7 +485,7 @@ pub fn AppShell() -> impl IntoView {
                 .and_then(|el| el.dyn_into().ok()),
         );
     };
-    let restore_focus = move || {
+    let restore_focus = keep(move || {
         let previous = invoker.write_value().take();
         let at_call = document().active_element();
         request_animation_frame(move || {
@@ -523,8 +535,8 @@ pub fn AppShell() -> impl IntoView {
                 let _ = target.focus();
             }
         });
-    };
-    let announce_error = move |msg: String| {
+    });
+    let announce_error = keep(move |msg: String| {
         announce(
             set_status_live,
             set_status_assertive,
@@ -532,7 +544,7 @@ pub fn AppShell() -> impl IntoView {
             msg,
             true,
         );
-    };
+    });
     let say = move |pick: Pick| announce_error(text_now(strings, pick));
     // A save that succeeded. Text a document keeps for review is not in the file.
     let say_saved = move |pick: Pick| {
@@ -554,7 +566,7 @@ pub fn AppShell() -> impl IntoView {
             left_out,
         );
     };
-    let say_offered = move || say_saved(|s| &s.toast_download_offered);
+    let say_offered = keep(move || say_saved(|s| &s.toast_download_offered));
     // Ask before a save. The browser can stop showing such questions, and then it answers
     // no by itself: without a word, saving would just do nothing.
     let agreed = move |ask: &str| {
@@ -564,7 +576,7 @@ pub fn AppShell() -> impl IntoView {
         }
         yes
     };
-    let render_pdf_tiles = move || {
+    let render_pdf_tiles = keep(move || {
         let mut tiles = Vec::new();
         let mut cw = 640u32;
         let mut ch = 480u32;
@@ -603,14 +615,14 @@ pub fn AppShell() -> impl IntoView {
             pdf_viewer.with_untracked(crate::wathaeq::views::mount_previews);
             engine_host.get_value().pdf_render_tiles(tiles, cw, ch);
         }
-    };
+    });
     let is_element_focused = |id: &str| -> bool {
         web_sys::window()
             .and_then(|w| w.document())
             .and_then(|d| d.active_element())
             .is_some_and(|el| el.id() == id)
     };
-    let handle_page_nav = move |outcome: PageNavOutcome| match outcome {
+    let handle_page_nav = keep(move |outcome: PageNavOutcome| match outcome {
         PageNavOutcome::Selected(idx) => {
             pdf_page_input.set(format_localized_count(locale.get_untracked(), idx + 1));
             pdf_viewer.update(|v| {
@@ -636,7 +648,7 @@ pub fn AppShell() -> impl IntoView {
             engine_host.get_value().pdf_page_meta(idx as u32);
         }
         PageNavOutcome::Unchanged => {}
-    };
+    });
     engine_host
         .get_value()
         .set_pdf_listener(move |event| match event {
@@ -805,7 +817,7 @@ pub fn AppShell() -> impl IntoView {
     };
     // Put the draft in both fields now, not when the page is next drawn, so a key that
     // follows at once lands after it. `caret_end` puts the caret after it.
-    let show_sheet_draft = move |caret_end: bool| {
+    let show_sheet_draft = keep(move |caret_end: bool| {
         let draft = sheet_formula.with_untracked(|f| f.draft.clone());
         for field in [
             input_by_id("sheetInlineEditor"),
@@ -824,7 +836,7 @@ pub fn AppShell() -> impl IntoView {
                 let _ = field.set_selection_range(end, end);
             }
         }
-    };
+    });
     // The cell editor takes the focus inside the key press that opens it, so the browser
     // gives it the text of that key, accent or input method, and of every key after it.
     let open_sheet_editor = move || {
@@ -840,7 +852,7 @@ pub fn AppShell() -> impl IntoView {
         let _ = input.focus();
         show_sheet_draft(true);
     };
-    let sync_sheet_viewport = move || {
+    let sync_sheet_viewport = keep(move || {
         let dark = theme.get_untracked() == Theme::Dark;
         let arabic = locale.get_untracked() == Locale::Ar;
         let canvas_size = document()
@@ -875,7 +887,7 @@ pub fn AppShell() -> impl IntoView {
                 sheet_grid.update(JadawelGridState::view_not_sent);
             }
         }
-    };
+    });
     Effect::new(move |_| {
         let look = (theme.get() == Theme::Dark, locale.get() == Locale::Ar);
         if is_sheet_document.get_untracked()
@@ -887,7 +899,7 @@ pub fn AppShell() -> impl IntoView {
     // The user is in another field, a dialog or a button, and stays there.
     let focus_is_elsewhere =
         move || !is_element_focused("jadawelGrid") && focused_sheet_field().is_none();
-    let run_sheet_effects = move |effects: Vec<SheetEffect>| {
+    let run_sheet_effects = keep(move |effects: Vec<SheetEffect>| {
         let mut sync = false;
         let mut queue: std::collections::VecDeque<SheetEffect> = effects.into();
         while let Some(effect) = queue.pop_front() {
@@ -988,12 +1000,12 @@ pub fn AppShell() -> impl IntoView {
         if sync {
             sync_sheet_viewport();
         }
-    };
+    });
     // A question to the worker that is never answered must not stall the sheet. The
     // worker host restarts a worker that stops answering; if an answer is lost on the way
     // anyway, everything still open is asked again once nothing came back for a while.
     let sheet_answers = StoredValue::new(0u64);
-    let watch_sheet = move || {
+    let watch_sheet = keep(move || {
         if !sheet_grid.with_untracked(JadawelGridState::is_asking) {
             return;
         }
@@ -1019,10 +1031,10 @@ pub fn AppShell() -> impl IntoView {
             },
             std::time::Duration::from_millis(SHEET_ANSWER_MS),
         );
-    };
+    });
     // Every key, click and button that acts on the sheet goes through its queue, in the
     // order the user gave them. Returns whether the sheet used the input.
-    let sheet_input = move |input: SheetInput| -> bool {
+    let sheet_input = keep(move |input: SheetInput| -> bool {
         let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
             g.input(f, input, local_civil_date())
         });
@@ -1030,9 +1042,9 @@ pub fn AppShell() -> impl IntoView {
         run_sheet_effects(effects);
         watch_sheet();
         used
-    };
+    });
     // The worker answered, or its edits moved on: run what can run now.
-    let settle_sheet = move || {
+    let settle_sheet = keep(move || {
         if !is_sheet_document.get_untracked() {
             return;
         }
@@ -1064,7 +1076,7 @@ pub fn AppShell() -> impl IntoView {
             });
         }
         watch_sheet();
-    };
+    });
     // A key in the cell editor or the formula bar.
     let sheet_editor_key = move |ev: ev::KeyboardEvent| {
         let key = sheet_key(&ev);
@@ -1310,14 +1322,14 @@ pub fn AppShell() -> impl IntoView {
         }
     }) as Box<dyn Fn()>);
     let sync_presenter_host_slides = move || presenter_sync.with_value(|sync| sync());
-    let close_audience_popup = move || {
+    let close_audience_popup = keep(move || {
         engine_host.get_value().detach_audience_port();
         audience_handshake.set_value(None);
         if let Some(popup) = audience_popup.write_value().take() {
             let _ = popup.close();
         }
-    };
-    let enter_inline_fallback_view = move |reason: SceneFallbackReason| {
+    });
+    let enter_inline_fallback_view = keep(move |reason: SceneFallbackReason| {
         close_audience_popup();
         shara2e7_state.update(|d| {
             d.presenter.enter_inline_fallback(reason, now_ms());
@@ -1332,7 +1344,7 @@ pub fn AppShell() -> impl IntoView {
                 let _ = el.focus();
             }
         });
-    };
+    });
     let initiate_audience_handshake = move |popup: web_sys::Window, origin: String| -> bool {
         let Some(nonce) = random_nonce_16() else {
             // P3: Fail closed when Web Crypto CSPRNG is unavailable; never fall back to a clock nonce.
@@ -1366,7 +1378,7 @@ pub fn AppShell() -> impl IntoView {
         }
         true
     };
-    let end_presentation = move || {
+    let end_presentation = keep(move || {
         let ev = shara2e7_state
             .try_update(|d| d.presenter.end(now_ms()))
             .unwrap_or(AudienceEvent::End);
@@ -1383,7 +1395,7 @@ pub fn AppShell() -> impl IntoView {
                 let _ = btn.focus();
             }
         });
-    };
+    });
     let handle_presenter_action =
         StoredValue::new_local(Box::new(move |action: PresentKeyAction| {
             let host = engine_host.get_value();
@@ -1587,13 +1599,13 @@ pub fn AppShell() -> impl IntoView {
     }) as Box<dyn Fn(SceneOp) -> SceneSent>);
     let send_scene_op = move |op: SceneOp| scene_op_sender.with_value(|send| send(op));
     // Say why typed text or a save has to wait: edits that a fault held back, or not.
-    let announce_save_failed = move || {
+    let announce_save_failed = keep(move || {
         say(if engine_view.with_untracked(|view| view.drafts) {
             |s| &s.scene_edits_held
         } else {
             |s| &s.save_failed
         });
-    };
+    });
     // An edit that cannot be sent is not made. What was dragged is back at its place, so the
     // user is told why.
     let edit_scene = StoredValue::new_local(Box::new(move |op: SceneOp| {
@@ -2327,7 +2339,7 @@ pub fn AppShell() -> impl IntoView {
             say(|s| &s.scene_text_discarded);
         }
     });
-    let sync = move || {
+    let sync = keep(move || {
         let sup = supervisor.read_value();
         let st = sup.state();
         // The document of now goes away. Whatever save has not ended is lost with it.
@@ -2490,7 +2502,7 @@ pub fn AppShell() -> impl IntoView {
             // After what is said about the document that is here now.
             set_timeout(move || say(|s| &s.save_closed), std::time::Duration::ZERO);
         }
-    };
+    });
     Effect::new(move |_| {
         let view = engine_view.get();
         let Some((opener, greeted)) = greeting.get_value() else {
@@ -2681,7 +2693,7 @@ pub fn AppShell() -> impl IntoView {
                 | SavePlan::TruncatedDeck
         )
     };
-    let enabled = move |cmd| {
+    let enabled = keep(move |cmd| {
         if cmd == CommandId::SaveCopy {
             return untrack(save_enabled);
         }
@@ -2695,10 +2707,10 @@ pub fn AppShell() -> impl IntoView {
                     .read_value()
                     .command_context(is_composing.get_untracked()),
             )
-    };
+    });
 
     // Ask the engine for the file whenever the kept one is older than the document.
-    let ensure_export = move |asked: bool| {
+    let ensure_export = keep(move |asked: bool| {
         if export_pending.get_value().is_some() {
             return;
         }
@@ -2715,10 +2727,10 @@ pub fn AppShell() -> impl IntoView {
         {
             export_pending.set_value(Some(rev));
         }
-    };
+    });
     // Writing the whole file takes the engine's time from the typing, so it waits for a
     // pause, though not for long and not when someone wants to save.
-    let export_soon = move || {
+    let export_soon = keep(move || {
         const PAUSE: f64 = 500.0;
         const LONGEST: f64 = 5_000.0;
         let now = js_sys::Date::now();
@@ -2743,7 +2755,7 @@ pub fn AppShell() -> impl IntoView {
         if let Ok(timer) = timer {
             export_timer.set_value(Some((timer, since)));
         }
-    };
+    });
     let on_engine_event = move |event: EngineEvent| {
         // A plain note has its own text field: what the engine refuses of it is not lost.
         let harmless = engine_view.with_untracked(|view| view.rich) && !rich.event(&event);
@@ -3111,7 +3123,7 @@ pub fn AppShell() -> impl IntoView {
 
     // Say whether anything is not part of the document yet, just before it may be
     // replaced or closed: then the user is asked first.
-    let note_loose_work = move || {
+    let note_loose_work = keep(move || {
         let view = engine_view.get_untracked();
         let loose = (is_sheet_document.get_untracked()
             && sheet_grid
@@ -3122,13 +3134,13 @@ pub fn AppShell() -> impl IntoView {
             || rich.loose.get_untracked()
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
-    };
-    let changed_document = move |handle| {
+    });
+    let changed_document = keep(move |handle| {
         downloads.clear();
         active_handle.set_value(handle);
         pending_index.set_value(None);
-    };
-    let activate = move |index: usize| {
+    });
+    let activate = keep(move |index: usize| {
         if !enabled(CommandId::OpenFile) {
             return;
         }
@@ -3163,8 +3175,8 @@ pub fn AppShell() -> impl IntoView {
                 restore_focus();
             }
         });
-    };
-    let ingest = move |files: Vec<Candidate>| {
+    });
+    let ingest = keep(move |files: Vec<Candidate>| {
         if !enabled(CommandId::OpenFile) || files.is_empty() {
             return;
         }
@@ -3196,8 +3208,8 @@ pub fn AppShell() -> impl IntoView {
                 say(|s| &s.toast_unsupported);
             }
         });
-    };
-    let ingest_list = move |files: web_sys::FileList, mode| {
+    });
+    let ingest_list = keep(move |files: web_sys::FileList, mode| {
         if files.length() as usize > MAX_QUEUE {
             say(|s| &s.toast_unsupported);
             return;
@@ -3212,7 +3224,7 @@ pub fn AppShell() -> impl IntoView {
                 })
                 .collect(),
         );
-    };
+    });
     let report_picker_error = move |err: JsValue| {
         let code = picker_error(&err);
         if code != WebErrorCode::Cancelled {
@@ -3226,7 +3238,7 @@ pub fn AppShell() -> impl IntoView {
             say(|s| &s.picker_failed);
         }
     };
-    let trigger_open_picker = move || {
+    let trigger_open_picker = keep(move || {
         if !enabled(CommandId::OpenFile) {
             return;
         }
@@ -3267,9 +3279,9 @@ pub fn AppShell() -> impl IntoView {
             busy.set(false);
             ingest(files);
         });
-    };
+    });
 
-    let save_reason = move || {
+    let save_reason = keep(move || {
         let text = move |pick: Pick| Some(text_live(strings, pick));
         let ar = locale.get() == Locale::Ar;
         match save_plan.get() {
@@ -3298,7 +3310,7 @@ pub fn AppShell() -> impl IntoView {
             ),
             _ => None,
         }
-    };
+    });
     // The save goes on by itself, or ends with a message.
     let wait_to_save = move || {
         save_kept.set_value(rich.draft.get_untracked());
@@ -3331,7 +3343,7 @@ pub fn AppShell() -> impl IntoView {
             announce_error(why);
         }
     };
-    let trigger_save_copy = move || {
+    let trigger_save_copy = keep(move || {
         // A size or a font the user has not left yet belongs in the file.
         crate::scene_format::finish_begun();
         let waited = save_waited.get_value();
@@ -3470,7 +3482,7 @@ pub fn AppShell() -> impl IntoView {
         } else if offered {
             say_offered();
         }
-    };
+    });
     Effect::new(move |_| {
         export_tick.track();
         let ready = match save_plan.get() {
@@ -3515,7 +3527,7 @@ pub fn AppShell() -> impl IntoView {
         save_waited.set_value(true);
         spawn_local(async move { trigger_save_copy() });
     });
-    let launch_named = move |engine, name: &'static str| {
+    let launch_named = keep(move |engine, name: &'static str| {
         if !enabled(CommandId::LaunchEngine(engine)) {
             return;
         }
@@ -3529,9 +3541,9 @@ pub fn AppShell() -> impl IntoView {
             }
         }
         sync();
-    };
+    });
     let launch_engine_action = move |engine| launch_named(engine, default_app_filename(engine));
-    let keep_editing_action = move || {
+    let keep_editing_action = keep(move || {
         if !enabled(CommandId::KeepEditing) {
             return;
         }
@@ -3554,7 +3566,7 @@ pub fn AppShell() -> impl IntoView {
                 let _ = area.focus();
             }
         });
-    };
+    });
     let toggle_locale_action = move |next| {
         supervisor.write_value().set_locale(next);
         sync();
@@ -3580,7 +3592,7 @@ pub fn AppShell() -> impl IntoView {
         }
     };
     // Keep the last committed value separate from the browser's IME preedit.
-    let commit_text = move |value: String| {
+    let commit_text = keep(move |value: String| {
         if !editable.get_untracked() || editor_text.with_untracked(|last| *last == value) {
             set_is_composing.set(false);
             return;
@@ -3594,7 +3606,7 @@ pub fn AppShell() -> impl IntoView {
             set_is_composing.set(true);
             say(|s| &s.save_failed);
         }
-    };
+    });
     // Dropping pending edits puts the worker's text back into the editor, so the
     // shell and the preview agree again.
     let engine_discard = move || {
@@ -3612,7 +3624,7 @@ pub fn AppShell() -> impl IntoView {
     let engine_checkpoint = move || engine_host.get_value().checkpoint();
     // The reconciler decides whether an event commits. The committed value is the
     // whole surface text, and the engine receives its difference as one edit.
-    let settle = move |outcome: Outcome, value: String| match outcome {
+    let settle = keep(move |outcome: Outcome, value: String| match outcome {
         Outcome::Ignore => set_is_composing.set(reconciler.read_value().is_composing()),
         Outcome::Commit { .. } => commit_text(value),
         Outcome::Conflict { draft, .. } => {
@@ -3628,7 +3640,7 @@ pub fn AppShell() -> impl IntoView {
             set_is_composing.set(reconciler.read_value().is_composing());
             say(|s| &s.ime_conflict);
         }
-    };
+    });
     // One review bar for both surfaces: the caret overlay of a document edited in
     // place, and the plain text surface.
     let (rich_draft, rich_busy, rich_surface) = (rich.draft, rich.busy, rich.surface);
@@ -3762,7 +3774,7 @@ pub fn AppShell() -> impl IntoView {
         sync();
         restore_focus();
     };
-    let close_to_launcher = move || {
+    let close_to_launcher = keep(move || {
         note_loose_work();
         let requested = supervisor.write_value().request_close();
         if requested.is_ok() && !supervisor.read_value().pending_close() {
@@ -3771,7 +3783,7 @@ pub fn AppShell() -> impl IntoView {
             restore_focus();
         }
         sync();
-    };
+    });
     let on_back_to_launcher = move |ev: ev::MouseEvent| {
         ev.prevent_default();
         if !enabled(CommandId::BackToLauncher) {
@@ -3780,7 +3792,7 @@ pub fn AppShell() -> impl IntoView {
         remember_button(&ev);
         close_to_launcher();
     };
-    let on_restart_recovery = move || {
+    let on_restart_recovery = keep(move || {
         if !enabled(CommandId::RestartSession) {
             return;
         }
@@ -3793,8 +3805,8 @@ pub fn AppShell() -> impl IntoView {
         if recovered {
             restore_focus();
         }
-    };
-    let save_recovery = move || {
+    });
+    let save_recovery = keep(move || {
         if !enabled(CommandId::SaveRecoveryCopy) {
             return;
         }
@@ -3806,14 +3818,14 @@ pub fn AppShell() -> impl IntoView {
                 say(|s| &s.save_failed);
             }
         }
-    };
+    });
 
     let toggle_theme = move || {
         let next = theme.get_untracked().toggle();
         theme.set(next);
         store_theme(next);
     };
-    let open_palette = move || {
+    let open_palette = keep(move || {
         if !enabled(CommandId::OpenCommandPalette) {
             return;
         }
@@ -3821,7 +3833,7 @@ pub fn AppShell() -> impl IntoView {
         palette_query.set(String::new());
         palette_index.set(0);
         palette_open.set(true);
-    };
+    });
     // Closing returns focus to the command field so actions remember a live invoker.
     let close_palette = move || {
         palette_open.set(false);
@@ -3917,7 +3929,7 @@ pub fn AppShell() -> impl IntoView {
         push(PaletteAction::Command(CommandId::ToggleTheme), theme_label);
         items
     });
-    let run_palette_action = move |action: PaletteAction| {
+    let run_palette_action = keep(move |action: PaletteAction| {
         close_palette();
         match action {
             PaletteAction::Command(CommandId::OpenFile) => trigger_open_picker(),
@@ -3945,7 +3957,7 @@ pub fn AppShell() -> impl IntoView {
                 let _ = downloads.click();
             }
         }
-    };
+    });
     let on_palette_keydown = move |ev: ev::KeyboardEvent| {
         if ev.is_composing() {
             return;
