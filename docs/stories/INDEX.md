@@ -1,4 +1,4 @@
-# Maktab Platform — Master Story Implementation Index (54 Stories)
+# Maktab Platform — Master Story Implementation Index (68 Stories)
 
 > Every story below has its own standalone, TDD-ready implementation plan file with affected crates/files, technical design, bilingual EN/AR requirements, tracing & file-logging rules, and acceptance criteria.
 
@@ -7,8 +7,13 @@
 - [01 — KSA Sovereignty & Compliance (`me.maktab.hamzalabs.dev`)](../spec/01-ksa-me-residency-compliance.md)
 - [02 — Office Collaboration & DocuSign Parity](../spec/02-collab-and-docusign-parity.md)
 - [03 — Sharing only, no cloud drive](../spec/03-sharing-only.md) (2026-12-22, replaces the drive parts of 00–02)
+- [04 — Live documents: editing together, history, review and agents](../spec/04-live-documents-history-and-agents.md) (2026-12-25)
+- [05 — Storage plan option](../spec/05-storage-plan-option.md) (**not decided, do not build**)
 
-## System Design Documents (8 Epics)
+## Execution Plans
+- [Live documents: order, gates and checklists](../plans/live-documents-plan.md) — start here for Epic 9
+
+## System Design Documents (9 Epics)
 1. [01 — Web & WASM System Design](../system-design/01-web-wasm-system-design.md)
 2. [02 — Native Mobile System Design](../system-design/02-mobile-native-system-design.md)
 3. [03 — Cloud Infrastructure & KSA Residency System Design](../system-design/03-cloud-infra-ksa-system-design.md)
@@ -17,10 +22,11 @@
 6. [06 — Drive, Sharing, Arabic Search, Diff & PDF Export Design](../system-design/06-drive-sharing-search-design.md)
 7. [07 — Desktop Cloud SDK, Shared Slint Kit & Hub System Design](../system-design/07-desktop-sdk-hub-system-design.md)
 8. [08 — Maktab Sign (`توقيع` / DocuSign Parity) System Design](../system-design/08-maktab-sign-system-design.md)
+9. [09 — Document History and Agents Design](../system-design/09-document-history-and-agents-design.md)
 
 ---
 
-## All 54 Standalone Story Implementation Plans
+## All 68 Standalone Story Implementation Plans
 
 ### Epic 0 — Wave 0 Foundations & Feasibility Gates (4 Stories)
 - [S00-01 — Cross-Repo Pin Convergence & Font Externalization](epic-00-wave0-foundations/S00-01-pin-convergence-and-font-packs.md)
@@ -93,3 +99,19 @@
 - [S08-05 — AATL (GlobalSign/SSL.com), Saudi DGA+Nafath & UAE Pass Providers](epic-08-maktab-sign/S08-05-aatl-ksa-dga-nafath-and-uae-pass-providers.md)
 - [S08-06 — Templates, PowerForms, Jadawel Bulk Send & HMAC Webhooks](epic-08-maktab-sign/S08-06-templates-powerforms-jadawel-bulk-send-and-webhooks.md)
 - [S08-07 — WhatsApp Delivery, Gov IDV, Payments, Witness & Bareed Badges](epic-08-maktab-sign/S08-07-whatsapp-idv-payments-witness-and-bareed-badges.md)
+
+### Epic 9 — Live Documents, History and Agents (14 Stories)
+- [S09-01 — One ordered history for every change](epic-09-live-documents/S09-01-one-ordered-history.md)
+- [S09-02 — History packs, checkpoints and the write budget](epic-09-live-documents/S09-02-history-packs-and-write-budget.md)
+- [S09-03 — Timeline, compare, restore and copy without history](epic-09-live-documents/S09-03-timeline-compare-restore.md)
+- [S09-04 — Web editors: edit together](epic-09-live-documents/S09-04-web-editors-live.md)
+- [S09-05 — Desktop apps: edit together](epic-09-live-documents/S09-05-desktop-apps-live.md)
+- [S09-06 — Comments and replies in every app](epic-09-live-documents/S09-06-comments-in-every-app.md)
+- [S09-07 — Suggest, accept and reject, styling included](epic-09-live-documents/S09-07-suggestions-in-every-app.md)
+- [S09-08 — Users connect their own agents](epic-09-live-documents/S09-08-connected-agents.md)
+- [S09-09 — Files changed by other programs](epic-09-live-documents/S09-09-outside-file-changes.md)
+- [S09-10 — Usage counts and limits](epic-09-live-documents/S09-10-usage-and-limits.md)
+- [S09-11 — Access record people can read and check](epic-09-live-documents/S09-11-access-record.md)
+- [S09-12 — Delete, 30 days in Trash, then gone](epic-09-live-documents/S09-12-delete-and-thirty-days.md)
+- [S09-13 — My documents, and safe public links](epic-09-live-documents/S09-13-my-documents-and-public-links.md)
+- [S09-14 — Office parity: what is true, and what we may say](epic-09-live-documents/S09-14-office-parity-and-claims.md)
