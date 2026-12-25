@@ -321,7 +321,7 @@ enum Pending {
 }
 
 /// A picture of a slide the worker is asked for.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SlideRender {
     slide: u64,
     long_edge: u32,
