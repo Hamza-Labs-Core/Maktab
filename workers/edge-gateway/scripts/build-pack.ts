@@ -1,7 +1,8 @@
 /**
- * Builds the public font packs, each one opaque Brotli-9 container. Base: Carlito Regular
- * and Noto Naskh Arabic. Weights: Carlito Bold, for diagrams, slides and sheets. The Arabic
- * font is variable, so its bold is in the Base pack already. The layout mirrors `build_container` in
+ * Builds the public font packs, each one opaque Brotli-9 container. Base: Carlito Regular,
+ * Noto Naskh Arabic and the signs neither has, Nosos Symbols. Weights: Carlito Bold, for
+ * diagrams, slides and sheets. The Arabic font is variable, so its bold is in the Base pack
+ * already. The layout mirrors `build_container` in
  * `crates/maktab-protocol/src/web/pack.rs`, which the worker parses and verifies.
  *
  * The inputs are the fonts shipped by `nosos-text`, pinned here by SHA-256 so native,
@@ -19,7 +20,7 @@ export const MAX_PACK_COMPRESSED_BYTES = 8 * 1024 * 1024;
 export const MAX_PACK_RAW_BYTES = 16 * 1024 * 1024;
 
 /** Wire tags of `FaceFamily`, in declaration order. */
-const FAMILY = { Carlito: 1, "Noto Naskh Arabic": 2 } as const;
+const FAMILY = { Carlito: 1, "Noto Naskh Arabic": 2, "Nosos Symbols": 9 } as const;
 
 export interface FaceInput {
   readonly file: string;
@@ -35,6 +36,9 @@ export const BASE_FACES: readonly FaceInput[] = [
     sha256: "f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595", license: "Carlito-OFL.txt" },
   { file: "NotoNaskhArabic.ttf", family: "Noto Naskh Arabic", weight: 400, italic: false,
     sha256: "67b5a525a661b607971fbd3f96a81b89d3a768e74534fca84f18ac97e6fab72f", license: "NotoNaskhArabic-OFL.txt" },
+  // 399 signs, such as arrows and mathematics, that would show as an empty box.
+  { file: "NososSymbols.ttf", family: "Nosos Symbols", weight: 400, italic: false,
+    sha256: "980dd9df21ab70dd6f744f73e53d8c1f78f19d37a9feb3ee2fb5bda350332f5e", license: "NososSymbols-OFL.txt" },
 ];
 
 export const WEIGHTS_FACES: readonly FaceInput[] = [

@@ -8,6 +8,8 @@ use super::document::{Notice, Surface};
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::overlay::is_rtl_text;
 use maktab_protocol::web::frame::marks;
+use maktab_protocol::web::patch::PatchStatus;
+use maktab_protocol::web::WebErrorCode;
 
 /// How the open document can be used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +37,25 @@ pub const fn mode(active: bool, rich: bool, plain_text: bool) -> Option<Mode> {
         Some(Mode::Editing)
     } else {
         Some(Mode::Reading)
+    }
+}
+
+/// What the shell says of a document that is only read, with the reason when the file
+/// itself gives one.
+pub fn reading_text(held: Option<PatchStatus>, s: &LocaleStrings) -> &str {
+    match held {
+        Some(PatchStatus::Signed) => &s.rich_held_signed,
+        Some(PatchStatus::Restricted) => &s.rich_held_restricted,
+        _ => &s.rich_mode_reading,
+    }
+}
+
+/// Why the engine did not write the edited document. The edits stay on the page.
+pub fn refusal_text(code: WebErrorCode, s: &LocaleStrings) -> &str {
+    match code {
+        WebErrorCode::UnsafeExport => &s.rich_save_refused,
+        WebErrorCode::Limit => &s.rich_save_too_large,
+        _ => &s.save_failed,
     }
 }
 

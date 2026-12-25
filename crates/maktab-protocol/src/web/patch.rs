@@ -100,13 +100,19 @@ pub enum PatchStatus {
     /// More nodes or pixels exist than this reply carries.
     Partial,
     ReadOnly,
+    /// Read only, because the file is digitally signed and an edit voids that.
+    Signed,
+    /// Read only, because the author of the file restricted editing.
+    Restricted,
 }
 
-const STATUSES: [PatchStatus; 4] = [
+const STATUSES: [PatchStatus; 6] = [
     PatchStatus::Complete,
     PatchStatus::Substituted,
     PatchStatus::Partial,
     PatchStatus::ReadOnly,
+    PatchStatus::Signed,
+    PatchStatus::Restricted,
 ];
 
 impl PatchStatus {
@@ -116,6 +122,8 @@ impl PatchStatus {
             Self::Substituted => "substituted",
             Self::Partial => "partial",
             Self::ReadOnly => "read_only",
+            Self::Signed => "signed",
+            Self::Restricted => "restricted",
         }
     }
 }
