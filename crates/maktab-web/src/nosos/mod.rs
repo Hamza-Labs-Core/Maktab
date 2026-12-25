@@ -369,9 +369,15 @@ mod wired {
             }
         }
 
-        /// The browser's own undo and redo, from its menu, are the document's.
+        /// The browser's own undo and redo, from its menu, are the document's. A deletion
+        /// says whether something was selected.
         fn on_before_input(&self, ev: &ev::InputEvent) {
-            let undo = match ev.input_type().as_str() {
+            let kind = ev.input_type();
+            let (start, end) = self.selection();
+            self.doc
+                .write_value()
+                .before_input(kind.starts_with("delete") && start == end);
+            let undo = match kind.as_str() {
                 "historyUndo" => true,
                 "historyRedo" => false,
                 _ => return,
