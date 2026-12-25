@@ -6,12 +6,14 @@
 //! No font is embedded in the worker binary and no system font is ever consulted.
 
 use crate::sfnt::{Layout, Sfnt};
+use crate::slant::slanted;
 use maktab_protocol::web::pack::{
     parse_container, FaceFamily, PackId, PackRef, MAX_PACK_COMPRESSED_BYTES, MAX_PACK_RAW_BYTES,
 };
 use maktab_protocol::web::WebErrorCode;
 use sha2::{Digest, Sha256};
 use std::io::Read;
+use std::sync::OnceLock;
 
 /// Largest single decoded face (16 MiB), matching the native text registry.
 const MAX_FACE_BYTES: usize = 16 << 20;
@@ -34,6 +36,8 @@ pub struct Face {
     /// Table offsets found once at installation. Lookups never parse the font again.
     layout: Layout,
     data: Vec<u8>,
+    /// The same letters leaning, made when an engine first needs them.
+    slanted: OnceLock<Option<Vec<u8>>>,
 }
 
 /// One face as the text engine gets it.
@@ -150,6 +154,18 @@ impl Face {
         }
     }
 
+    /// Italic letters made from these upright ones.
+    fn slanted(&self) -> Option<EngineFace<'_>> {
+        let data = self.slanted.get_or_init(|| slanted(&self.data));
+        Some(EngineFace {
+            family: self.family,
+            weight: self.weight,
+            italic: true,
+            index: 0,
+            data: data.as_deref()?,
+        })
+    }
+
     fn parse(&self) -> Option<Sfnt<'_>> {
         self.layout.view(&self.data)
     }
@@ -189,9 +205,13 @@ impl FontStore {
     ///
     /// - Arabic in bold. The Arabic face is a variable font, and the engine sets it to the
     ///   weight it is registered with.
+    /// - Carlito in italic, made from its upright letters. There is no download for it, and
+    ///   the engine makes none itself. Arabic stays upright, as on the desktop: the engine
+    ///   never asks for an italic Arabic face.
     /// - Carlito again under the name of each Latin family that is not here, once it is
-    ///   here in bold. A text in Arial or Times New Roman asks for one of these. Without
-    ///   any face of its family, the engine takes the regular Carlito, bold or not.
+    ///   here in more than its regular letters. A text in Arial or Times New Roman asks for
+    ///   one of these. Without any face of its family, the engine takes the regular Carlito,
+    ///   bold or italic or not.
     pub fn engine_faces(&self) -> Vec<EngineFace<'_>> {
         let all = |family: FaceFamily| self.faces().filter(move |face| face.family == family);
         let bold = |family| all(family).any(|face| face.weight >= 600 && !face.italic);
@@ -204,11 +224,25 @@ impl FontStore {
                 all(FaceFamily::NotoNaskhArabic).find(|face| face.weight == 400 && !face.italic);
             out.extend(naskh.map(|face| face.named(face.family, 700)));
         }
-        if bold(FaceFamily::Carlito) {
+        let has_italic =
+            |weight| all(FaceFamily::Carlito).any(|face| face.weight == weight && face.italic);
+        out.extend(
+            all(FaceFamily::Carlito)
+                .filter(|face| !face.italic && !has_italic(face.weight))
+                .filter_map(Face::slanted),
+        );
+        let carlito: Vec<_> = out
+            .iter()
+            .filter(|face| face.family == FaceFamily::Carlito)
+            .cloned()
+            .collect();
+        if carlito.len() > 1 {
             for family in LATIN_FAMILIES {
                 if all(family).next().is_none() {
-                    let carlito = all(FaceFamily::Carlito);
-                    out.extend(carlito.map(|face| face.named(family, face.weight)));
+                    out.extend(carlito.iter().map(|face| EngineFace {
+                        family,
+                        ..face.clone()
+                    }));
                 }
             }
         }
@@ -264,6 +298,7 @@ impl FontStore {
                 units_per_em: layout.units_per_em(),
                 layout,
                 data: face.data.to_vec(),
+                slanted: OnceLock::new(),
             });
         }
         if key.id == PackId::Base {

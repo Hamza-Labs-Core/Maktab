@@ -311,7 +311,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.waitForTimeout(300);
     assert.equal(downloads, 0, "the engine has not written it yet");
     const [file] = await Promise.all([page.waitForEvent("download"), release()]);
-    assert.match(documentXml(readFileSync(await file.path())).replace(/<[^>]+>/g, ""), /Start and end/);
+    const words = documentXml(readFileSync(await file.path())).matchAll(/<w:t(?: [^>]*)?>([^<]*)/g);
+    assert.match([...words].map(word => word[1]).join(""), /Start and end/);
     await page.waitForTimeout(300);
     assert.equal(downloads, 1, "one save, one file");
     assert.doesNotMatch(log.join("\n"), secrets);

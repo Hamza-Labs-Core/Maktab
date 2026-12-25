@@ -10,6 +10,7 @@
 //! boundary by construction.
 
 use super::frame::{FrameMeta, PixelMode, Reader, Writer};
+use super::look::{read_option, write_option, Look, LookChange};
 use super::pack::FaceFamily;
 use super::{LocalFormat, WebErrorCode};
 use alloc::string::String;
@@ -589,7 +590,7 @@ pub enum TextSide {
 }
 
 impl TextSide {
-    const ALL: [Self; 4] = [Self::Left, Self::Center, Self::Right, Self::Justify];
+    pub(crate) const ALL: [Self; 4] = [Self::Left, Self::Center, Self::Right, Self::Justify];
 }
 
 /// Where a text stands between the top and the bottom of its box.
@@ -769,6 +770,11 @@ pub enum SceneOp {
     Redo,
     /// Text typed in place, sent while the caret is still in it.
     Type(TypedText),
+    /// Give all of `target` one new look.
+    Format {
+        target: SceneTarget,
+        change: LookChange,
+    },
 }
 
 impl SceneOp {
@@ -788,6 +794,7 @@ impl SceneOp {
             | Self::Notes { text, .. }
             | Self::Type(TypedText { text, .. }) => text.capacity(),
             Self::AddNode { label, .. } | Self::Connect { label, .. } => label.capacity(),
+            Self::Format { change, .. } => change.heap_bytes(),
             _ => 0,
         }
     }
@@ -809,6 +816,7 @@ impl SceneOp {
             Self::AddSlideShape { text, .. } => text.len() <= MAX_SLIDE_TEXT_BYTES,
             Self::Notes { text, .. } => text.len() <= MAX_SLIDE_NOTES_BYTES,
             Self::Type(edit) => edit.text.len() <= edit.place.max_bytes(),
+            Self::Format { change, .. } => change.is_valid(),
             _ => true,
         }
     }
@@ -837,6 +845,7 @@ impl SceneOp {
                 TextPlace::On(_) => "label",
                 TextPlace::Notes(_) => "notes",
             },
+            Self::Format { .. } => "format",
         }
     }
 
@@ -971,6 +980,11 @@ impl SceneOp {
                 w.u8(edit.join as u8);
                 w.u32(edit.steps);
             }
+            Self::Format { target, change } => {
+                w.u8(21);
+                target.write(w);
+                change.write(w);
+            }
         }
     }
 
@@ -1066,6 +1080,10 @@ impl SceneOp {
                     },
                 })
             }
+            21 => Self::Format {
+                target: SceneTarget::read(r)?,
+                change: LookChange::read(r)?,
+            },
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1299,6 +1317,8 @@ pub struct SlideShapeSummary {
     /// Set for a line, which goes from one corner of its box to the other: `true` when
     /// it rises, from the bottom left to the top right.
     pub line: Option<bool>,
+    /// How it looks, when that can be changed.
+    pub look: Option<Look>,
 }
 
 /// `point` is no further than `reach` from the line between `a` and `b`.
@@ -1485,6 +1505,7 @@ impl SceneReply {
                     w.bool(shape.rtl);
                     w.bool(shape.editable);
                     write_opt_bool(w, shape.line);
+                    write_option(w, shape.look.as_ref(), |w, look| look.write(w));
                 }
             }
         }
@@ -1658,6 +1679,7 @@ impl SceneReply {
                         rtl: r.bool()?,
                         editable: r.bool()?,
                         line: read_opt_bool(r)?,
+                        look: read_option(r, Look::read)?,
                     });
                 }
                 Self::SlideDetail(SlideDetail {
@@ -1905,6 +1927,7 @@ pub fn is_valid_scene_action(s: &str) -> bool {
             | "resize"
             | "rotate"
             | "label"
+            | "format"
             | "add_node"
             | "delete"
             | "connect"
@@ -2086,6 +2109,118 @@ mod tests {
             assert_eq!(roundtrip_request(request(fits.clone())), request(fits));
         }
         assert!(SceneOp::Undo.is_within_limits());
+    }
+
+    #[test]
+    fn a_look_and_every_change_of_it_arrive_as_they_were_sent() {
+        let target = SceneTarget::Shape { slide: 1, shape: 2 };
+        let request = |change| {
+            Request::Apply(Op {
+                id: [1; 16],
+                command: Command::SceneOp(SceneOp::Format { target, change }),
+            })
+        };
+        let look = Look {
+            font: Some("Arial".into()),
+            arabic_font: Some(String::new()),
+            size: 185,
+            sizes: true,
+            bold: None,
+            italic: Some(true),
+            underline: Some(false),
+            color: None,
+            side: Some(TextSide::Justify),
+            fill: Some([1, 2, 3]),
+            fill_kind: Some(crate::web::look::FillKind::Gradient),
+            outline: None,
+            outline_width: 0,
+        };
+        let mut now = look.clone();
+        for change in [
+            LookChange::Font("خط الرقعة".into()),
+            LookChange::ArabicFont("Amiri".into()),
+            LookChange::Size(4_000),
+            LookChange::Bold(true),
+            LookChange::Italic(false),
+            LookChange::Underline(true),
+            LookChange::Color([255, 0, 7]),
+            LookChange::Side(TextSide::Center),
+            LookChange::Fill(None),
+            LookChange::Fill(Some([9, 8, 7])),
+            LookChange::Outline(Some([4, 5, 6])),
+            LookChange::Outline(None),
+            LookChange::Font(String::new()),
+            LookChange::Size(40),
+        ] {
+            assert!(change.is_valid());
+            assert_eq!(
+                roundtrip_request(request(change.clone())),
+                request(change.clone())
+            );
+            let next = now.with(&change);
+            assert_ne!(next, now, "{change:?}");
+            assert_eq!(next.with(&change), next, "{change:?}");
+            now = next;
+        }
+        assert_eq!((now.size, now.sizes, now.fill_kind), (40, false, None));
+        for larger in [true, false] {
+            let step = LookChange::SizeStep(larger);
+            assert_eq!(roundtrip_request(request(step.clone())), request(step));
+        }
+        for change in [
+            LookChange::Font("a\nb".into()),
+            LookChange::ArabicFont("x".repeat(129)),
+            LookChange::Size(39),
+            LookChange::Size(4_001),
+        ] {
+            let op = SceneOp::Format {
+                target,
+                change: change.clone(),
+            };
+            assert!(!op.is_within_limits(), "{change:?}");
+            let mut w = Writer::new();
+            op.write(&mut w);
+            assert!(SceneOp::read(&mut Reader::new(&w.into_bytes())).is_err());
+        }
+
+        let shape = |look| SlideShapeSummary {
+            id: 2,
+            bounds: SceneRect::new(0.0, 0.0, 10.0, 10.0).unwrap(),
+            angle: SceneAngle::new(0.0).unwrap(),
+            text: "x".into(),
+            rtl: false,
+            editable: true,
+            line: None,
+            look,
+        };
+        let reply = Reply::Scene(SceneReply::SlideDetail(SlideDetail {
+            id: 1,
+            index: 0,
+            hidden: false,
+            title: String::new(),
+            rtl: false,
+            notes: String::new(),
+            shapes: vec![shape(Some(look)), shape(None), shape(Some(now))],
+        }));
+        assert_eq!(roundtrip_reply(reply.clone()), reply);
+    }
+
+    #[test]
+    fn a_step_in_size_never_goes_the_other_way() {
+        use crate::web::look::stepped;
+        for (size, up, down) in [
+            (180, 200, 160),
+            (185, 205, 165),
+            (50, 70, 40),
+            (40, 60, 40),
+            (3_990, 4_000, 3_970),
+            (4_000, 4_000, 3_980),
+            // Sizes only a file can have.
+            (10, 30, 10),
+            (4_500, 4_500, 4_480),
+        ] {
+            assert_eq!((stepped(size, true), stepped(size, false)), (up, down));
+        }
     }
 
     #[test]
