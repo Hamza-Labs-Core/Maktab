@@ -16,9 +16,14 @@ import { openText } from "./scene-kit.ts";
 
 const SHARP = "#engineSharp:not([hidden])";
 
-/** When a changed part of the picture was asked for, when the worker answered, and when all of
- * it was on the canvas. 0: not yet. */
-type Step = { asked: number; answered: number; drawn: number };
+/** When a changed part of the picture was asked for, and when all of it was on the canvas.
+ * 0: not yet. */
+type Step = { asked: number; drawn: number };
+/** The same step inside the worker, by its own clock: from the message to the answer, each time
+ * the engine looked at the time, when it had the pixels, and when they were a bitmap. The last
+ * two are 0 without a bitmap. */
+type Turn = { from: number; looks: number[]; pixels: number; bitmap: number; to: number; size: [number, number] };
+type Turning = { turn?: Turn; turns: Turn[] };
 type Watch = {
   steps: Step[];
   /** When something was drawn in the sharp picture last. */
@@ -31,20 +36,11 @@ type Watched = { sharpWatch: Watch };
 const watch = (page: Page) => page.evaluate(() => {
   const all = window as unknown as Watched;
   all.sharpWatch = { steps: [], last: 0, usual: 0, gone: 0 };
-  const heard = new WeakSet<Worker>();
   const post = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
-    if (!heard.has(this)) {
-      heard.add(this);
-      // Before the page itself hears of it.
-      this.addEventListener("message", () => {
-        const step = all.sharpWatch.steps.at(-1);
-        if (step && !step.drawn) step.answered = performance.now();
-      }, { capture: true });
-    }
     // As in `holdWorker`: 40 and 13 asks for what changed in a sharp picture.
     const [asked, scene] = new Uint8Array((args[0] as { header?: ArrayBuffer }).header ?? []).subarray(34);
-    if (asked === 40 && scene === 13) all.sharpWatch.steps.push({ asked: performance.now(), answered: 0, drawn: 0 });
+    if (asked === 40 && scene === 13) all.sharpWatch.steps.push({ asked: performance.now(), drawn: 0 });
     (post as (...a: unknown[]) => void).apply(this, args);
   } as typeof post;
   for (const way of ["drawImage", "putImageData"] as const) {
@@ -68,9 +64,45 @@ const watch = (page: Page) => page.evaluate(() => {
     .observe(canvas, { attributeFilter: ["hidden"] });
 });
 
-const startAgain = (page: Page) => page.evaluate(() => {
-  (window as unknown as Watched).sharpWatch = { steps: [], last: 0, usual: 0, gone: 0 };
-});
+/** Notes what the worker does with each question for what changed. A listener of the page would
+ * not do: in Chromium it runs after the page has drawn the answer. */
+const watchWorker = (page: Page) => Promise.all(page.workers().map(worker => worker.evaluate(() => {
+  const all = self as unknown as Turning & { onmessage: (event: MessageEvent) => void };
+  all.turns = [];
+  const answer = all.onmessage;
+  all.onmessage = event => {
+    const [asked, scene] = new Uint8Array((event.data as { header?: ArrayBuffer }).header ?? []).subarray(34);
+    const isStep = asked === 40 && scene === 13;
+    const turn: Turn = { from: performance.now(), looks: [], pixels: 0, bitmap: 0, to: 0, size: [0, 0] };
+    all.turn = isStep ? turn : undefined;
+    answer.call(self, event);
+    all.turn = undefined;
+    turn.to = performance.now();
+    if (isStep) all.turns.push(turn);
+  };
+  if (typeof OffscreenCanvas === "undefined") return;
+  const put = OffscreenCanvasRenderingContext2D.prototype.putImageData as (...a: unknown[]) => void;
+  OffscreenCanvasRenderingContext2D.prototype.putImageData = function (this: unknown, ...args: unknown[]) {
+    const { width, height } = args[0] as ImageData;
+    if (all.turn) Object.assign(all.turn, { pixels: performance.now(), size: [width, height] });
+    put.apply(this, args);
+  };
+  const transfer = OffscreenCanvas.prototype.transferToImageBitmap;
+  OffscreenCanvas.prototype.transferToImageBitmap = function () {
+    const bitmap = transfer.call(this);
+    if (all.turn) all.turn.bitmap = performance.now();
+    return bitmap;
+  };
+})));
+
+const startAgain = (page: Page) => Promise.all([
+  page.evaluate(() => {
+    (window as unknown as Watched).sharpWatch = { steps: [], last: 0, usual: 0, gone: 0 };
+  }),
+  ...page.workers().map(worker => worker.evaluate(() => { (self as unknown as Turning).turns = []; })),
+]);
+
+const turned = (page: Page) => page.workers()[0]!.evaluate(() => (self as unknown as Turning).turns);
 
 const watched = (page: Page) => page.evaluate(() => (window as unknown as Watched).sharpWatch);
 
@@ -222,17 +254,29 @@ async function apart(page: Page, before: Shot, after: Shot, shows?: (picture: st
 
 const middle = (times: number[]) => [...times].sort((a, b) => a - b)[Math.floor(times.length / 2)] ?? 0;
 
-/** What a drag feels like: how long each step took from the question to the picture, how much of
- * that was the worker, and how many pictures there were in a second. */
+/** What a drag feels like: how long each step took from the question to the picture, and how many
+ * pictures there were in a second. */
 function speed({ steps }: Watch): string {
   const drawn = steps.filter(step => step.drawn);
   const whole = drawn.map(step => step.drawn - step.asked);
-  const worker = drawn.map(step => step.answered - step.asked);
   const between = drawn.slice(1).map((step, i) => step.drawn - drawn[i]!.drawn);
   const all = (times: number[]) => times.map(time => time.toFixed(0)).join(" ");
   return `${drawn.length} pictures of ${steps.length} steps of a drag, each ${middle(whole).toFixed(0)} ms from the question to the picture, at most ${Math.max(0, ...whole).toFixed(0)} ms, ${whole.filter(time => time > 150).length} over 150 ms; `
     + (between.length ? `${(1_000 / middle(between)).toFixed(1)} pictures in a second; ` : "")
-    + `${all(whole)}; of that the worker ${all(worker)}; between two pictures ${all(between)}`;
+    + `${all(whole)}; between two pictures ${all(between)}`;
+}
+
+/** Where the time of a step goes, in the middle of all steps. The engine looks at its clock when
+ * it begins, when it knows which areas changed, and before each canvas it draws on. */
+function split({ steps }: Watch, turns: Turn[]): string {
+  assert.equal(turns.length, steps.length, "each question is answered once");
+  const both = steps.map((step, i) => ({ ...step, ...turns[i]! })).filter(step => step.drawn && step.looks.length > 1);
+  const of = (time: (step: (typeof both)[number]) => number) => middle(both.map(time)).toFixed(1);
+  const had = (step: (typeof both)[number]) => step.pixels || step.to;
+  return `${of(step => step.to - step.from)} ms in the worker: ${of(step => step.looks[1]! - step.from)} until it knows what changed, `
+    + `${of(step => had(step) - step.looks[1]!)} to draw that, ${of(step => step.bitmap && step.bitmap - step.pixels)} for the bitmap, `
+    + `${of(step => step.to - (step.bitmap || had(step)))} for the answer; ${of(step => step.drawn - step.asked - (step.to - step.from))} ms on the way and on the page. `
+    + `${of(step => step.size[0] * step.size[1] / 1e6)} million pixels, ${of(step => step.looks.length)} looks at the clock; the worker each time ${both.map(step => (step.to - step.from).toFixed(0)).join(" ")}`;
 }
 
 function staysSharp(seen: Watch, what: string) {
@@ -252,6 +296,7 @@ async function open(t: TestContext, engine: BrowserType, height: number, deviceS
   await app.page.locator("#rosoomFitPage").click();
   await watch(app.page);
   assert.equal(app.page.workers().length, 1);
+  await watchWorker(app.page);
   await workerClock(app.page, "stands");
   await drawAnew(app.page);
   return app;
@@ -262,7 +307,10 @@ async function open(t: TestContext, engine: BrowserType, height: number, deviceS
  * looks at it. How long the steps really take is printed. */
 const workerClock = (page: Page, how: "stands" | "late") => Promise.all(page.workers().map(worker => worker.evaluate(step => {
   let now = Date.now();
-  Date.now = () => (now += step);
+  Date.now = () => {
+    (self as unknown as Turning).turn?.looks.push(performance.now());
+    return now += step;
+  };
 }, how === "late" ? 1_000 : 0)));
 
 const chooseShape = async (page: Page) => {
@@ -291,6 +339,7 @@ async function dragsStaySharp(page: Page, t: TestContext, what: string) {
     const during = await picture(page);
     const seen = await watched(page);
     t.diagnostic(`${name}: ${speed(seen)}`);
+    t.diagnostic(`${name}: ${split(seen, await turned(page))}`);
     staysSharp(seen, name);
     assert.notEqual(during, rest, `${name}: it is seen while it is dragged`);
     assert.equal(await diagramRev(page), rev, `${name}: the document has nothing of it yet`);
@@ -306,6 +355,8 @@ async function dragsStaySharp(page: Page, t: TestContext, what: string) {
     assert.equal(await picture(page), during, `${name}: all of it drawn anew is the same`);
     const other = await apart(page, shot, await screen(page, pointer, "without marks"), picture => t.diagnostic(`${name}: ${picture}`));
     assert.equal(other, "", `${name}: the screen shows the same at rest`);
+    // The frame of the drag goes with it.
+    assert.equal(await page.locator("#rosoomDragGhost").count(), 0, `${name}: nothing is dragged any more`);
     // The marks may change, as the pointer lets go of one. Said, not demanded.
     t.diagnostic(`${name}, with its marks: ${await apart(page, marked, await screen(page, pointer, "with marks")) || "the same"}`);
 
