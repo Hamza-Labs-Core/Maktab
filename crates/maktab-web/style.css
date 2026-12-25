@@ -1890,6 +1890,13 @@ html[dir="rtl"] .icon-dir {
 .scene-edge[data-edge="w"] { left: calc(-1 * var(--grab-out)); }
 .scene-edge[data-edge="e"] { right: calc(-1 * var(--grab-out)); }
 
+.scene-also-frame {
+  position: absolute;
+  border: 2px solid var(--accent-rosoom);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
 .scene-selection-overlay-shara2e7 {
   border-color: var(--accent-shara2e7);
 }
@@ -1945,7 +1952,7 @@ html[dir="rtl"] .icon-dir {
 .scene-selection-overlay[data-typing] .scene-resize-handle[data-handle*="w"] { left: -14px; }
 .scene-selection-overlay[data-typing] .scene-resize-handle[data-handle$="e"] { right: -14px; }
 
-.scene-selection-overlay[data-locked="true"] :is(button, .scene-edge) {
+.scene-selection-overlay:is([data-locked="true"], [data-several]) :is(button, .scene-edge) {
   display: none;
 }
 
@@ -2850,6 +2857,7 @@ select.shape-field { flex: 1 1 110px; max-width: 100%; }
 .shape-note[hidden] { display: none; }
 #rosoomEditor .icon-btn[aria-pressed="true"] { border-color: var(--accent-rosoom); background: color-mix(in srgb, var(--accent-rosoom) 18%, transparent); }
 #shara2e7Editor .icon-btn[aria-pressed="true"] { border-color: var(--accent-shara2e7); background: color-mix(in srgb, var(--accent-shara2e7) 18%, transparent); }
+#rosoomEditor .icon-btn[aria-pressed="mixed"] { border-style: dashed; border-color: var(--accent-rosoom); }
 #shara2e7Editor .icon-btn[aria-pressed="mixed"] { border-style: dashed; border-color: var(--accent-shara2e7); }
 #shara2e7NotesSection {
   grid-area: 4 / 2 / 5 / -1;

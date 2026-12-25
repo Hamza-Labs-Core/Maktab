@@ -262,9 +262,14 @@ pub const AUTO: &str = icon!(
     r#"<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>"#
 );
 
+/// Two shapes, both ticked: select more than one.
+pub const SELECT_SEVERAL: &str =
+    icon!(r#"<path d="M3 3h11v11H3zM18 9h3v12H9v-3M6 8.5l2 2 3.5-4"/>"#);
+
 /// Every icon, for tests that check the set stays well-formed.
-pub const ALL: [&str; 61] = [
+pub const ALL: [&str; 62] = [
     AUTO,
+    SELECT_SEVERAL,
     DASHED,
     CHECK,
     SAVE,

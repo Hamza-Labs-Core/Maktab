@@ -1933,6 +1933,11 @@ pub fn AppShell() -> impl IntoView {
             rosoom_state.update(|st| st.select(target));
         }
     }) as Box<dyn Fn(Option<SceneTarget>)>);
+    let toggle_scene_target = StoredValue::new_local(Box::new(move |target: SceneTarget| {
+        if save_scene_text() {
+            rosoom_state.update(|st| st.toggle(target));
+        }
+    }) as Box<dyn Fn(SceneTarget)>);
     let select_diagram_page = StoredValue::new_local(Box::new(move |page: u32| -> bool {
         let saved = save_scene_text();
         rosoom_state
@@ -4244,6 +4249,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_op=apply_scene_op
                                 selection_waits=selection_waits
                                 on_select=select_scene_target
+                                on_toggle=toggle_scene_target
                                 on_select_page=select_diagram_page
                                 on_edit_text=edit_scene_text
                                 on_export=export_scene
@@ -4361,16 +4367,17 @@ pub fn AppShell() -> impl IntoView {
                                         && is_letter_style(shortcut_key(&key, &ev.code()))
                                     {
                                         ev.prevent_default();
-                                        if diagram {
-                                            if !ev.repeat() {
-                                                say(|s| &s.shape_note_letters);
-                                            }
-                                            return;
-                                        }
-                                        let op = shara2e7_state.with_untracked(|d| {
-                                            let shown = !ev.repeat() && !d.presenter.is_presenting();
-                                            d.style_letters(shortcut_key(&key, &ev.code())).filter(|_| shown)
-                                        });
+                                        let code = ev.code();
+                                        let style = shortcut_key(&key, &code);
+                                        let op = if ev.repeat() {
+                                            None
+                                        } else if diagram {
+                                            rosoom_state.with_untracked(|st| st.style_letters(style))
+                                        } else {
+                                            shara2e7_state.with_untracked(|d| {
+                                                d.style_letters(style).filter(|_| !d.presenter.is_presenting())
+                                            })
+                                        };
                                         if let Some(op) = op {
                                             apply_scene_op.with_value(|f| f(op));
                                         }

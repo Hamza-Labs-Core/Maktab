@@ -8,10 +8,11 @@ use crate::scene::{
     hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
     LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
-use maktab_protocol::web::look::{DiagramLook, LookChange};
+use crate::shara2e7::format::{is_arabic, letter_style, letters_for, ObjectLook};
+use maktab_protocol::web::look::LookChange;
 use maktab_protocol::web::scene::{
-    DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle,
-    SceneOp, ScenePoint, SceneRect, SceneTarget, TextPlace,
+    DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
+    ScenePoint, SceneRect, SceneTarget, TextPlace, MAX_FORMAT_TARGETS,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 
@@ -22,7 +23,13 @@ pub struct RosoomEditorState {
     /// Last worker-confirmed summary without optimistic `sent` geometry applied.
     confirmed_summary: Option<DiagramSummary>,
     pub active_page: u32,
+    /// The object whose text can be typed. Of several, the one that was selected last.
     pub selected: Option<SceneTarget>,
+    /// What is selected besides it, on the same page.
+    also: Vec<SceneTarget>,
+    /// Each press takes one more object to the selection, or out of it. A finger has no
+    /// Shift key.
+    pub several: bool,
     pub transform: SceneTransform,
     pub gesture: Option<Gesture>,
     pub active_guides: Vec<SnapGuide>,
@@ -63,6 +70,8 @@ impl Default for RosoomEditorState {
             confirmed_summary: None,
             active_page: 0,
             selected: None,
+            also: Vec::new(),
+            several: false,
             transform: SceneTransform::default(),
             gesture: None,
             active_guides: Vec::new(),
@@ -160,15 +169,70 @@ impl RosoomEditorState {
     }
 
     /// How the selected object looks, with the kind of a node.
-    pub fn selected_look(&self) -> Option<(Option<DiagramNodeKind>, DiagramLook)> {
+    pub fn selected_look(&self) -> Option<ObjectLook> {
         look_of(self.summary.as_ref()?, self.selected?)
+    }
+
+    /// Everything that is selected.
+    pub fn all_selected(&self) -> Vec<SceneTarget> {
+        self.also.iter().copied().chain(self.selected).collect()
+    }
+
+    pub fn is_selected(&self, target: SceneTarget) -> bool {
+        self.selected == Some(target) || self.also.contains(&target)
+    }
+
+    /// More than one object is selected.
+    pub fn has_several(&self) -> bool {
+        !self.also.is_empty()
+    }
+
+    /// How everything that is selected looks.
+    pub fn looks(&self) -> Vec<ObjectLook> {
+        let targets = self.also.iter().copied().chain(self.selected);
+        self.summary.as_ref().map_or_else(Vec::new, |summary| {
+            targets.filter_map(|t| look_of(summary, t)).collect()
+        })
+    }
+
+    /// Some of what is selected has Arabic letters.
+    pub fn has_arabic_label(&self) -> bool {
+        let all = self.all_selected();
+        self.summary.as_ref().is_some_and(|summary| {
+            all.iter()
+                .filter_map(|target| label_of(summary, *target))
+                .any(is_arabic)
+        })
     }
 
     /// `change` for `target`, unless it looks like that already or cannot.
     pub fn format_object(&self, target: SceneTarget, change: LookChange) -> Option<SceneOp> {
-        let (kind, look) = look_of(self.summary.as_ref()?, target)?;
-        let takes = self.can_edit() && change.is_valid() && look.takes(kind, &change);
-        (takes && look.with(&change) != look).then_some(SceneOp::Format { target, change })
+        self.format_objects(&[target], change)
+    }
+
+    /// `change` for those of `targets` that can have it and do not look like that already.
+    pub fn format_objects(&self, targets: &[SceneTarget], change: LookChange) -> Option<SceneOp> {
+        let summary = self.summary.as_ref()?;
+        if !self.can_edit() || !change.is_valid() {
+            return None;
+        }
+        let fresh = |target: &SceneTarget| {
+            look_of(summary, *target)
+                .is_some_and(|(kind, look)| look.takes(kind, &change) && look.with(&change) != look)
+        };
+        let targets: Vec<_> = targets.iter().copied().filter(fresh).collect();
+        match targets[..] {
+            [] => None,
+            [target] => Some(SceneOp::Format { target, change }),
+            _ => Some(SceneOp::FormatAll { targets, change }),
+        }
+    }
+
+    /// What Ctrl with `key` does to the letters of what is selected: bold, italic and
+    /// underlined.
+    pub fn style_letters(&self, key: &str) -> Option<SceneOp> {
+        let letters = letters_for(&self.looks(), &LookChange::Bold(true))?;
+        self.format_objects(&self.all_selected(), letter_style(&letters, key)?)
     }
 
     /// An edit left for the document. A move, resize or turn shows at once, and so does a
@@ -183,7 +247,7 @@ impl RosoomEditorState {
                 left.rev = next_rev;
             }
         }
-        if matches!(op, SceneOp::Format { .. }) {
+        if matches!(op, SceneOp::Format { .. } | SceneOp::FormatAll { .. }) {
             self.label.end_step();
         }
         self.sent.push(next_rev, op);
@@ -318,7 +382,7 @@ impl RosoomEditorState {
 
     /// Without a text to type in, the field closes: what is typed there would go nowhere.
     fn lock_text(&mut self) {
-        if self.text_target().is_none() {
+        if self.label_target().is_none() {
             self.label.lock();
         }
     }
@@ -388,27 +452,17 @@ impl RosoomEditorState {
             self.transform.pan_y = 0.0;
         }
         // Keep stable selection if its ID still exists; orphan deleted targets without retargeting.
+        self.also
+            .retain(|target| label_of(&summary, *target).is_some());
         if let Some(target) = self.selected {
-            let exists = match target {
-                SceneTarget::Node { page, node } => summary
-                    .pages
-                    .iter()
-                    .find(|p| p.index == page)
-                    .is_some_and(|p| p.nodes.iter().any(|n| n.id == node)),
-                SceneTarget::Edge { page, edge } => summary
-                    .pages
-                    .iter()
-                    .find(|p| p.index == page)
-                    .is_some_and(|p| p.edges.iter().any(|e| e.id == edge)),
-                SceneTarget::Shape { .. } => false,
-            };
-            if !exists {
+            if label_of(&summary, target).is_none() {
                 self.text_discarded |= self.label.is_unsaved();
-                self.selected = None;
+                self.selected = self.also.pop();
                 self.came_back = false;
                 self.gesture = None;
                 self.active_guides.clear();
-                self.label.load("");
+                let next = self.selected.and_then(|t| label_of(&summary, t));
+                self.label.load(next.unwrap_or_default());
             } else {
                 let text = label_of(&summary, target).unwrap_or_default();
                 self.label.sync(text, summary.rev);
@@ -443,9 +497,28 @@ impl RosoomEditorState {
         }
     }
 
-    /// Select a node or connector. Its label is loaded only when the selection
-    /// changes, so taking hold of the node being edited keeps the text being typed.
+    /// Select a node or connector, and nothing else.
     pub fn select(&mut self, target: Option<SceneTarget>) {
+        self.also.clear();
+        self.go_to(target);
+    }
+
+    /// Take `target` to what is selected, or out of it.
+    pub fn toggle(&mut self, target: SceneTarget) {
+        if self.selected == Some(target) {
+            let next = self.also.pop();
+            self.go_to(next);
+        } else if let Some(at) = self.also.iter().position(|other| *other == target) {
+            self.also.remove(at);
+        } else if self.also.len() + 1 < MAX_FORMAT_TARGETS {
+            self.also.extend(self.selected);
+            self.go_to(Some(target));
+        }
+    }
+
+    /// The label of `target` is loaded only when it is another one than before, so taking
+    /// hold of the node being edited keeps the text being typed.
+    fn go_to(&mut self, target: Option<SceneTarget>) {
         self.came_back = false;
         self.gesture = None;
         self.active_guides.clear();
@@ -471,8 +544,13 @@ impl RosoomEditorState {
         }
     }
 
-    /// The selected node or connector, when its label can be typed.
+    /// The selected node or connector, when its label can be typed. Of several, none.
     pub fn text_target(&self) -> Option<SceneTarget> {
+        self.label_target().filter(|_| !self.has_several())
+    }
+
+    /// What the label in the box belongs to, when the diagram can take it.
+    fn label_target(&self) -> Option<SceneTarget> {
         self.selected.filter(|_| self.can_edit())
     }
 
@@ -484,14 +562,14 @@ impl RosoomEditorState {
 
     /// The typed label is longer than a diagram can hold.
     pub fn hold_long_text(&mut self) -> bool {
-        self.text_target()
+        self.label_target()
             .is_some_and(|target| self.label.hold_if_long(TextPlace::On(target)))
     }
 
     /// Take a label typed but not yet in the document, as an edit to send.
     pub fn take_text_edits(&mut self) -> Vec<SceneOp> {
         let rev = self.expected_rev() + 1;
-        let Some(target) = self.text_target() else {
+        let Some(target) = self.label_target() else {
             return Vec::new();
         };
         let Some(op) = self.label.commit(TextPlace::On(target), rev) else {
@@ -514,7 +592,7 @@ impl RosoomEditorState {
 
     /// The selected node can be moved, resized and turned.
     pub fn can_move_selected(&self) -> bool {
-        self.can_edit() && self.selected_node().is_some_and(|n| !n.locked)
+        self.can_edit() && !self.has_several() && self.selected_node().is_some_and(|n| !n.locked)
     }
 
     pub fn can_edit(&self) -> bool {
@@ -545,13 +623,39 @@ impl RosoomEditorState {
         if !self.can_edit() {
             return Err(WebErrorCode::Permission);
         }
-        let rev = self.expected_rev();
+        let gesture = self.move_of(target, start_page, pointer_id);
         self.select(Some(target));
         if self.selected_node().is_some_and(|n| n.locked) {
             // A locked node can be selected, not moved.
             return Err(WebErrorCode::Permission);
         }
-        let gesture = match target {
+        self.gesture = Some(gesture);
+        Ok(())
+    }
+
+    /// Like [`Self::begin_drag`], but nothing is selected yet: without a drag, the release
+    /// takes `target` to what is selected, or out of it.
+    pub fn begin_toggle(
+        &mut self,
+        target: SceneTarget,
+        start_page: ScenePoint,
+        pointer_id: Option<i32>,
+    ) {
+        if self.can_edit() {
+            let mut gesture = self.move_of(target, start_page, pointer_id);
+            gesture.toggles = true;
+            self.gesture = Some(gesture);
+        }
+    }
+
+    fn move_of(
+        &self,
+        target: SceneTarget,
+        start_page: ScenePoint,
+        pointer_id: Option<i32>,
+    ) -> Gesture {
+        let rev = self.expected_rev();
+        match target {
             SceneTarget::Node { page, node } => {
                 if let Some(bounds) = self
                     .summary
@@ -566,9 +670,7 @@ impl RosoomEditorState {
                 }
             }
             _ => Gesture::begin(target, start_page, rev, pointer_id),
-        };
-        self.gesture = Some(gesture);
-        Ok(())
+        }
     }
 
     pub fn begin_resize(
@@ -659,7 +761,7 @@ impl RosoomEditorState {
         let others: Vec<SceneRect> = self
             .active_page_summary()
             .map(|p| {
-                let exclude = match self.selected {
+                let exclude = match self.gesture.map(|g| g.target) {
                     Some(SceneTarget::Node { node, .. }) => Some(node),
                     _ => None,
                 };
@@ -671,7 +773,18 @@ impl RosoomEditorState {
             })
             .unwrap_or_default();
         if let Some(gesture) = self.gesture.as_mut() {
-            self.active_guides = gesture.drag(latest_page, input, &others)?;
+            let guides = gesture.drag(latest_page, input, &others)?;
+            let mut held = *gesture;
+            if held.toggles && held.started {
+                // It is a drag after all, and that is of one object.
+                held.toggles = false;
+                self.select(Some(held.target));
+                if self.selected_node().is_some_and(|n| n.locked) {
+                    return Ok(());
+                }
+                self.gesture = Some(held);
+            }
+            self.active_guides = guides;
         }
         Ok(())
     }
@@ -686,6 +799,10 @@ impl RosoomEditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
+        if gesture.toggles {
+            self.toggle(gesture.target);
+            return Ok(None);
+        }
         if matches!(gesture.target, SceneTarget::Edge { .. }) {
             // A connector goes where its shapes go.
             return Ok(None);
@@ -775,10 +892,7 @@ fn show_sent(summary: &mut DiagramSummary, sent: &SentEdits) {
 }
 
 /// How `target` looks in `summary`, with the kind of a node.
-fn look_of(
-    summary: &DiagramSummary,
-    target: SceneTarget,
-) -> Option<(Option<DiagramNodeKind>, DiagramLook)> {
+fn look_of(summary: &DiagramSummary, target: SceneTarget) -> Option<ObjectLook> {
     let on = |index| summary.pages.iter().find(|p| p.index == index);
     match target {
         SceneTarget::Node { page, node } => {
