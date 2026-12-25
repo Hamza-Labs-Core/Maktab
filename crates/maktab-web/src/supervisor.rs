@@ -563,7 +563,10 @@ pub struct WorkerSupervisor {
     /// What is still to be asked for of it. One part is asked for at a time.
     sharp_tiles: VecDeque<Viewport>,
     sharp_asked: bool,
-    /// The worker failed on one. This document gets no more of them, as it can do without.
+    /// The shell could not draw a part of one, for once.
+    sharp_failed: bool,
+    /// The worker failed on one, or the shell did so twice. This document gets no more of
+    /// them, as it can do without.
     no_sharp: bool,
     painting: bool,
     /// The diagram is drawn as this drag would leave it. The document knows nothing of it.
@@ -660,6 +663,7 @@ impl WorkerSupervisor {
             sharp_count: 0,
             sharp_tiles: VecDeque::new(),
             sharp_asked: false,
+            sharp_failed: false,
             no_sharp: false,
             trial: None,
             trial_again: false,
@@ -878,7 +882,7 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
-        self.lose_sent_saves(&mut out);
+        self.lose_sent_saves(&mut out, false);
         self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.asking = None;
         self.source = Some(source);
@@ -894,6 +898,7 @@ impl WorkerSupervisor {
         self.meta = None;
         self.fingerprint = [0; 32];
         self.recovering = false;
+        self.sharp_failed = false;
         self.no_sharp = false;
         self.restarts_in_episode = 0;
         self.auto_restarts = 0;
@@ -1159,7 +1164,7 @@ impl WorkerSupervisor {
     /// names the text it was made to, so it can only be applied where it belongs. With
     /// `resend` that is so for all of them.
     fn invalidate(&mut self, out: &mut Vec<HostAction>, resend: bool) {
-        self.lose_sent_saves(out);
+        self.lose_sent_saves(out, resend);
         self.pending.clear();
         if let Some(edit) = self.in_flight.take() {
             self.journal.release(edit.reserved);
@@ -1543,9 +1548,11 @@ impl WorkerSupervisor {
         out
     }
 
-    /// The shell gave back the canvas of the sharp picture, or could not draw a part of it.
-    /// It is drawn anew when the diagram rests after its next picture.
-    pub fn drop_sharp(&mut self) {
+    /// The shell gave back the canvas of the sharp picture, or `failed` to draw a part of it.
+    /// It is drawn anew when the diagram rests after its next picture, but not time and again
+    /// for nothing.
+    pub fn drop_sharp(&mut self, failed: bool) {
+        self.no_sharp |= failed && std::mem::replace(&mut self.sharp_failed, true);
         self.sharp_tiles.clear();
         self.sharp_count = self.sharp_count.wrapping_add(1);
     }
@@ -1929,15 +1936,21 @@ impl WorkerSupervisor {
         out.push(HostAction::ExportFailed(code));
     }
 
-    /// The worker that was to answer these saves is gone.
-    fn lose_sent_saves(&mut self, out: &mut Vec<HostAction>) {
+    /// The worker that was to answer these saves is gone. The next one gets them before
+    /// those that wait already, if they are to be sent again.
+    fn lose_sent_saves(&mut self, out: &mut Vec<HostAction>, resend: bool) {
         let sent = |pending: &Pending| match pending {
-            Pending::Export(format) | Pending::SceneLosses { format, .. } => Some(*format),
+            Pending::Export(format) => Some((*format, None)),
+            Pending::SceneLosses { format, rtl } => Some((*format, Some(*rtl))),
             _ => None,
         };
         let lost: Vec<_> = self.pending.values().filter_map(sent).collect();
-        for format in lost {
-            self.save_failed(out, format, WebErrorCode::Trap);
+        for (format, ask) in lost.into_iter().rev() {
+            if resend {
+                self.wait_to_save(format, ask, true);
+            } else {
+                self.save_failed(out, format, WebErrorCode::Trap);
+            }
         }
     }
 

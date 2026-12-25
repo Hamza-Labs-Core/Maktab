@@ -79,6 +79,8 @@ pub(crate) struct Rig {
     pub(crate) drawn: Vec<(FrameMeta, i32, i32)>,
     /// The parts of sharp pictures that were drawn, where, and whether one was the last.
     pub(crate) sharp: Vec<(FrameMeta, i32, i32, bool)>,
+    /// The shell cannot draw them.
+    pub(crate) fail_sharp: bool,
     /// How often the shell was told to ask for a sharp picture in a while.
     pub(crate) rests: usize,
     pub(crate) discarded: usize,
@@ -139,6 +141,7 @@ impl Rig {
             statuses: Vec::new(),
             drawn: Vec::new(),
             sharp: Vec::new(),
+            fail_sharp: false,
             rests: 0,
             discarded: 0,
             rejected: Vec::new(),
@@ -242,7 +245,11 @@ impl Rig {
                     last,
                 } => {
                     assert!(payload.take().is_some(), "a frame is drawn exactly once");
-                    self.sharp.push((frame, dx, dy, last));
+                    if self.fail_sharp {
+                        self.sup.drop_sharp(true);
+                    } else {
+                        self.sharp.push((frame, dx, dy, last));
+                    }
                 }
                 HostAction::Sharpen { .. } => self.rests += 1,
                 HostAction::Discard => {

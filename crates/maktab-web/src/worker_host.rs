@@ -687,7 +687,7 @@ impl EngineHost {
                 .and_then(|window| window.document())
                 .is_none_or(|document| !document.hidden());
             if !visible {
-                host.drop_sharp();
+                host.drop_sharp(false);
             }
             let actions = host.with_supervisor(|supervisor| supervisor.set_visible(visible));
             host.run(actions, None);
@@ -1986,13 +1986,13 @@ impl EngineHost {
     }
 
     /// Give back the memory of the sharp picture until there is another one.
-    fn drop_sharp(&self) {
-        hide_sharp();
+    fn drop_sharp(&self, failed: bool) {
         if let Some(sharp) = canvas_by_id(SHARP_ID) {
+            sharp.set_hidden(true);
             fit_canvas(&sharp, 0, 0);
         }
         if let Some(supervisor) = self.0.borrow_mut().supervisor.as_mut() {
-            supervisor.drop_sharp();
+            supervisor.drop_sharp(failed);
         }
     }
 
@@ -2012,8 +2012,8 @@ impl EngineHost {
             Ok(()) => return sharp.set_hidden(!last),
             // The picture there is stays, or a smaller one takes its place.
             Err(WebErrorCode::Limit) => fit_canvas(&sharp, 0, 0),
-            // It says nothing about the next one.
-            Err(_) => return self.drop_sharp(),
+            // Once says nothing about the next one.
+            Err(_) => return self.drop_sharp(true),
         }
         self.with_supervisor(|supervisor| supervisor.set_sharp(None));
         {

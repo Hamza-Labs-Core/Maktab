@@ -84,22 +84,28 @@ pub fn sharp_size(room: [f64; 4], device_ratio: f64, usual: f64, most: u32) -> O
 /// The pictures a sharp one is put together from, the top left one first. They have whole
 /// pixels as edges and are all about as large.
 pub fn plan_grid(view: Viewport) -> Vec<Viewport> {
-    let cut = |whole: u32, most: u32| {
-        let parts = u64::from(whole.div_ceil(most));
-        let edge = move |i: u64| (u64::from(whole) * i / parts.max(1)) as u32;
-        (0..parts).map(move |i| (edge(i), edge(i + 1) - edge(i)))
+    let columns = view.w.div_ceil(SHARP_TILE.0);
+    let rows = view.h.div_ceil(SHARP_TILE.1);
+    // Where a part starts. The one after it starts where it ends.
+    let edge = |whole: u32, parts: u32, i: u32| {
+        (u64::from(whole) * u64::from(i) / u64::from(parts.max(1))) as u32
     };
-    let rows = cut(view.h, SHARP_TILE.1);
-    rows.flat_map(|(top, h)| {
-        cut(view.w, SHARP_TILE.0).map(move |(left, w)| Viewport {
-            x: view.x.saturating_add_unsigned(left),
-            y: view.y.saturating_add_unsigned(top),
-            w,
-            h,
-            ..view
-        })
-    })
-    .collect()
+    // Plain loops, as chained iterators made the launcher larger.
+    let mut parts = Vec::new();
+    for row in 0..rows {
+        let top = edge(view.h, rows, row);
+        for column in 0..columns {
+            let left = edge(view.w, columns, column);
+            parts.push(Viewport {
+                x: view.x.saturating_add_unsigned(left),
+                y: view.y.saturating_add_unsigned(top),
+                w: edge(view.w, columns, column + 1) - left,
+                h: edge(view.h, rows, row + 1) - top,
+                ..view
+            });
+        }
+    }
+    parts
 }
 
 /// The same canvas with at most `most` device pixels to one of `css`, which can be less than

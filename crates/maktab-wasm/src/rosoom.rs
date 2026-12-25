@@ -53,10 +53,10 @@ enum RosoomDoc {
     ReadOnly(Document),
 }
 
-/// Stateful Rosoom diagram session inside the dedicated `rosoom` worker.
 /// The revision, the page, the text that is left out and the fonts.
 type PageState = (u32, usize, Option<SceneTarget>, u32);
 
+/// Stateful Rosoom diagram session inside the dedicated `rosoom` worker.
 pub struct RosoomSession {
     format: LocalFormat,
     original_bytes: Vec<u8>,

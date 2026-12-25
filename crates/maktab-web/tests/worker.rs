@@ -3054,6 +3054,93 @@ fn a_sharp_picture_never_stops_the_editor() {
     }
 }
 
+/// The shell cannot draw the parts: it tries once more, and then not for ever while nobody
+/// does anything.
+#[test]
+fn a_sharp_picture_that_cannot_be_drawn_is_given_up() {
+    let mut rig = resting_diagram();
+    rig.fail_sharp = true;
+    for again in [true, false] {
+        let rests = rig.rests;
+        sharpen(&mut rig);
+        assert!(rig.sharp.is_empty());
+        assert_eq!(rig.rests > rests, again);
+    }
+    let (posts, rests) = (rig.posts.len(), rig.rests);
+    let actions = rig.sup.set_sharp(Some(view(2900, 1500)));
+    rig.run(actions);
+    sharpen(&mut rig);
+    assert_eq!((rig.posts.len(), rig.rests), (posts, rests));
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+
+    // Another document has its own two.
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    sharpen(&mut rig);
+    assert!(rig.sharp.is_empty());
+    rig.fail_sharp = false;
+    sharpen(&mut rig);
+    is_one_sharp_picture(&rig);
+}
+
+/// The worker fails over a part of a sharp picture while saves wait behind it. They had no
+/// part in that: the next worker gets each of them once and in their order.
+#[test]
+fn a_save_behind_a_sharp_picture_is_made_all_the_same() {
+    const FORMATS: [LocalFormat; 2] = [LocalFormat::Svg, LocalFormat::MaktabDiagram];
+    for (crash, asks) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut rig = resting_diagram();
+        rig.hold = true;
+        sharpen(&mut rig);
+        let (generation, part, _) = *rig.watches.last().unwrap();
+        for format in FORMATS {
+            let save = if asks {
+                rig.sup.losses_when_idle(format, true)
+            } else {
+                rig.sup.export_when_idle(format)
+            };
+            rig.run(save.unwrap());
+        }
+        rig.held.clear();
+        rig.hold = false;
+        let posts = rig.posts.len();
+        let actions = if crash {
+            rig.sup.fault(generation, Fault::WorkerError)
+        } else {
+            rig.sup.timed_out(SESSION, generation, part)
+        };
+        assert!(rig.sup.is_saving());
+        rig.run(actions);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        if asks {
+            // The user is asked about one after the other, and wants both.
+            for format in FORMATS {
+                let save = rig.sup.export_when_idle(format).unwrap();
+                rig.run(save);
+            }
+        }
+
+        let sent: Vec<_> = rig.posts[posts..]
+            .iter()
+            .filter_map(|(request, _)| match request {
+                Request::Export(format) => Some(Some(*format)),
+                Request::Scene(SceneRequest::Losses { rtl: true }) => Some(None),
+                _ => None,
+            })
+            .collect();
+        let [first, second] = FORMATS.map(Some);
+        if asks {
+            assert_eq!(sent, [None, first, None, second]);
+        } else {
+            assert_eq!(sent, [first, second]);
+        }
+        // The test engine writes only the format it opened, and says so to the other one.
+        assert_eq!(rig.exported.len(), 1);
+        assert_eq!(rig.export_failed, [WebErrorCode::UnsafeExport]);
+        assert!(!rig.sup.is_saving());
+    }
+}
+
 /// What was drawn of a sharp picture is gone: the part on its way is not shown, and all of
 /// them come after the next picture.
 #[test]
@@ -3061,7 +3148,7 @@ fn a_sharp_picture_whose_canvas_is_given_back_is_drawn_anew() {
     let mut rig = resting_diagram();
     rig.hold = true;
     sharpen(&mut rig);
-    rig.sup.drop_sharp();
+    rig.sup.drop_sharp(false);
     rig.release();
     assert!(rig.sharp.is_empty());
     sharpen(&mut rig);
