@@ -19,6 +19,7 @@ use maktab_web::locale::{Locale, LocaleStrings};
 use maktab_web::nosos::document::{
     key_of, motion_of, Intent, Key, Notice, Reach, RichDocument, Step, MAX_AHEAD, RUN_PAUSE_MS,
 };
+use maktab_web::nosos::fit::Fit;
 use maktab_web::nosos::semantics::{self, Mode};
 use maktab_web::session::{InMemorySessionPort, PreparedSave, SessionSupervisor};
 
@@ -3514,4 +3515,97 @@ fn the_part_of_the_page_above_the_keys_of_a_phone_is_what_is_seen() {
     let caret = [100, 400, 1, 20];
     assert_eq!(semantics::scroll_into_view(caret, 0, 560), None);
     assert_eq!(semantics::scroll_into_view(caret, 0, 280), Some(164));
+}
+
+/// A page of Letter paper with margins of an inch.
+const LETTER: [u32; 3] = [816, 96, 720];
+
+/// On a phone whole lines are in view. The margins go out of view before letters get smaller
+/// than needed, and a page that has room is shown as on a computer.
+#[test]
+fn a_page_opens_fitted_to_a_narrow_view() {
+    for width in [353.0, 382.0, 600.0, 750.0, 815.0] {
+        let fit = Fit::new(LETTER, width);
+        assert!(fit.is_narrow() && !fit.moved, "{width}: {fit:?}");
+        let [left, right] = fit.seen();
+        assert!(left >= 0.0 && right <= 816.001, "{width}: {fit:?}");
+        assert!(left <= 96.0 && right >= 720.0, "{width}: {fit:?}");
+        assert!(
+            fit.zoom >= width / 816.0 && fit.zoom <= 1.0,
+            "{width}: {fit:?}"
+        );
+    }
+    // At 360 pixels nothing is left of the margins but a little room.
+    let phone = Fit::new(LETTER, 353.0);
+    assert!((phone.zoom - 337.0 / 624.0).abs() < 1e-9, "{phone:?}");
+    // Where all of the page can be read, all of it is in view.
+    assert_eq!(Fit::new(LETTER, 750.0).seen(), [0.0, 816.0]);
+    // A page that has room, an engine without pages, and a view that is not laid out.
+    for (across, width) in [(LETTER, 816.0), ([0; 3], 353.0), (LETTER, 0.0)] {
+        assert_eq!(Fit::new(across, width), Fit::default());
+    }
+    // Margins that make no sense break nothing.
+    for across in [
+        [816, 700, 700],
+        [816, 900, 100],
+        [816, 0, 2000],
+        [u32::MAX; 3],
+    ] {
+        let fit = Fit::new(across, 353.0);
+        assert!(
+            fit.zoom > 0.0 && fit.zoom <= 1.0 && fit.left >= 0.0,
+            "{fit:?}"
+        );
+    }
+}
+
+/// What is under two fingers stays under them, and there is a way back.
+#[test]
+fn two_fingers_make_the_page_larger_around_them() {
+    let fitted = Fit::new(LETTER, 382.0);
+    let place =
+        |fit: Fit, top: f64, at: [f64; 2]| [fit.left + at[0] / fit.zoom, top + at[1] / fit.zoom];
+    let (from, to) = ([150.0, 200.0], [190.0, 260.0]);
+    let (larger, top) = fitted.pinch(2.0, from, to, 500.0);
+    assert!(larger.moved && (larger.zoom - fitted.zoom * 2.0).abs() < 1e-9);
+    let (before, after) = (place(fitted, 500.0, from), place(larger, top, to));
+    assert!((before[0] - after[0]).abs() < 1e-6 && (before[1] - after[1]).abs() < 1e-6);
+    // It ends at the edges of the page and at the largest size.
+    assert_eq!(larger.pan(-9999.0).left, 0.0);
+    let end = larger.pan(9999.0).seen()[1];
+    assert!((end - 816.0).abs() < 1e-6, "{end}");
+    assert!(fitted.pinch(100.0, from, from, 0.0).0.zoom <= 3.0);
+    // Closed again it is fitted as it was, also when it was moved aside meanwhile.
+    assert_eq!(larger.pan(50.0).pinch(0.1, from, from, top).0, fitted);
+    assert_eq!(larger.fitted(), fitted);
+    // The fitted page does not go aside under a finger.
+    assert_eq!(fitted.pan(40.0), fitted);
+    let (button, top) = fitted.larger(300.0);
+    assert_eq!((button.zoom, button.moved, top), (1.0, true, 300.0));
+    assert!(Fit::new(LETTER, 800.0).larger(0.0).0.zoom > 1.4);
+}
+
+#[test]
+fn the_caret_comes_into_view_across_and_a_turned_phone_keeps_what_was_chosen() {
+    let fitted = Fit::new(LETTER, 382.0);
+    // Both ends of a line are in view, so nothing moves.
+    for x in [96.0, 400.0, 720.0] {
+        assert_eq!(fitted.show(x), fitted);
+    }
+    let (larger, _) = fitted.larger(0.0);
+    for x in [96.0, 720.0] {
+        let shown = larger.show(x);
+        let [left, right] = shown.seen();
+        assert!(left < x && x < right, "{x}: {shown:?}");
+        assert_eq!(shown.zoom, larger.zoom);
+        // Measured again in the same view it stays there.
+        assert_eq!(shown.refit(LETTER, 382.0), shown);
+    }
+    assert_eq!(fitted.refit(LETTER, 764.0), Fit::new(LETTER, 764.0));
+    let turned = larger.show(720.0).refit(LETTER, 764.0);
+    assert!(turned.moved && turned.zoom == 1.0 && turned.seen()[1] <= 816.001);
+    assert_eq!(turned.fitted(), Fit::new(LETTER, 764.0));
+    // Wide enough for the page, and with another document.
+    assert_eq!(larger.refit(LETTER, 827.0), Fit::default());
+    assert_eq!(larger.refit([0; 3], 382.0), Fit::default());
 }

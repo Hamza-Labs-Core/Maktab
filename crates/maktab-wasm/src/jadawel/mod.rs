@@ -579,6 +579,7 @@ impl EngineSession for JadawelSession {
             blocks: sheet_count.min(u32::MAX as usize) as u32,
             editable,
             rtl,
+            across: [0; 3],
             fingerprint: fp,
         })
     }
@@ -630,6 +631,7 @@ impl EngineSession for JadawelSession {
             blocks: 1,
             editable: true,
             rtl,
+            across: [0; 3],
             fingerprint: fp,
         })
     }

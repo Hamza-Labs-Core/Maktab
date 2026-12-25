@@ -291,6 +291,8 @@ pub struct Texts {
     pub rich_redo: String,
     pub rich_surface_label: String,
     pub rich_leave: String,
+    pub rich_larger: String,
+    pub rich_fit: String,
     pub rich_paragraph_label: String,
     pub rich_cell_label: String,
     pub rich_over_table: String,

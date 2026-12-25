@@ -6,6 +6,7 @@
 use super::document::Key;
 use super::RichEditor;
 use crate::locale::LocaleStrings;
+use crate::worker_host::EngineView;
 use leptos::html::Div;
 use leptos::prelude::*;
 use maktab_protocol::web::frame::marks;
@@ -137,7 +138,11 @@ fn set_text(el: &Element, text: &str) {
 }
 
 #[component]
-pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl IntoView {
+pub fn RichToolbar(
+    editor: RichEditor,
+    view: RwSignal<EngineView>,
+    strings: Memo<LocaleStrings>,
+) -> impl IntoView {
     let wrap = NodeRef::<Div>::new();
     let listeners = StoredValue::new_local(Listeners::default());
 
@@ -251,7 +256,16 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             Box::new(move || editor.tool(Key::Redo)),
         );
 
-        for b in [&bold, &italic, &underline, &clear, &undo, &redo] {
+        let zoom = mk_btn(
+            &mut bag,
+            "btn rich-btn",
+            "richZoom",
+            "-1",
+            None,
+            Box::new(move || editor.zoom()),
+        );
+
+        for b in [&bold, &italic, &underline, &clear, &undo, &redo, &zoom] {
             crate::scene_views::with_tip(&d, &bar, b);
         }
 
@@ -266,6 +280,21 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
         let _ = host_el.append_child(&announce);
         listeners.set_value(bag);
 
+        // Only for a page that is wider than its view.
+        let fit = Memo::new(move |_| view.with(|view| (view.fit.is_narrow(), view.fit.moved)));
+        Effect::new(move |_| {
+            let (narrow, moved) = fit.get();
+            strings.with(|s| {
+                let (glyph, label) = if moved {
+                    (crate::icons::FIT_PAGE, &s.rich_fit)
+                } else {
+                    (crate::icons::ZOOM_IN, &s.rich_larger)
+                };
+                crate::scene_views::dress(&zoom, glyph, label);
+            });
+            set_flag(&zoom, "hidden", !narrow);
+            set_flag(&zoom, "disabled", !narrow);
+        });
         Effect::new(move |_| {
             let s = strings.get();
             // A key pressed while the engine is busy takes its turn.

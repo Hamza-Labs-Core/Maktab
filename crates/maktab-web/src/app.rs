@@ -3068,7 +3068,7 @@ pub fn AppShell() -> impl IntoView {
         }
         let view = engine_view.get_untracked();
         if view.rich {
-            let delta = ev.delta_y().clamp(-2000.0, 2000.0) as i32;
+            let delta = (ev.delta_y() / view.fit.zoom).clamp(-2000.0, 2000.0) as i32;
             rich.leave();
             engine_host
                 .get_value()
@@ -4765,7 +4765,7 @@ pub fn AppShell() -> impl IntoView {
                             node_ref=engine_panel_ref
                         >
                             <div hidden=live(move || !engine_view.get().rich)>
-                                <RichToolbar editor=rich strings=strings />
+                                <RichToolbar editor=rich view=engine_view strings=strings />
                             </div>
                             <div
                                 class="engine-canvas-stage engine-stage"

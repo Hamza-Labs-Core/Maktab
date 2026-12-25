@@ -2439,6 +2439,7 @@ fn synchronous_edit_refusal_reconciles_state_and_cancels_waiting_export() {
             blocks: 1,
             editable: true,
             rtl: false,
+            across: [0; 3],
             fingerprint: [1; 32],
         }),
     }

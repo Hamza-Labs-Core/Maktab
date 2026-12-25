@@ -304,6 +304,20 @@ fn document_rtl(doc: &Document) -> bool {
     })
 }
 
+/// The widest page of the document, and where text starts and ends on any of them.
+fn across(doc: &Document) -> [u32; 3] {
+    let px = |points: f32| (points * PX_PER_PT).round().max(0.0) as u32;
+    let (mut page, mut start, mut end) = (0, u32::MAX, 0);
+    let sections = doc.sections.iter().map(|(_, section)| section);
+    for section in sections.chain([&doc.section]) {
+        let [_, right, _, left] = section.margins;
+        page = page.max(px(section.width));
+        start = start.min(px(left));
+        end = end.max(px(section.width - right));
+    }
+    [page, start.min(end), end]
+}
+
 /// Canonical state of the document: its blocks in order with their text and the
 /// character formatting an edit can change. Local only, never logged.
 fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
@@ -1549,6 +1563,7 @@ impl Open {
             blocks: self.session.block_count().min(u32::MAX as usize) as u32,
             editable: self.editable,
             rtl: document_rtl(self.doc()),
+            across: across(self.doc()),
             fingerprint: self.fingerprint(),
         }
     }
@@ -1947,9 +1962,10 @@ impl EngineSession for NososAdapter {
         }
         let size = (i64::from(view.w), i64::from(view.h));
         let render_scale = scale * PX_PER_PT;
-        let gap = (PAGE_GAP as f32 * scale).round() as i64;
         let mut partial = false;
-        let mut top = 0i64;
+        // Pages start where the caret and a press are told they do, at every scale. Whole
+        // pixels of each page and gap would add up to another place further down.
+        let mut start = 0i64;
         let mut rasters = open.rasters.borrow_mut();
         // A raster of another layout or at another scale is void.
         let key = (render_scale.to_bits(), laid.serial);
@@ -1959,6 +1975,7 @@ impl EngineSession for NososAdapter {
                 (page.width * render_scale).ceil() as i64,
                 (page.height * render_scale).ceil() as i64,
             );
+            let top = (start as f64 * f64::from(scale)).round() as i64;
             let at = (-i64::from(view.x), top - i64::from(view.y));
             if at.1 >= size.1 {
                 break;
@@ -2002,7 +2019,7 @@ impl EngineSession for NososAdapter {
             }
             let most = (PAPER_EDGE * scale).ceil() as i64;
             fill_edge(&mut data, size, page_size, at, most);
-            top += page_size.1 + gap;
+            start += (page.height * PX_PER_PT).ceil() as i64 + PAGE_GAP;
         }
         Ok(Surface {
             w: view.w,

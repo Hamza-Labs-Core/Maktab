@@ -1481,6 +1481,8 @@ for (const engine of [chromium, firefox, webkit]) {
     const page = await context.newPage();
     await page.goto(origin);
     await page.locator("#btnOpenMain").waitFor();
+    // A touch screen beside a mouse. On a phone the page is fitted: see below.
+    await fingers(page, false);
     const text = "A line that is wider than the screen of a phone, by a good deal, as most are";
     const rest = Array.from({ length: 70 }, (_, index) => paragraph(`Line ${index}`)).join("");
     await openFile(page, "phone.docx", docx(paragraph(text) + rest));
@@ -1832,6 +1834,8 @@ for (const engine of [chromium, firefox, webkit]) {
       const page = await context.newPage();
       await page.goto(origin);
       await page.locator("#btnOpenMain").waitFor();
+      // A touch screen beside a mouse. On a phone the page is fitted: see below.
+      await fingers(page, false);
       const text = "A line that is wider than the screen of a phone, by a good deal, as most are";
       await openFile(page, "phone.docx", docx(paragraph(text) + paragraph("Last")));
       await rich(page, { rev: "0" });
@@ -1869,6 +1873,274 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.waitForFunction(() => document.querySelector("#pdfViewport")!.scrollLeft > 50);
       await still(page);
       assert.deepEqual(await selection(page), grown, "nothing else is selected");
+    });
+  }
+
+  for (const [lang, width] of [["en", 390], ["ar", 360]] as const) {
+    test(`${name} ${lang} a page fits a screen of ${width} pixels, and every tap is on its letter at every size`, async t => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const context = await browser.newContext({
+        locale: "en-US", viewport: { width, height: 780 }, deviceScaleFactor: 2, reducedMotion: "reduce", hasTouch: true,
+        acceptDownloads: true,
+      });
+      const page = await context.newPage();
+      await page.goto(origin);
+      await page.locator("#btnOpenMain").waitFor();
+      await setLang(page, lang);
+      await fingers(page);
+      // Wide letters, so that a pixel more or less is still the same one.
+      const [words, inside] = lang === "ar" ? ["شمس سمك ", 1] : ["women now mow ", 2];
+      const text = words.repeat(60);
+      const bytes = docx(paragraph(text, lang === "ar") +
+        Array.from({ length: 60 }, (_, index) => paragraph(`Line ${index}`)).join(""));
+      await openFile(page, "phone.docx", bytes);
+      await nodeIs(page, 0, text);
+      await rich(page, { rev: "0" });
+      await still(page);
+      const stage = page.locator("#pdfViewport");
+      const zoomButton = page.locator("#richZoom");
+      const fit = () => stage.evaluate(el => ({
+        state: el.getAttribute("data-fits"), zoom: Number(el.getAttribute("data-zoom")), left: Number(el.getAttribute("data-left")),
+      }));
+      const scroll = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll"));
+      const view = async () => (await stage.boundingBox())!;
+      const inView = async (what: string) => {
+        const [caret, seen] = [await caretBox(page), await view()];
+        assert.ok(caret.x >= seen.x - 1 && caret.x + caret.width <= seen.x + seen.width + 1 &&
+          caret.y >= seen.y - 1 && caret.y + caret.height <= seen.y + seen.height + 1,
+          `${what}: the caret at ${JSON.stringify(caret)} is not in ${JSON.stringify(seen)}`);
+      };
+      /** One canvas pixel for each of the screen, and the picture is where it belongs. */
+      const sharp = async (what: string) => {
+        const [pixels, moved] = await page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) =>
+          [el.width / el.clientWidth, getComputedStyle(el).transform] as const);
+        assert.ok(Math.abs(pixels - 2) < 0.01, `${what}: ${pixels}`);
+        assert.equal(moved, "none", what);
+      };
+      /** A tap where the caret is drawn brings it back there, from another place. */
+      const lands = async (what: string) => {
+        for (const time of [0, 3, 20]) {
+          const wanted = time * words.length + inside;
+          await select(page, wanted);
+          await still(page);
+          assert.deepEqual(await selection(page), [wanted, wanted], what);
+          await inView(what);
+          const to = await caretBox(page);
+          await select(page, wanted + 2 * words.length);
+          await still(page);
+          await select(page, wanted);
+          await still(page);
+          const [box, old, line] = [await caretBox(page), await fit(), await scroll()];
+          assert.ok(Math.abs(box.x - to.x) < 1 || old.state === "zoomed", what);
+          await key(page, "ArrowDown");
+          await still(page);
+          // The view may have gone along.
+          const now = await fit();
+          const x = box.x + box.width / 2 - (now.left - old.left) * now.zoom;
+          const y = box.y + box.height / 2 - (await scroll() - line) * now.zoom;
+          assert.ok((await caretBox(page)).y > y, what);
+          await page.touchscreen.tap(x, y);
+          await page.waitForFunction(at =>
+            (document.querySelector("#caretOverlay") as HTMLTextAreaElement).selectionStart === at, wanted)
+            .catch(async () => assert.fail(`${what}: tapped at ${wanted}, and the caret is at ${await selection(page)}`));
+          await still(page);
+          assert.deepEqual(await selection(page), [wanted, wanted], what);
+        }
+      };
+      /** What fingers do, in one go: on a slow computer they would rest in between. */
+      const finger = (...steps: ["down" | "move" | "up", number, number, number][]) =>
+        page.locator("#engineCanvas").evaluate((canvas, steps) => {
+          for (const [kind, id, x, y] of steps) {
+            canvas.dispatchEvent(new PointerEvent("pointer" + kind, {
+              pointerId: id, pointerType: "touch", isPrimary: id === 7, bubbles: true, clientX: x, clientY: y,
+            }));
+          }
+        }, steps);
+
+      // Whole lines are in view, larger than the whole page would be.
+      const opened = await fit();
+      const room = (await view()).width;
+      assert.equal(opened.state, "fitted");
+      assert.ok(opened.zoom > room / 816 * 1.1 && opened.zoom < 1, JSON.stringify(opened));
+      assert.equal(await page.locator("#caretOverlay:focus").count(), 0, "it waits for a tap");
+      await sharp("opened");
+      const seen = await view();
+      await page.touchscreen.tap(seen.x + seen.width / 2, seen.y + (72 + 8) * opened.zoom);
+      await page.locator('#caretOverlay:focus[data-block="0"]').waitFor();
+      for (const end of ["Home", "End"]) {
+        await key(page, end);
+        await still(page);
+        await inView(end);
+        assert.deepEqual(await fit(), opened, end + ": nothing moved");
+      }
+      assert.ok(await stage.evaluate(el => el.scrollWidth <= el.clientWidth), "nothing to move sideways");
+      await lands("fitted");
+
+      // The text stays under the finger.
+      await key(page, "Control+Home");
+      await still(page);
+      const middle = [seen.x + seen.width / 2, seen.y + seen.height / 2] as const;
+      let before = await caretBox(page);
+      await finger(["down", 7, ...middle], ["move", 7, middle[0] + 3, middle[1] - 12],
+        ["move", 7, middle[0] + 3, middle[1] - 40], ["up", 7, middle[0] + 3, middle[1] - 40]);
+      await still(page);
+      let after = await caretBox(page);
+      assert.ok(Math.abs(before.y - after.y - 40) < 2, `${before.y} to ${after.y}`);
+      assert.deepEqual(await fit(), opened, "the fitted page does not go aside");
+      await sharp("scrolled");
+
+      // Two fingers make it larger around them.
+      before = after;
+      await finger(["down", 7, middle[0] - 40, middle[1]], ["down", 8, middle[0] + 40, middle[1]],
+        ["move", 7, middle[0] - 90, middle[1]], ["move", 8, middle[0] + 102, middle[1]]);
+      await page.locator('#pdfViewport[data-fits="zoomed"]').waitFor();
+      await finger(["up", 8, middle[0] + 102, middle[1]], ["up", 7, middle[0] - 90, middle[1]]);
+      await still(page);
+      const larger = await fit();
+      assert.ok(Math.abs(larger.zoom / opened.zoom - 2.4) < 0.01, JSON.stringify(larger));
+      after = await caretBox(page);
+      assert.ok(Math.abs(middle[1] + (before.y - middle[1]) * 2.4 - after.y) < 3, `${before.y} to ${after.y}`);
+      await sharp("larger");
+      await lands("larger");
+      // One finger takes it across, and both ends of a line come into view with the caret.
+      const across = (await fit()).left;
+      const by = across > 100 ? 60 : -60;
+      await finger(["down", 7, ...middle], ["move", 7, middle[0] + by / 2, middle[1]],
+        ["move", 7, middle[0] + by, middle[1]], ["up", 7, middle[0] + by, middle[1]]);
+      await still(page);
+      assert.ok(Math.abs(across - (await fit()).left - by / larger.zoom) < 2);
+      for (const end of ["Home", "End", "Home"]) {
+        await key(page, end);
+        await still(page);
+        await inView("larger, " + end);
+      }
+
+      // A finger that rests selects the word under it.
+      await select(page, inside);
+      await still(page);
+      const word = await caretBox(page);
+      await finger(["down", 7, word.x, word.y + word.height / 2]);
+      await page.waitForFunction(() => {
+        const el = document.querySelector("#caretOverlay") as HTMLTextAreaElement;
+        return el.selectionStart < el.selectionEnd;
+      });
+      await finger(["up", 7, word.x, word.y + word.height / 2]);
+      await still(page);
+      const chosen = await selection(page);
+      assert.ok(chosen[0] === 0 && [words.indexOf(" "), words.indexOf(" ") + 1].includes(chosen[1]), String(chosen));
+      const drawn = (await page.locator("#docSelection").boundingBox())!;
+      assert.ok(word.x >= drawn.x - 1 && word.x <= drawn.x + drawn.width + 1, "it is drawn over the word");
+
+      // Turned, a page that was made larger stays so. The button fits it again.
+      await page.setViewportSize({ width: 780, height: 390 });
+      await page.waitForFunction(old => document.querySelector("#pdfViewport")!.clientWidth > old * 1.5, room);
+      await still(page);
+      assert.equal((await fit()).zoom, larger.zoom);
+      await page.setViewportSize({ width, height: 780 });
+      await page.waitForFunction(old => Math.abs(document.querySelector("#pdfViewport")!.clientWidth - old) < 2, room);
+      await still(page);
+      assert.equal(await zoomButton.getAttribute("aria-label"), locales[lang].richFit);
+      await zoomButton.click();
+      await page.locator('#pdfViewport[data-fits="fitted"]').waitFor();
+      await still(page);
+      assert.deepEqual(await fit(), opened);
+      await sharp("fitted again");
+
+      // Turned while it is fitted, it is fitted to the new width.
+      await page.setViewportSize({ width: 780, height: 390 });
+      await page.waitForFunction(old => Number(document.querySelector("#pdfViewport")!.getAttribute("data-zoom")) > old * 1.2, opened.zoom);
+      await still(page);
+      assert.equal((await fit()).state, "fitted");
+      await sharp("turned");
+      await lands("turned");
+      await page.setViewportSize({ width, height: 780 });
+      await page.waitForFunction(old => Number(document.querySelector("#pdfViewport")!.getAttribute("data-zoom")) === old, opened.zoom);
+
+      // Without two fingers the button makes it larger too.
+      assert.equal(await zoomButton.getAttribute("aria-label"), locales[lang].richLarger);
+      await zoomButton.click();
+      await page.locator('#pdfViewport[data-fits="zoomed"]').waitFor();
+      await still(page);
+      assert.equal((await fit()).zoom, 1);
+      await inView("after the button");
+      await zoomButton.click();
+
+      // None of it is in the file.
+      assert.equal(await rev(page), 0);
+      assert.deepEqual((await save(page)).bytes, bytes);
+      // What is typed goes where the caret is, and the next document opens fitted.
+      await select(page, 0);
+      await still(page);
+      await page.keyboard.type("x");
+      await nodeIs(page, 0, "x" + text);
+      await still(page);
+      await inView("typed");
+      assert.ok(await scroll() < 100);
+    });
+  }
+
+  test(`${name} a page is fitted only where it is wider than a view that is used with fingers`, async t => {
+    const { page } = await start(t, engine, paragraph("First"));
+    const stage = page.locator("#pdfViewport");
+    const plain = async (what: string) => {
+      await still(page);
+      assert.equal(await stage.getAttribute("data-fits"), null, what);
+      assert.equal(await page.locator("#richZoom").isVisible(), false, what);
+      assert.ok(await page.locator("#engineCanvas").evaluate(el => el.clientWidth >= 794), what);
+    };
+    await plain("a computer");
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.waitForFunction(() => document.querySelector("#pdfViewport")!.clientWidth < 400);
+    await plain("a narrow window on a computer");
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await closeDocument(page);
+    await fingers(page);
+    await openFile(page, "wide.docx", docx(paragraph("Second")));
+    await nodeIs(page, 0, "Second");
+    await rich(page, { rev: "0" });
+    await plain("a large screen for fingers");
+  });
+
+  if (engine === chromium) {
+    test(`${name} real fingers move and enlarge a fitted page, and not the browser`, async t => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const context = await browser.newContext({
+        locale: "en-US", viewport: { width: 390, height: 780 }, reducedMotion: "reduce", hasTouch: true, isMobile: true,
+      });
+      const page = await context.newPage();
+      await page.goto(origin);
+      await page.locator("#btnOpenMain").waitFor();
+      const lines = Array.from({ length: 80 }, (_, index) => paragraph(`Line ${index} of a page on a phone`)).join("");
+      await openFile(page, "phone.docx", docx(lines));
+      await rich(page, { rev: "0" });
+      await still(page);
+      const stage = page.locator("#pdfViewport");
+      await stage.and(page.locator('[data-fits="fitted"]')).waitFor();
+      const zoom = async () => Number(await stage.getAttribute("data-zoom"));
+      const cdp = await context.newCDPSession(page);
+      const touch = (type: "touchStart" | "touchMove" | "touchEnd", ...points: [number, number][]) =>
+        cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+      const { x, y } = (await stage.boundingBox())!;
+      const [across, down] = [x + 180, y + 250];
+      const opened = await zoom();
+      await touch("touchStart", [across - 40, down], [across + 40, down]);
+      for (let by = 50; by <= 80; by += 10) await touch("touchMove", [across - by, down], [across + by, down]);
+      await touch("touchEnd");
+      await still(page);
+      assert.ok(Math.abs(await zoom() / opened - 2) < 0.05, `${opened} to ${await zoom()}`);
+      assert.equal(await page.evaluate(() => visualViewport!.scale), 1, "the browser did not zoom");
+      const left = Number(await stage.getAttribute("data-left"));
+      await touch("touchStart", [across, down]);
+      for (let by = 10; by <= 60; by += 10) await touch("touchMove", [across - by, down - by]);
+      await touch("touchEnd");
+      await still(page);
+      assert.ok(Math.abs(Number(await stage.getAttribute("data-left")) - left - 60 / await zoom()) < 3);
+      assert.ok(Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll")) > 0);
+      assert.equal(await page.locator("#caretOverlay:focus").count(), 0, "none of it was a tap");
     });
   }
 

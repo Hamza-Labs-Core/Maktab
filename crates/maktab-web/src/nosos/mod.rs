@@ -7,10 +7,13 @@
 //! that could not be applied.
 
 pub mod document;
+pub mod fit;
 pub mod semantics;
 #[cfg(target_arch = "wasm32")]
 pub mod toolbar;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wired::by_finger;
 #[cfg(target_arch = "wasm32")]
 pub use wired::{DraftReview, RichEditor, RichOverlay};
 
@@ -19,6 +22,7 @@ mod wired {
     use super::document::{
         key_of, motion_of, only_history, Intent, Key, Notice, Reach, RichDocument, Step, Surface,
     };
+    use super::fit::Fit;
     use super::semantics;
     use crate::commands::shortcut_key;
     use crate::locale::{Locale, LocaleStrings};
@@ -173,6 +177,25 @@ mod wired {
         timer: bool,
     }
 
+    /// The second finger on the page, and how the page was when it came.
+    #[derive(Clone, Copy, Debug)]
+    struct Pinch {
+        id: i32,
+        at: [f64; 2],
+        fit: Fit,
+        top: f64,
+        /// How far apart the two were, and their middle.
+        was: (f64, [f64; 2]),
+    }
+
+    /// How far apart two fingers are, and their middle.
+    fn spread([a, b]: [f64; 2], [c, d]: [f64; 2]) -> (f64, [f64; 2]) {
+        (
+            (a - c).hypot(b - d).max(1.0),
+            [(a + c) / 2.0, (b + d) / 2.0],
+        )
+    }
+
     /// One finger on the page: it scrolls, or selects after it rested.
     #[derive(Clone, Copy, Debug, Default)]
     struct Touch {
@@ -180,8 +203,13 @@ mod wired {
         /// Counts touches, so that a timer or a glide knows its own.
         turn: u32,
         start: (i32, i32),
-        y: i32,
+        /// Up to where the page has followed it, and where it is.
+        done: [f64; 2],
+        at_now: [f64; 2],
         moved: bool,
+        /// It goes up or down, and across. The page goes with it only there.
+        ways: [bool; 2],
+        pinch: Option<Pinch>,
         selects: bool,
         /// It selected and went up. Some browsers tell of a press of the mouse after that.
         selected: bool,
@@ -198,18 +226,15 @@ mod wired {
         document().get_element_by_id(CANVAS_ID)
     }
 
-    fn view_height() -> i32 {
-        canvas().map_or(0, |canvas| canvas.client_height())
-    }
-
-    /// The part of the view above the keys of a phone.
-    fn seen_height() -> i32 {
-        let height = view_height();
-        let (Some(canvas), Some(seen)) = (canvas(), window().visual_viewport()) else {
-            return height;
-        };
-        let top = canvas.get_bounding_client_rect().top() + f64::from(canvas.client_top());
-        semantics::seen_height(height, top, seen.offset_top() + seen.height())
+    /// What the page is seen through. The canvas of a page that is fitted can be on its way to
+    /// another place, and what is around it stays.
+    fn frame(fit: Fit) -> Option<Element> {
+        let canvas = canvas()?;
+        if fit.is_narrow() {
+            canvas.parent_element()
+        } else {
+            Some(canvas)
+        }
     }
 
     /// Through the style object: the content policy refuses style attributes.
@@ -309,10 +334,48 @@ mod wired {
             value
         }
 
+        fn fit(&self) -> Fit {
+            self.host.get_value().fit()
+        }
+
+        /// How much of the document is in view, in its own pixels.
+        fn view_height(&self) -> i32 {
+            let height = canvas().map_or(0, |canvas| canvas.client_height());
+            (f64::from(height) / self.fit().zoom) as i32
+        }
+
+        /// The part of it above the keys of a phone.
+        fn seen_height(&self) -> i32 {
+            let (height, fit) = (self.view_height(), self.fit());
+            let (Some(frame), Some(seen)) = (frame(fit), window().visual_viewport()) else {
+                return height;
+            };
+            let top = frame.get_bounding_client_rect().top() + f64::from(frame.client_top());
+            let end = top + (seen.offset_top() + seen.height() - top) / fit.zoom;
+            semantics::seen_height(height, top, end)
+        }
+
+        /// Fit the page to the width again, or make it larger where it is fitted.
+        pub fn zoom(&self) {
+            let host = self.host.get_value();
+            let (fit, top) = (host.fit(), f64::from(host.scroll()));
+            let (fit, top) = if fit.moved {
+                (fit.fitted(), top)
+            } else {
+                fit.larger(top)
+            };
+            host.set_fit(fit, top, false);
+            if in_textbox() {
+                self.follow.set_value(true);
+                self.bring();
+                self.show_across();
+            }
+        }
+
         /// Ask the engine about the caret.
         fn ask(&self, mut ask: CaretAsk, number: u32) {
             let host = self.host.get_value();
-            let (scroll, height) = (host.scroll(), view_height());
+            let (scroll, height) = (host.scroll(), self.view_height());
             if let CaretAsk::Move { page, .. } = &mut ask {
                 // Two lines stay in view, as in Word.
                 *page = height.saturating_sub(48).max(48) as u32;
@@ -478,7 +541,7 @@ mod wired {
                 return;
             };
             let host = self.host.get_value();
-            let to = semantics::scroll_into_view(caret, host.scroll(), seen_height());
+            let to = semantics::scroll_into_view(caret, host.scroll(), self.seen_height());
             if let (Some(top), true) = (to, self.follow.get_value()) {
                 host.scroll_to(top);
             }
@@ -491,6 +554,9 @@ mod wired {
             request_animation_frame(move || {
                 if editor.touch.try_get_value().is_some() && in_textbox() {
                     editor.bring();
+                    if editor.follow.get_value() {
+                        editor.show_across();
+                    }
                     editor.place();
                 }
             });
@@ -507,13 +573,28 @@ mod wired {
                 return;
             };
             let scroll = self.host.get_value().scroll();
+            let fit = self.fit();
+            if let Some(overlay) = area.parent_element() {
+                // Everything on it is placed in pixels of the document.
+                let place = if fit.is_narrow() {
+                    format!("scale({}) translate({}px,0)", fit.zoom, -fit.left)
+                } else {
+                    "none".to_owned()
+                };
+                set_style(&overlay, &format!("transform:{place};--zoom:{}", fit.zoom));
+            }
             let doc = self.doc.read_value();
             let at = doc.caret();
             set_flag(&caret, "hidden", at.is_none() || doc.is_wide());
             let at = at.unwrap_or_default();
+            let mut typed = at;
+            if fit.is_narrow() {
+                let [left, right] = fit.seen().map(|x| x as i32);
+                typed[0] = at[0].clamp(left + 1, right.max(left + 2) - 1);
+            }
             set_style(
                 &area,
-                &semantics::overlay_style(at, scroll, Some(seen_height())),
+                &semantics::overlay_style(typed, scroll, Some(self.seen_height())),
             );
             let place = semantics::overlay_style(at, scroll, None);
             if caret.get_attribute("data-at").as_deref() != Some(&place) {
@@ -530,7 +611,7 @@ mod wired {
         /// The view was scrolled: draw the caret and the selection where they are now.
         fn scrolled(&self, scroll: i32) {
             self.place();
-            let far = (scroll - self.around.get_value()).abs() > view_height().max(400) / 2;
+            let far = (scroll - self.around.get_value()).abs() > self.view_height().max(400) / 2;
             if far && !self.doc.read_value().rects().is_empty() {
                 self.follow.set_value(false);
                 let step = self.doc.write_value().look();
@@ -843,16 +924,35 @@ mod wired {
                 self.touch.update_value(|touch| touch.selected = false);
                 return;
             }
+            let start = (ev.client_x(), ev.client_y());
+            let at = [start.0, start.1].map(f64::from);
             if !ev.is_primary() {
+                let host = self.host.get_value();
+                let (fit, top) = (host.fit(), f64::from(host.scroll()));
+                self.touch.update_value(|touch| {
+                    if touch.id.is_none() || touch.selects || !fit.is_narrow() {
+                        return;
+                    }
+                    // The first one neither rests nor scrolls any more.
+                    touch.turn = touch.turn.wrapping_add(1);
+                    touch.moved = true;
+                    let _ = touch.pinch.get_or_insert(Pinch {
+                        id: ev.pointer_id(),
+                        at,
+                        fit,
+                        top,
+                        was: spread(touch.at_now, at),
+                    });
+                });
                 return;
             }
-            let start = (ev.client_x(), ev.client_y());
             let turn = self.touch.get_value().turn.wrapping_add(1);
             self.touch.set_value(Touch {
                 id: Some(ev.pointer_id()),
                 turn,
                 start,
-                y: start.1,
+                done: at,
+                at_now: at,
                 at: js_sys::Date::now(),
                 ..Touch::default()
             });
@@ -878,35 +978,101 @@ mod wired {
             );
         }
 
+        /// One of two fingers moved.
+        fn on_pinch(&self, id: i32, at: [f64; 2]) {
+            self.touch.update_value(|touch| {
+                if touch.id == Some(id) {
+                    touch.at_now = at;
+                } else if let Some(pinch) = touch.pinch.as_mut().filter(|pinch| pinch.id == id) {
+                    pinch.at = at;
+                }
+            });
+            let touch = self.touch.get_value();
+            let (Some(pinch), Some(frame)) = (touch.pinch, frame(self.fit())) else {
+                return;
+            };
+            let rect = frame.get_bounding_client_rect();
+            let inside = |[x, y]: [f64; 2]| [x - rect.left(), y - rect.top()];
+            let (far, middle) = spread(touch.at_now, pinch.at);
+            let (was, from) = pinch.was;
+            // From how it was at the start, so that nothing adds up.
+            let (fit, top) = pinch
+                .fit
+                .pinch(far / was, inside(from), inside(middle), pinch.top);
+            self.leave();
+            self.host.get_value().set_fit(fit, top, true);
+        }
+
         fn on_touch_move(&self, ev: &PointerEvent) {
             let touch = self.touch.get_value();
+            let (x, y) = (ev.client_x(), ev.client_y());
+            let at = [x, y].map(f64::from);
+            if touch.pinch.is_some() {
+                return self.on_pinch(ev.pointer_id(), at);
+            }
             if touch.id != Some(ev.pointer_id()) {
                 return;
             }
-            let (x, y) = (ev.client_x(), ev.client_y());
             if touch.selects {
                 self.drag.update_value(|drag| drag.at = (x, y));
                 return self.pull();
             }
-            let far = (x - touch.start.0).abs().max((y - touch.start.1).abs()) > SLOP;
-            if !touch.moved && !far {
+            let (dx, dy) = ((x - touch.start.0).abs(), (y - touch.start.1).abs());
+            let host = self.host.get_value();
+            let fit = host.fit();
+            if !touch.moved && dx.max(dy) <= SLOP {
+                self.touch.update_value(|touch| touch.at_now = at);
                 return;
             }
-            let (now, by) = (js_sys::Date::now(), touch.y - y);
+            // A page that is fitted or has room goes only up and down. A finger that goes
+            // nearly straight does not take a larger one aside.
+            let ways = if touch.moved {
+                touch.ways
+            } else if fit.moved {
+                [dx < 2 * dy, dy < 2 * dx]
+            } else {
+                [true, false]
+            };
+            let [across, down] = [0, 1].map(|way| (touch.done[way] - at[way]) / fit.zoom);
+            let down = if ways[0] { down as i32 } else { 0 };
+            let now = js_sys::Date::now();
             self.touch.update_value(|touch| {
                 touch.moved = true;
-                touch.speed = f64::from(by) / (now - touch.at).max(1.0);
+                touch.ways = ways;
+                touch.speed = if ways[0] {
+                    (touch.at_now[1] - at[1]) / fit.zoom / (now - touch.at).max(1.0)
+                } else {
+                    0.0
+                };
                 touch.at = now;
-                touch.y = y;
+                touch.at_now = at;
+                // The page scrolls by whole pixels of its own. The rest is for the next move.
+                touch.done = [at[0], touch.done[1] - f64::from(down) * fit.zoom];
             });
             self.leave();
-            let host = self.host.get_value();
-            host.scroll_to(host.scroll().saturating_add(by));
+            let top = host.scroll().saturating_add(down);
+            if fit.is_narrow() {
+                let fit = if ways[1] { fit.pan(across) } else { fit };
+                host.set_fit(fit, f64::from(top), false);
+            } else {
+                host.scroll_to(top);
+            }
         }
 
         fn on_touch_end(&self, ev: &PointerEvent) {
             let touch = self.touch.get_value();
-            if touch.id != Some(ev.pointer_id()) {
+            let id = ev.pointer_id();
+            if let Some(pinch) = touch.pinch {
+                if touch.id == Some(id) || pinch.id == id {
+                    self.touch
+                        .update_value(|touch| (touch.id, touch.pinch) = (None, None));
+                    // The page is drawn at its new size.
+                    let host = self.host.get_value();
+                    host.set_fit(host.fit(), f64::from(host.scroll()), false);
+                }
+                return;
+            }
+            if touch.id != Some(id) {
                 return;
             }
             self.touch.update_value(|touch| {
@@ -945,6 +1111,21 @@ mod wired {
 
         /// On a narrow screen the page is wider than its view: bring the caret into it.
         fn show_across(&self) {
+            let host = self.host.get_value();
+            let fit = host.fit();
+            if fit.is_narrow() {
+                let caret = {
+                    let doc = self.doc.read_value();
+                    doc.caret().filter(|_| !doc.is_wide())
+                };
+                if let Some(caret) = caret {
+                    let shown = fit.show(f64::from(caret[0]));
+                    if shown != fit {
+                        host.set_fit(shown, f64::from(host.scroll()), false);
+                    }
+                }
+                return;
+            }
             let Some(caret) = document().get_element_by_id(semantics::CARET_ID) else {
                 return;
             };
@@ -967,14 +1148,17 @@ mod wired {
 
         /// Select from or to where the pointer is.
         fn press(&self, unit: Unit, reach: Reach) {
-            let Some(canvas) = canvas() else { return };
+            let fit = self.fit();
+            let Some(frame) = frame(fit) else { return };
             let (x, y) = self.drag.get_value().at;
-            let rect = canvas.get_bounding_client_rect();
+            let rect = frame.get_bounding_client_rect();
+            let on_page = |at: i32| f64::from(at) / fit.zoom;
             let point = Point {
-                x: x - rect.left() as i32 - canvas.client_left(),
-                y: (y - rect.top() as i32 - canvas.client_top())
+                x: (fit.left + on_page(x - rect.left() as i32 - frame.client_left())).round()
+                    as i32,
+                y: (on_page(y - rect.top() as i32 - frame.client_top()).round() as i32)
                     // Outside the view the text runs under the pointer, not too fast.
-                    .clamp(-60, view_height() + 60)
+                    .clamp(-60, self.view_height() + 60)
                     .saturating_add(self.host.get_value().scroll()),
             };
             let select = self.selection();
@@ -998,10 +1182,10 @@ mod wired {
 
         fn pull(&self) {
             let drag = self.drag.get_value();
-            let (Some(unit), Some(canvas)) = (drag.unit, canvas()) else {
+            let (Some(unit), Some(frame)) = (drag.unit, frame(self.fit())) else {
                 return;
             };
-            let rect = canvas.get_bounding_client_rect();
+            let rect = frame.get_bounding_client_rect();
             let y = f64::from(drag.at.1);
             let (above, below) = (rect.top() - y, y - rect.bottom());
             let outside = above > 0.0 || below > 0.0;
@@ -1307,7 +1491,7 @@ mod wired {
     }
 
     /// The page is used with fingers, as on a phone.
-    fn by_finger() -> bool {
+    pub(crate) fn by_finger() -> bool {
         window()
             .match_media("(pointer: coarse)")
             .ok()

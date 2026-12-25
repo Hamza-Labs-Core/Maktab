@@ -103,6 +103,8 @@
   "richUndo": "تراجع",
   "richRedo": "إعادة",
   "richLeave": "ينقلك Escape أو F6 إلى شريط الأدوات ويعيدك منه.",
+  "richLarger": "تكبير",
+  "richFit": "ملاءمة العرض",
   "richSurfaceLabel": "نص المستند",
   "richParagraphLabel": "الفقرة {n} من {total}",
   "richCellLabel": "الجدول، الصف {row}، العمود {col}، الفقرة {n} من {total}",

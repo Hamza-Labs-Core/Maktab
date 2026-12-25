@@ -115,6 +115,7 @@ impl Document {
             blocks: self.blocks.len().min(u32::MAX as usize) as u32,
             editable: true,
             rtl: self.rtl,
+            across: [0; 3],
             fingerprint: self.fingerprint(),
         }
     }
