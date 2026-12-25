@@ -223,6 +223,28 @@ pub enum SheetEffect {
     FinishFirst,
     /// Say that the sheet is still busy. The input was not taken.
     Busy,
+    /// Say what was dropped, because an entry before it waits for the user.
+    Dropped(Dropped),
+}
+
+/// Waiting steps that were dropped because an edit before them was not made.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Dropped {
+    /// The entry that waits for the user now, unless the edit was not an entry.
+    pub entry: Option<CellRef>,
+    /// A save or an export.
+    pub save: bool,
+    /// Undo, Redo or Fill: they would have acted on an older edit or on the old contents.
+    pub steps: bool,
+}
+
+/// Why an entry was not made.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RefusedWhy {
+    /// It was typed before the user could see that the cell holds something.
+    CellHoldsSomething,
+    /// The worker or the supervisor refused it.
+    NotAccepted,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -299,8 +321,11 @@ pub struct SheetQueue {
     /// Scroll revision carried by the most recently answered viewport before `on_patch`.
     view_last_answered_scroll_rev: Option<u64>,
     view_again: bool,
-    /// Entries the worker refused, kept for the user to correct.
-    refused: VecDeque<(CellRef, String)>,
+    /// Entries that were not made, kept for the user to correct.
+    refused: VecDeque<((CellRef, String), RefusedWhy)>,
+    /// The user is in another field, a dialog or a button: a late answer must not take
+    /// the focus from there.
+    focus_elsewhere: bool,
 }
 
 impl SheetQueue {
@@ -599,6 +624,7 @@ impl JadawelGridState {
         if key.composing || formula.composing || key.alt {
             return Vec::new();
         }
+        self.queue.focus_elsewhere = false;
         match key.key.as_str() {
             "Escape" => {
                 formula.cancel();
@@ -737,16 +763,19 @@ impl JadawelGridState {
         formula.set_active_cell(self.active_cell());
         let (rows, cols) = (entry.move_row, entry.move_col);
         if let Some(text) = entry.to_show_first(&formula.committed_raw) {
-            if self.queue.steps.is_empty() && !formula.editing {
+            if self.queue.steps.is_empty() && !formula.editing && !self.queue.focus_elsewhere {
                 formula.begin_edit(Some(&text), false);
                 out.extend([SheetEffect::FinishFirst, SheetEffect::ShowDraft]);
                 return;
             }
             // The user went on already. The text is kept like an entry the worker refused,
             // and what came after it still goes where it was meant to.
-            self.queue.refused.push_back((self.active_cell(), text));
-            if self.cancel_saves() {
-                out.push(SheetEffect::Busy);
+            let at = self.active_cell();
+            let why = RefusedWhy::CellHoldsSomething;
+            self.queue.refused.push_back(((at, text), why));
+            let dropped = self.drop_dependent(Some(at));
+            if dropped.save || dropped.steps {
+                out.push(SheetEffect::Dropped(dropped));
             }
         } else if let Some(raw) = formula.take_entry(entry) {
             let at = self.active_cell();
@@ -995,35 +1024,74 @@ impl JadawelGridState {
     /// The worker or supervisor refused an edit. The edits after it were not sent. The first,
     /// if it was an entry, is kept for the user to correct; the others are sent again, in order.
     /// Any queued save or export behind the refused edit is cancelled so it neither hangs nor
-    /// exports without the refused change. Returns whether a waiting save or export was cancelled.
-    pub fn on_refused(&mut self, edits: Vec<GridEdit>) -> bool {
+    /// exports without the refused change, and so is what depends on the refused edit. Returns
+    /// what was dropped.
+    pub fn on_refused(&mut self, edits: Vec<GridEdit>) -> Dropped {
         let mut edits = edits.into_iter();
+        let mut entry = None;
         if let Some(GridEdit::SetInput { at, raw, .. }) = edits.next() {
-            self.queue.refused.push_back((at, raw));
+            self.queue
+                .refused
+                .push_back(((at, raw), RefusedWhy::NotAccepted));
+            entry = Some(at);
         }
-        let cancelled_export = self.cancel_saves();
         let rest: Vec<GridEdit> = edits.collect();
         for edit in rest.into_iter().rev() {
             self.queue.steps.push_front(Step::Resend(edit));
         }
-        cancelled_export
+        self.drop_dependent(entry)
     }
 
-    /// Drop every waiting save and export. Returns whether there was one.
-    fn cancel_saves(&mut self) -> bool {
-        let before = self.queue.steps.len();
-        self.queue.steps.retain(|step| {
-            !matches!(
-                step,
-                Step::Input(SheetInput::Save(_) | SheetInput::ExportCsv(_))
-            )
+    /// An edit was not made. Drop what waits after it and depends on it: every save and
+    /// export, and Undo, Redo and Fill. Without the edit, Undo would take back an older one,
+    /// maybe out of sight, and Fill would copy what the cell held before.
+    fn drop_dependent(&mut self, entry: Option<CellRef>) -> Dropped {
+        let mut dropped = Dropped {
+            entry,
+            ..Dropped::default()
+        };
+        self.queue.steps.retain(|step| match step {
+            Step::Input(SheetInput::Save(_) | SheetInput::ExportCsv(_)) => {
+                dropped.save = true;
+                false
+            }
+            Step::Input(SheetInput::Key(k) | SheetInput::Command(k))
+                if k.ctrl
+                    && matches!(
+                        k.key.as_str(),
+                        "z" | "Z" | "y" | "Y" | "d" | "D" | "r" | "R"
+                    ) =>
+            {
+                dropped.steps = true;
+                false
+            }
+            Step::Resend(GridEdit::Undo | GridEdit::Redo { .. } | GridEdit::FillRange { .. }) => {
+                dropped.steps = true;
+                false
+            }
+            _ => true,
         });
-        self.queue.steps.len() != before
+        dropped
+    }
+
+    /// Whether the focus is somewhere other than the sheet. To be said before a late answer
+    /// lets waiting steps run.
+    pub fn set_focus_elsewhere(&mut self, elsewhere: bool) {
+        self.queue.focus_elsewhere = elsewhere;
     }
 
     /// The oldest refused entry: its cell and its text.
     pub fn refused_entry(&self) -> Option<&(CellRef, String)> {
-        self.queue.refused.front()
+        self.queue.refused.front().map(|(entry, _)| entry)
+    }
+
+    /// Why the oldest refused entry was not made.
+    pub fn refused_why(&self) -> Option<RefusedWhy> {
+        self.queue.refused.front().map(|(_, why)| *why)
+    }
+
+    pub fn refused_count(&self) -> usize {
+        self.queue.refused.len()
     }
 
     pub fn dismiss_refused(&mut self) {
@@ -1036,7 +1104,7 @@ impl JadawelGridState {
         formula: &mut FormulaBarState,
         date: CivilDate,
     ) -> Vec<SheetEffect> {
-        let Some((at, raw)) = self.queue.refused.front().cloned() else {
+        let Some((at, raw)) = self.refused_entry().cloned() else {
             return Vec::new();
         };
         let go = SheetInput::Select {

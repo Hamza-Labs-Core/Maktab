@@ -728,7 +728,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await openSheet(page, "room.xlsx", XLSX_MIME, buildRoomXlsx());
     await settled(page);
     // All in one task of the page, so no answer of the worker comes in between.
-    const enter = (address: string, text: string) => page.evaluate(([address, text]) => {
+    const enter = (address: string, text: string, then: string[] = []) => page.evaluate(([address, text, then]) => {
       const field = (id: string) => document.getElementById(id) as HTMLInputElement;
       const type = (input: HTMLInputElement, value: string) => {
         input.focus();
@@ -739,7 +739,16 @@ for (const engine of [chromium, firefox, webkit]) {
       field("sheetNameBox").form!.requestSubmit();
       type(field("sheetFormulaInput"), text);
       field("sheetFormulaInput").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    }, [address, text] as const);
+      for (const next of then) {
+        if (next === "undo") {
+          document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+        } else if (next === "save") {
+          document.getElementById("btnSaveTop")!.click();
+        } else {
+          type(field("sheetNameBox"), "B2");
+        }
+      }
+    }, [address, text, then] as const);
     const cell = (id: string, text: string) =>
       page.waitForFunction(([id, text]) => document.getElementById(id)?.textContent === text, [id, text] as const);
 
@@ -761,6 +770,54 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "one");
     await page.keyboard.press("Enter");
     await cell("grid-cell-r0-c0", "onemore");
+    await settled(page);
+
+    // Undo and Save right after such an Enter: the entry is set aside and the user is told.
+    // Undo does not take back the edit before it, and nothing is saved without the entry.
+    const downloads: string[] = [];
+    page.on("download", (download) => downloads.push(download.suggestedFilename()));
+    await enter("A1", "!", ["undo", "save"]);
+    await page.locator("#sheetRefusedText").filter({ hasText: "onemore!" }).waitFor();
+    await page.waitForFunction(() => /Not saved: an entry in .?A1/.test(document.body.innerText));
+    const banner = await page.locator("#sheetRefusedBanner").innerText();
+    assert.match(banner, /already holds something: ?A1 · Room · onemore!/);
+    await settled(page);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "onemore");
+    assert.equal(await page.locator("#grid-cell-r2-c3").innerText(), "two");
+    assert.deepEqual(downloads, []);
+
+    // The user goes on in the name box while the answer is on its way, and stays there.
+    await enter("A1", "?", ["name"]);
+    await page.locator("#sheetRefusedCount").filter({ hasText: "2" }).waitFor();
+    await settled(page);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "sheetNameBox");
+    assert.equal(await page.locator("#sheetNameBox").inputValue(), "B2");
+    await page.keyboard.press("Enter");
+    await page.locator('#jadawelWorkspace[data-sheet-active="B2"]').waitFor();
+    assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "onemore");
+    // Both entries are kept, the older one first.
+    await page.locator("#sheetDismissRefused").click();
+    await page.locator("#sheetRefusedText").filter({ hasText: "onemore?" }).waitFor();
+    assert.equal(await page.locator("#sheetRefusedCount").innerText(), "");
+    await page.locator("#sheetDismissRefused").click();
+    await page.locator("#sheetRefusedBanner").waitFor({ state: "detached" });
+
+    // The browser asks before the page is left as long as such an entry waits, also when
+    // nothing in the file was changed.
+    const warns = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    await closeDoc(page, true);
+    await openSheet(page, "rtl-frozen.xlsx", XLSX_MIME, rtlFrozenXlsx);
+    await settled(page);
+    assert.equal(await warns(), false);
+    await enter("A2", "5", ["name"]);
+    // Still on its way to the worker.
+    assert.equal(await warns(), true);
+    await page.locator("#sheetRefusedText").filter({ hasText: "205" }).waitFor();
+    await settled(page);
+    assert.equal(await warns(), true);
+    await page.locator("#sheetDismissRefused").click();
+    await page.waitForFunction(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
     assert.deepEqual(errors, []);
   });
 

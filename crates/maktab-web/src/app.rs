@@ -21,9 +21,10 @@ use crate::graphemes::{typed_surface_change, GraphemeIndex, Snap};
 use crate::icons;
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
-use crate::jadawel::queue::{SheetEffect, SheetInput};
+use crate::jadawel::queue::{Dropped, SheetEffect, SheetInput};
 use crate::jadawel::semantics::{
-    announce_active_cell, announce_recalc_status, sheet_edit_refusal, sheet_save_refusal,
+    announce_active_cell, announce_recalc_status, sheet_dropped, sheet_edit_refusal,
+    sheet_save_refusal,
 };
 use crate::jadawel::views::{
     focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
@@ -817,6 +818,9 @@ pub fn AppShell() -> impl IntoView {
             sync_sheet_viewport();
         }
     });
+    // The user is in another field, a dialog or a button, and stays there.
+    let focus_is_elsewhere =
+        move || !is_element_focused("jadawelGrid") && focused_sheet_field().is_none();
     let run_sheet_effects = move |effects: Vec<SheetEffect>| {
         let mut sync = false;
         let mut queue: std::collections::VecDeque<SheetEffect> = effects.into();
@@ -848,11 +852,13 @@ pub fn AppShell() -> impl IntoView {
                             .filter(|e| matches!(e, SheetEffect::Apply(_)))
                             .count();
                         let available_room = room.saturating_sub(queued_applies);
-                        let mut cancelled_export = false;
+                        let mut dropped = Dropped::default();
+                        let elsewhere = focus_is_elsewhere();
                         // Reconcile pending edit state immediately after a synchronous refusal
                         // and cancel any waiting export so Save/Export can never hang.
                         let follow_up = sheet_step(sheet_grid, sheet_formula, |g, f| {
-                            cancelled_export = g.on_refused(vec![edit]);
+                            dropped = g.on_refused(vec![edit]);
+                            g.set_focus_elsewhere(elsewhere);
                             g.set_edit_room(available_room);
                             let mut out = Vec::new();
                             if g.set_edit_state(f, pending, stalled) {
@@ -863,11 +869,13 @@ pub fn AppShell() -> impl IntoView {
                             out
                         });
                         announce_error(strings.with_untracked(|s| {
-                            if cancelled_export {
-                                s.sheet_export_refused.clone()
-                            } else {
-                                sheet_edit_refusal(s, code)
-                            }
+                            format!(
+                                "{} {}",
+                                sheet_edit_refusal(s, code),
+                                sheet_dropped(s, dropped)
+                            )
+                            .trim_end()
+                            .to_owned()
                         }));
                         queue.extend(follow_up);
                     }
@@ -899,6 +907,9 @@ pub fn AppShell() -> impl IntoView {
                     }
                 }
                 SheetEffect::Busy => say(|s| &s.sheet_busy),
+                SheetEffect::Dropped(dropped) => {
+                    announce_error(strings.with_untracked(|s| sheet_dropped(s, dropped)));
+                }
             }
         }
         if sync {
@@ -924,7 +935,9 @@ pub fn AppShell() -> impl IntoView {
                 }
                 sheet_grid.update(JadawelGridState::forget_requests);
                 sync_sheet_viewport();
+                let elsewhere = focus_is_elsewhere();
                 let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+                    g.set_focus_elsewhere(elsewhere);
                     let mut out = g.repeat_requests();
                     out.extend(g.run(f, local_civil_date()));
                     out
@@ -953,8 +966,10 @@ pub fn AppShell() -> impl IntoView {
         sheet_answers.update_value(|n| *n = n.wrapping_add(1));
         let (pending, stalled) = engine_host.get_value().sheet_edit_state();
         let room = engine_host.get_value().sheet_edit_room();
+        let elsewhere = focus_is_elsewhere();
         let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
             let mut out = Vec::new();
+            g.set_focus_elsewhere(elsewhere);
             g.set_edit_room(room);
             if g.set_edit_state(f, pending, stalled) {
                 out.push(SheetEffect::Sync);
@@ -1103,15 +1118,17 @@ pub fn AppShell() -> impl IntoView {
             }
             SheetHostEvent::EditRejected(code) => {
                 let refused = engine_host.get_value().take_refused_sheet_edits();
-                let cancelled_export = sheet_grid
+                let dropped = sheet_grid
                     .try_update(|g| g.on_refused(refused))
-                    .unwrap_or(false);
+                    .unwrap_or_default();
                 announce_error(strings.with_untracked(|s| {
-                    if cancelled_export && code != WebErrorCode::MergeSize {
-                        s.sheet_export_refused.clone()
-                    } else {
-                        sheet_edit_refusal(s, code)
-                    }
+                    format!(
+                        "{} {}",
+                        sheet_edit_refusal(s, code),
+                        sheet_dropped(s, dropped)
+                    )
+                    .trim_end()
+                    .to_owned()
                 }));
                 settle_sheet();
             }
@@ -3719,11 +3736,17 @@ pub fn AppShell() -> impl IntoView {
             None => label,
         }
     };
+    // Entries that wait for the worker or for the user are in no draft of the file yet.
+    let sheet_unfinished = Memo::new(move |_| {
+        is_sheet_document.get()
+            && sheet_grid.with(|g| sheet_formula.with(|f| g.has_unfinished_input(f)))
+    });
+    let would_lose = Memo::new(move |_| is_dirty.get() || sheet_unfinished.get());
     // Register only while a local draft would be lost on navigation.
     Effect::new(move |_| {
-        if is_dirty.get() {
+        if would_lose.get() {
             let handle = window_event_listener(ev::beforeunload, move |ev| {
-                if is_dirty.get_untracked() {
+                if would_lose.get_untracked() {
                     ev.prevent_default();
                 }
             });

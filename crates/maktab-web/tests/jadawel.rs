@@ -16,13 +16,13 @@ use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_web::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
 use maktab_web::jadawel::grid::{GridKeyOutcome, JadawelGridState};
 use maktab_web::jadawel::queue::{
-    is_cell_block, paste_rows, ClickRequest, NavKind, NavRequest, SheetEffect, SheetInput,
-    SheetKey, MAX_QUEUED_STEPS,
+    is_cell_block, paste_rows, ClickRequest, Dropped, NavKind, NavRequest, RefusedWhy, SheetEffect,
+    SheetInput, SheetKey, MAX_QUEUED_STEPS,
 };
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
-    project_accessible_rows, project_accessible_rows_with_selection, sheet_edit_refusal,
-    sheet_save_refusal,
+    project_accessible_rows, project_accessible_rows_with_selection, sheet_dropped,
+    sheet_edit_refusal, sheet_save_refusal,
 };
 use maktab_web::jadawel::{
     a1_address, normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump,
@@ -992,7 +992,7 @@ fn a_refused_jump_releases_the_held_keys_in_order() {
 
 #[test]
 fn focusing_the_formula_bar_while_the_sheet_catches_up_keeps_every_entry() {
-    use SheetEffect::{Busy, FinishFirst, FocusGrid, Held, ShowDraft, Sync};
+    use SheetEffect::{FinishFirst, FocusGrid, Held, ShowDraft, Sync};
     let mut k = Keyboard::at(0, 0, false);
     let ask = k.ask(SheetKey::ctrl("ArrowDown"));
     k.typ("5");
@@ -1046,7 +1046,15 @@ fn focusing_the_formula_bar_while_the_sheet_catches_up_keeps_every_entry() {
     assert_eq!(k.press(key("Enter")), [FocusGrid]);
     assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
     assert_eq!(k.answer(ask, 49, 0), []);
-    assert_eq!(k.show("below", None), [Busy, Sync, k.set(50, 0, "y"), Sync]);
+    let dropped = SheetEffect::Dropped(Dropped {
+        entry: Some(CellRef::new(1, 49, 0)),
+        save: true,
+        steps: false,
+    });
+    assert_eq!(
+        k.show("below", None),
+        [dropped, Sync, k.set(50, 0, "y"), Sync]
+    );
     assert_eq!(
         k.grid.refused_entry(),
         Some(&(CellRef::new(1, 49, 0), "belowx".to_string()))
@@ -1060,6 +1068,189 @@ fn focusing_the_formula_bar_while_the_sheet_catches_up_keeps_every_entry() {
     assert_eq!(k.answer(ask, 49, 0), []);
     assert!(!k.formula.editing);
     assert!(!k.grid.has_unfinished_input(&k.formula));
+}
+
+/// The user went to A5, clicked the formula bar and entered `x`, all before the worker said
+/// what the cell holds.
+fn entered_before_the_answer() -> Keyboard {
+    let mut k = Keyboard::at(0, 0, false);
+    let go = SheetInput::Select {
+        sheet: None,
+        row: 4,
+        col: 0,
+        extend: false,
+    };
+    assert_eq!(k.send(go), [SheetEffect::Sync]);
+    assert_eq!(k.bar(), [SheetEffect::Held]);
+    k.typ("x");
+    assert_eq!(k.press(key("Enter")), [SheetEffect::FocusGrid]);
+    k
+}
+
+#[test]
+fn undo_redo_and_fill_after_an_entry_that_is_set_aside_do_not_run() {
+    use SheetEffect::{FocusGrid, Held, Sync};
+    let at = CellRef::new(1, 4, 0);
+    let steps = Dropped {
+        entry: Some(at),
+        save: false,
+        steps: true,
+    };
+    for name in ["z", "y", "d", "r"] {
+        let mut k = entered_before_the_answer();
+        assert_eq!(k.press(SheetKey::ctrl(name)), [Held], "{name}");
+        // Undo would take back an older edit, Fill would copy "below".
+        assert_eq!(
+            k.show("below", None),
+            [SheetEffect::Dropped(steps), Sync],
+            "{name}"
+        );
+        assert_eq!(k.show("next", None), [], "{name}");
+        assert_eq!(k.grid.refused_entry(), Some(&(at, "belowx".to_string())));
+        assert_eq!(k.grid.refused_why(), Some(RefusedWhy::CellHoldsSomething));
+
+        // The worker refuses an entry: the same.
+        let mut k = Keyboard::at(4, 0, false);
+        k.typ("=SUM(");
+        assert_eq!(
+            k.press(key("Enter")),
+            [FocusGrid, k.set(4, 0, "=SUM("), Sync]
+        );
+        assert_eq!(k.press(SheetKey::ctrl(name)), [Held], "{name}");
+        let refused = GridEdit::SetInput {
+            at,
+            raw: "=SUM(".into(),
+            date: k.date,
+        };
+        assert_eq!(k.grid.on_refused(vec![refused]), steps, "{name}");
+        assert_eq!(k.grid.refused_why(), Some(RefusedWhy::NotAccepted));
+        assert_eq!(k.acked(), [Sync], "{name}");
+        assert_eq!(k.show("next", None), [], "{name}");
+    }
+
+    // Pressed again, once the user could see what happened, Undo is made.
+    let mut k = entered_before_the_answer();
+    k.grid.set_focus_elsewhere(true);
+    assert_eq!(k.show("below", None), [Sync]);
+    assert_eq!(k.show("next", None), []);
+    assert_eq!(
+        k.press(SheetKey::ctrl("z")),
+        [SheetEffect::Apply(GridEdit::Undo)]
+    );
+}
+
+#[test]
+fn a_late_answer_leaves_the_focus_where_the_user_went() {
+    use SheetEffect::{FinishFirst, ShowDraft, Sync};
+    let mut k = entered_before_the_answer();
+    k.grid.set_focus_elsewhere(true);
+    assert_eq!(k.show("below", None), [Sync]);
+    assert!(!k.formula.editing);
+    assert_eq!(
+        k.grid.refused_entry(),
+        Some(&(CellRef::new(1, 4, 0), "belowx".to_string()))
+    );
+    assert!(k.grid.has_unfinished_input(&k.formula));
+
+    // On the grid, the bar opens with the whole text.
+    let mut k = entered_before_the_answer();
+    k.grid.set_focus_elsewhere(false);
+    assert_eq!(k.show("below", None), [FinishFirst, ShowDraft]);
+}
+
+#[test]
+fn an_entry_that_waits_outlives_a_restart_of_the_worker() {
+    use SheetEffect::{FinishFirst, FocusGrid, ShowDraft, Sync};
+    let mut k = entered_before_the_answer();
+    k.grid.on_worker_restarted();
+    assert!(k.grid.has_unfinished_input(&k.formula));
+    assert_eq!(k.show("below", None), [FinishFirst, ShowDraft]);
+    assert_eq!(k.formula.draft, "belowx");
+    assert_eq!(
+        k.press(key("Enter")),
+        [FocusGrid, k.set(4, 0, "belowx"), Sync]
+    );
+
+    let mut k = entered_before_the_answer();
+    k.grid.on_worker_restarted();
+    assert_eq!(k.show("", None), [k.set(4, 0, "x"), Sync]);
+}
+
+#[test]
+fn two_entries_that_are_set_aside_are_both_kept_in_order() {
+    use SheetEffect::{FocusEditor, FocusGrid, Held, Sync};
+    let mut k = entered_before_the_answer();
+    assert_eq!(k.bar(), [Held]);
+    k.typ("y");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    k.grid.set_focus_elsewhere(true);
+    assert_eq!(k.show("below", None), [Sync]);
+    assert_eq!(k.show("more", None), [Sync]);
+    assert_eq!(k.grid.refused_count(), 2);
+    let first = (CellRef::new(1, 4, 0), "belowx".to_string());
+    let second = (CellRef::new(1, 5, 0), "morey".to_string());
+    assert_eq!(k.grid.refused_entry(), Some(&first));
+
+    // The first is corrected, the second is still there.
+    let date = k.date;
+    let out = k.grid.edit_refused(&mut k.formula, date);
+    assert_eq!(k.effects(out), [Sync, FocusEditor]);
+    assert_eq!(k.formula.draft, "belowx");
+    assert_eq!(k.grid.refused_entry(), Some(&second));
+    assert_eq!(k.grid.refused_count(), 1);
+    k.grid.dismiss_refused();
+    assert_eq!((k.grid.refused_count(), k.grid.refused_why()), (0, None));
+}
+
+#[test]
+fn backspace_then_enter_in_the_formula_bar_before_the_contents_are_known() {
+    use SheetEffect::{FinishFirst, FocusGrid, Held, ShowDraft, Sync};
+    let start = || {
+        let mut k = Keyboard::at(0, 0, false);
+        let go = SheetInput::Select {
+            sheet: None,
+            row: 4,
+            col: 0,
+            extend: false,
+        };
+        assert_eq!(k.send(go), [Sync]);
+        assert_eq!(k.bar(), [Held]);
+        assert_eq!(k.press(key("Backspace")), [Held]);
+        assert_eq!(k.press(key("Enter")), [FocusGrid]);
+        k
+    };
+    // The user sees what is left before it is entered.
+    let mut k = start();
+    assert_eq!(k.show("below", None), [FinishFirst, ShowDraft]);
+    assert_eq!(k.formula.draft, "belo");
+    assert_eq!(
+        k.press(key("Enter")),
+        [FocusGrid, k.set(4, 0, "belo"), Sync]
+    );
+    // In an empty cell nothing changes.
+    let mut k = start();
+    assert_eq!(k.show("", None), [Sync]);
+    assert_eq!(k.grid.refused_count(), 0);
+}
+
+#[test]
+fn what_was_dropped_is_said_in_both_languages() {
+    let dropped = |entry, save, steps| Dropped { entry, save, steps };
+    let at = Some(CellRef::new(1, 49, 0));
+    for (locale, words) in [
+        (Locale::En, ["Not saved", "Undo"]),
+        (Locale::Ar, ["لم يُحفظ", "التراجع"]),
+    ] {
+        let s = LocaleStrings::load(locale);
+        let both = sheet_dropped(&s, dropped(at, true, true));
+        assert!(both.contains(words[0]) && both.contains(words[1]), "{both}");
+        assert!(both.contains("A50") && !both.contains('{'), "{both}");
+        assert_eq!(
+            sheet_dropped(&s, dropped(None, true, false)),
+            s.sheet_not_saved_edit
+        );
+        assert_eq!(sheet_dropped(&s, dropped(at, false, false)), "");
+    }
 }
 
 #[test]
@@ -1855,7 +2046,7 @@ fn synchronous_edit_refusal_reconciles_state_and_cancels_waiting_export() {
 
     // Reconcile exactly as `run_sheet_effects` does on synchronous refusal.
     assert!(
-        k.grid.on_refused(vec![edit.clone()]),
+        k.grid.on_refused(vec![edit.clone()]).save,
         "waiting Save(Xlsx) must be cancelled rather than left stranded"
     );
     k.grid.set_edit_room(sup.edit_room());
