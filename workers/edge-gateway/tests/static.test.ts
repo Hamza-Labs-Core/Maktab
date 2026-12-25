@@ -8,7 +8,7 @@ import { minifyCss, stageRelease } from "../scripts/stage-release.ts";
 import { BASE_FACES, sealPack, WEIGHTS_FACES } from "../scripts/build-pack.ts";
 import { brotliDecompressSync } from "node:zlib";
 import { stagedLauncher } from "../../../tests/web/measure-transfer.ts";
-import { functions, named, similarOrder, withoutHashes } from "../../../scripts/web/pack-launcher.mjs";
+import { functions, interfaceOf, named, similarOrder, withoutHashes } from "../../../scripts/web/pack-launcher.mjs";
 import { describe, it } from "node:test";
 import {
   CANONICAL_HOST,
@@ -551,7 +551,7 @@ describe("packing the launcher", () => {
     const file = named(wasm, imported, [2, 0, 1]);
     assert.deepEqual(file.subarray(0, wasm.length), wasm);
     const names = WebAssembly.Module.customSections(new WebAssembly.Module(file), "name");
-    assert.deepEqual(Buffer.from(names[0]!).toString("latin1").match(/\d{6}/g), ["000001", "000002", "000000"]);
+    assert.deepEqual(Buffer.from(names[0]!).toString("latin1").match(/\d{6}/g), ["000000", "000002", "000003", "000001"]);
     // Names that are already there are replaced.
     assert.deepEqual(named(file, imported, [2, 0, 1]), file);
   });
@@ -559,6 +559,7 @@ describe("packing the launcher", () => {
   it("replaces the hashes in both files alike, and the launcher still runs", () => {
     const packed = withoutHashes(wasm, glue);
     assert.equal(packed.wasm.length, wasm.length);
+    assert.deepEqual(interfaceOf(wasm), ["gives function  go", "takes function ./x.js " + NAME]);
     assert.equal(packed.glue, glue.replace("0123456789abcdef", "0000000000000000"));
     const now = "__wbg_now_0000000000000000";
     const { exports } = new WebAssembly.Instance(new WebAssembly.Module(packed.wasm), { "./x.js": { [now]: () => 7 } });

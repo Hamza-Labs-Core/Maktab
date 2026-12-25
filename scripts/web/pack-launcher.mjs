@@ -140,12 +140,13 @@ function leb(value) {
 
 const sized = bytes => Buffer.concat([leb(bytes.length), bytes]);
 
-/** The file with a name for each function that sorts as `order` says. */
+/** The file with a name for each function that sorts as `order` says. The imported ones come
+ * first and keep their order. */
 export function named(wasm, imported, order) {
-  const rank = [];
-  order.forEach((index, place) => { rank[index] = place; });
+  const rank = Array.from({ length: imported }, (_, index) => index);
+  order.forEach((index, place) => { rank[imported + index] = imported + place; });
   const names = rank.map((place, index) =>
-    Buffer.concat([leb(imported + index), sized(Buffer.from(String(place).padStart(6, "0")))]));
+    Buffer.concat([leb(index), sized(Buffer.from(String(place).padStart(6, "0")))]));
   const list = Buffer.concat([leb(names.length), ...names]);
   const body = Buffer.concat([sized(Buffer.from("name")), Buffer.from([1]), sized(list)]);
   return Buffer.concat([withoutNames(wasm), Buffer.from([CUSTOM]), sized(body)]);
@@ -177,10 +178,12 @@ export function withoutHashes(wasm, glue) {
   return { wasm: Buffer.from(text.replace(HASHED, swap), "latin1"), glue: glue.replace(HASHED, swap) };
 }
 
-const interfaceOf = wasm => {
+/** All that a file takes and gives. JavaScript finds it by name, so the order says nothing. */
+export function interfaceOf(wasm) {
   const module = new WebAssembly.Module(wasm);
-  return JSON.stringify([WebAssembly.Module.imports(module), WebAssembly.Module.exports(module)]);
-};
+  const all = [["takes", WebAssembly.Module.imports(module)], ["gives", WebAssembly.Module.exports(module)]];
+  return all.flatMap(([way, list]) => list.map(({ module: from = "", name, kind }) => [way, kind, from, name].join(" "))).sort();
+}
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [, , wasmOpt, dir, name] = process.argv;
@@ -192,8 +195,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   // This moves the functions and every reference to them, and optimizes nothing.
   execFileSync(wasmOpt, [...FEATURES, "--reorder-functions-by-name", wasmPath + ".named", "-o", wasmPath + ".sorted"], { stdio: "inherit" });
   const sorted = withoutNames(readFileSync(wasmPath + ".sorted"));
-  if (functions(sorted).bodies.length !== bodies.length || interfaceOf(sorted) !== interfaceOf(wasm)) {
-    throw Error("Sorting the functions changed the launcher");
+  const [before, after] = [interfaceOf(wasm), interfaceOf(sorted)];
+  const changed = [...before.filter(x => !after.includes(x)), ...after.filter(x => !before.includes(x))];
+  const count = functions(sorted).bodies.length;
+  if (count !== bodies.length || before.length !== after.length || changed.length) {
+    throw Error(`Sorting changed the launcher: ${bodies.length} -> ${count} functions, ${before.length} -> ${after.length} names, ${changed.join(", ")}`);
   }
   const packed = withoutHashes(sorted, glue);
   if (!WebAssembly.validate(packed.wasm)) throw Error("Invalid launcher WASM");
