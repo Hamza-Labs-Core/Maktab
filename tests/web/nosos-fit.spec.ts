@@ -843,8 +843,21 @@ for (const engine of [chromium, firefox, webkit]) {
     const was = await scroll();
     await page.locator(".document-outline").hover();
     await page.mouse.wheel(0, 200);
+    await page.waitForFunction(() => document.querySelector(".document-outline")!.scrollTop > 0);
     await page.waitForTimeout(300);
     assert.equal(await scroll(), was);
+    // With Ctrl or Cmd the browser zooms, and the document stays where it is.
+    const turn = (keys: WheelEventInit) => page.locator("#engineCanvas").evaluate((canvas, keys) => {
+      canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100, ...keys }));
+    }, keys);
+    for (const keys of [{ ctrlKey: true }, { metaKey: true }]) {
+      await turn(keys);
+      await page.waitForTimeout(300);
+      assert.equal(await scroll(), was, JSON.stringify(keys));
+    }
+    await turn({});
+    await page.waitForFunction(was =>
+      Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > was, was);
   });
 
   test(`${name} the wheel turns a fitted page also where the picture is not there yet`, async t => {

@@ -3079,6 +3079,10 @@ pub fn AppShell() -> impl IntoView {
     // Heard on the stage and in the margin around it, and not only on the picture of a
     // document, which can be on its way under the pointer. The outline beside it scrolls itself.
     let on_document_wheel = move |ev: ev::WheelEvent| {
+        // The browser zooms, also for two fingers on a trackpad.
+        if ev.ctrl_key() || ev.meta_key() {
+            return;
+        }
         let view = engine_view.get_untracked();
         let around = ev
             .target()
