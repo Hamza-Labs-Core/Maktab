@@ -1994,8 +1994,12 @@ impl RichDocument {
 
     /// An `input` event with the surface's whole value and its selection.
     pub fn input(&mut self, value: &str, select: (u32, u32)) -> Step {
+        if self.is_composing() {
+            // Nothing is decided before the word is done.
+            return Step::default();
+        }
         // The paragraph can be another one when this gets its turn. Then the text is kept.
-        let blind = !self.is_composing() && !self.can_edit();
+        let blind = !self.can_edit();
         if blind && self.window.is_none() {
             // There is no text yet: all of it is typed, and goes in once there is a caret.
             let step = if value.is_empty() {

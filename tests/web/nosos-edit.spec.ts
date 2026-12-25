@@ -12,14 +12,20 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { chromium, firefox, webkit } from "playwright";
+import { chromium, firefox, type Page, webkit } from "playwright";
 import {
   at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, odtFilename, open, openDocument, openFile,
   overlay, paragraph,
-  presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, trackedChanges, trap,
+  presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, table, trackedChanges, trap,
   twoPages, unzip, zip, still,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
+
+/** The page is used with fingers from now on, as on a phone. */
+const fingers = (page: Page) => page.evaluate(() => {
+  const media = window.matchMedia.bind(window);
+  window.matchMedia = query => query === "(pointer: coarse)" ? { matches: true } as MediaQueryList : media(query);
+});
 
 const secrets = /TOP_SECRET_DOCUMENT_BODY|VAULT_KEY_XYZ|مُحَمَّدٌ|Second paragraph|Edited|ابت/;
 
@@ -44,6 +50,146 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.insertText("Middle");
     await page.locator("#outline-1").waitFor({ state: "attached" });
     assert.deepEqual(await page.locator("#documentOutline p").allTextContents(), ["First", "Middle", "Last"]);
+  });
+
+  test(name + " text typed before the first caret is there goes into the document", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const opened = async (first: string) => {
+      const shell = await open(browser, origin);
+      // As on a phone the document waits for a tap. Elsewhere it has its caret by itself.
+      await fingers(shell.page);
+      await openFile(shell.page, "early.docx", docx(paragraph(first) + paragraph("Last")));
+      await rich(shell.page, { rev: "0" });
+      return shell;
+    };
+
+    // By keyboard, with the engine slow to say where the caret is.
+    let { page, log } = await opened("First");
+    let release = await holdWorker(page);
+    await overlay(page).focus();
+    await page.keyboard.type("Edited ");
+    assert.equal(await overlay(page).getAttribute("data-block"), null, "no caret yet");
+    // Closing now would lose it, so it is asked about.
+    const asks = '.confirm-dialog[aria-labelledby="dirtyTitle"]';
+    await page.locator("#btnCloseDoc").click();
+    await page.locator(asks).waitFor();
+    await page.locator("#btnStay").click();
+    await page.locator(asks).waitFor({ state: "hidden" });
+    assert.ok((await release()) > 0, "the caret was asked for");
+    await at(page, 0, "Edited First");
+    await nodeIs(page, 0, "Edited First");
+    await page.locator("#modeChip.dirty").waitFor();
+    assert.deepEqual(await selection(page), [7, 7]);
+    assert.match(documentXml((await save(page)).bytes), /Edited/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+
+    // By pointer: a press on the page, and typing at once.
+    ({ page, log } = await opened("Start"));
+    release = await holdWorker(page);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    await page.mouse.click(canvas.x + canvas.width / 2, canvas.y + 105);
+    await page.locator("#caretOverlay:focus").waitFor();
+    await page.keyboard.type("Edited");
+    assert.ok((await release()) > 0, "the press was held back");
+    await page.locator("#modeChip.dirty").waitFor();
+    await page.locator('#caretOverlay[data-block][aria-busy="false"]').waitFor();
+    assert.match(await overlay(page).inputValue(), /Edited/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+
+    // The worker stops before it says what is under the press, and a save waits for the text.
+    ({ page, log } = await opened("Start"));
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    await holdWorker(page);
+    const press = () => page.mouse.click(canvas.x + canvas.width / 2, canvas.y + 105);
+    await press();
+    await page.locator("#caretOverlay:focus").waitFor();
+    await page.keyboard.type("Edited");
+    await page.keyboard.press("Control+s");
+    await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+    await page.waitForFunction(
+      wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted,
+      locales.en.richUntaken + " " + locales.en.saveFailed);
+    await page.locator("#draftReview:not([hidden])").waitFor();
+    assert.equal(await page.locator("#draftText").textContent(), "Edited");
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 0, "no file without the text");
+    // It is in no document yet, so closing asks about it.
+    await page.locator("#btnCloseDoc").click();
+    await page.locator(asks).waitFor();
+    await page.locator("#btnStay").click();
+    await page.locator(asks).waitFor({ state: "hidden" });
+    // The next press finds a place, and the text goes in there.
+    await rich(page);
+    await press();
+    await at(page, 0);
+    await page.locator("#draftApply:not([disabled])").click();
+    await page.locator("#modeChip.dirty").waitFor();
+    await at(page, 0);
+    assert.match(await overlay(page).inputValue(), /Edited/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+  });
+
+  test(name + " a document that opens is ready to type in", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const ready = '#caretOverlay:focus[data-block="0"]';
+    for (const lang of ["en", "ar"]) {
+      // A new document, from its card on the start page.
+      const { page } = await open(browser, origin);
+      await setLang(page, lang);
+      await page.locator('.app-card[data-app="nosos"]').click();
+      await rich(page);
+      await page.locator(ready).waitFor();
+      await page.keyboard.type("Ready");
+      await nodeIs(page, 0, "Ready");
+      // And one that is opened.
+      const other = await open(browser, origin);
+      await setLang(other.page, lang);
+      await openFile(other.page, "ready.docx", docx(paragraph("First")));
+      await rich(other.page);
+      await other.page.locator(ready).waitFor();
+      await other.page.keyboard.type("At ");
+      await nodeIs(other.page, 0, "At First");
+    }
+    // On a phone the keys would cover the page: it waits for a tap.
+    const { page } = await open(browser, origin);
+    await fingers(page);
+    await openFile(page, "phone.docx", docx(paragraph("First")));
+    await rich(page);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator("#caretOverlay:focus").count(), 0);
+  });
+
+  test(name + " a save that waits makes no file without text that found no place", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    for (const lang of ["en", "ar"] as const) {
+      const { page } = await open(browser, origin);
+      await setLang(page, lang);
+      await fingers(page);
+      // Only a table: there is no paragraph the caret goes to by itself.
+      await openFile(page, "table.docx", docx(table([[["Cell", false], ["Next", false]]])));
+      await rich(page);
+      let downloads = 0;
+      page.on("download", () => downloads++);
+      const release = await holdWorker(page);
+      await overlay(page).focus();
+      await page.keyboard.type("Edited");
+      await page.keyboard.press("Control+s");
+      await release();
+      await page.waitForFunction(
+        wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted,
+        locales[lang].richUntaken + " " + locales[lang].saveFailed);
+      await page.locator("#draftReview:not([hidden])").waitFor();
+      assert.equal(await page.locator("#draftText").textContent(), "Edited");
+      await page.waitForTimeout(300);
+      assert.equal(downloads, 0, "no file without it");
+    }
   });
 
   test(name + " edits a DOCX in place, saves what the engine writes and reopens it", async t => {

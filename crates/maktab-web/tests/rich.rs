@@ -2796,12 +2796,10 @@ fn presses_and_keys_before_the_first_caret_keep_their_order() {
         block: 1,
         offset: 3,
     });
-    assert_eq!(edits(&step), [split]);
-    assert_eq!(asks(&doc.advanced(true)).len(), 1);
-    let step = located(&mut doc, caret(2, 0, ""));
-    assert_eq!(edits(&step), [text(2, 0, 0, "x")]);
+    assert_eq!(edits(&step), [split, text(2, 0, 0, "x")]);
+    doc.advanced(false);
     settle(&mut doc, "x");
-    assert_eq!(edits(&doc.input("xy", (2, 2))), [text(2, 1, 1, "y")]);
+    assert_eq!(edits(&doc.input("xy", (2, 2))), [typed(2, 1, "y")]);
 
     // Two presses, each with its letter.
     let mut doc = pressed(HERE);
@@ -2944,10 +2942,7 @@ fn letters_that_wait_go_a_word_at_a_time() {
         offset: end + 6,
     });
     assert_eq!(edits(&doc.advanced(false)), [split]);
-    assert!(
-        edits(&doc.advanced(false)).is_empty(),
-        "the last letter is in the next paragraph"
-    );
+    assert_eq!(edits(&doc.advanced(false)), [text(2, 0, 0, "f")]);
 }
 
 #[test]

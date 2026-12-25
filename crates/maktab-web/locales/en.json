@@ -115,7 +115,6 @@
   "richTooLong": "This paragraph is too long to edit here.",
   "richRejected": "That change couldn't be made. The document is as it was.",
   "richUntaken": "The last words you typed weren't added. They are kept beside the document: insert them where they belong, or discard them.",
-  "richSavedWithout": "The file is saved without the words kept beside the document. Insert them and save again to have them in it.",
   "richUncopied": "The text couldn't be copied, so nothing was deleted. Try again.",
   "richWaiting": "Changes from before the restart wait for your decision. What you type now goes in after them.",
   "richFormatOn": "{name} on",

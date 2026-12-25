@@ -952,6 +952,37 @@ for (const engine of [chromium, firefox, webkit]) {
   });
 
   for (const lang of ["en", "ar"] as const) {
+    test(`${name} ${lang} a burst of 300 letters is on the page and saved in a short time`, async t => {
+      const { page } = await start(t, engine, twoPages(), lang);
+      await overlay(page).focus();
+      await at(page, 0);
+      await key(page, "Control+End");
+      await page.keyboard.press("Enter");
+      const burst = `${words[lang]} ${other[lang]} `.repeat(40).slice(0, 299) + "!";
+      const before = (await paragraphs(page)).length;
+      await page.keyboard.type(burst);
+      const typed = Date.now();
+      const save = page.waitForEvent("download");
+      await page.keyboard.press("Control+s");
+      await page.waitForFunction(
+        text => [...document.querySelectorAll("#engineSemantics > p")].at(-1)?.textContent === text, burst);
+      const shown = Date.now() - typed;
+      const file = await save;
+      const saved = Date.now() - typed;
+      console.log(`burst ${name} ${lang}: on the page ${shown} ms and saved ${saved} ms after the last letter`);
+      assert.equal(await file.failure(), null);
+      assert.ok(textOf(documentXml(readFileSync(await file.path()))).includes(burst), "every letter, in order");
+      await still(page);
+      assert.ok((await paragraphs(page)).length <= before + 1);
+      assert.ok(shown <= 1500, `on the page after ${shown} ms`);
+      assert.ok(saved <= 3000, `saved after ${saved} ms`);
+      // Undo takes back a word at a time, also of letters that waited.
+      await key(page, "Control+z");
+      await still(page);
+      const left = (await paragraphs(page)).at(-1)!;
+      assert.ok(burst.startsWith(left) && left.length < 300 && left.length > 280, left.slice(-20));
+    });
+
     test(`${name} ${lang} letters and undo in a text of 100 KB keep their order and the engine`, async t => {
       const word = words[lang];
       const text = `${word} `.repeat(Math.ceil(100_000 / (Buffer.byteLength(word) + 1))).trim();

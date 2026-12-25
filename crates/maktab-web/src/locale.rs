@@ -302,7 +302,6 @@ pub struct Texts {
     pub rich_too_long: String,
     pub rich_rejected: String,
     pub rich_untaken: String,
-    pub rich_saved_without: String,
     pub rich_uncopied: String,
     pub rich_waiting: String,
     pub rich_format_on: String,

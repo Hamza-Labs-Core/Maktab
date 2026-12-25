@@ -3212,14 +3212,6 @@ pub fn AppShell() -> impl IntoView {
             announce_error(why);
         }
     };
-    // Text beside the document is in no file, and who saves is told so.
-    let say_kept = move || {
-        if engine_view.with_untracked(|view| view.rich)
-            && rich.draft.with_untracked(Option::is_some)
-        {
-            say(|s| &s.rich_saved_without);
-        }
-    };
     let trigger_save_copy = move || {
         // A size or a font the user has not left yet belongs in the file.
         crate::scene_format::finish_begun();
@@ -3320,7 +3312,7 @@ pub fn AppShell() -> impl IntoView {
                     Err(SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => {
                         say(|s| &s.save_failed);
                     }
-                    _ => say_kept(),
+                    _ => {}
                 }
             });
             return;
@@ -3350,8 +3342,6 @@ pub fn AppShell() -> impl IntoView {
         sync();
         if refused {
             say(|s| &s.save_failed);
-        } else {
-            say_kept();
         }
     };
     Effect::new(move |_| {
@@ -3372,9 +3362,10 @@ pub fn AppShell() -> impl IntoView {
         save_waits.set(false);
         if kept {
             // What was typed before the save found no place in the document.
-            return announce_error(
-                strings.with_untracked(|s| format!("{} {}", s.rich_untaken, s.save_failed)),
-            );
+            let why = strings.with_untracked(|s| format!("{} {}", s.rich_untaken, s.save_failed));
+            // After the notice about the text, which would take its place.
+            set_timeout(move || announce_error(why), std::time::Duration::ZERO);
+            return;
         }
         if held || stopped {
             // The file would miss the last edits, or nothing can write it.
