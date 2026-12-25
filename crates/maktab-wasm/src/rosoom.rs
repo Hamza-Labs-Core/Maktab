@@ -15,32 +15,33 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use crate::rosoom_look;
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::look::DiagramLook;
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
 };
 use maktab_protocol::web::scene::{
-    DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary,
-    SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect, SceneReply,
-    SceneTarget, TextPlace, TextStyle, TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS,
-    MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
+    text_sum, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
+    DiagramSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect,
+    SceneReply, SceneTarget, TextPlace, TextSide, TextStand, TextStyle, TypeJoin,
+    MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use rosoom_core::edit::{DiagramPage, DiagramSession, NodeKind, Port};
+use rosoom_core::edit::{DiagramPage, DiagramSession, Lettering, NodeKind, Port};
 use rosoom_core::write::{write_drawio, write_svg};
-use rosoom_core::{Box2, Document, Item, SvgFonts, Transform};
+use rosoom_core::{Align, Anchor, Box2, Document, Item, SvgFonts, TextBox, Transform};
 use rosoom_render::{render_surface, FontRegistry, LocalText};
-use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 const DEFAULT_WIDTH: f32 = 1200.0;
 const DEFAULT_HEIGHT: f32 = 800.0;
-/// Free space the engine keeps around the label of a node, in page pixels.
-const LABEL_INSET: f32 = 6.0;
+/// A label that is laid out only to see where the engine puts it.
+const PROBE: &str = "x";
 
 enum RosoomDoc {
-    Editable(DiagramSession),
+    Editable(Box<DiagramSession>),
     ReadOnly(Document),
 }
 
@@ -62,6 +63,11 @@ pub struct RosoomSession {
     registered_epoch: u32,
     /// The label the last edit typed, while its undo step can still take more typing.
     typing: Option<Typing>,
+    /// Labels the engine kept in another way than it was asked to.
+    asked: HashMap<SceneTarget, Asked>,
+    /// Labels that were without part of their formatting in the last saved file. The
+    /// next save does not tell about them again, as on the desktop.
+    saved_plain: HashSet<u64>,
     /// The label the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
     clock: fn() -> u64,
@@ -138,8 +144,130 @@ fn from_port(port: Port) -> ScenePort {
         Port::South => ScenePort::South,
         Port::East => ScenePort::East,
         Port::West => ScenePort::West,
-        Port::Center => ScenePort::Center,
+        Port::Center | Port::Floating => ScenePort::Center,
+        // The shell knows five ports: the nearest of them stands for any other place.
+        Port::Fraction(x, y) => {
+            let far = |port: &ScenePort| {
+                let (px, py) = to_port(*port).drawio_ratio();
+                (px - f32::from_bits(x)).powi(2) + (py - f32::from_bits(y)).powi(2)
+            };
+            ScenePort::ALL
+                .into_iter()
+                .min_by(|a, b| far(a).total_cmp(&far(b)))
+                .unwrap_or(ScenePort::Center)
+        }
     }
+}
+
+/// The place where a connector meets a node, exactly.
+fn hash_port(buf: &mut Vec<u8>, end: Option<(u64, Port)>) {
+    let Some((node, port)) = end else {
+        buf.push(0);
+        return;
+    };
+    buf.push(1);
+    buf.extend_from_slice(&node.to_le_bytes());
+    match port {
+        Port::Floating => buf.push(6),
+        Port::Fraction(x, y) => {
+            buf.push(7);
+            buf.extend_from_slice(&x.to_le_bytes());
+            buf.extend_from_slice(&y.to_le_bytes());
+        }
+        port => buf.push(from_port(port).wire()),
+    }
+}
+
+fn hash_text(buf: &mut Vec<u8>, text: &str) {
+    buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    buf.extend_from_slice(text.as_bytes());
+}
+
+/// `page` with only one label, that of `target`, which is [`PROBE`]. The other shapes stay:
+/// letters without a colour of their own get one that can be read on what is under them.
+fn only_label(page: &DiagramPage, target: SceneTarget) -> DiagramPage {
+    let mut only = page.clone();
+    match target {
+        SceneTarget::Node { node, .. } => {
+            only.edges.clear();
+            for n in &mut only.nodes {
+                if n.id == node {
+                    PROBE.clone_into(&mut n.label);
+                } else {
+                    leave_label_out(&mut n.label);
+                }
+                n.html_label = None;
+            }
+        }
+        SceneTarget::Edge { edge, .. } => {
+            only.edges.retain(|e| e.id == edge);
+            for n in &mut only.nodes {
+                leave_label_out(&mut n.label);
+            }
+            for e in &mut only.edges {
+                PROBE.clone_into(&mut e.label);
+                e.labels.clear();
+            }
+        }
+        SceneTarget::Shape { .. } => {}
+    }
+    only
+}
+
+/// Draw a node without its label. A label with nothing in it can show the name of the
+/// shape, so this one has a space.
+fn leave_label_out(label: &mut String) {
+    " ".clone_into(label);
+}
+
+/// Where [`PROBE`] is among `items`, and how it is turned and moved there.
+fn find_probe(items: &[Item], at: Transform) -> Option<(&TextBox, Transform)> {
+    items.iter().rev().find_map(|item| match item {
+        Item::Text(text) if text.text == PROBE => Some((text, at)),
+        Item::Group {
+            transform, items, ..
+        } => find_probe(items, at.pre_concat(*transform)),
+        _ => None,
+    })
+}
+
+/// How the engine lays out the text in `text`, turned and moved by `at`.
+fn style_of(target: SceneTarget, text: &TextBox, at: Transform) -> Result<TextStyle, WebErrorCode> {
+    let [left, top, right, bottom] = text.insets;
+    let b = text.bounds;
+    // A label with more room on one side is in the middle of a smaller box.
+    let (mut w, mut h) = (b.w - (left - right).abs(), b.h - (top - bottom).abs());
+    let (mut cx, mut cy) = b.center();
+    if w > 1.0 && h > 1.0 {
+        cx += (left - right) / 2.0;
+        cy += (top - bottom) / 2.0;
+    } else {
+        (w, h) = (b.w, b.h);
+    }
+    let x = at.sx * cx + at.kx * cy + at.tx;
+    let y = at.ky * cx + at.sy * cy + at.ty;
+    let mut style = TextStyle::new(
+        target,
+        SceneRect::new(x - w / 2.0, y - h / 2.0, w, h)?,
+        SceneAngle::new(at.ky.atan2(at.sx).to_degrees())?,
+        text.size,
+    )?;
+    style.inset = ScenePoint::new(left.min(right).max(0.0), top.min(bottom).max(0.0))?;
+    style.color = text.color;
+    style.bold = text.bold;
+    style.italic = text.italic;
+    style.underline = text.underline;
+    style.stand = match text.anchor {
+        Anchor::Top => TextStand::Top,
+        Anchor::Middle => TextStand::Middle,
+        Anchor::Bottom => TextStand::Bottom,
+    };
+    style.side = match text.align {
+        Align::Left => TextSide::Left,
+        Align::Center => TextSide::Center,
+        Align::Right => TextSide::Right,
+    };
+    Ok(style)
 }
 
 pub(crate) fn map_rosoom_err(err: &impl core::fmt::Display) -> WebErrorCode {
@@ -149,6 +277,8 @@ pub(crate) fn map_rosoom_err(err: &impl core::fmt::Display) -> WebErrorCode {
         || msg.contains("budget")
         || msg.contains("too large")
         || msg.contains("too deep")
+        || msg.contains("too long")
+        || msg.contains("too many")
     {
         WebErrorCode::Limit
     } else if msg.contains("not found") || msg.contains("out of bounds") || msg.contains("locked") {
@@ -230,6 +360,13 @@ struct Typing {
     step: bool,
 }
 
+/// A label the engine kept in another way than it was typed: the rows of a list are
+/// numbered anew. An edit sent before that was known goes on from the typed text.
+struct Asked {
+    typed: String,
+    kept: String,
+}
+
 impl Default for RosoomSession {
     fn default() -> Self {
         Self::new(no_clock)
@@ -241,7 +378,7 @@ impl RosoomSession {
     /// viewing instead, whole if it can be, else with the pages and shapes that fit.
     fn open_drawio(&mut self, bytes: &[u8]) -> anyhow::Result<RosoomDoc> {
         let err = match DiagramSession::from_drawio(bytes) {
-            Ok(session) => return Ok(RosoomDoc::Editable(session)),
+            Ok(session) => return Ok(RosoomDoc::Editable(Box::new(session))),
             Err(err) => err,
         };
         if map_rosoom_err(&err) != WebErrorCode::Limit {
@@ -274,6 +411,8 @@ impl RosoomSession {
             svg_fonts_epoch: 0,
             registered_epoch: 0,
             typing: None,
+            asked: HashMap::new(),
+            saved_plain: HashSet::new(),
             text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -282,7 +421,7 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v2");
+        buf.extend_from_slice(b"rosoom-v4");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
@@ -313,23 +452,29 @@ impl RosoomSession {
                             Some(true) => 2,
                         });
                         rosoom_look::hash_node(&mut buf, node);
+                        // A move can put a node in a lane, and typing keeps the
+                        // formatting inside a label.
+                        hash_text(&mut buf, node.html_label.as_deref().unwrap_or_default());
+                        hash_text(&mut buf, &node.source_style);
+                        buf.extend_from_slice(&node.group_id.unwrap_or(0).to_le_bytes());
+                        buf.extend_from_slice(&(node.layer as u32).to_le_bytes());
+                        buf.push(u8::from(node.locked));
+                        buf.push(u8::from(node.state.hidden));
                     }
                     buf.extend_from_slice(&(page.edges.len() as u32).to_le_bytes());
                     for edge in &page.edges {
                         buf.extend_from_slice(&edge.id.to_le_bytes());
-                        if let Some((nid, p)) = edge.from_node {
-                            buf.push(1);
-                            buf.extend_from_slice(&nid.to_le_bytes());
-                            buf.push(from_port(p).wire());
-                        } else {
-                            buf.push(0);
+                        hash_port(&mut buf, edge.from_node);
+                        hash_port(&mut buf, edge.to_node);
+                        buf.extend_from_slice(&(edge.waypoints.len() as u32).to_le_bytes());
+                        for (x, y) in &edge.waypoints {
+                            buf.extend_from_slice(&x.to_bits().to_le_bytes());
+                            buf.extend_from_slice(&y.to_bits().to_le_bytes());
                         }
-                        if let Some((nid, p)) = edge.to_node {
-                            buf.push(1);
-                            buf.extend_from_slice(&nid.to_le_bytes());
-                            buf.push(from_port(p).wire());
-                        } else {
-                            buf.push(0);
+                        buf.extend_from_slice(&(edge.labels.len() as u32).to_le_bytes());
+                        for label in &edge.labels {
+                            buf.extend_from_slice(&label.id.to_le_bytes());
+                            hash_text(&mut buf, &label.text);
                         }
                         buf.push(u8::from(edge.orthogonal));
                         buf.extend_from_slice(&(edge.label.len() as u32).to_le_bytes());
@@ -340,6 +485,11 @@ impl RosoomSession {
                             Some(true) => 2,
                         });
                         rosoom_look::hash_edge(&mut buf, edge);
+                        // Typing keeps the formatting inside these labels too. The engine
+                        // gives it out only as a part of all it knows about the connector.
+                        if !(edge.label.is_empty() && edge.labels.is_empty()) {
+                            hash_text(&mut buf, &format!("{edge:?}"));
+                        }
                     }
                 }
             }
@@ -479,7 +629,9 @@ impl RosoomSession {
                         };
                         let (now, rtl) =
                             label_of(session.pages(), target).ok_or(WebErrorCode::Conflict)?;
-                        let next = edit.apply(now)?;
+                        let ahead = (self.asked.get(&target))
+                            .filter(|asked| asked.kept == now && text_sum(now) != edit.base);
+                        let next = edit.apply(ahead.map_or(now, |asked| asked.typed.as_str()))?;
                         let rtl = edit.rtl.or(rtl);
                         // Typing goes on in the undo step it started: that step is taken
                         // back first, so one Undo later brings the old label back whole.
@@ -488,7 +640,7 @@ impl RosoomSession {
                         let undone = joins && session.undo();
                         let step = label_of(session.pages(), target) != Some((next.as_str(), rtl));
                         if step {
-                            if let Err(code) = set_label(session, target, next, rtl) {
+                            if let Err(code) = set_label(session, target, next.clone(), rtl) {
                                 if undone {
                                     session.redo();
                                 }
@@ -499,6 +651,15 @@ impl RosoomSession {
                             place: edit.place,
                             step,
                         });
+                        match label_of(session.pages(), target) {
+                            Some((kept, _)) if kept != next => {
+                                let kept = kept.to_owned();
+                                self.asked.insert(target, Asked { kept, typed: next });
+                            }
+                            _ => {
+                                self.asked.remove(&target);
+                            }
+                        }
                         Some(target.semantic_id())
                     }
                     SceneOp::Format { target, change } => {
@@ -676,7 +837,8 @@ impl RosoomSession {
                     partial: self.last_partial
                         || self.left_out
                         || parsed.pages.len() > MAX_DIAGRAM_PAGES
-                        || !parsed.external.is_empty(),
+                        || !parsed.external.is_empty()
+                        || !parsed.unshown.is_empty(),
                     can_undo: false,
                     can_redo: false,
                     dirty: false,
@@ -707,63 +869,48 @@ impl RosoomSession {
             }
         }
 
-        let (mut lowered_page, needs_paper) =
-            match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
-                RosoomDoc::Editable(session) => {
-                    let page = session
-                        .pages()
-                        .get(page_idx)
-                        .or_else(|| session.pages().first())
-                        .ok_or(WebErrorCode::Conflict)?;
-                    let mut page = Cow::Borrowed(page);
-                    // The shell shows the label the caret is in.
-                    match self.text_open {
-                        Some(SceneTarget::Node { page: at, node }) if at as usize == page_idx => {
-                            for n in &mut page.to_mut().nodes {
-                                if n.id == node {
-                                    n.label.clear();
-                                }
+        let mut lowered_page = match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
+            RosoomDoc::Editable(session) => {
+                let shown = if page_idx < session.pages().len() {
+                    page_idx
+                } else {
+                    0
+                };
+                // Labels show the values of their `%name%` placeholders.
+                let mut page = session.shown_page(shown);
+                // The shell shows the label the caret is in.
+                match self.text_open {
+                    Some(SceneTarget::Node { page: at, node }) if at as usize == page_idx => {
+                        for n in &mut page.to_mut().nodes {
+                            if n.id == node {
+                                leave_label_out(&mut n.label);
+                                n.html_label = None;
                             }
                         }
-                        Some(SceneTarget::Edge { page: at, edge }) if at as usize == page_idx => {
-                            for e in &mut page.to_mut().edges {
-                                if e.id == edge {
-                                    e.label.clear();
-                                }
-                            }
-                        }
-                        _ => {}
                     }
-                    (
-                        page.lower().map_err(|e| map_rosoom_err(&e))?,
-                        page.background_color().is_none(),
-                    )
+                    Some(SceneTarget::Edge { page: at, edge }) if at as usize == page_idx => {
+                        for e in &mut page.to_mut().edges {
+                            if e.id == edge {
+                                e.label.clear();
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                RosoomDoc::ReadOnly(doc) => (
-                    doc.pages
-                        .get(page_idx)
-                        .or_else(|| doc.pages.first())
-                        .ok_or(WebErrorCode::Conflict)?
-                        .clone(),
-                    true,
-                ),
-            };
+                page.lower().map_err(|e| map_rosoom_err(&e))?
+            }
+            RosoomDoc::ReadOnly(doc) => doc
+                .pages
+                .get(page_idx)
+                .or_else(|| doc.pages.first())
+                .ok_or(WebErrorCode::Conflict)?
+                .clone(),
+        };
 
         // The renderer normally fills the entire viewport white. Keep that default
-        // only inside the page. Explicit draw.io backgrounds are already lowered.
+        // only inside the page, unless the diagram has a background of its own.
         // This temporary display list is never used for saving or SVG export.
-        if needs_paper {
-            let bounds = Box2::new(0., 0., lowered_page.width, lowered_page.height);
-            for mut paper in
-                rosoom_core::preset("rect", bounds, &[]).map_err(|e| map_rosoom_err(&e))?
-            {
-                paper.stroke = None;
-                paper.recolor([255; 4]);
-                lowered_page
-                    .items
-                    .insert(0, rosoom_core::Item::Shape(paper));
-            }
-        }
+        lowered_page.background.get_or_insert([255; 4]);
 
         let scale = f32::from_bits(
             ((f64::from(view.scale) / f64::from(Viewport::UNIT_SCALE)) as f32).to_bits(),
@@ -877,6 +1024,10 @@ fn build_editable_page_summary(
     p_idx: usize,
     page: &DiagramPage,
 ) -> Result<DiagramPageSummary, WebErrorCode> {
+    // The engine changes only what is seen, is not locked, and is on an open layer.
+    let mut open: Vec<u64> = page.nodes.iter().map(|n| n.id).collect();
+    page.retain_open(&mut open);
+    let open: HashSet<u64> = open.into_iter().collect();
     let mut nodes = Vec::with_capacity(page.nodes.len().min(MAX_SUMMARY_NODES));
     for node in page.nodes.iter().take(MAX_SUMMARY_NODES) {
         nodes.push(DiagramNodeSummary {
@@ -886,8 +1037,11 @@ fn build_editable_page_summary(
             angle: SceneAngle::new(node.rotation_deg)?,
             label: node.label.clone(),
             rtl: node.rtl,
-            locked: node.locked,
-            look: rosoom_look::of_node(page, node),
+            locked: !open.contains(&node.id),
+            look: DiagramLook {
+                locked: !open.contains(&node.id),
+                ..rosoom_look::of_node(page, node)
+            },
         });
     }
     let mut edges = Vec::with_capacity(page.edges.len().min(MAX_SUMMARY_EDGES));
@@ -961,7 +1115,7 @@ impl EngineSession for RosoomSession {
             LocalFormat::MaktabDiagram => {
                 if bytes.is_empty() {
                     DiagramSession::new_blank(DEFAULT_WIDTH, DEFAULT_HEIGHT)
-                        .map(RosoomDoc::Editable)
+                        .map(|session| RosoomDoc::Editable(Box::new(session)))
                 } else if looks_like_drawio(bytes) {
                     self.open_drawio(bytes)
                 } else {
@@ -978,7 +1132,11 @@ impl EngineSession for RosoomSession {
                     RosoomDoc::Editable(s) if s.import_simplified() => {
                         SceneFallbackReason::Simplified
                     }
-                    RosoomDoc::ReadOnly(parsed) if self.left_out || !parsed.external.is_empty() => {
+                    RosoomDoc::ReadOnly(parsed)
+                        if self.left_out
+                            || !parsed.external.is_empty()
+                            || !parsed.unshown.is_empty() =>
+                    {
                         SceneFallbackReason::PartialRender
                     }
                     _ => SceneFallbackReason::None,
@@ -1020,7 +1178,7 @@ impl EngineSession for RosoomSession {
         self.format = LocalFormat::Drawio;
         self.original_bytes.clear();
         self.source_digest = [0; 32];
-        self.doc = Some(RosoomDoc::Editable(session));
+        self.doc = Some(RosoomDoc::Editable(Box::new(session)));
         self.active_page = 0;
         self.rev = 0;
         self.dirty = false;
@@ -1168,11 +1326,36 @@ impl EngineSession for RosoomSession {
         self.left_out = false;
         self.svg_fonts_epoch = 0;
         self.typing = None;
+        self.asked.clear();
+        self.saved_plain.clear();
         self.text_open = None;
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {
         Ok(SceneReply::Diagram(self.summary()?))
+    }
+
+    fn exported(&mut self, format: LocalFormat) {
+        if let (true, Some(RosoomDoc::Editable(session))) =
+            (format != LocalFormat::Svg, self.doc.as_ref())
+        {
+            self.saved_plain = session.plain_labels();
+        }
+    }
+
+    fn scene_losses(&self, rtl: bool) -> Result<String, WebErrorCode> {
+        let loses = match self.doc.as_ref() {
+            Some(RosoomDoc::Editable(session)) => {
+                !(session.plain_labels()).is_subset(&self.saved_plain)
+            }
+            _ => false,
+        };
+        Ok(match (loses, rtl) {
+            (false, _) => "",
+            (true, false) => "• Part of the formatting of the text you edited",
+            (true, true) => "• جزء من تنسيق النص الذي عدّلته",
+        }
+        .to_owned())
     }
 
     fn scene_edit_text(
@@ -1186,46 +1369,32 @@ impl EngineSession for RosoomSession {
         let pages = session.pages();
         let (label, rtl) = label_of(pages, target).ok_or(WebErrorCode::Conflict)?;
         let rtl = rosoom_core::edit::label_rtl(rtl, label);
-        let rect = |b: Box2| SceneRect::new(b.x, b.y, b.w, b.h);
-        let mut style = match target {
-            SceneTarget::Node { page, node } => {
-                let node = pages[page as usize]
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == node)
-                    .ok_or(WebErrorCode::Conflict)?;
-                let mut style = TextStyle::new(
-                    target,
-                    rect(node.bounds)?,
-                    SceneAngle::new(node.rotation_deg)?,
-                    node.font_size,
-                )?;
-                style.inset = ScenePoint::new(LABEL_INSET, LABEL_INSET)?;
-                style.color = node.text_color;
-                style.bold = node.headline;
-                style
-            }
-            SceneTarget::Edge { page, edge } => {
-                // Where the engine puts the label is its own business: let it place one.
-                let mut only = pages[page as usize].clone();
-                only.edges.retain(|e| e.id == edge);
-                for n in &mut only.nodes {
-                    n.label.clear();
-                }
-                for e in &mut only.edges {
-                    "x".clone_into(&mut e.label);
-                }
-                let lowered = only.lower().map_err(|e| map_rosoom_err(&e))?;
-                let Some(Item::Text(text)) = lowered.items.last() else {
-                    return Err(WebErrorCode::Conflict);
-                };
-                let mut style =
-                    TextStyle::new(target, rect(text.bounds)?, SceneAngle::new(0.0)?, text.size)?;
-                style.color = text.color;
-                style
-            }
+        let (page, letters) = match target {
+            SceneTarget::Node { page, node } => (page, Lettering::Shape(node)),
+            SceneTarget::Edge { page, edge } => (page, Lettering::Line(edge, None)),
             SceneTarget::Shape { .. } => return Err(WebErrorCode::Unsupported),
         };
+        let page = &pages[page as usize];
+        // Where the engine puts a label is its own business: let it place one.
+        let lowered = only_label(page, target)
+            .lower()
+            .map_err(|e| map_rosoom_err(&e))?;
+        let (text, at) =
+            find_probe(&lowered.items, Transform::identity()).ok_or(WebErrorCode::Conflict)?;
+        let mut text = text.clone();
+        // Formatting inside the label counts when all of it has the same.
+        if let Some(face) = page.typeface(letters) {
+            text.size = face.size;
+            text.bold = face.bold;
+            text.italic = face.italic;
+            text.underline = face.underline;
+        }
+        // The colour as well. Without one, `text` has the one the engine draws it in.
+        let own = text.runs.first().and_then(|run| run.color);
+        if let Some(own) = own.filter(|own| text.runs.iter().all(|r| r.color == Some(*own))) {
+            text.color = own;
+        }
+        let mut style = style_of(target, &text, at)?;
         style.rtl = rtl;
         self.text_open = Some(target);
         Ok(Some(style))

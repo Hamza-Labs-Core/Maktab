@@ -1,0 +1,68 @@
+name: Engines of the web editors
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Soon after an app publishes a release. The website follows releases the same way.
+  schedule:
+    - cron: '11 * * * *'
+  # For one app at once, when it is released together with its web editor. For all apps this
+  # does what every hour does.
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Move the pull request of this app now, even if it moved today
+        type: choice
+        default: all
+        options: [all, Nosos, Jadawel, Shara2e7, Wathaeq, Rosoom]
+
+permissions:
+  contents: read
+
+jobs:
+  # Says which engine versions the web uses. It warns when an app has released a newer one and
+  # does not fail for that, so it holds back no other pull request.
+  engine-versions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test how the web follows the releases
+        run: python3 -B scripts/ci/test_engines.py
+      - name: Compare the engines of the web with the released ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/engines.py report
+
+  # One pull request for each app with a newer release. Runs no code of the engines, and
+  # merges nothing.
+  update:
+    needs: engine-versions
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: maktab-engines
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      # To start the checks. GitHub does not start them for a push of a workflow.
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Propose the released engines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ inputs.app }}
+        run: |
+          if [ "${APP:-all}" = all ]; then
+            python3 -B scripts/ci/engines.py update
+          else
+            python3 -B scripts/ci/engines.py update "$APP"
+          fi

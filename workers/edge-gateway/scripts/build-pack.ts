@@ -1,7 +1,7 @@
 /**
  * Builds the public font packs, each one opaque Brotli-9 container. Base: Carlito Regular,
  * Noto Naskh Arabic and the signs neither has, Nosos Symbols. Weights: Carlito Bold, for
- * diagrams and slides. The Arabic font is variable, so its bold is in the Base pack
+ * diagrams, slides and sheets. The Arabic font is variable, so its bold is in the Base pack
  * already. The layout mirrors `build_container` in
  * `crates/maktab-protocol/src/web/pack.rs`, which the worker parses and verifies.
  *

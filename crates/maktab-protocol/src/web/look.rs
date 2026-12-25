@@ -92,7 +92,7 @@ pub enum LookChange {
 /// How a shape or a connector of a diagram looks, with all of its text.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DiagramLook {
-    /// Of the text. That of a connector has the colour of its line.
+    /// Of the text. Black for a connector: the colour of its label is not told.
     pub color: Rgb,
     pub fill: Option<Rgb>,
     /// The outline of a shape, or the line of a connector. `None`: it is not drawn.

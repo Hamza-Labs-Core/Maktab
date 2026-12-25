@@ -14,7 +14,8 @@ use crate::rosoom::outline::{
 use crate::rosoom::tools::{build_connect_op, can_export_single_page_svg, create_node_op};
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    field_box, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX,
+    field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft,
+    DRAG_THRESHOLD_PX,
 };
 use crate::scene_format::{self, Format, Objects};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
@@ -690,9 +691,9 @@ pub fn RosoomEditorView(
                     let pct = ev
                         .target()
                         .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
-                        .and_then(|el| el.value().parse::<f32>().ok());
+                        .and_then(|el| el.value().parse::<u16>().ok());
                     if let Some(pct) = pct {
-                        zoom_to(pct / 100.0);
+                        zoom_to(f32::from(pct) / 100.0);
                     }
                 });
                 with_tip(&d, &zg, &sel);
@@ -3256,6 +3257,27 @@ pub fn drop_left_text(which: &str) {
     }
 }
 
+/// Give the field the text of the document. The caret and what is selected stay with the
+/// letters they are at.
+fn show_text(area: &HtmlTextAreaElement, text: &str) {
+    let old = area.value();
+    if old == text {
+        return;
+    }
+    let focus = doc().and_then(|d| d.active_element());
+    let picked = (focus.as_ref() == Some(area.as_ref()))
+        .then(|| Some((area.selection_start().ok()??, area.selection_end().ok()??)))
+        .flatten();
+    let way = area.selection_direction().ok().flatten();
+    area.set_value(text);
+    if let Some((start, end)) = picked {
+        let start = follow_in_field(&old, text, start);
+        let end = follow_in_field(&old, text, end).max(start);
+        let way = way.as_deref().unwrap_or("none");
+        let _ = area.set_selection_range_with_direction(start, end, way);
+    }
+}
+
 /// The text being typed as the page shows it.
 struct TextShown {
     /// `None` while a word is composed: the input method owns the field then.
@@ -3281,8 +3303,8 @@ impl TextShown {
     }
 
     fn show(self, frame: &Element, area: &HtmlTextAreaElement) {
-        if let Some(text) = self.text.filter(|text| area.value() != in_field(text)) {
-            area.set_value(&text);
+        if let Some(text) = &self.text {
+            show_text(area, &in_field(text));
         }
         attr(area, "dir", if self.rtl { "rtl" } else { "ltr" });
         // Until the engine says how the text looks, the page still shows it.

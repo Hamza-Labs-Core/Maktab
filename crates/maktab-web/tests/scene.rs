@@ -18,7 +18,7 @@ use maktab_web::rosoom::tools::{
 };
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
-    acts_on_selected, arrow_nudge_delta, count_other_edits, hit_test_diagonal,
+    acts_on_selected, arrow_nudge_delta, count_other_edits, follow_in_field, hit_test_diagonal,
     hit_test_rotated_rect, in_field, snap_point, snap_rect_to_objects_and_grid, snap_value,
     validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft,
     DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
@@ -937,6 +937,120 @@ fn a_text_box_keeps_typing_and_follows_undo() {
     draft.refused("one");
     assert!(draft.is_unsaved(), "a refused edit stays in the box");
     assert_eq!(draft.text, "three");
+}
+
+/// `|` is the caret. The field shows `old`, and the document made the other text of it.
+fn caret_follows(old: &str, new: &str) {
+    let place = |text: &str| text.split('|').next().unwrap().encode_utf16().count() as u32;
+    let bare = |text: &str| text.replace('|', "");
+    let to = follow_in_field(&bare(old), &bare(new), place(old));
+    assert_eq!(to, place(new), "{old:?} -> {new:?}");
+}
+
+#[test]
+fn the_caret_stays_with_its_letters_when_a_list_gets_other_marks() {
+    for [one, two, three] in [["One", "Two", "Three"], ["واحد", "اثنان", "ثلاثة 🎉"]]
+    {
+        // What was left of a bullet is gone.
+        caret_follows(
+            &format!("• {one}\n•|{two}\n• {three}"),
+            &format!("• {one}\n|{two}\n• {three}"),
+        );
+        // Other numbers, also longer ones, with the caret before, in and after the row.
+        for (was, is) in [(3, 2), (10, 9), (9, 10)] {
+            caret_follows(
+                &format!("1. {one}|\n{was}. {three}"),
+                &format!("1. {one}|\n{is}. {three}"),
+            );
+            caret_follows(
+                &format!("1. {one}\n|{was}. {three}"),
+                &format!("1. {one}\n|{is}. {three}"),
+            );
+            caret_follows(
+                &format!("1. {one}\n{was}. |{three}\n{two}"),
+                &format!("1. {one}\n{is}. |{three}\n{two}"),
+            );
+            caret_follows(
+                &format!("1. {one}\n{was}. {three}|\n{two}"),
+                &format!("1. {one}\n{is}. {three}|\n{two}"),
+            );
+        }
+    }
+    caret_follows("🎉|a", "🎉|a");
+    caret_follows("one|", "|");
+    // The row is gone: the caret is at the end.
+    caret_follows("a\nb\nc|", "x\ny|");
+}
+
+#[test]
+fn letters_typed_before_a_list_got_its_numbers_go_on_in_the_new_text() {
+    let (asked, kept) = ("1. One\n3. Three\n4. Four", "1. One\n2. Three\n3. Four");
+    let start = |composing: bool| {
+        let mut draft = TextDraft::default();
+        draft.load("1. One\n2. Two\n3. Three\n4. Four");
+        draft.open(false);
+        draft.typed(asked.into());
+        assert!(draft.commit(TextPlace::On(NODE), 2).is_some());
+        draft.composing = composing;
+        draft
+    };
+    // Nothing more was typed: the field shows what the document has.
+    let mut draft = start(false);
+    draft.sync(kept, 2);
+    assert_eq!(draft.text, kept);
+    assert!(!draft.is_unsaved());
+
+    // More was typed: it is all there is left to send, and the new numbers stay.
+    let more = "1. One\n3. Three!\n4. Four";
+    let mut draft = start(false);
+    draft.typed(more.into());
+    draft.sync(kept, 2);
+    assert_eq!(draft.text, "1. One\n2. Three!\n3. Four");
+    let op = draft.commit(TextPlace::On(NODE), 3).unwrap();
+    assert_eq!(typed(&op).text, "!");
+    assert_eq!(
+        typed(&op).join,
+        TypeJoin::Step,
+        "not a run: the text is another"
+    );
+    assert_eq!(typed(&op).apply(kept).unwrap(), draft.text);
+
+    // A word being composed is left alone, and is put in the new text when it is done.
+    let mut draft = start(true);
+    draft.typed(more.into());
+    draft.sync(kept, 2);
+    assert_eq!(draft.text, more, "the input method has the field");
+    assert!(draft.is_busy() && !draft.is_waiting());
+    draft.typed("1. One\n3. Threeم\n4. Four".into());
+    draft.composing = false;
+    draft.typed("1. One\n3. Threeمر\n4. Four".into());
+    assert_eq!(draft.text, "1. One\n2. Threeمر\n3. Four");
+    assert!(draft.is_waiting());
+
+    // A composition that was given up leaves the text of the document.
+    let mut draft = start(true);
+    draft.sync(kept, 2);
+    draft.composing = false;
+    draft.typed(asked.into());
+    assert_eq!(draft.text, kept);
+    assert!(!draft.is_unsaved());
+
+    // Sent in the middle of a word, as Save does: the field has all of it.
+    let mut draft = start(true);
+    draft.typed(more.into());
+    draft.sync(kept, 2);
+    let op = draft.commit(TextPlace::On(NODE), 3).unwrap();
+    assert_eq!(typed(&op).apply(kept).unwrap(), more);
+    draft.sync("1. One\n2. Three!\n3. Four", 3);
+    draft.composing = false;
+    draft.typed(more.into());
+    assert_eq!(draft.text, "1. One\n2. Three!\n3. Four");
+
+    // With other rows nobody knows where the letters belong: they stay as typed.
+    let mut draft = start(false);
+    draft.typed(more.into());
+    draft.sync("Other", 2);
+    assert_eq!(draft.text, more);
 }
 
 #[test]

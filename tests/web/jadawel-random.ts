@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Browser, BrowserType, CDPSession, Page } from "playwright";
 import { buildRandomInputXlsx } from "./fixtures/generate-sparse.ts";
-import { openApp, openSheet, serve, settled, XLSX_MIME } from "./jadawel-kit.ts";
+import { openApp, openSheet, pasteText, serve, settled, XLSX_MIME } from "./jadawel-kit.ts";
 
 /** Small generator with a fixed seed (mulberry32), so a failing run can be repeated. */
 function seeded(seed: number) {
@@ -104,18 +104,7 @@ async function play(page: Page, step: Step) {
     case "type":
       return page.keyboard.type(step.text);
     case "paste":
-      return page.evaluate((text) => {
-        const data = new DataTransfer();
-        data.setData("text/plain", text);
-        const target = document.activeElement ?? document.body;
-        const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
-        // Firefox has no `clipboardData` option and would send an empty paste.
-        if (paste.clipboardData?.getData("text/plain") !== text) {
-          Object.defineProperty(paste, "clipboardData", { value: data });
-        }
-        if (paste.clipboardData?.getData("text/plain") !== text) throw new Error("the paste carries no text");
-        target.dispatchEvent(paste);
-      }, step.text);
+      return pasteText(page, step.text);
     case "cell":
       if (await page.locator("#sheetGridMode").getAttribute("aria-pressed") === "false") {
         await page.locator("#sheetGridMode").click();

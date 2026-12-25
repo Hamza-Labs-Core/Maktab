@@ -59,12 +59,12 @@ pub(crate) fn of_node(page: &DiagramPage, node: &DiagramNode) -> DiagramLook {
 pub(crate) fn of_edge(page: &DiagramPage, edge: &DiagramEdge) -> DiagramLook {
     let line = &edge.stroke;
     DiagramLook {
-        color: rgb(line.color),
+        color: [0; 3],
         fill: None,
         outline: drawn(line.color, line.width),
         width: hundredths(line.width),
         dashed: !line.dash.is_empty(),
-        locked: is_locked(page, edge.layer),
+        locked: edge.locked || is_locked(page, edge.layer),
     }
 }
 
