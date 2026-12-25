@@ -53,6 +53,10 @@ for (const run of runs) origins.set(run, await serve("target/" + run));
 async function measure(launcher: string) {
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce" });
   const page = await context.newPage();
+  page.on("pageerror", error => console.log(launcher, "error:", error.message));
+  page.on("requestfailed", request => console.log(launcher, "failed:", request.url(), request.failure()?.errorText));
+  page.on("response", response => { if (response.status() >= 400) console.log(launcher, response.status(), response.url()); });
+  page.on("console", message => { if (message.type() === "error") console.log(launcher, message.text()); });
   await page.addInitScript(() => {
     const w = window as unknown as { usable: number; spent: number[]; watch: string };
     w.spent = [];
@@ -77,7 +81,8 @@ async function measure(launcher: string) {
   const watch = (type: string) => page.evaluate(type => { Object.assign(window, { watch: type, spent: [] }); }, type);
   const spent = () => page.evaluate(() => (window as unknown as { spent: number[] }).spent);
   await page.goto(origins.get(launcher)!);
-  await page.waitForFunction(() => (window as unknown as { usable?: number }).usable);
+  await page.locator("#btnOpenMain").waitFor();
+  await page.waitForFunction(() => (window as unknown as { usable?: number }).usable !== undefined);
   add("usable after opening the page", launcher, [await page.evaluate(() => (window as unknown as { usable: number }).usable)]);
 
   await openSheet(page, "speed.xlsx", XLSX_MIME, xlsx);
