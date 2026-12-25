@@ -881,7 +881,7 @@ pub fn AppShell() -> impl IntoView {
                             format!(
                                 "{} {}",
                                 sheet_edit_refusal(s, code),
-                                sheet_dropped(s, dropped)
+                                sheet_dropped(s, locale.get_untracked(), dropped)
                             )
                             .trim_end()
                             .to_owned()
@@ -917,7 +917,14 @@ pub fn AppShell() -> impl IntoView {
                 }
                 SheetEffect::Busy => say(|s| &s.sheet_busy),
                 SheetEffect::Dropped(dropped) => {
-                    announce_error(strings.with_untracked(|s| sheet_dropped(s, dropped)));
+                    // A save that was dropped has a notice of its own above the sheet.
+                    if dropped.steps() > 0 {
+                        announce_error(
+                            strings.with_untracked(|s| {
+                                sheet_dropped(s, locale.get_untracked(), dropped)
+                            }),
+                        );
+                    }
                 }
             }
         }
@@ -1134,7 +1141,7 @@ pub fn AppShell() -> impl IntoView {
                     format!(
                         "{} {}",
                         sheet_edit_refusal(s, code),
-                        sheet_dropped(s, dropped)
+                        sheet_dropped(s, locale.get_untracked(), dropped)
                     )
                     .trim_end()
                     .to_owned()
@@ -1156,6 +1163,7 @@ pub fn AppShell() -> impl IntoView {
                 };
                 let name = crate::files::sanitize_download_name(stem, format);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    sheet_grid.update(|g| g.on_saved(format));
                     say_offered();
                 } else {
                     say(|s| &s.save_failed);

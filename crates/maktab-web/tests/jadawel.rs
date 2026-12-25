@@ -22,7 +22,7 @@ use maktab_web::jadawel::queue::{
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
     project_accessible_rows, project_accessible_rows_with_selection, sheet_dropped,
-    sheet_edit_refusal, sheet_save_refusal,
+    sheet_edit_refusal, sheet_leave_out, sheet_not_saved, sheet_save_refusal,
 };
 use maktab_web::jadawel::{
     a1_address, normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump,
@@ -1049,7 +1049,7 @@ fn focusing_the_formula_bar_while_the_sheet_catches_up_keeps_every_entry() {
     let dropped = SheetEffect::Dropped(Dropped {
         entry: Some(CellRef::new(1, 49, 0)),
         save: true,
-        steps: false,
+        ..Dropped::default()
     });
     assert_eq!(
         k.show("below", None),
@@ -1091,12 +1091,19 @@ fn entered_before_the_answer() -> Keyboard {
 fn undo_redo_and_fill_after_an_entry_that_is_set_aside_do_not_run() {
     use SheetEffect::{FocusGrid, Held, Sync};
     let at = CellRef::new(1, 4, 0);
-    let steps = Dropped {
-        entry: Some(at),
-        save: false,
-        steps: true,
-    };
-    for name in ["z", "y", "d", "r"] {
+    for (name, undo, redo, fill) in [
+        ("z", 1, 0, 0),
+        ("y", 0, 1, 0),
+        ("d", 0, 0, 1),
+        ("r", 0, 0, 1),
+    ] {
+        let steps = Dropped {
+            entry: Some(at),
+            save: false,
+            undo,
+            redo,
+            fill,
+        };
         let mut k = entered_before_the_answer();
         assert_eq!(k.press(SheetKey::ctrl(name)), [Held], "{name}");
         // Undo would take back an older edit, Fill would copy "below".
@@ -1235,22 +1242,195 @@ fn backspace_then_enter_in_the_formula_bar_before_the_contents_are_known() {
 
 #[test]
 fn what_was_dropped_is_said_in_both_languages() {
-    let dropped = |entry, save, steps| Dropped { entry, save, steps };
-    let at = Some(CellRef::new(1, 49, 0));
-    for (locale, words) in [
-        (Locale::En, ["Not saved", "Undo"]),
-        (Locale::Ar, ["لم يُحفظ", "التراجع"]),
+    let at = CellRef::new(1, 49, 0);
+    for (locale, saved, one, several) in [
+        (
+            Locale::En,
+            "Not saved",
+            "Redo was not carried out",
+            ": Undo (2), Fill.",
+        ),
+        (
+            Locale::Ar,
+            "لم يُحفظ",
+            "لم يُنفَّذ أمر الإعادة",
+            ": التراجع (2)، التعبئة.",
+        ),
     ] {
         let s = LocaleStrings::load(locale);
-        let both = sheet_dropped(&s, dropped(at, true, true));
-        assert!(both.contains(words[0]) && both.contains(words[1]), "{both}");
-        assert!(both.contains("A50") && !both.contains('{'), "{both}");
-        assert_eq!(
-            sheet_dropped(&s, dropped(None, true, false)),
-            s.sheet_not_saved_edit
+        let steps = |undo, redo, fill| {
+            let dropped = Dropped {
+                entry: Some(at),
+                save: true,
+                undo,
+                redo,
+                fill,
+            };
+            sheet_dropped(&s, locale, dropped)
+        };
+        assert_eq!(steps(0, 0, 0), "");
+        assert!(steps(0, 1, 0).starts_with(one), "{}", steps(0, 1, 0));
+        assert!(steps(2, 0, 1).ends_with(several), "{}", steps(2, 0, 1));
+
+        let text = sheet_not_saved(&s, Some(at));
+        assert!(text.contains(saved) && text.contains("A50"), "{text}");
+        assert!(!text.contains('{'), "{text}");
+        assert_eq!(sheet_not_saved(&s, None), s.sheet_not_saved_edit);
+
+        // Every cell has its name, up to a number, and its sheet if there are several.
+        let tabs = sample_summary(false, true, false).sheets;
+        let cells: Vec<CellRef> = (0..22).map(|row| CellRef::new(2, row, 1)).collect();
+        let text = sheet_leave_out(&s, locale, &cells[..2], &tabs);
+        assert!(text.contains("B1") && text.contains("B2"), "{text}");
+        assert!(text.contains("Sheet2") && !text.contains('{'), "{text}");
+        assert!(!sheet_leave_out(&s, locale, &cells[..2], &tabs[1..]).contains("Sheet2"));
+        let text = sheet_leave_out(&s, locale, &cells, &tabs);
+        assert!(text.contains("B20") && !text.contains("B21"), "{text}");
+        assert!(
+            text.ends_with(&s.sheet_leave_out_more.replace("{n}", "2")),
+            "{text}"
         );
-        assert_eq!(sheet_dropped(&s, dropped(at, false, false)), "");
     }
+}
+
+/// `x` was typed in A5 before the user could see that it holds something, and is set aside.
+fn set_aside() -> Keyboard {
+    let mut k = entered_before_the_answer();
+    k.grid.set_focus_elsewhere(true);
+    assert_eq!(k.show("below", None), [SheetEffect::Sync]);
+    assert_eq!(k.show("next", None), []);
+    k
+}
+
+#[test]
+fn a_save_asks_before_it_leaves_out_an_entry() {
+    use SheetEffect::{Held, Save, Sync};
+    let at = CellRef::new(1, 4, 0);
+    let save = SheetInput::Save(LocalFormat::Xlsx);
+    let mut k = set_aside();
+    assert_eq!(k.send(save.clone()), [Held]);
+    assert_eq!(k.grid.asks_to_leave_out(), [at]);
+    // No: nothing is saved, and the next save asks again.
+    k.grid.do_not_save();
+    assert_eq!(k.grid.asks_to_leave_out(), []);
+    assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), []);
+    assert_eq!(k.send(save.clone()), [Held]);
+    // Yes: saved once.
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [Save(LocalFormat::Xlsx)]
+    );
+    assert_eq!(k.grid.asks_to_leave_out(), []);
+    // They agreed to one save, not to every later one.
+    assert_eq!(k.send(save.clone()), [Held]);
+    assert_eq!(k.grid.asks_to_leave_out(), [at]);
+    // Going back to the entry ends the question, and so does discarding it.
+    let out = k.grid.edit_refused(&mut k.formula, k.date);
+    assert_eq!(k.effects(out), [Sync, SheetEffect::FocusEditor]);
+    assert_eq!(k.grid.asks_to_leave_out(), []);
+    let mut k = set_aside();
+    assert_eq!(k.send(save.clone()), [Held]);
+    k.grid.dismiss_refused();
+    assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), []);
+    assert_eq!(k.send(save), [Save(LocalFormat::Xlsx)]);
+
+    // A CSV file has one sheet: what is missing on another one is not left out of it.
+    let mut k = set_aside();
+    let other = SheetId(2);
+    assert_eq!(
+        k.send(SheetInput::ExportCsv(other)),
+        [SheetEffect::ExportCsv(other)]
+    );
+    assert_eq!(k.send(SheetInput::ExportCsv(SheetId(1))), [Held]);
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [SheetEffect::ExportCsv(SheetId(1))]
+    );
+}
+
+#[test]
+fn an_entry_refused_after_the_user_agreed_stops_the_save_again() {
+    use SheetEffect::{FocusGrid, Held, Sync};
+    let mut k = set_aside();
+    assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+    let at = k.grid.active_cell();
+    k.typ("=SUM(");
+    let set = k.set(at.row.0, at.col.0, "=SUM(");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, set.clone(), Sync]);
+    let out = k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    assert_eq!(out, [Held]);
+    let SheetEffect::Apply(edit) = set else {
+        panic!("an entry is an edit");
+    };
+    // They agreed to leave out A5 only.
+    assert!(k.grid.on_refused(vec![edit]).save);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("", None), []);
+    assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+    assert_eq!(k.grid.asks_to_leave_out(), [CellRef::new(1, 4, 0), at]);
+}
+
+#[test]
+fn a_save_that_was_dropped_is_told_until_it_was_seen_or_made_up_for() {
+    use SheetEffect::Held;
+    let missed = |save: SheetInput| {
+        let mut k = entered_before_the_answer();
+        assert_eq!(k.send(save), [Held]);
+        k.show("below", None);
+        assert_eq!(
+            k.grid.not_saved().map(|missed| missed.entry),
+            Some(Some(CellRef::new(1, 4, 0)))
+        );
+        k
+    };
+    let mut k = missed(SheetInput::Save(LocalFormat::Xlsx));
+    // Another refusal and a CSV copy do not take it away.
+    k.grid.on_refused(vec![GridEdit::Undo]);
+    k.grid.on_saved(LocalFormat::Csv);
+    assert!(k.grid.not_saved().is_some());
+    k.grid.on_saved(LocalFormat::Xlsx);
+    assert_eq!(k.grid.not_saved(), None);
+
+    let mut k = missed(SheetInput::Save(LocalFormat::Xlsx));
+    k.grid.dismiss_not_saved();
+    assert_eq!(k.grid.not_saved(), None);
+
+    let mut k = missed(SheetInput::ExportCsv(SheetId(1)));
+    k.grid.on_saved(LocalFormat::Csv);
+    assert_eq!(k.grid.not_saved(), None);
+}
+
+#[test]
+fn moves_and_clicks_that_wait_are_nothing_to_lose() {
+    use SheetEffect::Held;
+    // A worker that never answers.
+    let waiting = || {
+        let mut k = Keyboard::at(0, 0, false);
+        k.ask(SheetKey::ctrl("ArrowDown"));
+        assert!(!k.grid.has_unfinished_input(&k.formula));
+        k
+    };
+    let mut k = waiting();
+    assert_eq!(k.press(key("ArrowRight")), [Held]);
+    assert_eq!(k.click(100, 100), [Held]);
+    assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+    assert!(k.grid.is_waiting());
+    assert!(!k.grid.has_unfinished_input(&k.formula));
+    // Everything that changes the sheet is.
+    let undo = SheetKey::ctrl("z");
+    for edit in [undo, SheetKey::ctrl("d"), key("Delete"), key("F9")] {
+        let mut k = waiting();
+        assert_eq!(k.press(edit.clone()), [Held]);
+        assert!(k.grid.has_unfinished_input(&k.formula), "{edit:?}");
+    }
+    let mut k = waiting();
+    assert_eq!(k.send(SheetInput::Paste("1\t2".into())), [Held]);
+    assert!(k.grid.has_unfinished_input(&k.formula));
+    let mut k = waiting();
+    k.typ("7");
+    assert!(k.grid.has_unfinished_input(&k.formula));
+    k.press(key("Enter"));
+    assert!(k.grid.has_unfinished_input(&k.formula));
 }
 
 #[test]

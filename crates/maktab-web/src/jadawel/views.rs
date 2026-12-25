@@ -9,7 +9,8 @@ use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
 use crate::jadawel::queue::{is_cell_block, RefusedWhy, SheetEffect, SheetInput, SheetKey};
 use crate::jadawel::semantics::{
-    cell_dom_id, cell_state_label, project_accessible_rows_with_selection,
+    cell_dom_id, cell_state_label, project_accessible_rows_with_selection, sheet_leave_out,
+    sheet_not_saved,
 };
 use crate::jadawel::{a1_address, local_civil_date, parse_a1_jump};
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
@@ -412,7 +413,30 @@ pub fn JadawelWorkspaceView(
         let _ = refused_span.append_child(&refused_count);
         let _ = b_refused.append_child(&refused_span);
 
+        let (b_not_saved, s_not_saved) = mk_simple_banner(
+            "pdf-banner pdf-banner-error",
+            "sheetNotSavedBanner",
+            "alert",
+        );
+        let seen_btn = mk(&d, "button", "btn btn-ghost btn-xs", "sheetDismissNotSaved");
+        set_text(&seen_btn, "×");
+        let _ = b_not_saved.append_child(&seen_btn);
+
         let _ = ws.append_child(&banners);
+
+        // --- The question before a save that leaves something out (detached until needed) ---
+        let leave_dialog = mk(&d, "div", "confirm-dialog", "sheetLeaveOutDialog");
+        attr(&leave_dialog, "role", "alertdialog");
+        attr(&leave_dialog, "aria-labelledby", "sheetLeaveOutTitle");
+        attr(&leave_dialog, "aria-describedby", "sheetLeaveOutBody");
+        let leave_copy = mk(&d, "div", "recovery-copy", "");
+        let leave_title = mk(&d, "span", "recovery-title", "sheetLeaveOutTitle");
+        let leave_body = mk(&d, "span", "recovery-hint", "sheetLeaveOutBody");
+        let _ = leave_copy.append_child(&leave_title);
+        let _ = leave_copy.append_child(&leave_body);
+        let leave_row = mk(&d, "div", "pdf-dialog-row", "");
+        let _ = leave_dialog.append_child(&leave_copy);
+        let _ = leave_dialog.append_child(&leave_row);
 
         // --- CSV confirm dialog (detached until needed) ---
         let csv_dialog = mk(&d, "div", "confirm-dialog", "sheetCsvConfirmDialog");
@@ -460,6 +484,7 @@ pub fn JadawelWorkspaceView(
         let mut reapply_btn_slot = None;
         let mut edit_ref_btn_slot = None;
         let mut dismiss_ref_btn_slot = None;
+        let mut leave_buttons = None;
         let mut csv_cancel_slot = None;
         let mut csv_confirm_slot = None;
 
@@ -545,6 +570,20 @@ pub fn JadawelWorkspaceView(
             bag.on(&dismiss, "click", move |_| {
                 sheet_grid.update(|grid| grid.cache_banner_dismissed = true);
                 focus_by_id("jadawelGrid");
+            });
+            bag.on(&seen_btn, "click", move |_| {
+                sheet_grid.update(JadawelGridState::dismiss_not_saved);
+                focus_by_id("jadawelGrid");
+            });
+            bag.on(&leave_dialog, "keydown", move |ev| {
+                if ev
+                    .dyn_ref::<KeyboardEvent>()
+                    .is_some_and(|key| key.key() == "Escape")
+                {
+                    ev.prevent_default();
+                    sheet_grid.update(JadawelGridState::do_not_save);
+                    focus_by_id("jadawelGrid");
+                }
             });
             bag.on(&xlsx_btn, "click", move |_| {
                 emit_input(SheetInput::Save(LocalFormat::Xlsx));
@@ -633,6 +672,33 @@ pub fn JadawelWorkspaceView(
             let _ = b_refused.append_child(&dismiss_ref_btn);
             edit_ref_btn_slot = Some(edit_ref_btn);
             dismiss_ref_btn_slot = Some(dismiss_ref_btn);
+
+            let leave_cancel = mk_btn(
+                &d,
+                bag,
+                "btn btn-secondary btn-xs",
+                "sheetLeaveOutCancel",
+                move || {
+                    sheet_grid.update(JadawelGridState::do_not_save);
+                    focus_by_id("jadawelGrid");
+                },
+            );
+            let leave_confirm = mk_btn(
+                &d,
+                bag,
+                "btn btn-primary btn-xs",
+                "sheetLeaveOutConfirm",
+                move || {
+                    focus_by_id("jadawelGrid");
+                    let effects = sheet_step(sheet_grid, sheet_formula, |g, f| {
+                        g.agree_to_leave_out(f, local_civil_date())
+                    });
+                    run_fx(effects);
+                },
+            );
+            let _ = leave_row.append_child(&leave_cancel);
+            let _ = leave_row.append_child(&leave_confirm);
+            leave_buttons = Some((leave_cancel, leave_confirm));
 
             let csv_cancel = mk_btn(
                 &d,
@@ -862,6 +928,7 @@ pub fn JadawelWorkspaceView(
         let reapply_btn = reapply_btn_slot.expect("reapply button");
         let edit_ref_btn = edit_ref_btn_slot.expect("edit refused button");
         let dismiss_ref_btn = dismiss_ref_btn_slot.expect("dismiss refused button");
+        let (leave_cancel, leave_confirm) = leave_buttons.expect("leave out buttons");
         let csv_cancel = csv_cancel_slot.expect("csv cancel button");
         let csv_confirm = csv_confirm_slot.expect("csv confirm button");
 
@@ -915,15 +982,12 @@ pub fn JadawelWorkspaceView(
                     );
                     attr(&formula_input, "aria-label", &s.sheet_formula_bar_label);
                     attr(&formula_input, "placeholder", &s.sheet_formula_placeholder);
-                    attr(
-                        &dismiss,
-                        "aria-label",
-                        if locale.get() == Locale::Ar {
-                            "إخفاء التنبيه"
-                        } else {
-                            "Dismiss notice"
-                        },
-                    );
+                    let dismiss_label = if locale.get() == Locale::Ar {
+                        "إخفاء التنبيه"
+                    } else {
+                        "Dismiss notice"
+                    };
+                    attr(&dismiss, "aria-label", dismiss_label);
                     set_text(&s_cache, &s.sheet_cache_only_banner);
                     set_text(&s_incomp, &s.sheet_incomplete_banner);
                     set_text(&s_prot, &s.sheet_protected_banner);
@@ -934,6 +998,10 @@ pub fn JadawelWorkspaceView(
                     set_text(&reapply_btn, &s.sheet_reapply_draft);
                     set_text(&edit_ref_btn, &s.sheet_edit_refused);
                     set_text(&dismiss_ref_btn, &s.sheet_dismiss_refused);
+                    attr(&seen_btn, "aria-label", dismiss_label);
+                    set_text(&leave_title, &s.sheet_leave_out_title);
+                    set_text(&leave_cancel, &s.pdf_password_cancel);
+                    set_text(&leave_confirm, &s.sheet_leave_out_btn);
                     set_text(&csv_title, &s.sheet_csv_confirm_title);
                     set_text(&csv_body, &s.sheet_csv_confirm_body);
                     set_text(&csv_cancel, &s.pdf_password_cancel);
@@ -1155,6 +1223,34 @@ pub fn JadawelWorkspaceView(
                         sync_attached(&banners, &b_refused, false);
                     }
 
+                    let not_saved = g.not_saved();
+                    if let Some(missed) = not_saved {
+                        strings.with(|s| set_text(&s_not_saved, &sheet_not_saved(s, missed.entry)));
+                    }
+                    sync_attached(&banners, &b_not_saved, not_saved.is_some());
+
+                    let left_out = g.asks_to_leave_out();
+                    let asks = !left_out.is_empty();
+                    if asks {
+                        let sheets = g.summary.as_ref().map_or(&[][..], |s| s.sheets.as_slice());
+                        strings.with(|s| {
+                            set_text(&leave_body, &sheet_leave_out(s, loc, &left_out, sheets));
+                        });
+                    }
+                    let is_new = asks && leave_dialog.parent_element().is_none();
+                    sync_before(&ws, &leave_dialog, &grid_el, asks);
+                    if is_new {
+                        // Not from in here, where the sheet's state is being read.
+                        set_timeout(
+                            move || {
+                                // Whoever is typing in a cell by now goes on there.
+                                if !sheet_formula.with_untracked(|f| f.editing) {
+                                    focus_by_id("sheetLeaveOutCancel");
+                                }
+                            },
+                            std::time::Duration::ZERO,
+                        );
+                    }
                     sync_before(&ws, &csv_dialog, &grid_el, g.pending_csv_confirm.is_some());
 
                     attr(&grid_el, "dir", if rtl { "rtl" } else { "ltr" });
