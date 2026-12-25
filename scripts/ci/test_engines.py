@@ -14,12 +14,15 @@ import engines
 from engines import APPS, CHECKS, OWNER, WORKFLOWS, Problem
 
 REPO = Path(__file__).resolve().parents[2]
-OLD, NEW, NEWER, NOSOS = "a" * 40, "b" * 40, "c" * 40, "e" * 40
+NEW, NEWER = "b" * 40, "c" * 40
+# As in reality, no two apps have the same commit.
+PINNED = {app: str(number) * 40 for number, app in enumerate(APPS)}
+OLD, NOSOS = PINNED["Jadawel"], PINNED["Nosos"]
 
 
-def manifest(commit: str = OLD) -> str:
+def manifest(commit: str = "") -> str:
     return "[dependencies]\n" + "".join(
-        f'{app.lower()}-{part} = {{ git = "{OWNER}{app}", rev = "{NOSOS if app == "Nosos" else commit}", default-features = false }}\n'
+        f'{app.lower()}-{part} = {{ git = "{OWNER}{app}", rev = "{commit or PINNED[app]}", default-features = false }}\n'
         for app in APPS for part in ("core", "render")
     )
 
@@ -38,7 +41,7 @@ class Updates(unittest.TestCase):
         self.workflow(self.origin, NOSOS)
         self.commit(self.origin, "start", "person@example.com")
         subprocess.run(["git", "clone", "--quiet", self.origin, self.root], check=True)
-        self.releases = {app: ("v0.1.1", NOSOS if app == "Nosos" else OLD, 0) for app in APPS}
+        self.releases = {app: ("v0.1.1", PINNED[app], 0) for app in APPS}
         self.prs, self.started, self.may_open, self.runs = [], [], True, True
         real = engines.run
         for name, value in dict(
