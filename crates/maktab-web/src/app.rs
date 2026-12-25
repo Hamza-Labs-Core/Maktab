@@ -1747,6 +1747,23 @@ pub fn AppShell() -> impl IntoView {
                     announce_error(why);
                 }
             }
+            SceneHostEvent::Losses { format, losses } => {
+                let known = shara2e7_state.with_untracked(|st| st.accepted_losses == losses);
+                if !known {
+                    let ask = text_now(strings, |s| &s.shara2e7_save_loses);
+                    let ask = ask.replace("{list}", &losses);
+                    let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
+                    if yes != Some(true) {
+                        leaves_texts_out.set_value(Vec::new());
+                        return;
+                    }
+                    shara2e7_state.update(|st| st.accepted_losses = losses);
+                }
+                if engine_host.get_value().export_when_idle(format).is_err() {
+                    leaves_texts_out.set_value(Vec::new());
+                    announce_save_failed();
+                }
+            }
             SceneHostEvent::Exported { format, bytes } => {
                 let raw_name = supervisor
                     .read_value()
@@ -1856,7 +1873,14 @@ pub fn AppShell() -> impl IntoView {
             }
         }
         leaves_texts_out.set_value(shara2e7_state.with_untracked(Shara2e7EditorState::stuck_texts));
-        if engine_host.get_value().export_when_idle(format).is_err() {
+        let host = engine_host.get_value();
+        let sent = if is_shara2e7_document.get_untracked() {
+            // What the file would lose is said before it is written.
+            host.losses_when_idle(format, locale.get_untracked() == Locale::Ar)
+        } else {
+            host.export_when_idle(format)
+        };
+        if sent.is_err() {
             leaves_texts_out.set_value(Vec::new());
             announce_save_failed();
         }

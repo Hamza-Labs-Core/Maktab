@@ -173,6 +173,7 @@ pub fn brotli(raw: &[u8]) -> Vec<u8> {
     brotli_at(raw, 9)
 }
 
+#[derive(Clone)]
 pub struct BuiltPack {
     pub key: PackRef,
     pub compressed: Vec<u8>,
