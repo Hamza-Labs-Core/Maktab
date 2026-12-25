@@ -2321,7 +2321,7 @@ fn scene_canvas() -> Option<HtmlCanvasElement> {
 }
 
 /// Size of the deck's slides in page units.
-fn slide_size(deck: &Shara2e7EditorState) -> (f32, f32) {
+pub fn slide_size(deck: &Shara2e7EditorState) -> (f32, f32) {
     let size = |bits: Option<u32>, fallback: f32| {
         bits.map(f32::from_bits)
             .filter(|v| *v > 0.0)

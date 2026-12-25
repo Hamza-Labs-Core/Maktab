@@ -223,6 +223,8 @@ pub enum HostAction {
     },
     /// A delayed PDF tile from an older view or revision was closed and discarded.
     PdfTileDiscarded,
+    /// Every part of the page in view has ended, and none could be drawn.
+    PdfPageFailed,
     /// Jadawel workbook metadata, sheet list and recalculation summary.
     SheetWorkbook(WorkbookSummary),
     /// Jadawel bounded virtual grid patch for the active viewport.
@@ -283,7 +285,16 @@ pub enum HostAction {
         thumbnail: bool,
         frame: FrameMeta,
     },
+    /// The slide on screen was drawn smaller than asked, as it was too much work. Call
+    /// [`WorkerSupervisor::sharpen_slide`] in `ms`, unless this is said again before that.
+    SharpenSlide {
+        ms: u32,
+    },
 }
+
+/// The worker tries a slide in its full size again once nobody changed it for 5 seconds. Its
+/// clock starts before the picture is here.
+const SHARPEN_MS: u32 = 5_200;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Pending {
@@ -458,6 +469,10 @@ pub struct WorkerSupervisor {
     /// The slide last asked for in full size, and its longer side in pixels. It is what
     /// the canvas shows, and the only picture that is drawn there.
     shown_slide: Option<(u64, u32)>,
+    /// The picture of it on screen is smaller than asked.
+    is_soft: bool,
+    /// The revision and the view that were asked for once more because of that.
+    sharpened: Option<(u32, u32)>,
     in_flight: Option<InFlight>,
     /// Edits the worker refused, and the ones queued behind them, which were not sent.
     refused: Vec<Op>,
@@ -471,9 +486,14 @@ pub struct WorkerSupervisor {
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
+    /// An edit changed the sheet, and what the page asks about it is not answered yet. A
+    /// picture asked for before that would be thrown away.
+    sheet_behind: bool,
     paint_dirty: bool,
     pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
     pdf_in_flight: usize,
+    /// Parts of the page in view that have not ended yet. None is counted once one is drawn.
+    pdf_page_open: usize,
     recovering: bool,
     restarts_in_episode: u8,
     auto_restarts: u8,
@@ -528,6 +548,8 @@ impl WorkerSupervisor {
             sorter: VecDeque::new(),
             late: VecDeque::new(),
             shown_slide: None,
+            is_soft: false,
+            sharpened: None,
             in_flight: None,
             refused: Vec::new(),
             queued: VecDeque::new(),
@@ -536,9 +558,11 @@ impl WorkerSupervisor {
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
+            sheet_behind: false,
             paint_dirty: false,
             pdf_tiles: VecDeque::new(),
             pdf_in_flight: 0,
+            pdf_page_open: 0,
             recovering: false,
             restarts_in_episode: 0,
             auto_restarts: 0,
@@ -678,11 +702,15 @@ impl WorkerSupervisor {
         self.pending.clear();
         self.sorter.clear();
         self.late.clear();
+        self.is_soft = false;
+        self.sharpened = None;
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
+        self.pdf_page_open = 0;
         self.caps = None;
         self.rev = 0;
         self.font_epoch = 0;
@@ -1002,8 +1030,10 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.sheet_behind = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
+        self.pdf_page_open = 0;
         self.waiting_pack = None;
     }
 
@@ -1420,7 +1450,9 @@ impl WorkerSupervisor {
         if self.stage != Stage::Ready || !self.visible || self.engine == WebEngine::Wathaeq {
             return;
         }
-        if self.painting {
+        let sheet_changes =
+            self.engine == WebEngine::Jadawel && (self.sheet_behind || !self.is_idle());
+        if self.painting || sheet_changes {
             self.paint_dirty = true;
             return;
         }
@@ -1446,6 +1478,23 @@ impl WorkerSupervisor {
         };
         self.tiles = plan_tiles(view, cap).into();
         self.next_tile(out);
+    }
+
+    /// The worker answered something about the sheet, a view of it or something else. With
+    /// the view the edits before it get their one picture. A newer view that is asked for
+    /// already does not hold it up, or an arrow key that is held down would.
+    fn sheet_answered(&mut self, out: &mut Vec<HostAction>, view: bool) {
+        let open = |p: &Pending| match p {
+            Pending::SheetInspect => true,
+            Pending::SheetSync { .. } => !view,
+            _ => false,
+        };
+        if self.sheet_behind && self.is_idle() && !self.pending.values().any(open) {
+            self.sheet_behind = false;
+            if self.paint_dirty {
+                self.schedule_paint(out);
+            }
+        }
     }
 
     fn next_tile(&mut self, out: &mut Vec<HostAction>) {
@@ -1711,6 +1760,7 @@ impl WorkerSupervisor {
             let _ = self.send(&mut out, Request::Cancel(req_id), None, None);
         }
         self.view = self.view.wrapping_add(1);
+        self.pdf_page_open = tiles.iter().filter(|req| !req.thumbnail).count();
         self.pdf_tiles = tiles.into_iter().map(|req| (req, 0)).collect();
         self.pump_pdf_tiles(&mut out);
         out
@@ -1894,8 +1944,24 @@ impl WorkerSupervisor {
             if sent.is_ok() {
                 self.pdf_in_flight += 1;
             } else {
+                let lost = std::iter::once(&tile)
+                    .chain(self.pdf_tiles.iter().map(|(tile, _)| tile))
+                    .filter(|tile| !tile.thumbnail)
+                    .count();
                 self.pdf_tiles.clear();
+                self.pdf_parts_failed(out, lost);
                 break;
+            }
+        }
+    }
+
+    /// So many parts of the page in view will not come. After the last one the page is told,
+    /// unless a part was drawn.
+    fn pdf_parts_failed(&mut self, out: &mut Vec<HostAction>, parts: usize) {
+        if self.pdf_page_open > 0 && parts > 0 {
+            self.pdf_page_open = self.pdf_page_open.saturating_sub(parts);
+            if self.pdf_page_open == 0 {
+                out.push(HostAction::PdfPageFailed);
             }
         }
     }
@@ -1992,6 +2058,37 @@ impl WorkerSupervisor {
                 None,
                 Some((Pending::SceneHit, EDIT_WATCHDOG_MS)),
             );
+        }
+        out
+    }
+
+    /// The slide on screen is shown larger or smaller now: draw it for that size. Nothing
+    /// happens when it has that size, or when no slide is shown.
+    pub fn slide_long_edge(&mut self, long_edge: u32) -> Vec<HostAction> {
+        match self.shown_slide {
+            Some((slide, old)) if old != long_edge => {
+                self.scene_render_slide(slide, long_edge, false)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The longer side `slide` was last asked for in, if it is the one on screen.
+    pub fn long_edge_of(&self, slide: u64) -> Option<u32> {
+        self.shown_slide
+            .filter(|(shown, _)| *shown == slide)
+            .map(|(_, long_edge)| long_edge)
+    }
+
+    /// Nobody changed the slide for a while. If it was drawn smaller than asked, it may fit in
+    /// its full size by now: ask for it once more, and only once until the next change.
+    pub fn sharpen_slide(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        // A picture that is on its way, or comes after an edit, says for itself how it is.
+        let rests = self.stage == Stage::Ready && self.visible && self.is_idle();
+        if self.is_soft && rests && !self.is_painting() && self.shown_slide.is_some() {
+            self.sharpened = Some((self.rev, self.view));
+            self.schedule_paint(&mut out);
         }
         out
     }
@@ -2230,6 +2327,7 @@ impl WorkerSupervisor {
                     }
                 }
                 if self.engine == WebEngine::Jadawel {
+                    self.sheet_behind = true;
                     let _ = self.send(
                         &mut out,
                         Request::Sheet(SheetRequest::Inspect),
@@ -2256,6 +2354,10 @@ impl WorkerSupervisor {
                 out.push(HostAction::EditRejected(code));
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
+                if self.engine == WebEngine::Jadawel {
+                    self.sheet_behind = true;
+                    self.sheet_answered(&mut out, false);
+                }
                 if self.text_left.is_some() {
                     self.schedule_paint(&mut out);
                 }
@@ -2345,20 +2447,25 @@ impl WorkerSupervisor {
             }
             (Pending::PdfTile { req, retries }, Reply::Failed { code, .. }) => {
                 self.pdf_in_flight = self.pdf_in_flight.saturating_sub(1);
-                if code == WebErrorCode::Conflict
-                    && envelope.view == self.view
-                    && envelope.rev == self.rev
-                    && retries < MAX_PDF_TILE_CONFLICT_RETRIES
-                {
-                    self.pdf_tiles.push_front((req, retries + 1));
+                // An answer for an older view says nothing about the page in view.
+                if envelope.view == self.view && envelope.rev == self.rev {
+                    if matches!(code, WebErrorCode::Conflict | WebErrorCode::Cancelled)
+                        && retries < MAX_PDF_TILE_CONFLICT_RETRIES
+                    {
+                        self.pdf_tiles.push_front((req, retries + 1));
+                    } else {
+                        self.pdf_parts_failed(&mut out, usize::from(!req.thumbnail));
+                    }
                 }
                 self.pump_pdf_tiles(&mut out);
             }
             (Pending::SheetInspect, Reply::Sheet(SheetReply::Workbook(summary))) => {
                 out.push(HostAction::SheetWorkbook(summary));
+                self.sheet_answered(&mut out, false);
             }
             (Pending::SheetSync { .. }, Reply::Sheet(SheetReply::Grid(patch))) => {
                 out.push(HostAction::SheetGrid(patch));
+                self.sheet_answered(&mut out, true);
             }
             (Pending::SheetHit(id), Reply::Sheet(SheetReply::Hit(hit))) => {
                 out.push(HostAction::SheetHit { id, hit: Some(hit) });
@@ -2379,6 +2486,7 @@ impl WorkerSupervisor {
                     nav_epoch,
                     nav_seq,
                 });
+                self.sheet_answered(&mut out, true);
             }
             (Pending::SheetEdge { nav_epoch, nav_seq }, Reply::Failed { .. }) => {
                 out.push(HostAction::SheetNavFailed {
@@ -2387,7 +2495,9 @@ impl WorkerSupervisor {
                     nav_seq,
                 });
             }
-            (Pending::SheetInspect | Pending::SheetCell, Reply::Failed { .. }) => {}
+            (Pending::SheetInspect | Pending::SheetCell, Reply::Failed { .. }) => {
+                self.sheet_answered(&mut out, false);
+            }
             (Pending::SceneInspect, Reply::Scene(SceneReply::Diagram(summary))) => {
                 out.push(HostAction::SceneDiagram(summary));
             }
@@ -2458,6 +2568,10 @@ impl WorkerSupervisor {
                     if !render.thumbnail {
                         if current {
                             self.paint_dirty = false;
+                            self.is_soft = frame.w.max(frame.h) < render.long_edge;
+                            if self.is_soft && self.sharpened != Some((self.rev, self.view)) {
+                                out.push(HostAction::SharpenSlide { ms: SHARPEN_MS });
+                            }
                             self.text_is_drawn(&mut out);
                         } else {
                             self.schedule_paint(&mut out);
@@ -2635,6 +2749,9 @@ impl WorkerSupervisor {
         }
         let current = view == self.view && rev == self.rev;
         if current {
+            if !req.thumbnail {
+                self.pdf_page_open = 0;
+            }
             out.push(HostAction::DrawPdfTile {
                 frame,
                 dx: frame.x,

@@ -51,6 +51,9 @@ struct PdfRig {
     held: VecDeque<HostAction>,
     trap_on_tile: Option<usize>,
     conflict_on_tile: Option<usize>,
+    /// Tiles the worker never draws: of this page, and whether its previews or the page.
+    refuse: Option<(PageSlotId, bool)>,
+    pages_failed: usize,
     fail_next_inspect: bool,
     tile_requests: usize,
     paint_requests: usize,
@@ -84,6 +87,8 @@ impl PdfRig {
             held: VecDeque::new(),
             trap_on_tile: None,
             conflict_on_tile: None,
+            refuse: None,
+            pages_failed: 0,
             fail_next_inspect: false,
             tile_requests: 0,
             paint_requests: 0,
@@ -206,6 +211,7 @@ impl PdfRig {
                         }
                     }
                     HostAction::PdfSearch(res) => self.searches.push(res),
+                    HostAction::PdfPageFailed => self.pages_failed += 1,
                     HostAction::PdfTileDiscarded => {
                         self.viewer.record_stale_tile_discarded();
                     }
@@ -241,6 +247,7 @@ impl PdfRig {
                     | HostAction::SceneLosses { .. }
                     | HostAction::SceneFace(_)
                     | HostAction::SceneBoldFace(_)
+                    | HostAction::SharpenSlide { .. }
                     | HostAction::DrawSlideFrame { .. } => {}
                 }
             }
@@ -277,6 +284,20 @@ impl PdfRig {
                 .unwrap();
             let actions = self.sup.reply(generation, &reply, Arrived::None);
             return Some((actions.into(), None));
+        }
+        if let Request::Pdf(maktab_protocol::web::pdf::PdfRequest::RenderTile(tile)) = &req.body {
+            if self.refuse == Some((tile.key.slot, tile.thumbnail)) {
+                let reply = req
+                    .head()
+                    .with(maktab_protocol::web::frame::Reply::Failed {
+                        code: WebErrorCode::Limit,
+                        retryable: false,
+                    })
+                    .encode()
+                    .unwrap();
+                let actions = self.sup.reply(generation, &reply, Arrived::None);
+                return Some((actions.into(), None));
+            }
         }
         if matches!(
             req.body,
@@ -325,6 +346,54 @@ impl PdfRig {
         });
         self.run(actions);
     }
+}
+
+#[test]
+fn a_page_the_worker_refuses_is_told_once_and_only_for_the_page_in_view() {
+    let page = |text| PageSpec {
+        extra_dict: "",
+        extra_resources: "",
+        content: ascii_text_ops(50.0, 700.0, 14.0, text),
+        inherit_media_box: false,
+    };
+    let pdf = build_flate_pdf(&[page("One"), page("Two")], "", &[], "", "");
+    let mut rig = PdfRig::new();
+    rig.open_pdf(&pdf);
+    let (one, two) = (rig.viewer.pages()[0].slot, rig.viewer.pages()[1].slot);
+    let show = |rig: &mut PdfRig, slot| {
+        let _ = rig.viewer.select_slot(slot);
+        assert_eq!(rig.viewer.active_slot, Some(slot));
+        let mut tiles = rig.viewer.plan_active_tiles();
+        rig.viewer.append_thumbnails(&mut tiles);
+        assert!(tiles.iter().any(|tile| tile.thumbnail));
+        let actions = rig.sup.set_pdf_tiles(tiles);
+        rig.run(actions);
+    };
+
+    // The previews are drawn all the same.
+    rig.refuse = Some((two, false));
+    show(&mut rig, one);
+    assert_eq!(rig.pages_failed, 0);
+    let drawn = rig.drawn.len();
+    show(&mut rig, two);
+    assert_eq!(rig.pages_failed, 1);
+    assert!(rig.drawn.len() > drawn);
+    show(&mut rig, two);
+    assert_eq!(rig.pages_failed, 2);
+
+    // The refusal comes when the user is on another page already.
+    rig.hold = true;
+    show(&mut rig, two);
+    show(&mut rig, one);
+    rig.hold = false;
+    let held: Vec<_> = rig.held.drain(..).collect();
+    rig.run(held);
+    assert_eq!(rig.pages_failed, 2);
+
+    // A preview that cannot be drawn says nothing about the page.
+    rig.refuse = Some((one, true));
+    show(&mut rig, one);
+    assert_eq!(rig.pages_failed, 2);
 }
 
 #[test]

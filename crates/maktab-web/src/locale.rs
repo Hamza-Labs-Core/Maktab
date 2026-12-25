@@ -339,6 +339,7 @@ pub struct Texts {
     pub pdf_delete_page: String,
     pub pdf_undo: String,
     pub pdf_redo: String,
+    pub pdf_page_unreadable: String,
     pub pdf_partial_badge: String,
     pub pdf_signature_unverified: String,
     pub pdf_signature_note: String,

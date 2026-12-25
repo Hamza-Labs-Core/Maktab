@@ -263,6 +263,7 @@ impl Rig {
                 | HostAction::PdfInspectFailed(_)
                 | HostAction::PdfPageMeta { .. }
                 | HostAction::PdfPageMetaFailed(_)
+                | HostAction::PdfPageFailed
                 | HostAction::PdfSearch(_)
                 | HostAction::PdfUnlockFailed(_)
                 | HostAction::DrawPdfTile { .. }
@@ -279,6 +280,7 @@ impl Rig {
                 | HostAction::SceneHit(_)
                 | HostAction::SceneTextStyle(_)
                 | HostAction::SceneLosses { .. }
+                | HostAction::SharpenSlide { .. }
                 | HostAction::DrawSlideFrame { .. } => {}
             }
         }
