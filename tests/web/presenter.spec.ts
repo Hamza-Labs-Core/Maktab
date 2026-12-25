@@ -1542,6 +1542,28 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  test(name + " a deck edited while a save asks what it loses is not saved without the question", async t => {
+    const { page, errors } = await openNotes(t, fieldsPptx);
+    const asked: string[] = [];
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return dialog.accept();
+    });
+    await typeOver(page, "12");
+    await page.keyboard.press("Escape");
+    await page.locator("#shara2e7Undo:enabled").click();
+    await page.locator("#shara2e7Redo:enabled").waitFor();
+    // Save, then the slide number is text again before the worker answers.
+    const release = await holdWorker(page);
+    await page.locator("#btnSaveTop").click();
+    await page.locator("#shara2e7Redo:enabled").click();
+    assert.deepEqual(asked, []);
+    await Promise.all([page.waitForEvent("download"), release()]);
+    assert.equal(asked.length, 1, "asked once, before the file is written");
+    assert.match(asked[0]!, /• .*slide 1/);
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " bold text on a slide has more ink than regular text, in Latin and Arabic", async t => {
     const { page, errors } = await openNotes(t, boldPptx);
     await boldHasMoreInk(page, SCENE.list, SCENE.box);

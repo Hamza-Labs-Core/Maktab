@@ -934,6 +934,33 @@ fn an_open_text_is_told_where_its_moved_shape_is() {
     assert_eq!(place(&shell), (x + 40.0, y + 30.0));
 }
 
+/// The answer was on its way when two rows were joined. It says nothing about that, so it
+/// does not count, and the losses are asked for again, in the same language.
+#[test]
+fn a_diagram_edited_before_its_losses_are_known_is_asked_again() {
+    let cell = r#"<mxCell id="n" value="&lt;b&gt;To do&lt;/b&gt;&lt;hr&gt;One" style="html=1;" vertex="1" parent="1"><mxGeometry x="40" y="20" width="200" height="120" as="geometry"/></mxCell>"#;
+    let page = model(cell);
+    let xml = format!(r#"<mxfile><diagram name="Page">{page}</diagram></mxfile>"#);
+    let source = DocSource::Bytes {
+        format: LocalFormat::Drawio,
+        bytes: xml.into_bytes().into(),
+    };
+    let mut shell =
+        Shell::<RosoomSession, _>::open(WebEngine::Rosoom, RosoomEditorState::default(), source);
+    let page = shell.editor.active_page_summary().expect("the page");
+    let node = SceneTarget::Node {
+        page: page.index,
+        node: page.nodes[0].id,
+    };
+    let joined = typed_in(node, "To do\nOne", (5, 6), " ", TypeJoin::New);
+    shell.hold = true;
+    let ask = shell.sup.losses_when_idle(LocalFormat::Drawio, true);
+    shell.perform(ask.expect("it is asked"));
+    shell.edit(SceneOp::Type(joined));
+    shell.let_go();
+    assert_eq!(shell.losses, ["• جزء من تنسيق النص الذي عدّلته"]);
+}
+
 /// The log joins the edits of a visit. A worker that is given the joined edit ends in the
 /// same state as the one that saw every letter, and Undo and Redo do the same there.
 #[test]

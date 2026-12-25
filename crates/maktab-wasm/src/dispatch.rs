@@ -177,7 +177,10 @@ pub trait EngineSession {
     }
 
     /// What the opened file has that a save as it is now leaves out, one a line. Empty
-    /// when the last saved file was without all of it already.
+    /// when there is nothing new to ask about. For a diagram that is what the last saved
+    /// file was without already. A deck never forgets what an edit lost once it was saved
+    /// that way, not even when a later file had it again: that is the rule of the engine,
+    /// on the desktop too (Shara2e7 #210).
     fn scene_losses(&self, _rtl: bool) -> Result<String, WebErrorCode> {
         Ok(String::new())
     }

@@ -28,7 +28,7 @@ import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, theCaretStaysInAList, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -1124,6 +1124,42 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(asked.length, 4);
       await closeDoc(page);
     }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test(name + " a diagram edited while a save asks what it loses is not saved without the question", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    const asked: string[] = [];
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return dialog.accept();
+    });
+    await page.locator("#fileInput").setInputFiles({
+      name: "line.drawio", mimeType: "application/vnd.jgraph.mxfile",
+      buffer: Buffer.from(`<mxfile><diagram name="Line"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+        <mxCell id="n" value="&lt;b&gt;To do&lt;/b&gt;&lt;hr&gt;One" vertex="1" parent="1" style="html=1;"><mxGeometry x="40" y="40" width="200" height="100" as="geometry"/></mxCell>
+        </root></mxGraphModel></diagram></mxfile>`),
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+    await page.locator(SCENE.list).first().click();
+    await page.locator("#rosoomEditText:enabled").waitFor();
+    await typeOver(page, "To do One");
+    await page.keyboard.press("Escape");
+    await page.locator("#rosoomUndo:enabled").click();
+    await page.locator("#rosoomRedo:enabled").waitFor();
+    // Save, then the rows are one again before the worker answers.
+    const release = await holdWorker(page);
+    await page.locator("#btnSaveTop").click();
+    await page.locator("#rosoomRedo:enabled").click();
+    assert.deepEqual(asked, []);
+    const [file] = await Promise.all([page.waitForEvent("download"), release()]);
+    assert.doesNotMatch((await readDownload(file)).toString("utf8"), /&lt;hr/, "the edit is in the file");
+    assert.equal(asked.length, 1, "asked once, before the file is written");
+    assert.match(asked[0]!, /• Part of the formatting of the text you edited/);
     assert.deepEqual(errors, []);
     await context.close();
   });

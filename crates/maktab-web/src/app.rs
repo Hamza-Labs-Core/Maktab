@@ -1746,7 +1746,8 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::Losses { format, losses } => {
-                // Only what the last saved file still had is told.
+                // Empty when there is nothing to ask. No edit is on its way now, so the file
+                // is written as it was when this was answered.
                 if !losses.is_empty() {
                     let ask = text_now(strings, |s| &s.shara2e7_save_loses);
                     let ask = ask.replace("{list}", &losses);

@@ -1655,6 +1655,23 @@ fn a_save_asks_for_its_losses_after_the_last_edit() {
     assert_eq!(shell.losses, ["• Macros"]);
 }
 
+/// The answer was on its way when a slide number became text. It says nothing about that,
+/// so it does not count, and the losses are asked for again.
+#[test]
+fn a_deck_edited_before_its_losses_are_known_is_asked_again() {
+    let mut shell = shell_with("fields.pptx");
+    let detail = shell.editor.active_slide_detail().expect("the slide");
+    let (slide, shape) = (detail.id, detail.shapes[0].id);
+    let on = TextPlace::On(SceneTarget::Shape { slide, shape });
+    shell.hold = true;
+    let ask = shell.sup.losses_when_idle(LocalFormat::Pptx, false);
+    shell.perform(ask.expect("it is asked"));
+    shell.edit(typing(on, "1", 1..1, "2", TypeJoin::New));
+    shell.let_go();
+    assert_eq!(shell.losses.len(), 1, "{:?}", shell.losses);
+    assert!(shell.losses[0].ends_with("slide 1"), "{:?}", shell.losses);
+}
+
 /// The field and the outline follow the box as it grows, while the text is still open.
 #[test]
 fn the_field_grows_with_the_box_it_is_in() {

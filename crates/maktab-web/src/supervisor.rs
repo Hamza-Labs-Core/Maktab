@@ -324,8 +324,11 @@ enum Pending {
     SceneFace(FaceFamily),
     SceneBoldFace(FaceFamily),
     SceneRenderSlide(SlideRender),
-    /// Asked before the document is saved in this format.
-    SceneLosses(LocalFormat),
+    /// Asked before the document is saved in this format, named in Arabic with `rtl`.
+    SceneLosses {
+        format: LocalFormat,
+        rtl: bool,
+    },
 }
 
 /// A picture of a slide the worker is asked for.
@@ -979,7 +982,7 @@ impl WorkerSupervisor {
     /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
         for pending in std::mem::take(&mut self.pending).into_values() {
-            if let Pending::Export(_) | Pending::SceneLosses(_) = pending {
+            if let Pending::Export(_) | Pending::SceneLosses { .. } = pending {
                 out.push(HostAction::ExportFailed(WebErrorCode::Trap));
             }
         }
@@ -1516,7 +1519,8 @@ impl WorkerSupervisor {
 
     /// The first half of a save: what would the file lose as it is after the last edit?
     /// Answered with [`HostAction::SceneLosses`], named in Arabic with `rtl`. Then
-    /// [`Self::export_when_idle`] writes it.
+    /// [`Self::export_when_idle`] writes it. An answer that an edit has overtaken is not
+    /// given: it is asked again after that edit, which goes into the file too.
     pub fn losses_when_idle(
         &mut self,
         format: LocalFormat,
@@ -1557,7 +1561,7 @@ impl WorkerSupervisor {
             &mut out,
             Request::Scene(SceneRequest::Losses { rtl }),
             None,
-            Some((Pending::SceneLosses(format), OPEN_WATCHDOG_MS)),
+            Some((Pending::SceneLosses { format, rtl }, OPEN_WATCHDOG_MS)),
         )?;
         Ok(out)
     }
@@ -2408,15 +2412,21 @@ impl WorkerSupervisor {
                     self.render_later(render);
                 }
             }
-            (Pending::SceneLosses(format), Reply::Scene(SceneReply::Losses(losses))) => {
-                out.push(HostAction::SceneLosses { format, losses });
+            (Pending::SceneLosses { format, rtl }, Reply::Scene(SceneReply::Losses(losses))) => {
+                if self.is_idle() {
+                    out.push(HostAction::SceneLosses { format, losses });
+                } else {
+                    // The file waits for the edits on their way, and they may lose more.
+                    // A save pressed since then is the one that counts.
+                    self.export_waiting.get_or_insert((format, Some(rtl)));
+                }
             }
-            (Pending::SceneLosses(_), Reply::Failed { code, .. }) => {
+            (Pending::SceneLosses { .. }, Reply::Failed { code, .. }) => {
                 out.push(HostAction::ExportFailed(code));
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
-                if let Pending::Export(_) | Pending::SceneLosses(_) = pending {
+                if let Pending::Export(_) | Pending::SceneLosses { .. } = pending {
                     out.push(HostAction::ExportFailed(WebErrorCode::BadFrame));
                 }
                 discard(&mut out);
