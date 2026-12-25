@@ -607,13 +607,18 @@ mod wired {
             let scroll = self.host.get_value().scroll();
             let fit = self.fit();
             if let Some(overlay) = area.parent_element() {
-                // Everything on it is placed in pixels of the document.
+                // Everything on it is placed in pixels of the document. What is on it goes
+                // aside, and not all of it, which would stick out of the view.
                 let place = if fit.is_narrow() {
-                    format!("scale({}) translate({}px,0)", fit.zoom, -fit.left)
+                    format!("scale({})", fit.zoom)
                 } else {
                     "none".to_owned()
                 };
-                set_style(&overlay, &format!("transform:{place};--zoom:{}", fit.zoom));
+                let style = format!(
+                    "transform:{place};--zoom:{};--aside:{}px",
+                    fit.zoom, -fit.left
+                );
+                set_style(&overlay, &style);
             }
             let doc = self.doc.read_value();
             let at = doc.caret();
@@ -637,7 +642,11 @@ mod wired {
                 attr(&caret, "data-beat", if beat { "b" } else { "a" });
             }
             attr(&path, "d", &semantics::selection_path(doc.rects()));
-            attr(&path, "transform", &format!("translate(0 {})", -scroll));
+            attr(
+                &path,
+                "transform",
+                &format!("translate({} {})", -fit.left, -scroll),
+            );
         }
 
         /// The view was scrolled: draw the caret and the selection where they are now.
@@ -996,19 +1005,26 @@ mod wired {
             set_timeout(
                 move || {
                     let now = editor.touch.try_get_value().unwrap_or_default();
-                    if now.turn != turn || now.id.is_none() || now.moved {
+                    if now.turn != turn || now.moved {
                         return;
                     }
-                    editor.touch.update_value(|touch| touch.selects = true);
-                    if editor.end_word() {
+                    let rests = now.id.is_some();
+                    editor.touch.update_value(|touch| touch.selects = rests);
+                    // Not every browser makes a press of the mouse of a slow tap. With one, or
+                    // with whatever else was done since, this is another turn.
+                    if editor.end_word() || !rests {
                         // The keys of a phone stay up.
                         editor.focus_pressed();
                     }
+                    let unit = if rests { Unit::Word } else { Unit::Letter };
                     editor.drag.update_value(|drag| {
-                        drag.unit = Some(Unit::Word);
+                        drag.unit = Some(unit);
                         drag.at = start;
                     });
-                    editor.press(Unit::Word, Reach::New);
+                    editor.press(unit, Reach::New);
+                    if !rests {
+                        editor.on_drop();
+                    }
                 },
                 REST,
             );
@@ -1114,6 +1130,8 @@ mod wired {
             self.touch.update_value(|touch| {
                 touch.id = None;
                 touch.selects = false;
+                // What the browser takes for itself is no tap.
+                touch.moved |= ev.type_() == "pointercancel";
             });
             if touch.selects {
                 self.on_drop();
