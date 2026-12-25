@@ -1587,7 +1587,9 @@ for (const engine of [chromium, firefox, webkit]) {
     };
 
     await holds("shapeSize", "value", "32");
-    await holds("shapeFont", "value", "");
+    // The fonts of the theme, by their names, as the desktop app shows them.
+    await holds("shapeFont", "value", "DejaVu Sans");
+    await holds("shapeArabicFont", "value", "Amiri");
     await holds("shapeFill", "value", "#eef2ff");
     await holds("shapeBold", "aria-pressed", "false");
     await holds("shapeAlignCenter", "aria-pressed", "true");
@@ -1596,8 +1598,8 @@ for (const engine of [chromium, firefox, webkit]) {
     // [what it does, where it shows, before, after]
     type Choice = [() => Promise<unknown>, string, string, string, string];
     const choices: Choice[] = [
-      [() => page.locator("#shapeFont").selectOption("Arial"), "shapeFont", "value", "", "Arial"],
-      [() => page.locator("#shapeArabicFont").selectOption("Amiri"), "shapeArabicFont", "value", "", "Amiri"],
+      [() => page.locator("#shapeFont").selectOption("Arial"), "shapeFont", "value", "DejaVu Sans", "Arial"],
+      [() => page.locator("#shapeArabicFont").selectOption("Sakkal Majalla"), "shapeArabicFont", "value", "Amiri", "Sakkal Majalla"],
       [() => type("shapeSize", "٤٠"), "shapeSize", "value", "32", "40"],
       [() => press("shapeSizeLarger"), "shapeSize", "value", "40", "42"],
       [() => press("shapeSizeSmaller"), "shapeSize", "value", "42", "40"],
@@ -1688,7 +1690,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await closeDoc(page);
     await load(saved);
     for (const [id, attr, want] of [
-      ["shapeFont", "value", "Arial"], ["shapeArabicFont", "value", "Amiri"], ["shapeSize", "value", "44"],
+      ["shapeFont", "value", "Arial"], ["shapeArabicFont", "value", "Sakkal Majalla"], ["shapeSize", "value", "44"],
       ["shapeBold", "aria-pressed", "true"], ["shapeItalic", "aria-pressed", "true"],
       ["shapeUnderline", "aria-pressed", "false"], ["shapeTextColor", "value", "#a00020"],
       ["shapeAlignLeft", "aria-pressed", "true"], ["shapeFill", "value", "#fff0c0"],
@@ -1762,23 +1764,23 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " looking through the fonts with the keys is one choice, and the font of the theme can come back", async t => {
     const { page, errors } = await openNotes(t, boldPptx);
     const was = await deckRev(page);
-    await shows(page, "shapeFont", "");
     // Enter takes the font the keys stopped at, and so does leaving the list.
-    for (const [i, id, leave] of [
-      [0, "shapeFont", () => page.keyboard.press("Enter")],
-      [1, "shapeArabicFont", () => page.locator("#shapeSize").focus()],
+    for (const [i, id, theme, key, leave] of [
+      [0, "shapeFont", "DejaVu Sans", "ArrowUp", () => page.keyboard.press("Enter")],
+      [1, "shapeArabicFont", "Amiri", "ArrowDown", () => page.locator("#shapeSize").focus()],
     ] as const) {
+      await shows(page, id, theme);
       const font = page.locator("#" + id);
       await font.focus();
-      for (let n = 0; n < 3; n += 1) await page.keyboard.press("ArrowDown");
+      for (let n = 0; n < 3; n += 1) await page.keyboard.press(key);
       const chosen = await font.inputValue();
-      assert.notEqual(chosen, "", id);
+      assert.ok(chosen !== "" && chosen !== theme, `${id}: ${chosen}`);
       await leave();
       await isRev(page, was + i * 3 + 1);
       await shows(page, id, chosen);
       await page.locator("#shara2e7Undo:enabled").click();
       await isRev(page, was + i * 3 + 2);
-      await shows(page, id, "");
+      await shows(page, id, theme);
       await page.locator("#shara2e7Redo:enabled").click();
       await isRev(page, was + i * 3 + 3);
       await shows(page, id, chosen);
@@ -1836,10 +1838,15 @@ for (const engine of [chromium, firefox, webkit]) {
     await pressed(page, "shapeItalic", "true");
     assert.deepEqual(await page.evaluate(() => (window as unknown as { __left: string[] }).__left), []);
 
-    // The object can be moved right after.
-    const rev = await deckRev(page);
-    await dragBy(page, SCENE.box, 30, 20);
-    await isRev(page, rev + 1);
+    // The object can be moved right after, and the move is an undo step of its own.
+    const x = await num(page, SCENE.box, "data-shape-x");
+    await dragBy(page, SCENE.box, 60, 20);
+    await page.waitForFunction(([box, x]) =>
+      Number(document.querySelector(box as string)?.getAttribute("data-shape-x")) > (x as number) + 10, [SCENE.box, x] as const);
+    await page.locator("#shara2e7Undo:enabled").click();
+    await waitNum(page, SCENE.box, "data-shape-x", x);
+    await page.locator(SCENE.list).first().getByText("Contract one two كلمة").waitFor();
+    await pressed(page, "shapeItalic", "true");
     assert.deepEqual(errors, []);
   });
 
@@ -1856,14 +1863,20 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.type("44");
     const lost = await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
     assert.ok(lost > 0, "an edit was on its way");
-    await later(start);
+    // Only typed text goes on by itself. Another edit waits until the user says so.
+    await page.locator("#engineRecover").waitFor();
+    assert.equal(await deckRev(page), start);
     await page.locator(SCENE.list).nth(1).click();
     await page.locator('#shara2e7ShapeList li:nth-child(2) button[aria-pressed="true"]').waitFor();
+    await shows(page, "shapeSize", "32");
+    await page.locator("#engineRecover").click();
+    await later(start);
+    await pressed(page, "shapeItalic", "false");
     await shows(page, "shapeSize", "32");
     await page.locator("#shapeSizeLarger:enabled").click();
     await shows(page, "shapeSize", "34");
     assert.equal(await page.locator("[data-begun]").count(), 0);
-    // The edit came back with the new worker, and the first shape has its own size or 44.
+    // The edit went to the shape it was made for, and the first shape has its own size or 44.
     await page.locator(SCENE.list).nth(0).click();
     await pressed(page, "shapeItalic", "true");
     assert.ok(["32", "44"].includes(await page.locator("#shapeSize").inputValue()));
