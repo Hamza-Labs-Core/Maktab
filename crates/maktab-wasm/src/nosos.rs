@@ -20,8 +20,8 @@ use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use maktab_protocol::web::frame::{
-    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, Meta, Op, Point, TextEdit, Typed,
-    Viewport, Window, MAX_LIST_LEVEL,
+    marks, Caret, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Meta,
+    Op, Point, SpanChange, SpanEdit, TextEdit, Typed, Viewport, Window, MAX_LIST_LEVEL,
 };
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -30,11 +30,15 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::text::MAX_WINDOW_TEXT_BYTES;
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use nosos_core::edit::{
-    typed_format, DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
+    typed_format, DocPos, DocRange, EditChange, EditSession, ParaFormatPatch, RunFormatPatch,
+    MAX_INSERT_BYTES,
 };
-use nosos_core::{Block, BodyLine, Document, Format, Page, Paragraph};
-use std::cell::{Ref, RefCell};
+use nosos_core::{Block, Cell as TableCell, Document, DocumentLayout, Format, Paragraph};
+use std::cell::{Cell, Ref, RefCell};
 use std::sync::atomic::AtomicBool;
+
+mod caret;
+use caret::{Drawn, Place};
 
 /// Document pixels per point: pages are laid out in points and shown at 96 dpi.
 const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -48,11 +52,29 @@ const BACKDROP: [u8; 4] = [229, 231, 235, 255];
 /// Marks the identifier of a table cell node, which is never a body block index.
 const CELL_NODE: u64 = 1 << 62;
 
+/// The pages of the document. After an edit the engine lays out again only what the
+/// edit moved, and pages further down when they are needed.
 struct Laid {
-    revision: u64,
+    /// Counts layouts, so that a picture of a page is known to be of this one.
+    serial: u64,
     epoch: u32,
-    pages: Vec<Page>,
-    lines: Vec<BodyLine>,
+    layout: DocumentLayout,
+}
+
+/// What the document has over the layout.
+#[derive(Clone, Copy, PartialEq)]
+enum Changed {
+    Nothing,
+    /// The same blocks, once or many times, such as while typing.
+    Blocks(EditChange),
+    Anything,
+}
+
+/// An unfinished word of an input method, shown in the text and not a part of it.
+struct Draft {
+    changed: Changed,
+    /// The state of the document without it.
+    fingerprint: [u8; 32],
 }
 
 /// Most the kept page rasters may hold together. Two pages at twice the pixel ratio
@@ -65,8 +87,7 @@ struct Raster {
     page: usize,
     /// Bits of the render scale.
     scale: u32,
-    revision: u64,
-    epoch: u32,
+    serial: u64,
     size: (i64, i64),
     partial: bool,
     data: Vec<u8>,
@@ -82,7 +103,12 @@ struct Open {
     /// The engine joins typed text to one undo step only while its look stays the
     /// same, and typed text gets more of a look than was asked for, such as its author.
     typing: Option<(FormatPatch, Format)>,
+    draft: Option<Draft>,
     layout: RefCell<Option<Laid>>,
+    changed: Cell<Changed>,
+    layouts: Cell<u64>,
+    /// The last page in view.
+    shown: Cell<usize>,
     /// Rasters of the pages last in view, oldest first.
     rasters: RefCell<Vec<Raster>>,
 }
@@ -307,18 +333,23 @@ fn push_block_nodes(
                         *clipped = true;
                         return false;
                     }
-                    let id = CELL_NODE
-                        | ((index as u64 & 0xFFFF_FFFF) << 28)
-                        | ((row as u64 & 0x3FFF) << 14)
-                        | (col as u64 & 0x3FFF);
-                    let paragraphs: Vec<&Paragraph> = cell.paragraphs.iter().collect();
-                    upserts.push(paragraph_node(id, Role::Cell, &paragraphs, clipped));
+                    upserts.push(cell_node((index, row, col), cell, clipped));
                 }
             }
         }
         Block::Break => {}
     }
     true
+}
+
+fn cell_node(at: (usize, usize, usize), cell: &TableCell, clipped: &mut bool) -> Node {
+    let (block, row, col) = at;
+    let id = CELL_NODE
+        | ((block as u64 & 0xFFFF_FFFF) << 28)
+        | ((row as u64 & 0x3FFF) << 14)
+        | (col as u64 & 0x3FFF);
+    let paragraphs: Vec<&Paragraph> = cell.paragraphs.iter().collect();
+    paragraph_node(id, Role::Cell, &paragraphs, clipped)
 }
 
 fn paragraph_node(id: u64, role: Role, paragraphs: &[&Paragraph], clipped: &mut bool) -> Node {
@@ -393,244 +424,378 @@ fn blit(surface: &mut [u8], size: (i64, i64), page: &[u8], page_size: (i64, i64)
     }
 }
 
+/// What an edit did, for the shell to describe again.
+struct Did {
+    /// The first block that changed, and how many there are now.
+    from: usize,
+    count: usize,
+    /// The block the caret is in after it.
+    focus: Option<usize>,
+}
+
+fn text_of(session: &EditSession, block: usize) -> Result<String, WebErrorCode> {
+    match session.document().blocks.get(block) {
+        Some(Block::Paragraph(paragraph)) => Ok(paragraph_text(paragraph)),
+        // A table or a page break is not a paragraph.
+        Some(_) => Err(WebErrorCode::Unsupported),
+        None => Err(WebErrorCode::Conflict),
+    }
+}
+
+/// Do one edit of the shell, in the document or in the text of one cell. Everything is
+/// validated first: a refused edit leaves the text untouched. `typing` is the look
+/// chosen for the run that is being typed.
+fn change(
+    session: &mut EditSession,
+    command: &Command,
+    typing: &mut Option<(FormatPatch, Format)>,
+) -> Result<Did, WebErrorCode> {
+    match command {
+        Command::Text(edit) => replace(session, edit, false, FormatPatch::default(), typing),
+        Command::Type(Typed { edit, join, format }) => {
+            replace(session, edit, *join, *format, typing)
+        }
+        Command::Doc(edit) => {
+            *typing = None;
+            restructure(session, *edit)
+        }
+        Command::Span(edit) => {
+            *typing = None;
+            change_span(session, edit)
+        }
+        _ => Err(WebErrorCode::Unsupported),
+    }
+}
+
+/// Replace a byte range of one paragraph.
+/// `join` lets one inserted character join the undo step of the character typed
+/// right before it. Anything else is an undo step of its own. `format` is set on
+/// the inserted text, over what it would inherit.
+fn replace(
+    session: &mut EditSession,
+    edit: &TextEdit,
+    join: bool,
+    format: FormatPatch,
+    typing: &mut Option<(FormatPatch, Format)>,
+) -> Result<Did, WebErrorCode> {
+    let chosen = typing.take().filter(|(patch, _)| join && *patch == format);
+    let block = edit.block as usize;
+    let text = text_of(session, block)?;
+    let (start, end) = (edit.start as usize, edit.end as usize);
+    if start > end || !is_stop(&text, start) || !is_stop(&text, end) {
+        return Err(WebErrorCode::Conflict);
+    }
+    if edit.text.len() > MAX_INSERT_BYTES {
+        return Err(WebErrorCode::Limit);
+    }
+    if edit.text.chars().any(forbidden) {
+        return Err(WebErrorCode::Conflict);
+    }
+    let before = session.block_count();
+    // One character typed at the caret starts a typing run, or continues the run
+    // when the shell says so. Anything else stands alone.
+    let typed = is_typed(edit);
+    if !join {
+        session.break_typing_coalesce();
+    }
+    let explicit = match (chosen, session.document().blocks.get(block)) {
+        (Some((_, look)), _) => Some(look),
+        (None, Some(Block::Paragraph(paragraph))) if !format.is_empty() => {
+            Some(typing_format(paragraph, start, format))
+        }
+        _ => None,
+    };
+    let caret = if typed {
+        let at = DocPos::new(block, start);
+        session
+            .insert_text(at, &edit.text, explicit.as_ref(), true)
+            .map_err(error_code)?
+    } else {
+        session.break_typing_coalesce();
+        let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
+        let caret = session
+            .replace_selection(range, &edit.text, explicit.as_ref())
+            .map_err(error_code)?;
+        session.break_typing_coalesce();
+        caret
+    };
+    if typed {
+        *typing = explicit.map(|look| (format, look));
+    }
+    Ok(Did {
+        from: block,
+        count: session.block_count().saturating_sub(before) + 1,
+        focus: Some(caret.block),
+    })
+}
+
+/// Whether an edit is one character typed at the caret.
+fn is_typed(edit: &TextEdit) -> bool {
+    edit.start == edit.end
+        && nosos_text::is_single_grapheme(&edit.text)
+        && !edit.text.contains(['\n', '\r'])
+}
+
+/// Change a stretch of text that can begin and end in different paragraphs, as one
+/// undo step.
+fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErrorCode> {
+    let place = |(block, byte): (u32, u32)| {
+        let text = text_of(session, block as usize)?;
+        if is_stop(&text, byte as usize) {
+            Ok(DocPos::new(block as usize, byte as usize))
+        } else {
+            Err(WebErrorCode::Conflict)
+        }
+    };
+    let range = DocRange::new(place(edit.from)?, place(edit.to)?);
+    let (from, to) = (edit.from.0 as usize, edit.to.0 as usize);
+    session.break_typing_coalesce();
+    let did = match &edit.change {
+        SpanChange::Replace(text) => {
+            if text.len() > MAX_INSERT_BYTES {
+                return Err(WebErrorCode::Limit);
+            }
+            if text.chars().any(forbidden) {
+                return Err(WebErrorCode::Conflict);
+            }
+            // The rule of the desktop app: text is not replaced across a table.
+            let blocks = session.document().blocks.get(from..to).unwrap_or_default();
+            if blocks.iter().any(|block| matches!(block, Block::Table(_))) {
+                return Err(WebErrorCode::Unsupported);
+            }
+            let caret = if text.is_empty() {
+                session.delete_range(range)
+            } else {
+                session.replace_selection(range, text, None)
+            }
+            .map_err(error_code)?;
+            Did {
+                from,
+                count: caret.block.saturating_sub(from) + 1,
+                focus: Some(caret.block),
+            }
+        }
+        SpanChange::Format(patch) => {
+            let patch = RunFormatPatch {
+                bold: patch.bold,
+                italic: patch.italic,
+                underline: patch.underline,
+                ..RunFormatPatch::default()
+            };
+            session
+                .apply_run_format(range, &patch)
+                .map_err(error_code)?;
+            Did {
+                from,
+                count: to - from + 1,
+                focus: Some(to),
+            }
+        }
+        SpanChange::Clear => {
+            session.clear_formatting(range).map_err(error_code)?;
+            Did {
+                from,
+                count: to - from + 1,
+                focus: Some(to),
+            }
+        }
+    };
+    session.break_typing_coalesce();
+    Ok(did)
+}
+
+/// Split, join, format, undo or redo. Each one is a single undo step.
+fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebErrorCode> {
+    let stop = |text: &str, at: u32| is_stop(text, at as usize);
+    session.break_typing_coalesce();
+    let (from, count, focus) = match edit {
+        DocEdit::Split { block, offset } => {
+            let text = text_of(session, block as usize)?;
+            if !stop(&text, offset) {
+                return Err(WebErrorCode::Conflict);
+            }
+            let caret = session
+                .split_paragraph(DocPos::new(block as usize, offset as usize))
+                .map_err(error_code)?;
+            (block as usize, 2, Some(caret.block))
+        }
+        DocEdit::MergePrevious { block } => {
+            let block = block as usize;
+            if block == 0 {
+                return Err(WebErrorCode::Conflict);
+            }
+            // Beside a table there is nothing to join. That is no fault: the text stays.
+            for block in [block - 1, block] {
+                text_of(session, block).map_err(|_| WebErrorCode::Conflict)?;
+            }
+            let caret = session.merge_with_previous(block).map_err(error_code)?;
+            (caret.block, 1, Some(caret.block))
+        }
+        DocEdit::Format {
+            block,
+            start,
+            end,
+            patch,
+        } => {
+            let text = text_of(session, block as usize)?;
+            if start > end || !stop(&text, start) || !stop(&text, end) || patch.is_empty() {
+                return Err(WebErrorCode::Conflict);
+            }
+            let block = block as usize;
+            let range = DocRange::new(
+                DocPos::new(block, start as usize),
+                DocPos::new(block, end as usize),
+            );
+            let patch = RunFormatPatch {
+                bold: patch.bold,
+                italic: patch.italic,
+                underline: patch.underline,
+                ..RunFormatPatch::default()
+            };
+            session
+                .apply_run_format(range, &patch)
+                .map_err(error_code)?;
+            (block, 1, Some(block))
+        }
+        DocEdit::Undo => {
+            if !session.undo() {
+                // Nothing to take back. The operation is refused, not recorded.
+                return Err(WebErrorCode::Conflict);
+            }
+            (0, 0, None)
+        }
+        DocEdit::Redo => {
+            if !session.redo() {
+                return Err(WebErrorCode::Conflict);
+            }
+            (0, 0, None)
+        }
+        DocEdit::AddRow { block } => {
+            let block = block as usize;
+            let rows = match session.document().blocks.get(block) {
+                Some(Block::Table(rows)) => rows.len(),
+                Some(_) => return Err(WebErrorCode::Unsupported),
+                None => return Err(WebErrorCode::Conflict),
+            };
+            session
+                .insert_rows(block, rows.saturating_sub(1), 1, true)
+                .map_err(error_code)?;
+            (block, 1, Some(block))
+        }
+        DocEdit::List { block, level } => {
+            let index = block as usize;
+            text_of(session, index)?;
+            let (current, list) = match session.document().blocks.get(index) {
+                Some(Block::Paragraph(paragraph)) => {
+                    (list_level(paragraph), paragraph.format.list.clone())
+                }
+                _ => (None, "".into()),
+            };
+            // Only a list item changes: to another level, or out of its list.
+            let patch = match (current, level) {
+                (Some(_), None) => ParaFormatPatch {
+                    list: Some("".into()),
+                    level: Some(0),
+                    ..ParaFormatPatch::default()
+                },
+                (Some(now), Some(level)) if now != level => ParaFormatPatch {
+                    level: Some(usize::from(level)),
+                    ..ParaFormatPatch::default()
+                },
+                _ => return Err(WebErrorCode::Conflict),
+            };
+            session
+                .apply_paragraph_format(index, index, &patch)
+                .map_err(error_code)?;
+            // The engine numbers the list again: every item of it may read
+            // differently now, so all of them are described again.
+            let holds = |p: &Paragraph| p.format.list == list;
+            let blocks = session.document().blocks.iter().enumerate();
+            let items = blocks.filter_map(|(at, block)| {
+                let item = match block {
+                    Block::Paragraph(p) => holds(p),
+                    // Items in a table count on from the ones around it.
+                    Block::Table(rows) => rows
+                        .iter()
+                        .flatten()
+                        .any(|cell| cell.paragraphs.iter().any(holds)),
+                    Block::Break => false,
+                };
+                item.then_some(at)
+            });
+            let (first, last) = items.fold((index, index), |(low, high), at| {
+                (low.min(at), high.max(at))
+            });
+            (first, last - first + 1, Some(index))
+        }
+    };
+    session.break_typing_coalesce();
+    Ok(Did { from, count, focus })
+}
+
 impl Open {
     fn doc(&self) -> &Document {
         self.session.document()
     }
 
+    /// The state of the document, without an unfinished word.
+    fn fingerprint(&self) -> [u8; 32] {
+        match &self.draft {
+            Some(draft) => draft.fingerprint,
+            None => fingerprint(self.format, self.doc()),
+        }
+    }
+
+    /// The file as it would be saved now.
+    fn saved(&self) -> nosos_core::Result<Vec<u8>> {
+        if self.draft.is_none() {
+            return nosos_core::write::write_docx(self.doc());
+        }
+        // An unfinished word is not saved.
+        let mut session = self.session.clone();
+        session.rollback_transaction();
+        nosos_core::write::write_docx(session.document())
+    }
+
     /// Text of body paragraph `block`. A table or a page break is not one.
     fn paragraph(&self, block: usize) -> Result<String, WebErrorCode> {
-        match self.doc().blocks.get(block) {
-            Some(Block::Paragraph(paragraph)) => Ok(paragraph_text(paragraph)),
-            Some(_) => Err(WebErrorCode::Unsupported),
-            None => Err(WebErrorCode::Conflict),
-        }
+        text_of(&self.session, block)
     }
 
-    /// Replace a byte range of one body paragraph. Everything is validated first: a
-    /// refused edit leaves the document untouched.
-    /// `join` lets one inserted character join the undo step of the character typed
-    /// right before it. Anything else is an undo step of its own. `format` is set on
-    /// the inserted text, over what it would inherit.
-    fn replace(
-        &mut self,
-        edit: &TextEdit,
-        join: bool,
-        format: FormatPatch,
-    ) -> Result<Patch, WebErrorCode> {
-        let block = edit.block as usize;
-        let text = self.paragraph(block)?;
-        let (start, end) = (edit.start as usize, edit.end as usize);
-        if start > end || !is_stop(&text, start) || !is_stop(&text, end) {
-            return Err(WebErrorCode::Conflict);
-        }
-        if edit.text.len() > MAX_INSERT_BYTES {
-            return Err(WebErrorCode::Limit);
-        }
-        if edit.text.chars().any(forbidden) {
-            return Err(WebErrorCode::Conflict);
-        }
-        let before = self.session.block_count();
-        // One character typed at the caret starts a typing run, or continues the run
-        // when the shell says so. Anything else stands alone.
-        let typed = start == end
-            && nosos_text::is_single_grapheme(&edit.text)
-            && !edit.text.contains(['\n', '\r']);
-        if !join {
-            self.session.break_typing_coalesce();
-        }
-        let chosen = self
-            .typing
-            .take()
-            .filter(|(patch, _)| join && *patch == format);
-        let explicit = match (chosen, self.doc().blocks.get(block)) {
-            (Some((_, look)), _) => Some(look),
-            (None, Some(Block::Paragraph(paragraph))) if !format.is_empty() => {
-                Some(typing_format(paragraph, start, format))
+    /// Say what changed since the pages were laid out.
+    fn mark(&self, change: Option<EditChange>) {
+        self.changed.set(match (self.changed.get(), change) {
+            (Changed::Nothing, Some(change)) => Changed::Blocks(change),
+            // The same paragraph again, as while typing.
+            (Changed::Blocks(old), Some(new)) if old == new && new.old_len == new.new_len => {
+                Changed::Blocks(new)
             }
-            _ => None,
-        };
-        let caret = if typed {
-            self.session
-                .insert_text(
-                    DocPos::new(block, start),
-                    &edit.text,
-                    explicit.as_ref(),
-                    true,
-                )
-                .map_err(error_code)?
-        } else {
-            self.session.break_typing_coalesce();
-            let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
-            let caret = self
-                .session
-                .replace_selection(range, &edit.text, explicit.as_ref())
-                .map_err(error_code)?;
-            self.session.break_typing_coalesce();
-            caret
-        };
-        if typed {
-            self.typing = explicit.map(|look| (format, look));
-        }
-
-        let doc = self.doc();
-        let added = doc.blocks.len().saturating_sub(before);
-        let mut clipped = false;
-        let upserts: Vec<Node> = doc
-            .blocks
-            .iter()
-            .enumerate()
-            .skip(block)
-            .take((added + 1).min(MAX_PATCH_NODES))
-            .filter_map(|(index, block)| match block {
-                Block::Paragraph(paragraph) => Some(paragraph_node(
-                    index as u64,
-                    Role::Paragraph,
-                    &[&**paragraph],
-                    &mut clipped,
-                )),
-                _ => None,
-            })
-            .collect();
-        // New paragraphs move every later block: the shell describes them again.
-        let status = if clipped || added > 0 {
-            PatchStatus::Partial
-        } else {
-            PatchStatus::Complete
-        };
-        Ok(Patch {
-            rev: 0,
-            view: 0,
-            fingerprint: fingerprint(self.format, doc),
-            upserts,
-            removed: Vec::new(),
-            focus: Some(caret.block as u64),
-            status,
-        })
+            _ => Changed::Anything,
+        });
     }
 
-    /// Split, join, format, undo or redo. Each one is a single undo step.
-    fn restructure(&mut self, edit: DocEdit) -> Result<Patch, WebErrorCode> {
-        let before = self.session.block_count();
-        let stop = |text: &str, at: u32| is_stop(text, at as usize);
-        self.session.break_typing_coalesce();
-        self.typing = None;
-        // First changed block, how many blocks to describe again, and the focus.
-        let (from, count, focus) = match edit {
-            DocEdit::Split { block, offset } => {
-                let text = self.paragraph(block as usize)?;
-                if !stop(&text, offset) {
-                    return Err(WebErrorCode::Conflict);
-                }
-                let caret = self
-                    .session
-                    .split_paragraph(DocPos::new(block as usize, offset as usize))
-                    .map_err(error_code)?;
-                (block as usize, 2, Some(caret.block))
-            }
-            DocEdit::MergePrevious { block } => {
-                let block = block as usize;
-                if block == 0 {
-                    return Err(WebErrorCode::Conflict);
-                }
-                self.paragraph(block)?;
-                let caret = self
-                    .session
-                    .merge_with_previous(block)
-                    .map_err(error_code)?;
-                (caret.block, 1, Some(caret.block))
-            }
-            DocEdit::Format {
-                block,
-                start,
-                end,
-                patch,
-            } => {
-                let text = self.paragraph(block as usize)?;
-                if start > end || !stop(&text, start) || !stop(&text, end) || patch.is_empty() {
-                    return Err(WebErrorCode::Conflict);
-                }
-                let block = block as usize;
-                let range = DocRange::new(
-                    DocPos::new(block, start as usize),
-                    DocPos::new(block, end as usize),
-                );
-                let patch = RunFormatPatch {
-                    bold: patch.bold,
-                    italic: patch.italic,
-                    underline: patch.underline,
-                    ..RunFormatPatch::default()
-                };
-                self.session
-                    .apply_run_format(range, &patch)
-                    .map_err(error_code)?;
-                (block, 1, Some(block))
-            }
-            DocEdit::Undo => {
-                if !self.session.undo() {
-                    // Nothing to take back. The operation is refused, not recorded.
-                    return Err(WebErrorCode::Conflict);
-                }
-                (0, 0, None)
-            }
-            DocEdit::Redo => {
-                if !self.session.redo() {
-                    return Err(WebErrorCode::Conflict);
-                }
-                (0, 0, None)
-            }
-            DocEdit::List { block, level } => {
-                let index = block as usize;
-                self.paragraph(index)?;
-                let (current, list) = match self.doc().blocks.get(index) {
-                    Some(Block::Paragraph(paragraph)) => {
-                        (list_level(paragraph), paragraph.format.list.clone())
-                    }
-                    _ => (None, "".into()),
-                };
-                // Only a list item changes: to another level, or out of its list.
-                let patch = match (current, level) {
-                    (Some(_), None) => ParaFormatPatch {
-                        list: Some("".into()),
-                        level: Some(0),
-                        ..ParaFormatPatch::default()
-                    },
-                    (Some(now), Some(level)) if now != level => ParaFormatPatch {
-                        level: Some(usize::from(level)),
-                        ..ParaFormatPatch::default()
-                    },
-                    _ => return Err(WebErrorCode::Conflict),
-                };
-                self.session
-                    .apply_paragraph_format(index, index, &patch)
-                    .map_err(error_code)?;
-                // The engine numbers the list again: every item of it may read
-                // differently now, so all of them are described again.
-                let holds = |p: &Paragraph| p.format.list == list;
-                let items = self
-                    .doc()
-                    .blocks
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(at, block)| {
-                        let item = match block {
-                            Block::Paragraph(p) => holds(p),
-                            // Items in a table count on from the ones around it.
-                            Block::Table(rows) => rows
-                                .iter()
-                                .flatten()
-                                .any(|cell| cell.paragraphs.iter().any(holds)),
-                            Block::Break => false,
-                        };
-                        item.then_some(at)
-                    });
-                let (first, last) = items.fold((index, index), |(low, high), at| {
-                    (low.min(at), high.max(at))
-                });
-                (first, last - first + 1, Some(index))
-            }
+    fn history(&mut self, back: bool) -> bool {
+        self.drop_draft();
+        let done = if back {
+            self.session.undo()
+        } else {
+            self.session.redo()
         };
-        self.session.break_typing_coalesce();
+        if done {
+            self.mark(self.session.last_change());
+        }
+        done
+    }
+
+    /// Apply one edit and describe what it changed.
+    fn change(&mut self, command: &Command) -> Result<Patch, WebErrorCode> {
+        self.drop_draft();
+        if let Command::Within(cell, command) = command {
+            return self.change_cell(*cell, command);
+        }
+        let before = self.session.block_count();
+        let Did { from, count, focus } = change(&mut self.session, command, &mut self.typing)?;
+        self.mark(self.session.last_change());
 
         let doc = self.doc();
         let after = doc.blocks.len();
@@ -648,12 +813,12 @@ impl Open {
             .map(|index| index as u64)
             .collect();
         let moved = after != before
-            || matches!(edit, DocEdit::Undo | DocEdit::Redo)
+            || matches!(command, Command::Doc(DocEdit::Undo | DocEdit::Redo))
             || count > MAX_PATCH_NODES;
         Ok(Patch {
             rev: 0,
             view: 0,
-            fingerprint: fingerprint(self.format, doc),
+            fingerprint: self.fingerprint(),
             upserts,
             removed,
             focus: focus.map(|block| block as u64),
@@ -665,37 +830,207 @@ impl Open {
         })
     }
 
+    /// Apply one edit to the text of a cell. The engine gives the paragraphs of a cell as
+    /// if they were a document, so what works on the page works there too.
+    fn change_cell(&mut self, at: CellAt, command: &Command) -> Result<Patch, WebErrorCode> {
+        let (block, row, col) = (at.block as usize, at.row as usize, at.col as usize);
+        if let Command::Doc(DocEdit::MergePrevious { block: paragraph }) = command {
+            let before = (paragraph.checked_sub(1)).ok_or(WebErrorCode::Conflict)? as usize;
+            if !self
+                .session
+                .joins_in_cell((block, Some((row, col, before))))
+            {
+                return Err(WebErrorCode::Conflict);
+            }
+        }
+        let mut failed = None;
+        let mut typing = self.typing.take();
+        let did = self.session.edit_cell(block, (row, col), |cell| {
+            change(cell, command, &mut typing).map_err(|code| {
+                failed = Some(code);
+                "refused"
+            })
+        });
+        let did = match (did, failed) {
+            (_, Some(code)) => return Err(code),
+            (Err(message), _) => return Err(error_code(message)),
+            (Ok(did), _) => did,
+        };
+        self.typing = typing;
+        self.mark(self.session.last_change());
+        // Every edit of a cell is a step of its own. Those of a typed run are one.
+        if matches!(command, Command::Type(typed) if typed.join && is_typed(&typed.edit)) {
+            self.session.join_steps();
+        }
+
+        let mut clipped = false;
+        let mut upserts = Vec::new();
+        match self.doc().blocks.get(block) {
+            Some(Block::Table(rows)) if !matches!(command, Command::Doc(_)) => {
+                let cell = rows.get(row).and_then(|row| row.get(col));
+                if let Some(cell) = cell {
+                    upserts.push(cell_node((block, row, col), cell, &mut clipped));
+                }
+            }
+            // The numbers of a list can go on in other cells.
+            Some(table) => {
+                push_block_nodes(block, table, &mut upserts, &mut clipped);
+            }
+            None => {}
+        }
+        Ok(Patch {
+            rev: 0,
+            view: 0,
+            fingerprint: self.fingerprint(),
+            upserts,
+            removed: Vec::new(),
+            focus: did.focus.map(|block| block as u64),
+            status: if clipped {
+                PatchStatus::Partial
+            } else {
+                PatchStatus::Complete
+            },
+        })
+    }
+
+    /// Show the unfinished word of an input method in place of a selection, underlined
+    /// and in the look typed text would have there. Gives the place of its caret.
+    fn draft(
+        &mut self,
+        anchor: Place,
+        focus: Place,
+        text: &str,
+        caret: usize,
+    ) -> Result<Place, WebErrorCode> {
+        self.drop_draft();
+        let (from, to) = if anchor.key() <= focus.key() {
+            (anchor, focus)
+        } else {
+            (focus, anchor)
+        };
+        if text.is_empty() && from.key() == to.key() {
+            return Ok(focus);
+        }
+        if text.contains(['\n', '\r']) || text.chars().any(forbidden) {
+            return Err(WebErrorCode::Conflict);
+        }
+        let draft = Draft {
+            changed: Changed::Anything,
+            fingerprint: self.fingerprint(),
+        };
+        let shown = self.changed.replace(Changed::Nothing);
+        self.session.begin_transaction();
+        let result = self.show_draft(&from, &to, text);
+        let changed = self.changed.get();
+        if shown != Changed::Nothing && shown != changed {
+            self.changed.set(Changed::Anything);
+        }
+        self.draft = Some(Draft {
+            // What was put in and taken out is the same paragraph.
+            changed: match changed {
+                Changed::Blocks(change) if change.old_len == change.new_len => changed,
+                _ => Changed::Anything,
+            },
+            ..draft
+        });
+        if let Err(message) = result {
+            self.drop_draft();
+            return Err(error_code(message));
+        }
+        Ok(Place {
+            byte: from.byte + caret,
+            side: Affinity::Upstream,
+            ..from
+        })
+    }
+
+    fn show_draft(&mut self, from: &Place, to: &Place, text: &str) -> nosos_core::Result<()> {
+        let at = |place: &Place| {
+            let block = place.cell.map_or(place.block, |cell| cell.2);
+            DocPos::new(block, place.byte)
+        };
+        let (start, end) = (at(from), at(to));
+        let show = |session: &mut EditSession| {
+            let range = DocRange::new(start, end);
+            if text.is_empty() {
+                session.delete_range(range)?;
+                return Ok(());
+            }
+            let after = session.replace_selection(range, text, None)?;
+            let line = RunFormatPatch {
+                underline: Some(true),
+                ..RunFormatPatch::default()
+            };
+            session.apply_run_format(DocRange::new(start, after), &line)
+        };
+        match from.cell {
+            Some((row, col, _)) => {
+                self.session.edit_cell(from.block, (row, col), show)?;
+                self.mark(self.session.last_change());
+            }
+            None => {
+                show(&mut self.session)?;
+                let one = start.block == end.block;
+                self.mark(self.session.last_change().filter(|_| one));
+            }
+        }
+        Ok(())
+    }
+
+    /// Take the unfinished word out again.
+    fn drop_draft(&mut self) {
+        let Some(draft) = self.draft.take() else {
+            return;
+        };
+        self.session.rollback_transaction();
+        self.mark(match draft.changed {
+            Changed::Blocks(change) => Some(change),
+            _ => None,
+        });
+    }
+
     fn meta(&self) -> Meta {
         Meta {
             format: self.format,
             blocks: self.session.block_count().min(u32::MAX as usize) as u32,
             editable: self.editable,
             rtl: document_rtl(self.doc()),
-            fingerprint: fingerprint(self.format, self.doc()),
+            fingerprint: self.fingerprint(),
         }
     }
 
-    /// The layout of the current revision with the current faces, computed once.
+    /// The layout of the document as it is now, with the current faces. After an edit it
+    /// goes as far as the pages in view. See [`Open::laid_to`] for more.
     fn laid(&self, fonts: &FontStore, clock: fn() -> u64) -> Result<Ref<'_, Laid>, WebErrorCode> {
-        let (revision, epoch) = (self.session.revision(), fonts.epoch());
-        let fresh = self
-            .layout
-            .borrow()
-            .as_ref()
-            .is_some_and(|laid| laid.revision == revision && laid.epoch == epoch);
-        if !fresh {
+        let epoch = fonts.epoch();
+        let changed = self.changed.get();
+        let old = self.layout.borrow().as_ref().map(|laid| laid.epoch);
+        if old != Some(epoch) || changed != Changed::Nothing {
             let started = clock();
-            register_fonts(fonts);
-            let result = if self.editable {
-                nosos_core::layout_for_editing(self.doc())
-            } else {
-                // Reading mode: pages only, with no source positions to edit by.
-                nosos_core::layout(self.doc()).map(|pages| (pages, Vec::new()))
+            let laid = self.layout.borrow_mut().take();
+            let result = match laid.filter(|laid| laid.epoch == epoch) {
+                Some(mut laid) => {
+                    let change = match changed {
+                        Changed::Blocks(change) => Some(change),
+                        _ => None,
+                    };
+                    let shown = self.shown.get();
+                    let done = laid.layout.apply_edit(self.doc(), change, shown);
+                    done.map(|()| laid.layout)
+                }
+                None => {
+                    register_fonts(fonts);
+                    // Reading mode has no source positions to edit by.
+                    DocumentLayout::new(self.doc(), self.editable).and_then(|mut layout| {
+                        layout.ensure_all(self.doc())?;
+                        Ok(layout)
+                    })
+                }
             };
             let bucket = duration_bucket(clock().saturating_sub(started));
             let rtl = direction(document_rtl(self.doc()));
             match result {
-                Ok((pages, lines)) => {
+                Ok(layout) => {
                     tracing::info!(
                         name: "nosos.layout",
                         engine = "nosos",
@@ -705,11 +1040,13 @@ impl Open {
                         outcome = "ok",
                         "document laid out"
                     );
+                    self.changed.set(Changed::Nothing);
+                    let serial = self.layouts.get() + 1;
+                    self.layouts.set(serial);
                     *self.layout.borrow_mut() = Some(Laid {
-                        revision,
+                        serial,
                         epoch,
-                        pages,
-                        lines,
+                        layout,
                     });
                 }
                 Err(message) => {
@@ -730,6 +1067,22 @@ impl Open {
         }
         Ref::filter_map(self.layout.borrow(), Option::as_ref).map_err(|_| WebErrorCode::Conflict)
     }
+
+    /// Lay out more of the document than the pages in view.
+    fn laid_to(
+        &self,
+        fonts: &FontStore,
+        clock: fn() -> u64,
+        more: impl FnOnce(&mut DocumentLayout, &Document) -> nosos_core::Result<()>,
+    ) -> Result<(), WebErrorCode> {
+        drop(self.laid(fonts, clock)?);
+        let mut laid = self.layout.borrow_mut();
+        let laid = laid.as_mut().ok_or(WebErrorCode::Conflict)?;
+        if laid.layout.is_finished() {
+            return Ok(());
+        }
+        more(&mut laid.layout, self.doc()).map_err(error_code)
+    }
 }
 
 impl NososAdapter {
@@ -748,7 +1101,7 @@ impl NososAdapter {
     /// Canonical state fingerprint of the open document.
     pub fn fingerprint(&self) -> Option<[u8; 32]> {
         match &self.rich {
-            Some(open) => Some(fingerprint(open.format, open.doc())),
+            Some(open) => Some(open.fingerprint()),
             None => self.plain.fingerprint(),
         }
     }
@@ -768,18 +1121,19 @@ impl NososAdapter {
     /// Pages of the current layout.
     pub fn page_count(&self, fonts: &FontStore) -> Result<usize, WebErrorCode> {
         let open = self.rich.as_ref().ok_or(WebErrorCode::Conflict)?;
-        Ok(open.laid(fonts, self.clock)?.pages.len())
+        open.reach_all(fonts, self.clock)?;
+        Ok(open.laid(fonts, self.clock)?.layout.pages().len())
     }
 
     /// Take back the last applied edit. Every applied operation is its own step.
     /// The shell sends `DocEdit::Undo`, which is journaled like any other operation.
     pub fn undo(&mut self) -> bool {
-        self.rich.as_mut().is_some_and(|open| open.session.undo())
+        self.rich.as_mut().is_some_and(|open| open.history(true))
     }
 
     /// Apply again the edit `undo` took back.
     pub fn redo(&mut self) -> bool {
-        self.rich.as_mut().is_some_and(|open| open.session.redo())
+        self.rich.as_mut().is_some_and(|open| open.history(false))
     }
 
     fn open_rich(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
@@ -798,7 +1152,11 @@ impl NososAdapter {
             original: bytes.to_vec(),
             editable,
             typing: None,
+            draft: None,
             layout: RefCell::new(None),
+            changed: Cell::new(Changed::Nothing),
+            layouts: Cell::new(0),
+            shown: Cell::new(0),
             rasters: RefCell::new(Vec::new()),
         };
         let meta = open.meta();
@@ -859,7 +1217,11 @@ impl EngineSession for NososAdapter {
             original: Vec::new(),
             editable,
             typing: None,
+            draft: None,
             layout: RefCell::new(None),
+            changed: Cell::new(Changed::Nothing),
+            layouts: Cell::new(0),
+            shown: Cell::new(0),
             rasters: RefCell::new(Vec::new()),
         };
         let meta = open.meta();
@@ -879,22 +1241,24 @@ impl EngineSession for NososAdapter {
         let Some(open) = self.rich.as_mut() else {
             return self.plain.apply(op, fonts);
         };
-        if !matches!(
-            op.command,
-            Command::Text(_) | Command::Type(_) | Command::Doc(_)
-        ) {
-            return Err(WebErrorCode::Unsupported);
-        }
         if !open.editable {
             // Reading mode takes no edits.
             return Err(WebErrorCode::Unsupported);
         }
-        match &op.command {
-            Command::Text(edit) => open.replace(edit, false, FormatPatch::default()),
-            Command::Type(Typed { edit, join, format }) => open.replace(edit, *join, *format),
-            Command::Doc(edit) => open.restructure(*edit),
-            _ => Err(WebErrorCode::Unsupported),
-        }
+        open.change(&op.command)
+    }
+
+    fn caret(&mut self, ask: &CaretRequest, fonts: &FontStore) -> Result<CaretView, WebErrorCode> {
+        self.caret_view(ask, fonts)
+    }
+
+    fn copy_text(
+        &mut self,
+        cell: Option<CellAt>,
+        selection: Selection,
+        fonts: &FontStore,
+    ) -> Result<String, WebErrorCode> {
+        self.selected_text(cell, selection, fonts)
     }
 
     fn locate(&self, point: TextPoint, fonts: &FontStore) -> Result<Caret, WebErrorCode> {
@@ -918,14 +1282,9 @@ impl EngineSession for NososAdapter {
             ),
             _ => (false, Vec::new(), None),
         };
+        open.reach(block, fonts, self.clock)?;
         let laid = open.laid(fonts, self.clock)?;
-        // Pages are stacked from the top, in document pixels at scale one.
-        let mut tops = Vec::with_capacity(laid.pages.len());
-        let mut top = 0i64;
-        for page in &laid.pages {
-            tops.push(top);
-            top += (page.height * PX_PER_PT).ceil() as i64 + PAGE_GAP;
-        }
+        let drawn = Drawn::new(open.doc(), &laid.layout);
         let px = |value: f32| (value * PX_PER_PT).round() as i64;
         let wanted = match point.affinity {
             Affinity::Upstream => nosos_text::Affinity::Upstream,
@@ -933,18 +1292,11 @@ impl EngineSession for NososAdapter {
         };
         let mut bounds: Option<[i64; 4]> = None;
         let mut caret: Option<[i64; 4]> = None;
-        for source in laid
-            .lines
-            .iter()
-            .filter(|source| source.block == block && source.cell.is_none())
-        {
-            let (Some(page), Some(top)) = (laid.pages.get(source.page), tops.get(source.page))
-            else {
+        for (source, _) in drawn.rows_of(block).filter(|(src, _)| src.cell.is_none()) {
+            let Some(top) = drawn.top(source.page) else {
                 continue;
             };
-            let Some(line) = page.lines.get(source.line) else {
-                continue;
-            };
+            let line = drawn.line(&source);
             let b = line.bounds;
             let rect = [px(b.x), top + px(b.y), px(b.w).max(1), px(b.h).max(1)];
             bounds = Some(match bounds {
@@ -1006,6 +1358,8 @@ impl EngineSession for NososAdapter {
         };
         let len = checked_len(view.w, view.h, limits.max_surface_px)?;
         let scale = view.scale as f32 / Viewport::UNIT_SCALE as f32;
+        let bottom = (i64::from(view.y) + i64::from(view.h)) as f32 / scale.max(f32::MIN_POSITIVE);
+        open.reach_y(bottom.ceil() as i64, fonts, self.clock)?;
         let laid = open.laid(fonts, self.clock)?;
         let mut data = Vec::new();
         data.try_reserve_exact(len)
@@ -1019,10 +1373,10 @@ impl EngineSession for NososAdapter {
         let mut partial = false;
         let mut top = 0i64;
         let mut rasters = open.rasters.borrow_mut();
-        // A raster of another revision, of other faces or at another scale is void.
-        let key = (render_scale.to_bits(), laid.revision, laid.epoch);
-        rasters.retain(|kept| (kept.scale, kept.revision, kept.epoch) == key);
-        for (index, page) in laid.pages.iter().enumerate() {
+        // A raster of another layout or at another scale is void.
+        let key = (render_scale.to_bits(), laid.serial);
+        rasters.retain(|kept| (kept.scale, kept.serial) == key);
+        for (index, page) in laid.layout.pages().iter().enumerate() {
             let page_size = (
                 (page.width * render_scale).ceil() as i64,
                 (page.height * render_scale).ceil() as i64,
@@ -1031,6 +1385,7 @@ impl EngineSession for NososAdapter {
             if at.1 >= size.1 {
                 break;
             }
+            open.shown.set(index);
             if at.1 + page_size.1 > 0 && at.0 < size.0 && at.0 + page_size.0 > 0 {
                 let cached = rasters.iter().position(|kept| kept.page == index);
                 if let Some(cached) = cached {
@@ -1054,8 +1409,7 @@ impl EngineSession for NososAdapter {
                                 Raster {
                                     page: index,
                                     scale: key.0,
-                                    revision: key.1,
-                                    epoch: key.2,
+                                    serial: key.1,
                                     size: raster,
                                     partial: page_partial,
                                     data: Vec::new(),
@@ -1110,7 +1464,7 @@ impl EngineSession for NososAdapter {
         Ok(Patch {
             rev: 0,
             view: 0,
-            fingerprint: fingerprint(open.format, doc),
+            fingerprint: open.fingerprint(),
             upserts,
             removed: Vec::new(),
             focus: None,
@@ -1122,50 +1476,11 @@ impl EngineSession for NososAdapter {
         let Some(open) = self.rich.as_ref() else {
             return self.plain.hit(point, fonts);
         };
+        open.reach_y(i64::from(point.y), fonts, self.clock)?;
         let laid = open.laid(fonts, self.clock)?;
-        // Find the page under the point. Pages are stacked from the top.
-        let (x, y) = (i64::from(point.x), i64::from(point.y));
-        let mut top = 0i64;
-        let mut found = None;
-        for (index, page) in laid.pages.iter().enumerate() {
-            let height = (page.height * PX_PER_PT).ceil() as i64;
-            if y < top + height + PAGE_GAP || index + 1 == laid.pages.len() {
-                found = Some((index, page, top));
-                break;
-            }
-            top += height + PAGE_GAP;
-        }
-        let (index, page, top) = found.ok_or(WebErrorCode::Unsupported)?;
-        let (px, py) = (x as f32 / PX_PER_PT, (y - top) as f32 / PX_PER_PT);
-        // Nearest body line. Cells, headers and notes are not body offsets.
-        let distance = |line: &nosos_core::TextLine| {
-            let b = line.bounds;
-            (b.x - px)
-                .max(px - b.x - b.w)
-                .max(0.0)
-                .hypot((b.y - py).max(py - b.y - b.h).max(0.0))
-        };
-        let (source, line) = laid
-            .lines
-            .iter()
-            .filter(|source| source.page == index && source.cell.is_none())
-            .filter_map(|source| page.lines.get(source.line).map(|line| (source, line)))
-            .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+        let point = Drawn::new(open.doc(), &laid.layout)
+            .hit_body(point)
             .ok_or(WebErrorCode::Unsupported)?;
-        let caret = line.line.hit(px - line.bounds.x);
-        let text = open
-            .session
-            .paragraph_text(source.block)
-            .ok_or(WebErrorCode::Unsupported)?;
-        let byte = nosos_text::clamp_grapheme_boundary(&text, caret.byte.min(text.len()));
-        let point = TextPoint {
-            block: source.block.min(u32::MAX as usize) as u32,
-            byte: byte.min(u32::MAX as usize) as u32,
-            affinity: match caret.affinity {
-                nosos_text::Affinity::Upstream => Affinity::Upstream,
-                nosos_text::Affinity::Downstream => Affinity::Downstream,
-            },
-        };
         Ok(Selection {
             anchor: point,
             focus: point,
@@ -1185,7 +1500,7 @@ impl EngineSession for NososAdapter {
         } else if format != LocalFormat::Docx {
             Err(WebErrorCode::UnsafeExport)
         } else {
-            match nosos_core::write::write_docx(open.doc()) {
+            match open.saved() {
                 Ok(bytes) if bytes.len() > self.max_export_bytes => Err(WebErrorCode::Limit),
                 Ok(bytes) => Ok(bytes),
                 // The writer refuses what it cannot keep. It is never worked around.

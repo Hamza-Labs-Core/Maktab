@@ -871,8 +871,8 @@ html[dir="rtl"] .drop-title {
   border-radius: var(--radius);
 }
 
-/* A document the engine edits in place. The page is painted on the canvas and the
-   active paragraph is typed in a native textarea placed on it. */
+/* A document edited on its page. The canvas shows all of it, also while typing; the
+   native textarea at the caret only takes the keys and speaks to screen readers. */
 .engine-stage {
   position: relative;
 }
@@ -896,30 +896,85 @@ html[dir="rtl"] .drop-title {
 .caret-overlay {
   position: absolute;
   box-sizing: border-box;
+  width: 1px;
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 2px;
-  background: var(--doc-paper);
-  color: var(--doc-ink);
-  color-scheme: light;
+  outline: 0;
+  opacity: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  /* Smaller letters make a phone zoom in. */
   font-family: inherit;
-  overflow: auto;
+  font-size: 16px;
+  line-height: 1;
+  overflow: hidden;
   resize: none;
-  white-space: pre-wrap;
-  outline: 1px solid var(--doc-border);
-  outline-offset: 3px;
-  pointer-events: auto;
-  /* The overlay jumps to its paragraph, as a caret does. */
+  white-space: pre;
+  /* The page takes the pointer. */
+  pointer-events: none;
   transition: none;
 }
 
-.caret-overlay:focus {
-  outline-color: var(--accent-maktab);
+.doc-selection {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: #2f6fdb47;
 }
 
-.caret-overlay.composing {
-  outline-style: dashed;
+.doc-caret {
+  position: absolute;
+  width: 2px;
+  margin-inline-start: -1px;
+  background: var(--doc-ink);
+  visibility: hidden;
+  transition: none;
+}
+
+.doc-caret[hidden] {
+  display: none;
+}
+
+.caret-overlay:focus ~ .doc-caret {
+  visibility: visible;
+  animation: caret-a 1.06s step-end infinite;
+}
+
+/* The same blinking under another name: it starts anew when the caret moves. */
+.caret-overlay:focus ~ .doc-caret[data-beat="b"] {
+  animation-name: caret-b;
+}
+
+@keyframes caret-a { 50% { opacity: 0; } }
+@keyframes caret-b { 50% { opacity: 0; } }
+
+/* Without the keyboard the selection stays, in a quieter colour. */
+.doc-selection:not(:has(~ .caret-overlay:focus)) {
+  fill: #7f8a9a47;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret-overlay:focus ~ .doc-caret,
+  .caret-overlay:focus ~ .doc-caret[data-beat="b"] {
+    animation: none;
+  }
+}
+
+@media print {
+  .doc-selection,
+  .doc-caret {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .doc-caret {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
 }
 
 .rich-toolbar {
@@ -2516,11 +2571,8 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 }
 .engine-panel .engine-stage.rich .engine-canvas { height: 100%; border: 0; }
 @media screen {
-.engine-panel[data-paper]:not([data-paper="white"]) .caret-overlay {
-  background: #30343b;
-  color: #f5f7fa;
-  color-scheme: dark;
-}
+[data-theme="dark"] .engine-panel[data-paper]:not([data-paper="white"]) .doc-caret { background: #f5f7fa; }
+[data-theme="dark"] .engine-panel[data-paper]:not([data-paper="white"]) .doc-selection { fill: #8ab4ff59; }
 }
 /* The editing overlay uses page coordinates. Pan both layers together on narrow screens. */
 @media (max-width: 900px) {

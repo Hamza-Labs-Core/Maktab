@@ -8,9 +8,9 @@ use crate::fonts::FontStore;
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{self, Surface};
 use maktab_protocol::web::frame::{
-    check_attachment, Attachment, Caps, Caret, Command, CommandFamily, Envelope, EnvelopeHead,
-    FrameMeta, Meta, Op, PixelMode, Point, Reply, Request, Typed, Viewport, Window,
-    PROTOCOL_VERSION,
+    check_attachment, Attachment, Caps, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Command,
+    CommandFamily, Envelope, EnvelopeHead, FrameMeta, Meta, Op, PixelMode, Point, Reply, Request,
+    Typed, Viewport, Window, PROTOCOL_VERSION,
 };
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
@@ -46,6 +46,21 @@ pub trait EngineSession {
     /// have no carets.
     fn locate(&self, point: TextPoint, fonts: &FontStore) -> Result<Caret, WebErrorCode> {
         let _ = (point, fonts);
+        Err(WebErrorCode::Unsupported)
+    }
+    /// Where a press or a key brings the caret, and what is selected then.
+    fn caret(&mut self, ask: &CaretRequest, fonts: &FontStore) -> Result<CaretView, WebErrorCode> {
+        let _ = (ask, fonts);
+        Err(WebErrorCode::Unsupported)
+    }
+    /// The text of a selection.
+    fn copy_text(
+        &mut self,
+        cell: Option<CellAt>,
+        selection: Selection,
+        fonts: &FontStore,
+    ) -> Result<String, WebErrorCode> {
+        let _ = (cell, selection, fonts);
         Err(WebErrorCode::Unsupported)
     }
     fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode>;
@@ -504,6 +519,22 @@ impl<E: EngineSession> Dispatcher<E> {
                 .opened()
                 .and_then(|()| self.document.locate(point, &self.fonts))
                 .map(|caret| (Reply::Caret(caret), Payload::None)),
+            Request::Caret(CaretRequest {
+                cell,
+                ask: CaretAsk::Copy(selection),
+                ..
+            }) => self.opened().and_then(|()| {
+                let text = self.document.copy_text(cell, selection, &self.fonts)?;
+                if text.len() > self.limits.max_export_bytes {
+                    return Err(WebErrorCode::Limit);
+                }
+                let len = u32::try_from(text.len()).map_err(|_| WebErrorCode::Limit)?;
+                Ok((Reply::Bytes { len }, Payload::Bytes(text.into_bytes())))
+            }),
+            Request::Caret(ask) => self
+                .opened()
+                .and_then(|()| self.document.caret(&ask, &self.fonts))
+                .map(|view| (Reply::View(Box::new(view)), Payload::None)),
             Request::Apply(op) => self.apply(&head, &op),
             Request::Paint(view) => self.paint(&head, view, started),
             Request::Hit(point) => self

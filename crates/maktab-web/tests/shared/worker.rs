@@ -218,9 +218,9 @@ impl Rig {
                 },
                 HostAction::SceneTextDrawn => self.text_drawn.push(self.drawn.len()),
                 HostAction::Patch(_) => self.patches += 1,
-                HostAction::Selection(_) => {}
-                HostAction::Caret(_) => self.carets += 1,
-                HostAction::CaretFailed(code) => self.caret_failed.push(code),
+                HostAction::Copied { .. } => {}
+                HostAction::View { .. } => self.carets += 1,
+                HostAction::ViewFailed { code, .. } => self.caret_failed.push(code),
                 HostAction::SheetNavFailed {
                     jump,
                     nav_epoch,

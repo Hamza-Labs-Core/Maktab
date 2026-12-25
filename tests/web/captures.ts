@@ -50,6 +50,51 @@ const commands = {
     "rosoomZoomOut rosoomZoomLevel rosoomZoomIn rosoomFitPage btnCloseDoc btnSaveTop",
 };
 
+/** The document while it is typed in, with a selection, in a table and while a word is composed. */
+async function captureTyping(page: Page, lang: "en" | "ar", tag: string) {
+  const area = page.locator("#caretOverlay");
+  const settled = async () => {
+    await page.locator('#caretOverlay[aria-busy="false"]').waitFor();
+    await page.waitForTimeout(400);
+  };
+  const shot = async (what: string) => {
+    await settled();
+    await page.screenshot({ path: join(outDir, `web-nosos-${what}-${tag}.png`) });
+  };
+  const press = async (key: string, times = 1) => {
+    for (let index = 0; index < times; index++) {
+      await page.keyboard.press(key);
+      await page.locator('#caretOverlay[aria-busy="false"]').waitFor();
+    }
+  };
+  await area.focus();
+  await settled();
+  // In the middle of the text, where it flows on to the next line.
+  await press("ArrowDown", 3);
+  await press("End");
+  await page.keyboard.type(lang === "ar" ? " نكتب هنا في السطر نفسه، Maktab 12" : " and typed right here, in the line itself");
+  await shot("typing");
+  await press("ArrowUp", 2);
+  await press("Home");
+  await press("Shift+ArrowDown", 4);
+  await shot("selection");
+  await press("ArrowDown");
+  for (let index = 0; index < 60 && await area.getAttribute("data-cell") === null; index++) await press("ArrowDown");
+  assert.notEqual(await area.getAttribute("data-cell"), null, "the sample has a table");
+  await press("End");
+  await page.keyboard.type(lang === "ar" ? " جديد" : " new");
+  await shot("cell");
+  await area.evaluate((el: HTMLTextAreaElement, word) => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    el.value += word;
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true }));
+  }, lang === "ar" ? " كتاب" : " word");
+  await page.waitForTimeout(400);
+  await shot("composition");
+  await area.evaluate(el => el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" })));
+  await settled();
+}
+
 async function checkCommands(page: Page, app: keyof typeof commands) {
   for (const id of commands[app].split(" ")) {
     const control = page.locator("#" + id);
@@ -201,6 +246,7 @@ async function main() {
         await page.mouse.move(0, 0);
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(outDir, `web-nosos-${tag}.png`) });
+        await captureTyping(page, lang, tag);
         await closeIfOpen(page);
 
         // 3. Jadawel XLSX

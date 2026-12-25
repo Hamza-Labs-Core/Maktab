@@ -880,6 +880,25 @@ fn a_stale_frame_is_closed_its_lease_returned_and_the_newest_view_painted() {
 }
 
 #[test]
+fn a_page_drawn_while_the_next_letters_are_typed_is_shown_and_drawn_again() {
+    let mut rig = Rig::ready();
+    let actions = rig.sup.set_viewport(view(64, 32));
+    rig.run(actions);
+    let before = rig.drawn.len();
+    rig.hold = true;
+    for (at, letter) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        rig.edit(insert(at as u32, letter));
+    }
+    rig.release();
+    // Dropped, nothing would be seen until the typing stops.
+    assert_eq!(rig.discarded, 0);
+    assert!(rig.drawn.len() > before);
+    assert_eq!(rig.sup.rev(), 4);
+    assert!(rig.sup.is_settled());
+    assert_eq!(rig.dispatcher().live_leases(), 0);
+}
+
+#[test]
 fn a_hidden_tab_paints_nothing_until_it_is_visible_again() {
     let mut rig = Rig::ready();
     let actions = rig.sup.set_visible(false);
@@ -1463,23 +1482,20 @@ fn a_long_insertion_is_cut_between_grapheme_clusters() {
 #[test]
 fn paragraph_edits_and_carets_are_refused_cleanly_by_an_engine_without_them() {
     use maktab_protocol::web::frame::DocEdit;
-    use maktab_protocol::web::patch::{Affinity, TextPoint};
+    use maktab_protocol::web::frame::{CaretAsk, CaretRequest};
 
     let mut rig = Rig::ready();
     let before = rig.sup.fingerprint();
-    let point = TextPoint {
-        block: 0,
-        byte: 0,
-        affinity: Affinity::Downstream,
+    let everything = CaretRequest {
+        cell: None,
+        band: [0, 0],
+        ask: CaretAsk::All,
     };
-    let actions = rig.sup.locate(point);
+    let actions = rig.sup.caret(everything.clone(), 1);
     rig.run(actions);
     assert_eq!(rig.carets, 0);
     assert_eq!(rig.caret_failed, [WebErrorCode::Unsupported]);
-    assert!(matches!(
-        rig.posts.last(),
-        Some((Request::Locate(_), false))
-    ));
+    assert!(matches!(rig.posts.last(), Some((Request::Caret(_), false))));
 
     // A structural edit the engine does not have is refused and never journaled.
     rig.edit(Command::Doc(DocEdit::Split {
@@ -1498,7 +1514,7 @@ fn paragraph_edits_and_carets_are_refused_cleanly_by_an_engine_without_them() {
 
     // Nothing is asked of a worker that is not ready.
     let mut cold = Rig::new(WebEngine::Nosos);
-    assert!(cold.sup.locate(point).is_empty());
+    assert!(cold.sup.caret(everything, 1).is_empty());
 }
 
 #[test]

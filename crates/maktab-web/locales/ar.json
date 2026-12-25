@@ -104,6 +104,8 @@
   "richRedo": "إعادة",
   "richSurfaceLabel": "نص المستند",
   "richParagraphLabel": "الفقرة {n} من {total}",
+  "richCellLabel": "الجدول، الصف {row}، العمود {col}، الفقرة {n} من {total}",
+  "richOverTable": "لا يمكن الكتابة فوق جدول كامل. حدّد النص قبله أو بعده، أو نص خلية واحدة.",
   "richModeEditing": "تحرير",
   "richModeReading": "للقراءة فقط",
   "richTooLong": "هذه الفقرة أطول من أن تُحرَّر هنا.",

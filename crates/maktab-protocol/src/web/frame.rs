@@ -8,6 +8,9 @@
 //!
 //! This is not the 36-byte `maktab.collab.v1` frame, which remains an SDK concern.
 
+pub use super::caret::{
+    CaretAsk, CaretRequest, CaretView, CellAt, Motion, SpanChange, SpanEdit, Trail, Unit,
+};
 use super::pack::{PackId, PackRef};
 use super::patch::{Patch, Selection, TextPoint};
 pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
@@ -15,6 +18,7 @@ pub use super::scene::{SceneOp, SceneReply, SceneRequest};
 pub use super::sheet::{GridEdit, SheetReply, SheetRequest};
 use super::text::MAX_WINDOW_TEXT_BYTES;
 use super::{LocalFormat, WebEngine, WebErrorCode};
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -105,6 +109,24 @@ impl FormatPatch {
     pub const fn is_empty(&self) -> bool {
         self.bold.is_none() && self.italic.is_none() && self.underline.is_none()
     }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        for toggle in [self.bold, self.italic, self.underline] {
+            w.u8(match toggle {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            });
+        }
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(Self {
+            bold: read_toggle(r)?,
+            italic: read_toggle(r)?,
+            underline: read_toggle(r)?,
+        })
+    }
 }
 
 /// Structural edits of a paragraph document. Offsets are UTF-8 bytes of one body
@@ -133,6 +155,10 @@ pub enum DocEdit {
     List {
         block: u32,
         level: Option<u8>,
+    },
+    /// Add a row under the last one of a table.
+    AddRow {
+        block: u32,
     },
 }
 
@@ -177,6 +203,10 @@ pub enum Command {
     Doc(DocEdit),
     /// Typing at the caret, with the format set for the next typed text.
     Type(Typed),
+    /// A change of a stretch of text that can begin and end in different paragraphs.
+    Span(SpanEdit),
+    /// One of the four above in a cell of a table. Its blocks are the cell's paragraphs.
+    Within(CellAt, Box<Command>),
     Pdf(PdfEdit),
     Sheet(SheetEdit),
     Scene(SceneEdit),
@@ -207,9 +237,22 @@ impl CommandFamily {
 }
 
 impl Command {
+    /// Whether it can be done inside a cell of a table.
+    pub const fn fits_in_cell(&self) -> bool {
+        match self {
+            Self::Text(_) | Self::Type(_) | Self::Span(_) => true,
+            Self::Doc(edit) => {
+                !matches!(edit, DocEdit::Undo | DocEdit::Redo | DocEdit::AddRow { .. })
+            }
+            _ => false,
+        }
+    }
+
     pub const fn family(&self) -> CommandFamily {
         match self {
-            Self::Text(_) | Self::Doc(_) | Self::Type(_) => CommandFamily::Text,
+            Self::Text(_) | Self::Doc(_) | Self::Type(_) | Self::Span(_) | Self::Within(..) => {
+                CommandFamily::Text
+            }
             Self::Pdf(_) => CommandFamily::Pdf,
             Self::Sheet(_) | Self::Grid(_) => CommandFamily::Sheet,
             Self::Scene(_) | Self::SceneOp(_) => CommandFamily::Scene,
@@ -301,6 +344,52 @@ pub struct Caret {
     pub list: Option<u8>,
 }
 
+impl Caret {
+    pub(crate) fn write(&self, w: &mut Writer) {
+        self.point.write(w);
+        w.bool(self.rtl);
+        w.str(&self.text);
+        write_rect(w, &self.bounds);
+        write_rect(w, &self.caret);
+        w.u32(self.blocks);
+        w.u8(self.list.unwrap_or(0xFF));
+        w.u32(u32::try_from(self.runs.len()).unwrap_or(u32::MAX));
+        for run in &self.runs {
+            w.u32(run.end);
+            w.u8(run.marks);
+        }
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let point = TextPoint::read(r)?;
+        let rtl = r.bool()?;
+        let text = r.string(MAX_WINDOW_TEXT_BYTES)?;
+        // The caret sits on a character of the text it came with.
+        if !text.is_char_boundary(point.byte as usize) {
+            return Err(WebErrorCode::BadFrame);
+        }
+        let bounds = read_rect(r)?;
+        let caret = read_rect(r)?;
+        let blocks = r.u32()?;
+        let list = match r.u8()? {
+            0xFF => None,
+            level if level <= MAX_LIST_LEVEL => Some(level),
+            _ => return Err(WebErrorCode::BadFrame),
+        };
+        let runs = read_mark_runs(r, &text)?;
+        Ok(Self {
+            point,
+            rtl,
+            text,
+            bounds,
+            caret,
+            blocks,
+            runs,
+            list,
+        })
+    }
+}
+
 /// Bounded page of semantic nodes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Window {
@@ -375,6 +464,8 @@ pub enum Request {
     Pdf(PdfRequest),
     /// Jadawel spreadsheet inspection, viewport sync, hit-testing and delimited export (wire tag `16`).
     Sheet(SheetRequest),
+    /// Where the caret and the selection are after a press or a key (wire tag `17`).
+    Caret(CaretRequest),
     /// Rosoom/Shara2e7 inspect, hit-test, and bounded slide/page render requests (tag 40).
     Scene(SceneRequest),
 }
@@ -394,6 +485,8 @@ pub enum Reply {
     Selection(Selection),
     Semantics(Patch),
     Caret(Caret),
+    /// The caret with what is selected (wire tag `15`).
+    View(Box<CaretView>),
     Bytes {
         len: u32,
     },
@@ -436,7 +529,7 @@ impl Request {
             Self::Install(_) => "install",
             Self::Open { .. } => "open",
             Self::New { .. } | Self::Create { .. } => "new",
-            Self::Locate(_) => "hit",
+            Self::Locate(_) | Self::Caret(_) => "hit",
             Self::Apply(_) => "apply",
             Self::Paint(_) => "paint",
             Self::Hit(_) => "hit",
@@ -820,9 +913,13 @@ fn pixel_from(tag: u8) -> Result<PixelMode, WebErrorCode> {
 
 fn write_op(w: &mut Writer, op: &Op) {
     w.raw(&op.id);
-    match &op.command {
+    write_command(w, &op.command);
+}
+
+fn write_command(w: &mut Writer, command: &Command) {
+    match command {
         Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
-            w.u8(if matches!(op.command, Command::Type(_)) {
+            w.u8(if matches!(command, Command::Type(_)) {
                 6
             } else {
                 1
@@ -831,9 +928,9 @@ fn write_op(w: &mut Writer, op: &Op) {
             w.u32(edit.start);
             w.u32(edit.end);
             w.str(&edit.text);
-            if let Command::Type(typed) = &op.command {
+            if let Command::Type(typed) = command {
                 w.bool(typed.join);
-                write_toggles(w, &typed.format);
+                typed.format.write(w);
             }
         }
         Command::Pdf(edit) => {
@@ -879,7 +976,7 @@ fn write_op(w: &mut Writer, op: &Op) {
                     w.u32(*block);
                     w.u32(*start);
                     w.u32(*end);
-                    write_toggles(w, patch);
+                    patch.write(w);
                 }
                 DocEdit::Undo => w.u8(4),
                 DocEdit::Redo => w.u8(5),
@@ -888,7 +985,20 @@ fn write_op(w: &mut Writer, op: &Op) {
                     w.u32(*block);
                     w.u8(level.unwrap_or(0xFF));
                 }
+                DocEdit::AddRow { block } => {
+                    w.u8(7);
+                    w.u32(*block);
+                }
             }
+        }
+        Command::Span(edit) => {
+            w.u8(8);
+            edit.write(w);
+        }
+        Command::Within(cell, command) => {
+            w.u8(9);
+            cell.write(w);
+            write_command(w, command);
         }
         Command::Grid(edit) => {
             w.u8(7);
@@ -929,16 +1039,6 @@ fn read_mark_runs(r: &mut Reader<'_>, text: &str) -> Result<Vec<MarkRun>, WebErr
     Ok(runs)
 }
 
-fn write_toggles(w: &mut Writer, patch: &FormatPatch) {
-    for toggle in [patch.bold, patch.italic, patch.underline] {
-        w.u8(match toggle {
-            None => 0,
-            Some(false) => 1,
-            Some(true) => 2,
-        });
-    }
-}
-
 fn read_toggle(r: &mut Reader<'_>) -> Result<Toggle, WebErrorCode> {
     match r.u8()? {
         0 => Ok(None),
@@ -959,11 +1059,7 @@ fn read_doc_edit(r: &mut Reader<'_>) -> Result<DocEdit, WebErrorCode> {
             let block = r.u32()?;
             let start = r.u32()?;
             let end = r.u32()?;
-            let patch = FormatPatch {
-                bold: read_toggle(r)?,
-                italic: read_toggle(r)?,
-                underline: read_toggle(r)?,
-            };
+            let patch = FormatPatch::read(r)?;
             // A format that changes nothing, or runs backwards, is not canonical.
             if end < start || patch.is_empty() {
                 return Err(WebErrorCode::BadFrame);
@@ -986,17 +1082,18 @@ fn read_doc_edit(r: &mut Reader<'_>) -> Result<DocEdit, WebErrorCode> {
             };
             DocEdit::List { block, level }
         }
+        7 => DocEdit::AddRow { block: r.u32()? },
         _ => return Err(WebErrorCode::BadFrame),
     })
 }
 
-fn write_rect(w: &mut Writer, rect: &[i32; 4]) {
+pub(crate) fn write_rect(w: &mut Writer, rect: &[i32; 4]) {
     for value in rect {
         w.i32(*value);
     }
 }
 
-fn read_rect(r: &mut Reader<'_>) -> Result<[i32; 4], WebErrorCode> {
+pub(crate) fn read_rect(r: &mut Reader<'_>) -> Result<[i32; 4], WebErrorCode> {
     let rect = [r.i32()?, r.i32()?, r.i32()?, r.i32()?];
     // A width or a height is never negative.
     if rect[2] < 0 || rect[3] < 0 {
@@ -1008,6 +1105,23 @@ fn read_rect(r: &mut Reader<'_>) -> Result<[i32; 4], WebErrorCode> {
 fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
     let id = r.array()?;
     let command = match r.u8()? {
+        9 => {
+            let cell = CellAt::read(r)?;
+            let tag = r.u8()?;
+            // A cell inside a cell cannot be told, so this never nests.
+            let command = read_command(r, tag)?;
+            if !command.fits_in_cell() {
+                return Err(WebErrorCode::BadFrame);
+            }
+            Command::Within(cell, Box::new(command))
+        }
+        tag => read_command(r, tag)?,
+    };
+    Ok(Op { id, command })
+}
+
+fn read_command(r: &mut Reader<'_>, tag: u8) -> Result<Command, WebErrorCode> {
+    Ok(match tag {
         tag @ (1 | 6) => {
             let block = r.u32()?;
             let start = r.u32()?;
@@ -1025,11 +1139,7 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
                 Command::Type(Typed {
                     edit,
                     join: r.bool()?,
-                    format: FormatPatch {
-                        bold: read_toggle(r)?,
-                        italic: read_toggle(r)?,
-                        underline: read_toggle(r)?,
-                    },
+                    format: FormatPatch::read(r)?,
                 })
             } else {
                 Command::Text(edit)
@@ -1049,10 +1159,10 @@ fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
         }),
         5 => Command::Doc(read_doc_edit(r)?),
         7 => Command::Grid(GridEdit::read(r)?),
+        8 => Command::Span(SpanEdit::read(r, MAX_COMMAND_TEXT_BYTES)?),
         40 => Command::SceneOp(SceneOp::read(r)?),
         _ => return Err(WebErrorCode::BadFrame),
-    };
-    Ok(Op { id, command })
+    })
 }
 
 fn write_viewport(w: &mut Writer, view: &Viewport) {
@@ -1150,6 +1260,10 @@ impl WireBody for Request {
                 w.u8(15);
                 point.write(w);
             }
+            Self::Caret(caret) => {
+                w.u8(17);
+                caret.write(w);
+            }
             Self::Sheet(sheet) => {
                 w.u8(16);
                 sheet.write(w);
@@ -1195,6 +1309,7 @@ impl WireBody for Request {
             },
             15 => Self::Locate(TextPoint::read(r)?),
             16 => Self::Sheet(SheetRequest::read(r)?),
+            17 => Self::Caret(CaretRequest::read(r)?),
             40 => Self::Scene(SceneRequest::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
@@ -1269,18 +1384,11 @@ impl WireBody for Reply {
             }
             Self::Caret(caret) => {
                 w.u8(13);
-                caret.point.write(w);
-                w.bool(caret.rtl);
-                w.str(&caret.text);
-                write_rect(w, &caret.bounds);
-                write_rect(w, &caret.caret);
-                w.u32(caret.blocks);
-                w.u8(caret.list.unwrap_or(0xFF));
-                w.u32(u32::try_from(caret.runs.len()).unwrap_or(u32::MAX));
-                for run in &caret.runs {
-                    w.u32(run.end);
-                    w.u8(run.marks);
-                }
+                caret.write(w);
+            }
+            Self::View(view) => {
+                w.u8(15);
+                view.write(w);
             }
             Self::Sheet(sheet) => {
                 w.u8(14);
@@ -1350,34 +1458,8 @@ impl WireBody for Reply {
             },
             11 => Self::Closed,
             12 => Self::Pdf(PdfReply::read(r)?),
-            13 => {
-                let point = TextPoint::read(r)?;
-                let rtl = r.bool()?;
-                let text = r.string(MAX_WINDOW_TEXT_BYTES)?;
-                // The caret sits on a character of the text it came with.
-                if !text.is_char_boundary(point.byte as usize) {
-                    return Err(WebErrorCode::BadFrame);
-                }
-                let bounds = read_rect(r)?;
-                let caret = read_rect(r)?;
-                let blocks = r.u32()?;
-                let list = match r.u8()? {
-                    0xFF => None,
-                    level if level <= MAX_LIST_LEVEL => Some(level),
-                    _ => return Err(WebErrorCode::BadFrame),
-                };
-                let runs = read_mark_runs(r, &text)?;
-                Self::Caret(Caret {
-                    point,
-                    rtl,
-                    text,
-                    bounds,
-                    caret,
-                    blocks,
-                    runs,
-                    list,
-                })
-            }
+            13 => Self::Caret(Caret::read(r)?),
+            15 => Self::View(CaretView::read(r)?),
             14 => Self::Sheet(SheetReply::read(r)?),
             40 => Self::Scene(SceneReply::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),

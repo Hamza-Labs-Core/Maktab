@@ -21,11 +21,11 @@ use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    Caret, Command, FrameMeta, PdfEdit, PixelMode, Point, Viewport, MAX_COMMAND_TEXT_BYTES,
-    MAX_HEADER_BYTES,
+    CaretRequest, CaretView, Command, FrameMeta, PdfEdit, PixelMode, Viewport,
+    MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
 use maktab_protocol::web::pack::FaceFamily;
-use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
+use maktab_protocol::web::patch::{Patch, PatchStatus};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
     UnlockInput,
@@ -65,11 +65,11 @@ const FALLBACK_SURFACE: (u32, u32) = (640, 160);
 /// [`EngineView`] these carry document content and are never logged.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EngineEvent {
-    /// Where a pointer landed, as a logical position.
-    Selection(Selection),
-    /// A caret was placed, with its paragraph.
-    Caret(Caret),
-    CaretFailed(WebErrorCode),
+    /// Where the caret and the selection are, for the question with this number.
+    View(u32, Box<CaretView>),
+    ViewFailed(u32, WebErrorCode),
+    /// The selected text.
+    Copied(u32, String),
     /// The worker acknowledged edits. `idle` when none is left in flight or queued.
     Advanced {
         idle: bool,
@@ -1302,6 +1302,13 @@ impl EngineHost {
                     .into_iter()
                     .map(Command::Text)
                     .collect(),
+                Command::Within(cell, inside) => match *inside {
+                    Command::Text(edit) => split_text_edit(edit, MAX_COMMAND_TEXT_BYTES)
+                        .into_iter()
+                        .map(|edit| Command::Within(cell, Box::new(Command::Text(edit))))
+                        .collect(),
+                    other => vec![Command::Within(cell, Box::new(other))],
+                },
                 other => vec![other],
             };
             inner
@@ -1318,15 +1325,10 @@ impl EngineHost {
         }
     }
 
-    /// Ask which logical position is under a point, in document pixels.
-    pub fn hit(&self, point: Point) {
-        let actions = self.with_supervisor(|supervisor| supervisor.hit(point));
-        self.run(actions, None);
-    }
-
-    /// Ask where a caret is. The answer arrives as an event.
-    pub fn locate(&self, point: TextPoint) {
-        let actions = self.with_supervisor(|supervisor| supervisor.locate(point));
+    /// Ask about the caret, the selection or the selected text. The answer arrives as an
+    /// event with the number `ask`.
+    pub fn caret(&self, request: CaretRequest, ask: u32) {
+        let actions = self.with_supervisor(|supervisor| supervisor.caret(request, ask));
         self.run(actions, None);
     }
 
@@ -2038,9 +2040,17 @@ impl EngineHost {
                 HostAction::SheetConflict => {
                     self.emit_sheet(SheetHostEvent::Conflict);
                 }
-                HostAction::Selection(selection) => events.push(EngineEvent::Selection(selection)),
-                HostAction::Caret(caret) => events.push(EngineEvent::Caret(caret)),
-                HostAction::CaretFailed(code) => events.push(EngineEvent::CaretFailed(code)),
+                HostAction::View { ask, view } => events.push(EngineEvent::View(ask, view)),
+                HostAction::ViewFailed { ask, code } => {
+                    events.push(EngineEvent::ViewFailed(ask, code));
+                }
+                HostAction::Copied { ask } => {
+                    consumed = true;
+                    let text = payload
+                        .and_then(|payload| payload.dyn_ref::<ArrayBuffer>())
+                        .and_then(|text| String::from_utf8(Uint8Array::new(text).to_vec()).ok());
+                    events.push(EngineEvent::Copied(ask, text.unwrap_or_default()));
+                }
             }
         }
         if let Some(payload) = payload.filter(|_| !consumed) {

@@ -8,11 +8,12 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, Op, Point, TextEdit, Typed, Viewport,
+    marks, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch,
+    MarkRun, Motion, Op, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, Viewport,
     Window,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId};
-use maktab_protocol::web::patch::{Affinity, PatchStatus, Role, TextPoint};
+use maktab_protocol::web::patch::{Affinity, PatchStatus, Role, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::EngineSession;
 use maktab_wasm::fonts::FontStore;
@@ -1995,4 +1996,601 @@ fn a_list_item_changes_level_and_leaves_its_list_as_one_undo_step_each() {
         assert!(adapter.apply(&doc(5, edit), &fonts).is_err(), "{edit:?}");
         assert_eq!(adapter.fingerprint(), before, "{edit:?}");
     }
+}
+
+/// The page, the caret and what is selected, driven as the shell does it.
+struct Page {
+    adapter: NososAdapter,
+    fonts: FontStore,
+    at: CaretView,
+    ops: u8,
+}
+
+fn at(block: u32, byte: u32) -> TextPoint {
+    TextPoint {
+        block,
+        byte,
+        affinity: Affinity::Downstream,
+    }
+}
+
+impl Page {
+    fn new(body: &str) -> Self {
+        let (mut adapter, fonts) = opened(&docx(body));
+        let start = Selection {
+            anchor: at(0, 0),
+            focus: at(0, 0),
+        };
+        let at = ask(&mut adapter, &fonts, None, CaretAsk::Show(start)).unwrap();
+        Self {
+            adapter,
+            fonts,
+            at,
+            ops: 0,
+        }
+    }
+
+    fn selection(&self) -> Selection {
+        Selection {
+            anchor: self.at.anchor,
+            focus: self.at.caret.point,
+        }
+    }
+
+    fn ask(&mut self, what: CaretAsk) -> &CaretView {
+        let cell = self.at.cell;
+        self.at = ask(&mut self.adapter, &self.fonts, cell, what).unwrap();
+        &self.at
+    }
+
+    fn show(&mut self, cell: Option<CellAt>, anchor: (u32, u32), focus: (u32, u32)) {
+        self.at.cell = cell;
+        self.ask(CaretAsk::Show(Selection {
+            anchor: at(anchor.0, anchor.1),
+            focus: at(focus.0, focus.1),
+        }));
+    }
+
+    fn go(&mut self, motion: Motion, extend: bool) -> (u32, u32) {
+        let what = CaretAsk::Move {
+            selection: self.selection(),
+            motion,
+            extend,
+            trail: self.at.trail,
+            page: 500,
+        };
+        let point = self.ask(what).caret.point;
+        (point.block, point.byte)
+    }
+
+    fn press(&mut self, x: i32, y: i32, unit: Unit) -> (u32, u32) {
+        let point = Point { x, y };
+        let what = CaretAsk::Hit {
+            point,
+            unit,
+            base: None,
+        };
+        let point = self.ask(what).caret.point;
+        (point.block, point.byte)
+    }
+
+    fn apply(&mut self, command: Command) -> Result<(), WebErrorCode> {
+        self.ops += 1;
+        let op = Op {
+            id: [self.ops; 16],
+            command,
+        };
+        self.adapter.apply(&op, &self.fonts).map(|_| ())
+    }
+
+    fn span(&mut self, change: SpanChange) -> Result<(), WebErrorCode> {
+        let selection = self.selection();
+        let ends = [selection.anchor, selection.focus].map(|point| (point.block, point.byte));
+        self.apply(Command::Span(SpanEdit {
+            from: ends[0].min(ends[1]),
+            to: ends[0].max(ends[1]),
+            change,
+        }))
+    }
+
+    fn text(&self, block: u32) -> String {
+        self.adapter.paragraph_text(block).unwrap_or_default()
+    }
+
+    fn pixels(&mut self) -> Vec<u8> {
+        let limits = Limits::for_engine(WebEngine::Nosos);
+        let view = Viewport {
+            w: 816,
+            h: 700,
+            ..view(0, 1)
+        };
+        let surface = self.adapter.paint(view, &limits, &self.fonts).unwrap();
+        surface.data
+    }
+}
+
+fn ask(
+    adapter: &mut NososAdapter,
+    fonts: &FontStore,
+    cell: Option<CellAt>,
+    ask: CaretAsk,
+) -> Result<CaretView, WebErrorCode> {
+    let request = CaretRequest {
+        cell,
+        band: [-10_000, 100_000],
+        ask,
+    };
+    EngineSession::caret(adapter, &request, fonts)
+}
+
+/// Enough words for several lines.
+fn long(word: &str) -> String {
+    vec![word; 60].join(" ")
+}
+
+const ARABIC_WORD: &str = "\u{643}\u{62A}\u{627}\u{628}";
+
+#[test]
+fn a_press_anywhere_finds_the_nearest_place_of_the_nearest_line_and_makes_nothing() {
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let words = long(word);
+        let body = [
+            paragraph(&words, rtl),
+            paragraph("", rtl),
+            paragraph(word, rtl),
+        ]
+        .concat();
+        let mut page = Page::new(&body);
+        let before = page.adapter.fingerprint();
+        let end = words.len() as u32;
+        let [left, top, width, height] = page.at.caret.bounds;
+        let line = page.at.caret.caret[3];
+        assert!(height > 3 * line, "several lines");
+        // In the margins: the start and the end of the line beside it.
+        let middle = top + line + line / 2;
+        let (a, b) = (
+            page.press(left - 60, middle, Unit::Letter),
+            page.press(left + width + 60, middle, Unit::Letter),
+        );
+        let (start, finish) = if rtl { (b, a) } else { (a, b) };
+        assert_eq!((start.0, finish.0), (0, 0));
+        assert!(0 < start.1 && start.1 < finish.1 && finish.1 < end);
+        page.show(None, start, start);
+        let home = page.go(Motion::LineStart, false);
+        assert_eq!(home, start, "the start of that line");
+        // Beside the short last line, its end.
+        let word_end = word.len() as u32;
+        page.show(None, (2, word_end), (2, word_end));
+        let [_, last_top, _, last_height] = page.at.caret.bounds;
+        let beyond = if rtl { left + 2 } else { left + width - 2 };
+        assert_eq!(
+            page.press(beyond, last_top + 4, Unit::Letter),
+            (2, word_end)
+        );
+        // Between paragraphs: a line, the nearer one. An empty one is a line too.
+        page.show(None, (1, 0), (1, 0));
+        let [_, empty_top, _, empty_height] = page.at.caret.bounds;
+        assert_eq!(
+            page.press(left + 200, empty_top + empty_height / 2, Unit::Letter),
+            (1, 0)
+        );
+        assert_eq!(page.press(left + 200, top - 40, Unit::Letter).0, 0);
+        // Under everything: the end of the text.
+        for y in [last_top + last_height + 40, 900, 20_000] {
+            assert_eq!(page.press(left + 5, y, Unit::Letter), (2, word_end));
+        }
+        assert_eq!(page.adapter.fingerprint(), before);
+        assert_eq!(page.adapter.block_count(), 3);
+
+        // Twice takes the word, three times the paragraph.
+        page.press(left + width / 2, middle, Unit::Word);
+        let selected = page.selection();
+        let (from, to) = (selected.anchor.byte, selected.focus.byte);
+        assert_eq!(words[from as usize..to as usize].trim_end(), word);
+        page.press(left + width / 2, middle, Unit::Paragraph);
+        assert_eq!(page.selection().anchor.byte, 0);
+        assert_eq!(page.at.caret.point.byte, end);
+        assert!(page.at.rects.len() > 3, "{:?}", page.at.rects);
+    }
+}
+
+#[test]
+fn text_typed_in_the_middle_of_a_paragraph_wraps_and_moves_what_is_below() {
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let words = long(word);
+        let mut page = Page::new(&[paragraph(&words, rtl), paragraph(word, rtl)].concat());
+        page.show(None, (1, 0), (1, 0));
+        let below = page.at.caret.bounds[1];
+        // At the end of the first line, one letter after another.
+        page.show(None, (0, 0), (0, 0));
+        let first = page.at.caret.caret;
+        let (_, mut byte) = page.go(Motion::LineEnd, false);
+        for letter in long(word).chars() {
+            let mut buffer = [0; 4];
+            let text = letter.encode_utf8(&mut buffer);
+            page.apply(typed(0, 0, byte, text).command).unwrap();
+            byte += text.len() as u32;
+        }
+        let point = TextPoint {
+            affinity: Affinity::Upstream,
+            ..at(0, byte)
+        };
+        page.ask(CaretAsk::Show(Selection {
+            anchor: point,
+            focus: point,
+        }));
+        let caret = page.at.caret.caret;
+        assert!(caret[1] >= first[1] + 2 * first[3], "{caret:?} {first:?}");
+        assert_eq!(page.text(0).len(), 2 * words.len());
+        page.show(None, (1, 0), (1, 0));
+        assert!(page.at.caret.bounds[1] >= below + 2 * first[3]);
+        assert_eq!(page.adapter.block_count(), 2);
+    }
+}
+
+#[test]
+fn up_and_down_go_line_by_line_and_keep_the_column() {
+    let body = [
+        paragraph(&long("River"), false),
+        paragraph("Up", false),
+        paragraph(&long("Shed"), false),
+    ]
+    .concat();
+    let mut page = Page::new(&body);
+    page.show(None, (0, 40), (0, 40));
+    let column = page.at.caret.caret[0];
+    let mut tops = vec![page.at.caret.caret[1]];
+    let mut stops = vec![page.at.caret.point];
+    let mut short = 0;
+    while page.go(Motion::Down, false) != (2, long("Shed").len() as u32) {
+        let caret = page.at.caret.caret;
+        assert!(caret[1] > *tops.last().unwrap(), "every press is one line");
+        tops.push(caret[1]);
+        stops.push(page.at.caret.point);
+        if page.at.caret.point.block == 1 {
+            // The short line has its end only. The column is kept past it.
+            assert_eq!(page.at.caret.point.byte, 2);
+            short += 1;
+        } else if tops.len() < 6 {
+            assert!((caret[0] - column).abs() <= 12, "{caret:?} {column}");
+        }
+        assert!(tops.len() < 40);
+    }
+    assert_eq!(short, 1);
+    assert!(stops.iter().any(|point| point.block == 2));
+    // And back up the same way.
+    let last = stops.pop().unwrap();
+    page.show(None, (last.block, last.byte), (last.block, last.byte));
+    for _ in 0..stops.len() {
+        page.go(Motion::Up, false);
+    }
+    assert_eq!(page.at.caret.point.block, 0);
+    assert_eq!(page.at.caret.caret[1], tops[0]);
+
+    // The ends of the document, of a line, and a page at a time over two pages.
+    let mut page = Page::new(&{
+        let mut body = String::new();
+        for index in 0..70 {
+            body.push_str(&paragraph(&format!("Line {index}"), false));
+        }
+        body
+    });
+    assert_eq!(page.go(Motion::End, false), (69, 7));
+    assert_eq!(page.go(Motion::LineStart, false), (69, 0));
+    assert_eq!(page.go(Motion::LineEnd, false), (69, 7));
+    assert_eq!(page.go(Motion::Start, false), (0, 0));
+    let mut pages = 0;
+    while page.go(Motion::PageDown, false).0 < 69 {
+        pages += 1;
+        assert!(pages < 10);
+    }
+    assert!(pages >= 2, "{pages}");
+    // Shift takes everything on the way.
+    page.go(Motion::Start, true);
+    assert_eq!(page.at.anchor.block, 69);
+    assert_eq!(page.at.caret.point, at(0, 0));
+    page.ask(CaretAsk::All);
+    assert_eq!((page.at.anchor.block, page.at.anchor.byte), (0, 0));
+    assert_eq!(page.at.caret.point.block, 69);
+}
+
+#[test]
+fn left_and_right_go_where_the_eye_expects_in_mixed_text() {
+    let text = format!("{ARABIC_WORD} ABC {ARABIC_WORD}");
+    for rtl in [true, false] {
+        let mut page = Page::new(&paragraph(&text, rtl));
+        let right = page.go(Motion::LineRight, false);
+        let mut seen = vec![right.1];
+        let mut x = page.at.caret.caret[0];
+        for _ in 0..text.chars().count() + 4 {
+            page.go(Motion::Left, false);
+            let next = page.at.caret.caret[0];
+            assert!(next <= x, "left goes left: {next} after {x}, rtl {rtl}");
+            x = next;
+            seen.push(page.at.caret.point.byte);
+        }
+        let left = page.at.caret.point.byte;
+        assert_eq!(page.go(Motion::LineLeft, false).1, left);
+        seen.sort_unstable();
+        seen.dedup();
+        // Every place between two letters was passed.
+        for (byte, _) in text.char_indices() {
+            assert!(
+                seen.contains(&(byte as u32)),
+                "{byte} of {seen:?}, rtl {rtl}"
+            );
+        }
+        for _ in 0..text.chars().count() + 4 {
+            page.go(Motion::Right, false);
+            let next = page.at.caret.caret[0];
+            assert!(next >= x, "right goes right: {next} after {x}, rtl {rtl}");
+            x = next;
+        }
+    }
+}
+
+#[test]
+fn a_selection_over_paragraphs_is_changed_copied_and_taken_back_as_one() {
+    let body = [
+        paragraph("First line", false),
+        paragraph(MIXED, true),
+        paragraph("Third line", false),
+        paragraph("After", false),
+    ]
+    .concat();
+    let mut page = Page::new(&body);
+    let before = page.adapter.fingerprint().unwrap();
+    page.show(None, (0, 6), (2, 5));
+    let selection = page.selection();
+    let copied = page
+        .adapter
+        .copy_text(None, selection, &page.fonts)
+        .unwrap();
+    assert_eq!(copied, format!("line\n{MIXED}\nThird"));
+    assert!(page.at.rects.len() >= 3);
+
+    let bold = SpanChange::Format(BOLD);
+    page.span(bold).unwrap();
+    page.show(None, (0, 6), (2, 5));
+    assert_eq!(page.at.marks & marks::BOLD, marks::BOLD);
+    page.span(SpanChange::Clear).unwrap();
+    page.show(None, (0, 6), (2, 5));
+    assert_eq!(page.at.marks, 0);
+
+    page.span(SpanChange::Replace("x\ny".to_owned())).unwrap();
+    assert_eq!(page.adapter.block_count(), 3);
+    assert_eq!(page.text(0), "First x");
+    assert_eq!(page.text(1), "y line");
+    assert_eq!(page.text(2), "After");
+    page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+    assert_eq!(page.text(1), MIXED);
+    page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+    page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+    assert_eq!(page.adapter.fingerprint(), Some(before));
+
+    // Everything taken away leaves an empty document to type in.
+    page.ask(CaretAsk::All);
+    page.span(SpanChange::Replace(String::new())).unwrap();
+    assert_eq!(
+        (page.adapter.block_count(), page.text(0)),
+        (1, String::new())
+    );
+}
+
+fn table() -> String {
+    let cell = |text: &str, rtl| format!("<w:tc>{}</w:tc>", paragraph(text, rtl));
+    format!(
+        "<w:tbl><w:tblGrid><w:gridCol w:w=\"4000\"/><w:gridCol w:w=\"4000\"/></w:tblGrid>\
+         <w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>",
+        cell("River Shed", false),
+        cell(ARABIC_WORD, true),
+        cell("C1", false),
+        cell("D1", false)
+    )
+}
+
+#[test]
+fn a_cell_takes_the_caret_text_and_tab_and_the_body_stays_as_it_was() {
+    let body = [
+        paragraph("Heading", false),
+        table(),
+        paragraph("After", false),
+    ]
+    .concat();
+    let mut page = Page::new(&body);
+    let before = page.adapter.fingerprint().unwrap();
+    // Down from the heading goes into the table, and on through it.
+    page.go(Motion::Down, false);
+    let cell = |row, col| CellAt { block: 1, row, col };
+    assert_eq!(page.at.cell, Some(cell(0, 0)));
+    let [left, top, _, line] = page.at.caret.caret;
+    page.go(Motion::Down, false);
+    assert_eq!(page.at.cell, Some(cell(1, 0)));
+    page.go(Motion::Down, false);
+    assert_eq!((page.at.cell, page.at.caret.point.block), (None, 2));
+
+    // A press in the first cell is in that cell, not in the heading above it.
+    assert_eq!(
+        page.press(left + 2000 / 15, top + line / 2, Unit::Letter),
+        (0, 10)
+    );
+    assert_eq!(page.at.cell, Some(cell(0, 0)));
+    assert_eq!(page.at.caret.text, "River Shed");
+    let inside = |command| Command::Within(cell(0, 0), Box::new(command));
+    page.apply(inside(typed(0, 0, 10, "s").command)).unwrap();
+    page.show(Some(cell(0, 0)), (0, 11), (0, 11));
+    assert_eq!(page.at.caret.text, "River Sheds");
+    page.apply(inside(Command::Doc(DocEdit::Split {
+        block: 0,
+        offset: 5,
+    })))
+    .unwrap();
+    page.show(Some(cell(0, 0)), (0, 0), (1, 3));
+    assert_eq!(page.at.caret.blocks, 2);
+    let selection = page.selection();
+    let copied = page
+        .adapter
+        .copy_text(page.at.cell, selection, &page.fonts)
+        .unwrap();
+    assert_eq!(copied, "River\n Sh");
+    page.apply(inside(Command::Span(SpanEdit {
+        from: (0, 0),
+        to: (1, 3),
+        change: SpanChange::Replace("Pu".to_owned()),
+    })))
+    .unwrap();
+    page.show(Some(cell(0, 0)), (0, 2), (0, 2));
+    assert_eq!(page.at.caret.text, "Pueds");
+    assert_eq!(
+        (page.text(0), page.text(2)),
+        ("Heading".into(), "After".into())
+    );
+
+    // It is in the file, and every step can be taken back.
+    let saved = page.adapter.export(LocalFormat::Docx).unwrap();
+    let kept = nosos_core::parse(&saved).unwrap();
+    let nosos_core::Block::Table(rows) = &kept.blocks[1] else {
+        panic!("the table is still there");
+    };
+    let text: String = rows[0][0].paragraphs[0]
+        .runs
+        .iter()
+        .map(|run| &*run.text)
+        .collect();
+    assert_eq!(text, "Pueds");
+    for _ in 0..3 {
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+    }
+    assert_eq!(page.adapter.fingerprint(), Some(before));
+
+    // Tab goes from cell to cell, back again, and stays in the last one.
+    page.show(Some(cell(0, 0)), (0, 0), (0, 0));
+    for (row, col) in [(0, 1), (1, 0), (1, 1), (1, 1)] {
+        page.go(Motion::NextCell, false);
+        assert_eq!(page.at.cell, Some(cell(row, col)));
+    }
+    page.apply(Command::Doc(DocEdit::AddRow { block: 1 }))
+        .unwrap();
+    page.go(Motion::NextCell, false);
+    assert_eq!(page.at.cell, Some(cell(2, 0)));
+    page.go(Motion::PreviousCell, false);
+    assert_eq!(page.at.cell, Some(cell(1, 1)));
+
+    // Text over the whole table is refused and nothing changes.
+    page.show(None, (0, 2), (2, 1));
+    let now = page.adapter.fingerprint();
+    assert_eq!(
+        page.span(SpanChange::Replace("x".to_owned())),
+        Err(WebErrorCode::Unsupported)
+    );
+    assert_eq!(page.adapter.fingerprint(), now);
+}
+
+#[test]
+fn an_unfinished_word_is_drawn_and_leaves_no_trace() {
+    let body = [
+        paragraph(MIXED, true),
+        table(),
+        paragraph("Third line", false),
+    ]
+    .concat();
+    let mut page = Page::new(&body);
+    let before = page.adapter.fingerprint();
+    let clean = page.pixels();
+    let places = [
+        (None, (0, MIXED.len() as u32), (0, MIXED.len() as u32)),
+        (None, (2, 2), (2, 5)),
+        (
+            Some(CellAt {
+                block: 1,
+                row: 0,
+                col: 1,
+            }),
+            (0, 0),
+            (0, 0),
+        ),
+    ];
+    for (cell, anchor, focus) in places {
+        page.show(cell, anchor, focus);
+        let selection = page.selection();
+        for text in ["\u{643}", ARABIC_WORD] {
+            page.ask(CaretAsk::Compose {
+                selection,
+                text: text.to_owned(),
+                caret: text.len() as u32,
+            });
+            assert!(page.pixels() != clean, "the word is on the page");
+            assert_eq!(page.adapter.fingerprint(), before);
+        }
+        // Given up.
+        page.at.cell = cell;
+        page.ask(CaretAsk::Show(selection));
+        assert!(page.pixels() == clean, "no trace is left");
+        assert_eq!(page.adapter.fingerprint(), before);
+        assert_eq!(
+            page.apply(Command::Doc(DocEdit::Undo)),
+            Err(WebErrorCode::Conflict)
+        );
+        // Saving in the middle of a word saves the document without it.
+        page.ask(CaretAsk::Compose {
+            selection,
+            text: ARABIC_WORD.to_owned(),
+            caret: 0,
+        });
+        assert_eq!(page.adapter.export(LocalFormat::Docx).unwrap(), docx(&body));
+        page.at.cell = cell;
+        page.ask(CaretAsk::Show(selection));
+    }
+}
+
+#[test]
+fn the_page_typed_letter_by_letter_is_the_page_opened_with_that_text() {
+    for (rtl, text) in [
+        (false, "A typed line".to_owned()),
+        (true, long(ARABIC_WORD)),
+    ] {
+        let mut page = Page::new(&[paragraph("", rtl), paragraph("After", false)].concat());
+        let mut byte = 0;
+        for letter in text.chars() {
+            let mut buffer = [0; 4];
+            let letter = letter.encode_utf8(&mut buffer);
+            page.apply(typed_with(0, 0, byte, letter, byte > 0, FormatPatch::default()).command)
+                .unwrap();
+            byte += letter.len() as u32;
+            // The picture is drawn on the way, as it is for a person who types.
+            if byte % 16 == 0 {
+                page.pixels();
+            }
+        }
+        let typed = page.pixels();
+        let saved = page.adapter.export(LocalFormat::Docx).unwrap();
+        let (adapter, fonts) = opened(&saved);
+        page.adapter = adapter;
+        page.fonts = fonts;
+        assert!(page.pixels() == typed, "rtl {rtl}");
+    }
+}
+
+#[test]
+fn a_question_about_a_place_that_is_gone_is_refused() {
+    let mut page = Page::new(&paragraph("Only", false));
+    let nowhere = Selection {
+        anchor: at(5, 0),
+        focus: at(5, 0),
+    };
+    let missing = CellAt {
+        block: 0,
+        row: 0,
+        col: 0,
+    };
+    for (cell, selection) in [(None, nowhere), (Some(missing), page.selection())] {
+        assert!(ask(
+            &mut page.adapter,
+            &page.fonts,
+            cell,
+            CaretAsk::Show(selection)
+        )
+        .is_err());
+    }
+    assert_eq!(page.at.trail, Trail::default());
 }

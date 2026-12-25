@@ -18,12 +18,12 @@ use crate::compositor::{
 };
 use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
 use maktab_protocol::web::frame::{
-    check_attachment, release_tag, Attachment, Caps, Caret, Command, CommandFamily, Envelope,
-    FrameMeta, Meta, Op, Point, Reply, Request, TextEdit, Typed, Viewport, Window,
-    MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    check_attachment, release_tag, Attachment, Caps, CaretAsk, CaretRequest, CaretView, Command,
+    CommandFamily, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit, Typed,
+    Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId, PackRef};
-use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint, MAX_PATCH_NODES};
+use maktab_protocol::web::patch::{Patch, PatchStatus, MAX_PATCH_NODES};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, RegionPx, TileKey, UnlockInput,
@@ -179,11 +179,19 @@ pub enum HostAction {
     Discard,
     /// Project a semantic patch into the DOM as text nodes.
     Patch(Patch),
-    Selection(Selection),
-    /// Where a requested caret is, with its paragraph.
-    Caret(Caret),
-    /// A caret could not be placed there. The shell leaves in-place editing.
-    CaretFailed(WebErrorCode),
+    /// Where the caret and the selection are, for the question with this number.
+    View {
+        ask: u32,
+        view: Box<CaretView>,
+    },
+    ViewFailed {
+        ask: u32,
+        code: WebErrorCode,
+    },
+    /// The payload of the message being handled is the selected text.
+    Copied {
+        ask: u32,
+    },
     /// The payload of the message being handled is the exported file.
     Exported {
         format: LocalFormat,
@@ -281,26 +289,42 @@ enum Pending {
     Edit,
     Paint(Viewport),
     Describe,
-    Hit,
-    Locate,
+    Caret {
+        ask: u32,
+        /// It shows an unfinished word, so the page is drawn again.
+        draft: bool,
+    },
+    Copy(u32),
     Export(LocalFormat),
     PdfInspect,
     PdfPageMeta(u32),
     PdfPageMetaBySlot(PageSlotId),
     PdfUnlock,
     PdfSearch,
-    PdfTile { req: PdfTileRequest, retries: u8 },
+    PdfTile {
+        req: PdfTileRequest,
+        retries: u8,
+    },
     SheetInspect,
-    SheetSync { nav_epoch: u32, nav_seq: u64 },
+    SheetSync {
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
     SheetHit(u32),
     SheetCell,
-    SheetEdge { nav_epoch: u32, nav_seq: u64 },
+    SheetEdge {
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
     SceneInspect,
     SceneSlideDetail(u64),
     SceneHit,
     SceneText(Option<SceneTarget>),
     SceneFace(FaceFamily),
-    SceneRenderSlide { slide: u64, thumbnail: bool },
+    SceneRenderSlide {
+        slide: u64,
+        thumbnail: bool,
+    },
 }
 
 struct InFlight {
@@ -428,6 +452,8 @@ pub struct WorkerSupervisor {
     tiles: VecDeque<Viewport>,
     painting: bool,
     paint_dirty: bool,
+    /// The page shows an unfinished word of an input method.
+    drafted: bool,
     pdf_tiles: VecDeque<(PdfTileRequest, u8)>,
     pdf_in_flight: usize,
     recovering: bool,
@@ -485,6 +511,7 @@ impl WorkerSupervisor {
             tiles: VecDeque::new(),
             painting: false,
             paint_dirty: false,
+            drafted: false,
             pdf_tiles: VecDeque::new(),
             pdf_in_flight: 0,
             recovering: false,
@@ -626,6 +653,7 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.drafted = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
         self.caps = None;
@@ -910,6 +938,7 @@ impl WorkerSupervisor {
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
+        self.drafted = false;
         self.pdf_tiles.clear();
         self.pdf_in_flight = 0;
         self.waiting_pack = None;
@@ -1101,16 +1130,22 @@ impl WorkerSupervisor {
         if !self.drafts.is_empty() {
             return Err(WebErrorCode::Conflict);
         }
-        let oversized = |command: &Command| match command {
-            Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
-                edit.text.len() > MAX_COMMAND_TEXT_BYTES
+        fn oversized(command: &Command) -> bool {
+            match command {
+                Command::Text(edit) | Command::Type(Typed { edit, .. }) => {
+                    edit.text.len() > MAX_COMMAND_TEXT_BYTES
+                }
+                Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
+                Command::Pdf(edit) => !edit.is_within_limits(),
+                Command::Grid(edit) => !edit.is_within_limits(),
+                Command::SceneOp(op) => !op.is_within_limits(),
+                Command::Scene(_) | Command::Doc(_) => false,
+                Command::Span(edit) => {
+                    matches!(&edit.change, SpanChange::Replace(text) if text.len() > MAX_COMMAND_TEXT_BYTES)
+                }
+                Command::Within(_, command) => oversized(command),
             }
-            Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
-            Command::Pdf(edit) => !edit.is_within_limits(),
-            Command::Grid(edit) => !edit.is_within_limits(),
-            Command::SceneOp(op) => !op.is_within_limits(),
-            Command::Scene(_) | Command::Doc(_) => false,
-        };
+        }
         if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {
             return Err(WebErrorCode::Limit);
         }
@@ -1361,28 +1396,21 @@ impl WorkerSupervisor {
         }
     }
 
-    pub fn hit(&mut self, point: Point) -> Vec<HostAction> {
+    /// Ask where the caret and the selection are, or for the selected text. The answer
+    /// carries the number `ask` and is of the revision the worker has by then.
+    pub fn caret(&mut self, request: CaretRequest, ask: u32) -> Vec<HostAction> {
         let mut out = Vec::new();
         if self.stage == Stage::Ready {
+            let pending = match request.ask {
+                CaretAsk::Copy(_) => Pending::Copy(ask),
+                CaretAsk::Compose { .. } => Pending::Caret { ask, draft: true },
+                _ => Pending::Caret { ask, draft: false },
+            };
             let _ = self.send(
                 &mut out,
-                Request::Hit(point),
+                Request::Caret(request),
                 None,
-                Some((Pending::Hit, EDIT_WATCHDOG_MS)),
-            );
-        }
-        out
-    }
-
-    /// Ask where a caret is. The answer is geometry of the current revision.
-    pub fn locate(&mut self, point: TextPoint) -> Vec<HostAction> {
-        let mut out = Vec::new();
-        if self.stage == Stage::Ready {
-            let _ = self.send(
-                &mut out,
-                Request::Locate(point),
-                None,
-                Some((Pending::Locate, EDIT_WATCHDOG_MS)),
+                Some((pending, EDIT_WATCHDOG_MS)),
             );
         }
         out
@@ -2034,14 +2062,22 @@ impl WorkerSupervisor {
                 }
             }
             (Pending::Describe, Reply::Semantics(patch)) => out.push(HostAction::Patch(patch)),
-            (Pending::Hit, Reply::Selection(selection)) => {
-                out.push(HostAction::Selection(selection));
+            (Pending::Caret { ask, draft }, Reply::View(view)) => {
+                out.push(HostAction::View { ask, view });
+                // An unfinished word came, changed or went, without an edit.
+                let shown = std::mem::replace(&mut self.drafted, draft);
+                if draft || shown {
+                    self.schedule_paint(&mut out);
+                }
             }
-            (Pending::Locate, Reply::Caret(caret)) => out.push(HostAction::Caret(caret)),
-            (Pending::Locate, Reply::Failed { code, .. }) => {
-                out.push(HostAction::CaretFailed(code));
+            (Pending::Caret { ask, .. } | Pending::Copy(ask), Reply::Failed { code, .. }) => {
+                out.push(HostAction::ViewFailed { ask, code });
+                if std::mem::take(&mut self.drafted) {
+                    self.schedule_paint(&mut out);
+                }
             }
-            (Pending::Describe | Pending::Hit, Reply::Failed { .. }) => {}
+            (Pending::Copy(ask), Reply::Bytes { .. }) => out.push(HostAction::Copied { ask }),
+            (Pending::Describe, Reply::Failed { .. }) => {}
             (Pending::Export(format), Reply::Bytes { len }) => {
                 out.push(HostAction::Exported { format, len });
             }
@@ -2285,9 +2321,13 @@ impl WorkerSupervisor {
             out.push(HostAction::Discard);
             return self.fail(out, Fault::Transfer);
         }
+        // Who types fast makes the next edit before a page is drawn. Text is shown as it
+        // was one edit ago then, and drawn again: dropped, nothing would be seen until
+        // the typing stops.
+        let typing = self.engine == WebEngine::Nosos;
         let current = self
             .viewport
-            .filter(|_| view == self.view && rev == self.rev && !self.paint_dirty);
+            .filter(|_| view == self.view && (typing || rev == self.rev && !self.paint_dirty));
         match current {
             Some(viewport) => {
                 out.push(HostAction::Draw {
@@ -2301,7 +2341,7 @@ impl WorkerSupervisor {
         if self.ledger.settle(frame.lease, current.is_some()) {
             let _ = self.send(out, Request::Release(frame.lease), None, None);
         }
-        if current.is_none() {
+        if current.is_none() || self.paint_dirty || rev != self.rev {
             self.tiles.clear();
             self.schedule_paint(out);
         } else if !self.tiles.is_empty() {

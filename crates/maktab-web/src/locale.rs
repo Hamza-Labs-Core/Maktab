@@ -290,6 +290,8 @@ pub struct LocaleStrings {
     pub rich_redo: String,
     pub rich_surface_label: String,
     pub rich_paragraph_label: String,
+    pub rich_cell_label: String,
+    pub rich_over_table: String,
     pub rich_mode_editing: String,
     pub rich_mode_reading: String,
     pub rich_too_long: String,

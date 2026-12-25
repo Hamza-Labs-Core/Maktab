@@ -1,30 +1,35 @@
-//! In-place editing of one paragraph of a Nosos document, without I/O.
+//! Editing a Nosos document on its page, without I/O.
 //!
-//! The engine owns the document. The shell edits one paragraph at a time through a
-//! native input surface placed over it: the engine says where the caret is and what
-//! the paragraph holds, the surface owns the text while the user types, and every
-//! committed change goes back as one command. This state machine decides what to ask
-//! the engine and what the surface shows. It holds no DOM handle.
+//! The engine owns the document and draws it, always. The shell keeps the paragraph the
+//! caret is in, in an input element nobody sees: it catches keys, input methods and
+//! screen readers. Plain typing in that paragraph is known here before the engine
+//! answers. Everything else, such as an arrow key, a press of the pointer or a change
+//! over several paragraphs, is the engine's to decide: what is typed meanwhile is held
+//! and done in its order afterwards. This state machine decides what to ask the engine
+//! and what the input element holds. It holds no DOM handle.
 //!
-//! Geometry belongs to one revision. A caret that arrives while edits are still on
-//! their way, or while an input method composes, describes a document the user is no
-//! longer looking at and is dropped. The logical position is kept instead and asked
-//! for again once the engine has caught up, also after a worker restart.
+//! Where things are belongs to one revision. An answer that arrives while edits are
+//! still on their way, or while an input method composes, says only where the caret was
+//! drawn. The logical position is kept and asked for again once the engine has caught
+//! up, also after a worker restart.
 
 use crate::commands::shortcut_key;
-use crate::graphemes::{GraphemeIndex, Snap};
+use crate::graphemes::{diff_edit, floor_boundary, GraphemeIndex, Snap};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use maktab_protocol::web::frame::{
-    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit, Typed, MAX_LIST_LEVEL,
+    marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
+    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_COMMAND_TEXT_BYTES,
+    MAX_LIST_LEVEL,
 };
-use maktab_protocol::web::patch::{Affinity, TextPoint};
+use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
 use maktab_protocol::web::WebErrorCode;
+use std::collections::VecDeque;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// What the shell asks of the engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Intent {
-    Locate(TextPoint),
+    Ask(CaretAsk),
     Edit(Command),
 }
 
@@ -33,17 +38,71 @@ pub enum Intent {
 pub enum Key {
     Enter,
     Backspace,
-    Up,
-    Down,
+    Delete,
     Bold,
     Italic,
     Underline,
+    /// Take away all formatting of characters.
+    Clear,
     Undo,
     Redo,
     /// Tab: one list level deeper.
     Indent,
     /// Shift+Tab: one list level up.
     Outdent,
+}
+
+/// How a press of the pointer goes with the selection there is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reach {
+    /// It starts a new one.
+    New,
+    /// It moves the end of it, with Shift.
+    Extend,
+    /// The pointer moves with its button down.
+    Drag,
+}
+
+/// Something a person did that waits for the engine.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Held {
+    Key(Key),
+    Text(String),
+    Move(Motion, bool),
+    Press(Point, Unit, Reach),
+    All,
+    /// Take away what is selected, or else the word back or on from the caret.
+    Word(bool),
+    /// The second half of it: the word is selected now, if there is one.
+    Erase(bool),
+}
+
+/// Most that is held at once. More is typed only where nobody looks at the page.
+const MAX_HELD: usize = 1024;
+
+/// Where a key press brings the caret, if it is one that moves it.
+pub fn motion_of(key: &str, command: bool, option: bool, mac: bool) -> Option<Motion> {
+    let word = if mac { option } else { command };
+    let far = command && mac;
+    Some(match key {
+        "ArrowLeft" if far => Motion::LineLeft,
+        "ArrowRight" if far => Motion::LineRight,
+        "ArrowUp" if far => Motion::Start,
+        "ArrowDown" if far => Motion::End,
+        "ArrowLeft" if word => Motion::WordLeft,
+        "ArrowRight" if word => Motion::WordRight,
+        "ArrowLeft" => Motion::Left,
+        "ArrowRight" => Motion::Right,
+        "ArrowUp" => Motion::Up,
+        "ArrowDown" => Motion::Down,
+        "PageUp" => Motion::PageUp,
+        "PageDown" => Motion::PageDown,
+        "Home" if command => Motion::Start,
+        "End" if command => Motion::End,
+        "Home" => Motion::LineStart,
+        "End" => Motion::LineEnd,
+        _ => return None,
+    })
 }
 
 /// The key a key press is for the document, if any. Shortcut letters are read
@@ -62,8 +121,7 @@ pub fn key_of(key: &str, code: &str, command: bool, shift: bool) -> Option<Key> 
     match (key, shift) {
         ("Enter", _) => Some(Key::Enter),
         ("Backspace", false) => Some(Key::Backspace),
-        ("ArrowUp", false) => Some(Key::Up),
-        ("ArrowDown", false) => Some(Key::Down),
+        ("Delete", false) => Some(Key::Delete),
         ("Tab", false) => Some(Key::Indent),
         ("Tab", true) => Some(Key::Outdent),
         _ => None,
@@ -103,6 +161,8 @@ pub enum Notice {
     TooLong,
     /// The engine refused an edit and left the document as it was.
     Rejected,
+    /// Text over a whole table is not replaced.
+    OverTable,
     /// A character format, one of [`marks`], was switched on or off.
     Format { mark: u8, on: bool },
     /// Bold, italic and underline were all taken off.
@@ -144,12 +204,18 @@ pub struct Surface {
     pub block: u32,
     pub text: String,
     pub rtl: bool,
+    /// The cell the paragraph is in.
+    pub cell: Option<CellAt>,
+    /// UTF-16 units of the number or bullet `text` starts with, which is not text.
+    pub mark: u32,
     /// Left, top, width and height of the paragraph, in document pixels.
     pub bounds: [i32; 4],
     /// Left, top, width and height of the caret, in document pixels.
     pub caret: [i32; 4],
     /// Selection start and end in UTF-16 units of `text`.
     pub select: (u32, u32),
+    /// The selection ends at its start.
+    pub backward: bool,
     /// The paragraph is not known right now, so typing waits.
     pub read_only: bool,
     /// Blocks in the document.
@@ -161,6 +227,36 @@ pub struct Surface {
 pub struct RichDocument {
     /// Last caret the engine placed. Its geometry may trail the text by one edit.
     window: Option<Caret>,
+    /// Where the selection is drawn.
+    rects: Vec<[i32; 4]>,
+    /// The cell of a table the paragraph is in. Its blocks are the cell's then.
+    cell: Option<CellAt>,
+    /// Where the selection starts, also in another paragraph. It ends at `wanted`.
+    anchor: Option<TextPoint>,
+    /// The marks all of a selection over several paragraphs has.
+    common: u8,
+    /// What the pointer took when it went down. A drag never selects less.
+    base: Option<Selection>,
+    trail: Trail,
+    /// Number of the last question to the engine, and whether its answer is out.
+    ask: u32,
+    asking: bool,
+    /// The answer says where the caret goes next.
+    moving: bool,
+    /// Tab was pressed. In the last cell the answer is that same cell.
+    tabbed: bool,
+    /// What a person did since, in order.
+    held: VecDeque<Held>,
+    /// The caret after each edit on its way.
+    typing: VecDeque<TextPoint>,
+    /// The caret is drawn beside the letter before it, as after typing.
+    beside: bool,
+    /// The page shows the unfinished word of a composition.
+    drafted: bool,
+    /// A composition began before the paragraph was known.
+    early: bool,
+    /// The last edit replaced text over several paragraphs.
+    over: bool,
     /// The paragraph as the surface holds it, with every committed edit applied.
     text: String,
     block: u32,
@@ -233,6 +329,10 @@ fn downstream(block: u32, byte: u32) -> TextPoint {
     }
 }
 
+fn bytes_of(text: &str) -> u32 {
+    u32::try_from(text.len()).unwrap_or(u32::MAX)
+}
+
 fn end_of(block: u32) -> TextPoint {
     TextPoint {
         block,
@@ -257,7 +357,53 @@ impl RichDocument {
 
     /// True while edits are on their way or the paragraph is being looked up.
     pub fn is_busy(&self) -> bool {
-        self.unacked > 0 || self.settling || self.suspended
+        self.unacked > 0 || self.settling || self.suspended || self.asking || !self.held.is_empty()
+    }
+
+    /// Number of the last question to the engine.
+    pub fn asked(&self) -> u32 {
+        self.ask
+    }
+
+    /// The number or bullet the paragraph starts with. The input element is without it.
+    pub fn mark(&self) -> &str {
+        self.text
+            .get(..self.marker_end() as usize)
+            .unwrap_or_default()
+    }
+
+    pub fn cell(&self) -> Option<CellAt> {
+        self.cell
+    }
+
+    /// The paragraph as the input element holds it, with its number or bullet.
+    pub fn held_text(&self) -> &str {
+        &self.text
+    }
+
+    /// Where the caret is drawn, in document pixels.
+    pub fn caret(&self) -> Option<[i32; 4]> {
+        self.window.as_ref().map(|window| window.caret)
+    }
+
+    /// Something is selected.
+    pub fn is_wide(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// Where the selection is drawn, in document pixels.
+    pub fn rects(&self) -> &[[i32; 4]] {
+        &self.rects
+    }
+
+    /// The selection when it goes over more than the paragraph in the input element.
+    pub fn wide(&self) -> Option<Selection> {
+        match (self.anchor, self.wanted) {
+            (Some(anchor), Some(focus)) if anchor.block != focus.block => {
+                Some(Selection { anchor, focus })
+            }
+            _ => None,
+        }
     }
 
     pub fn draft(&self) -> Option<&str> {
@@ -288,6 +434,80 @@ impl RichDocument {
     fn break_run(&mut self) {
         self.run = None;
         self.pending = None;
+    }
+
+    /// The input element has this selection now. One that nothing here made comes from
+    /// the browser, such as from a screen reader: it is the selection then.
+    fn adopt(&mut self, select: (u32, u32)) {
+        if select == self.select || self.settling {
+            return;
+        }
+        self.select = select;
+        let (start, end) = self.bytes(select.0, select.1);
+        self.wanted = Some(downstream(self.block, end));
+        self.anchor = (start != end).then(|| downstream(self.block, start));
+        self.beside = false;
+        self.trail = Trail::default();
+        self.rects.clear();
+        self.break_run();
+    }
+
+    /// Put the caret at a place in the body of the document.
+    pub fn place(&mut self, point: TextPoint) -> Step {
+        if self.is_composing() {
+            return Step::default();
+        }
+        self.wanted = Some(point);
+        self.cell = None;
+        self.anchor = None;
+        self.beside = false;
+        self.seek = 0;
+        self.join_tail = None;
+        self.break_run();
+        Step {
+            intents: self.locate(),
+            ..Step::default()
+        }
+    }
+
+    /// Focus came without a pointer. A caret that is there stays; otherwise the first
+    /// paragraph takes it.
+    pub fn enter(&mut self) -> Step {
+        if self.window.is_some() || self.wanted.is_some() || self.moving {
+            return Step::default();
+        }
+        let step = self.place(downstream(0, 0));
+        self.seek = 1;
+        step
+    }
+
+    /// The browser moved the selection of the input element.
+    pub fn selected(&mut self, select: (u32, u32)) -> Step {
+        if self.is_composing() || !self.can_edit() || self.moving || select == self.select {
+            return Step::default();
+        }
+        self.adopt(select);
+        Step {
+            intents: self.locate(),
+            ..Step::default()
+        }
+    }
+
+    /// Where the selection starts and ends in the text.
+    fn ends(&self) -> ((u32, u32), (u32, u32)) {
+        if let Some(wide) = self.wide() {
+            let (a, b) = (wide.anchor, wide.focus);
+            let (a, b) = ((a.block, a.byte), (b.block, b.byte));
+            return (a.min(b), a.max(b));
+        }
+        let (start, end) = self.bytes(self.select.0, self.select.1);
+        ((self.block, start), (self.block, end))
+    }
+
+    /// Whether the input element can take text by itself: it has all that is selected,
+    /// and nothing waits before it.
+    pub fn takes_text(&self) -> bool {
+        self.can_edit() && !self.moving && self.held.is_empty() && self.wide().is_none()
     }
 
     /// Bytes of the list marker the reader drew at the start of the paragraph.
@@ -326,6 +546,9 @@ impl RichDocument {
 
     /// The marks of the selection, in UTF-16 units: what the toolbar shows as pressed.
     pub fn marks(&self, select: (u32, u32)) -> u8 {
+        if select == self.select && self.wide().is_some() {
+            return self.common;
+        }
         let (start, end) = self.bytes(select.0, select.1);
         let shown = self.marks_in(start, end);
         match self.pending {
@@ -497,63 +720,253 @@ impl RichDocument {
             block: self.block,
             text: self.text.clone(),
             rtl: window.rtl,
+            cell: self.cell,
+            mark: GraphemeIndex::new(&self.text)
+                .snap_utf8(self.marker_end(), Snap::Forward)
+                .utf16,
             bounds: window.bounds,
             caret: window.caret,
             select: self.select,
+            backward: match (self.anchor, self.wanted) {
+                (Some(anchor), Some(focus)) => {
+                    (anchor.block, anchor.byte) > (focus.block, focus.byte)
+                }
+                _ => false,
+            },
             read_only: self.settling || self.suspended,
             blocks: self.blocks,
         })
     }
 
-    fn locate(&self) -> Vec<Intent> {
+    fn locate(&mut self) -> Vec<Intent> {
         // While edits are on their way the answer would describe an older document.
         // The acknowledgement asks again.
         match self.wanted {
             Some(point) if self.unacked == 0 && !self.suspended && !self.is_composing() => {
-                vec![Intent::Locate(point)]
+                self.show(point)
             }
             _ => Vec::new(),
         }
     }
 
-    /// The surface took focus with no paragraph yet: go to the first one.
-    pub fn enter(&mut self) -> Step {
-        if self.window.is_some() || self.wanted.is_some() {
+    fn put(&mut self, ask: CaretAsk) -> Vec<Intent> {
+        self.ask = self.ask.wrapping_add(1);
+        self.asking = true;
+        vec![Intent::Ask(ask)]
+    }
+
+    /// Ask where a caret is, with what is selected.
+    fn show(&mut self, mut focus: TextPoint) -> Vec<Intent> {
+        if self.beside {
+            focus.affinity = Affinity::Upstream;
+        }
+        self.put(CaretAsk::Show(Selection {
+            anchor: self.anchor.unwrap_or(focus),
+            focus,
+        }))
+    }
+
+    /// Ask again where everything is, such as when other lines come into view.
+    pub fn look(&mut self) -> Step {
+        if self.window.is_none() || self.moving || self.settling {
             return Step::default();
         }
-        // Before the worker is ready this is only remembered, and asked on resume.
-        self.wanted = Some(downstream(0, 0));
-        self.seek = 1;
         Step {
             intents: self.locate(),
             ..Step::default()
         }
     }
 
-    /// Put the caret at a logical position, such as the one under a pointer.
-    pub fn place(&mut self, point: TextPoint) -> Step {
+    /// Nothing the engine has to say first is out.
+    fn quiet(&self) -> bool {
+        !self.settling
+            && !self.suspended
+            && !self.moving
+            && !self.is_composing()
+            && (self.window.is_some() || self.wanted.is_none())
+    }
+
+    /// Do it now, or after what the engine is asked.
+    fn take(&mut self, what: Held) -> Step {
         if self.is_composing() {
             return Step::default();
         }
-        self.wanted = Some(point);
-        self.seek = 0;
-        self.join_tail = None;
+        if let (Held::Press(.., Reach::Drag), Some(Held::Press(.., Reach::Drag))) =
+            (&what, self.held.back())
+        {
+            // Only the last place of the pointer counts.
+            self.held.pop_back();
+        }
+        if self.held.len() < MAX_HELD {
+            self.held.push_back(what);
+        }
+        self.replay(Step::handled())
+    }
+
+    /// Do what was held, until something needs an answer again.
+    fn replay(&mut self, mut step: Step) -> Step {
+        while self.quiet() {
+            let waits = matches!(
+                self.held.front(),
+                Some(Held::Move(..) | Held::Press(..) | Held::All | Held::Word(_))
+            );
+            if waits && self.unacked > 0 {
+                break;
+            }
+            let Some(what) = self.held.pop_front() else {
+                break;
+            };
+            let next = self.act(what);
+            step.intents.extend(next.intents);
+            step.render |= next.render;
+            step.notice = next.notice.or(step.notice);
+        }
+        step
+    }
+
+    fn act(&mut self, what: Held) -> Step {
+        if self.window.is_none() && !matches!(what, Held::Press(..) | Held::All) {
+            return Step::default();
+        }
+        let selection = self.wanted.map(|focus| Selection {
+            anchor: self.anchor.unwrap_or(focus),
+            focus,
+        });
+        let ask = match what {
+            Held::Key(key) => return self.do_key(key),
+            Held::Text(text) => return self.insert(&text),
+            Held::Word(back) if self.ends().0 == self.ends().1 => {
+                self.held.push_front(Held::Erase(back));
+                let motion = if back {
+                    Motion::WordBack
+                } else {
+                    Motion::WordOn
+                };
+                return self.act(Held::Move(motion, true));
+            }
+            Held::Word(back) | Held::Erase(back) => {
+                let (from, to) = self.ends();
+                return if from == to {
+                    self.do_key(if back { Key::Backspace } else { Key::Delete })
+                } else {
+                    self.insert("")
+                };
+            }
+            Held::Move(motion, extend) => {
+                self.tabbed = motion == Motion::NextCell;
+                selection.map(|selection| CaretAsk::Move {
+                    selection,
+                    motion,
+                    extend,
+                    trail: self.trail,
+                    // The shell knows the height of the view.
+                    page: 0,
+                })
+            }
+            Held::Press(point, unit, reach) => {
+                self.trail = Trail::default();
+                self.base = match reach {
+                    Reach::New => None,
+                    Reach::Drag => self.base,
+                    Reach::Extend => selection.map(|selection| Selection {
+                        focus: selection.anchor,
+                        ..selection
+                    }),
+                };
+                (reach != Reach::Drag || self.base.is_some()).then_some(CaretAsk::Hit {
+                    point,
+                    unit,
+                    base: self.base,
+                })
+            }
+            Held::All => Some(CaretAsk::All),
+        };
+        let Some(ask) = ask else {
+            return Step::default();
+        };
         self.break_run();
+        self.moving = true;
+        self.join_tail = None;
+        self.seek = 0;
         Step {
-            intents: self.locate(),
-            ..Step::default()
+            intents: self.put(ask),
+            ..Step::handled()
         }
     }
 
-    /// The engine placed a caret.
-    pub fn located(&mut self, caret: Caret) -> Step {
-        if self.is_composing() || self.unacked > 0 || self.suspended {
-            // Stale geometry. The composing surface is never replaced.
+    /// Move the caret, or the end of the selection.
+    pub fn go(&mut self, motion: Motion, extend: bool, select: (u32, u32)) -> Step {
+        self.adopt(select);
+        self.take(Held::Move(motion, extend))
+    }
+
+    /// The pointer went down on the page or moved with its button down.
+    pub fn press(&mut self, point: Point, unit: Unit, reach: Reach, select: (u32, u32)) -> Step {
+        self.adopt(select);
+        self.take(Held::Press(point, unit, reach))
+    }
+
+    pub fn select_all(&mut self, select: (u32, u32)) -> Step {
+        self.adopt(select);
+        self.take(Held::All)
+    }
+
+    /// Text that did not come through the input element, such as from the clipboard.
+    pub fn text(&mut self, text: &str, select: (u32, u32)) -> Step {
+        self.adopt(select);
+        self.take(Held::Text(text.to_owned()))
+    }
+
+    /// Take away what is selected, or else a word.
+    pub fn erase(&mut self, back: bool, select: (u32, u32)) -> Step {
+        self.adopt(select);
+        self.take(Held::Word(back))
+    }
+
+    /// The engine says where the caret and the selection are.
+    pub fn viewed(&mut self, ask: u32, view: CaretView) -> Step {
+        self.asking &= ask != self.ask;
+        let stale = ask != self.ask || self.unacked > 0;
+        if self.is_composing() || stale || self.suspended {
+            // The text went on since. It still says where the caret is drawn, unless that
+            // is in another paragraph. A composing surface is never replaced.
+            let here = view.cell == self.cell && view.caret.point.block == self.block;
+            if !stale && std::mem::take(&mut self.moving) {
+                // What is composed goes where the caret was on its way to.
+                self.tabbed = false;
+                self.cell = view.cell;
+                self.wanted = Some(view.caret.point);
+                self.anchor = (view.anchor != view.caret.point).then_some(view.anchor);
+                self.settling = true;
+                return Step::default();
+            }
+            if let (Some(window), true) = (self.window.as_mut(), here && !self.settling) {
+                window.caret = view.caret.caret;
+                window.bounds = view.caret.bounds;
+                self.rects = view.rects;
+            }
             return Step::default();
         }
+        let CaretView {
+            cell,
+            caret,
+            anchor,
+            trail,
+            marks,
+            rects,
+        } = view;
+        let moved = std::mem::take(&mut self.moving);
+        if let (true, Some(at)) = (std::mem::take(&mut self.tabbed) && cell == self.cell, cell) {
+            // Tab in the last cell adds a row, and goes to it.
+            self.settling = true;
+            self.held.push_front(Held::Move(Motion::NextCell, false));
+            return Step {
+                intents: self.send(vec![Command::Doc(DocEdit::AddRow { block: at.block })]),
+                ..Step::handled()
+            };
+        }
         if let Some(tail) = self.join_tail.take() {
-            let length = u32::try_from(caret.text.len()).unwrap_or(u32::MAX);
-            let target = length.saturating_sub(tail);
+            let target = bytes_of(&caret.text).saturating_sub(tail);
             if target != caret.point.byte {
                 self.wanted = Some(downstream(caret.point.block, target));
                 return Step {
@@ -562,34 +975,78 @@ impl RichDocument {
                 };
             }
         }
-        if self.window.is_none() || self.block != caret.point.block || self.text != caret.text {
+        let point = caret.point;
+        let same = cell == self.cell && self.block == point.block;
+        if self.window.is_none() || !same || self.text != caret.text {
             self.epoch = self.epoch.wrapping_add(1);
         }
-        let index = GraphemeIndex::new(&caret.text);
-        let at = index.snap_utf8(caret.point.byte, Snap::Back).utf16;
-        if self.block != caret.point.block {
+        if !same {
             self.break_run();
         }
         self.text.clone_from(&caret.text);
-        self.block = caret.point.block;
+        self.cell = cell;
+        self.block = point.block;
         self.blocks = caret.blocks;
         self.runs.clone_from(&caret.runs);
         self.list = caret.list;
-        self.select = (at, at);
-        self.wanted = Some(caret.point);
-        self.stable = Some(caret.point);
+        let index = GraphemeIndex::new(&caret.text);
+        let unit = |byte| index.snap_utf8(byte, Snap::Back).utf16;
+        let at = unit(point.byte);
+        // Of a selection that goes on in other paragraphs, the part in this one.
+        let from = match anchor.block.cmp(&point.block) {
+            std::cmp::Ordering::Less => unit(self.marker_end()),
+            std::cmp::Ordering::Equal => unit(anchor.byte),
+            std::cmp::Ordering::Greater => unit(u32::MAX),
+        };
+        self.select = (at.min(from), at.max(from));
+        self.anchor = ((anchor.block, anchor.byte) != (point.block, point.byte)).then_some(anchor);
+        self.common = marks;
+        self.rects = rects;
+        if moved {
+            self.trail = trail;
+            self.beside = false;
+            self.base = self.base.or(Some(Selection {
+                anchor,
+                focus: point,
+            }));
+        }
+        self.wanted = Some(point);
+        self.stable = Some(point);
         self.settling = false;
+        self.over = false;
         self.seek = 0;
         self.window = Some(caret);
-        Step::render()
+        self.replay(Step::render())
+    }
+
+    /// The engine has no answer to a question.
+    pub fn failed(&mut self, ask: u32, code: WebErrorCode) -> Step {
+        if ask != self.ask {
+            return Step::default();
+        }
+        self.asking = false;
+        if std::mem::take(&mut self.moving) {
+            // Nowhere to go: the caret stays.
+            self.tabbed = false;
+            return self.replay(Step {
+                notice: (code == WebErrorCode::Limit).then_some(Notice::TooLong),
+                ..Step::render()
+            });
+        }
+        self.locate_failed(code)
     }
 
     /// The engine could not place a caret at the wanted position.
-    pub fn locate_failed(&mut self, code: WebErrorCode) -> Step {
+    fn locate_failed(&mut self, code: WebErrorCode) -> Step {
         if self.is_composing() || self.suspended {
             return Step::default();
         }
         self.join_tail = None;
+        self.anchor = None;
+        if let Some(cell) = self.cell.take() {
+            // The cell went away. Look around the place its table had.
+            self.wanted = Some(downstream(cell.block.saturating_add(1), 0));
+        }
         if self.seek == 0 && self.settling {
             // The paragraph went away under the caret. Look for the nearest one before it.
             self.seek = -1;
@@ -624,11 +1081,10 @@ impl RichDocument {
             self.stable = None;
             self.wanted = None;
         }
-        Step {
-            render: true,
+        self.replay(Step {
             notice: (code == WebErrorCode::Limit).then_some(Notice::TooLong),
-            ..Step::default()
-        }
+            ..Step::render()
+        })
     }
 
     fn bytes(&self, start: u32, end: u32) -> (u32, u32) {
@@ -649,8 +1105,17 @@ impl RichDocument {
     }
 
     fn settle(&mut self, outcome: Outcome, value: &str, select: (u32, u32)) -> Step {
+        let drafted = std::mem::take(&mut self.drafted);
+        let early = std::mem::take(&mut self.early) && !self.suspended;
         match outcome {
+            // Nothing came of the word the page shows: it is drawn without it.
+            Outcome::Ignore if drafted || early => Step {
+                intents: self.locate(),
+                ..Step::default()
+            },
             Outcome::Ignore => Step::default(),
+            Outcome::Commit { edit, .. } if early => self.later(edit.text),
+            Outcome::Conflict { draft, .. } if early => self.later(draft),
             Outcome::Commit { edit, .. } => {
                 if !self.can_edit() {
                     // A composition ended with nowhere to go. Its text is kept.
@@ -665,30 +1130,11 @@ impl RichDocument {
                         ..Step::default()
                     };
                 }
-                let inserted = u32::try_from(edit.text.len()).unwrap_or(u32::MAX);
-                self.shift_marks(edit.start, edit.end, inserted);
-                value.clone_into(&mut self.text);
-                self.select = select;
-                let (_, byte) = self.bytes(select.1, select.1);
-                self.wanted = Some(downstream(self.block, byte));
-                self.epoch = self.epoch.wrapping_add(1);
-                self.unacked = self.unacked.saturating_add(1);
-                // The engine turns a line ending into a new paragraph, so what this
-                // one holds afterwards is read back from it.
-                let breaks = edit.text.contains(['\n', '\r']);
-                self.settling |= breaks;
-                if breaks {
-                    self.break_run();
+                if self.wide().is_some() {
+                    let (.., text) = self.composed(value).unwrap_or((0, 0, edit.text));
+                    return self.insert(&text);
                 }
-                let command = self.typed(TextEdit {
-                    block: self.block,
-                    ..edit
-                });
-                Step {
-                    intents: vec![Intent::Edit(command)],
-                    render: breaks,
-                    ..Step::default()
-                }
+                self.commit(edit, value, select)
             }
             Outcome::Conflict { draft, .. } => {
                 // The draft stays outside the engine until the user decides.
@@ -703,7 +1149,170 @@ impl RichDocument {
         }
     }
 
+    /// A word composed before the paragraph was known goes in once it is.
+    fn later(&mut self, text: String) -> Step {
+        self.held.push_back(Held::Text(text));
+        let intents = self.locate();
+        self.replay(Step {
+            intents,
+            ..Step::render()
+        })
+    }
+
+    /// What an input method has put in place of the selection: where, and the text.
+    fn composed(&self, value: &str) -> Option<(u32, u32, String)> {
+        let (start, end) = self.bytes(self.select.0, self.select.1);
+        let (before, after) = (
+            self.text.get(..start as usize)?,
+            self.text.get(end as usize..)?,
+        );
+        let text = value.strip_prefix(before)?.strip_suffix(after)?;
+        Some((start, end, text.to_owned()))
+    }
+
+    /// Show the unfinished word of the input method on the page. `caret` is where the
+    /// caret of the input element is.
+    pub fn compose(&mut self, value: &str, caret: u32) -> Step {
+        if !self.is_composing() || !self.can_edit() || self.moving || self.unacked > 0 {
+            return Step::default();
+        }
+        // An input method may also take back a word that is already there.
+        let Some((start, end, text)) = self.composed(value).or_else(|| {
+            let edit = diff_edit(&self.text, value, 0)?;
+            Some((edit.start, edit.end, edit.text))
+        }) else {
+            return Step::default();
+        };
+        let caret = GraphemeIndex::new(value)
+            .snap_utf16(caret, Snap::Back)
+            .utf8
+            .saturating_sub(start)
+            .min(bytes_of(&text));
+        self.drafted = true;
+        let selection = self.wide().unwrap_or(Selection {
+            anchor: downstream(self.block, start),
+            focus: downstream(self.block, end),
+        });
+        Step {
+            intents: self.put(CaretAsk::Compose {
+                selection,
+                text,
+                caret,
+            }),
+            ..Step::default()
+        }
+    }
+
+    /// Send an edit of this paragraph that makes it `value`.
+    fn commit(&mut self, edit: TextEdit, value: &str, select: (u32, u32)) -> Step {
+        self.shift_marks(edit.start, edit.end, bytes_of(&edit.text));
+        value.clone_into(&mut self.text);
+        self.select = select;
+        let (_, byte) = self.bytes(select.1, select.1);
+        self.epoch = self.epoch.wrapping_add(1);
+        // The engine turns a line ending into a new paragraph, so what this
+        // one holds afterwards is read back from it.
+        let breaks = edit.text.contains(['\n', '\r']);
+        self.settling |= breaks;
+        if breaks {
+            self.break_run();
+        }
+        let command = self.typed(TextEdit {
+            block: self.block,
+            ..edit
+        });
+        self.stand(downstream(self.block, byte));
+        Step {
+            intents: self.send(vec![command]),
+            render: breaks,
+            ..Step::default()
+        }
+    }
+
+    /// The caret is there after an edit, and nothing is selected.
+    fn stand(&mut self, point: TextPoint) {
+        self.wanted = Some(point);
+        self.typing.push_back(point);
+        self.anchor = None;
+        self.rects.clear();
+        self.trail = Trail::default();
+        self.beside = point.byte > 0;
+    }
+
+    /// Put text in place of the selection, as one undo step.
+    fn insert(&mut self, text: &str) -> Step {
+        // A paragraph holds no other controls than these.
+        let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
+        text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+        let (from, to) = self.ends();
+        if from == to && text.is_empty() {
+            return Step::handled();
+        }
+        if from.0 == to.0 && !text.contains('\n') {
+            let edit = TextEdit {
+                block: self.block,
+                start: from.1,
+                end: to.1,
+                text,
+            };
+            let mut value = self.text.clone();
+            value.replace_range(edit.start as usize..edit.end as usize, &edit.text);
+            let byte = edit.start.saturating_add(bytes_of(&edit.text));
+            let at = GraphemeIndex::new(&value)
+                .snap_utf8(byte, Snap::Forward)
+                .utf16;
+            return Step {
+                handled: true,
+                render: true,
+                ..self.commit(edit, &value, (at, at))
+            };
+        }
+        // Over several paragraphs only the engine knows what is there afterwards. What is
+        // behind the caret is, counted from the end, where it was: the number or bullet a
+        // new paragraph starts with is not known here.
+        let tail = (to.0 == self.block).then(|| bytes_of(&self.text).saturating_sub(to.1));
+        let mut commands = Vec::new();
+        let (mut at, mut end, mut rest) = (from, to, text.as_str());
+        loop {
+            let mut cut = rest.len().min(MAX_COMMAND_TEXT_BYTES);
+            if cut < rest.len() {
+                cut = floor_boundary(rest, cut);
+            }
+            let (part, next) = rest.split_at(cut);
+            commands.push(Command::Span(SpanEdit {
+                from: at,
+                to: end,
+                change: SpanChange::Replace(part.to_owned()),
+            }));
+            at = match part.rsplit_once('\n') {
+                Some((lines, last)) => {
+                    let lines = lines.matches('\n').count() + 1;
+                    (at.0.saturating_add(lines as u32), bytes_of(last))
+                }
+                None => (at.0, at.1.saturating_add(bytes_of(part))),
+            };
+            end = at;
+            rest = next;
+            if rest.is_empty() || cut == 0 {
+                break;
+            }
+        }
+        self.over = from.0 != to.0;
+        self.break_run();
+        self.settling = true;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.stand(downstream(at.0, at.1));
+        self.join_tail = tail.filter(|_| at.0 != from.0);
+        self.beside &= !text.ends_with('\n');
+        Step {
+            intents: self.send(commands),
+            render: true,
+            ..Step::handled()
+        }
+    }
+
     pub fn composition_start(&mut self) {
+        self.early = !self.quiet() && !self.suspended;
         self.reconciler.start(&self.text, self.epoch);
     }
 
@@ -714,6 +1323,14 @@ impl RichDocument {
             return Step::render();
         }
         let outcome = self.reconciler.input(value, &self.text);
+        if let (Outcome::Commit { edit, .. }, false) = (&outcome, self.takes_text()) {
+            if self.wide().is_none() {
+                // It takes its turn after what the engine is asked.
+                let mut step = self.take(Held::Text(edit.text.clone()));
+                step.render = true;
+                return step;
+            }
+        }
         self.settle(outcome, value, select)
     }
 
@@ -733,29 +1350,54 @@ impl RichDocument {
     }
 
     fn send(&mut self, commands: Vec<Command>) -> Vec<Intent> {
+        let cell = self.cell;
         self.unacked = self
             .unacked
             .saturating_add(u32::try_from(commands.len()).unwrap_or(u32::MAX));
-        commands.into_iter().map(Intent::Edit).collect()
+        let command = |command: Command| match cell {
+            Some(cell) if command.fits_in_cell() => Command::Within(cell, Box::new(command)),
+            _ => command,
+        };
+        commands
+            .into_iter()
+            .map(|c| Intent::Edit(command(c)))
+            .collect()
     }
 
-    /// Format the selected range. A collapsed selection has nothing to format.
-    pub fn format(&mut self, patch: FormatPatch, select: (u32, u32)) -> Step {
-        if self.is_composing() || !self.can_edit() || patch.is_empty() {
-            return Step::default();
+    /// Take away all formatting of characters, as the desktop app does: without a
+    /// selection that of the whole paragraph.
+    fn clear(&mut self) -> Step {
+        let (from, to) = self.ends();
+        self.break_run();
+        self.common = 0;
+        let part = if from == to {
+            (0, bytes_of(&self.text))
+        } else {
+            self.bytes(self.select.0, self.select.1)
+        };
+        let plain = Some(false);
+        self.paint(
+            part.0,
+            part.1,
+            FormatPatch {
+                bold: plain,
+                italic: plain,
+                underline: plain,
+            },
+        );
+        // A whole paragraph also leaves its list, so it is read again.
+        self.settling = true;
+        self.epoch = self.epoch.wrapping_add(1);
+        Step {
+            intents: self.send(vec![Command::Span(SpanEdit {
+                from,
+                to,
+                change: SpanChange::Clear,
+            })]),
+            render: true,
+            notice: Some(Notice::Cleared),
+            ..Step::handled()
         }
-        let (start, end) = self.bytes(select.0, select.1);
-        if start == end {
-            return Step::handled();
-        }
-        let cleared = patch.bold == Some(false)
-            && patch.italic == Some(false)
-            && patch.underline == Some(false);
-        let mut step = self.format_bytes(start, end, patch, select);
-        if cleared {
-            step.notice = Some(Notice::Cleared);
-        }
-        step
     }
 
     fn format_bytes(
@@ -791,6 +1433,23 @@ impl RichDocument {
         }
         if ![marks::BOLD, marks::ITALIC, marks::UNDERLINE].contains(&mark) {
             return Step::default();
+        }
+        if self.wide().is_some() {
+            let on = self.common & mark == 0;
+            let patch = with_mark(FormatPatch::default(), mark, Some(on));
+            self.common = overlay(self.common, patch);
+            let ((start, end), (from, to)) = (self.bytes(select.0, select.1), self.ends());
+            self.paint(start, end, patch);
+            self.break_run();
+            return Step {
+                intents: self.send(vec![Command::Span(SpanEdit {
+                    from,
+                    to,
+                    change: SpanChange::Format(patch),
+                })]),
+                notice: Some(Notice::Format { mark, on }),
+                ..Step::handled()
+            };
         }
         let (start, end) = self.bytes(select.0, select.1);
         let word = if start == end {
@@ -857,6 +1516,8 @@ impl RichDocument {
     }
 
     fn history(&mut self, edit: DocEdit) -> Step {
+        self.anchor = None;
+        self.rects.clear();
         // The whole document may change, so the paragraph is looked up again.
         self.settling = true;
         self.break_run();
@@ -890,22 +1551,40 @@ impl RichDocument {
         if self.is_composing() || self.window.is_none() {
             return Step::default();
         }
+        self.adopt(select);
+        if let (Key::Indent | Key::Outdent, Some(_)) = (key, self.cell) {
+            let motion = if key == Key::Indent {
+                Motion::NextCell
+            } else {
+                Motion::PreviousCell
+            };
+            return self.take(Held::Move(motion, false));
+        }
         // Outside a list, Tab is the page's: it moves focus, even while settling.
         if matches!(key, Key::Indent | Key::Outdent) && self.list.is_none() {
             return Step::default();
         }
-        if !self.can_edit() {
-            return Step::handled();
+        if !self.held.is_empty() || !self.quiet() {
+            return self.take(Held::Key(key));
         }
+        self.do_key(key)
+    }
+
+    fn do_key(&mut self, key: Key) -> Step {
+        let select = self.select;
         let (start, end) = self.bytes(select.0, select.1);
-        let collapsed = start == end;
-        let length = u32::try_from(self.text.len()).unwrap_or(u32::MAX);
+        let wide = self.wide().is_some();
+        let collapsed = start == end && !wide;
+        let length = bytes_of(&self.text);
         let step = match key {
             Key::Bold => self.toggle(marks::BOLD, select),
             Key::Italic => self.toggle(marks::ITALIC, select),
             Key::Underline => self.toggle(marks::UNDERLINE, select),
             Key::Undo => self.undo(),
             Key::Redo => self.redo(),
+            Key::Clear => self.clear(),
+            Key::Enter if !collapsed => self.insert("\n"),
+            Key::Backspace | Key::Delete if wide => self.insert(""),
             // Enter in an empty list item, or Backspace at the start of one, ends the
             // list there instead, as in Word.
             Key::Enter if collapsed && self.list.is_some() && length == self.marker_end() => {
@@ -927,21 +1606,6 @@ impl RichDocument {
             },
             Key::Enter => {
                 let block = self.block;
-                let mut commands = Vec::new();
-                if !collapsed {
-                    commands.push(Command::Text(TextEdit {
-                        block,
-                        start,
-                        end,
-                        text: String::new(),
-                    }));
-                    self.text.replace_range(start as usize..end as usize, "");
-                    self.shift_marks(start, end, 0);
-                }
-                commands.push(Command::Doc(DocEdit::Split {
-                    block,
-                    offset: start,
-                }));
                 if self.list.is_some() {
                     // In a list the new paragraph is the next item: the engine gives
                     // it a marker and numbers the list again, so it is read back,
@@ -953,7 +1617,6 @@ impl RichDocument {
                     self.join_tail = Some(rest);
                     self.block = block.saturating_add(1);
                     self.blocks = self.blocks.saturating_add(1);
-                    self.wanted = Some(downstream(self.block, 0));
                 } else {
                     // The rest of the paragraph is the new one, and the caret leads it.
                     self.text.drain(..start as usize);
@@ -961,10 +1624,13 @@ impl RichDocument {
                     self.block = block.saturating_add(1);
                     self.blocks = self.blocks.saturating_add(1);
                     self.select = (0, 0);
-                    self.wanted = Some(downstream(self.block, 0));
                 }
+                self.stand(downstream(self.block, 0));
                 self.epoch = self.epoch.wrapping_add(1);
-                let intents = self.send(commands);
+                let intents = self.send(vec![Command::Doc(DocEdit::Split {
+                    block,
+                    offset: start,
+                })]);
                 Step {
                     intents,
                     handled: true,
@@ -988,26 +1654,23 @@ impl RichDocument {
                     ..Step::default()
                 }
             }
-            Key::Up if collapsed && start == 0 && self.block > 0 => {
-                self.seek = -1;
-                self.wanted = Some(end_of(self.block - 1));
+            Key::Delete if collapsed && start == length => {
+                if self.block.saturating_add(1) >= self.blocks {
+                    return Step::handled();
+                }
+                // What the paragraph after it holds is not known here.
+                self.settling = true;
+                self.wanted = Some(downstream(self.block, length));
+                self.epoch = self.epoch.wrapping_add(1);
                 Step {
-                    intents: self.locate(),
-                    handled: true,
-                    ..Step::default()
+                    intents: self.send(vec![Command::Doc(DocEdit::MergePrevious {
+                        block: self.block + 1,
+                    })]),
+                    render: true,
+                    ..Step::handled()
                 }
             }
-            Key::Down if collapsed && start == length => {
-                // Past the last paragraph the engine says so, and the caret stays.
-                self.seek = 1;
-                self.wanted = Some(downstream(self.block.saturating_add(1), 0));
-                Step {
-                    intents: self.locate(),
-                    handled: true,
-                    ..Step::default()
-                }
-            }
-            Key::Backspace | Key::Up | Key::Down => Step::default(),
+            Key::Backspace | Key::Delete => Step::default(),
         };
         if step.handled {
             // Anything a key does ends the typing run. Formatting switched for the
@@ -1024,10 +1687,24 @@ impl RichDocument {
     /// The engine acknowledged edits. Once none is left the caret is looked up again,
     /// because every edit moves the lines under it.
     pub fn advanced(&mut self, idle: bool) -> Step {
+        self.typing.pop_front();
         if !idle {
-            return Step::default();
+            // The next edit is with the engine already: the caret goes with it.
+            let next = self.typing.front().copied();
+            let follows = !self.settling && !self.suspended && !self.is_composing();
+            return Step {
+                intents: match next.filter(|next| follows && next.block == self.block) {
+                    Some(next) => self.show(next),
+                    None => Vec::new(),
+                },
+                ..Step::default()
+            };
         }
         self.unacked = 0;
+        self.typing.clear();
+        if self.quiet() && !self.held.is_empty() {
+            return self.replay(Step::default());
+        }
         Step {
             intents: self.locate(),
             ..Step::default()
@@ -1037,20 +1714,38 @@ impl RichDocument {
     /// The engine refused an edit. The document is as it was before it, so what the
     /// surface assumed is thrown away and read again.
     pub fn rejected(&mut self, code: WebErrorCode) -> Step {
-        self.unacked = 0;
-        self.break_run();
-        self.join_tail = None;
-        self.seek = 0;
-        self.epoch = self.epoch.wrapping_add(1);
+        self.void();
+        // A row that is not added is not gone to.
+        self.held
+            .retain(|what| *what != Held::Move(Motion::NextCell, false));
+        let over = std::mem::take(&mut self.over) && code == WebErrorCode::Unsupported;
         self.settling = self.window.is_some();
         self.wanted = self.stable.or(self.wanted);
         Step {
             intents: self.locate(),
             render: true,
             // Nothing left to undo or redo is not worth a message.
-            notice: (code != WebErrorCode::Conflict).then_some(Notice::Rejected),
+            notice: match code {
+                WebErrorCode::Conflict => None,
+                _ if over => Some(Notice::OverTable),
+                _ => Some(Notice::Rejected),
+            },
             ..Step::default()
         }
+    }
+
+    /// What was on its way counts no more.
+    fn void(&mut self) {
+        self.unacked = 0;
+        self.typing.clear();
+        self.break_run();
+        self.join_tail = None;
+        self.seek = 0;
+        self.anchor = None;
+        self.rects.clear();
+        self.moving = false;
+        self.tabbed = false;
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     /// The worker stopped and is being restarted. Geometry is void. A composition in
@@ -1060,11 +1755,9 @@ impl RichDocument {
             return Step::default();
         }
         self.suspended = true;
-        self.unacked = 0;
-        self.break_run();
-        self.join_tail = None;
-        self.seek = 0;
-        self.epoch = self.epoch.wrapping_add(1);
+        self.void();
+        self.asking = false;
+        self.drafted = false;
         Step::render()
     }
 
@@ -1076,11 +1769,11 @@ impl RichDocument {
         }
         self.suspended = false;
         self.settling = self.window.is_some();
-        Step {
-            intents: self.locate(),
-            render: true,
-            ..Step::default()
-        }
+        let intents = self.locate();
+        self.replay(Step {
+            intents,
+            ..Step::render()
+        })
     }
 
     /// Drop the kept draft without applying it.
@@ -1108,7 +1801,7 @@ impl RichDocument {
             .snap_utf8(byte, Snap::Forward)
             .utf16;
         self.select = (at, at);
-        self.wanted = Some(downstream(self.block, byte));
+        self.stand(downstream(self.block, byte));
         self.epoch = self.epoch.wrapping_add(1);
         let intents = self.send(vec![Command::Text(TextEdit {
             block: self.block,

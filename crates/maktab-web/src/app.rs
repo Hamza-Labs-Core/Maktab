@@ -33,7 +33,7 @@ use crate::locale::{
 use crate::nosos::document::Notice;
 use crate::nosos::semantics::{self, Mode};
 use crate::nosos::toolbar::RichToolbar;
-use crate::nosos::{canvas_point, DraftReview, RichEditor, RichOverlay};
+use crate::nosos::{DraftReview, RichEditor, RichOverlay};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
 use crate::rosoom::outline::nudge_node;
@@ -338,14 +338,17 @@ pub fn AppShell() -> impl IntoView {
     let engine_view = RwSignal::new(EngineView::default());
     let engine_host = StoredValue::new_local(EngineHost::new(move |view| engine_view.set(view)));
     let engine_session = StoredValue::new_local(None::<[u8; 16]>);
-    // A document the engine edits in place: one paragraph at a time, under a native
-    // textarea. The engine writes the file, so each acknowledged edit is followed by
-    // an export that the session keeps for saving.
+    // A document the engine edits on its page. The engine writes the file, so edits are
+    // followed by an export that the session keeps for saving.
     let rich = RichEditor::new(engine_host);
     // A composition that ended on text the user was not looking at. It is kept here
     // until the user decides what to do with it.
     let ime_draft = RwSignal::new(None::<String>);
     let export_pending = StoredValue::new_local(None::<u32>);
+    // The export that waits for a pause in the typing, and since when edits wait for it.
+    let export_timer = StoredValue::new_local(None::<(TimeoutHandle, f64)>);
+    // Saving was asked for while the last edits were on their way into the file.
+    let save_wanted = RwSignal::new(false);
     let export_tick = RwSignal::new(0u32);
     let engine_saved = RwSignal::new(true);
     let worker_content_changed = move |dirty: bool| {
@@ -2185,6 +2188,7 @@ pub fn AppShell() -> impl IntoView {
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
+                    save_wanted.set(false);
                     let rtl = st.locale == Locale::Ar;
                     let document = if source.original_bytes.is_empty() {
                         if source.format == LocalFormat::Docx {
@@ -2231,6 +2235,7 @@ pub fn AppShell() -> impl IntoView {
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
+                    save_wanted.set(false);
                     pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
@@ -2290,6 +2295,8 @@ pub fn AppShell() -> impl IntoView {
         ExcelCopy,
         Original,
         Session,
+        /// The engine is still writing the last edits into the file.
+        Settling,
         Scene(LocalFormat),
         Sheet(LocalFormat),
         Pdf,
@@ -2308,7 +2315,7 @@ pub fn AppShell() -> impl IntoView {
         let view = engine_view.get();
         let ctx = sup.command_context(is_composing.get());
         if busy.get()
-            || (view.rich && (view.busy || rich.busy.get()))
+            || (view.rich && rich.composing.get())
             || !is_command_enabled(
                 CommandId::SaveCopy,
                 crate::commands::CommandContext {
@@ -2382,7 +2389,12 @@ pub fn AppShell() -> impl IntoView {
                 }
             });
         }
-        if ctx.can_export {
+        let settling = view.rich
+            && view.status == EngineStatus::Ready
+            && (view.busy || rich.busy.get() || sup.engine_draft_stale());
+        if settling {
+            Settling
+        } else if ctx.can_export {
             Session
         } else if sup.engine_draft_stale() {
             Unavailable
@@ -2433,6 +2445,34 @@ pub fn AppShell() -> impl IntoView {
             export_pending.set_value(Some(rev));
         }
     };
+    // Writing the whole file takes the engine's time from the typing, so it waits for a
+    // pause, though not for long and not when someone wants to save.
+    let export_soon = move || {
+        const PAUSE: f64 = 500.0;
+        const LONGEST: f64 = 5_000.0;
+        let now = js_sys::Date::now();
+        let waiting = export_timer.write_value().take();
+        let since = waiting.map_or(now, |(timer, since)| {
+            timer.clear();
+            since
+        });
+        if !supervisor.read_value().engine_draft_stale() {
+            return;
+        }
+        if save_wanted.get_untracked() || now - since > LONGEST {
+            return ensure_export();
+        }
+        let timer = set_timeout_with_handle(
+            move || {
+                export_timer.set_value(None);
+                ensure_export();
+            },
+            std::time::Duration::from_millis(PAUSE as u64),
+        );
+        if let Ok(timer) = timer {
+            export_timer.set_value(Some((timer, since)));
+        }
+    };
     let on_engine_event = move |event: EngineEvent| {
         rich.event(&event);
         match event {
@@ -2446,7 +2486,7 @@ pub fn AppShell() -> impl IntoView {
                 if recorded {
                     sync();
                 }
-                ensure_export();
+                export_soon();
             }
             EngineEvent::Exported(bytes) => {
                 if let Some(rev) = export_pending.write_value().take() {
@@ -2454,9 +2494,15 @@ pub fn AppShell() -> impl IntoView {
                     let _ = supervisor.write_value().record_engine_draft(rev, bytes);
                     set_is_dirty.set(supervisor.read_value().has_unsaved());
                 }
-                ensure_export();
+                export_soon();
             }
-            EngineEvent::ExportFailed(_) => export_pending.set_value(None),
+            EngineEvent::ExportFailed(_) => {
+                export_pending.set_value(None);
+                if save_wanted.get_untracked() {
+                    save_wanted.set(false);
+                    say(|s| &s.save_failed);
+                }
+            }
             _ => {}
         }
         engine_saved.set(!supervisor.read_value().engine_draft_stale());
@@ -2479,7 +2525,7 @@ pub fn AppShell() -> impl IntoView {
             sync();
         }
         if view.status == EngineStatus::Ready {
-            ensure_export();
+            export_soon();
         } else {
             // A restarted worker never answers the old request.
             export_pending.set_value(None);
@@ -2509,6 +2555,7 @@ pub fn AppShell() -> impl IntoView {
         say(match notice {
             Notice::Conflict => |s| &s.ime_conflict,
             Notice::TooLong => |s| &s.rich_too_long,
+            Notice::OverTable => |s| &s.rich_over_table,
             _ => |s| &s.rich_rejected,
         });
     });
@@ -2544,12 +2591,12 @@ pub fn AppShell() -> impl IntoView {
             if !finish_first {
                 focus_sheet_grid();
             }
-            return;
         }
-        let view = engine_view.get_untracked();
-        if view.rich {
-            let (x, y) = canvas_point(&ev, view.scroll);
-            rich.pointer(x, y);
+    };
+    // A document takes the press itself: the selection starts there.
+    let on_canvas_press = move |ev: ev::MouseEvent| {
+        if engine_view.get_untracked().rich {
+            rich.pointer(&ev);
         }
     };
     // A diagram is drawn at its zoom from the page point at the top left corner; the
@@ -2702,6 +2749,7 @@ pub fn AppShell() -> impl IntoView {
         let view = engine_view.get_untracked();
         if view.rich {
             let delta = ev.delta_y().clamp(-2000.0, 2000.0) as i32;
+            rich.leave();
             engine_host
                 .get_value()
                 .scroll_to(view.scroll.saturating_add(delta));
@@ -2941,6 +2989,10 @@ pub fn AppShell() -> impl IntoView {
                 export_scene.with_value(|f| f(format));
                 return;
             }
+            SavePlan::Settling => {
+                save_wanted.set(true);
+                return ensure_export();
+            }
             SavePlan::Session => {}
             _ => return,
         }
@@ -2995,6 +3047,12 @@ pub fn AppShell() -> impl IntoView {
         }
         sync();
     };
+    Effect::new(move |_| {
+        if save_wanted.get() && matches!(save_plan.get(), SavePlan::Session | SavePlan::Original) {
+            save_wanted.set(false);
+            untrack(trigger_save_copy);
+        }
+    });
     let launch_named = move |engine, name: &'static str| {
         if !enabled(CommandId::LaunchEngine(engine)) {
             return;
@@ -4304,6 +4362,7 @@ pub fn AppShell() -> impl IntoView {
                                     id=CANVAS_ID
                                     aria-hidden="true"
                                     on:click=on_canvas_click
+                                    on:mousedown=on_canvas_press
                                     on:wheel=on_canvas_wheel
                                 ></canvas>
                                 <div class="engine-overlay" hidden=live(move || !engine_view.get().rich)>

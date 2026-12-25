@@ -8,6 +8,7 @@ use crate::{AppType, HomeRegion, MaktabErrorCode};
 use alloc::format;
 use serde::{Deserialize, Serialize};
 
+pub mod caret;
 pub mod frame;
 pub mod pack;
 pub mod patch;

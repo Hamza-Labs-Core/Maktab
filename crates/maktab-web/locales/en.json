@@ -104,6 +104,8 @@
   "richRedo": "Redo",
   "richSurfaceLabel": "Document text",
   "richParagraphLabel": "Paragraph {n} of {total}",
+  "richCellLabel": "Table row {row}, column {col}, paragraph {n} of {total}",
+  "richOverTable": "Text can't be typed over a whole table. Select the text before or after it, or the text in one cell.",
   "richModeEditing": "Editing",
   "richModeReading": "Reading only",
   "richTooLong": "This paragraph is too long to edit here.",

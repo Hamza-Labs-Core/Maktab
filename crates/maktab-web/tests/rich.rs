@@ -1,21 +1,24 @@
-//! S01-03 part 2, shell side: one paragraph of an engine document edited in place.
+//! S01-03 part 2, shell side: a document of the engine edited on its page.
 //!
-//! The paragraph state machine, the accessibility decisions and the session's handling
+//! The state machine of the caret and its paragraph, the accessibility decisions and the session's handling
 //! of a file the engine writes are all sans-I/O, so they are driven here directly.
 //! Every fixture is synthetic.
 #![cfg(not(target_arch = "wasm32"))]
 
 use maktab_protocol::web::frame::{
-    marks, Caret, Command, DocEdit, FormatPatch, MarkRun, TextEdit, Typed,
+    marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
+    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit,
 };
-use maktab_protocol::web::patch::{Affinity, TextPoint};
+use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_web::commands::shortcut_key;
 use maktab_web::commands::{is_command_enabled, CommandId};
 use maktab_web::files::{LocalSource, SaveDestination, SaveOutcome};
 use maktab_web::graphemes::{surface_change, typed_surface_change, MAX_TYPED_SURFACE_CHANGE};
 use maktab_web::locale::{Locale, LocaleStrings};
-use maktab_web::nosos::document::{key_of, Intent, Key, Notice, RichDocument, Step, RUN_PAUSE_MS};
+use maktab_web::nosos::document::{
+    key_of, motion_of, Intent, Key, Notice, Reach, RichDocument, Step, RUN_PAUSE_MS,
+};
 use maktab_web::nosos::semantics::{self, Mode};
 use maktab_web::session::{InMemorySessionPort, PreparedSave, SessionSupervisor};
 
@@ -29,6 +32,14 @@ fn point(block: u32, byte: u32) -> TextPoint {
         block,
         byte,
         affinity: Affinity::Downstream,
+    }
+}
+
+/// The same place, with the caret drawn beside the letter before it: as after typing.
+fn typed_at(block: u32, byte: u32) -> TextPoint {
+    TextPoint {
+        affinity: Affinity::Upstream,
+        ..point(block, byte)
     }
 }
 
@@ -48,16 +59,45 @@ fn caret(block: u32, byte: u32, text: &str) -> Caret {
     }
 }
 
+/// The answer of the engine with a caret and nothing selected.
+fn view(caret: Caret) -> CaretView {
+    CaretView {
+        cell: None,
+        anchor: caret.point,
+        caret,
+        trail: Trail::default(),
+        marks: 0,
+        rects: Vec::new(),
+    }
+}
+
+/// The answer to the last question.
+fn located(doc: &mut RichDocument, caret: Caret) -> Step {
+    doc.viewed(doc.asked(), view(caret))
+}
+
+/// The engine has no answer to the last question.
+fn locate_failed(doc: &mut RichDocument, code: WebErrorCode) -> Step {
+    doc.failed(doc.asked(), code)
+}
+
 /// A document with the caret placed in one of its paragraphs.
 fn placed(_blocks: u32, block: u32, byte: u32, text: &str) -> RichDocument {
     let mut doc = RichDocument::new();
     let step = doc.place(point(block, byte));
-    assert_eq!(step.intents, [Intent::Locate(point(block, byte))]);
+    let at = point(block, byte);
+    assert_eq!(
+        step.intents,
+        [Intent::Ask(CaretAsk::Show(Selection {
+            anchor: at,
+            focus: at
+        }))]
+    );
     assert!(
         doc.surface().is_none(),
         "nothing is shown before the engine answers"
     );
-    let step = doc.located(caret(block, byte, text));
+    let step = located(&mut doc, caret(block, byte, text));
     assert!(step.render && step.intents.is_empty());
     doc
 }
@@ -67,17 +107,28 @@ fn edits(step: &Step) -> Vec<Command> {
         .iter()
         .filter_map(|intent| match intent {
             Intent::Edit(command) => Some(command.clone()),
-            Intent::Locate(_) => None,
+            Intent::Ask(_) => None,
         })
         .collect()
 }
 
-fn locates(step: &Step) -> Vec<TextPoint> {
+fn asks(step: &Step) -> Vec<CaretAsk> {
     step.intents
         .iter()
         .filter_map(|intent| match intent {
-            Intent::Locate(point) => Some(*point),
+            Intent::Ask(ask) => Some(ask.clone()),
             Intent::Edit(_) => None,
+        })
+        .collect()
+}
+
+/// Where the caret is asked for.
+fn locates(step: &Step) -> Vec<TextPoint> {
+    asks(step)
+        .into_iter()
+        .map(|ask| match ask {
+            CaretAsk::Show(selection) => selection.focus,
+            other => panic!("not a caret: {other:?}"),
         })
         .collect()
 }
@@ -98,7 +149,7 @@ fn settle(doc: &mut RichDocument, paragraph: &str) {
     assert_eq!(wanted.len(), 1, "one caret request per acknowledgement");
     let at = wanted[0];
     let byte = at.byte.min(paragraph.len() as u32);
-    let step = doc.located(caret(at.block, byte, paragraph));
+    let step = located(doc, caret(at.block, byte, paragraph));
     assert!(step.render);
 }
 
@@ -128,13 +179,13 @@ fn typing_is_one_edit_per_input_and_the_caret_is_asked_for_again_once_acknowledg
     assert_eq!(doc.input("abcd", (4, 4)), Step::default());
 
     // A caret that arrives before the acknowledgement is of the old paragraph.
-    assert_eq!(doc.located(caret(0, 3, "abc")), Step::default());
+    assert_eq!(located(&mut doc, caret(0, 3, "abc")), Step::default());
     assert_eq!(doc.surface().unwrap().text, "abcd");
     // Still on their way: nothing is asked yet.
     assert_eq!(doc.advanced(false), Step::default());
     let step = doc.advanced(true);
-    assert_eq!(locates(&step), [point(0, 4)]);
-    let step = doc.located(caret(0, 4, "abcd"));
+    assert_eq!(locates(&step), [typed_at(0, 4)]);
+    let step = located(&mut doc, caret(0, 4, "abcd"));
     assert!(step.render);
     assert_eq!(doc.surface().unwrap().select, (4, 4));
     assert!(!doc.is_busy());
@@ -184,7 +235,13 @@ fn a_composition_commits_once_in_every_event_order_and_never_when_cancelled() {
             Step::default(),
             "{name}"
         );
-        for key in [Key::Enter, Key::Backspace, Key::Bold, Key::Undo, Key::Up] {
+        for key in [
+            Key::Enter,
+            Key::Backspace,
+            Key::Bold,
+            Key::Undo,
+            Key::Delete,
+        ] {
             assert_eq!(doc.key(key, (3, 3)), Step::default(), "{name}");
         }
         assert_eq!(doc.undo(), Step::default());
@@ -207,7 +264,7 @@ fn a_composition_commits_once_in_every_event_order_and_never_when_cancelled() {
 fn a_caret_never_replaces_a_composing_surface() {
     let mut doc = placed(2, 0, 4, BASE);
     doc.composition_start();
-    assert_eq!(doc.located(caret(1, 0, "other")), Step::default());
+    assert_eq!(located(&mut doc, caret(1, 0, "other")), Step::default());
     assert_eq!(doc.place(point(1, 0)), Step::default());
     assert_eq!(doc.surface().unwrap().block, 0);
     let step = doc.composition_end(COMPOSED, (3, 3));
@@ -242,19 +299,13 @@ fn enter_splits_at_the_caret_and_backspace_at_the_start_joins() {
     settle(&mut doc, "x paragraph");
     assert_eq!(doc.surface().unwrap().select, (1, 1));
 
-    // Enter over a selection removes it first, as its own edit.
+    // Enter over a selection puts the paragraph end in its place, as one step to undo.
     let mut doc = placed(3, 0, 0, "one two three");
     let step = doc.key(Key::Enter, (3, 7));
-    assert_eq!(
-        edits(&step),
-        [
-            text(0, 3, 7, ""),
-            Command::Doc(DocEdit::Split {
-                block: 0,
-                offset: 3
-            })
-        ]
-    );
+    assert_eq!(edits(&step), [span((0, 3), (0, 7), "\n")]);
+    let step = doc.advanced(true);
+    assert_eq!(locates(&step), [point(1, 0)]);
+    located(&mut doc, caret(1, 0, " three"));
     assert_eq!(doc.surface().unwrap().text, " three");
 
     // Backspace inside the paragraph is native text input.
@@ -278,9 +329,9 @@ fn enter_splits_at_the_caret_and_backspace_at_the_start_joins() {
     assert_eq!((asked[0].block, asked[0].byte), (1, u32::MAX));
     // The engine answers with the end of the joined paragraph. The caret belongs
     // where the two met, so it is asked for once more.
-    let step = doc.located(caret(1, 11, "Second tail"));
+    let step = located(&mut doc, caret(1, 11, "Second tail"));
     assert_eq!(locates(&step), [point(1, 6)]);
-    let step = doc.located(caret(1, 6, "Second tail"));
+    let step = located(&mut doc, caret(1, 6, "Second tail"));
     assert!(step.render);
     let surface = doc.surface().unwrap();
     assert_eq!(
@@ -293,47 +344,430 @@ fn enter_splits_at_the_caret_and_backspace_at_the_start_joins() {
     assert_eq!(doc.key(Key::Backspace, (0, 0)), Step::default());
 }
 
-#[test]
-fn arrows_leave_the_paragraph_only_at_its_ends_and_skip_what_holds_no_caret() {
-    let mut doc = placed(4, 1, 0, "middle");
-    assert_eq!(doc.key(Key::Up, (3, 3)), Step::default());
-    assert_eq!(doc.key(Key::Down, (3, 3)), Step::default());
-    let step = doc.key(Key::Down, (6, 6));
-    assert!(step.handled);
-    assert_eq!(locates(&step), [point(2, 0)]);
-    // Block 2 is a table: the search goes on in the same direction.
-    let step = doc.locate_failed(WebErrorCode::Unsupported);
-    assert_eq!(locates(&step), [point(3, 0)]);
-    // Past the last block there is nowhere to go, and the caret stays.
-    let step = doc.locate_failed(WebErrorCode::Conflict);
-    assert!(step.intents.is_empty() && step.render);
-    assert_eq!(doc.surface().unwrap().block, 1);
-    assert!(!doc.surface().unwrap().read_only);
+fn span(from: (u32, u32), to: (u32, u32), text: &str) -> Command {
+    Command::Span(SpanEdit {
+        from,
+        to,
+        change: SpanChange::Replace(text.to_owned()),
+    })
+}
 
-    let step = doc.key(Key::Up, (0, 0));
-    let asked = locates(&step);
+/// The engine says that this is selected, with `paragraph` the one the selection ends in.
+fn chosen(anchor: TextPoint, end: Caret, marks: u8) -> CaretView {
+    CaretView {
+        anchor,
+        marks,
+        rects: vec![[100, 96, 40, 19], [96, 116, 60, 19]],
+        ..view(end)
+    }
+}
+
+/// A document in which the second half of block 1 up to byte 3 of block 3 is selected.
+fn across() -> RichDocument {
+    let mut doc = placed(5, 1, 4, "Second");
+    doc.select_all((4, 4));
+    let answer = chosen(point(1, 4), caret(3, 3, "Fourth"), 0);
+    assert!(doc.viewed(doc.asked(), answer).render);
+    doc
+}
+
+#[test]
+fn an_arrow_is_the_engines_to_follow_and_what_is_typed_meanwhile_goes_there() {
+    let mut doc = placed(4, 1, 3, "middle");
+    let step = doc.go(Motion::Down, false, (3, 3));
+    assert!(step.handled);
+    let at = Selection {
+        anchor: point(1, 3),
+        focus: point(1, 3),
+    };
     assert_eq!(
-        (asked[0].block, asked[0].byte, asked[0].affinity),
-        (0, u32::MAX, Affinity::Upstream)
+        asks(&step),
+        [CaretAsk::Move {
+            selection: at,
+            motion: Motion::Down,
+            extend: false,
+            trail: Trail::default(),
+            page: 0
+        }]
     );
-    doc.located(caret(0, 5, "first"));
-    assert_eq!(doc.surface().unwrap().select, (5, 5));
-    // The first paragraph has none above it. Below the last one the engine has no
-    // block, and the caret stays where it is.
-    assert_eq!(doc.key(Key::Up, (0, 0)), Step::default());
-    let mut doc = placed(4, 3, 4, "last");
-    let step = doc.key(Key::Down, (4, 4));
-    assert_eq!(locates(&step), [point(4, 0)]);
-    let step = doc.locate_failed(WebErrorCode::Conflict);
-    assert!(step.intents.is_empty());
+    // Typed before the answer: the input element is not asked to take it, and it waits.
+    assert!(doc.is_busy() && !doc.takes_text());
+    assert!(doc.text("x", (3, 3)).intents.is_empty());
+    assert!(doc.go(Motion::Right, false, (3, 3)).intents.is_empty());
+    assert!(doc.text("y", (3, 3)).intents.is_empty());
+    let trail = Trail {
+        column: Some(120),
+        left_down: None,
+    };
+    let answer = CaretView {
+        trail,
+        ..view(caret(2, 1, "below"))
+    };
+    // "x" goes in where the arrow went. The next arrow waits until the engine has it.
+    let step = doc.viewed(doc.asked(), answer);
+    assert_eq!(edits(&step), [text(2, 1, 1, "x")]);
+    assert!(asks(&step).is_empty());
+    let step = doc.advanced(true);
+    assert!(matches!(
+        asks(&step)[..],
+        [CaretAsk::Move {
+            motion: Motion::Right,
+            ..
+        }]
+    ));
+    let step = located(&mut doc, caret(2, 3, "bxelow"));
+    assert_eq!(edits(&step), [text(2, 3, 3, "y")]);
+    settle(&mut doc, "bxeylow");
+    assert_eq!(doc.surface().unwrap().select, (4, 4));
+    assert!(!doc.is_busy());
+
+    // The column goes from one arrow to the next, and typing ends it.
+    let mut doc = placed(4, 1, 3, "middle");
+    doc.go(Motion::Down, false, (3, 3));
+    let answer = CaretView {
+        trail,
+        ..view(caret(2, 1, "below"))
+    };
+    doc.viewed(doc.asked(), answer);
+    let kept = |step: &Step| match &asks(step)[..] {
+        [CaretAsk::Move { trail, .. }] => *trail,
+        other => panic!("not a move: {other:?}"),
+    };
+    assert_eq!(kept(&doc.go(Motion::Down, false, (1, 1))), trail);
+    located(&mut doc, caret(3, 1, "end"));
+    doc.input("eXnd", (2, 2));
+    settle(&mut doc, "eXnd");
+    assert_eq!(kept(&doc.go(Motion::Up, false, (2, 2))), Trail::default());
+
+    // Nowhere to go: the caret stays, and the text can be typed in again.
+    let step = locate_failed(&mut doc, WebErrorCode::Unsupported);
+    assert!(step.intents.is_empty() && step.notice.is_none());
     assert_eq!(doc.surface().unwrap().block, 3);
+    assert!(!doc.surface().unwrap().read_only && doc.takes_text());
 
     // A paragraph too long to edit in place says so.
     let mut doc = placed(4, 1, 0, "middle");
-    doc.place(point(2, 0));
-    let step = doc.locate_failed(WebErrorCode::Limit);
+    doc.go(Motion::Down, false, (0, 0));
+    let step = locate_failed(&mut doc, WebErrorCode::Limit);
     assert_eq!(step.notice, Some(Notice::TooLong));
     assert_eq!(doc.surface().unwrap().block, 1);
+}
+
+#[test]
+fn keys_move_as_each_system_does_it() {
+    let pc = |key, command| motion_of(key, command, false, false);
+    assert_eq!(pc("ArrowLeft", false), Some(Motion::Left));
+    assert_eq!(pc("ArrowLeft", true), Some(Motion::WordLeft));
+    assert_eq!(pc("ArrowDown", false), Some(Motion::Down));
+    assert_eq!(pc("Home", false), Some(Motion::LineStart));
+    assert_eq!(pc("Home", true), Some(Motion::Start));
+    assert_eq!(pc("End", true), Some(Motion::End));
+    assert_eq!(pc("PageDown", false), Some(Motion::PageDown));
+    assert_eq!(pc("a", true), None);
+    // A Mac goes by words with Option and to the ends with Command.
+    let mac = |key, command, option| motion_of(key, command, option, true);
+    assert_eq!(mac("ArrowRight", false, true), Some(Motion::WordRight));
+    assert_eq!(mac("ArrowRight", true, false), Some(Motion::LineRight));
+    assert_eq!(mac("ArrowUp", true, false), Some(Motion::Start));
+}
+
+#[test]
+fn a_press_starts_a_selection_and_a_drag_grows_it_from_there() {
+    let at = |x| Point { x, y: 100 };
+    let mut doc = placed(3, 0, 0, "one two three");
+    let step = doc.press(at(40), Unit::Word, Reach::New, (0, 0));
+    assert_eq!(
+        asks(&step),
+        [CaretAsk::Hit {
+            point: at(40),
+            unit: Unit::Word,
+            base: None
+        }]
+    );
+    // The pointer is faster than the engine: only its last place counts.
+    for x in [50, 60, 70] {
+        let step = doc.press(at(x), Unit::Word, Reach::Drag, (0, 0));
+        assert!(step.handled && step.intents.is_empty());
+    }
+    let word = chosen(point(0, 4), caret(0, 7, "one two three"), 0);
+    let step = doc.viewed(doc.asked(), word);
+    let base = Selection {
+        anchor: point(0, 4),
+        focus: point(0, 7),
+    };
+    assert_eq!(
+        asks(&step),
+        [CaretAsk::Hit {
+            point: at(70),
+            unit: Unit::Word,
+            base: Some(base)
+        }]
+    );
+    assert_eq!(doc.surface().unwrap().select, (4, 7));
+    // Back over the word it began with, the word stays selected: the same base.
+    let grown = chosen(point(0, 4), caret(0, 13, "one two three"), 0);
+    doc.viewed(doc.asked(), grown);
+    let step = doc.press(at(10), Unit::Word, Reach::Drag, (4, 13));
+    assert!(matches!(asks(&step)[..], [CaretAsk::Hit { base: Some(b), .. }] if b == base));
+    let back = chosen(point(0, 7), caret(0, 0, "one two three"), 0);
+    doc.viewed(doc.asked(), back);
+    let surface = doc.surface().unwrap();
+    assert_eq!((surface.select, surface.backward), ((0, 7), true));
+    assert_eq!(doc.rects().len(), 2);
+    assert!(doc.is_wide() && doc.wide().is_none());
+
+    // Shift and a press move the end of the selection there is.
+    let step = doc.press(at(90), Unit::Letter, Reach::Extend, (0, 7));
+    let held = Selection {
+        anchor: point(0, 7),
+        focus: point(0, 7),
+    };
+    assert!(matches!(asks(&step)[..], [CaretAsk::Hit { base: Some(b), .. }] if b == held));
+
+    // The browser's own way to select, such as of a screen reader, counts too.
+    let mut doc = placed(3, 0, 0, "one two three");
+    let step = doc.selected((4, 7));
+    assert_eq!(asks(&step), [CaretAsk::Show(base)]);
+    assert_eq!(doc.selected((4, 7)), Step::default());
+}
+
+#[test]
+fn everything_acts_on_a_selection_over_several_paragraphs_as_one_step() {
+    let (from, to) = ((1, 4), (3, 3));
+    // The input element has the part in the paragraph the selection ends in.
+    let doc = across();
+    assert_eq!(
+        doc.wide(),
+        Some(Selection {
+            anchor: point(1, 4),
+            focus: point(3, 3)
+        })
+    );
+    assert_eq!(doc.surface().unwrap().select, (0, 3));
+    assert!(!doc.takes_text());
+
+    for (step, text) in [
+        (across().text("x", (0, 3)), "x"),
+        (across().text("a\r\nb", (0, 3)), "a\nb"),
+        (across().key(Key::Enter, (0, 3)), "\n"),
+        (across().key(Key::Backspace, (0, 3)), ""),
+        (across().key(Key::Delete, (0, 3)), ""),
+        (across().erase(true, (0, 3)), ""),
+    ] {
+        assert!(step.handled);
+        assert_eq!(edits(&step), [span(from, to, text)], "{text:?}");
+    }
+    // The text is read again, and the caret is behind what was typed.
+    let mut doc = across();
+    doc.text("x", (0, 3));
+    assert!(doc.surface().unwrap().read_only && doc.rects().is_empty());
+    let step = doc.advanced(true);
+    assert_eq!(locates(&step), [typed_at(1, 5)]);
+    located(&mut doc, caret(1, 5, "Secoxrth"));
+    assert_eq!(doc.surface().unwrap().select, (5, 5));
+
+    // Bold goes over all of it, and off again once all of it is bold.
+    let mut doc = across();
+    let format = |on| {
+        Command::Span(SpanEdit {
+            from,
+            to,
+            change: SpanChange::Format(FormatPatch {
+                bold: Some(on),
+                ..FormatPatch::default()
+            }),
+        })
+    };
+    let step = doc.key(Key::Bold, (0, 3));
+    assert_eq!(edits(&step), [format(true)]);
+    assert_eq!(doc.marks((0, 3)), marks::BOLD);
+    doc.advanced(true);
+    let bold = chosen(point(1, 4), caret(3, 3, "Fourth"), marks::BOLD);
+    doc.viewed(doc.asked(), bold);
+    assert_eq!(edits(&doc.key(Key::Bold, (0, 3))), [format(false)]);
+    let step = across().key(Key::Clear, (0, 3));
+    assert_eq!(
+        edits(&step),
+        [Command::Span(SpanEdit {
+            from,
+            to,
+            change: SpanChange::Clear
+        })]
+    );
+
+    // A whole table is not typed over: that is said, and the text is read again.
+    let mut doc = across();
+    doc.text("x", (0, 3));
+    let step = doc.rejected(WebErrorCode::Unsupported);
+    assert_eq!(step.notice, Some(Notice::OverTable));
+    assert_eq!(asks(&step).len(), 1);
+}
+
+#[test]
+fn letters_typed_over_a_selection_are_all_kept_in_their_order() {
+    let mut doc = across();
+    // Faster than the engine: the first replaces, the others follow it.
+    assert_eq!(edits(&doc.text("a", (0, 3))).len(), 1);
+    for letter in ["b", "c"] {
+        assert!(doc.text(letter, (0, 3)).intents.is_empty());
+    }
+    doc.advanced(true);
+    let step = located(&mut doc, caret(1, 5, "Secoarth"));
+    let sent = edits(&step);
+    assert_eq!(sent, [text(1, 5, 5, "b"), typed(1, 6, "c")]);
+    assert_eq!(doc.surface().unwrap().text, "Secoabcrth");
+}
+
+#[test]
+fn delete_at_the_end_joins_the_next_paragraph_and_words_are_taken_whole() {
+    let mut doc = placed(3, 1, 5, "First");
+    let step = doc.key(Key::Delete, (5, 5));
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::MergePrevious { block: 2 })]
+    );
+    let step = doc.advanced(true);
+    assert_eq!(locates(&step), [point(1, 5)]);
+    // Inside the text Delete is the browser's, and at the very end it does nothing.
+    let mut doc = placed(3, 1, 2, "First");
+    assert_eq!(doc.key(Key::Delete, (2, 2)), Step::default());
+    let mut doc = placed(3, BLOCKS - 1, 4, "last");
+    let step = doc.key(Key::Delete, (4, 4));
+    assert!(step.handled && step.intents.is_empty());
+
+    // Ctrl and Backspace: the engine says how far the word goes, then it is taken away.
+    let mut doc = placed(3, 1, 7, "one two");
+    let step = doc.erase(true, (7, 7));
+    assert!(matches!(
+        asks(&step)[..],
+        [CaretAsk::Move {
+            motion: Motion::WordBack,
+            extend: true,
+            ..
+        }]
+    ));
+    let word = chosen(point(1, 7), caret(1, 4, "one two"), 0);
+    let step = doc.viewed(doc.asked(), word);
+    assert_eq!(edits(&step), [text(1, 4, 7, "")]);
+    assert_eq!(doc.surface().unwrap().text, "one ");
+}
+
+#[test]
+fn a_cell_is_edited_in_its_table_and_tab_goes_from_cell_to_cell() {
+    let cell = CellAt {
+        block: 2,
+        row: 0,
+        col: 1,
+    };
+    let inside = |at: CellAt, caret: Caret| CaretView {
+        cell: Some(at),
+        ..view(caret)
+    };
+    let mut doc = placed(4, 0, 0, "before");
+    doc.press(Point { x: 300, y: 200 }, Unit::Letter, Reach::New, (0, 0));
+    doc.viewed(doc.asked(), inside(cell, caret(0, 2, "B1")));
+    assert_eq!(doc.cell(), Some(cell));
+    assert_eq!(doc.surface().unwrap().cell, Some(cell));
+    let step = doc.input("B1x", (3, 3));
+    assert_eq!(
+        edits(&step),
+        [Command::Within(cell, Box::new(text(0, 2, 2, "x")))]
+    );
+    doc.advanced(true);
+    doc.viewed(doc.asked(), inside(cell, caret(0, 3, "B1x")));
+    // Undo is of the whole document.
+    let step = doc.key(Key::Undo, (3, 3));
+    assert_eq!(edits(&step), [Command::Doc(DocEdit::Undo)]);
+    doc.advanced(true);
+    doc.viewed(doc.asked(), inside(cell, caret(0, 2, "B1")));
+
+    // Tab, and what is typed after it before the engine answers.
+    let step = doc.key(Key::Indent, (2, 2));
+    assert!(step.handled);
+    assert!(matches!(
+        asks(&step)[..],
+        [CaretAsk::Move {
+            motion: Motion::NextCell,
+            ..
+        }]
+    ));
+    doc.text("y", (2, 2));
+    let below = CellAt {
+        row: 1,
+        col: 0,
+        ..cell
+    };
+    // The same cell comes back: it was the last one, so the table gets a row.
+    let step = doc.viewed(doc.asked(), inside(cell, caret(0, 2, "B1")));
+    assert_eq!(edits(&step), [Command::Doc(DocEdit::AddRow { block: 2 })]);
+    doc.advanced(true);
+    let step = doc.viewed(doc.asked(), inside(cell, caret(0, 2, "B1")));
+    assert!(matches!(
+        asks(&step)[..],
+        [CaretAsk::Move {
+            motion: Motion::NextCell,
+            ..
+        }]
+    ));
+    let step = doc.viewed(doc.asked(), inside(below, caret(0, 0, "")));
+    assert_eq!(
+        edits(&step),
+        [Command::Within(below, Box::new(text(0, 0, 0, "y")))]
+    );
+    let step = doc.key(Key::Outdent, (1, 1));
+    assert!(step.handled);
+}
+
+#[test]
+fn the_page_shows_a_word_while_it_is_composed_and_loses_it_when_it_is_given_up() {
+    let mut doc = placed(2, 1, 4, BASE);
+    doc.composition_start();
+    doc.input(COMPOSED, (3, 3));
+    let step = doc.compose(COMPOSED, 3);
+    let at = point(1, 4);
+    assert_eq!(
+        asks(&step),
+        [CaretAsk::Compose {
+            selection: Selection {
+                anchor: at,
+                focus: at
+            },
+            text: "\u{62A}".to_owned(),
+            caret: 2
+        }]
+    );
+    assert!(edits(&step).is_empty());
+    // The answer says where the caret is drawn. The input element keeps the word.
+    let mut shown = view(caret(1, 6, COMPOSED));
+    shown.caret.caret = [140, 116, 1, 19];
+    assert_eq!(doc.viewed(doc.asked(), shown), Step::default());
+    assert_eq!(doc.caret(), Some([140, 116, 1, 19]));
+    // Given up: the page is drawn without it, and nothing is sent.
+    let step = doc.composition_end(BASE, (2, 2));
+    assert!(edits(&step).is_empty());
+    assert_eq!(locates(&step), [at]);
+
+    // Over a selection of several paragraphs it takes the place of all of it.
+    let mut doc = across();
+    doc.composition_start();
+    let step = doc.compose("\u{62A}rth", 1);
+    assert!(matches!(
+        &asks(&step)[..],
+        [CaretAsk::Compose { selection, text, .. }]
+            if selection.anchor == point(1, 4) && text == "\u{62A}"
+    ));
+    let step = doc.composition_end("\u{62A}rth", (1, 1));
+    assert_eq!(edits(&step), [span((1, 4), (3, 3), "\u{62A}")]);
+
+    // It began before the engine said where the caret is: it goes in there.
+    let mut doc = placed(4, 1, 3, "middle");
+    doc.go(Motion::Down, false, (3, 3));
+    doc.composition_start();
+    assert_eq!(located(&mut doc, caret(2, 0, "below")), Step::default());
+    let step = doc.composition_end("mid\u{62A}dle", (4, 4));
+    assert!(edits(&step).is_empty());
+    let step = located(&mut doc, caret(2, 0, "below"));
+    assert_eq!(edits(&step), [text(2, 0, 0, "\u{62A}")]);
 }
 
 #[test]
@@ -408,16 +842,14 @@ fn formatting_covers_whole_clusters_and_needs_a_selection() {
             })]
         );
     }
-    // The toolbar clears all three at once. An empty patch is not an edit.
-    let plain = FormatPatch {
-        bold: Some(false),
-        italic: Some(false),
-        underline: Some(false),
-    };
-    assert_eq!(edits(&doc.format(plain, (10, 13))).len(), 1);
+    // Clear formatting takes everything off what is selected.
     assert_eq!(
-        doc.format(FormatPatch::default(), (10, 13)),
-        Step::default()
+        edits(&doc.key(Key::Clear, (10, 13))),
+        [Command::Span(SpanEdit {
+            from: (0, 19),
+            to: (0, 22),
+            change: SpanChange::Clear
+        })]
     );
 }
 
@@ -444,7 +876,7 @@ fn undo_and_redo_read_the_paragraph_again_and_a_refusal_restores_it() {
     let step = doc.rejected(WebErrorCode::Conflict);
     assert_eq!(step.notice, None);
     assert_eq!(locates(&step), [point(1, 2)]);
-    doc.located(caret(1, 2, "ab"));
+    located(&mut doc, caret(1, 2, "ab"));
     assert!(!doc.is_busy());
 
     // Undo took the paragraph away: the nearest one before it is found.
@@ -452,10 +884,10 @@ fn undo_and_redo_read_the_paragraph_again_and_a_refusal_restores_it() {
     doc.undo();
     let step = doc.advanced(true);
     assert_eq!(locates(&step), [point(2, 0)]);
-    let step = doc.locate_failed(WebErrorCode::Unsupported);
+    let step = locate_failed(&mut doc, WebErrorCode::Unsupported);
     let asked = locates(&step);
     assert_eq!((asked[0].block, asked[0].byte), (1, u32::MAX));
-    doc.located(caret(1, 6, "second"));
+    located(&mut doc, caret(1, 6, "second"));
     assert_eq!(doc.surface().unwrap().block, 1);
 
     // A refused edit is announced, and what the surface assumed is thrown away.
@@ -463,8 +895,8 @@ fn undo_and_redo_read_the_paragraph_again_and_a_refusal_restores_it() {
     doc.input("abcd", (4, 4));
     let step = doc.rejected(WebErrorCode::Limit);
     assert_eq!(step.notice, Some(Notice::Rejected));
-    assert_eq!(locates(&step), [point(0, 3)]);
-    doc.located(caret(0, 3, "abc"));
+    assert_eq!(locates(&step), [typed_at(0, 3)]);
+    located(&mut doc, caret(0, 3, "abc"));
     assert_eq!(doc.surface().unwrap().text, "abc");
 }
 
@@ -477,12 +909,12 @@ fn a_worker_restart_voids_geometry_keeps_the_composition_and_restores_the_caret(
     assert!(doc.suspend().render);
     assert!(doc.surface().unwrap().read_only);
     // Geometry of the dead worker is refused, and nothing is asked of it.
-    assert_eq!(doc.located(caret(1, 0, "stale")), Step::default());
+    assert_eq!(located(&mut doc, caret(1, 0, "stale")), Step::default());
     assert!(doc.place(point(0, 0)).intents.is_empty());
     assert!(doc.advanced(true).intents.is_empty());
     let step = doc.resume();
     assert_eq!(locates(&step), [point(0, 0)]);
-    doc.located(caret(0, 0, "first"));
+    located(&mut doc, caret(0, 0, "first"));
     assert!(!doc.surface().unwrap().read_only);
 
     // A trap during pre-edit: the composition goes on in the surface. When it ends
@@ -503,7 +935,7 @@ fn a_worker_restart_voids_geometry_keeps_the_composition_and_restores_the_caret(
     let step = doc.resume();
     assert_eq!(locates(&step), [point(0, 4)]);
     assert_eq!(doc.apply_draft((2, 2)), Step::default());
-    doc.located(caret(0, 4, BASE));
+    located(&mut doc, caret(0, 4, BASE));
     assert_eq!(doc.draft(), Some("\u{62A}"));
 
     // Confirmed: one edit, so one undo takes the whole recovered composition back.
@@ -530,8 +962,8 @@ fn a_worker_restart_voids_geometry_keeps_the_composition_and_restores_the_caret(
     doc.input("abcd", (4, 4));
     doc.suspend();
     let step = doc.resume();
-    assert_eq!(locates(&step), [point(0, 4)]);
-    doc.located(caret(0, 3, "abc"));
+    assert_eq!(locates(&step), [typed_at(0, 4)]);
+    located(&mut doc, caret(0, 3, "abc"));
     assert_eq!(doc.surface().unwrap().text, "abc");
     assert!(!doc.is_busy());
 }
@@ -542,9 +974,9 @@ fn focus_without_a_pointer_starts_at_the_first_paragraph_that_holds_a_caret() {
     let step = doc.enter();
     assert_eq!(locates(&step), [point(0, 0)]);
     // The document opens with a table.
-    let step = doc.locate_failed(WebErrorCode::Unsupported);
+    let step = locate_failed(&mut doc, WebErrorCode::Unsupported);
     assert_eq!(locates(&step), [point(1, 0)]);
-    doc.located(caret(1, 0, "text"));
+    located(&mut doc, caret(1, 0, "text"));
     assert_eq!(doc.surface().unwrap().block, 1);
     // Focus coming back changes nothing.
     assert_eq!(doc.enter(), Step::default());
@@ -558,12 +990,12 @@ fn focus_without_a_pointer_starts_at_the_first_paragraph_that_holds_a_caret() {
     assert!(doc.is_busy() && doc.surface().is_none());
     let step = doc.resume();
     assert_eq!(locates(&step), [point(0, 0)]);
-    doc.located(caret(0, 0, "text"));
+    located(&mut doc, caret(0, 0, "text"));
     assert!(!doc.is_busy());
 }
 
 #[test]
-fn the_overlay_is_the_only_textbox_and_sits_on_its_paragraph() {
+fn the_overlay_is_the_only_textbox_and_sits_at_the_caret() {
     assert_eq!(semantics::mode(false, false, false), None);
     assert_eq!(semantics::mode(true, false, true), None);
     assert_eq!(semantics::mode(true, true, false), Some(Mode::Editing));
@@ -575,19 +1007,31 @@ fn the_overlay_is_the_only_textbox_and_sits_on_its_paragraph() {
 
     let doc = placed(3, 1, 0, ARABIC);
     let surface = doc.surface().unwrap();
-    // Scrolled by 100: the paragraph at 116 is 16 below the top, plus the border.
+    // Scrolled by 100: the caret at 116 is 16 below the top.
     assert_eq!(
-        semantics::overlay_style(Some(&surface), 100),
-        "left:97px;top:17px;width:624px;height:19px;font-size:14px;line-height:19px"
+        semantics::overlay_style(surface.caret, 100, None),
+        "left:100px;top:16px;height:19px"
     );
-    // Without a paragraph the overlay takes no room and stays focusable.
-    assert!(semantics::overlay_style(None, 0).contains("opacity:0"));
-    // A narrow right-to-left paragraph widens to its left.
-    let mut narrow = surface.clone();
-    narrow.bounds = [600, 96, 20, 19];
-    assert!(
-        semantics::overlay_style(Some(&narrow), 0).starts_with("left:461px;top:97px;width:160px")
+    // Scrolled out of view the caret goes along. The input element stays inside the view,
+    // so that no browser scrolls to it.
+    assert_eq!(
+        semantics::overlay_style(surface.caret, 300, None),
+        "left:100px;top:-184px;height:19px"
     );
+    assert_eq!(
+        semantics::overlay_style(surface.caret, 300, Some(560)),
+        "left:100px;top:0px;height:19px"
+    );
+    assert_eq!(
+        semantics::overlay_style([100, 900, 1, 19], 0, Some(560)),
+        "left:100px;top:541px;height:19px"
+    );
+    assert_eq!(
+        semantics::selection_path(&[[1, 2, 3, 4], [5, -6, 7, 8]]),
+        "M1 2h3v4h-3zM5 -6h7v8h-7z"
+    );
+    // Around the view as much again is asked for, so that scrolling a little shows it.
+    assert_eq!(semantics::band(1000, 600), [400, 2200]);
     assert_eq!(semantics::lang(ARABIC), Some("ar"));
     assert_eq!(semantics::lang("Second"), None);
     assert_eq!(
@@ -605,6 +1049,17 @@ fn the_overlay_is_the_only_textbox_and_sits_on_its_paragraph() {
         semantics::paragraph_label(&ar.rich_paragraph_label, Locale::Ar, 1, 72),
         "\u{627}\u{644}\u{641}\u{642}\u{631}\u{629} 2 \u{645}\u{646} 72"
     );
+    let cell = CellAt {
+        block: 4,
+        row: 1,
+        col: 2,
+    };
+    assert_eq!(
+        semantics::cell_label(&en.rich_cell_label, Locale::En, cell, 0, 1),
+        "Table row 2, column 3, paragraph 1 of 1"
+    );
+    let label = semantics::cell_label(&ar.rich_cell_label, Locale::Ar, cell, 0, 1);
+    assert!(!label.contains(['{', '}']), "{label}");
     // A stale count never reads "3 of 2".
     assert_eq!(
         semantics::paragraph_label(&en.rich_paragraph_label, Locale::En, 2, 2),
@@ -825,12 +1280,15 @@ fn bold_italic_and_underline_toggle_and_say_what_the_selection_has() {
     let mut doc = RichDocument::new();
     doc.place(point(0, 0));
     // "Bold plain": the first word is bold and underlined.
-    doc.located(formatted(
-        0,
-        "Bold plain",
-        &[(4, marks::BOLD | marks::UNDERLINE), (10, 0)],
-        None,
-    ));
+    located(
+        &mut doc,
+        formatted(
+            0,
+            "Bold plain",
+            &[(4, marks::BOLD | marks::UNDERLINE), (10, 0)],
+            None,
+        ),
+    );
     // The toolbar follows the caret: the character before it decides.
     assert_eq!(doc.marks((2, 2)), marks::BOLD | marks::UNDERLINE);
     assert_eq!(doc.marks((4, 4)), marks::BOLD | marks::UNDERLINE);
@@ -882,18 +1340,16 @@ fn bold_italic_and_underline_toggle_and_say_what_the_selection_has() {
     assert_eq!(doc.marks((2, 7)), marks::BOLD);
     assert_eq!(doc.marks((0, 2)), marks::UNDERLINE);
     // Clear formatting is said too.
-    let plain = FormatPatch {
-        bold: Some(false),
-        italic: Some(false),
-        underline: Some(false),
-    };
-    assert_eq!(doc.format(plain, (0, 10)).notice, Some(Notice::Cleared));
+    assert_eq!(doc.key(Key::Clear, (0, 10)).notice, Some(Notice::Cleared));
     assert_eq!(doc.marks((0, 10)), 0);
 
     // Typed text takes the formatting of the character before it.
     let mut doc = RichDocument::new();
     doc.place(point(0, 0));
-    doc.located(formatted(0, "ab", &[(1, marks::ITALIC), (2, 0)], None));
+    located(
+        &mut doc,
+        formatted(0, "ab", &[(1, marks::ITALIC), (2, 0)], None),
+    );
     doc.input("aXb", (2, 2));
     assert_eq!(doc.marks((1, 2)), marks::ITALIC);
     assert_eq!(doc.marks((2, 3)), 0);
@@ -905,7 +1361,7 @@ fn list_items_indent_with_tab_and_end_with_enter_or_backspace_as_in_word() {
     let item = formatted(0, "1.  Item", &[(4, marks::MARKER), (8, 0)], Some(0));
     let mut doc = RichDocument::new();
     doc.place(point(0, 0));
-    doc.located(item.clone());
+    located(&mut doc, item.clone());
     assert_eq!(doc.list(), Some(0));
     // The marker is not text: it never counts as formatted.
     assert_eq!(doc.marks((0, 8)), 0);
@@ -922,10 +1378,13 @@ fn list_items_indent_with_tab_and_end_with_enter_or_backspace_as_in_word() {
     );
     assert_eq!(step.notice, Some(Notice::List(Some(1))));
     settle(&mut doc, "1.  Item");
-    doc.located(Caret {
-        list: Some(1),
-        ..item.clone()
-    });
+    located(
+        &mut doc,
+        Caret {
+            list: Some(1),
+            ..item.clone()
+        },
+    );
     let step = doc.key(Key::Outdent, (8, 8));
     assert_eq!(
         edits(&step),
@@ -935,7 +1394,7 @@ fn list_items_indent_with_tab_and_end_with_enter_or_backspace_as_in_word() {
         })]
     );
     settle(&mut doc, "1.  Item");
-    doc.located(item.clone());
+    located(&mut doc, item.clone());
     // At the first level Shift+Tab, like Tab outside a list, moves focus.
     assert_eq!(doc.key(Key::Outdent, (8, 8)), Step::default());
 
@@ -949,12 +1408,10 @@ fn list_items_indent_with_tab_and_end_with_enter_or_backspace_as_in_word() {
     // the paragraph before.
     let mut doc = RichDocument::new();
     doc.place(point(3, 0));
-    doc.located(formatted(
-        3,
-        "1.  Item",
-        &[(4, marks::MARKER), (8, 0)],
-        Some(0),
-    ));
+    located(
+        &mut doc,
+        formatted(3, "1.  Item", &[(4, marks::MARKER), (8, 0)], Some(0)),
+    );
     let step = doc.key(Key::Backspace, (4, 4));
     assert_eq!(
         edits(&step),
@@ -973,7 +1430,10 @@ fn list_items_indent_with_tab_and_end_with_enter_or_backspace_as_in_word() {
     // Enter in an empty item ends the list there.
     let mut doc = RichDocument::new();
     doc.place(point(2, 0));
-    doc.located(formatted(2, "2.  ", &[(4, marks::MARKER)], Some(0)));
+    located(
+        &mut doc,
+        formatted(2, "2.  ", &[(4, marks::MARKER)], Some(0)),
+    );
     let step = doc.key(Key::Enter, (4, 4));
     assert_eq!(
         edits(&step),
@@ -996,7 +1456,7 @@ fn a_list_item_shows_its_new_number_after_tab_with_the_caret_where_it_was() {
     let item = formatted(0, "10.  Item", &[(5, marks::MARKER), (9, 0)], Some(0));
     let mut doc = RichDocument::new();
     doc.place(point(0, 0));
-    doc.located(item);
+    located(&mut doc, item);
     let step = doc.key(Key::Indent, (7, 7));
     // The marker will read differently, so the paragraph is read again.
     assert!(step.render);
@@ -1004,22 +1464,28 @@ fn a_list_item_shows_its_new_number_after_tab_with_the_caret_where_it_was() {
     let step = doc.advanced(true);
     assert_eq!(locates(&step), [point(0, 7)]);
     // The engine numbered it again: "1.  Item". The caret is put back after "It".
-    let step = doc.located(Caret {
-        list: Some(1),
-        runs: vec![
-            MarkRun {
-                end: 4,
-                marks: marks::MARKER,
-            },
-            MarkRun { end: 8, marks: 0 },
-        ],
-        ..caret(0, 7, "1.  Item")
-    });
+    let step = located(
+        &mut doc,
+        Caret {
+            list: Some(1),
+            runs: vec![
+                MarkRun {
+                    end: 4,
+                    marks: marks::MARKER,
+                },
+                MarkRun { end: 8, marks: 0 },
+            ],
+            ..caret(0, 7, "1.  Item")
+        },
+    );
     assert_eq!(locates(&step), [point(0, 6)]);
-    let step = doc.located(Caret {
-        list: Some(1),
-        ..caret(0, 6, "1.  Item")
-    });
+    let step = located(
+        &mut doc,
+        Caret {
+            list: Some(1),
+            ..caret(0, 6, "1.  Item")
+        },
+    );
     assert!(step.render);
     let surface = doc.surface().unwrap();
     assert_eq!(
@@ -1147,7 +1613,7 @@ fn bold_switched_where_there_is_no_word_waits_for_the_text_typed_next() {
     let mut doc = RichDocument::new();
     doc.tick(10_000);
     doc.place(point(0, 0));
-    doc.located(formatted(0, "one two", &[(7, 0)], None));
+    located(&mut doc, formatted(0, "one two", &[(7, 0)], None));
     // Between two words Ctrl+B changes nothing in the text. The button shows bold
     // pressed and the change is said.
     let step = doc.key(Key::Bold, (3, 3));
@@ -1190,7 +1656,7 @@ fn bold_switched_where_there_is_no_word_waits_for_the_text_typed_next() {
     // Moving the caret forgets the switch, even back to the same place.
     let mut doc = RichDocument::new();
     doc.place(point(0, 0));
-    doc.located(formatted(0, "one two", &[(7, 0)], None));
+    located(&mut doc, formatted(0, "one two", &[(7, 0)], None));
     doc.key(Key::Bold, (3, 3));
     doc.moved();
     assert_eq!(doc.marks((3, 3)), 0);
@@ -1211,7 +1677,7 @@ fn bold_switched_where_there_is_no_word_waits_for_the_text_typed_next() {
     // text plain.
     let mut doc = RichDocument::new();
     doc.place(point(0, 0));
-    doc.located(formatted(0, "Bold ", &[(5, marks::BOLD)], None));
+    located(&mut doc, formatted(0, "Bold ", &[(5, marks::BOLD)], None));
     let step = doc.key(Key::Bold, (5, 5));
     assert_eq!(
         step.notice,
@@ -1235,7 +1701,7 @@ fn bold_switched_where_there_is_no_word_waits_for_the_text_typed_next() {
     // In an empty paragraph, and in an empty list item after its marker, too.
     let mut doc = RichDocument::new();
     doc.place(point(0, 0));
-    doc.located(formatted(0, "", &[], None));
+    located(&mut doc, formatted(0, "", &[], None));
     doc.key(Key::Bold, (0, 0));
     assert_eq!(doc.marks((0, 0)), marks::BOLD);
     assert_eq!(
@@ -1245,7 +1711,10 @@ fn bold_switched_where_there_is_no_word_waits_for_the_text_typed_next() {
     assert_eq!(doc.marks((1, 1)), marks::BOLD);
     let mut doc = RichDocument::new();
     doc.place(point(0, 4));
-    doc.located(formatted(0, "1.  ", &[(4, marks::MARKER)], Some(0)));
+    located(
+        &mut doc,
+        formatted(0, "1.  ", &[(4, marks::MARKER)], Some(0)),
+    );
     doc.key(Key::Bold, (4, 4));
     assert_eq!(doc.marks((4, 4)), marks::BOLD);
     assert_eq!(

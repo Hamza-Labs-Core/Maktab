@@ -558,7 +558,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("ArrowDown");
     await page.locator('#caretOverlay[data-block="1"][aria-busy="false"]').waitFor();
     const item = await overlay(page).inputValue();
-    assert.ok(item.endsWith("Item"), item);
+    // The number is drawn by the engine. It is not text, so it is not in the text box.
+    assert.equal(item, "Item");
     const numbered2 = () => page.locator("#engine-node-2").textContent().then(text => (text ?? "").trim());
     assert.equal(await numbered2(), "2.");
     count = await rev(page);
@@ -590,7 +591,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Enter");
     await revIs(page, ++count);
     await at(page, 2, item.slice(0, item.length - "Item".length).replace("1", "2") + "em");
-    assert.equal(await trimmed(1), item.slice(0, item.length - "em".length));
+    assert.match(await trimmed(1), /^1\.\s+It$/);
     assert.equal(await trimmed(3), "3.");
     assert.deepEqual(await selection(page), [item.length - "Item".length, item.length - "Item".length]);
     // Backspace after its marker takes it out of the list; again, it joins the item
