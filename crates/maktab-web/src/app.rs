@@ -535,6 +535,7 @@ pub fn AppShell() -> impl IntoView {
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);
             viewer.pan_by(0, 0);
+            viewer.page_failed = false;
             tiles = viewer.plan_active_tiles();
             viewer.append_thumbnails(&mut tiles);
             if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
@@ -700,6 +701,9 @@ pub fn AppShell() -> impl IntoView {
             } => {
                 pdf_viewer
                     .update(|v| v.record_cache_stats(live_bytes, peak_bytes, hits, tiles_drawn));
+            }
+            PdfHostEvent::PageFailed => {
+                pdf_viewer.update(|v| v.page_failed = true);
             }
             PdfHostEvent::TileDiscarded => {
                 pdf_viewer.update(WathaeqViewerState::record_stale_tile_discarded);

@@ -1842,6 +1842,29 @@ fn a_refused_entry_is_kept_and_the_edits_after_it_are_sent_again() {
 }
 
 #[test]
+fn a_view_is_asked_for_once_and_only_when_the_edits_are_in_it() {
+    let mut k = Keyboard::at(0, 0, false);
+    // Nothing is asked while an edit is on its way. Its end asks.
+    assert_eq!(k.press(key("Delete")), [k.clear(0, 0)]);
+    assert_eq!(k.grid.request_view(), None);
+    assert!(!k.grid.is_asking());
+    assert_eq!(k.acked(), [SheetEffect::Sync]);
+    let asked = k.grid.request_view().expect("the view after the edit");
+    // The same view again needs no second answer. Another one does.
+    assert_eq!(k.grid.request_view(), None);
+    assert!(!k.grid.view_answered());
+    assert_eq!(k.grid.request_view(), Some(asked));
+    assert!(k.grid.set_viewport_size(700, 500));
+    assert_eq!(k.grid.request_view(), None);
+    assert!(k.grid.view_answered());
+
+    // Edits that wait for the user's choice do not hide where the user goes.
+    assert_eq!(k.press(key("Delete")), [k.clear(0, 0)]);
+    assert!(!k.grid.set_edit_state(&mut k.formula, true, true));
+    assert!(k.grid.request_view().is_some());
+}
+
+#[test]
 fn moving_past_bottom_then_ctrl_home_before_patch_lands_resets_scroll_y() {
     let mut g = JadawelGridState::default();
     let mut patch = GridPatch {
