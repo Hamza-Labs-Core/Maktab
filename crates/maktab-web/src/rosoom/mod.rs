@@ -6,7 +6,8 @@ pub mod tools;
 use crate::rosoom::tools::{hit_test_page_edge, hit_test_page_node};
 use crate::scene::{
     hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
-    LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
+    LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, Steps, TextDraft,
+    WaitingText,
 };
 use maktab_protocol::web::look::{DiagramLook, LookChange};
 use maktab_protocol::web::scene::{
@@ -86,6 +87,12 @@ impl Default for RosoomEditorState {
     }
 }
 
+impl Steps for RosoomEditorState {
+    fn sent_edits(&mut self) -> &mut SentEdits {
+        &mut self.sent
+    }
+}
+
 impl RosoomEditorState {
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -152,11 +159,6 @@ impl RosoomEditorState {
 
     fn rev(&self) -> u32 {
         self.summary.as_ref().map_or(0, |s| s.rev)
-    }
-
-    /// An Undo or Redo is on its way.
-    pub fn step_waits(&self) -> bool {
-        self.sent.has_step()
     }
 
     /// Revision the document will have once every edit on its way has arrived.

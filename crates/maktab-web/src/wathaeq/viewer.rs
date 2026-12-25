@@ -6,6 +6,7 @@ use super::{
     page_device_dimensions, parse_page_jump, plan_viewport_tiles, sanitize_viewer_link,
     DEFAULT_MAX_QUEUED_TILES,
 };
+use crate::commands::StepLine;
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::pdf::{
     LinkKind, PageSlotId, PageSummary, PartialReason, PdfDocumentSummary, PdfLink,
@@ -77,6 +78,8 @@ pub struct WathaeqViewerState {
     pub page_failed: bool,
     pub tiles_rendered: u64,
     pub stale_tiles_discarded: u64,
+    /// Undo and Redo that were asked for while an edit was on its way.
+    pub steps: StepLine,
 }
 
 impl Default for WathaeqViewerState {
@@ -108,6 +111,7 @@ impl Default for WathaeqViewerState {
             page_failed: false,
             tiles_rendered: 0,
             stale_tiles_discarded: 0,
+            steps: StepLine::default(),
         }
     }
 }
@@ -240,6 +244,7 @@ impl WathaeqViewerState {
         self.password_cancelled = false;
         self.password_error = false;
         self.pending_delete_slot = None;
+        self.steps.clear();
     }
 
     pub fn pages(&self) -> &[PageSummary] {

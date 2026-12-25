@@ -5,6 +5,7 @@
 //! `web_sys` + `Effect::new` so the anonymous launcher WASM stays well under the 750 KiB
 //! budget without duplicating dozens of `tachys` button/banner monomorphizations.
 
+use crate::commands::StepKey;
 use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::rosoom::outline::{
@@ -572,10 +573,10 @@ pub fn RosoomEditorView(
 
                 let g3 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomUndo", move || {
-                    emit_op(SceneOp::Undo)
+                    step_keys::step(rosoom, StepKey::Undo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomRedo", move || {
-                    emit_op(SceneOp::Redo)
+                    step_keys::step(rosoom, StepKey::Redo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomExportSvg", move || {
                     emit_export(LocalFormat::Svg)
@@ -781,7 +782,7 @@ pub fn RosoomEditorView(
             }
         });
 
-        rosoom.with(|st| {
+        let steps = rosoom.with(|st| {
             let can_edit = st.can_edit();
             let has_node = st.can_move_selected();
             let has_sel = can_edit && st.selected.is_some();
@@ -913,10 +914,10 @@ pub fn RosoomEditorView(
                 set_flag(&el, "disabled", !has_sel || locked);
             }
             if let Some(el) = by_id("rosoomUndo") {
-                step_keys::set_step(&el, !can_undo && !st.has_rejected_text());
+                set_flag(&el, "disabled", !can_undo && !st.has_rejected_text());
             }
             if let Some(el) = by_id("rosoomRedo") {
-                step_keys::set_step(&el, !can_redo);
+                set_flag(&el, "disabled", !can_redo);
             }
             if let Some(el) = by_id("rosoomExportSvg") {
                 set_flag(&el, "disabled", !can_svg);
@@ -1048,7 +1049,10 @@ pub fn RosoomEditorView(
                     }
                 }
             }
+            [can_undo || st.has_rejected_text(), can_redo]
         });
+        step_keys::leave_what_is_off(&d);
+        step_keys::go_on(rosoom, steps, emit_op);
     });
 
     view! { <div node_ref=host_ref></div> }
@@ -1289,10 +1293,10 @@ pub fn Shara2e7EditorView(
 
                 let g3 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Undo", move || {
-                    emit_op(SceneOp::Undo)
+                    step_keys::step(deck, StepKey::Undo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Redo", move || {
-                    emit_op(SceneOp::Redo)
+                    step_keys::step(deck, StepKey::Redo, emit_op)
                 });
 
                 let _ = tb.append_child(&g3);
@@ -1460,7 +1464,7 @@ pub fn Shara2e7EditorView(
             step_keys::dress_steps(&d, step_keys::DECK, s);
         });
 
-        deck.with(|st| {
+        let steps = deck.with(|st| {
             let editing = st.is_editing_mode();
             if let Some(el) = by_id("slideSelection") {
                 let info = st.selected_shape_summary().map(|sh| {
@@ -1585,10 +1589,10 @@ pub fn Shara2e7EditorView(
             }
             strings.with(|s| scene_format::sync(&d, st, s));
             if let Some(el) = by_id("shara2e7Undo") {
-                step_keys::set_step(&el, !can_undo && !st.has_rejected_text());
+                set_flag(&el, "disabled", !can_undo && !st.has_rejected_text());
             }
             if let Some(el) = by_id("shara2e7Redo") {
-                step_keys::set_step(&el, !can_redo);
+                set_flag(&el, "disabled", !can_redo);
             }
 
             if let Some(ta) =
@@ -1863,7 +1867,15 @@ pub fn Shara2e7EditorView(
                     }
                 }
             }
+            [
+                editing && (can_undo || st.has_rejected_text()),
+                editing && can_redo,
+            ]
         });
+        if !deck.with_untracked(|st| st.presenter.is_presenting()) {
+            step_keys::leave_what_is_off(&d);
+        }
+        step_keys::go_on(deck, steps, emit_op);
     });
 
     view! { <div node_ref=host_ref></div> }

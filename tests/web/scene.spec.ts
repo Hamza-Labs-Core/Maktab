@@ -1629,7 +1629,7 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " Ctrl+Z and Ctrl+Y undo and redo in a diagram from every place but a field that is typed in, in both languages", async t => {
     const { page, errors } = await openPorts(t);
     await theKeysUndoAndRedo(page, {
-      undo: "rosoomUndo", redo: "rosoomRedo",
+      undo: "rosoomUndo", redo: "rosoomRedo", area: "pageAreaDiagram", remove: "#rosoomDelete",
       rev: () => diagramRev(page), isRev: rev => isDiagramRev(page, rev),
       places: [SCENE.list, "#rosoomAddRect", "#shapeFill", "#shapeLineWidth", "#rosoomZoomLevel"],
       size: "#shapeLineWidth", typed: [],

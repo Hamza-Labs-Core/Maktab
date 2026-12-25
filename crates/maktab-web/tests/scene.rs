@@ -11,6 +11,7 @@ use maktab_protocol::web::scene::{
     TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
+use maktab_web::commands::StepKey;
 use maktab_web::rosoom::outline::{build_outline, nudge_node, resize_node_by, rotate_node_by};
 use maktab_web::rosoom::tools::{
     build_connect_op, can_export_single_page_svg, hit_test_page_edge, hit_test_page_node,
@@ -20,8 +21,8 @@ use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, follow_in_field, hit_test_diagonal,
     hit_test_rotated_rect, in_field, snap_point, snap_rect_to_objects_and_grid, snap_value,
-    validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, TextDraft,
-    DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
+    validate_page_bounds, DragInput, Gesture, ResizeHandle, SceneTransform, SnapGuide, Steps,
+    TextDraft, DRAG_THRESHOLD_PX, MAX_SCENE_ZOOM, MIN_SCENE_ZOOM,
 };
 use maktab_web::shara2e7::slides::{
     delete_slide_if_allowed, hit_test_slide_shape, move_slide_earlier, move_slide_later,
@@ -1320,16 +1321,63 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
     state.select(Some(edge));
     assert!(!look(&state).dashed);
 
-    // One Undo at a time: whether there is another step, its answer tells.
-    assert!(!state.step_waits());
+    // One Undo at a time: whether there is another step, its answer tells. A press that
+    // comes before waits for it, and a key that is held down does not count.
+    let (undo, redo) = (StepKey::Undo, StepKey::Redo);
+    let asks = |state: &mut RosoomEditorState, key, on, repeats| {
+        state.sent_edits().asks_step(key, on, repeats)
+    };
+    let next = |state: &mut RosoomEditorState, on| state.sent_edits().next_step(on);
+    assert!(!asks(&mut state, undo, false, false), "nothing to undo");
+    assert!(asks(&mut state, undo, true, false));
     state.sent(SceneOp::Undo);
-    assert!(state.step_waits());
+    assert!(!asks(&mut state, undo, true, false));
+    assert!(!asks(&mut state, undo, true, true));
+    assert!(!asks(&mut state, redo, false, false));
+    assert_eq!(next(&mut state, [true, true]), None);
     summary.rev = 8;
     state.on_summary(summary.clone());
-    assert!(!state.step_waits());
+    assert_eq!(next(&mut state, [true, true]), Some(undo));
+    assert_eq!(next(&mut state, [true, true]), Some(redo));
+    assert_eq!(next(&mut state, [true, true]), None);
+
+    // With no other step, the ones in line are forgotten.
+    state.sent(SceneOp::Undo);
+    assert!(!asks(&mut state, undo, true, false));
+    assert!(!asks(&mut state, redo, true, false));
+    summary.rev = 9;
+    state.on_summary(summary.clone());
+    assert_eq!(next(&mut state, [false, true]), None);
+    assert_eq!(next(&mut state, [true, true]), None);
+
+    // The very first edit is on its way: its Undo waits for it. A later edit is not what an
+    // Undo before it was for, and a refusal ends the line too.
+    let paint = |state: &RosoomEditorState, tone| {
+        state
+            .format_object(NODE, LookChange::Fill(Some([tone; 3])))
+            .expect("a change")
+    };
+    let op = paint(&state, 21);
+    state.sent(op);
+    assert!(!asks(&mut state, undo, false, false));
+    assert_eq!(next(&mut state, [false, false]), None);
+    summary.rev = 10;
+    state.on_summary(summary.clone());
+    assert_eq!(next(&mut state, [true, false]), Some(undo));
+    state.sent(SceneOp::Undo);
+    assert!(!asks(&mut state, undo, true, false));
+    let op = paint(&state, 22);
+    state.sent(op);
+    summary.rev = 12;
+    state.on_summary(summary.clone());
+    assert_eq!(next(&mut state, [true, true]), None);
+    state.sent(SceneOp::Undo);
+    assert!(!asks(&mut state, undo, true, false));
+    state.refused();
+    assert_eq!(next(&mut state, [true, true]), None);
 
     // Locked, or only to be viewed: nothing.
-    summary.rev = 9;
+    summary.rev = 13;
     summary.pages[0].edges[0].look.locked = true;
     state.on_summary(summary.clone());
     assert!(state

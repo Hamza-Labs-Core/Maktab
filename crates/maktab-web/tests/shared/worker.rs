@@ -247,6 +247,7 @@ impl Rig {
                 HostAction::Selection(_) => {}
                 HostAction::Caret(_) => self.carets += 1,
                 HostAction::CaretFailed(code) => self.caret_failed.push(code),
+                HostAction::HitFailed => {}
                 HostAction::SheetNavFailed {
                     jump,
                     nav_epoch,

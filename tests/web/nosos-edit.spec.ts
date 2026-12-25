@@ -46,6 +46,84 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(await page.locator("#documentOutline p").allTextContents(), ["First", "Middle", "Last"]);
   });
 
+  test(name + " text typed before the first caret is there goes into the document", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const opened = async (first: string) => {
+      const shell = await open(browser, origin);
+      await openFile(shell.page, "early.docx", docx(paragraph(first) + paragraph("Last")));
+      await rich(shell.page, { rev: "0" });
+      return shell;
+    };
+
+    // By keyboard, with the engine slow to say where the caret is.
+    let { page, log } = await opened("First");
+    let release = await holdWorker(page);
+    await overlay(page).focus();
+    await page.keyboard.type("Edited ");
+    assert.equal(await overlay(page).getAttribute("data-block"), null, "no caret yet");
+    // Closing now would lose it, so it is asked about.
+    const asks = '.confirm-dialog[aria-labelledby="dirtyTitle"]';
+    await page.locator("#btnCloseDoc").click();
+    await page.locator(asks).waitFor();
+    await page.locator("#btnStay").click();
+    await page.locator(asks).waitFor({ state: "hidden" });
+    assert.ok((await release()) > 0, "the caret was asked for");
+    await at(page, 0, "Edited First");
+    await nodeIs(page, 0, "Edited First");
+    await page.locator("#modeChip.dirty").waitFor();
+    assert.deepEqual(await selection(page), [7, 7]);
+    assert.match(documentXml((await save(page)).bytes), /Edited/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+
+    // By pointer: a press on the page, and typing at once.
+    ({ page, log } = await opened("Start"));
+    release = await holdWorker(page);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    await page.mouse.click(canvas.x + canvas.width / 2, canvas.y + 105);
+    await page.locator("#caretOverlay:focus").waitFor();
+    await page.keyboard.type("Edited");
+    assert.ok((await release()) > 0, "the press was held back");
+    await page.locator("#modeChip.dirty").waitFor();
+    await page.locator('#caretOverlay[data-block][aria-busy="false"]').waitFor();
+    assert.match(await overlay(page).inputValue(), /Edited/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+
+    // The worker stops before it says what is under the press, and a save waits for the text.
+    ({ page, log } = await opened("Start"));
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    await holdWorker(page);
+    const press = () => page.mouse.click(canvas.x + canvas.width / 2, canvas.y + 105);
+    await press();
+    await page.locator("#caretOverlay:focus").waitFor();
+    await page.keyboard.type("Edited");
+    await page.keyboard.press("Control+s");
+    await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+    await page.waitForFunction(
+      wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted,
+      locales.en.imeConflict + " " + locales.en.saveFailed);
+    await page.locator("#draftReview:not([hidden])").waitFor();
+    assert.equal(await page.locator("#draftText").textContent(), "Edited");
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 0, "no file without the text");
+    // It is in no document yet, so closing asks about it.
+    await page.locator("#btnCloseDoc").click();
+    await page.locator(asks).waitFor();
+    await page.locator("#btnStay").click();
+    await page.locator(asks).waitFor({ state: "hidden" });
+    // The next press finds a place, and the text goes in there.
+    await rich(page);
+    await press();
+    await at(page, 0);
+    await page.locator("#draftApply:not([disabled])").click();
+    await page.locator("#modeChip.dirty").waitFor();
+    await at(page, 0);
+    assert.match(await overlay(page).inputValue(), /Edited/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+  });
+
   test(name + " edits a DOCX in place, saves what the engine writes and reopens it", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();

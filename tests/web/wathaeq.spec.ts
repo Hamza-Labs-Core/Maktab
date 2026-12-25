@@ -1099,7 +1099,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await openPdf(page, "color-pages.pdf", colorPagesPdf);
     await page.locator('#wathaeqViewer[data-pdf-pages="6"]:not([data-pdf-tiles="0"])').waitFor();
     await watchStepKeys(page);
-    await stepButtonsNameTheirKeys(page, "pdfUndo", "pdfRedo");
+    await stepButtonsNameTheirKeys(page, "pdfUndo", "pdfRedo", "pageAreaPdf");
     const turned = (deg: number) => page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="0"][data-rotation="${deg}"]`).waitFor();
     await turned(0);
     const row = page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"]');
@@ -1127,6 +1127,33 @@ for (const engine of [chromium, firefox, webkit]) {
         await turned(90);
       }
     }
+    // Cmd+Y is the browser's own on a Mac, also in the list of pages.
+    await page.locator("#pdfOrganizer").focus();
+    await pressStep(page, "Control+z");
+    await turned(0);
+    await pressStep(page, "Meta+y", false);
+    await page.waitForTimeout(300);
+    await turned(0);
+    await pressStep(page, "Control+y");
+    await turned(90);
+    // Quick presses all count, by the keys and with the button.
+    for (const deg of [180, 270]) {
+      await row.locator("summary").click();
+      await row.locator(".pdf-rotate-cw").click();
+      await turned(deg);
+    }
+    let release = await holdWorker(page);
+    for (let i = 0; i < 3; i++) await pressStep(page, "Control+z");
+    await release();
+    await turned(0);
+    release = await holdWorker(page);
+    for (let i = 0; i < 3; i++) await pressStep(page, "Control+y");
+    await release();
+    await turned(270);
+    release = await holdWorker(page);
+    for (let i = 0; i < 2; i++) await page.locator("#pdfUndo").click();
+    await release();
+    await turned(90);
     for (const field of ["#pdfSearchInput", "#pdfPageInput"]) {
       await page.locator(field).focus();
       await page.keyboard.type("1");

@@ -9,7 +9,7 @@ pub mod slides;
 
 use crate::scene::{
     hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
-    LeftText, Refusal, ResizeHandle, SentEdits, SnapGuide, TextDraft, WaitingText,
+    LeftText, Refusal, ResizeHandle, SentEdits, SnapGuide, Steps, TextDraft, WaitingText,
 };
 use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
@@ -97,6 +97,12 @@ impl Default for Shara2e7EditorState {
             stale: false,
             lost: None,
         }
+    }
+}
+
+impl Steps for Shara2e7EditorState {
+    fn sent_edits(&mut self) -> &mut SentEdits {
+        &mut self.sent
     }
 }
 
@@ -218,11 +224,6 @@ impl Shara2e7EditorState {
 
     fn rev(&self) -> u32 {
         self.summary.as_ref().map_or(0, |s| s.rev)
-    }
-
-    /// An Undo or Redo is on its way.
-    pub fn step_waits(&self) -> bool {
-        self.sent.has_step()
     }
 
     /// Revision the deck will have once every edit on its way has arrived.

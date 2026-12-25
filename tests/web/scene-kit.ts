@@ -1651,8 +1651,8 @@ export async function pressStep(page: Page, keys: string, taken = true) {
   assert.deepEqual(list, [taken], `${keys} with the focus on ${focus}`);
 }
 
-/** The buttons `undo` and `redo` name their keys, in both languages. */
-export async function stepButtonsNameTheirKeys(page: Page, undo: string, redo: string) {
+/** The buttons `undo` and `redo` name their keys, and the page its name `area`, in both languages. */
+export async function stepButtonsNameTheirKeys(page: Page, undo: string, redo: string, area: string) {
   const mac = await page.evaluate(() => /^(Mac|iP)/.test(navigator.platform));
   for (const lang of ["ar", "en"] as const) {
     if (await page.evaluate(() => document.documentElement.lang) !== lang) {
@@ -1669,6 +1669,8 @@ export async function stepButtonsNameTheirKeys(page: Page, undo: string, redo: s
       assert.equal(await page.locator("#" + id).getAttribute("aria-label"), want);
       assert.equal(await page.locator("#" + id).getAttribute("aria-keyshortcuts"), all);
     }
+    assert.ok(words[area]);
+    await page.getByRole("group", { name: words[area], exact: true }).and(page.locator("#pdfViewport")).waitFor();
   }
 }
 
@@ -1676,7 +1678,9 @@ export async function stepButtonsNameTheirKeys(page: Page, undo: string, redo: s
  * selected: from each of `places`, and never out of a field that is typed in. */
 export async function theKeysUndoAndRedo(page: Page, editor: {
   undo: string, redo: string, rev: () => Promise<number>, isRev: (rev: number) => Promise<unknown>,
-  /** Buttons, lists and controls that can have the focus. */
+  /** The name of the page, and the button that deletes a shape. */
+  area: string, remove: string,
+  /** The list of shapes, and buttons and controls that can have the focus. */
   places: string[],
   /** A field for a number, and fields for text. */
   size: string, typed: string[],
@@ -1690,11 +1694,14 @@ export async function theKeysUndoAndRedo(page: Page, editor: {
       (document.getElementById("shapeFill") as HTMLInputElement | null)?.value === want, want);
     await editor.isRev(rev);
   };
-  const paint = async () => {
-    await page.locator("#shapeFill").fill(other);
+  const choose = async (color: string) => {
+    await page.locator("#shapeFill").fill(color);
     await page.locator("#shapeFill").dispatchEvent("change");
     rev += 1;
-    await fillIs(other);
+  };
+  const paint = async (color = other) => {
+    await choose(color);
+    await fillIs(color);
   };
   const step = async (keys: string, want: string) => {
     await pressStep(page, keys);
@@ -1702,10 +1709,84 @@ export async function theKeysUndoAndRedo(page: Page, editor: {
     await fillIs(want);
   };
   await watchStepKeys(page);
-  await stepButtonsNameTheirKeys(page, editor.undo, editor.redo);
+  await stepButtonsNameTheirKeys(page, editor.undo, editor.redo, editor.area);
   // Nothing to take back yet: nothing happens, also not in the browser.
   await page.locator("#pdfViewport").focus();
   await pressStep(page, "Control+z");
+  await fillIs(start);
+
+  // Right after the very first edit the button is still off, and the key counts all the same.
+  const first = await holdWorker(page);
+  await choose(other);
+  assert.ok(await page.locator("#" + editor.undo).isDisabled());
+  await pressStep(page, "Control+z");
+  await first();
+  rev += 1;
+  await fillIs(start);
+
+  // A text is one step once it is left, with Escape or with a click elsewhere.
+  const item = page.locator(editor.places[0]!).first();
+  const name = await item.textContent();
+  for (const leave of ["Escape", "click"]) {
+    await openText(page);
+    await page.keyboard.type("zz yy");
+    await item.getByText("zz yy").waitFor();
+    if (leave === "Escape") {
+      await page.keyboard.press("Escape");
+    } else {
+      const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+      await page.mouse.click(canvas.x + canvas.width - 8, canvas.y + canvas.height - 8);
+    }
+    await page.locator("#sceneText").waitFor({ state: "hidden" });
+    await pressStep(page, "Control+z");
+    await page.locator(`#${editor.redo}:enabled`).waitFor();
+    await page.locator(`#${editor.undo}:disabled`).waitFor();
+    await page.waitForFunction(([sel, name]) => document.querySelector(sel!)?.textContent === name, [editor.places[0], name] as const);
+    await item.click();
+    await page.locator("#shapeFill:enabled").waitFor();
+    rev = await editor.rev();
+    await fillIs(start);
+  }
+
+  // A button that turns itself off with a click does not keep the keys to itself.
+  await paint();
+  await page.locator("#shapeNoFill").click();
+  rev += 1;
+  await editor.isRev(rev);
+  await page.locator("#shapeNoFill:disabled").waitFor();
+  await step("Control+z", other);
+  await step("Control+z", start);
+  const count = await page.locator(editor.places[0]!).count();
+  const counts = async (want: number) => {
+    await page.waitForFunction(([sel, want]) => document.querySelectorAll(sel as string).length === want, [editor.places[0], want] as const);
+    await editor.isRev(rev);
+  };
+  await page.locator(editor.remove).click();
+  rev += 1;
+  await counts(count - 1);
+  await page.locator(editor.remove + ":disabled").waitFor();
+  await pressStep(page, "Control+z");
+  rev += 1;
+  await counts(count);
+  await item.click();
+  await page.locator("#shapeFill:enabled").waitFor();
+  await fillIs(start);
+
+  // Quick presses all count, by the keys and with the buttons. One too many is forgotten.
+  const last = "#405060";
+  for (const color of [other, "#102030", last]) await paint(color);
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Control+z");
+  rev += 3;
+  await fillIs(start);
+  let release = await holdWorker(page);
+  for (let i = 0; i < 3; i++) await pressStep(page, "Control+y");
+  await release();
+  rev += 3;
+  await fillIs(last);
+  release = await holdWorker(page);
+  for (let i = 0; i < 3; i++) await page.locator("#" + editor.undo).click();
+  await release();
+  rev += 3;
   await fillIs(start);
 
   // The Undo button turns itself off with the last step. The keys work on after it.

@@ -89,6 +89,8 @@ mod wired {
         pub draft: RwSignal<Option<String>>,
         pub composing: RwSignal<bool>,
         pub busy: RwSignal<bool>,
+        /// Text waits for the first caret.
+        ahead: RwSignal<bool>,
         /// Last thing to tell the user, with a counter so a repeat is told again.
         pub notice: RwSignal<Option<(Notice, u32)>>,
         /// Bold, italic and underline of the selection, as marks: what the toolbar
@@ -113,10 +115,17 @@ mod wired {
                 draft: RwSignal::new(None),
                 composing: RwSignal::new(false),
                 busy: RwSignal::new(false),
+                ahead: RwSignal::new(false),
                 notice: RwSignal::new(None),
                 pressed: RwSignal::new(0),
                 said: RwSignal::new(String::new()),
             }
+        }
+
+        /// Something typed is not in the document: it waits for the first caret, or for
+        /// the user to insert or drop it.
+        pub fn has_loose_text(&self) -> bool {
+            self.ahead.get() || self.draft.with(Option::is_some)
         }
 
         /// What the toolbar shows follows the selection.
@@ -166,6 +175,10 @@ mod wired {
             }
             self.composing.set(self.doc.read_value().is_composing());
             self.busy.set(self.doc.read_value().is_busy());
+            let ahead = !self.doc.read_value().ahead().is_empty();
+            if self.ahead.get_untracked() != ahead {
+                self.ahead.set(ahead);
+            }
             self.refresh_pressed();
             step.handled
         }
@@ -194,6 +207,15 @@ mod wired {
                     let _ = area.set_selection_range(surface.select.0, surface.select.1);
                 }
                 self.shown.set_value(Some(surface.block));
+            }
+            if let (Some(area), None, false) =
+                (self.area.get_untracked(), surface.as_ref(), composing)
+            {
+                // Only what was typed ahead of the first caret, if anything.
+                let ahead = self.doc.read_value().ahead().to_owned();
+                if area.value() != ahead {
+                    area.set_value(&ahead);
+                }
             }
             if let Some(surface) = surface.as_ref() {
                 let host = self.host.get_value();
@@ -247,6 +269,7 @@ mod wired {
             self.draft.set(None);
             self.composing.set(false);
             self.busy.set(false);
+            self.ahead.set(false);
             self.notice.set(None);
             self.pressed.set(0);
             self.said.set(String::new());
@@ -273,6 +296,7 @@ mod wired {
                 let mut doc = self.doc.write_value();
                 match event {
                     EngineEvent::Selection(selection) => doc.place(selection.focus),
+                    EngineEvent::HitFailed => doc.missed(),
                     EngineEvent::Caret(caret) => doc.located(caret.clone()),
                     EngineEvent::CaretFailed(code) => doc.locate_failed(*code),
                     EngineEvent::Advanced { idle } => doc.advanced(*idle),
@@ -288,7 +312,8 @@ mod wired {
             self.by_pointer.set_value(true);
             self.focus();
             self.by_pointer.set_value(false);
-            self.host.get_value().hit(Point { x, y });
+            let asked = self.host.get_value().hit(Point { x, y });
+            self.doc.write_value().pressed(asked);
         }
 
         pub fn focus(&self) {
@@ -504,11 +529,12 @@ mod wired {
                 }
             }
             // Read-only while the paragraph is looked up, but never under an open
-            // composition: that would end it.
+            // composition: that would end it. Before the first caret there is no text
+            // to protect, and what is typed is kept for it.
             set_flag(
                 &el,
                 "readonly",
-                !composing && surface.as_ref().is_none_or(|sf| sf.read_only),
+                !composing && surface.as_ref().is_some_and(|sf| sf.read_only),
             );
             match surface.as_ref() {
                 Some(sf) => attr(&el, "data-block", &sf.block.to_string()),

@@ -5,8 +5,11 @@ use crate::commands::StepKey;
 use crate::icons;
 use crate::jadawel::views::is_mac;
 use crate::locale::LocaleStrings;
+use crate::scene::Steps;
 use crate::scene_format::is_begun;
-use crate::scene_views::{attr, dress, set_flag};
+use crate::scene_views::{attr, dress};
+use leptos::prelude::*;
+use maktab_protocol::web::scene::SceneOp;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, FocusOptions, HtmlElement, HtmlInputElement, KeyboardEvent};
 
@@ -34,9 +37,14 @@ fn keeps_keys(el: &Element) -> bool {
 }
 
 /// Do what the button for `key` does. `can_edit`: the document is not only shown.
-/// `waits`: the last such step is still on its way, and whether another one is there to
-/// take back is not known before it arrives.
-pub fn press(ev: &KeyboardEvent, buttons: StepButtons, key: StepKey, can_edit: bool, waits: bool) {
+/// `asks`: told whether the button is on, says whether to press it now.
+pub fn press(
+    ev: &KeyboardEvent,
+    buttons: StepButtons,
+    key: StepKey,
+    can_edit: bool,
+    asks: impl FnOnce(bool) -> bool,
+) {
     let Some(d) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
@@ -47,13 +55,13 @@ pub fn press(ev: &KeyboardEvent, buttons: StepButtons, key: StepKey, can_edit: b
     let Some(button) = button.and_then(|b| b.dyn_into::<HtmlElement>().ok()) else {
         return;
     };
-    let off = button.has_attribute("disabled");
-    if off && !can_edit {
+    let on = !button.has_attribute("disabled");
+    if !on && !can_edit {
         return;
     }
     // Else the browser may undo in a field that was typed in before.
     ev.prevent_default();
-    if !off && !waits {
+    if asks(on) {
         button.click();
     }
 }
@@ -89,16 +97,58 @@ pub fn dress_steps(d: &Document, buttons: StepButtons, s: &LocaleStrings) {
     }
 }
 
-/// Turn an Undo or Redo button on or off. One that goes off while it has the focus gives it
-/// to the page: a button that is off gets no keys, so the next ones would do nothing.
-pub fn set_step(button: &Element, off: bool) {
-    let d = button.owner_document();
-    let leaves = off
-        && !button.has_attribute("disabled")
-        && d.as_ref().and_then(Document::active_element).as_ref() == Some(button);
-    set_flag(button, "disabled", off);
-    let page = d.filter(|_| leaves);
-    let page = page.and_then(|d| d.get_element_by_id("pdfViewport"));
+/// Do `key`, or remember it for after the answer it depends on. For the two buttons.
+pub fn step<S: Steps + Send + Sync + 'static>(
+    editor: RwSignal<S>,
+    key: StepKey,
+    emit: impl Fn(SceneOp),
+) {
+    if asks(editor, key, true, false) {
+        emit(op_of(key));
+    }
+}
+
+/// See [`crate::commands::StepLine::asks`].
+pub fn asks<S: Steps + Send + Sync + 'static>(
+    editor: RwSignal<S>,
+    key: StepKey,
+    on: bool,
+    repeats: bool,
+) -> bool {
+    let now = editor.try_update_untracked(|st| st.sent_edits().asks_step(key, on, repeats));
+    now == Some(true)
+}
+
+/// Do the next remembered press, if the answer it waited for is there. `on`: whether the
+/// document has an Undo and a Redo.
+pub fn go_on<S: Steps + Send + Sync + 'static>(
+    editor: RwSignal<S>,
+    on: [bool; 2],
+    emit: impl Fn(SceneOp),
+) {
+    let next = editor.try_update_untracked(|st| st.sent_edits().next_step(on));
+    if let Some(key) = next.flatten() {
+        untrack(|| emit(op_of(key)));
+        let _ = editor.try_update_untracked(|st| st.sent_edits().step_done());
+    }
+}
+
+fn op_of(key: StepKey) -> SceneOp {
+    match key {
+        StepKey::Undo => SceneOp::Undo,
+        StepKey::Redo => SceneOp::Redo,
+    }
+}
+
+/// Called after the controls of an editor were turned on and off. If the one with the focus
+/// is off now, the page gets the focus: Firefox sends the keys to a control that is off, and
+/// nobody hears of them.
+pub fn leave_what_is_off(d: &Document) {
+    let is = |el: &Element, which: &str| el.matches(which).unwrap_or(false);
+    let leaves = d.active_element().is_some_and(|el| {
+        is(&el, ":disabled") && !is(&el, "[role=dialog] *, [role=alertdialog] *")
+    });
+    let page = d.get_element_by_id("pdfViewport").filter(|_| leaves);
     if let Some(page) = page.and_then(|page| page.dyn_into::<HtmlElement>().ok()) {
         let options = FocusOptions::new();
         options.set_prevent_scroll(true);

@@ -1998,7 +1998,7 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " Ctrl+Z and Ctrl+Y undo and redo in a deck from every place but a field that is typed in or a show, in both languages", async t => {
     const { page, context, errors } = await openNotes(t, boldPptx);
     await theKeysUndoAndRedo(page, {
-      undo: "shara2e7Undo", redo: "shara2e7Redo",
+      undo: "shara2e7Undo", redo: "shara2e7Redo", area: "pageAreaSlide", remove: "#shara2e7DeleteShape",
       rev: () => deckRev(page), isRev: rev => isRev(page, rev),
       places: [SCENE.list, "#shara2e7SlideList .slide-select-btn", "#shara2e7AddShape", "#shapeFill", "#shapeSize", "#shapeFont"],
       size: "#shapeSize", typed: ["#shara2e7NotesInput"],
