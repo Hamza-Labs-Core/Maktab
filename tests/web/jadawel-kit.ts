@@ -25,9 +25,12 @@ const memoryProbe = `{
 
 /** Bytes of the engine's memory. It never shrinks, so this is also the most it ever took. */
 export async function workerMemory(page: Page): Promise<number> {
-  const worker = page.workers().find(w => new URL(w.url()).pathname === manifest.workers.jadawel);
-  assert.ok(worker, "no Jadawel worker");
-  return worker.evaluate(() => (self as any).testMemory.buffer.byteLength);
+  // Not by address: Firefox does not always give one that can be read.
+  for (const worker of page.workers()) {
+    const bytes = await worker.evaluate(() => (self as any).testMemory?.buffer.byteLength);
+    if (bytes) return bytes;
+  }
+  assert.fail("no Jadawel worker");
 }
 
 export async function serve(t: TestContext) {
