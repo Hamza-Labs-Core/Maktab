@@ -355,6 +355,10 @@ pub fn AppShell() -> impl IntoView {
     // The revision the engine refused to write. It is not asked again for the same one,
     // unless someone presses Save.
     let export_refused = StoredValue::new_local(None::<u32>);
+    // How often in a row the worker stopped while it had a file to write. After the second
+    // time a file is written only for someone who asks: it would stop the editor again.
+    const MAX_EXPORT_STOPS: u32 = 2;
+    let export_stops = StoredValue::new_local(0u32);
     // The export that waits for a pause in the typing, and since when edits wait for it.
     let export_timer = StoredValue::new_local(None::<(TimeoutHandle, f64)>);
     // Saving was asked for while the last edits were on their way into the file.
@@ -2237,6 +2241,7 @@ pub fn AppShell() -> impl IntoView {
                     ime_draft.set(None);
                     export_pending.set_value(None);
                     export_refused.set_value(None);
+                    export_stops.set_value(0);
                     save_wanted.set(false);
                     save_refused.set(None);
                     let rtl = st.locale == Locale::Ar;
@@ -2286,6 +2291,7 @@ pub fn AppShell() -> impl IntoView {
                     ime_draft.set(None);
                     export_pending.set_value(None);
                     export_refused.set_value(None);
+                    export_stops.set_value(0);
                     save_wanted.set(false);
                     save_refused.set(None);
                     pdf_edit_pending.set(false);
@@ -2496,7 +2502,9 @@ pub fn AppShell() -> impl IntoView {
             (sup.engine_draft_stale(), sup.state().rev)
         };
         if stale
-            && (asked || export_refused.get_value() != Some(rev))
+            && (asked
+                || (export_refused.get_value() != Some(rev)
+                    && export_stops.get_value() < MAX_EXPORT_STOPS))
             && engine_view.get_untracked().status == EngineStatus::Ready
             && engine_host.get_value().export_document()
         {
@@ -2556,22 +2564,25 @@ pub fn AppShell() -> impl IntoView {
                     set_is_dirty.set(supervisor.read_value().has_unsaved());
                 }
                 save_refused.set(None);
+                export_stops.set_value(0);
                 export_soon();
             }
             EngineEvent::ExportFailed(code) => {
                 let refused = export_pending.write_value().take();
                 // One that stopped while writing gets another try once it is back.
-                export_refused.set_value(refused.filter(|_| code != WebErrorCode::Trap));
+                let stopped = code == WebErrorCode::Trap;
+                export_refused.set_value(refused.filter(|_| !stopped));
+                export_stops.update_value(|stops| *stops = if stopped { *stops + 1 } else { 0 });
+                let again = stopped && export_stops.get_value() < MAX_EXPORT_STOPS;
                 let asked = save_wanted.get_untracked();
                 if asked {
                     save_wanted.set(false);
                 }
-                // A worker that stopped is started again and asked again. Anything else is
+                // A worker that stopped is started again and asked again, once. Anything else is
                 // said once and to everyone who saves, and stays beside the save button
                 // until a file is made.
                 let news = save_refused.get_untracked() != Some(code);
-                if code != WebErrorCode::Trap && engine_view.get_untracked().rich && (news || asked)
-                {
+                if !again && engine_view.get_untracked().rich && (news || asked) {
                     save_refused.set(Some(code));
                     announce_error(
                         strings.with_untracked(|s| semantics::refusal_text(code, s).to_owned()),

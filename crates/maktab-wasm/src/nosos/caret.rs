@@ -14,9 +14,9 @@ use maktab_kit::caret::{self as rules, outer, step, step_word, toward, word_besi
 use maktab_protocol::web::caret::MAX_SELECTION_RECTS;
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Motion, Point, Trail, Unit,
+    MAX_CARET_TEXT_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
-use maktab_protocol::web::text::MAX_WINDOW_TEXT_BYTES;
 use maktab_protocol::web::WebErrorCode;
 use nosos_core::{Block, BodyLine, Document, DocumentLayout, Paragraph, Rect, TextLine};
 use std::borrow::Cow;
@@ -1118,7 +1118,7 @@ impl Open {
         let paragraph =
             paragraph_at(self.doc(), focus.block, focus.cell).ok_or(WebErrorCode::Conflict)?;
         let text = paragraph_text(paragraph);
-        if text.len() > MAX_WINDOW_TEXT_BYTES {
+        if text.len() > MAX_CARET_TEXT_BYTES {
             // Too long to edit. It is still read and painted.
             return Err(WebErrorCode::Limit);
         }

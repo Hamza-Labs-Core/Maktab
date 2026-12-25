@@ -49,6 +49,10 @@ pub const BOOT_WATCHDOG_MS: u32 = 15_000;
 pub const OPEN_WATCHDOG_MS: u32 = 30_000;
 /// An edit, a replayed edit or one tile may take this long.
 pub const EDIT_WATCHDOG_MS: u32 = 5_000;
+/// What a long text adds to that for each kilobyte, for itself and what waits behind it, and
+/// the most it adds: a worker that is dead is still found.
+pub const EDIT_WATCHDOG_MS_PER_KB: u32 = 100;
+pub const MAX_EDIT_WATCHDOG_EXTRA_MS: u32 = 60_000;
 /// Spreadsheet recalculation watchdog (strictly above the engine's 2s internal deadline).
 pub const CALC_WATCHDOG_MS: u32 = 10_000;
 /// Edits waiting behind the one in flight.
@@ -455,6 +459,8 @@ pub struct WorkerSupervisor {
     /// The caret moved to another text or out of all: the page still has to be drawn
     /// with this last edit in it, if one was waiting.
     text_left: Option<Option<[u8; 16]>>,
+    /// Milliseconds more that every answer may take, for long texts that are not drawn yet.
+    owed: u32,
     /// The shell has the engine's fonts for the text being typed.
     has_faces: bool,
     /// Diagram page the worker has open. A fresh worker starts on the first one.
@@ -531,6 +537,7 @@ impl WorkerSupervisor {
             scene_page: 0,
             scene_text: None,
             text_left: None,
+            owed: 0,
             has_faces: false,
             worker_page: 0,
             font_epoch: 0,
@@ -676,13 +683,25 @@ impl WorkerSupervisor {
             out.push(HostAction::Watch {
                 generation: self.generation,
                 request,
-                ms,
+                ms: ms.saturating_add(self.owed),
             });
         }
         Ok(request)
     }
 
+    /// This edit is sent next. The worker takes one request after the other, and lays the
+    /// text out only when it is asked for a page or a caret.
+    fn weigh(&mut self, op: &Op) {
+        let kilobytes = u32::try_from(op.command.text_bytes() / 1024).unwrap_or(u32::MAX);
+        let more = kilobytes.saturating_mul(EDIT_WATCHDOG_MS_PER_KB);
+        self.owed = self
+            .owed
+            .saturating_add(more)
+            .min(MAX_EDIT_WATCHDOG_EXTRA_MS);
+    }
+
     fn spawn(&mut self, out: &mut Vec<HostAction>) {
+        self.owed = 0;
         self.generation = self.generation.wrapping_add(1).max(1);
         self.worker_page = 0;
         self.stage = Stage::Booting;
@@ -892,6 +911,7 @@ impl WorkerSupervisor {
             return self.become_ready(out);
         };
         self.stage = Stage::Replaying;
+        self.weigh(&op);
         let timeout = if matches!(op.command, Command::Grid(_)) {
             CALC_WATCHDOG_MS
         } else {
@@ -1098,7 +1118,7 @@ impl WorkerSupervisor {
             let ms = if request == BOOT_REQUEST {
                 BOOT_WATCHDOG_MS
             } else {
-                EDIT_WATCHDOG_MS
+                EDIT_WATCHDOG_MS.saturating_add(self.owed)
             };
             out.push(HostAction::Watch {
                 generation,
@@ -1275,6 +1295,7 @@ impl WorkerSupervisor {
                 return self.drop_waiting_export(out, code);
             }
         };
+        self.weigh(&op);
         let timeout = if matches!(op.command, Command::Grid(_)) {
             CALC_WATCHDOG_MS
         } else {
@@ -2545,6 +2566,10 @@ impl WorkerSupervisor {
                 });
             }
             None => out.push(HostAction::Discard),
+        }
+        if rev == self.rev && self.in_flight.is_none() && self.queued.is_empty() {
+            // The long text is laid out and drawn.
+            self.owed = 0;
         }
         if self.ledger.settle(frame.lease, current.is_some()) {
             let _ = self.send(out, Request::Release(frame.lease), None, None);

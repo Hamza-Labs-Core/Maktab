@@ -21,13 +21,13 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use maktab_protocol::web::frame::{
     marks, Caret, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Meta,
-    Op, Point, SpanChange, SpanEdit, TextEdit, Typed, Viewport, Window, MAX_LIST_LEVEL,
+    Op, Point, SpanChange, SpanEdit, TextEdit, Typed, Viewport, Window, MAX_CARET_TEXT_BYTES,
+    MAX_LIST_LEVEL,
 };
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
 };
-use maktab_protocol::web::text::MAX_WINDOW_TEXT_BYTES;
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use nosos_core::edit::{
     typed_format, DocPos, DocRange, EditChange, EditSession, ParaFormatPatch, RunFormatPatch,
@@ -631,6 +631,18 @@ fn replace(
     })
 }
 
+/// Whether an edit makes new paragraphs of text. Where it ends in the last one, behind a
+/// number or bullet it may have, only the engine knows.
+fn makes_paragraphs(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Span(SpanEdit {
+            change: SpanChange::Replace(text) | SpanChange::More(text),
+            ..
+        }) if text.contains('\n')
+    )
+}
+
 /// Whether an edit is a further part of a long text.
 fn is_more(command: &Command) -> bool {
     matches!(
@@ -1029,7 +1041,7 @@ impl Open {
         let told = in_own_way(command, |block| match self.doc().blocks.get(block) {
             Some(Block::Paragraph(paragraph)) => Some(&**paragraph),
             _ => None,
-        });
+        }) || makes_paragraphs(command);
         let (before, revision) = (self.session.block_count(), self.session.revision());
         let did = change(&mut self.session, command, &mut self.typing);
         if did.is_err() && is_more(command) {
@@ -1113,7 +1125,7 @@ impl Open {
                 in_own_way(command, |at| cell.and_then(|cell| cell.paragraphs.get(at)))
             }
             _ => false,
-        };
+        } || makes_paragraphs(command);
         let mut failed = None;
         let revision = self.session.revision();
         let mut typing = self.typing.take();
@@ -1573,7 +1585,7 @@ impl EngineSession for NososAdapter {
         }
         let block = point.block as usize;
         let text = open.paragraph(block)?;
-        if text.len() > MAX_WINDOW_TEXT_BYTES {
+        if text.len() > MAX_CARET_TEXT_BYTES {
             // Too long to edit in place. It is still read and painted.
             return Err(WebErrorCode::Limit);
         }

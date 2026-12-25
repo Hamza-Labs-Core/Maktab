@@ -7,8 +7,8 @@ use maktab_protocol::web::frame::{
     check_attachment, marks, release_tag, Attachment, Caps, Caret, CaretAsk, CaretRequest,
     CaretView, CellAt, Command, DocEdit, Envelope, EnvelopeHead, FormatPatch, FrameMeta, MarkRun,
     Meta, Motion, Op, PdfEdit, PixelMode, Point, Reply, Request, SceneEdit, SheetEdit, SpanChange,
-    SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window, ENVELOPE_LEN, MAX_HEADER_BYTES,
-    PROTOCOL_VERSION, WEB_RELEASE,
+    SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window, ENVELOPE_LEN, MAX_CARET_TEXT_BYTES,
+    MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{
@@ -1707,4 +1707,21 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
         Envelope::<Request>::decode(&bad_bytes),
         Err(WebErrorCode::BadFrame)
     );
+}
+
+/// A caret in the longest paragraph there is fits in a message, and in a longer one it does
+/// not come through.
+#[test]
+fn a_caret_comes_with_a_long_paragraph() {
+    for (length, fits) in [
+        (MAX_CARET_TEXT_BYTES, true),
+        (MAX_CARET_TEXT_BYTES + 1, false),
+    ] {
+        let mut view = caret_view();
+        view.caret.text = "x".repeat(length);
+        view.caret.runs = Vec::new();
+        let reply = envelope(Reply::View(Box::new(view)));
+        let read = Envelope::<Reply>::decode(&reply.encode().unwrap());
+        assert_eq!(read.is_ok_and(|read| read == reply), fits);
+    }
 }

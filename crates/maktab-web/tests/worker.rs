@@ -17,6 +17,7 @@ use maktab_protocol::web::frame::Op;
 use maktab_protocol::web::scene::{
     text_sum, SceneOp, SceneRequest, SceneTarget, TextPlace, TypeJoin, TypedText,
 };
+use maktab_web::supervisor::EDIT_WATCHDOG_MS_PER_KB;
 use shared::*;
 
 #[test]
@@ -2435,4 +2436,35 @@ fn a_sheet_keeps_its_bold_font_for_a_new_worker_or_its_edits() {
     let actions = rig.sup.retry();
     rig.run(actions);
     assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 2));
+}
+
+/// A long text takes a slow machine longer than a letter, and so does what waits behind it. A
+/// worker that says nothing is started again all the same.
+#[test]
+fn a_long_text_gives_the_worker_more_time_until_it_is_drawn() {
+    let mut rig = Rig::ready();
+    rig.drop_replies = true;
+    rig.edit(insert(0, &"x".repeat(100 * 1024)));
+    let (generation, request, ms) = *rig.watches.last().unwrap();
+    assert_eq!(ms, EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB);
+    // Asked for behind it, a page waits for the text too.
+    let before = rig.watches.len();
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    assert!(rig.watches.len() > before);
+    for (.., ms) in &rig.watches[before..] {
+        assert_eq!(*ms, EDIT_WATCHDOG_MS + 100 * EDIT_WATCHDOG_MS_PER_KB);
+    }
+    rig.drop_replies = false;
+    let actions = rig.sup.timed_out(SESSION, generation, request);
+    rig.run(actions);
+    assert_eq!(rig.spawned, [1, 2]);
+
+    // Once it is drawn a letter has the time of a letter.
+    let mut rig = Rig::ready();
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    rig.edit(insert(0, &"x".repeat(100 * 1024)));
+    rig.edit(insert(0, "a"));
+    assert_eq!(rig.watches.last().unwrap().2, EDIT_WATCHDOG_MS);
 }

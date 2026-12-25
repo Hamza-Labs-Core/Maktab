@@ -2508,6 +2508,10 @@ fn a_long_paste_is_cut_into_parts_and_what_is_refused_of_it_is_kept() {
     let step = doc.text(&long, (0, 0));
     assert!(step.intents.is_empty());
     assert_eq!(step.notice, Some(Notice::Rejected));
+    // Also when it has no line break at all.
+    let step = placed(3, 1, 0, "").text(&long[2..], (0, 0));
+    assert!(step.intents.is_empty());
+    assert_eq!(step.notice, Some(Notice::Rejected));
     // With what stands before and behind the caret it is too long as well.
     let full = "x".repeat(MAX_PARAGRAPH_BYTES);
     for text in [format!("{full}\n"), format!("\n{full}")] {
@@ -2516,4 +2520,114 @@ fn a_long_paste_is_cut_into_parts_and_what_is_refused_of_it_is_kept() {
         assert_eq!(step.notice, Some(Notice::Rejected));
         assert!(!placed(3, 1, 0, "").text(&text, (0, 0)).intents.is_empty());
     }
+}
+
+/// A caret that cannot be shown where the text ends is not looked for in front of it: what is
+/// typed would go in there. It is kept beside the document, in the body, in a cell and in a
+/// new document.
+#[test]
+fn what_is_typed_in_a_paragraph_that_is_too_long_goes_nowhere_else() {
+    let cell = CellAt {
+        block: 4,
+        row: 1,
+        col: 0,
+    };
+    for (cell, block) in [(None, 1), (Some(cell), 1), (None, 0)] {
+        let mut doc = placed(3, block, 0, "");
+        doc.press(Point { x: 1, y: 1 }, Unit::Letter, Reach::New, (0, 0));
+        let mut at = view(caret(block, 0, ""));
+        at.cell = cell;
+        doc.viewed(doc.asked(), at);
+        assert_eq!(edits(&doc.text("short\nlong", (0, 0))).len(), 1);
+        for letter in ["x", "y"] {
+            assert!(doc.text(letter, (0, 0)).intents.is_empty(), "it waits");
+        }
+        assert_eq!(asks(&doc.advanced(true)).len(), 1);
+        let step = locate_failed(&mut doc, WebErrorCode::Limit);
+        assert!(step.intents.is_empty(), "no other place is looked for");
+        assert_eq!(step.notice, Some(Notice::TooLong));
+        assert_eq!(doc.draft(), Some("xy"));
+        assert!(doc.surface().is_none() && !doc.is_busy() && doc.is_loose());
+
+        // What comes after it goes there too, and is not said again.
+        let step = doc.text("z", (5, 5));
+        assert!(step.handled && step.intents.is_empty() && step.notice.is_none());
+        doc.key(Key::Enter, (0, 0));
+        doc.text("w", (0, 0));
+        assert_eq!(doc.draft(), Some("xyz\nw"));
+        assert_eq!(doc.wanted().unwrap().block, block + 1);
+
+        // From there a key moves on, and undo takes the text out again.
+        let mut on = doc.clone();
+        let step = on.go(Motion::Up, false, (0, 0));
+        assert!(matches!(asks(&step)[..], [CaretAsk::Move { .. }]));
+        located(&mut on, caret(0, 0, "ab"));
+        assert_eq!(on.surface().unwrap().text, "ab");
+        assert_eq!(edits(&on.text("c", (0, 0))), [text(0, 0, 0, "c")]);
+        let step = doc.key(Key::Undo, (0, 0));
+        assert_eq!(edits(&step), [Command::Doc(DocEdit::Undo)]);
+        assert!(matches!(
+            asks(&doc.advanced(true))[..],
+            [CaretAsk::Changed(_)]
+        ));
+        located(&mut doc, caret(block, 0, ""));
+        assert!(doc.takes_text());
+        assert_eq!(doc.draft(), Some("xyz\nw"));
+    }
+
+    // A press in such a paragraph leaves the caret where it is, but not what was typed for it.
+    let mut doc = placed(4, 1, 0, "middle");
+    doc.go(Motion::Down, false, (0, 0));
+    doc.text("x", (0, 0));
+    let step = locate_failed(&mut doc, WebErrorCode::Limit);
+    assert!(step.intents.is_empty());
+    assert_eq!(doc.draft(), Some("x"));
+    assert_eq!(doc.surface().unwrap().text, "middle");
+}
+
+/// When the page itself cannot hand over the later parts of a long text, the caret goes to
+/// the end of the part that went.
+#[test]
+fn a_long_paste_the_page_cannot_hand_over_keeps_its_place() {
+    let line = "x".repeat(MAX_PARAGRAPH_BYTES - 10);
+    let long = [&*line; 4].join("\n");
+    let mut doc = placed(3, 1, 0, "");
+    assert_eq!(edits(&doc.input("a", (1, 1))).len(), 1);
+    let sent = edits(&doc.text(&long, (1, 1)));
+    assert_eq!(sent.len(), 4);
+    let step = doc.refused(&sent[2..], WebErrorCode::Limit);
+    assert_eq!(step.notice, Some(Notice::Untaken));
+    assert_eq!(doc.draft().map(str::len), Some(2 * line.len() + 1));
+    // Two parts went, each a paragraph.
+    let wanted = doc.wanted().unwrap();
+    assert_eq!((wanted.block, wanted.byte), (3, 0));
+    // The letter and the two parts are answered. The engine says where the last one ended.
+    assert!(asks(&doc.advanced(false)).is_empty());
+    assert!(asks(&doc.advanced(false)).is_empty());
+    assert!(matches!(
+        asks(&doc.advanced(true))[..],
+        [CaretAsk::Changed(_)]
+    ));
+}
+
+/// Of a selection made upwards the paragraph it began in is not known here. Where a text of
+/// several lines ends, behind the number of a list item, the engine says.
+#[test]
+fn a_text_over_a_selection_made_upwards_ends_where_the_engine_says() {
+    let mut doc = placed(5, 1, 0, "One");
+    doc.go(Motion::Up, true, (0, 0));
+    let mut at = view(caret(1, 0, "One"));
+    at.anchor = point(3, 7);
+    doc.viewed(doc.asked(), at);
+    assert_eq!(edits(&doc.text("a\nb", (0, 3))).len(), 1);
+    assert!(
+        doc.text("c", (0, 3)).intents.is_empty(),
+        "it waits for that"
+    );
+    assert!(matches!(
+        asks(&doc.advanced(true))[..],
+        [CaretAsk::Changed(_)]
+    ));
+    let step = located(&mut doc, caret(2, 5, "2.  b"));
+    assert_eq!(edits(&step), [text(2, 5, 5, "c")]);
 }

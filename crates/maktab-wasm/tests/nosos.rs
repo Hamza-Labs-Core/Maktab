@@ -3645,3 +3645,63 @@ fn a_long_text_goes_in_part_by_part_as_one_step() {
     page.apply(undo).unwrap();
     assert_eq!(page.adapter.fingerprint(), clean);
 }
+
+/// A paragraph of several pages has a caret like any other, in the body and in a cell, and
+/// takes the next letter where the text before it ended.
+#[test]
+fn a_very_long_paragraph_is_typed_in() {
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let long = format!("{word} ").repeat(100_000 / (word.len() + 1));
+        let end = long.len() as u32;
+        let letter = |block| {
+            Command::Text(TextEdit {
+                block,
+                start: end,
+                end,
+                text: "x".into(),
+            })
+        };
+        let mut page = Page::new(&[paragraph("", rtl), table()].concat());
+        page.span(SpanChange::Replace(format!("{word}\n{long}")))
+            .unwrap();
+        let view = page.ask(CaretAsk::Changed(at(1, end)));
+        assert_eq!((view.caret.point.block, view.caret.point.byte), (1, end));
+        assert_eq!(view.caret.text, long);
+        page.apply(letter(1)).unwrap();
+        page.show(None, (1, end + 1), (1, end + 1));
+        assert_eq!(page.at.caret.text, format!("{long}x"));
+
+        let cell = CellAt {
+            block: 2,
+            row: 1,
+            col: 0,
+        };
+        let within = |command| Command::Within(cell, Box::new(command));
+        page.apply(within(Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (0, 0),
+            change: SpanChange::Replace(format!("{word}\n{long}\n")),
+        })))
+        .unwrap();
+        page.apply(within(letter(1))).unwrap();
+        page.show(Some(cell), (1, end + 1), (1, end + 1));
+        assert_eq!(page.at.caret.text, format!("{long}x"));
+    }
+}
+
+/// Several lines over a selection of list items end behind the number of the last new one,
+/// wherever the shell takes the caret to be.
+#[test]
+fn a_text_over_list_items_says_where_it_ends() {
+    let items = ["Alpha", "Beta", "Gamma"].map(|text| list_item(text, 0));
+    let mut page = Page::new(&items.concat());
+    let (start, end) = (page.text(0).len() as u32, page.text(2).len() as u32);
+    // Made upwards: it ends in the first item.
+    page.show(None, (2, end), (0, start));
+    page.span(SpanChange::Replace("One\nTwo".into())).unwrap();
+    assert_eq!(page.adapter.block_count(), 2);
+    let text = page.text(1);
+    assert!(text.ends_with("Two") && text.len() > 3, "{text}");
+    let caret = page.ask(CaretAsk::Changed(at(1, 3))).caret.point;
+    assert_eq!((caret.block, caret.byte as usize), (1, text.len()));
+}

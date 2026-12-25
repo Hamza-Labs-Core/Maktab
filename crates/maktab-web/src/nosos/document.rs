@@ -339,6 +339,9 @@ pub struct RichDocument {
     copies: u32,
     /// What the copies that still wait have put there.
     clip: Option<String>,
+    /// The caret is where it cannot be shown, in a paragraph that is too long. It is drawn
+    /// nowhere, and what is typed is kept beside the document until it goes elsewhere.
+    barred: bool,
     /// The kept text was put in again. Refused once more, it is kept once more.
     again: bool,
 }
@@ -576,7 +579,11 @@ impl RichDocument {
     /// the browser, such as from a screen reader: it is the selection then.
     fn adopt(&mut self, select: (u32, u32)) {
         // Behind something that still waits, a selection of the old text means nothing.
-        if select == self.select || self.settling || self.taking.is_some() || !self.held.is_empty()
+        if select == self.select
+            || self.settling
+            || self.barred
+            || self.taking.is_some()
+            || !self.held.is_empty()
         {
             return;
         }
@@ -893,9 +900,15 @@ impl RichDocument {
             text: self.text.clone(),
             rtl: window.rtl,
             cell: self.cell,
-            mark: GraphemeIndex::new(&self.text)
-                .snap_utf8(self.marker_end(), Snap::Forward)
-                .utf16,
+            mark: match self.marker_end() {
+                // Most paragraphs have none, and some are long.
+                0 => 0,
+                end => {
+                    GraphemeIndex::new(&self.text)
+                        .snap_utf8(end, Snap::Forward)
+                        .utf16
+                }
+            },
             bounds: window.bounds,
             caret: window.caret,
             select: self.select,
@@ -962,7 +975,7 @@ impl RichDocument {
             && self.taking.is_none()
             && !self.moving
             && !self.is_composing()
-            && (self.window.is_some() || self.wanted.is_none())
+            && (self.window.is_some() || self.wanted.is_none() || self.barred)
     }
 
     /// What is done now has to wait for its turn.
@@ -1023,7 +1036,29 @@ impl RichDocument {
 
     fn act(&mut self, what: Held) -> Step {
         if self.window.is_none() && !matches!(what, Held::Press(..) | Held::All) {
-            return Step::default();
+            if !self.barred {
+                return Step::default();
+            }
+            // A key that moves goes away from there.
+            if !matches!(what, Held::Move(..)) {
+                let text = match what {
+                    // What was put in is taken back.
+                    Held::Key(key @ (Key::Undo | Key::Redo)) => return self.do_key(key),
+                    Held::Text(text) => text,
+                    Held::Paste(own) => self.clip.clone().unwrap_or(own),
+                    Held::Swap(swap) => swap.text,
+                    Held::Key(Key::Enter) if self.draft.is_some() => "\n".to_owned(),
+                    _ => return Step::handled(),
+                };
+                // Said with the first letter, and not with every one.
+                let said = self.draft.is_none();
+                self.keep(&text);
+                return Step {
+                    render: true,
+                    notice: said.then_some(Notice::TooLong),
+                    ..Step::handled()
+                };
+            }
         }
         let selection = self.wanted.map(|focus| Selection {
             anchor: self.anchor.unwrap_or(focus),
@@ -1314,6 +1349,7 @@ impl RichDocument {
             rects,
         } = view;
         let moved = std::mem::take(&mut self.moving);
+        self.barred = false;
         if let (true, Some(at)) = (std::mem::take(&mut self.tabbed) && cell == self.cell, cell) {
             // Tab in the last cell adds a row, and goes to it.
             self.settling = true;
@@ -1389,6 +1425,10 @@ impl RichDocument {
         if std::mem::take(&mut self.moving) {
             // Nowhere to go: the caret stays.
             self.tabbed = false;
+            if code == WebErrorCode::Limit {
+                // What was typed for there is not put in here.
+                self.keep_waiting();
+            }
             return self.replay(Step {
                 notice: (code == WebErrorCode::Limit).then_some(Notice::TooLong),
                 ..Step::render()
@@ -1405,6 +1445,21 @@ impl RichDocument {
         self.join_tail = None;
         self.anchor = None;
         self.undone = false;
+        if code == WebErrorCode::Limit {
+            // The paragraph is there and only too long. Any other one is the wrong place for
+            // what is typed.
+            self.seek = 0;
+            self.settling = false;
+            self.window = None;
+            self.rects.clear();
+            self.epoch = self.epoch.wrapping_add(1);
+            self.barred = true;
+            self.keep_waiting();
+            return self.replay(Step {
+                notice: Some(Notice::TooLong),
+                ..Step::render()
+            });
+        }
         if let Some(cell) = self.cell.take() {
             // The cell went away. Look around the place its table had.
             self.wanted = Some(downstream(cell.block.saturating_add(1), 0));
@@ -1443,10 +1498,7 @@ impl RichDocument {
             self.stable = None;
             self.wanted = None;
         }
-        self.replay(Step {
-            notice: (code == WebErrorCode::Limit).then_some(Notice::TooLong),
-            ..Step::render()
-        })
+        self.replay(Step::render())
     }
 
     fn bytes(&self, start: u32, end: u32) -> (u32, u32) {
@@ -1739,9 +1791,6 @@ impl RichDocument {
         if from == to && text.is_empty() {
             return Step::handled();
         }
-        if from.0 == to.0 && !text.contains('\n') {
-            return self.put_in(from.1, to.1, text);
-        }
         // A paragraph longer than the engine holds is refused before any part of the text
         // is sent, so that none of it goes in.
         let behind = bytes_of(&self.text).saturating_sub(to.1);
@@ -1752,7 +1801,7 @@ impl RichDocument {
             let tail = tail.filter(|_| at == last).unwrap_or(0);
             line.len() + head as usize + tail as usize > MAX_PARAGRAPH_BYTES
         });
-        if long {
+        if long && !text.is_empty() {
             let again = std::mem::take(&mut self.again);
             if again {
                 self.keep(&text);
@@ -1766,6 +1815,9 @@ impl RichDocument {
                 }),
                 ..Step::handled()
             };
+        }
+        if from.0 == to.0 && !text.contains('\n') {
+            return self.put_in(from.1, to.1, text);
         }
         self.erasing = None;
         // Over several paragraphs only the engine knows what is there afterwards. What is
@@ -1803,6 +1855,9 @@ impl RichDocument {
             if rest.is_empty() || cut == 0 {
                 break;
             }
+            // Each part has its place, and `stand` gives the last one its own. When the page
+            // cannot hand over a later part, the caret goes to where the ones before it end.
+            self.typing.push_back(downstream(at.0, at.1));
         }
         self.over = from.0 != to.0;
         self.break_run();
@@ -1811,7 +1866,10 @@ impl RichDocument {
         self.stand(downstream(at.0, at.1));
         self.join_tail = tail.filter(|_| at.0 != from.0);
         self.beside &= !text.ends_with('\n');
-        if self.special() {
+        // Selected upwards, what is behind the text is in a paragraph that is not known here,
+        // and the new one can start with a number.
+        let blind = tail.is_none() && at.0 != from.0;
+        if blind || self.special() {
             self.unsure();
         }
         Step {
@@ -2051,14 +2109,16 @@ impl RichDocument {
     }
 
     pub fn undo(&mut self) -> Step {
-        if self.is_composing() || self.suspended || self.window.is_none() {
+        let nowhere = self.window.is_none() && !self.barred;
+        if self.is_composing() || self.suspended || nowhere {
             return Step::default();
         }
         self.history(DocEdit::Undo)
     }
 
     pub fn redo(&mut self) -> Step {
-        if self.is_composing() || self.suspended || self.window.is_none() {
+        let nowhere = self.window.is_none() && !self.barred;
+        if self.is_composing() || self.suspended || nowhere {
             return Step::default();
         }
         self.history(DocEdit::Redo)
@@ -2067,7 +2127,7 @@ impl RichDocument {
     /// A key pressed on the surface, with its selection in UTF-16 units.
     pub fn key(&mut self, key: Key, select: (u32, u32)) -> Step {
         // An input method owns every key while it composes.
-        if self.is_composing() || self.window.is_none() {
+        if self.is_composing() || (self.window.is_none() && !self.barred) {
             return Step::default();
         }
         self.adopt(select);
@@ -2083,7 +2143,7 @@ impl RichDocument {
         if matches!(key, Key::Indent | Key::Outdent) && self.list.is_none() {
             return Step::default();
         }
-        if self.waits() {
+        if self.waits() || self.barred {
             return self.take(Held::Key(key));
         }
         self.do_key(key)
@@ -2291,21 +2351,35 @@ impl RichDocument {
             return false;
         }
         // Old edits have nothing to do with what is typed now.
-        while let Some(what) = self.held.front().filter(|_| self.unacked > 0) {
+        if self.unacked > 0 {
+            self.waiting(&mut text);
+        }
+        self.keep(&text);
+        true
+    }
+
+    /// Keep what waits to be typed: its place is one the caret cannot be at.
+    fn keep_waiting(&mut self) {
+        let mut text = String::new();
+        self.waiting(&mut text);
+        self.keep(&text);
+    }
+
+    /// Take what waits to be typed right behind this text, and add it.
+    fn waiting(&mut self, text: &mut String) {
+        while let Some(what) = self.held.front() {
             match what {
                 Held::Text(more) => text.push_str(more),
                 Held::Key(Key::Enter) => text.push('\n'),
                 Held::Key(Key::Backspace) => {
                     let last = text.graphemes(true).next_back().map_or(0, bytes_of);
-                    shorten(&mut text, last);
+                    shorten(text, last);
                 }
                 // From here on it is somewhere else.
                 _ => break,
             }
             self.held.pop_front();
         }
-        self.keep(&text);
-        true
     }
 
     /// The last edits, `lost`, did not get as far as the engine. The ones before them did

@@ -24,6 +24,20 @@ type Lang = keyof typeof words;
 /** Enough words for several lines. */
 const long = (word: string) => Array(60).fill(word).join(" ");
 
+/** Paste a text at the caret. */
+function pasteText(page: Page, text: string) {
+  return page.evaluate(text => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+    // Firefox takes no text with an event a page makes.
+    if (paste.clipboardData?.getData("text/plain") !== text) {
+      Object.defineProperty(paste, "clipboardData", { value: data });
+    }
+    document.activeElement!.dispatchEvent(paste);
+  }, text);
+}
+
 async function start(t: TestContext, engine: BrowserType, body: string | Buffer, lang: Lang = "en") {
   const { origin } = await serve(t);
   const browser = await engine.launch();
@@ -674,16 +688,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await overlay(page).focus();
       await at(page, 0, word);
       await key(page, "End");
-      await page.evaluate(text => {
-        const data = new DataTransfer();
-        data.setData("text/plain", text);
-        const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
-        // Firefox takes no text with an event a page makes.
-        if (paste.clipboardData?.getData("text/plain") !== text) {
-          Object.defineProperty(paste, "clipboardData", { value: data });
-        }
-        document.activeElement!.dispatchEvent(paste);
-      }, "\n" + lines.join("\n") + "\n" + word);
+      await pasteText(page, "\n" + lines.join("\n") + "\n" + word);
       // What is typed right behind it goes in after its last letter.
       await page.keyboard.type("x");
       await at(page, 6, word + "x").catch(async error => {
@@ -706,6 +711,22 @@ for (const engine of [chromium, firefox, webkit]) {
       await key(page, "Control+z");
       await still(page);
       assert.deepEqual(await paragraphs(page), [word, "After"]);
+    });
+
+    test(`${name} ${lang} what is typed right after a paste stays at the end of its long paragraph`, async t => {
+      const { page } = await start(t, engine, paragraph(word, rtl) + paragraph("After", rtl), lang);
+      // Longer than any caret came with before, so x went to the short line above, or nowhere.
+      const last = `${other[lang]} `.repeat(rtl ? 2_300 : 4_200).trim();
+      assert.ok(Buffer.byteLength(last) > 20_000);
+      await overlay(page).focus();
+      await at(page, 0, word);
+      await key(page, "End");
+      await pasteText(page, "\n" + word + "\n" + last);
+      await page.keyboard.type("x");
+      await at(page, 2, last + "x");
+      await still(page);
+      assert.equal(await page.locator("#draftReview").isVisible(), false, "nothing was left out");
+      assert.equal(textOf(documentXml((await save(page)).bytes)), word + word + last + "x" + "After");
     });
 
     test(`${name} ${lang} keys go by lines, words, pages and to the ends`, async t => {
@@ -916,10 +937,52 @@ for (const engine of [chromium, firefox, webkit]) {
           .map(([step, all]) => [step, all.sort((a, b) => a - b)[all.length >> 1]] as const)
           .sort((a, b) => a[1] - b[1]).map(([step, ms]) => `${step} ${ms.toFixed(0)}`).join(", "));
       console.log(`latency ${name} ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms (${steps})`);
-      // What is felt as late. The two slowest letters may have met a busy computer.
+      // Measured on the CI computers, median and slowest, two pages and a hundred: Chromium
+      // 43/66 and 33/42 ms, Firefox 46/87 and 44/64, WebKit 59/86 and 49/67. The limits are
+      // 1.7 times the slowest of them. Two letters may meet a busy computer.
       assert.ok(times[10] <= 100, `${kind}, half of the letters: ${times.map(Math.round).join(", ")}`);
-      assert.ok(times[17] <= 250, `${kind}, all but two letters: ${times.map(Math.round).join(", ")}`);
+      assert.ok(times[17] <= 150, `${kind}, all but two letters: ${times.map(Math.round).join(", ")}`);
     }
+  });
+
+  test(`${name} a file the engine cannot write is said, and the editor is not stopped for it again`, async t => {
+    const { page } = await start(t, engine, paragraph("one"));
+    await overlay(page).focus();
+    await at(page, 0, "one");
+    await page.evaluate(() => {
+      const state = window as unknown as { broken: boolean; asked: number };
+      Object.assign(state, { broken: true, asked: 0 });
+      const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        const asked = new Uint8Array((args[0] as { header: ArrayBuffer }).header);
+        // An export is 9. The worker stops at it.
+        if (asked[34] !== 9 || !state.broken) return post.apply(this, args);
+        state.asked++;
+        setTimeout(() => this.dispatchEvent(new Event("error", { cancelable: true })));
+      } as typeof Worker.prototype.postMessage;
+    });
+    const asked = () => page.evaluate(() => (window as unknown as { asked: number }).asked);
+    await page.keyboard.type("x");
+    // It is asked for again once by itself. Then the engine waits for the user.
+    await page.locator("#engineRetry").waitFor();
+    assert.equal(await asked(), 2);
+    await page.locator("#engineRetry").click();
+    await page.locator('#enginePanel[data-engine-status="ready"]').waitFor();
+    await nodeIs(page, 0, "xone");
+    // Longer than the pause after which a file is written by itself.
+    await page.waitForTimeout(1_500);
+    assert.equal(await asked(), 2, "not asked for again by itself");
+    // The button has the focus now.
+    await overlay(page).focus();
+    await at(page, 0, "xone");
+    await key(page, "Home");
+    await page.keyboard.type("y");
+    await nodeIs(page, 0, "yxone");
+    // Whoever saves gets the file as soon as it can be written.
+    await page.evaluate(() => { (window as unknown as { broken: boolean }).broken = false; });
+    await page.locator("#btnSaveTop:not([disabled])").click();
+    const saved = await save(page);
+    assert.equal(textOf(documentXml(saved.bytes)), "yxone");
   });
 
   // The engine of a plain note takes any text, a form feed too, up to the size of a file.
@@ -958,7 +1021,9 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(![locales.en.richUntaken, locales.en.richRejected].some(words => said.includes(words)), said);
     const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     assert.equal(readFileSync(await file.path()).toString(), text);
-    await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
-    assert.equal(await asks(), false, "it is saved");
+    // A browser does not say whether a download arrived. So the note stays marked, and
+    // leaving asks, as after every download.
+    assert.equal(await page.locator("#modeChip.dirty").count(), 1);
+    assert.equal(await asks(), true, "it may not have arrived");
   });
 }
