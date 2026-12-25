@@ -83,7 +83,10 @@ def font_sums(commit: str) -> dict[str, str]:
         except (subprocess.CalledProcessError, SystemExit) as e:
             raise Problem(f"the fonts of Nosos {commit[:8]} did not come: {e}") from e
         fonts = Path(folder, "nosos/nosos-text/fonts")
-        return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in fonts.glob("*.ttf")}
+        sums = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in fonts.glob("*.ttf")}
+    if not sums:
+        raise Problem(f"Nosos {commit[:8]} has no fonts in nosos-text/fonts")
+    return sums
 
 
 def kit_of(commit: str) -> str:
@@ -104,21 +107,34 @@ def kit_of(commit: str) -> str:
 def move(app: str, commit: str, sums: dict[str, str], kit: str) -> None:
     """Every file that names the commit, and what has to fit to it. No workflow names it: GitHub
     refuses a push of GITHUB_TOKEN that changes one, whatever its rights. The guides of the
-    website name the commit of a guide, which scripts/site keeps itself."""
+    website name the commit of a guide, which scripts/site keeps itself.
+
+    Nothing is written before all of it is known to fit."""
     pinned = pins()[app]
-    for name in run("git", "grep", "-lF", pinned, "--", ".", ":!scripts/site").splitlines():
-        path = ROOT / name
-        path.write_bytes(path.read_bytes().replace(pinned.encode(), commit.encode()))
-    pack = ROOT / PACK
-    if sums and pack.exists():
-        def with_sum(face: re.Match) -> str:
-            if face[2] not in sums:
-                print(f"::warning title={app}::{face[2]} is no font of {app} any more. {PACK} still asks for it")
-            return face[1] + sums.get(face[2], face[3]) + face[4]
-        pack.write_bytes(FACE.sub(with_sum, pack.read_bytes().decode()).encode())
-    if kit:
+    names = run("git", "grep", "-lF", pinned, "--", ".", ":!scripts/site").splitlines()
+    texts = {ROOT / name: (ROOT / name).read_bytes().replace(pinned.encode(), commit.encode()) for name in names}
+    if app == "Nosos":
+        pack = ROOT / PACK
+        text = texts.get(pack) or (pack.read_bytes() if pack.exists() else b"")
+        faces = [face[1] for face in FACE.findall(text.decode())]
+        if not faces:
+            raise Problem(f"{PACK} names no fonts, so their checksums cannot move")
+        if gone := [face for face in faces if face not in sums]:
+            raise Problem(f"Nosos {commit[:8]} has no {', '.join(gone)}, which {PACK} asks for")
+        texts[pack] = FACE.sub(lambda face: face[1] + sums[face[2]] + face[4], text.decode()).encode()
         for path in manifests():
-            path.write_bytes(KIT.sub(rf"\g<1>{kit}\g<3>", path.read_bytes().decode()).encode())
+            text = texts.get(path) or path.read_bytes()
+            wanted = text.count(f'"{OWNER}Maktab-Kit"'.encode())
+            if not wanted:
+                continue
+            if not kit:
+                raise Problem(f"Nosos {commit[:8]} names no Maktab Kit, but {path.relative_to(ROOT).as_posix()} uses it")
+            moved, count = KIT.subn(rf"\g<1>{kit}\g<3>", text.decode())
+            if count != wanted:
+                raise Problem(f"{path.relative_to(ROOT).as_posix()} names Maktab Kit without a commit, so it cannot move")
+            texts[path] = moved.encode()
+    for path, text in texts.items():
+        path.write_bytes(text)
 
 
 def version_at(app: str, commit: str) -> str:
@@ -313,7 +329,12 @@ def update(app: str, at_once: bool = False) -> None:
         sums, kit = (font_sums(commit), kit_of(commit)) if app == "Nosos" else ({}, "")
         # What a person added to adapt us to the engine stays. The new pin goes on top.
         run("git", "checkout", "--quiet", "-B", branch, remote if there and people else "origin/main")
-        move(app, commit, sums, kit)
+        try:
+            move(app, commit, sums, kit)
+        except Problem:
+            # The next app starts from main.
+            run("git", "checkout", "--quiet", "--detach", "origin/main")
+            raise
         who = ("-c", "user.name=github-actions[bot]", "-c", f"user.email={BOT}")
         # Made again for the same release, it keeps the time of the move.
         when = moved if there == commit and moved else int(now())

@@ -416,6 +416,13 @@ class Updates(unittest.TestCase):
         self.git(self.root, "fetch", "--quiet", "origin")
         self.git(self.root, "checkout", "--quiet", "--detach", "origin/main")
 
+    def on_main(self, name: str, change) -> None:
+        path = self.origin / name
+        path.write_text(change(path.read_text(encoding="utf-8")), encoding="utf-8")
+        self.commit(self.origin, "main moves on", "person@example.com")
+        self.git(self.root, "fetch", "--quiet", "origin", "main")
+        self.git(self.root, "checkout", "--quiet", "--detach", "origin/main")
+
     def test_the_checksums_of_the_fonts_move_with_nosos(self):
         self.nosos_files()
         for release in [("v0.1.2", NEW), ("v0.1.3", NEWER)]:
@@ -431,16 +438,74 @@ class Updates(unittest.TestCase):
 
     def test_maktab_kit_moves_to_the_commit_that_nosos_uses(self):
         self.nosos_files(kit="e" * 40)
-        for release in [("v0.1.2", NEW), ("v0.1.3", NEWER), ("v0.1.4", NEWEST)]:
+        for release in [("v0.1.2", NEW), ("v0.1.3", NEWER)]:
             self.releases["Nosos"] = release
             self.update("Nosos")
-            # The newest one names none, and then ours stays.
-            wanted = hashlib.sha1(self.KITS[release[1]].encode()).hexdigest() if release[1] in self.KITS else "e" * 40
+            wanted = hashlib.sha1(self.KITS[release[1]].encode()).hexdigest()
             self.assertIn(f'Maktab-Kit", rev = "{wanted}", features', self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
         # No other app moves it.
         self.releases["Jadawel"] = ("v0.1.2", NEW)
         self.update()
         self.assertIn("e" * 40, self.git(self.origin, "show", f"{self.BRANCH}:Cargo.toml"))
+
+    def refuses(self, why: str) -> None:
+        """Nosos cannot move, says why, and leaves everything as it was."""
+        with self.assertRaisesRegex(Problem, why):
+            self.update("Nosos")
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.git(self.root, "rev-parse", "origin/main"))
+        self.assertEqual(self.git(self.origin, "branch", "--list", "automation/*"), "")
+        self.assertEqual((self.prs, self.started), ([], []))
+
+    def test_a_nosos_without_fonts_moves_nothing(self):
+        self.nosos_files()
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        empty = lambda source, commit, folder: (folder / "nosos-text/fonts").mkdir(parents=True)
+        with mock.patch.object(engines, "fetch", empty):
+            self.refuses("has no fonts")
+
+    def test_a_font_that_nosos_no_longer_has_moves_nothing(self):
+        self.nosos_files()
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+
+        def without_one(source: str, commit: str, folder: Path) -> None:
+            self.fetch(source, commit, folder)
+            (folder / "nosos-text/fonts/Same.ttf").unlink()
+
+        with mock.patch.object(engines, "fetch", without_one):
+            self.refuses(r"has no Same\.ttf, which")
+
+    def test_a_list_of_fonts_that_cannot_be_read_moves_nothing(self):
+        self.nosos_files()
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.on_main(PACK, lambda text: text.replace("sha256:", "checksum:"))
+        self.refuses("names no fonts")
+
+    def test_a_nosos_without_maktab_kit_moves_nothing_where_the_web_uses_it(self):
+        self.nosos_files(kit="e" * 40)
+        self.releases["Nosos"] = ("v0.1.4", NEWEST)
+        self.refuses(r"names no Maktab Kit, but Cargo\.toml uses it")
+
+    def test_a_maktab_kit_without_a_commit_moves_nothing(self):
+        self.nosos_files(kit="e" * 40)
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.on_main("Cargo.toml", lambda text: text.replace(f'rev = "{"e" * 40}"', 'tag = "v0.9.41"'))
+        self.refuses("names Maktab Kit without a commit")
+
+    def test_the_same_maktab_kit_as_before_is_no_error(self):
+        kit = hashlib.sha1(self.KITS[NEW].encode()).hexdigest()
+        self.nosos_files(kit=kit)
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.update("Nosos")
+        self.assertEqual(self.pinned("automation/engine-nosos")["Nosos"], NEW)
+        self.assertIn(kit, self.git(self.origin, "show", "automation/engine-nosos:Cargo.toml"))
+
+    def test_another_app_moves_after_nosos_could_not(self):
+        self.nosos_files(kit="e" * 40)
+        self.releases |= {"Nosos": ("v0.1.4", NEWEST), "Jadawel": ("v0.1.2", NEW)}
+        self.refuses("names no Maktab Kit")
+        self.update()
+        self.assertEqual(self.pinned(self.BRANCH), self.pinned("main") | {"Jadawel": NEW})
 
     def test_fonts_that_do_not_come_leave_everything_as_it_was(self):
         self.nosos_files()
