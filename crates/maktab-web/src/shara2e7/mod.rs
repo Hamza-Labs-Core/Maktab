@@ -40,8 +40,6 @@ pub struct Shara2e7EditorState {
     /// Text edits on their way: the revision that has all of them.
     text_sent_rev: Option<u32>,
     pub simplified_copy_acknowledged: bool,
-    /// What the user agreed to lose in the saved file, one a line. Asked once.
-    pub accepted_losses: String,
     pub worker_restarted_notice: bool,
     pub presenter: PresenterController,
     /// Edits on their way, already shown.
@@ -84,7 +82,6 @@ impl Default for Shara2e7EditorState {
             in_notes: false,
             text_sent_rev: None,
             simplified_copy_acknowledged: false,
-            accepted_losses: String::new(),
             worker_restarted_notice: false,
             presenter: PresenterController::default(),
             sent: SentEdits::default(),

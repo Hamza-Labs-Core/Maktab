@@ -28,8 +28,8 @@ import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, thePictureKeepsItsSize, titleKeepsItsStart, typeOver, waitNum,
+  boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  textStaysInSight, theCaretStaysInAList, thePictureKeepsItsSize, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -996,6 +996,263 @@ for (const engine of [chromium, firefox, webkit]) {
       }
       await context.close();
     }
+  });
+
+  test(name + " the caret stays with its letters when a list gets other numbers or loses a bullet, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    const open = async (file: string | Buffer) => {
+      const label = String(file).replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      const source = `<mxfile><diagram name="List"><mxGraphModel pageWidth="400" pageHeight="260">
+        <root><mxCell id="0"/><mxCell id="1" parent="0"/>
+        <mxCell id="n" value="${label}" vertex="1" parent="1" style="html=1;fontSize=16;"><mxGeometry x="20" y="20" width="360" height="200" as="geometry"/></mxCell>
+        </root></mxGraphModel></diagram></mxfile>`;
+      if (await page.locator("#rosoomEditor[data-rosoom-nodes]").isVisible()) await closeDoc(page);
+      await page.locator("#fileInput").setInputFiles({
+        name: "list.drawio", mimeType: "application/vnd.jgraph.mxfile",
+        buffer: typeof file === "string" ? Buffer.from(source) : file,
+      });
+      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+      await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+      await page.locator("#rosoomEditText:enabled").waitFor();
+    };
+    const save = async () => {
+      const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      const file = await readDownload(download);
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+      return { file, markup: file.toString("utf8").replaceAll("&lt;", "<").replaceAll("&gt;", ">") };
+    };
+    for (const [lang, rows, words] of [
+      ["en", ["One", "Two", "Three", "Four"], ["My ", " more", "ルート"]],
+      ["ar", ["واحد", "اثنان", "ثلاثة", "أربعة"], ["رقم ", " أيضًا", "مرحبا"]],
+    ] as const) {
+      await setLang(page, lang);
+      await theCaretStaysInAList(page, open, save, rows, words);
+      await closeDoc(page);
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test(name + " a diagram whose text lost formatting to an edit is saved only after a yes, asked again only for another label, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const asked: string[] = [];
+    let answer = false;
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return answer ? dialog.accept() : dialog.dismiss();
+    });
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      const saved = (await readDownload(file)).toString("utf8");
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+      return saved;
+    };
+    for (const [lang, first, second, said] of [
+      ["en", "To do", "One", /• Part of the formatting of the text you edited/],
+      ["ar", "المهام", "واحد", /• جزء من تنسيق النص الذي عدّلته/],
+    ] as const) {
+      await setLang(page, lang);
+      const label = `&lt;b&gt;${first}&lt;/b&gt;&lt;hr&gt;${second}`;
+      await page.locator("#fileInput").setInputFiles({
+        name: "line.drawio", mimeType: "application/vnd.jgraph.mxfile",
+        buffer: Buffer.from(`<mxfile><diagram name="Line"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" value="${label}" vertex="1" parent="1" style="html=1;"><mxGeometry x="40" y="40" width="200" height="100" as="geometry"/></mxCell>
+          <mxCell id="m" value="${label}" vertex="1" parent="1" style="html=1;"><mxGeometry x="40" y="180" width="200" height="100" as="geometry"/></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`),
+      });
+      await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+      const choose = async (i: number) => {
+        await page.locator(SCENE.list).nth(i).click();
+        await page.waitForFunction(
+          ([list, i]) => document.querySelectorAll(list as string)[i as number]?.getAttribute("aria-pressed") === "true",
+          [SCENE.list, i] as const);
+        await page.locator("#rosoomEditText:enabled").waitFor();
+      };
+      await choose(0);
+      asked.length = 0;
+      answer = false;
+      // An edit that keeps the line is saved without a question.
+      assert.equal(await (await openText(page)).inputValue(), `${first}\n${second}`);
+      await page.keyboard.type("!");
+      await page.keyboard.press("Escape");
+      assert.match(await save(), /&lt;hr/);
+      assert.deepEqual(asked, []);
+      // As one row the label has no place for it.
+      await typeOver(page, `${first} ${second}`);
+      await page.keyboard.press("Escape");
+      downloads = 0;
+      await Promise.all([page.waitForEvent("dialog"), page.locator("#btnSaveTop").click()]);
+      assert.equal(asked.length, 1);
+      assert.match(asked[0]!, said);
+      // The diagram is still open and can be edited.
+      await openText(page);
+      await page.keyboard.type("?");
+      await page.keyboard.press("Escape");
+      assert.equal(downloads, 0, "a no saves nothing");
+      answer = true;
+      const saved = await save();
+      assert.equal(asked.length, 2);
+      assert.equal(saved.split("&lt;hr").length - 1, 1, "only the other label has its line");
+      // What was agreed to is not asked again, also after more typing in that label.
+      await save();
+      await openText(page);
+      await page.keyboard.type("?");
+      await page.keyboard.press("Escape");
+      await save();
+      assert.equal(asked.length, 2);
+      // Another label is.
+      await choose(1);
+      await typeOver(page, `${first} ${second}`);
+      await page.keyboard.press("Escape");
+      assert.doesNotMatch(await save(), /&lt;hr/);
+      assert.equal(asked.length, 3);
+      assert.match(asked[2]!, said);
+      // Not in another language either, and not with an empty list when it is taken back.
+      await setLang(page, lang === "en" ? "ar" : "en");
+      await save();
+      await page.locator("#rosoomUndo:enabled").click();
+      assert.match(await save(), /&lt;hr/);
+      await setLang(page, lang);
+      assert.equal(asked.length, 3);
+      // The file had the line again, so this is new. The box takes it along.
+      await choose(1);
+      await typeOver(page, `${first} ${second}`);
+      await page.keyboard.press("Escape");
+      await save();
+      assert.equal(asked.length, 4);
+      await page.locator("#rosoomDelete:enabled").click();
+      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+      await save();
+      assert.equal(asked.length, 4);
+      await closeDoc(page);
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test(name + " a diagram edited while a save asks what it loses is not saved without the question", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    const asked: string[] = [];
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return dialog.accept();
+    });
+    await page.locator("#fileInput").setInputFiles({
+      name: "line.drawio", mimeType: "application/vnd.jgraph.mxfile",
+      buffer: Buffer.from(`<mxfile><diagram name="Line"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+        <mxCell id="n" value="&lt;b&gt;To do&lt;/b&gt;&lt;hr&gt;One" vertex="1" parent="1" style="html=1;"><mxGeometry x="40" y="40" width="200" height="100" as="geometry"/></mxCell>
+        </root></mxGraphModel></diagram></mxfile>`),
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+    await page.locator(SCENE.list).first().click();
+    await page.locator("#rosoomEditText:enabled").waitFor();
+    // This edit loses nothing and stays, so the diagram is not the opened file after Undo:
+    // that one would be written at once, without asking the worker.
+    await openText(page);
+    await page.keyboard.type("!");
+    await page.keyboard.press("Escape");
+    await typeOver(page, "To do One!");
+    await page.keyboard.press("Escape");
+    await page.locator("#rosoomUndo:enabled").click();
+    await page.locator("#rosoomRedo:enabled").waitFor();
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    // Save, then the rows are one again before the worker answers.
+    const release = await holdWorker(page);
+    await page.locator("#btnSaveTop").click();
+    await page.locator("#rosoomRedo:enabled").click();
+    assert.deepEqual(asked, []);
+    assert.equal(downloads, 0, "the save waits for the worker");
+    const [file] = await Promise.all([page.waitForEvent("download"), release()]);
+    assert.doesNotMatch((await readDownload(file)).toString("utf8"), /&lt;hr/, "the edit is in the file");
+    assert.equal(asked.length, 1, "asked once, before the file is written");
+    assert.match(asked[0]!, /• Part of the formatting of the text you edited/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test(name + " letters without a colour are white on a dark page and black on a light one, also while typed", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    // The page decides, not the look of the app, so each is with the other one here.
+    for (const [lang, word, line] of [["en", "Plan", "Revise"], ["ar", "خطة", "إعادة"]] as const) {
+      await setLang(page, lang);
+      for (const [theme, paper, ink] of [["light", "#1C1F24", 255], ["dark", "#FFFFFF", 0]] as const) {
+        if (await page.locator("html").getAttribute("data-theme") !== theme) await page.locator("#themeToggle").click();
+        await page.locator(`html[data-theme="${theme}"]`).waitFor();
+        const source = `<mxfile><diagram name="Page"><mxGraphModel pageWidth="320" pageHeight="200" background="${paper}">
+          <root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" value="${word}" vertex="1" parent="1" style="text;html=0;align=center;verticalAlign=middle;fontSize=40;"><mxGeometry x="20" y="20" width="280" height="60" as="geometry"/></mxCell>
+          <mxCell id="e" value="${line}" edge="1" parent="1" style="curved=1;html=0;strokeWidth=2.5;strokeColor=#698EFF;fontSize=40;rosoomAutoCurve=1;"><mxGeometry relative="1" as="geometry"><mxPoint x="10" y="150" as="sourcePoint"/><mxPoint x="310" y="150" as="targetPoint"/></mxGeometry></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`;
+        await page.locator("#fileInput").setInputFiles({
+          name: "page.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: Buffer.from(source),
+        });
+        await page.locator('#rosoomEditor[data-rosoom-nodes="1"][data-rosoom-edges="1"]').waitFor();
+        await page.locator("#rosoomFitPage").click();
+        /** Wait until the upper and the lower half of the page have letters or none. */
+        const letters = (upper: boolean, lower: boolean) => page.waitForFunction(([ink, ...wanted]) => {
+          const c = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+          const { data } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+          const rows: number[] = [];
+          let named = 0;
+          for (let y = 0; y < c.height; y++) {
+            let own = 0, sheet = 0;
+            for (let i = y * c.width * 4; i < (y + 1) * c.width * 4; i += 4) {
+              if (data[i + 3] !== 255) continue;
+              sheet++;
+              if (data[i] === ink && data[i + 1] === ink && data[i + 2] === ink) own++;
+              // The dark blue the engine gave such labels before.
+              if (data[i] === 35 && data[i + 1] === 57 && data[i + 2] === 82) named++;
+            }
+            if (sheet) rows.push(own);
+          }
+          const half = rows.length >> 1;
+          const sum = (part: number[]) => part.reduce((a, b) => a + b, 0);
+          const found = [sum(rows.slice(0, half)), sum(rows.slice(half))];
+          return rows.length > 100 && !named && found.every((n, i) => wanted[i] ? n > 40 : n === 0);
+        }, [ink, upper, lower] as const);
+        await letters(true, true);
+        for (const [kind, text] of [["node", word], ["edge", line]] as const) {
+          await page.locator(`#rosoomOutlineList [data-target-kind="${kind}"] button`).first().press("F2");
+          const field = page.locator("#sceneText");
+          await page.locator("#sceneText:focus").waitFor();
+          await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+          const color = () => field.evaluate(el => getComputedStyle(el).color);
+          assert.equal(await field.inputValue(), text);
+          assert.equal(await color(), `rgb(${ink}, ${ink}, ${ink})`, `${kind} in ${lang} on ${paper}`);
+          // The field stands in for the drawn letters.
+          await letters(kind !== "node", kind !== "edge");
+          await field.fill(text + "2");
+          assert.equal(await color(), `rgb(${ink}, ${ink}, ${ink})`);
+          await page.keyboard.press("Enter");
+          await page.locator("#sceneText").waitFor({ state: "hidden" });
+          await letters(true, true);
+        }
+        // What is only shown is not saved.
+        const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+        const saved = (await readDownload(file)).toString("utf8");
+        assert.ok(saved.includes(word + "2") && saved.includes(line + "2"), saved);
+        assert.doesNotMatch(saved, /fontColor/);
+        await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+        await closeDoc(page);
+      }
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
   });
 
   test(name + " diagram pages as tabs, zoom by buttons, list, Ctrl+wheel and pinch, and fit", async t => {

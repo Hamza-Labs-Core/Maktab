@@ -864,9 +864,11 @@ fn a_stale_frame_is_closed_its_lease_returned_and_the_newest_view_painted() {
     rig.run(actions);
     let actions = rig.sup.set_viewport(view(128, 64));
     rig.run(actions);
+    assert!(rig.sup.is_painting());
 
     rig.release();
 
+    assert!(!rig.sup.is_painting());
     assert_eq!(
         rig.discarded, 1,
         "the frame of the superseded view is closed"
@@ -2201,10 +2203,10 @@ fn a_save_whose_question_is_not_answered_is_told() {
     }
 }
 
-/// Diagrams and slides wait for the bold font before they are laid out, other documents
-/// do not load it, and a missing one keeps nobody from opening a file.
+/// Diagrams, slides and sheets wait for the bold font before they are laid out, other
+/// documents do not load it, and a missing one keeps nobody from opening a file.
 #[test]
-fn the_bold_font_comes_before_a_diagram_or_deck_is_opened() {
+fn the_bold_font_comes_before_a_diagram_deck_or_sheet_is_opened() {
     use maktab_protocol::web::scene::SceneTarget;
     let bold = support::pack(
         PackId::Weights,
@@ -2230,6 +2232,16 @@ fn the_bold_font_comes_before_a_diagram_or_deck_is_opened() {
         (WebEngine::Rosoom, true, vec![PackId::Base, PackId::Weights]),
         (
             WebEngine::Shara2e7,
+            false,
+            vec![PackId::Base, PackId::Weights],
+        ),
+        (
+            WebEngine::Jadawel,
+            true,
+            vec![PackId::Base, PackId::Weights],
+        ),
+        (
+            WebEngine::Jadawel,
             false,
             vec![PackId::Base, PackId::Weights],
         ),
@@ -2362,4 +2374,49 @@ fn edits_are_kept_when_a_new_worker_refuses_the_bold_font() {
     rig.run(actions);
     assert_eq!(rig.sup.stage(), Stage::Ready);
     assert_eq!(rig.sup.rev(), 1);
+}
+
+/// A number typed into a sheet can widen its column, and a bold one needs another width.
+#[test]
+fn a_sheet_keeps_its_bold_font_for_a_new_worker_or_its_edits() {
+    use maktab_protocol::web::frame::SheetEdit;
+    let mut rig = rig_with_bold();
+    let packs = vec![rig.base.key, rig.weights.as_ref().unwrap().key];
+    rig.engine = WebEngine::Jadawel;
+    rig.sup = WorkerSupervisor::new(
+        WebEngine::Jadawel,
+        WORKER_PATH.to_owned(),
+        packs,
+        SESSION,
+        false,
+    );
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let number = |row| {
+        Command::Sheet(SheetEdit {
+            sheet: 0,
+            row,
+            col: 0,
+            input: "1234567890".into(),
+        })
+    };
+    rig.edit(number(0));
+    assert_eq!(rig.sup.rev(), 1);
+
+    // The font is no longer there to load. The bytes from before are used.
+    let weights = rig.weights.take();
+    rig.fault(Fault::WorkerError);
+    assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 1));
+
+    // The next worker does not take them. That is said, and nothing is lost. Without an edit
+    // in between, a second crash would stop the document whatever the font does.
+    rig.edit(number(1));
+    rig.weights = weights;
+    rig.refuse_weights = true;
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.status(), EngineStatus::FontsUnavailable);
+    rig.refuse_weights = false;
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!((rig.sup.stage(), rig.sup.rev()), (Stage::Ready, 2));
 }

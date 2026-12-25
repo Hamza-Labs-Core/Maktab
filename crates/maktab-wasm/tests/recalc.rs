@@ -156,7 +156,8 @@ fn distinguishes_cached_calculated_unsupported_circular_and_inert_external_refs(
             ..Default::default()
         },
     );
-    // Inert external workbook reference -> evaluates to #REF!, never fetched.
+    // Inert external workbook reference, never fetched. Without a saved result the value is
+    // not known. `#REF!` would say that the reference itself is broken.
     sh.set_cell(
         6,
         0,
@@ -221,8 +222,8 @@ fn distinguishes_cached_calculated_unsupported_circular_and_inert_external_refs(
     assert_eq!(a5.state, CellValueState::Circular);
 
     let a7 = rig.cell(1, 6, 0);
-    assert_eq!(a7.display, "#REF!");
-    assert_eq!(a7.state, CellValueState::Error);
+    assert_eq!(a7.display, "#UNKNOWN!");
+    assert_eq!(a7.state, CellValueState::Unsupported);
 
     let summary = match rig.send(Request::Sheet(SheetRequest::Inspect), None).0 {
         Reply::Sheet(SheetReply::Workbook(w)) => w,

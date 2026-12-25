@@ -81,6 +81,44 @@ pub fn normalize_numeric_control(input: &str) -> String {
     out
 }
 
+/// A number that somebody typed: `150`, `87.5`, `+1e2`. For up to 15 digits it is the same as
+/// that of `str::parse`, whose tables for all other numbers would be 10 KB of the launcher.
+pub fn typed_number(text: &str) -> Option<f64> {
+    let (is_negative, text) = match text.as_bytes().first()? {
+        b'-' => (true, &text[1..]),
+        b'+' => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let (number, exponent) = match text.split_once(['e', 'E']) {
+        Some((number, exponent)) => (number, exponent.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+    if whole.is_empty() && part.is_empty() {
+        return None;
+    }
+    let mut value = 0.0;
+    for digit in whole.bytes().chain(part.bytes()) {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10.0 + f64::from(digit - b'0');
+    }
+    let shift = exponent.saturating_sub(i32::try_from(part.len()).ok()?);
+    if value != 0.0 {
+        let mut scale = 1.0;
+        for _ in 0..shift.unsigned_abs().min(400) {
+            scale *= 10.0;
+        }
+        value = if shift < 0 {
+            value / scale
+        } else {
+            value * scale
+        };
+    }
+    Some(if is_negative { -value } else { value })
+}
+
 /// Format a 0-based column index (`0..16384`) as Excel column letters (`A`, `B`, ..., `XFD`).
 pub fn col_letters(mut col: u32) -> String {
     let mut chars = Vec::new();

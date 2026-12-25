@@ -102,12 +102,12 @@ pub const TOOLBAR_COMMAND_ORDER: [CommandId; 3] = [
 pub fn landmark_accessible_name(landmark: Landmark, locale: Locale) -> String {
     let s = LocaleStrings::load(locale);
     match landmark {
-        Landmark::SkipLink => s.skip_to_main,
-        Landmark::Banner => s.brand,
-        Landmark::DocumentToolbar => s.toolbar_label,
-        Landmark::LanguageSwitcher => s.lang_switcher_label,
-        Landmark::MainWorkspace => s.workspace_label,
-        Landmark::RegionalCloudRail => s.side_rail_label,
-        Landmark::StatusBar => s.status_local,
+        Landmark::SkipLink => s.skip_to_main.clone(),
+        Landmark::Banner => s.brand.clone(),
+        Landmark::DocumentToolbar => s.toolbar_label.clone(),
+        Landmark::LanguageSwitcher => s.lang_switcher_label.clone(),
+        Landmark::MainWorkspace => s.workspace_label.clone(),
+        Landmark::RegionalCloudRail => s.side_rail_label.clone(),
+        Landmark::StatusBar => s.status_local.clone(),
     }
 }

@@ -12,8 +12,34 @@ export const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url), "utf8");
 
+// Goes in front of the worker's entry module on the wire, so release files carry no test hook.
+const memoryProbe = `{
+  const instantiate = WebAssembly.instantiate;
+  WebAssembly.instantiate = async (...all) => {
+    const made = await instantiate.apply(WebAssembly, all);
+    self.testMemory = (made.instance ?? made).exports.memory;
+    return made;
+  };
+}
+`;
+
+/** Bytes of the engine's memory. It never shrinks, so this is also the most it ever took. */
+export async function workerMemory(page: Page): Promise<number> {
+  // Not by address: Firefox does not always give one that can be read.
+  for (const worker of page.workers()) {
+    const bytes = await worker.evaluate(() => (self as any).testMemory?.buffer.byteLength);
+    if (bytes) return bytes;
+  }
+  assert.fail("no Jadawel worker");
+}
+
 export async function serve(t: TestContext) {
-  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const state = {
+    served: [] as Array<{ path: string; bytes: number }>,
+    traps: [] as number[],
+    /** Lets `workerMemory` see the memory of the workers that start from now on. */
+    memory: false,
+  };
   const server = createServer(async (req, res) => {
     const path = req.url!;
     let injected = false;
@@ -31,6 +57,10 @@ export async function serve(t: TestContext) {
                 raw,
                 Buffer.from("\n" + trapSource.replace('"__TRAP_AFTER__"', after)),
               ]);
+            }
+            if (asset === manifest.workers.jadawel && state.memory) {
+              injected = true;
+              raw = Buffer.concat([Buffer.from(memoryProbe), raw]);
             }
             if (asset.endsWith(".woff2") || asset.endsWith(".bin")) return new Response(raw);
             return new Response(gzipSync(raw, { level: 9 }), {
@@ -99,6 +129,37 @@ export async function settled(page: Page) {
   // A view asked for after the last edit may still be on its way.
   await page.waitForTimeout(40);
   await page.waitForFunction(ready);
+}
+
+/**
+ * The view is settled and the newest picture of it is on the canvas, with one more drawn than
+ * `after`. Returns how many were drawn.
+ */
+export async function drawn(page: Page, after = 0): Promise<number> {
+  await page.waitForFunction((after) => {
+    const panel = document.querySelector("#enginePanel");
+    return document.querySelector("#jadawelWorkspace")?.getAttribute("data-sheet-settled") === "true" &&
+      panel?.getAttribute("data-engine-status") === "ready" &&
+      Number(panel.getAttribute("data-engine-frames")) > after &&
+      document.querySelector("#engineCanvas")?.getAttribute("data-painting") === "false";
+  }, after);
+  return Number(await page.locator("#enginePanel").getAttribute("data-engine-frames"));
+}
+
+/** Paste where the focus is. */
+export function pasteText(page: Page, text: string): Promise<void> {
+  return page.evaluate((text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    const target = document.activeElement ?? document.body;
+    const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+    // Firefox has no `clipboardData` option and would send an empty paste.
+    if (paste.clipboardData?.getData("text/plain") !== text) {
+      Object.defineProperty(paste, "clipboardData", { value: data });
+    }
+    if (paste.clipboardData?.getData("text/plain") !== text) throw new Error("the paste carries no text");
+    target.dispatchEvent(paste);
+  }, text);
 }
 
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

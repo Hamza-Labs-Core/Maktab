@@ -2,7 +2,9 @@
 //! scroll normalization, zoom clamping, sheet tabs, fill and keyboard shortcuts.
 
 use crate::jadawel::queue::SheetQueue;
-use crate::jadawel::{normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump};
+use crate::jadawel::{
+    normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump, typed_number,
+};
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::sheet::{
     CellRef, CivilDate, ColId, GridEdge, GridEdit, GridFillDirection, GridHit, GridNavDirection,
@@ -63,6 +65,7 @@ pub struct JadawelGridState {
     pub viewport_h: u32,
     pub zoom_q: u32,
     pub dark: bool,
+    pub arabic: bool,
     pub recovery_conflict: bool,
     pub pending_csv_confirm: Option<SheetId>,
     /// Monotonic navigation epoch incremented on workbook open/reset and worker recovery so
@@ -99,6 +102,7 @@ impl Default for JadawelGridState {
             viewport_h: 480,
             zoom_q: Viewport::UNIT_SCALE,
             dark: false,
+            arabic: false,
             recovery_conflict: false,
             pending_csv_confirm: None,
             nav_epoch: 1,
@@ -111,10 +115,11 @@ impl Default for JadawelGridState {
 
 impl JadawelGridState {
     pub fn reset(&mut self) {
-        let dark = self.dark;
+        let (dark, arabic) = (self.dark, self.arabic);
         let next_epoch = self.nav_epoch.wrapping_add(1).max(1);
         *self = Self {
             dark,
+            arabic,
             nav_epoch: next_epoch,
             ..Self::default()
         };
@@ -192,7 +197,7 @@ impl JadawelGridState {
     pub fn set_zoom_percent_input(&mut self, raw: &str) -> bool {
         let norm = normalize_numeric_control(raw);
         let trimmed = norm.trim().trim_end_matches('%').trim();
-        let Ok(pct) = trimmed.parse::<f64>() else {
+        let Some(pct) = typed_number(trimmed) else {
             return false;
         };
         if !pct.is_finite() {
@@ -520,6 +525,7 @@ impl JadawelGridState {
             sel_focus_row: self.sel_focus_row,
             sel_focus_col: self.sel_focus_col,
             dark: self.dark,
+            arabic: self.arabic,
             nav_epoch: self.nav_epoch,
             nav_seq: self.nav_seq,
         }
