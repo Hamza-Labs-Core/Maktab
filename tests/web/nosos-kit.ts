@@ -318,8 +318,8 @@ export async function caretBox(page: Page) {
 }
 
 /**
- * Nothing is on its way, for this many milliseconds: no answer, no picture, and the page does
- * not move. The loop is in the page: `waitForFunction` takes the promise of an `async` function
+ * Nothing is on its way, for this many milliseconds: no answer, no picture, however long one
+ * takes, and the page does not move. The loop is in the page: `waitForFunction` takes the promise of an `async` function
  * for a yes and does not wait for what it says.
  */
 export async function still(page: Page, time = 250) {
@@ -327,12 +327,13 @@ export async function still(page: Page, time = 250) {
   const moves = await page.evaluate(async time => {
     const seen = () => ["frames", "rev", "scroll"].map(name =>
       `${name} ${document.querySelector("#enginePanel")?.getAttribute("data-engine-" + name)}`)
+      .concat(`painting ${document.querySelector("#engineCanvas")?.getAttribute("data-painting")}`)
       .concat(`busy ${document.querySelector("#caretOverlay")?.getAttribute("aria-busy")}`).join(", ");
     for (const end = performance.now() + 30_000; ;) {
       const before = seen();
       await new Promise(done => setTimeout(done, time));
       const now = seen();
-      if (now === before && now.endsWith("busy false")) return "";
+      if (now === before && now.endsWith("painting false, busy false")) return "";
       if (performance.now() > end) return `${before}; then ${now}`;
     }
   }, time);

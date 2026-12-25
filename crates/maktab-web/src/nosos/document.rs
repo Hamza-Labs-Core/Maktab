@@ -86,6 +86,8 @@ enum Held {
     Copy(bool, u32),
     /// Paste what was copied before it, or this if nothing was: the clipboard had it then.
     Paste(String),
+    /// Put in the kept draft. Until then it stays where it is seen.
+    Draft,
 }
 
 /// Text in place of a stretch beside the caret, which something still waits before.
@@ -1093,7 +1095,14 @@ impl RichDocument {
         while self.quiet() {
             let waits = matches!(
                 self.held.front(),
-                Some(Held::Move(..) | Held::Press(..) | Held::All | Held::Word(_) | Held::Copy(..))
+                Some(
+                    Held::Move(..)
+                        | Held::Press(..)
+                        | Held::All
+                        | Held::Word(_)
+                        | Held::Copy(..)
+                        | Held::Draft
+                )
             );
             if (waits && self.unacked > 0) || self.unacked >= MAX_AHEAD {
                 break;
@@ -1218,6 +1227,7 @@ impl RichDocument {
                 return step;
             }
             Held::Swap(swap) => return self.swap(swap),
+            Held::Draft => return self.insert_draft(),
             Held::Paste(own) => {
                 let text = self.clip.clone().unwrap_or(own);
                 if text.is_empty() {
@@ -2940,17 +2950,38 @@ impl RichDocument {
         Step::render()
     }
 
-    /// Apply the kept draft at the selection, as one edit, after the user confirmed.
-    pub fn apply_draft(&mut self, select: (u32, u32)) -> Step {
-        if self.is_composing() || !self.can_edit() || self.unacked > 0 || self.waits() {
-            return Step::default();
-        }
+    /// The caret is on its way to where was pressed, and the kept draft is not asked for yet.
+    pub fn draft_can_wait(&self) -> bool {
+        let press = |what: &Held| matches!(what, Held::Press(..));
+        !self.is_composing()
+            && !self.suspended
+            && !self.held.contains(&Held::Draft)
+            && (self.moving.as_ref().is_some_and(press) || self.held.iter().any(press))
+    }
+
+    fn insert_draft(&mut self) -> Step {
         let Some(draft) = self.draft.take() else {
-            return Step::default();
+            return Step::handled();
         };
-        self.adopt(select);
         self.break_run();
         self.again = true;
         self.insert(&draft)
+    }
+
+    /// Apply the kept draft at the selection, as one edit, after the user confirmed. Behind a
+    /// press it goes in where that brings the caret.
+    pub fn apply_draft(&mut self, select: (u32, u32)) -> Step {
+        if self.draft.is_some() && self.draft_can_wait() {
+            self.adopt(select);
+            return self.take(Held::Draft);
+        }
+        if self.is_composing() || !self.can_edit() || self.unacked > 0 || self.waits() {
+            return Step::default();
+        }
+        if self.draft.is_none() {
+            return Step::default();
+        }
+        self.adopt(select);
+        self.insert_draft()
     }
 }

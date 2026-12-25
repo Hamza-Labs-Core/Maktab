@@ -300,7 +300,8 @@ return given;
   assert.throws(() => shorten("", module), /Not in the script/);
   assert.throws(() => shorten(script, taking("_0")), /Taken already: _0/);
   // So does a comment with a license, which would be gone without a word.
-  for (const note of ["/*! Some library */", "/**\n * @license MIT\n */", "/* Copyright 2026 Somebody */", "// (c) copyright Somebody"]) {
+  for (const note of ["/*! Some library */", "/**\n * @license MIT\n */", "/* Copyright 2026 Somebody */", "// (c) copyright Somebody",
+    "// SPDX-License-Identifier: MIT", "/** @preserve Some library */", "/* Licensed under the Apache License */"]) {
     assert.throws(() => shorten(`${note}\n${script}`, module), /A license in the script/, note);
   }
 });

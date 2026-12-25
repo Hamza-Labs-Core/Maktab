@@ -291,6 +291,8 @@ mod wired {
         pub draft: RwSignal<Option<String>>,
         pub composing: RwSignal<bool>,
         pub busy: RwSignal<bool>,
+        /// The caret is on its way to where was pressed, and a kept draft can wait for it.
+        pub on_way: RwSignal<bool>,
         /// Something typed is not in the engine's document yet.
         pub loose: RwSignal<bool>,
         /// Last thing to tell the user, with a counter so a repeat is told again.
@@ -323,6 +325,7 @@ mod wired {
                 draft: RwSignal::new(None),
                 composing: RwSignal::new(false),
                 busy: RwSignal::new(false),
+                on_way: RwSignal::new(false),
                 loose: RwSignal::new(false),
                 notice: RwSignal::new(None),
                 pressed: RwSignal::new(0),
@@ -565,6 +568,7 @@ mod wired {
         fn refresh_busy(&self) {
             let out = self.copied.read_value().out > 0;
             self.busy.set(out || self.doc.read_value().is_busy());
+            self.on_way.set(self.doc.read_value().draft_can_wait());
             self.loose.set(self.doc.read_value().is_loose());
             if !self.doc.read_value().is_copying() {
                 self.place_of(u32::MAX);
@@ -779,6 +783,7 @@ mod wired {
             self.draft.set(None);
             self.composing.set(false);
             self.busy.set(false);
+            self.on_way.set(false);
             self.loose.set(false);
             self.notice.set(None);
             self.pressed.set(0);

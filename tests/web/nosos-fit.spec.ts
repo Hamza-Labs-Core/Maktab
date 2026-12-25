@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { type Browser, chromium, firefox, type Page, webkit } from "playwright";
 import {
-  caretBox, closeDocument, docx, drive, fingers, locales, nodeIs, open, openFile, overlay, paragraph, rev, rich, save, select, selection,
+  caretBox, closeDocument, documentXml, docx, drive, fingers, locales, nodeIs, open, openFile, overlay, paragraph, rev, rich, save, select, selection,
   serve, setLang, still,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
@@ -686,6 +686,90 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await focus(), had, "the keyboard stays where the button left it");
     await still(page);
     assert.equal(await block(page), 0, "the caret is where was tapped");
+  });
+
+  test(`${name} Bold and Insert soon after a slow tap act where was tapped`, async t => {
+    const { page, finger } = await phone(t, paragraph("First words") + paragraph("Last words"));
+    await overlay(page).focus();
+    await page.locator('#caretOverlay[aria-busy="false"][data-block="0"]').waitFor();
+    await key(page, "Control+End");
+    await still(page);
+    assert.equal(await block(page), 1);
+    // At the end of the last line. The browser makes no press of the mouse of these fingers.
+    const box = await caretBox(page);
+    const [x, y] = [Math.round(box.x + 40), Math.round(box.y + box.height / 2)];
+    const slowTap = () => finger(["down", 7, x, y], ["up", 7, x, y]);
+    await key(page, "ArrowUp");
+    await still(page);
+    assert.equal(await block(page), 0);
+    await select(page, 0, 5);
+    await still(page);
+    assert.deepEqual(await selection(page), [0, 5]);
+    await slowTap();
+    await page.locator("#richBold").click();
+    await tapped(page);
+    await still(page);
+    assert.equal(await block(page), 1);
+    assert.deepEqual(await selection(page), [10, 10]);
+    await page.keyboard.type("x");
+    await nodeIs(page, 1, "Last wordsx");
+    await still(page);
+    const xml = documentXml((await save(page)).bytes);
+    assert.deepEqual([...xml.matchAll(/<w:r\b(?:(?!<\/w:r>)[^])*?<\/w:r>/g)].map(([run]) => run)
+      .filter(run => /<w:b(?: w:val="(?:1|true)")?\/>/.test(run)).map(run => /<w:t\b[^>]*>([^<]*)/.exec(run)?.[1]), ["x"], xml);
+
+    // A word whose worker broke is kept beside the document.
+    await key(page, "ArrowUp");
+    await key(page, "Home");
+    await still(page);
+    await holdWorker(page);
+    await drive(page, [{ kind: "start" }, { kind: "input", value: "keptFirst words", composing: true }]);
+    await page.waitForTimeout(300);
+    assert.ok(await page.evaluate(() => (window as unknown as { __break: () => number }).__break()) > 0);
+    await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await drive(page, [{ kind: "end" }]);
+    await page.locator("#draftReview").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#draftText").textContent(), "kept");
+    await page.locator("#draftApply:not([disabled])").waitFor();
+    await still(page);
+    assert.equal(await block(page), 0);
+    // The engine is held, so the tap surely is still looked up when the button is let go.
+    const release = await holdWorker(page);
+    await slowTap();
+    await page.locator("#draftApply").click();
+    assert.equal(await page.locator("#draftText").textContent(), "kept", "it is seen until it goes in");
+    await release();
+    await nodeIs(page, 1, "Last wordsxkept");
+    await nodeIs(page, 0, "First words");
+    await page.locator("#draftReview").waitFor({ state: "hidden" });
+  });
+
+  test(`${name} the wheel works in the margin beside a page, and the outline keeps its own`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openFile(page, "wide.docx", docx(Array.from({ length: 200 }, (_, index) => paragraph(`Line ${index}`)).join("")));
+    await rich(page, { rev: "0" });
+    await still(page);
+    const scroll = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll"));
+    const stage = (await page.locator("#pdfViewport").boundingBox())!;
+    const y = stage.y + 200;
+    for (const x of [stage.x - 30, stage.x + stage.width + 30]) {
+      assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [x, y] as const), "enginePanel");
+      const was = await scroll();
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, 200);
+      await page.waitForFunction(was =>
+        Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > was, was);
+      await still(page);
+    }
+    const was = await scroll();
+    await page.locator(".document-outline").hover();
+    await page.mouse.wheel(0, 200);
+    await page.waitForTimeout(300);
+    assert.equal(await scroll(), was);
   });
 
   test(`${name} the wheel turns a fitted page also where the picture is not there yet`, async t => {

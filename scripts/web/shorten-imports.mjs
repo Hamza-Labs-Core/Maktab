@@ -60,7 +60,7 @@ function pastType(bytes, at) {
 
 /** The script and the module with short names for what one takes from the other. */
 export function shorten(script, wasm) {
-  const license = /^.*(?:\/\*!|@license|copyright).*$/im.exec(script);
+  const license = /^.*(?:\/\*!|@license|@preserve|spdx-license-identifier|licensed under|copyright).*$/im.exec(script);
   if (license) throw Error("A license in the script: " + license[0].trim());
   const module = new WebAssembly.Module(wasm);
   const names = [...new Set(WebAssembly.Module.imports(module).map(({ name }) => name))];
