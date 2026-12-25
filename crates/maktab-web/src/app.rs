@@ -1765,7 +1765,7 @@ pub fn AppShell() -> impl IntoView {
                 };
                 if is_rosoom_document.get_untracked() {
                     rosoom_state.update(|st| {
-                        let is_last = st.sent_edits().is_empty();
+                        let is_last = st.sent_edits().only_type();
                         set(&mut st.label, is_last);
                     });
                 } else {

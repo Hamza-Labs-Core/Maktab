@@ -1244,6 +1244,10 @@ fn a_text_entered_again_is_not_shown_with_an_old_look() {
     assert_eq!(again(&mut state), known, "nothing was changed");
     state.sent(word(NODE));
     assert_eq!(again(&mut state), known, "typing moves no label");
+    assert!(state.sent_edits().only_type(), "an answer now is not old");
+    state.sent(moved(NODE));
+    state.sent(word(NODE));
+    assert!(!state.sent_edits().only_type(), "one now can be");
     for op in [moved(NODE), moved(OTHER_NODE), SceneOp::Undo, SceneOp::Redo] {
         state.sent(op.clone());
         assert_eq!(state.label.style, known, "an open text stays in sight");
@@ -1255,6 +1259,22 @@ fn a_text_entered_again_is_not_shown_with_an_old_look() {
         assert_eq!(again(&mut state), None, "an old answer after {op:?}");
         state.label.is_drawn(style(NODE), true);
         assert_eq!(again(&mut state), known, "answered after {op:?}");
+    }
+
+    // A refused text that comes back is entered again too, unless it was never left.
+    for left in [true, false] {
+        let mut draft = TextDraft::default();
+        draft.load("one");
+        draft.open(false);
+        draft.is_drawn(style(NODE), true);
+        draft.typed("two".into());
+        draft.can_look_otherwise();
+        if left {
+            draft.close();
+        }
+        draft.put_back("two".into(), "one", true);
+        assert!(draft.open && draft.is_rejected());
+        assert_eq!(draft.style, known.filter(|_| !left));
     }
 
     // On a slide typing can give the box another size.

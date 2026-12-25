@@ -3508,7 +3508,9 @@ fn leave_copy(surface: &SceneSurface, frame: &Element, area: &HtmlTextAreaElemen
     };
     let copy: Element = frame.clone_node_with_deep(true).ok()?.unchecked_into();
     let is_plain = plain.is_some();
-    copy.set_class_name(if is_plain || typed && !frame.has_attribute("data-bare") {
+    copy.set_class_name(if is_plain {
+        "scene-text-left covers plain"
+    } else if typed && !frame.has_attribute("data-bare") {
         "scene-text-left covers"
     } else {
         "scene-text-left"

@@ -1869,13 +1869,17 @@ html[dir="rtl"] .icon-dir {
 
 /* The page may still show the old text below it. */
 .scene-text-left.covers {
-  align-items: center;
   background: var(--bg-page);
   color: var(--ink-primary) !important;
+}
+
+/* Where in its box the text stands is not known yet. */
+.scene-text-left.plain {
+  align-items: center;
   text-align: center;
 }
 
-.scene-text-left.covers textarea {
+.scene-text-left.plain textarea {
   text-align: inherit;
 }
 

@@ -656,7 +656,8 @@ impl TextDraft {
         self.anew = anew || !has_letters(&self.text);
     }
 
-    /// The engine said how it draws the text. `is_last`: no edit is on its way.
+    /// The engine said how it draws the text. `is_last`: nothing on its way changes
+    /// that.
     pub fn is_drawn(&mut self, style: TextStyle, is_last: bool) {
         self.style = Some(style);
         self.style_is_old = !is_last;
@@ -760,7 +761,9 @@ impl TextDraft {
         self.refused(now);
         self.rejected = as_it_is && self.is_unsaved();
         self.held = self.rejected;
-        self.open |= self.rejected;
+        if self.rejected {
+            self.open(self.anew);
+        }
     }
 
     /// The document does not have all of the text yet.
@@ -1535,6 +1538,13 @@ impl SentEdits {
 
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
+    }
+
+    /// Nothing but letters is on its way. In a diagram they move nothing.
+    pub fn only_type(&self) -> bool {
+        self.ops
+            .iter()
+            .all(|(_, op)| matches!(op, SceneOp::Type(_)))
     }
 
     /// The document has the edits, but it has become too large to be described. They stay

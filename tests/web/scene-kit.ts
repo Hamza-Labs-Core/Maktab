@@ -1643,6 +1643,49 @@ export async function aTextEnteredAgainIsNotShownWhereItWas(page: Page, scene: {
   }
 }
 
+/** Where the letters being typed, or those of the copy left behind, are on the page. */
+async function lettersOn(page: Page, frame: ".scene-text" | ".scene-text-left") {
+  return page.evaluate(frame => {
+    const at = document.querySelector(frame + " textarea")!.getBoundingClientRect();
+    const on = document.querySelector("#engineCanvas")!.getBoundingClientRect();
+    return [at.x - on.x, at.y - on.y, at.width, at.height];
+  }, frame);
+}
+
+/** The letters of the copy are where they were typed. */
+async function lettersStay(page: Page, typed: number[], how: string) {
+  const left = await lettersOn(page, ".scene-text-left");
+  assert.ok(typed.every((px, i) => Math.abs(px - left[i]!) < 1), `${how}: typed at ${typed}, left at ${left}`);
+}
+
+/** The text of the first shape stands at the top of a higher box. Left before the page is drawn
+ * without the old text, what was typed stays at the top. In both languages. */
+export async function aTextLeftAtTheTopStaysThere(page: Page, scene: { list: string; box: string }) {
+  for (const [lang, typed] of [["ar", " نص"], ["en", " abc"]] as const) {
+    await setLang(page, lang);
+    await page.locator(scene.list).nth(1).click();
+    await page.locator(scene.list).first().click();
+    await page.locator(scene.box).waitFor();
+    await wholePage(page);
+    const letGo = await holdWorker(page, "the picture");
+    await openText(page);
+    await textIsOver(page, scene.box);
+    await page.keyboard.press("End");
+    await page.keyboard.type(typed);
+    const at = await lettersOn(page, ".scene-text");
+    const room = await page.locator(".scene-text").evaluate(el => {
+      const [box, letters] = [el, el.querySelector("textarea")!].map(e => e.getBoundingClientRect());
+      return [letters!.top - box!.top, box!.bottom - letters!.bottom];
+    });
+    assert.ok(room[1]! > room[0]! + 20, `${lang}: the text is at the top: ${room}`);
+    await page.keyboard.press("Escape");
+    await page.locator(".scene-text-left.covers").waitFor();
+    await lettersStay(page, at, lang);
+    await letGo();
+    await page.locator(".scene-text-left").waitFor({ state: "detached" });
+  }
+}
+
 /** Typing is over before the engine has said how the text looks, and then before the page is
  * drawn without the old text. What was typed is seen all the same until the page has it, and
  * the old text is not: a copy of the field is over it all the time. In both languages. */
@@ -1670,6 +1713,7 @@ export async function typedTextStaysWhenTheEngineIsLate(page: Page, scene: { lis
       await page.keyboard.type(typed);
       const text = await page.locator("#sceneText").inputValue();
       assert.ok(text.endsWith(typed), text);
+      const letters = await lettersOn(page, ".scene-text");
 
       // From leaving the text on: whether a copy was there, and what is seen without one.
       await page.evaluate(name => {
@@ -1718,6 +1762,7 @@ export async function typedTextStaysWhenTheEngineIsLate(page: Page, scene: { lis
       assert.ok(seen.off.every(by => Math.abs(by) < 6), said);
       assert.ok(seen.size.every(px => px > 8), said);
       if (late === "the look") assert.equal(seen.align, "center", said);
+      else await lettersStay(page, letters, how);
       assert.ok(seen.opacity === "1" && /^rgb\(/.test(seen.back) && seen.back !== seen.ink, said);
       // The page below it is still the one from before the typing.
       const below = await besideKept(page, how);

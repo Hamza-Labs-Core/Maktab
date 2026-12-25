@@ -18,7 +18,9 @@ import { chromium, firefox, webkit, type Page } from "playwright";
 import {
   COLD_DOCUMENT_BUDGET_BYTES, LAUNCHER_BUDGET_BYTES, evaluateColdDocumentBudget, evaluateLauncherBudget, stagedDocument, stagedLauncher,
 } from "./measure-transfer.ts";
-import { aTextEnteredAgainIsNotShownWhereItWas, typedTextStaysWhenTheEngineIsLate } from "./scene-kit.ts";
+import {
+  aTextEnteredAgainIsNotShownWhereItWas, aTextLeftAtTheTopStaysThere, typedTextStaysWhenTheEngineIsLate,
+} from "./scene-kit.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker,
@@ -27,7 +29,7 @@ import {
   slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault, textStaysInSight, thePictureKeepsItsSize, pressStep, watchStepKeys,
   typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
-import { zip } from "./nosos-kit.ts";
+import { unzip, zip } from "./nosos-kit.ts";
 import {
   dir, notesPptx, flattenedPptx, fittedPptx, gradientPptx, SECRET_NOTE_SENTINEL, serve, slideOnScreen, openApp, readDownload, closeDoc,
   assertPresenterTelemetryRedacted, clickObjectsOpen, SCENE, notesOpener,
@@ -967,6 +969,19 @@ for (const engine of [chromium, firefox, webkit]) {
     const { page, errors } = await openNotes(t, fittedPptx);
     await aTextEnteredAgainIsNotShownWhereItWas(page, SCENE);
     await typedTextStaysWhenTheEngineIsLate(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a text at the top of its box stays there when it is left early, in both languages", async t => {
+    // The first box twice as high as fitted.pptx has it, and it does not follow its text.
+    const parts = unzip(fittedPptx);
+    const slide = "ppt/slides/slide1.xml";
+    const xml = parts.get(slide)!.toString();
+    assert.ok(xml.includes('cy="571500"') && xml.includes("<a:spAutoFit/>"));
+    const high = xml.replace('cy="571500"', 'cy="1143000"').replace("<a:spAutoFit/>", "<a:noAutofit/>");
+    parts.set(slide, Buffer.from(high));
+    const { page, errors } = await openNotes(t, zip([...parts]));
+    await aTextLeftAtTheTopStaysThere(page, SCENE);
     assert.deepEqual(errors, []);
   });
 
