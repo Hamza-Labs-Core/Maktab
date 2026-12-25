@@ -2167,9 +2167,20 @@ impl RichDocument {
         }
     }
 
-    /// The word that is kept already is told once more.
-    fn is_late(&self, value: &str) -> bool {
-        self.window.is_none() && !self.is_composing() && self.late.as_deref() == Some(value)
+    /// The word that is kept already is told once more. What the browser put behind it since,
+    /// such as a space, is kept too. A word that is another one now is not taken for it:
+    /// better twice than lost.
+    fn is_late(&mut self, value: &str) -> bool {
+        if self.window.is_some() || self.is_composing() {
+            return false;
+        }
+        let more = self.late.as_deref().filter(|word| !word.is_empty());
+        let Some(more) = more.and_then(|word| value.strip_prefix(word)) else {
+            return false;
+        };
+        self.keep(more);
+        self.late = Some(value.to_owned());
+        true
     }
 
     pub fn composition_start(&mut self) {

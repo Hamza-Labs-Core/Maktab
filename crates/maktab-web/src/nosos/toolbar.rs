@@ -90,14 +90,12 @@ fn rove(ev: &KeyboardEvent) {
         return;
     }
     let active = document().active_element();
-    let current = (0..count)
-        .find(|index| {
-            buttons
-                .item(*index as u32)
-                .and_then(|node| node.dyn_into::<Element>().ok())
-                == active
-        })
-        .unwrap_or(0);
+    let current = (0..count).find(|index| {
+        buttons
+            .item(*index as u32)
+            .and_then(|node| node.dyn_into::<Element>().ok())
+            == active
+    });
     // In a right-to-left toolbar the visual order is mirrored.
     let mirrored = ev.key().starts_with("ArrowL") || ev.key().starts_with("ArrowR");
     let rtl = mirrored
@@ -105,7 +103,10 @@ fn rove(ev: &KeyboardEvent) {
             .document_element()
             .and_then(|root| root.get_attribute("dir"))
             .is_some_and(|dir| dir == "rtl");
-    let next = (current + if rtl { -step } else { step }).rem_euclid(count);
+    let step = if rtl { -step } else { step };
+    // From the toolbar itself to its first or last button.
+    let next = current.map_or(step.min(0), |current| current + step);
+    let next = next.rem_euclid(count);
     if let Some(button) = buttons
         .item(next as u32)
         .and_then(|node| node.dyn_into::<HtmlElement>().ok())
@@ -163,6 +164,8 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
         bar.set_id("richToolbar");
         attr(&bar, "role", "toolbar");
         attr(&bar, "aria-controls", "caretOverlay");
+        // Escape goes here from the text. The arrow keys go on to the buttons.
+        attr(&bar, "tabindex", "-1");
         bag.on(&bar, "keydown", move |ev| {
             if let Ok(kev) = ev.dyn_into::<KeyboardEvent>() {
                 let plain = !kev.ctrl_key() && !kev.alt_key() && !kev.meta_key();

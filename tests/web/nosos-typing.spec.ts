@@ -814,12 +814,22 @@ for (const engine of [chromium, firefox, webkit]) {
         const before = await where();
         for (const [away, back] of [["Escape", "Escape"], ["F6", "Shift+F6"], ["Shift+F6", "F6"]]) {
           await page.keyboard.press(away);
-          await page.locator("#richToolbar button:focus").waitFor();
+          await page.locator("#richToolbar:focus").waitFor();
           await page.keyboard.press(back);
           await page.locator("#caretOverlay:focus").waitFor();
           assert.deepEqual(await where(), before, `${what}: ${away}`);
         }
       }
+      // What is typed there does nothing, and the arrow keys go on to the buttons.
+      await page.keyboard.press("Escape");
+      await page.locator("#richToolbar:focus").waitFor();
+      for (const pressed of ["Space", "Enter", "x"]) await page.keyboard.press(pressed);
+      await still(page);
+      assert.equal(await page.locator("#richBold").getAttribute("aria-pressed"), "false");
+      await page.keyboard.press("ArrowDown");
+      await page.locator("#richBold:focus").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("#caretOverlay:focus").waitFor();
       assert.equal(await rev(page), 0, "nothing was changed");
       // Escape is the input method's while it composes.
       await key(page, "Control+Home");
@@ -1718,12 +1728,14 @@ for (const engine of [chromium, firefox, webkit]) {
     const lines = Array.from({ length: 60 }, (_, index) => paragraph(`Line ${index}`)).join("");
     const { page, canvas } = await start(t, engine, lines);
     // The keys lie over the page, which stays as large as it was: only this tells of them.
-    const keys = (seen: number | null) => page.evaluate(height => {
+    const keys = (seen: number | null, zoom = 1) => page.evaluate(([height, zoom]) => {
       const view = window.visualViewport!;
-      if (height === null) delete (view as unknown as { height?: number }).height;
-      else Object.defineProperty(view, "height", { configurable: true, get: () => height });
-      view.dispatchEvent(new Event("resize"));
-    }, seen);
+      for (const [name, value] of [["height", height && height / zoom], ["scale", zoom]] as const) {
+        if (height === null) delete (view as unknown as Record<string, unknown>)[name];
+        else Object.defineProperty(view, name, { configurable: true, get: () => value });
+      }
+      for (const kind of ["resize", "scroll"]) view.dispatchEvent(new Event(kind));
+    }, [seen, zoom] as const);
     const scroll = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll"));
     const seen = canvas.y + 200;
     const above = async (what: string) => {
@@ -1738,6 +1750,20 @@ for (const engine of [chromium, firefox, webkit]) {
     await press(page, canvas.x + 150, canvas.y + 420);
     assert.ok((await caretBox(page)).y > seen, "the line is where the keys come");
     assert.equal(await scroll(), 0);
+    // The browser zooms: half of the window is seen, and the text stays where it is.
+    const whole = await page.evaluate(() => innerHeight);
+    await keys(whole, 2);
+    await page.waitForTimeout(200);
+    assert.equal(await scroll(), 0, "zoomed");
+    // With the keys the caret comes into view, also while zoomed.
+    await keys(seen, 2);
+    await page.waitForFunction(() =>
+      Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > 0);
+    await keys(whole);
+    await page.mouse.wheel(0, -5000);
+    await page.locator('#enginePanel[data-engine-scroll="0"]').waitFor();
+    await still(page);
+    await press(page, canvas.x + 190, canvas.y + 420);
     await keys(seen);
     await above("the keys came");
     for (let index = 0; index < 12; index++) await page.keyboard.press("Enter");

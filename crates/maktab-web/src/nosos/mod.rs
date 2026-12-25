@@ -212,6 +212,13 @@ mod wired {
         semantics::seen_height(height, top, seen.offset_top() + seen.height())
     }
 
+    /// The visible height of the window without the browser's zoom.
+    fn room() -> f64 {
+        window()
+            .visual_viewport()
+            .map_or(0.0, |seen| seen.height() * seen.scale())
+    }
+
     /// Through the style object: the content policy refuses style attributes.
     fn set_style(el: &Element, style: &str) {
         if let Some(el) = el.dyn_ref::<web_sys::HtmlElement>() {
@@ -233,6 +240,8 @@ mod wired {
         by_pointer: StoredValue<bool>,
         /// The view goes along with the caret, until someone scrolls away from it.
         follow: StoredValue<bool>,
+        /// Visible height of the window without the browser's zoom, when it last changed.
+        room: StoredValue<f64>,
         /// Scroll position the drawn part of the selection is around.
         around: StoredValue<i32>,
         copied: StoredValue<Copied, LocalStorage>,
@@ -265,6 +274,7 @@ mod wired {
                 by_pointer: StoredValue::new(false),
                 follow: StoredValue::new(true),
                 around: StoredValue::new(0),
+                room: StoredValue::new(room()),
                 copied: StoredValue::new_local(Copied::default()),
                 drag: StoredValue::new(Drag::default()),
                 touch: StoredValue::new(Touch::default()),
@@ -484,13 +494,24 @@ mod wired {
             }
         }
 
-        /// The keys of a phone came or went, or it was turned.
+        /// The keys of a phone came or went, it was turned, or the browser zoomed. Only the
+        /// first two bring the caret into view: who zooms looks at something else.
         fn on_window(&self) {
             let editor = *self;
             // Once the page has its new size.
             request_animation_frame(move || {
-                if editor.touch.try_get_value().is_some() && in_textbox() {
-                    editor.bring();
+                let Some(before) = editor.room.try_get_value() else {
+                    return;
+                };
+                let room = room();
+                let other = semantics::is_other_room(before, room);
+                if other {
+                    editor.room.set_value(room);
+                }
+                if in_textbox() {
+                    if other {
+                        editor.bring();
+                    }
                     editor.place();
                 }
             });
@@ -1289,21 +1310,14 @@ mod wired {
         active.is_some_and(|el| el.id() == semantics::OVERLAY_ID)
     }
 
-    /// The keyboard goes to the toolbar, or to the button that closes the document while
-    /// nothing in the toolbar can be used. False when neither takes it.
+    /// The keyboard goes to the toolbar itself. On a button of it the next letter or Space
+    /// would press something. False when it is not there.
     fn to_toolbar() -> bool {
-        const STOPS: &str = "#richToolbar [tabindex=\"0\"]:not([disabled])";
-        [STOPS, "#richToolbar button:not([disabled])", "#btnCloseDoc"]
-            .into_iter()
-            .any(|stop| {
-                let Some(el) = document().query_selector(stop).ok().flatten() else {
-                    return false;
-                };
-                if let Some(el) = el.dyn_ref::<web_sys::HtmlElement>() {
-                    let _ = el.focus();
-                }
-                !in_textbox()
-            })
+        let bar = document().get_element_by_id("richToolbar");
+        if let Some(bar) = bar.and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = bar.focus();
+        }
+        !in_textbox()
     }
 
     /// The page is used with fingers, as on a phone.

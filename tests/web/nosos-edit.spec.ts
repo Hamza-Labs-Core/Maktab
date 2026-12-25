@@ -1282,6 +1282,10 @@ for (const engine of [chromium, firefox, webkit]) {
         await setValue(page, text);
         await drive(page, [{ kind: "end" }, { kind: "input", value: text }, { kind: "end" }]);
         assert.equal(await page.locator("#draftText").textContent(), text, what + ": it is there once");
+        // And at last with a space behind it, which is new.
+        await setValue(page, text + " ");
+        await drive(page, [{ kind: "end" }]);
+        assert.equal(await page.locator("#draftText").textContent(), text + " ", what + ": only the space is new");
         await page.locator("#draftDiscard").click();
         await page.locator("#draftReview").waitFor({ state: "hidden" });
         await page.locator("#btnSaveTop:not([disabled])").waitFor();
