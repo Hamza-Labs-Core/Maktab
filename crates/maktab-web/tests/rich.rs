@@ -3500,6 +3500,42 @@ fn a_word_whose_end_is_told_late_is_kept_once() {
     }
 }
 
+/// The browser puts a space behind the word before it tells of its end. Only the space is new.
+/// A word that is another one by then is kept beside the first: nothing is lost.
+#[test]
+fn a_word_that_is_told_late_and_longer_is_kept_once_with_the_rest() {
+    let late = |values: [&str; 2]| {
+        let mut doc = RichDocument::new();
+        doc.suspend();
+        doc.composition_start();
+        doc.blur("word", (4, 4));
+        doc.unopened();
+        let end = |value: &str| (value.len() as u32, value.len() as u32);
+        doc.composition_end(values[0], end(values[0]));
+        doc.input(values[1], end(values[1]));
+        doc.draft().unwrap().to_owned()
+    };
+    assert_eq!(late(["word ", "word "]), "word ");
+    assert_eq!(late(["word", "word "]), "word ");
+    let other = late(["ward", "ward"]);
+    assert!(
+        other.starts_with("word") && other.contains("ward"),
+        "{other}"
+    );
+}
+
+/// Zooming with the browser is no keyboard, also with one that is there.
+#[test]
+fn only_a_keyboard_or_a_turn_changes_the_room_there_is() {
+    for scale in [1.0, 1.37, 2.0, 5.0] {
+        let height = (780.0_f64 / scale).round();
+        assert!(!semantics::is_other_room(780.0, height * scale), "{scale}");
+        let keys = (450.0_f64 / scale).round();
+        assert!(semantics::is_other_room(780.0, keys * scale), "{scale}");
+    }
+    assert!(semantics::is_other_room(780.0, 390.0));
+}
+
 /// The keys of a phone lie over the page: only what is above them counts as seen.
 #[test]
 fn the_part_of_the_page_above_the_keys_of_a_phone_is_what_is_seen() {

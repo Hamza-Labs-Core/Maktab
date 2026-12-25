@@ -164,6 +164,13 @@ pub fn seen_height(height: i32, top: f64, end: f64) -> i32 {
     seen.max(LINE).min(height)
 }
 
+/// Whether the keys of a phone came or went, or it was turned. `room` is the visible height of
+/// the window without the browser's zoom, which makes it smaller too and is no such thing.
+pub fn is_other_room(before: f64, room: f64) -> bool {
+    // Zooming rounds. No keyboard is this low.
+    (before - room).abs() > 24.0
+}
+
 /// What a screen reader says after a change the user cannot see from the text:
 /// a format switched, or a list level. Levels are counted from one, in the reader's
 /// digits. Other notices are errors, shown and said by the shell.
