@@ -202,18 +202,22 @@ impl LineHandle {
 pub struct LineHold {
     pub handle: Option<LineHandle>,
     pub at: ScenePoint,
+    /// The revision the page has the place from. Edits up to it are known there.
+    pub rev: u32,
 }
 
 impl LineHold {
     fn write(self, w: &mut Writer) {
         write_option(w, self.handle, |w, handle| handle.write(w));
         self.at.write(w);
+        w.u32(self.rev);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
         Ok(Self {
             handle: read_option(r, LineHandle::read)?,
             at: ScenePoint::read(r)?,
+            rev: r.u32()?,
         })
     }
 }
@@ -657,6 +661,7 @@ mod tests {
                 let hold = LineHold {
                     handle,
                     at: at(5.0, 6.0),
+                    rev: 7,
                 };
                 let op = LineMove {
                     page: 1,

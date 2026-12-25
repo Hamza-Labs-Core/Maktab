@@ -504,4 +504,64 @@ mod native {
         let last = page.last().unwrap();
         assert!(last.get("request_id").is_none() && last.get("locale").is_none());
     }
+
+    /// What the page and the workers send is all there without the codes of servers, and those
+    /// are not.
+    #[test]
+    fn a_page_keeps_its_own_codes_without_those_of_servers() {
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let lines = told.clone();
+        let page = page::PageSubscriber::new(move |line: &str| {
+            lines.lock().unwrap().push(line.to_owned());
+        });
+        let mut wanted: Vec<Vec<(&str, &str)>> = Vec::new();
+        macro_rules! sends {
+            ($event:literal: $($field:ident = $value:literal),+) => {
+                tracing::info!(name: $event, $($field = $value),+);
+                wanted.push(vec![("event", $event), $((stringify!($field), $value)),+]);
+            };
+        }
+        tracing::subscriber::with_default(page, || {
+            sends!("file.pick": outcome = "cancelled", picker_mode = "input", size_bucket = "le_1m");
+            sends!("file.save": outcome = "written", engine = "nosos");
+            sends!("file.save": outcome = "download_offered");
+            sends!("file.save": outcome = "redirected_to_copy");
+            sends!("session.recover": outcome = "restarted");
+            sends!("session.recover": outcome = "recovered");
+            sends!("session.recover": outcome = "quarantined");
+            sends!("locale.change": outcome = "ok", locale = "en");
+            sends!("worker.trap": outcome = "stopped", fault = "watchdog", code = "timed_out");
+            sends!("worker.replay": outcome = "diverged");
+            sends!("pack.verify": outcome = "failed", pack_id = "base", source = "cache");
+            sends!("ime.commit": outcome = "ok", op_kind = "replace", direction = "rtl");
+            sends!("ime.conflict": outcome = "failed", code = "conflict");
+            sends!("pdf.tile": outcome = "evicted");
+            sends!("pdf.open": outcome = "denied", engine = "wathaeq");
+            sends!("present.state": outcome = "rejected", present_state = "live");
+            sends!("ws.negotiate": outcome = "imported", reason = "none");
+            tracing::info!(name: "auth.callback", outcome = "rate_limited", reason = "step_up");
+            tracing::info!(name: "acl.resolve", decision = "allowed", epoch = 3u64);
+        });
+        let told: Vec<serde_json::Value> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(told.len(), wanted.len() + 2);
+        for (line, wanted) in told.iter().zip(&wanted) {
+            for (field, value) in wanted {
+                assert_eq!(line[*field], *value, "{line}");
+            }
+        }
+        for (line, event) in told[wanted.len()..]
+            .iter()
+            .zip(["auth.callback", "acl.resolve"])
+        {
+            assert_eq!(line["event"], event);
+            for field in ["outcome", "reason", "decision", "epoch"] {
+                assert!(line.get(field).is_none(), "{line}");
+            }
+        }
+    }
 }

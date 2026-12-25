@@ -6,18 +6,18 @@ use tracing::{
 };
 use uuid::Uuid;
 
-/// Events of servers and native apps only: signing in, signatures, Drive, storage, uploads,
-/// sharing and search. Nothing in the browser sends them, so it does not have their codes.
-const HAS_SERVER_EVENTS: bool = cfg!(not(target_arch = "wasm32"));
-
 /// The span whose fields say to which request everything in it belongs.
 const REQUEST_SPAN: &str = "maktab.request";
 
 /// Never format arbitrary Debug/Display values, including the implicit message.
 /// Only typed correlation data and fixed diagnostic categories cross this boundary.
 /// Subsystem code allowlists are enabled only while recording matching subsystem events.
+///
+/// `SERVER` adds the events of servers and native apps only: signing in, signatures, Drive,
+/// storage, uploads, sharing and search. Nothing in the browser sends them, so it is built
+/// without, and does not have their codes.
 #[derive(Default)]
-struct SafeFields {
+struct SafeFields<const SERVER: bool> {
     fields: Map<String, Value>,
     allow_native: bool,
     allow_drive: bool,
@@ -46,7 +46,7 @@ struct SafeFields {
     allow_scene: bool,
 }
 
-impl Visit for SafeFields {
+impl<const SERVER: bool> Visit for SafeFields<SERVER> {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
 
     fn record_u128(&mut self, field: &Field, value: u128) {
@@ -170,8 +170,7 @@ impl Visit for SafeFields {
                 )
         ) || worker_code(field.name(), value, self.allow_manifest)
             || (self.allow_text && text_code(field.name(), value))
-            || (HAS_SERVER_EVENTS
-                && (auth_code(field.name(), value) || sign_code(field.name(), value)))
+            || (SERVER && (auth_code(field.name(), value) || sign_code(field.name(), value)))
             || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
             || (self.allow_storage && storage_code(field.name(), value))
             || (self.allow_upload && upload_code(field.name(), value))
@@ -569,11 +568,11 @@ pub(crate) fn is_wanted(meta: &Metadata<'_>) -> bool {
 }
 
 /// What a span adds to the events inside it.
-pub(crate) fn span_fields(attrs: &Attributes<'_>) -> Map<String, Value> {
-    let mut fields = SafeFields::default();
+pub(crate) fn span_fields<const SERVER: bool>(attrs: &Attributes<'_>) -> Map<String, Value> {
+    let mut fields = SafeFields::<SERVER>::default();
     if !is_engine_internal_target(attrs.metadata().target()) {
         let span_name = attrs.metadata().name();
-        fields.allow_drive_gateway = HAS_SERVER_EVENTS && is_drive_gateway_event(span_name);
+        fields.allow_drive_gateway = SERVER && is_drive_gateway_event(span_name);
         fields.allow_collab = is_collab_event(span_name);
         attrs.record(&mut fields);
     }
@@ -582,25 +581,28 @@ pub(crate) fn span_fields(attrs: &Attributes<'_>) -> Map<String, Value> {
 
 /// The line of one event that [`is_wanted`]. `scope` has the names and the fields of the spans
 /// it is in, from the outermost one.
-pub(crate) fn event_line(event: &Event<'_>, scope: &[(&str, Map<String, Value>)]) -> String {
+pub(crate) fn event_line<const SERVER: bool>(
+    event: &Event<'_>,
+    scope: &[(&str, Map<String, Value>)],
+) -> String {
     let meta = event.metadata();
     let event_name = meta.name();
     let mut fields = Map::new();
     for (_, parent) in scope.iter().filter(|(name, _)| *name != REQUEST_SPAN) {
         fields.extend(parent.clone());
     }
-    let allow_drive_gateway = HAS_SERVER_EVENTS && is_drive_gateway_event(event_name);
-    let mut own = SafeFields {
+    let allow_drive_gateway = SERVER && is_drive_gateway_event(event_name);
+    let mut own = SafeFields::<SERVER> {
         fields: Map::new(),
-        allow_native: HAS_SERVER_EVENTS && event_name.starts_with("native."),
-        allow_drive: HAS_SERVER_EVENTS
+        allow_native: SERVER && event_name.starts_with("native."),
+        allow_drive: SERVER
             && (allow_drive_gateway
                 || event_name.starts_with("drive.")
                 || matches!(
                     event_name,
                     "tree.move" | "quota.reserve" | "blob.finalize" | "trash.purge"
                 )),
-        allow_storage: HAS_SERVER_EVENTS
+        allow_storage: SERVER
             && matches!(
                 event_name,
                 "storage.authorize"
@@ -610,7 +612,7 @@ pub(crate) fn event_line(event: &Event<'_>, scope: &[(&str, Map<String, Value>)]
                     | "storage.blob"
                     | "rotation.commit"
             ),
-        allow_upload: HAS_SERVER_EVENTS
+        allow_upload: SERVER
             && matches!(
                 event_name,
                 "upload.reserve"
@@ -622,7 +624,7 @@ pub(crate) fn event_line(event: &Event<'_>, scope: &[(&str, Map<String, Value>)]
             ),
         allow_manifest: event_name == "pack.verify",
         allow_collab: is_collab_event(event_name),
-        allow_share: HAS_SERVER_EVENTS
+        allow_share: SERVER
             && matches!(
                 event_name,
                 "acl.resolve" | "invite.accept" | "link.redeem" | "gateway.check"
@@ -640,7 +642,7 @@ pub(crate) fn event_line(event: &Event<'_>, scope: &[(&str, Map<String, Value>)]
             event_name,
             "grid.open" | "grid.paint" | "formula.recalc" | "clock.invalid" | "sheet.export"
         ),
-        allow_search_templates: HAS_SERVER_EVENTS
+        allow_search_templates: SERVER
             && matches!(
                 event_name,
                 "index.publish" | "search.authorize" | "search.rank" | "template.clone"

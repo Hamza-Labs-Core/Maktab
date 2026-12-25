@@ -783,6 +783,45 @@ fn keys_that_come_back_to_a_part_still_move_that_part() {
     assert!(is_near(now[1], at(140.0, 100.0)), "{now:?}");
 }
 
+/// The page has the answer to all that was done before. What a bend was called then says
+/// nothing about the bend that has that name and place now.
+#[test]
+fn answered_edits_say_nothing_about_what_is_there_now() {
+    let there = at(120.0, 100.0);
+    // Up and down again: the bend is where it was at first.
+    let mut moved = open_shell(&one_line("html=1;", &[(120, 100)]));
+    select_line(&mut moved);
+    focus(&mut moved, BEND(0));
+    key(&mut moved, by(0.0, -50.0));
+    key(&mut moved, by(0.0, 50.0));
+    // Taken out, and another one made at exactly that place.
+    let mut made = open_shell(&one_line("html=1;", &[(120, 100)]));
+    select_line(&mut made);
+    focus(&mut made, BEND(0));
+    key(&mut made, LineAct::Remove);
+    let middle = made.editor.line_marks()[mark_of(&made, LEG(0)).unwrap()].at;
+    drag_line(&mut made, Some(LEG(0)), middle, (there.x(), there.y()));
+
+    for mut shell in [moved, made] {
+        assert_eq!(bends(&shell), [there]);
+        let before = done(&shell).1;
+        let leg = shell.editor.line_marks()[mark_of(&shell, LEG(0)).unwrap()].at;
+        focus(&mut shell, LEG(0));
+        shell.hold = true;
+        key(&mut shell, by(0.0, 10.0));
+        focus(&mut shell, BEND(0));
+        key(&mut shell, by(10.0, 0.0));
+        shell.let_go();
+        show_drag(&mut shell);
+        let now = bends(&shell);
+        assert_eq!(now.len(), 2, "{now:?}");
+        assert!(is_near(now[0], at(leg.x(), leg.y() + 10.0)), "{now:?}");
+        assert!(is_near(now[1], at(130.0, 100.0)), "{now:?}");
+        assert_eq!(done(&shell).1, before + 2, "neither was dropped");
+        assert_eq!(focused(&shell), Some(BEND(1)));
+    }
+}
+
 /// A bend is taken out, and the page still shows it. What is sent for it then goes to no
 /// other bend.
 #[test]

@@ -131,6 +131,7 @@ fn hold(index: usize) -> LineHold {
     LineHold {
         handle: Some(mark.handle),
         at: mark.at,
+        rev: 1,
     }
 }
 
@@ -190,6 +191,7 @@ fn a_press_on_the_selected_line_takes_what_is_there_over_a_shape_too() {
     let there = LineHold {
         handle: None,
         at: on_shape,
+        rev: 1,
     };
     let op = SceneOp::Line(dragged(there, to));
     assert_eq!(state.trial(), Some(SceneTrial::Edit(op.clone())));
@@ -214,6 +216,7 @@ fn a_press_on_the_selected_line_takes_what_is_there_over_a_shape_too() {
     let again = LineHold {
         handle: Some(LineHandle::Part(LinePart::Leg(0))),
         at: to,
+        rev: 1,
     };
     assert_eq!(
         state.finish_drag(),
@@ -330,6 +333,11 @@ fn the_focus_goes_where_the_worker_says_and_a_key_names_what_it_had() {
     state.on_summary(diagram(2));
     state.on_line(2, Some(Box::new(view(Some(2)))), true);
     assert_eq!(state.line_focus(), Some(2));
+    // What it holds is what the document said last, and it says when that was.
+    let Some(SceneOp::Line(next)) = state.line_key(down) else {
+        panic!("an edit");
+    };
+    assert_eq!(next.hold, LineHold { rev: 2, ..hold(2) });
     // An answer to an earlier question says nothing about the focus of now.
     state.focus_line(4);
     state.on_line(2, Some(Box::new(view(Some(2)))), false);

@@ -950,17 +950,17 @@ impl RosoomSession {
             _ => return Err(WebErrorCode::Unsupported),
         };
 
-        match held {
-            Some((line, (_, now))) => {
-                let is_there = line.act != LineAct::Remove;
-                self.moved.add(line, is_there.then_some(now));
-            }
-            None => self.moved.forget(),
-        }
         self.rev = self.rev.saturating_add(match &op.command {
             Command::SceneOp(op) => op.steps(),
             _ => 1,
         });
+        match held {
+            Some((line, (_, now))) => {
+                let is_there = line.act != LineAct::Remove;
+                self.moved.add(self.rev, line, is_there.then_some(now));
+            }
+            None => self.moved.forget(),
+        }
         self.dirty = match &self.doc {
             Some(RosoomDoc::Editable(s)) => s.is_dirty(),
             _ => false,

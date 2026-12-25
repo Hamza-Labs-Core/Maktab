@@ -41,7 +41,8 @@ impl JsonLayer {
 impl Layer<Registry> for JsonLayer {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, Registry>) {
         if let Some(span) = ctx.span(id) {
-            span.extensions_mut().insert(SpanFields(span_fields(attrs)));
+            span.extensions_mut()
+                .insert(SpanFields(span_fields::<true>(attrs)));
         }
     }
 
@@ -55,6 +56,6 @@ impl Layer<Registry> for JsonLayer {
             scope.push((span.name(), fields.unwrap_or_default()));
         }
         scope.reverse();
-        self.write(&event_line(event, &scope));
+        self.write(&event_line::<true>(event, &scope));
     }
 }

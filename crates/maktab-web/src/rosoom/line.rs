@@ -73,7 +73,7 @@ impl RosoomEditorState {
         {
             let focus = self.line().and_then(|view| {
                 let mark = view.marks.get(view.focus? as usize)?;
-                Some(hold_of(mark))
+                Some(hold_of(mark, rev))
             });
             self.line.focus = focus;
         }
@@ -111,8 +111,18 @@ impl RosoomEditorState {
 
     pub fn focus_line(&mut self, index: usize) {
         if self.line_focus() != Some(index) {
-            self.line.focus = self.line_marks().get(index).map(hold_of);
+            self.line.focus = self.hold_at(index);
         }
+    }
+
+    /// The revision of what is shown of the line, also when the document is ahead of it.
+    fn shown_rev(&self) -> u32 {
+        self.line.view.as_ref().map_or(0, |(rev, _)| *rev)
+    }
+
+    fn hold_at(&self, index: usize) -> Option<LineHold> {
+        let mark = self.line_marks().get(index)?;
+        Some(hold_of(mark, self.shown_rev()))
     }
 
     pub(super) fn forget_line(&mut self) {
@@ -166,10 +176,11 @@ impl RosoomEditorState {
     ) -> Result<(), WebErrorCode> {
         let (page, edge) = self.line_target().ok_or(WebErrorCode::Permission)?;
         self.chosen();
-        let hold = index.and_then(|index| self.line_marks().get(index).map(hold_of));
+        let hold = index.and_then(|index| self.hold_at(index));
         let hold = hold.unwrap_or(LineHold {
             handle: None,
             at: point,
+            rev: self.shown_rev(),
         });
         self.line.focus = Some(hold);
         let target = SceneTarget::Edge { page, edge };
@@ -281,10 +292,11 @@ impl RosoomEditorState {
     }
 }
 
-fn hold_of(mark: &LineMark) -> LineHold {
+fn hold_of(mark: &LineMark, rev: u32) -> LineHold {
     LineHold {
         handle: Some(mark.handle),
         at: mark.at,
+        rev,
     }
 }
 

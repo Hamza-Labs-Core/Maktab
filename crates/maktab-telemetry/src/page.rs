@@ -1,6 +1,10 @@
 //! The log of a browser page or worker. It runs on one thread, and writes the same lines as
 //! `file.rs` with much less code than `tracing-subscriber` brings: every visitor loads it
 //! before anything shows.
+//!
+//! `tracing::Span::current()` does not work with it: this subscriber does not say which span is
+//! entered, so what comes back is a span that is nowhere. Keep the span itself where one is
+//! needed later. An event or a span without a named parent does find the one it is in.
 
 use crate::layer::{event_line, is_wanted, span_fields};
 use serde_json::{Map, Value};
@@ -88,7 +92,7 @@ impl<W: Fn(&str) + 'static> Subscriber for PageSubscriber<W> {
     }
 
     fn new_span(&self, attrs: &Attributes<'_>) -> Id {
-        let fields = span_fields(attrs);
+        let fields = span_fields::<false>(attrs);
         let mut spans = self.spans();
         let parent = if attrs.is_contextual() {
             spans.current()
@@ -137,7 +141,7 @@ impl<W: Fn(&str) + 'static> Subscriber for PageSubscriber<W> {
             }
         }
         scope.reverse();
-        (self.write)(&event_line(event, &scope));
+        (self.write)(&event_line::<false>(event, &scope));
     }
 
     fn enter(&self, id: &Id) {

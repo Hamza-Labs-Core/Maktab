@@ -33,7 +33,21 @@ const MOST_MOVED: usize = 64;
 #[derive(Debug, Default)]
 pub struct Moved {
     line: (u32, u64),
-    parts: Vec<(LineHold, Option<LineHold>)>,
+    parts: Vec<MovedPart>,
+}
+
+#[derive(Debug)]
+struct MovedPart {
+    /// The revision that has it where it is now.
+    rev: u32,
+    was: LineHold,
+    /// `None`: it was taken out.
+    now: Option<LineHold>,
+}
+
+/// The same thing at the same place, whenever the page was told of it.
+fn is_same(a: LineHold, b: LineHold) -> bool {
+    (a.handle, a.at) == (b.handle, b.at)
 }
 
 /// How a drag goes on: where the pointer is and what pulls at it.
@@ -369,8 +383,13 @@ impl<'a> Hand<'a> {
             Held::Handle(handle) => LineHold {
                 handle: Some(handle),
                 at,
+                ..hold
             },
-            Held::Whole => LineHold { handle: None, at },
+            Held::Whole => LineHold {
+                handle: None,
+                at,
+                ..hold
+            },
         };
         let bend = |part, to, near, level| {
             let op = SceneOp::Bend {
@@ -657,22 +676,26 @@ impl Moved {
         *self = Self::default();
     }
 
-    /// `op` is done, and what it held is `now`. `None`: it is gone.
-    pub fn add(&mut self, op: &LineMove, now: Option<LineHold>) {
+    /// `op` made revision `rev`, and what it held is `now`. `None`: it is gone.
+    pub fn add(&mut self, rev: u32, op: &LineMove, now: Option<LineHold>) {
         if self.line != (op.page, op.edge) {
             self.forget();
             self.line = (op.page, op.edge);
         }
-        self.parts.retain(|(was, _)| *was != op.hold);
+        self.parts.retain(|part| !is_same(part.was, op.hold));
         if self.parts.len() == MOST_MOVED {
             self.parts.remove(0);
         }
-        self.parts.push((op.hold, now));
+        self.parts.push(MovedPart {
+            rev,
+            was: op.hold,
+            now,
+        });
     }
 
     /// `hold` as it is called now, and whether an edit has moved it since the page was told.
     /// The page can have it at a place on the way, where it was shown while it was dragged.
-    /// `None`: it was taken out.
+    /// What the page knew when it took hold of it is not new. `None`: it was taken out.
     fn now(&self, line: &LineParts, hold: LineHold) -> Option<(LineHold, bool)> {
         // What is there under its name and at its place is what a page means that knows the
         // line as it is, whatever had that name and place before.
@@ -682,12 +705,14 @@ impl Moved {
         if self.line != (line.page, line.edge) || line.grips.iter().any(is_there) {
             return Some((hold, false));
         }
-        let mut parts = self.parts.iter();
-        if let Some((_, now)) = parts.find(|(was, _)| *was == hold) {
-            return now.map(|now| (now, true));
+        let known = hold.rev;
+        let newer = || self.parts.iter().filter(move |part| part.rev > known);
+        if let Some(part) = newer().find(|part| is_same(part.was, hold)) {
+            return part.now.map(|now| (now, true));
         }
-        let last = self.parts.last();
-        let is_moved = last.is_some_and(|(was, now)| was.handle == hold.handle && now.is_some());
+        let last = newer().last();
+        let is_moved =
+            last.is_some_and(|part| part.was.handle == hold.handle && part.now.is_some());
         Some((hold, is_moved))
     }
 
