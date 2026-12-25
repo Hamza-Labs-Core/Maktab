@@ -519,6 +519,101 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
 
 const NODE: SceneTarget = SceneTarget::Node { page: 0, node: 101 };
 
+#[test]
+fn the_frame_of_a_node_gives_way_to_what_else_is_there() {
+    let node = |id, x, y, w, h, deg| DiagramNodeSummary {
+        id,
+        bounds: SceneRect::new(x, y, w, h).unwrap(),
+        angle: SceneAngle::new(deg).unwrap(),
+        ..sample_page().nodes[0].clone()
+    };
+    let mut summary = sample_diagram(1, false);
+    let page = &mut summary.pages[0];
+    page.nodes = vec![
+        node(1, 100.0, 60.0, 120.0, 40.0, 0.0),
+        node(101, 100.0, 100.0, 120.0, 60.0, 0.0),
+        node(3, 110.0, 140.0, 40.0, 40.0, 0.0),
+    ];
+    page.edges = vec![DiagramEdgeSummary {
+        id: 7,
+        from: None,
+        to: None,
+        points: vec![pt(220.0, 130.0), pt(400.0, 130.0)],
+        label: String::new(),
+        rtl: None,
+        orthogonal: true,
+    }];
+    let mut state = RosoomEditorState::default();
+    state.on_summary(summary);
+    state.select(Some(NODE));
+    let at = |state: &RosoomEditorState, x, y| state.target_at(pt(x, y), 12.0, true);
+    let of = |node| Some(SceneTarget::Node { page: 0, node });
+    assert_eq!(at(&state, 200.0, 97.0), of(1), "one that touches it");
+    assert_eq!(
+        at(&state, 200.0, 103.0),
+        of(101),
+        "its own side of the border"
+    );
+    assert_eq!(at(&state, 130.0, 157.0), of(3), "one on top, inside");
+    assert_eq!(at(&state, 130.0, 163.0), of(3), "one on top, outside");
+    let line = Some(SceneTarget::Edge { page: 0, edge: 7 });
+    assert_eq!(at(&state, 225.0, 138.0), line);
+    assert_eq!(at(&state, 225.0, 110.0), of(101), "nothing else is there");
+    assert_eq!(state.target_at(pt(225.0, 110.0), 12.0, false), None);
+
+    // While its text is typed, its own side of the border is its own.
+    state.label.open(false);
+    assert_eq!(at(&state, 130.0, 157.0), of(101));
+    assert_eq!(at(&state, 130.0, 163.0), of(3));
+    assert_eq!(at(&state, 200.0, 97.0), of(1));
+
+    // Turned by a quarter it is 60 wide and 120 high around (160, 130).
+    let mut summary = state.summary.clone().unwrap();
+    summary.pages[0].nodes = vec![
+        node(1, 190.0, 80.0, 60.0, 30.0, 0.0),
+        node(101, 100.0, 100.0, 120.0, 60.0, 90.0),
+    ];
+    let mut state = RosoomEditorState::default();
+    state.on_summary(summary);
+    state.select(Some(NODE));
+    assert_eq!(at(&state, 187.0, 90.0), of(101));
+    assert_eq!(at(&state, 193.0, 90.0), of(1));
+    assert_eq!(at(&state, 160.0, 66.0), of(101));
+}
+
+#[test]
+fn the_frame_of_a_shape_gives_way_to_what_else_is_there() {
+    let mut slide = detail(11, ["a", "b"], "n");
+    let shape = |i: u64, x, y, w, h, deg| SlideShapeSummary {
+        id: 1100 + i,
+        bounds: SceneRect::new(x, y, w, h).unwrap(),
+        angle: SceneAngle::new(deg).unwrap(),
+        ..slide.shapes[0].clone()
+    };
+    slide.shapes = vec![
+        shape(1, 100.0, 60.0, 120.0, 40.0, 0.0),
+        shape(0, 100.0, 100.0, 120.0, 60.0, 0.0),
+        shape(2, 110.0, 140.0, 40.0, 40.0, 0.0),
+        // Turned by a quarter, this one is 20 wide and 80 high around (240, 130).
+        shape(3, 200.0, 120.0, 80.0, 20.0, 90.0),
+    ];
+    let mut state = Shara2e7EditorState::default();
+    state.on_summary(deck(1));
+    state.on_slide_detail(slide, 1);
+    state.select_shape(Some(1100));
+    let at = |state: &Shara2e7EditorState, x, y| state.target_at(pt(x, y), true);
+    assert_eq!(at(&state, 200.0, 97.0), Some((11, 1101)));
+    assert_eq!(at(&state, 200.0, 103.0), Some((11, 1100)));
+    assert_eq!(at(&state, 130.0, 157.0), Some((11, 1102)));
+    assert_eq!(at(&state, 130.0, 163.0), Some((11, 1102)));
+    assert_eq!(at(&state, 232.0, 95.0), Some((11, 1103)));
+    assert_eq!(at(&state, 225.0, 130.0), Some((11, 1100)));
+    assert_eq!(state.target_at(pt(225.0, 130.0), false), None);
+    state.shape_text.open(false);
+    assert_eq!(at(&state, 130.0, 157.0), Some((11, 1100)));
+    assert_eq!(at(&state, 130.0, 163.0), Some((11, 1102)));
+}
+
 /// Drag `handle` of a box at (100, 100) sized 200 x 100, turned by `angle`.
 fn resized(handle: ResizeHandle, angle: f32, delta: (f32, f32), input: DragInput) -> [f32; 4] {
     let shape = SceneRect::new(100.0, 100.0, 200.0, 100.0).unwrap();
@@ -1904,7 +1999,18 @@ fn a_text_whose_slide_cannot_be_loaded_does_not_take_the_user_back_to_it() {
 
     // It is given up only when the user says so.
     let mut dropped = state.clone();
-    dropped.drop_stuck_texts();
+    let named = dropped.stuck_texts();
+    assert_eq!(named.len(), 1);
+    dropped.drop_stuck_texts(&[]);
+    assert_eq!(dropped.stuck_texts(), named, "nobody was asked about it");
+    dropped.drop_stuck_texts(&named);
+    // Its slide could be loaded in the meantime.
+    let mut loaded = state.clone();
+    assert!(loaded.select_slide(11));
+    loaded.in_notes = true;
+    loaded.on_slide_detail(detail(11, ["a", "b"], "n"), 1);
+    loaded.drop_stuck_texts(&named);
+    assert!(loaded.has_text_to_bring_back());
     assert!(!dropped.has_text_to_bring_back() && !dropped.has_unsaved_work());
 
     // Once the slide can be loaded, the text is there again.
@@ -1918,7 +2024,8 @@ fn a_text_whose_slide_cannot_be_loaded_does_not_take_the_user_back_to_it() {
     let ops = send_typed!(state);
     state.select_shape(None);
     state.edits_refused(ops, WebErrorCode::Limit);
-    state.drop_stuck_texts();
+    assert!(state.stuck_texts().is_empty());
+    state.drop_stuck_texts(&named);
     assert!(state.can_bring_back());
 }
 

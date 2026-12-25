@@ -3,9 +3,10 @@
 pub mod outline;
 pub mod tools;
 
+use crate::rosoom::tools::{hit_test_page_edge, hit_test_page_node};
 use crate::scene::{
-    take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText, Refusal, ResizeHandle,
-    SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
+    hit_test_rotated_rect, take_left, typed_place, unsaved_kind, DragInput, Gesture, LeftText,
+    Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, TextDraft, WaitingText,
 };
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
@@ -87,6 +88,27 @@ impl Default for RosoomEditorState {
 impl RosoomEditorState {
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// What a press at `point` takes: the topmost node there, else a connector within
+    /// `reach`. On the frame of the selection (`on_frame`), which is wider than the node,
+    /// the selected node is taken where nothing else is, and all along its own border
+    /// while its text is open.
+    pub fn target_at(&self, point: ScenePoint, reach: f32, on_frame: bool) -> Option<SceneTarget> {
+        let list = self.active_page_summary().filter(|_| self.can_edit())?;
+        let page = list.index;
+        let own = self.selected_node().filter(|_| on_frame);
+        if self.label.open
+            && own.is_some_and(|n| hit_test_rotated_rect(point, n.bounds, n.angle.degrees()))
+        {
+            return self.selected;
+        }
+        hit_test_page_node(list, point)
+            .map(|node| SceneTarget::Node { page, node })
+            .or_else(|| {
+                hit_test_page_edge(list, point, reach).map(|edge| SceneTarget::Edge { page, edge })
+            })
+            .or(self.selected.filter(|_| own.is_some()))
     }
 
     pub fn active_page_summary(&self) -> Option<&DiagramPageSummary> {

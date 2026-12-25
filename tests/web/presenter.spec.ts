@@ -32,7 +32,7 @@ import {
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 
@@ -1125,6 +1125,99 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#shara2e7AddShape").click();
     await page.locator(SCENE.list).nth(1).waitFor();
     await theFrameLosesNoLetter(page, SCENE, 1);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a right-click on the frame of a text neither ends the typing nor moves the shape", async t => {
+    const { page, errors } = await openNotes(t);
+    await theFrameTakesOnlyTheMainButton(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a shape beside or on top of the selected one is reached through its frame: mouse, finger, turned", async t => {
+    const { page, errors } = await openNotes(t);
+    await theFrameGivesWayToOtherShapes(page, SCENE, "#shara2e7AddShape");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a text whose slide cannot be loaded is given up only with a yes, and once the file is there", async t => {
+    const { page, errors } = await openNotes(t);
+    const slides = page.locator("#shara2e7SlideList .slide-sorter-item");
+    const text = page.locator("#sceneText");
+    const first = page.locator("#shara2e7ShapeList button").first();
+    const old = (await first.locator("bdi").textContent())!;
+    const id = (await slides.nth(0).getAttribute("data-slide-id"))!;
+    const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    // From now on the worker is asked for a slide that does not exist instead of the first one.
+    await page.evaluate(id => {
+      const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+      const state = window as unknown as { __noSlide: boolean; __asked: number };
+      state.__noSlide = true;
+      state.__asked = 0;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        const header = (args[0] as { header?: unknown } | undefined)?.header;
+        // The envelope has 34 bytes. Then: a question about the scene, for one slide.
+        if (state.__noSlide && header instanceof ArrayBuffer && header.byteLength === 44) {
+          const view = new DataView(header);
+          if (view.getUint8(34) === 40 && view.getUint8(35) === 5 && view.getBigUint64(36, true) === BigInt(id)) {
+            view.setBigUint64(36, 0xffffffffn, true);
+            state.__asked += 1;
+          }
+        }
+        post.apply(this, args);
+      } as typeof Worker.prototype.postMessage;
+    }, id);
+    await openText(page);
+    const release = await holdWorker(page);
+    await text.fill(["refused words", ...Array.from({ length: 600 }, (_, i) => "line " + i)].join("\n"));
+    await slides.nth(2).locator(".slide-select-btn").click();
+    await release();
+    await page.getByText(/refused words.*cannot be put back/).first().waitFor({ state: "attached" });
+    assert.ok(await page.evaluate(() => (window as unknown as { __asked: number }).__asked) > 0);
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const asked: string[] = [];
+    let answer = false;
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return answer ? dialog.accept() : dialog.dismiss();
+    });
+    // No: there is no file, and the text is still there.
+    await page.locator("#btnSaveTop").click();
+    await frames();
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!, /refused words.*Save without it\?/);
+    assert.equal(downloads, 0);
+
+    // Yes, but the file cannot be made: the text is not given up.
+    answer = true;
+    await page.evaluate(() => {
+      const url = URL.createObjectURL;
+      URL.createObjectURL = () => {
+        URL.createObjectURL = url;
+        throw new Error("no room");
+      };
+    });
+    await page.locator("#btnSaveTop").click();
+    await page.getByText(/Save failed/).first().waitFor({ state: "attached" });
+    assert.equal(asked.length, 2);
+    assert.equal(downloads, 0);
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+
+    // Yes, and here is the file. After that nothing is left to ask about.
+    for (const questions of [3, 3]) {
+      await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+      assert.equal(asked.length, questions);
+    }
+    // The slide can be loaded again, and has its old text.
+    await page.evaluate(() => { (window as unknown as { __noSlide: boolean }).__noSlide = false; });
+    await slides.nth(2).locator(".slide-select-btn").click();
+    await slides.nth(0).locator(".slide-select-btn").click();
+    await first.getByText(old, { exact: true }).waitFor();
+    assert.ok(await text.isHidden());
     assert.deepEqual(errors, []);
   });
 

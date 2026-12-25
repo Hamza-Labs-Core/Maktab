@@ -469,12 +469,14 @@ export async function aWordFinishedLateStaysInItsText(page: Page, list: string, 
  * shown again. What is pressed next was meant for something else: it changes, moves and
  * removes nothing. Only going into the text does. `tooMuch` is a text the document
  * refuses, beginning with the given line; `at` are the attributes of `box` with the place
- * of the selected item, and `remove` is the button that deletes it.
+ * of the selected item, `remove` is the button that deletes it, and `others` are more
+ * buttons for the selected item.
  */
 export async function keysLeaveAReturnedTextAlone(
   page: Page,
-  { list, box, at, remove, tooMuch }:
-    { list: string; box: string; at: [string, string]; remove: string; tooMuch: (first: string) => string },
+  { list, box, at, remove, others = [], tooMuch }: {
+    list: string; box: string; at: [string, string]; remove: string; others?: string[]; tooMuch: (first: string) => string;
+  },
 ) {
   const entry = (i: number) => page.locator(list).nth(i);
   const text = page.locator("#sceneText");
@@ -543,6 +545,16 @@ export async function keysLeaveAReturnedTextAlone(
     }
     await page.locator(remove).click();
     await same("the button that deletes");
+    for (const button of others) {
+      await page.locator(button).click();
+      await same(button);
+    }
+    // The document refused this text, so it stays in sight, whatever is pressed.
+    const page1 = await wholePage(page);
+    await page.mouse.click(page1.x + page1.width - 8, page1.y + page1.height - 8);
+    await same("a press on the empty page");
+    await page.keyboard.type("x");
+    await same("a letter after it");
 
     // F2 goes into it, with the caret at its end and nothing selected.
     await openText(page);
@@ -593,6 +605,25 @@ const EDGES: Array<[string, Spot, Spot]> = [
 
 const cursorAt = (page: Page, at: Spot) => page.evaluate(
   ([x, y]) => getComputedStyle(document.elementFromPoint(x!, y!)!).cursor, at as [number, number]);
+
+/** Press at a point with one finger and let go, `by` pixels further in both directions. */
+async function finger(page: Page, at: Spot, by = 0) {
+  await page.evaluate(([x, y, by]) => {
+    const on = document.elementFromPoint(x!, y!)!;
+    const steps: Array<[string, number]> = by
+      ? [["pointerdown", 0], ["pointermove", by / 2], ["pointermove", by], ["pointerup", by]]
+      : [["pointerdown", 0], ["pointerup", 0]];
+    for (const [type, by] of steps) {
+      on.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, button: 0,
+        clientX: x! + by, clientY: y! + by,
+      }));
+    }
+  }, [at[0], at[1], by]);
+}
+
+const twoFrames = (page: Page) => page.evaluate(() =>
+  new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
 
 async function dragFrom(page: Page, [x, y]: Spot, dx: number, dy: number, held?: () => Promise<unknown>) {
   await page.mouse.move(x, y);
@@ -778,16 +809,7 @@ export async function theFrameLosesNoLetter(page: Page, scene: SceneUnderTest, b
   // A finger, a little outside of the edge. The text does not open again.
   await open();
   await page.keyboard.type("1");
-  const finger = await pointOf(page, box, angle, [0.3, 0], [0, -4]);
-  await page.evaluate(([x, y]) => {
-    const on = document.elementFromPoint(x!, y!)!;
-    for (const [type, by] of [["pointerdown", 0], ["pointermove", 20], ["pointermove", 40], ["pointerup", 40]] as const) {
-      on.dispatchEvent(new PointerEvent(type, {
-        bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, button: 0,
-        clientX: x! + by, clientY: y! + by,
-      }));
-    }
-  }, finger);
+  await finger(page, await pointOf(page, box, angle, [0.3, 0], [0, -4]), 40);
   await text.waitFor({ state: "hidden" });
   await moved(start, "a finger");
   await name(0, old + "1");
@@ -841,6 +863,225 @@ export async function theFrameLosesNoLetter(page: Page, scene: SceneUnderTest, b
   await text.waitFor({ state: "hidden" });
   await moved(low, "the edge of one line");
   await name(0, "مرحبا slow");
+  // There is little room for a finger beside that edge: a tap on it opens the text too.
+  assert.ok(await text.isHidden());
+  await finger(page, await pointOf(page, box, angle, [0.3, 0], [0, -3]));
+  await page.locator("#sceneText:focus").waitFor();
+  assert.equal(await text.inputValue(), "مرحبا slow");
+}
+
+/**
+ * The frame of the selected shape reaches out of it. Whatever else is there is still taken
+ * by a press, with the mouse and with a finger: a shape that touches it, and a small one on
+ * top of it, also when the selected one is turned. `add` is the button for one more shape.
+ */
+export async function theFrameGivesWayToOtherShapes(page: Page, scene: SceneUnderTest, add: string) {
+  const { text, entry, angle, place, choose, open, name, back, moved } = hands(page, scene);
+  const { list, box, app } = scene;
+  const [big, side, small] = [0, 1, 2] as const;
+  while (await page.locator(list).count() < 3) {
+    const n = await page.locator(list).count();
+    await page.locator(add).click();
+    await entry(n).waitFor();
+  }
+  const chosen = (i: number) => page.locator(box).and(page.locator(`[${scene.at}id]`)).waitFor().then(() =>
+    page.waitForFunction(
+      ([sel, i]) => document.querySelectorAll(sel as string)[i as number]?.getAttribute("aria-pressed") === "true",
+      [list, i] as const));
+  const width = (i: 0 | 1) => page.locator(box).evaluate(
+    (el, i) => [(el as HTMLElement).offsetWidth, (el as HTMLElement).offsetHeight][i]!, i);
+  /** The middle of the selected shape, from the corner of the page. */
+  const middle = async (): Promise<Spot> => {
+    const canvas = await wholePage(page);
+    const at = (await page.locator(box).boundingBox())!;
+    return [at.x + at.width / 2 - canvas.x, at.y + at.height / 2 - canvas.y];
+  };
+  const size = async (i: number, w: number, h: number) => {
+    await choose(i);
+    await dragBy(page, `#${app}ResizeHandle`, w - await width(0), h - await width(1), { keys: ["Alt"] });
+    const now = [await width(0), await width(1)];
+    assert.ok(Math.abs(now[0]! - w) <= 2 && Math.abs(now[1]! - h) <= 2, `${now} instead of ${w}, ${h}`);
+  };
+  const put = async (i: number, [x, y]: Spot) => {
+    await choose(i);
+    const from = await middle();
+    if (Math.hypot(x - from[0], y - from[1]) > 4) {
+      await dragBy(page, box, x - from[0], y - from[1], { keys: ["Alt"] });
+    }
+    const now = await middle();
+    assert.ok(Math.abs(now[0] - x) <= 1.5 && Math.abs(now[1] - y) <= 1.5, `shape ${i} is at ${now} instead of ${[x, y]}`);
+  };
+  const onFrame = async (at: Spot) => assert.ok(
+    await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)!.hasAttribute("data-edge"), at as [number, number]),
+    "the press is on the frame");
+  /** A press and a drag at `spot`, while the big shape is selected, are for shape `i`. */
+  const isFor = async (i: number, spot: () => Promise<Spot>, what: string) => {
+    await choose(i);
+    const was = await place();
+    const names = await page.locator(list + " bdi").allTextContents();
+    for (const hand of ["the mouse", "a finger"] as const) {
+      await choose(big);
+      const at = await spot();
+      await onFrame(at);
+      if (hand === "the mouse") await page.mouse.click(at[0], at[1]);
+      else await finger(page, at);
+      await chosen(i);
+      await page.locator("#pdfViewport:focus").waitFor();
+      assert.ok(await text.isHidden(), `${what}, ${hand}`);
+      assert.deepEqual(await place(), was, `${what}, ${hand}`);
+      // The next letter is for the shape that was pressed.
+      await page.keyboard.type("n");
+      await page.keyboard.press("Escape");
+      await name(i, "n");
+      await name(big, names[big]!);
+      await page.locator(`#${app}Undo:enabled`).click();
+      await name(i, names[i]!);
+
+      await choose(big);
+      await onFrame(await spot());
+      if (hand === "the mouse") await dragFrom(page, await spot(), 40, 30);
+      else await finger(page, await spot(), 40);
+      await chosen(i);
+      await moved(was, `${what}, ${hand}`);
+      await back(was);
+    }
+  };
+
+  await size(small, 40, 40);
+  await put(small, [520, 330]);
+  await size(side, 160, 70);
+  await put(side, [440, 200]);
+  await size(big, 200, 80);
+  await put(big, [260, 200]);
+
+  // The second shape begins where the first one ends.
+  const right = () => pointOf(page, box, angle, [1, 0.25], [4, 0]);
+  await isFor(side, right, "a shape that touches it");
+
+  // The small one lies on the lower edge of the big one, half of it outside.
+  await choose(big);
+  const canvas = await wholePage(page);
+  const low = await pointOf(page, box, angle, [0.2, 1]);
+  await put(small, [low[0] - canvas.x, low[1] - canvas.y]);
+  const within = () => pointOf(page, box, angle, [0.2, 1], [0, -3]);
+  const beyond = () => pointOf(page, box, angle, [0.2, 1], [0, 4]);
+  await isFor(small, within, "a small shape on top, inside");
+  await isFor(small, beyond, "a small shape on top, outside");
+
+  // While text is typed the inner side of the edge belongs to it, the outer one does not.
+  await choose(big);
+  const lying = await place();
+  const old = (await entry(big).locator("bdi").textContent())!;
+  await open();
+  await page.keyboard.type("+");
+  await onFrame(await within());
+  await dragFrom(page, await within(), 40, 30);
+  await chosen(big);
+  await moved(lying, "the edge of the text being typed");
+  await back(lying);
+  await open();
+  await page.keyboard.type("+");
+  const out = await beyond();
+  await onFrame(out);
+  await page.mouse.click(out[0], out[1]);
+  await chosen(small);
+  await name(big, old + "++");
+  await page.locator(`#${app}Undo:enabled`).click();
+  await name(big, old + "+");
+  await page.locator(`#${app}Undo:enabled`).click();
+  await name(big, old);
+
+  // Where nothing else is, the frame moves its shape, and a tap opens its text.
+  await choose(big);
+  const bare = () => pointOf(page, box, angle, [0.2, 0], [0, -4]);
+  await finger(page, await bare(), 40);
+  await moved(lying, "a finger beside the edge");
+  await back(lying);
+  await finger(page, await bare());
+  await page.locator("#sceneText:focus").waitFor();
+  await page.keyboard.press("Escape");
+  await text.waitFor({ state: "hidden" });
+
+  // Turned, with the small one on its edge.
+  await dragBy(page, `#${app}RotateHandle`, 42, 22);
+  assert.ok((await place())[4]! > 20, `turned to ${(await place())[4]}`);
+  const edge = await pointOf(page, box, angle, [0.2, 1]);
+  const next = await pointOf(page, box, angle, [0.2, 1], [0, 1]);
+  const from = await wholePage(page);
+  await put(small, [edge[0] - from.x, edge[1] - from.y]);
+  await isFor(small, within, "a small shape on top of a turned one, inside");
+  await isFor(small, beyond, "a small shape on top of a turned one, outside");
+  // Then beside it: only one corner touches the edge.
+  const way = [next[0] - edge[0], next[1] - edge[1]] as const;
+  const far = 20 * (Math.abs(way[0]) + Math.abs(way[1]));
+  const centre = [edge[0] - from.x + way[0] * far, edge[1] - from.y + way[1] * far] as const;
+  await put(small, centre);
+  const corner = async (): Promise<Spot> => {
+    const at = await wholePage(page);
+    return [
+      at.x + centre[0] - 20 * Math.sign(way[0]) + way[0] * 4,
+      at.y + centre[1] - 20 * Math.sign(way[1]) + way[1] * 4,
+    ];
+  };
+  await isFor(small, corner, "a shape that touches a turned one");
+}
+
+/** Another button than the main one on the frame neither ends the typing nor moves anything. */
+export async function theFrameTakesOnlyTheMainButton(page: Page, scene: SceneUnderTest) {
+  const { text, angle, place, choose, open } = hands(page, scene);
+  await page.evaluate(() => window.addEventListener("contextmenu", ev => ev.preventDefault()));
+  await choose(0);
+  const start = await place();
+  await open();
+  await page.keyboard.press("ControlOrMeta+End");
+  const old = await text.inputValue();
+  await page.keyboard.type("a");
+  for (const off of [-1, 4]) {
+    const at = await pointOf(page, scene.box, angle, [0.3, 0], [0, -off]);
+    assert.equal(await cursorAt(page, at), "move");
+    await page.mouse.click(at[0], at[1], { button: "right" });
+    await twoFrames(page);
+    await page.mouse.move(at[0], at[1]);
+    await page.mouse.down({ button: "right" });
+    await page.mouse.move(at[0] + 40, at[1] + 30, { steps: 3 });
+    await page.mouse.up({ button: "right" });
+    await twoFrames(page);
+    await page.locator("#sceneText:focus").waitFor();
+    assert.deepEqual(await place(), start);
+  }
+  await page.keyboard.type("b");
+  assert.equal(await text.inputValue(), old + "ab");
+}
+
+/** In a diagram the wheel moves and zooms the page over the frame as beside it. */
+export async function theWheelWorksOverTheFrame(page: Page, scene: SceneUnderTest) {
+  const { angle, choose, open } = hands(page, scene);
+  await choose(0);
+  const top = () => page.locator(scene.box).evaluate(el => parseFloat((el as HTMLElement).style.top));
+  const zoom = () => num(page, "#rosoomEditor", "data-rosoom-zoom");
+  for (const typing of [false, true]) {
+    if (typing) await open();
+    const at = await pointOf(page, scene.box, angle, [0.3, 1], [0, 4]);
+    assert.equal(await cursorAt(page, at), "move");
+    const was = await top();
+    const scrolled = await page.evaluate(() => scrollY);
+    await page.mouse.move(at[0], at[1]);
+    await page.mouse.wheel(0, 30);
+    await page.waitForFunction(
+      ([sel, was]) => Math.abs(parseFloat(document.querySelector<HTMLElement>(sel as string)!.style.top) - (was as number) + 30) < 2,
+      [scene.box, was] as const);
+    assert.equal(await page.evaluate(() => scrollY), scrolled, "the window stays");
+
+    const again = await pointOf(page, scene.box, angle, [0.3, 1], [0, 4]);
+    const before = await zoom();
+    await page.mouse.move(again[0], again[1]);
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -100);
+    await page.keyboard.up("Control");
+    await page.waitForFunction(
+      was => Number(document.querySelector("#rosoomEditor")?.getAttribute("data-rosoom-zoom")) > was, before);
+    if (typing) await page.locator("#sceneText:focus").waitFor();
+  }
 }
 
 /** A text the document refused stays open. It moves with its shape, and is not lost. */

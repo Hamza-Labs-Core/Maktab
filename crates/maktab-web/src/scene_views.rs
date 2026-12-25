@@ -11,19 +11,15 @@ use crate::rosoom::outline::{
     build_outline, nudge_node, resize_node_by, rotate_node_by, KEYBOARD_NUDGE_PX,
     KEYBOARD_RESIZE_PX, KEYBOARD_ROTATE_DEG,
 };
-use crate::rosoom::tools::{
-    build_connect_op, can_export_single_page_svg, create_node_op, hit_test_page_edge,
-    hit_test_page_node,
-};
+use crate::rosoom::tools::{build_connect_op, can_export_single_page_svg, create_node_op};
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
     field_box, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft, DRAG_THRESHOLD_PX,
 };
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
-    add_shape_on_slide, add_slide_after, delete_slide_if_allowed, hit_test_slide_shape,
-    move_slide_earlier, move_slide_later, nudge_shape, resize_shape_by, rotate_shape_by,
-    toggle_slide_hidden,
+    add_shape_on_slide, add_slide_after, delete_slide_if_allowed, move_slide_earlier,
+    move_slide_later, nudge_shape, resize_shape_by, rotate_shape_by, toggle_slide_hidden,
 };
 use crate::shara2e7::Shara2e7EditorState;
 use crate::worker_host::CANVAS_ID;
@@ -372,6 +368,8 @@ pub fn RosoomEditorView(
     locale: ReadSignal<Locale>,
     strings: Memo<LocaleStrings>,
     on_op: LocalCb<SceneOp>,
+    /// Nobody chose what is selected, or its text was refused: then this says so.
+    selection_waits: StoredValue<Box<dyn Fn() -> bool>, LocalStorage>,
     on_select: LocalCb<Option<SceneTarget>>,
     on_select_page: LocalRetCb<u32, bool>,
     on_edit_text: LocalVoidCb,
@@ -484,19 +482,16 @@ pub fn RosoomEditorView(
 
                 let g2 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g2, BTN_SEC, "rosoomConnectBtn", move || {
+                    // Neither from nor to an item that a text selected by itself.
+                    if selection_waits.with_value(|waits| waits()) {
+                        return;
+                    }
                     let mut pending_op = None;
                     rosoom.update(|st| {
                         let Some(SceneTarget::Node { page, node }) = st.selected else {
                             return;
                         };
-                        // Not to an item that a text selected by itself: this waits, and
-                        // the message says so.
-                        let from = if st.came_back() {
-                            st.connect_from
-                        } else {
-                            st.connect_from.take()
-                        };
-                        if let Some(from) = from {
+                        if let Some(from) = st.connect_from.take() {
                             let to = PortRef {
                                 page,
                                 node,
@@ -2461,27 +2456,17 @@ impl SceneSurface {
             return;
         };
         if self.is_rosoom.get_untracked() {
-            let hit = self.rosoom.with_untracked(|st| {
-                let list = st.active_page_summary().filter(|_| st.can_edit())?;
-                let page = list.index;
-                hit_test_page_node(list, point)
-                    .map(|node| SceneTarget::Node { page, node })
-                    .or_else(|| {
-                        hit_test_page_edge(list, point, EDGE_REACH_PX * scale)
-                            .map(|edge| SceneTarget::Edge { page, edge })
-                    })
-            });
+            let reach = EDGE_REACH_PX * scale;
+            let hit = self
+                .rosoom
+                .with_untracked(|st| st.target_at(point, reach, false));
             if hit.is_none() || !leave_for_another(&save_text) {
                 return;
             }
             self.rosoom.update(|st| st.select(hit));
         } else if self.is_shara2e7.get_untracked() {
-            let hit = self.deck.with_untracked(|st| {
-                let detail = st
-                    .active_slide_detail()
-                    .filter(|_| st.can_edit_slide_text())?;
-                hit_test_slide_shape(detail, point)
-            });
+            let hit = self.deck.with_untracked(|st| st.target_at(point, false));
+            let hit = hit.map(|(_, shape)| shape);
             if hit.is_none() || !leave_for_another(&save_text) {
                 return;
             }
@@ -2547,62 +2532,51 @@ impl SceneSurface {
         }
     }
 
-    /// Press on the page: select the shape under the pointer and get ready to move it. An
-    /// edge of the selection belongs to it, whatever lies there, also while its text is
-    /// open: the caret leaves the text, and the shape stays selected.
+    /// Press on the page: select the shape under the pointer and get ready to move it, or
+    /// select the connector there. The frame of the selection reaches out of its shape, and
+    /// takes hold of it where nothing else is: see [`RosoomEditorState::target_at`]. While
+    /// its text is open the caret leaves the text, and the shape stays selected.
     /// `save_text` runs before the selection changes and can keep it from changing.
     pub fn press(&self, ev: &PointerEvent, save_text: impl Fn() -> bool) {
         if !self.may_start(ev) {
             return;
         }
-        let Some((point, _)) = self.locate(ev) else {
+        let Some((point, scale)) = self.locate(ev) else {
             return;
         };
         let id = Some(ev.pointer_id());
-        let on_edge = ev
+        let on_frame = ev
             .target()
             .and_then(|t| t.dyn_into::<Element>().ok())
             .is_some_and(|el| el.has_attribute("data-edge"));
         // What was typed is sent before the drag begins, so it is the step before it.
         let leave = |same: bool| {
-            self.tapped
-                .set_value(same && !on_edge && ev.pointer_type() == "touch");
+            self.tapped.set_value(same && ev.pointer_type() == "touch");
             if same {
                 focus_stage();
             }
             same || leave_for_another(&save_text)
         };
         if self.is_rosoom.get_untracked() {
-            let hit = self.rosoom.with_untracked(|st| {
-                let page = st.active_page_summary().filter(|_| st.can_edit())?;
-                if on_edge {
-                    return st.selected;
-                }
-                let node = hit_test_page_node(page, point)?;
-                let page = page.index;
-                Some(SceneTarget::Node { page, node })
-            });
+            let reach = EDGE_REACH_PX * scale;
+            let hit = self
+                .rosoom
+                .with_untracked(|st| st.target_at(point, reach, on_frame));
             let Some(target) = hit else {
                 return self.let_go(&save_text);
             };
             ev.prevent_default();
             if leave(self.rosoom.with_untracked(|st| st.selected == Some(target))) {
-                self.rosoom.update(|st| {
-                    let _ = st.begin_drag(target, point, id);
+                self.rosoom.update(|st| match target {
+                    // A connector goes where its shapes go.
+                    SceneTarget::Edge { .. } => st.select(hit),
+                    _ => {
+                        let _ = st.begin_drag(target, point, id);
+                    }
                 });
             }
         } else if self.is_shara2e7.get_untracked() {
-            let hit = self.deck.with_untracked(|st| {
-                let detail = st
-                    .active_slide_detail()
-                    .filter(|_| st.can_edit_slide_text())?;
-                let shape = if on_edge {
-                    st.selected_shape
-                } else {
-                    hit_test_slide_shape(detail, point)
-                };
-                Some((detail.id, shape?))
-            });
+            let hit = self.deck.with_untracked(|st| st.target_at(point, on_frame));
             let Some((slide, shape)) = hit else {
                 return self.let_go(&save_text);
             };
@@ -2747,6 +2721,23 @@ fn focus_in_place(el: &Element) {
         .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
     {
         let _ = focus.call1(el, &options);
+    }
+}
+
+/// The wheel over the frame of the selection does what it does over the canvas below.
+fn wheel_over_canvas(ev: &Event) {
+    let copy = js_sys::Reflect::get(ev, &"constructor".into())
+        .ok()
+        .and_then(|class| class.dyn_into::<js_sys::Function>().ok())
+        .and_then(|class| {
+            let args = js_sys::Array::of2(&ev.type_().into(), ev);
+            js_sys::Reflect::construct(&class, &args).ok()
+        })
+        .and_then(|copy| copy.dyn_into::<Event>().ok());
+    if let (Some(canvas), Some(copy)) = (scene_canvas(), copy) {
+        if canvas.dispatch_event(&copy) == Ok(false) {
+            ev.prevent_default();
+        }
     }
 }
 
@@ -2911,6 +2902,15 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
                     }
                     parent
                 });
+                for frame in &boxes {
+                    // Another button than the main one leaves the caret where it is.
+                    bag.on(frame, "mousedown", |ev| {
+                        if ev.dyn_ref::<MouseEvent>().is_some_and(|m| m.button() != 0) {
+                            ev.prevent_default();
+                        }
+                    });
+                    bag.on(frame, "wheel", |ev| wheel_over_canvas(&ev));
+                }
 
                 let guides_ov = mk(&d, "div", "scene-snap-guides", "sceneSnapGuides");
                 attr(&guides_ov, "aria-hidden", "true");

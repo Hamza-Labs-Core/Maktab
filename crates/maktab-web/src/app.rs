@@ -39,7 +39,7 @@ use crate::recovery::DocSource;
 use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    acts_on_selected, arrow_nudge_delta, count_other_edits, TextDraft, WaitingText,
+    acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
     drop_left_text, is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
@@ -1552,7 +1552,7 @@ pub fn AppShell() -> impl IntoView {
     });
     // The file being saved goes without the texts that cannot come back, as the user said.
     // They are given up once it is there.
-    let leaves_texts_out = StoredValue::new(false);
+    let leaves_texts_out = StoredValue::new(Vec::<LeftText>::new());
     // The texts that wait to be shown again, as they are named to the user.
     let waiting_texts = move || {
         let mut texts = rosoom_state.with_untracked(RosoomEditorState::waiting_texts);
@@ -1751,10 +1751,10 @@ pub fn AppShell() -> impl IntoView {
                     .unwrap_or_else(|| "maktab-copy".to_owned());
                 let name = sanitize_download_name(&raw_name, format);
                 let left_out = leaves_texts_out.get_value();
-                leaves_texts_out.set_value(false);
+                leaves_texts_out.set_value(Vec::new());
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
-                    if left_out {
-                        shara2e7_state.update(Shara2e7EditorState::drop_stuck_texts);
+                    if !left_out.is_empty() {
+                        shara2e7_state.update(|st| st.drop_stuck_texts(&left_out));
                     }
                     // Saved in its own format: nothing is lost by closing it now.
                     if matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram)
@@ -1774,7 +1774,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::ExportFailed(_) => {
-                leaves_texts_out.set_value(false);
+                leaves_texts_out.set_value(Vec::new());
                 announce_save_failed();
             }
             SceneHostEvent::WorkerRestarted { held } => {
@@ -1851,9 +1851,9 @@ pub fn AppShell() -> impl IntoView {
                 return;
             }
         }
-        leaves_texts_out.set_value(!waiting.is_empty());
+        leaves_texts_out.set_value(shara2e7_state.with_untracked(Shara2e7EditorState::stuck_texts));
         if engine_host.get_value().export_when_idle(format).is_err() {
-            leaves_texts_out.set_value(false);
+            leaves_texts_out.set_value(Vec::new());
             announce_save_failed();
         }
     }) as Box<dyn Fn(LocalFormat)>);
@@ -4116,6 +4116,7 @@ pub fn AppShell() -> impl IntoView {
                                 locale=locale
                                 strings=strings
                                 on_op=apply_scene_op
+                                selection_waits=selection_waits
                                 on_select=select_scene_target
                                 on_select_page=select_diagram_page
                                 on_edit_text=edit_scene_text
