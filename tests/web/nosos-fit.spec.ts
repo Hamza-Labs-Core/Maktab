@@ -18,6 +18,30 @@ async function key(page: Page, name: string) {
   await page.locator('#caretOverlay[aria-busy="false"]').waitFor();
 }
 
+/** Nothing sticks out of the view, so that no browser can push the page sideways. */
+async function contained(page: Page, what: string) {
+  const [room, width, out] = await page.locator("#pdfViewport").evaluate(stage => {
+    const { left, right } = stage.getBoundingClientRect();
+    const out = [...stage.querySelectorAll("*")].map(el => [el.id || el.getAttribute("class"), el.getBoundingClientRect()] as const)
+      .filter(([, box]) => box.width > 0 && (box.left < left - 1 || box.right > right + 1))
+      .map(([name, box]) => `${name} from ${box.left} to ${box.right} of ${left} to ${right}`);
+    return [stage.clientWidth, stage.scrollWidth, out] as const;
+  });
+  assert.ok(width <= room, `${what}, nothing to move sideways: ${width} in ${room}, ${out.join("; ")}`);
+}
+
+/** Wait for a caret after a tap, or say what of it is missing. */
+async function tapped(page: Page) {
+  await page.locator('#caretOverlay:focus[aria-busy="false"][data-block]').waitFor().catch(async error => {
+    const state = await page.evaluate(() => {
+      const el = document.querySelector("#caretOverlay")!;
+      return { focus: document.activeElement?.id, busy: el.getAttribute("aria-busy"), block: el.getAttribute("data-block"),
+        engine: document.querySelector("#enginePanel")?.getAttribute("data-engine-status") };
+    });
+    throw new Error("no caret after a tap: " + JSON.stringify(state), { cause: error });
+  });
+}
+
 const block = async (page: Page) => Number(await overlay(page).getAttribute("data-block"));
 
 for (const engine of [chromium, firefox, webkit]) {
@@ -122,7 +146,7 @@ for (const engine of [chromium, firefox, webkit]) {
         await inView(end);
         assert.deepEqual(await fit(), opened, end + ": nothing moved");
       }
-      assert.ok(await stage.evaluate(el => el.scrollWidth <= el.clientWidth), "nothing to move sideways");
+      await contained(page, "fitted");
       await lands("fitted");
 
       // The text stays under the finger.
@@ -150,6 +174,7 @@ for (const engine of [chromium, firefox, webkit]) {
       after = await caretBox(page);
       assert.ok(Math.abs(middle[1] + (before.y - middle[1]) * 2.4 - after.y) < 3, `${before.y} to ${after.y}`);
       await sharp("larger");
+      await contained(page, "larger");
       await lands("larger");
       // One finger takes it across, and both ends of a line come into view with the caret.
       const across = (await fit()).left;
@@ -162,6 +187,7 @@ for (const engine of [chromium, firefox, webkit]) {
         await key(page, end);
         await still(page);
         await inView("larger, " + end);
+        await contained(page, "larger, " + end);
       }
 
       // A finger that rests selects the word under it.
@@ -468,7 +494,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await still(page);
     assert.ok(await scroll() > finger100 + 50);
     await page.touchscreen.tap(x, seen.y + 200);
-    await page.locator('#caretOverlay:focus[aria-busy="false"][data-block]').waitFor();
+    await tapped(page);
     await still(page);
     // In the nearest line, which a tap right on it finds again.
     const line = await block(page);
@@ -479,6 +505,32 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await block(page), line - 1);
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await page.locator(`#caretOverlay[aria-busy="false"][data-block="${line}"]`).waitFor();
+  });
+
+  test(`${name} a tap brings the caret also when the browser makes no press of the mouse of it`, async t => {
+    const { page, finger, zoom, seen } = await phone(t, ["First", "Second", "Third"].map(text => paragraph(text)).join(""));
+    const [x, y] = [seen.x + 60, seen.y + (72 + 8) * await zoom()];
+    // The browser took this finger for itself.
+    await page.locator("#engineCanvas").evaluate((canvas, [x, y]) => {
+      for (const kind of ["pointerdown", "pointercancel"]) {
+        canvas.dispatchEvent(new PointerEvent(kind, {
+          pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, clientX: x, clientY: y,
+        }));
+      }
+    }, [x, y] as const);
+    await page.waitForTimeout(600);
+    assert.equal(await page.locator("#caretOverlay:focus").count(), 0);
+    await finger(["down", 7, x, y], ["up", 7, x, y]);
+    await tapped(page);
+    assert.equal(await block(page), 0);
+    // The caret stays where a key brought it since.
+    await finger(["down", 7, x, y], ["up", 7, x, y]);
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(600);
+    await still(page);
+    assert.equal(await block(page), 1);
+    await page.keyboard.type("x");
+    await page.waitForFunction(() => document.querySelector("#engine-node-1")?.textContent?.includes("x"));
   });
 
   test(`${name} a finger that rested on a fitted page takes the selection along`, async t => {
