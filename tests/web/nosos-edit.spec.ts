@@ -193,7 +193,12 @@ for (const engine of [chromium, firefox, webkit]) {
     await nodeIs(again.page, 1, text);
     await nodeIs(again.page, 2, "Line " + "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ" + " 0");
     assert.equal(await again.page.locator("#engineSemantics > p").count(), 72);
-    assert.match(documentXml(saved.bytes), /<w:b\b/);
+    // Clearing took bold from the first word, whether the engine says so or leaves it out,
+    // and nothing from the words beside it.
+    xml = documentXml(saved.bytes);
+    assert.doesNotMatch(xml, /<w:b(?: w:val="(?:1|true|on)")?\/>/);
+    assert.match(xml, /<w:i\/>[^]*?>Second</);
+    assert.match(xml, /<w:u w:val="single"\/>[^]*?>paragraph</);
 
     // Nothing from the document reaches the console.
     assert.doesNotMatch(log.concat(again.log).join("\n"), secrets);
