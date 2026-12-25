@@ -1,5 +1,7 @@
 # S06-04 — Anchored discussions and mention delivery
 
+> **Changed 2026-12-25 — [live documents](../../spec/04-live-documents-history-and-agents.md).** Each comment action is an entry in the document's one history. The tables are filled from it. See S09-06.
+
 > **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** Comments and mentions work on shared documents. There is no Drive screen to add them to.
 
 ## Metadata

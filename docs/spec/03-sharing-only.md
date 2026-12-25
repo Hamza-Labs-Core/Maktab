@@ -2,6 +2,8 @@
 
 **Decided 2026-12-22 by the owner.** This replaces every promise of a cloud drive in specs 00–02, the system designs and the stories. Where they disagree with this page, this page wins.
 
+How shared documents behave (editing together, history, review, agents, deleting) is in [04 — Live documents](04-live-documents-history-and-agents.md).
+
 ## What people get
 
 - Files stay on the person's own computer or phone. Maktab is not a place to keep files and never says it is.
