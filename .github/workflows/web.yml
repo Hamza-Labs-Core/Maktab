@@ -342,18 +342,11 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
-      # The fonts at the commit of the Nosos pin in Cargo.toml, as in the font packs.
-      - name: Find the commit of the public document fonts
-        id: fonts
-        run: |
-          COMMIT="$(sed -nE 's|.*Hamza-Labs-Core/Nosos", rev = "([0-9a-f]{40})".*|\1|p' crates/maktab-wasm/Cargo.toml | sort -u)"
-          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected one Nosos commit, found: $COMMIT" >&2; exit 1; }
-          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned public document fonts
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: ${{ steps.fonts.outputs.commit }}
+          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
