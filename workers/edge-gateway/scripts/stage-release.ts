@@ -121,6 +121,8 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
   const wasm = readFileSync(join(build, "maktab-web_bg.wasm"));
   if (!WebAssembly.validate(wasm)) throw Error("Invalid launcher WASM");
   const binary = emit("maktab-web_bg", "wasm", "application/wasm", wasm);
+  // The tab icon. Its own dark tile keeps it readable on light and dark tabs.
+  const icon = emit("icon", "svg", "image/svg+xml", readFileSync(new URL("../../../assets/logo-small.svg", import.meta.url)));
   const jsType = "text/javascript; charset=utf-8";
   const glue = readFileSync(join(build, "maktab-web.js"), "utf8")
     .replaceAll("maktab-web_bg.wasm", binary);
@@ -172,7 +174,7 @@ await init({ module_or_path: "${binary}" });
   const json = JSON.stringify(manifest, null, 2) + "\n";
   writeFileSync(manifestPath, json);
   writeFileSync(join(dir, "index.html"), html.replace("{{manifest-sha256}}", sha(json))
-    .replace("/assets/style.css", style).replace("/assets/launcher.js", boot));
+    .replace("/assets/icon.svg", icon).replace("/assets/style.css", style).replace("/assets/launcher.js", boot));
   return manifest;
 }
 
