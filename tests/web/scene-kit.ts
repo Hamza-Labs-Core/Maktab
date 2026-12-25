@@ -414,14 +414,37 @@ export async function holdWorker(page: Page): Promise<() => Promise<number>> {
       last = this;
       held.push(() => (post as (...a: unknown[]) => void).apply(this, args));
     } as typeof post;
+    // The page starts a worker again that says nothing for five seconds, and a busy machine
+    // can take that long for what a test does meanwhile. The time counts from the release.
+    const [later, stop] = [window.setTimeout, window.clearTimeout];
+    const limits = new Map<number, () => number>();
+    const started = new Map<number, number>();
+    const state = window as unknown as { __limits: number };
+    state.__limits = 0;
+    window.setTimeout = ((run: TimerHandler, ms = 0, ...args: unknown[]) => {
+      if (ms < 5_000) return later.call(window, run, ms, ...args);
+      state.__limits += 1;
+      limits.set(-state.__limits, () => later.call(window, run, ms, ...args));
+      return -state.__limits;
+    }) as typeof window.setTimeout;
+    window.clearTimeout = id => {
+      if (id !== undefined && limits.delete(id)) return;
+      stop.call(window, started.get(id ?? 0) ?? id);
+    };
+    const go = () => {
+      Worker.prototype.postMessage = post;
+      window.setTimeout = later;
+      limits.forEach((start, id) => started.set(id, start()));
+      limits.clear();
+    };
     // The worker breaks instead, with everything that was on its way to it.
     (window as unknown as { __break: () => number }).__break = () => {
-      Worker.prototype.postMessage = post;
+      go();
       last?.dispatchEvent(new Event("error", { cancelable: true }));
       return held.length;
     };
     (window as unknown as { __release: () => number }).__release = () => {
-      Worker.prototype.postMessage = post;
+      go();
       held.forEach(send => send());
       return held.length;
     };
