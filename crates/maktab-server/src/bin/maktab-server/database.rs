@@ -36,7 +36,7 @@ fn tls() -> Result<MakeRustlsConnect, String> {
             "no trusted root certificates found on this machine",
         ));
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|error| format!("TLS is not available: {error}"))?
