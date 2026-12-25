@@ -116,6 +116,8 @@ jobs:
         run: |
           node scripts/web/drop-unused.mjs imports target/web-bindgen
           node scripts/web/shorten-imports.mjs target/web-bindgen
+      - name: Put functions that look alike side by side, which makes the download smaller
+        run: node scripts/web/sort-functions.mjs target/web-bindgen/maktab-web_bg.wasm
       - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
           for engine in nosos wathaeq jadawel rosoom shara2e7; do
