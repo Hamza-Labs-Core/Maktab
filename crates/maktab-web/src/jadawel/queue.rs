@@ -1256,17 +1256,16 @@ impl JadawelGridState {
         self.queue.focus_elsewhere = elsewhere;
     }
 
-    /// Take every save or export that waits out of the queue. Returns whether there was
-    /// one: then the user has to be told.
+    /// Take every save or export that waits out of the queue, also one the user agreed to,
+    /// and one they are still being asked about. Returns whether there was one: then the
+    /// user has to be told.
     pub fn cancel_saves(&mut self) -> bool {
+        let asked = self.queue.asked_save.take().is_some();
         let before = self.queue.steps.len();
-        self.queue.steps.retain(|step| {
-            !matches!(
-                step,
-                Step::Input(SheetInput::Save(_) | SheetInput::ExportCsv(_))
-            )
-        });
-        self.queue.steps.len() != before
+        self.queue
+            .steps
+            .retain(|step| !matches!(step, Step::Input(input) if input.saves().is_some()));
+        asked || self.queue.steps.len() != before
     }
 
     /// The oldest refused entry: its cell and its text.

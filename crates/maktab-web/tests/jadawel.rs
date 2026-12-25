@@ -1371,6 +1371,41 @@ fn an_entry_refused_after_the_user_agreed_stops_the_save_again() {
 }
 
 #[test]
+fn a_save_the_user_agreed_to_does_not_outlive_the_worker() {
+    use SheetEffect::{FocusGrid, Held, Sync};
+    // A5 was set aside, the user is asked about it, and an edit is on its way.
+    let asked = || {
+        let mut k = set_aside();
+        assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+        k.typ("7");
+        assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(5, 0, "7"), Sync]);
+        k
+    };
+    // The answer waits for the edit when the worker stops. The save is taken back, so that
+    // the shell can say so, and the edit stays.
+    let mut k = asked();
+    let out = k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    assert_eq!(out, [Held]);
+    k.grid.on_worker_restarted();
+    assert!(k.grid.cancel_saves());
+    assert!(!k.grid.cancel_saves(), "told once");
+    // It does not run by itself once the edits are recovered.
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("", None), []);
+    assert!(!k.grid.is_waiting());
+    assert_eq!(k.grid.refused_count(), 1);
+
+    // The worker stops while the question is open: it goes, and a late answer does nothing.
+    let mut k = asked();
+    assert!(k.grid.cancel_saves());
+    assert_eq!(k.grid.asks_to_leave_out(), []);
+    let out = k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    assert_eq!(out, []);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("", None), []);
+}
+
+#[test]
 fn a_save_that_was_dropped_is_told_until_it_was_seen_or_made_up_for() {
     use SheetEffect::Held;
     let missed = |save: SheetInput| {

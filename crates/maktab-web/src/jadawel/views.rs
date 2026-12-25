@@ -694,6 +694,8 @@ pub fn JadawelWorkspaceView(
                         g.agree_to_leave_out(f, local_civil_date())
                     });
                     run_fx(effects);
+                    // If the worker has stopped by now, the save is taken back and that is said.
+                    settle();
                 },
             );
             let _ = leave_row.append_child(&leave_cancel);
