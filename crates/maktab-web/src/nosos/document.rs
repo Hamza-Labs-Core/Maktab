@@ -1879,8 +1879,45 @@ impl RichDocument {
         }
     }
 
+    /// A letter typed beside the same letter, such as a space in front of a space, can have
+    /// gone in on either side of it, by the texts alone. It is the one before the caret.
+    fn before_caret(&self, edit: TextEdit, value: &str, select: (u32, u32)) -> TextEdit {
+        if edit.start != edit.end || select.0 != select.1 {
+            return edit;
+        }
+        let caret = GraphemeIndex::new(value)
+            .snap_utf16(select.1, Snap::Back)
+            .utf8;
+        let Some(start) = caret.checked_sub(bytes_of(&edit.text)) else {
+            return edit;
+        };
+        let (from, to) = (start as usize, caret as usize);
+        let (Some(head), Some(text), Some(tail)) =
+            (value.get(..from), value.get(from..to), value.get(to..))
+        else {
+            return edit;
+        };
+        let stop = GraphemeIndex::new(&self.text)
+            .snap_utf8(start, Snap::Back)
+            .utf8;
+        let same = stop == start
+            && self.text.len() == head.len() + tail.len()
+            && self.text.starts_with(head)
+            && self.text.ends_with(tail);
+        if start == edit.start || !same {
+            return edit;
+        }
+        TextEdit {
+            start,
+            end: start,
+            text: text.to_owned(),
+            ..edit
+        }
+    }
+
     /// Send an edit of this paragraph that makes it `value`.
     fn commit(&mut self, edit: TextEdit, value: &str, select: (u32, u32)) -> Step {
+        let edit = self.before_caret(edit, value, select);
         let picked = self.picked();
         // Whatever the browser calls it: keyboards of phones delete by composing less.
         let nothing = std::mem::take(&mut self.erasing)

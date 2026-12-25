@@ -3434,3 +3434,38 @@ fn a_word_composed_while_something_waits_goes_on() {
     assert_eq!(edits(&step), [text(1, 4, 7, "pasted")]);
     assert_eq!(edits(&doc.text("y", (10, 10))), [text(1, 10, 10, "y")]);
 }
+
+/// A letter typed in front of the same letter goes in where the caret was, and not behind the
+/// other one. So a word typed over one in a sentence goes on with the space typed behind it.
+#[test]
+fn a_letter_typed_in_front_of_the_same_one_is_before_the_caret() {
+    for word in ["ab", "\u{62A}\u{628}"] {
+        let mut doc = placed(3, 1, 0, "one two");
+        doc.selected((0, 3));
+        let mut typed_so_far = String::new();
+        for (index, letter) in word.chars().enumerate() {
+            let at = typed_so_far.len() as u32;
+            typed_so_far.push(letter);
+            let units = index as u32 + 1;
+            let step = doc.input(&format!("{typed_so_far} two"), (units, units));
+            let letter = letter.to_string();
+            let wanted = if index == 0 {
+                text(1, 0, 3, &letter)
+            } else {
+                typed(1, at, &letter)
+            };
+            assert_eq!(edits(&step), [wanted]);
+        }
+        let at = word.len() as u32;
+        let step = doc.input(&format!("{word}  two"), (3, 3));
+        assert_eq!(edits(&step), [typed(1, at, " ")]);
+        assert_eq!(doc.wanted(), Some(point(1, at + 1)));
+    }
+    // Behind it, it is behind it.
+    let mut doc = placed(3, 1, 2, "all");
+    let step = doc.input("alll", (3, 3));
+    assert_eq!(edits(&step), [text(1, 2, 2, "l")]);
+    let mut doc = placed(3, 1, 3, "all");
+    let step = doc.input("alll", (4, 4));
+    assert_eq!(edits(&step), [text(1, 3, 3, "l")]);
+}

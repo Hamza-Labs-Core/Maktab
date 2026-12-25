@@ -1042,6 +1042,14 @@ mod wired {
             }
         }
 
+        /// On a phone nothing but a tap brings the caret, and with it the keys over the page.
+        /// Once there is one, or something was typed, the keyboard may come back to it.
+        pub fn waits_for_tap(&self) -> bool {
+            by_finger()
+                && self.surface.with_untracked(Option::is_none)
+                && !self.loose.get_untracked()
+        }
+
         /// Someone scrolls: the view no longer goes along with the caret.
         pub fn leave(&self) {
             self.follow.set_value(false);

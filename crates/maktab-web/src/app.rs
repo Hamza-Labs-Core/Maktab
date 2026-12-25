@@ -501,11 +501,15 @@ pub fn AppShell() -> impl IntoView {
                     return;
                 }
             }
+            let view = engine_view.get_untracked();
+            if view.rich && rich.waits_for_tap() {
+                return;
+            }
             let id = if filename.with_untracked(Option::is_some) {
                 if is_sheet_document.get_untracked() {
                     "jadawelGrid"
                 } else {
-                    semantics::textbox_id(engine_view.get_untracked().rich)
+                    semantics::textbox_id(view.rich)
                 }
             } else {
                 "btnOpenTop"
