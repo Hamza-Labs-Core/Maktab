@@ -379,13 +379,10 @@ fn take_out(surface: SceneSurface, send: LocalCb<SceneOp>, ev: &MouseEvent) {
         ev.prevent_default();
         ev.stop_propagation();
         surface.rosoom.update(|st| st.focus_line(index));
-        do_key(surface, send, LineAct::Remove);
-    }
-}
-
-fn do_key(surface: SceneSurface, send: LocalCb<SceneOp>, act: LineAct) {
-    if let Some(op) = surface.rosoom.with_untracked(|st| st.line_key(act)) {
-        send.with_value(|send| send(op));
+        let out = |st: &RosoomEditorState| st.line_key(LineAct::Remove);
+        if let Some(op) = surface.rosoom.with_untracked(out) {
+            send.with_value(|send| send(op));
+        }
     }
 }
 
@@ -437,7 +434,9 @@ fn press_key(surface: SceneSurface, send: LocalCb<SceneOp>, index: usize, ev: &K
     };
     ev.prevent_default();
     ev.stop_propagation();
-    if let Some(act) = act {
-        do_key(surface, send, act);
+    let op = act.and_then(|act| surface.rosoom.with_untracked(|st| st.line_key(act)));
+    if let Some(op) = op {
+        let op = surface.arrow(ev, op);
+        send.with_value(|send| send(op));
     }
 }

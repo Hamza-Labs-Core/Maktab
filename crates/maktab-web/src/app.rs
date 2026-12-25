@@ -39,6 +39,7 @@ use crate::nosos::toolbar::RichToolbar;
 use crate::nosos::{DraftReview, RichEditor, RichOverlay};
 use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::recovery::DocSource;
+use crate::rosoom::keys::HeldKey;
 use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
@@ -2082,6 +2083,7 @@ pub fn AppShell() -> impl IntoView {
         holds: StoredValue::new(None),
         from_list: StoredValue::new(false),
         fingers: StoredValue::new(Vec::new()),
+        held: StoredValue::new(HeldKey::default()),
     };
     let edit_scene_text = StoredValue::new_local(Box::new(move || {
         scene_surface.edit_text(false);
@@ -4894,6 +4896,7 @@ pub fn AppShell() -> impl IntoView {
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
+                                                let op = scene_surface.arrow(&ev, op);
                                                 edit_scene.with_value(|edit| edit(op));
                                             }
                                             return;

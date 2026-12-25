@@ -8,11 +8,13 @@ use maktab_protocol::web::line::{
 };
 use maktab_protocol::web::look::DiagramLook;
 use maktab_protocol::web::scene::{
-    DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary,
-    SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget, SceneTrial,
+    Arrow, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
+    DiagramSummary, KeyPress, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect, SceneTarget,
+    SceneTrial,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use maktab_web::locale::{Locale, LocaleStrings};
+use maktab_web::rosoom::keys::HeldKey;
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::DragInput;
 
@@ -310,6 +312,54 @@ fn an_edit_that_changes_nothing_is_forgotten() {
     assert_eq!((state.unsaved(), state.expected_rev()), ("sent", 2));
     state.on_summary(diagram(2));
     assert_eq!(state.unsaved(), "edit");
+}
+
+/// The page says which arrow key it is and when, and that it repeats only if nothing else
+/// happened since. What is moved is shown at once, as with any other edit.
+#[test]
+fn an_arrow_key_repeats_until_something_else_happens() {
+    let mut state = selected();
+    let node = SceneTarget::Node { page: 0, node: 3 };
+    let moves = SceneOp::Move {
+        target: node,
+        delta: SceneDelta::new(10.0, 0.0).unwrap(),
+    };
+    let mut held = HeldKey::default();
+    let mut press = |held: &mut HeldKey, name: &str, repeats| {
+        let op = held.press(name, repeats, 1_234.5, moves.clone());
+        let SceneOp::Press { key, moves: deed } = &op else {
+            panic!("{op:?}")
+        };
+        assert_eq!((&**deed, key.at), (&moves, 1_234));
+        let KeyPress { arrow, repeats, .. } = *key;
+        state.sent(op);
+        (arrow, repeats)
+    };
+    // One that was held before the page heard of it.
+    assert_eq!(press(&mut held, "ArrowLeft", true), (Arrow::Left, false));
+    assert_eq!(press(&mut held, "ArrowLeft", true), (Arrow::Left, true));
+    assert_eq!(press(&mut held, "ArrowLeft", false), (Arrow::Left, false));
+    for (name, arrow) in [
+        ("ArrowRight", Arrow::Right),
+        ("ArrowUp", Arrow::Up),
+        ("ArrowDown", Arrow::Down),
+    ] {
+        held.hear(name);
+        held.hear("Shift");
+        assert_eq!(press(&mut held, name, true), (arrow, true));
+        held.hear("PageDown");
+        assert_eq!(press(&mut held, name, true), (arrow, false));
+        held.let_go();
+        assert_eq!(press(&mut held, name, true), (arrow, false));
+    }
+    let page = state.active_page_summary().unwrap();
+    let shown = page.nodes.iter().find(|n| n.id == 3).unwrap().bounds.x();
+    let before = selected();
+    let page = before.active_page_summary().unwrap();
+    let was = page.nodes.iter().find(|n| n.id == 3).unwrap().bounds.x();
+    assert_eq!(shown, was + 120.0, "all twelve are shown");
+    // Only an arrow key moves something.
+    assert_eq!(held.press("Enter", false, 0.0, moves.clone()), moves);
 }
 
 #[test]

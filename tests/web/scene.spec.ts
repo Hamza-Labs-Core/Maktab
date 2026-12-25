@@ -36,7 +36,7 @@ import {
   otherPixels, revision, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio, aNewConnectorIsClearOnADarkPage,
 } from "./drag-kit.ts";
 import {
-  aDragThatCannotBeSentIsTold, aHandleGivenUpOrBrokenIsBack, aPinchOnAHandleOnlyZooms, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame, theViewGoesToTheFocus,
+  aDragThatCannotBeSentIsTold, aHeldArrowKeyIsOneStep, aHandleGivenUpOrBrokenIsBack, aPinchOnAHandleOnlyZooms, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame, theViewGoesToTheFocus,
 } from "./line-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -1655,6 +1655,15 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.ok(ids.includes("rosoomLine0"), "the handles are looked at too: " + ids);
       await aDragThatCannotBeSentIsTold(page, WORDS[lang]!);
       await theViewGoesToTheFocus(page);
+      assert.deepEqual(errors, []);
+    });
+
+    test(name + " an arrow key that is held down in a diagram is one undo step: " + lang, async t => {
+      const { page, load, errors } = await openPorts(t);
+      await setLang(page, lang);
+      await closeDoc(page);
+      await load(bentDrawio(), 3);
+      await aHeldArrowKeyIsOneStep(page);
       assert.deepEqual(errors, []);
     });
   }
