@@ -222,6 +222,14 @@ fn caret_requests() -> Vec<Request> {
         ),
         change(0xE3, span(SpanChange::Clear)),
         doc_op(0xE4, DocEdit::AddRow { block: 4 }),
+        ask(
+            None,
+            CaretAsk::Changed(TextPoint {
+                block: 3,
+                byte: 14,
+                affinity: Affinity::Upstream,
+            }),
+        ),
     ]
 }
 
@@ -624,13 +632,33 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
         &[3, 1, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0],
         // A list level past the deepest one.
         &[6, 2, 0, 0, 0, 9],
+        // Nothing to delete, a backwards range, and an edit that does not exist.
+        &[7, 1, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0],
+        &[7, 1, 0, 0, 0, 5, 0, 0, 0, 4, 0, 0, 0],
         &[7],
+        &[8],
+        &[9],
     ] {
         assert_eq!(
             Envelope::<Request>::decode(&op(1, tail)).err(),
             Some(WebErrorCode::BadFrame)
         );
     }
+    // Text deleted beside the caret, with nothing selected.
+    let erase = Request::Apply(Op {
+        id: [0xD9; 16],
+        command: Command::Doc(DocEdit::Erase {
+            block: 1,
+            start: 4,
+            end: 9,
+        }),
+    });
+    let encoded = envelope(erase.clone()).encode().unwrap();
+    assert_eq!(encoded, op(0xD9, &[7, 1, 0, 0, 0, 4, 0, 0, 0, 9, 0, 0, 0]));
+    assert_eq!(
+        Envelope::<Request>::decode(&encoded).unwrap(),
+        envelope(erase)
+    );
     // Typing that neither joins nor stands alone, or with an unknown switch.
     let typed = |join: u8, bold: u8| {
         let mut bytes = vec![0x05];
@@ -740,7 +768,8 @@ fn caret_question_and_span_vectors_are_stable() {
         changed(0xE1, &[&[8], from_to, &[1, 2, 0, 0, 0, b'a', b'\n']]),
         changed(0xE2, &[&[9], CELL_BYTES, &[8], from_to, &[2, 2, 0, 0]]),
         changed(0xE3, &[&[8], from_to, &[3]]),
-        changed(0xE4, &[&[5, 7, 4, 0, 0, 0]]),
+        changed(0xE4, &[&[5, 8, 4, 0, 0, 0]]),
+        asked(None, &[&[7, 3, 0, 0, 0, 14, 0, 0, 0, 0]]),
     ];
     for (request, bytes) in caret_requests().into_iter().zip(expected) {
         let name = format!("{request:?}");
@@ -769,6 +798,7 @@ fn caret_question_and_span_vectors_are_stable() {
             &[&[5], STRETCH, &[2, 0, 0, 0, 0xD8, 0xB9, 1, 0, 0, 0]],
         ),
         asked(None, &[&[7]]),
+        asked(None, &[&[8]]),
     ] {
         assert_eq!(
             Envelope::<Request>::decode(&broken).err(),

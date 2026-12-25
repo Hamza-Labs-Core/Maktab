@@ -26,7 +26,10 @@ nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f275730b
 nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f275730b714c967a1f49fbcb234473aa5e472b83", default-features = false, optional = true }
 nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f275730b714c967a1f49fbcb234473aa5e472b83", default-features = false, optional = true }
 # Where the keys bring the caret in Arabic, English and mixed text: the same rules as in
-# the desktop apps, at the version Nosos has them. No Slint comes with this feature.
+# the desktop apps. No Slint comes with this feature.
+# This line moves with the Nosos lines above: the commit is the one of the maktab-kit tag
+# that the Cargo.toml of Nosos names at that revision (v0.9.42). Only its desktop crates
+# use it, so a lock file here cannot show whether the two are the same.
 maktab-kit = { git = "https://github.com/Hamza-Labs-Core/Maktab-Kit", rev = "883e3754b9cceedb09a4ad2a03076d6d4745c397", default-features = false, features = ["caret"], optional = true }
 unicode-segmentation = { version = "1", optional = true }
 maktab-protocol.workspace = true
@@ -34,8 +37,8 @@ maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }
 tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
-wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "19958aff02d45ecde76d0b1c69d14271225b5ba1", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
 # engine already reads diagrams with.
@@ -45,8 +48,8 @@ base64 = { version = "0.22", optional = true }
 percent-encoding = { version = "2", optional = true }
 anyhow = { version = "1", optional = true }
 rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "19958aff02d45ecde76d0b1c69d14271225b5ba1", default-features = false, optional = true }
-shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "4fdc0927e90b3aa39143aed440ef1065e9b9b115", default-features = false, optional = true }
-shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "4fdc0927e90b3aa39143aed440ef1065e9b9b115", default-features = false, optional = true }
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "047e3533dd9465ef1ef16c494f7e31ca8253b644", default-features = false, optional = true }
+shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "047e3533dd9465ef1ef16c494f7e31ca8253b644", default-features = false, optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

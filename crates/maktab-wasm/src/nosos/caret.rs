@@ -527,19 +527,25 @@ impl<'a> Drawn<'a> {
                 let before = text.get(..at.byte).unwrap_or_default();
                 let before = before.char_indices().next_back().map_or(0, |(at, _)| at);
                 let letter = under.min().unwrap_or(before).clamp(first, text.len());
-                let words = text.split_word_bound_indices();
-                let mut words = words.map(|(start, word)| start..start + word.len());
-                let mut before = first..first;
+                let mut before = None;
                 let mut found = None;
-                for word in &mut words {
-                    if word.contains(&letter) {
-                        found = Some(word);
+                for (start, word) in text.split_word_bound_indices() {
+                    let range = start..start + word.len();
+                    if range.end <= first {
+                        continue;
+                    }
+                    let blank = word.trim().is_empty();
+                    if range.contains(&letter) {
+                        // A space belongs to the word before it, as in Word.
+                        found = before.clone().filter(|_| blank).or(Some(range));
                         break;
                     }
-                    before = word;
+                    if !blank || before.is_none() {
+                        before = Some(range);
+                    }
                 }
                 // The end of the paragraph belongs to its last word.
-                let word = found.unwrap_or(before);
+                let word = found.or(before).unwrap_or(first..first);
                 word.start.max(first)..word.end.max(first)
             }
         };
@@ -1038,7 +1044,11 @@ impl Drawn<'_> {
 impl Open {
     /// Move a place that comes from the shell onto a letter of the text that is there.
     fn checked(&self, cell: Option<CellAt>, point: TextPoint) -> Result<Place, WebErrorCode> {
-        let mut place = Place::new(cell, point);
+        self.fit(Place::new(cell, point))
+    }
+
+    /// The nearest place in the paragraph of `place` where a caret can be.
+    fn fit(&self, mut place: Place) -> Result<Place, WebErrorCode> {
         let paragraph =
             paragraph_at(self.doc(), place.block, place.cell).ok_or(WebErrorCode::Conflict)?;
         let text = paragraph_text(paragraph);
@@ -1047,6 +1057,35 @@ impl Open {
         debug_assert!(is_stop(&text, byte));
         place.byte = byte.max(mark_len(paragraph));
         Ok(place)
+    }
+
+    /// Where the caret goes after an edit was taken back or done again: to that edit, as
+    /// in Word. When only the look changed there, a caret that was there stays.
+    fn changed_place(&self, cell: Option<CellAt>, point: TextPoint) -> Result<Place, WebErrorCode> {
+        let was = Place::new(cell, point);
+        let Some(trace) = self.undone else {
+            return self.fit(was);
+        };
+        let to = trace.place;
+        let paragraph = |place: &Place| place.cell.map_or(place.block, |cell| cell.2);
+        let beside = match (was.cell, to.cell) {
+            (Some(a), Some(b)) => (was.block, a.0, a.1) == (to.block, b.0, b.1),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        match trace.look {
+            Some(from) if beside && (from..=paragraph(&to)).contains(&paragraph(&was)) => {
+                let longer = if paragraph(&was) == paragraph(&to) {
+                    trace.longer
+                } else {
+                    0
+                };
+                self.fit(Place {
+                    byte: was.byte.saturating_add_signed(longer),
+                    ..was
+                })
+            }
+            _ => self.fit(to),
+        }
     }
 
     fn chosen(
@@ -1167,6 +1206,10 @@ impl NososAdapter {
                 open.reach(anchor.block, fonts, clock)?;
                 open.reach(focus.block, fonts, clock)?;
             }
+            CaretAsk::Changed(point) => {
+                let place = open.changed_place(ask.cell, *point)?;
+                open.reach(place.block, fonts, clock)?;
+            }
             CaretAsk::Move {
                 selection,
                 motion: Motion::End | Motion::Start,
@@ -1206,6 +1249,7 @@ impl NososAdapter {
                     trail: Trail::default(),
                 }
             }
+            CaretAsk::Changed(point) => Chosen::at(open.changed_place(ask.cell, *point)?),
             CaretAsk::Hit { point, unit, base } => {
                 let base = base.map(|base| open.chosen(ask.cell, base)).transpose()?;
                 let drawn = Drawn::new(open.doc(), &laid.layout).growing(base.map(|b| b.0));

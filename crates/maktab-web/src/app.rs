@@ -39,7 +39,7 @@ use crate::recovery::DocSource;
 use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    acts_on_selected, arrow_nudge_delta, count_other_edits, TextDraft, WaitingText,
+    acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
     drop_left_text, is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
@@ -345,12 +345,17 @@ pub fn AppShell() -> impl IntoView {
     // until the user decides what to do with it.
     let ime_draft = RwSignal::new(None::<String>);
     let export_pending = StoredValue::new_local(None::<u32>);
+    // The revision the engine refused to write. It is not asked again for the same one,
+    // unless someone presses Save.
+    let export_refused = StoredValue::new_local(None::<u32>);
     // The export that waits for a pause in the typing, and since when edits wait for it.
     let export_timer = StoredValue::new_local(None::<(TimeoutHandle, f64)>);
     // Saving was asked for while the last edits were on their way into the file.
     let save_wanted = RwSignal::new(false);
     let export_tick = RwSignal::new(0u32);
     let engine_saved = RwSignal::new(true);
+    // Why the engine did not write the edited document, until it does.
+    let save_refused = RwSignal::new(None::<WebErrorCode>);
     let worker_content_changed = move |dirty: bool| {
         let mut sup = supervisor.write_value();
         sup.worker_content_changed(dirty);
@@ -1553,6 +1558,9 @@ pub fn AppShell() -> impl IntoView {
             send_typed(false);
         }
     });
+    // The file being saved goes without the texts that cannot come back, as the user said.
+    // They are given up once it is there.
+    let leaves_texts_out = StoredValue::new(Vec::<LeftText>::new());
     // The texts that wait to be shown again, as they are named to the user.
     let waiting_texts = move || {
         let mut texts = rosoom_state.with_untracked(RosoomEditorState::waiting_texts);
@@ -1750,7 +1758,12 @@ pub fn AppShell() -> impl IntoView {
                     .map(|s| s.display_name.clone())
                     .unwrap_or_else(|| "maktab-copy".to_owned());
                 let name = sanitize_download_name(&raw_name, format);
+                let left_out = leaves_texts_out.get_value();
+                leaves_texts_out.set_value(Vec::new());
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    if !left_out.is_empty() {
+                        shara2e7_state.update(|st| st.drop_stuck_texts(&left_out));
+                    }
                     // Saved in its own format: nothing is lost by closing it now.
                     if matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram)
                         && is_rosoom_document.get_untracked()
@@ -1768,7 +1781,10 @@ pub fn AppShell() -> impl IntoView {
                     say(|s| &s.save_failed);
                 }
             }
-            SceneHostEvent::ExportFailed(_) => announce_save_failed(),
+            SceneHostEvent::ExportFailed(_) => {
+                leaves_texts_out.set_value(Vec::new());
+                announce_save_failed();
+            }
             SceneHostEvent::WorkerRestarted { held } => {
                 rosoom_state.update(|st| st.on_worker_restarted(held));
                 let mut blanked = false;
@@ -1842,9 +1858,10 @@ pub fn AppShell() -> impl IntoView {
             if web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok()) != Some(true) {
                 return;
             }
-            shara2e7_state.update(Shara2e7EditorState::drop_stuck_texts);
         }
+        leaves_texts_out.set_value(shara2e7_state.with_untracked(Shara2e7EditorState::stuck_texts));
         if engine_host.get_value().export_when_idle(format).is_err() {
+            leaves_texts_out.set_value(Vec::new());
             announce_save_failed();
         }
     }) as Box<dyn Fn(LocalFormat)>);
@@ -2188,7 +2205,9 @@ pub fn AppShell() -> impl IntoView {
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
+                    export_refused.set_value(None);
                     save_wanted.set(false);
+                    save_refused.set(None);
                     let rtl = st.locale == Locale::Ar;
                     let document = if source.original_bytes.is_empty() {
                         if source.format == LocalFormat::Docx {
@@ -2235,7 +2254,9 @@ pub fn AppShell() -> impl IntoView {
                     rich.reset();
                     ime_draft.set(None);
                     export_pending.set_value(None);
+                    export_refused.set_value(None);
                     save_wanted.set(false);
+                    save_refused.set(None);
                     pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);
@@ -2287,6 +2308,8 @@ pub fn AppShell() -> impl IntoView {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum SavePlan {
         Unavailable,
+        /// The engine did not write the edited document. Saving says why and asks again.
+        Refused(WebErrorCode),
         NoWriter,
         RestrictedPdf,
         TruncatedSheet,
@@ -2391,13 +2414,16 @@ pub fn AppShell() -> impl IntoView {
         }
         let settling = view.rich
             && view.status == EngineStatus::Ready
-            && (view.busy || rich.busy.get() || sup.engine_draft_stale());
+            && (view.busy
+                || rich.busy.get()
+                // Once the engine refused to write it there is nothing to wait for.
+                || (sup.engine_draft_stale() && save_refused.get().is_none()));
         if settling {
             Settling
         } else if ctx.can_export {
             Session
         } else if sup.engine_draft_stale() {
-            Unavailable
+            save_refused.get().map_or(Unavailable, Refused)
         } else {
             NoWriter
         }
@@ -2430,7 +2456,7 @@ pub fn AppShell() -> impl IntoView {
     };
 
     // Ask the engine for the file whenever the kept one is older than the document.
-    let ensure_export = move || {
+    let ensure_export = move |asked: bool| {
         if export_pending.get_value().is_some() {
             return;
         }
@@ -2439,6 +2465,7 @@ pub fn AppShell() -> impl IntoView {
             (sup.engine_draft_stale(), sup.state().rev)
         };
         if stale
+            && (asked || export_refused.get_value() != Some(rev))
             && engine_view.get_untracked().status == EngineStatus::Ready
             && engine_host.get_value().export_document()
         {
@@ -2460,12 +2487,12 @@ pub fn AppShell() -> impl IntoView {
             return;
         }
         if save_wanted.get_untracked() || now - since > LONGEST {
-            return ensure_export();
+            return ensure_export(save_wanted.get_untracked());
         }
         let timer = set_timeout_with_handle(
             move || {
                 export_timer.set_value(None);
-                ensure_export();
+                ensure_export(false);
             },
             std::time::Duration::from_millis(PAUSE as u64),
         );
@@ -2494,12 +2521,28 @@ pub fn AppShell() -> impl IntoView {
                     let _ = supervisor.write_value().record_engine_draft(rev, bytes);
                     set_is_dirty.set(supervisor.read_value().has_unsaved());
                 }
+                save_refused.set(None);
                 export_soon();
             }
-            EngineEvent::ExportFailed(_) => {
-                export_pending.set_value(None);
-                if save_wanted.get_untracked() {
+            EngineEvent::ExportFailed(code) => {
+                let refused = export_pending.write_value().take();
+                // One that stopped while writing gets another try once it is back.
+                export_refused.set_value(refused.filter(|_| code != WebErrorCode::Trap));
+                let asked = save_wanted.get_untracked();
+                if asked {
                     save_wanted.set(false);
+                }
+                // A worker that stopped is started again and asked again. Anything else is
+                // said once and to everyone who saves, and stays beside the save button
+                // until a file is made.
+                let news = save_refused.get_untracked() != Some(code);
+                if code != WebErrorCode::Trap && engine_view.get_untracked().rich && (news || asked)
+                {
+                    save_refused.set(Some(code));
+                    announce_error(
+                        strings.with_untracked(|s| semantics::refusal_text(code, s).to_owned()),
+                    );
+                } else if asked {
                     say(|s| &s.save_failed);
                 }
             }
@@ -2558,6 +2601,21 @@ pub fn AppShell() -> impl IntoView {
             Notice::OverTable => |s| &s.rich_over_table,
             _ => |s| &s.rich_rejected,
         });
+    });
+    // A document that is only read says why when it opens, as the desktop app does.
+    let held = Memo::new(move |_| engine_view.get().held);
+    Effect::new(move |_| {
+        if let Some(reason) = held.get() {
+            let text =
+                strings.with_untracked(|s| semantics::reading_text(Some(reason), s).to_owned());
+            announce(
+                set_status_live,
+                set_status_assertive,
+                set_toast_message,
+                text,
+                false,
+            );
+        }
     });
     let engine_mode = move || {
         let view = engine_view.get();
@@ -2918,6 +2976,9 @@ pub fn AppShell() -> impl IntoView {
         let text = move |pick: Pick| Some(text_live(strings, pick));
         let ar = locale.get() == Locale::Ar;
         match save_plan.get() {
+            SavePlan::Refused(code) => {
+                Some(strings.with(|s| semantics::refusal_text(code, s).to_owned()))
+            }
             SavePlan::NoWriter => text(|s| &s.binary_draft),
             SavePlan::RestrictedPdf => text(|s| &s.pdf_save_refused),
             SavePlan::TruncatedSheet => text(|s| &s.sheet_export_refused),
@@ -2991,7 +3052,14 @@ pub fn AppShell() -> impl IntoView {
             }
             SavePlan::Settling => {
                 save_wanted.set(true);
-                return ensure_export();
+                return ensure_export(true);
+            }
+            SavePlan::Refused(code) => {
+                announce_error(
+                    strings.with_untracked(|s| semantics::refusal_text(code, s).to_owned()),
+                );
+                ensure_export(true);
+                return;
             }
             SavePlan::Session => {}
             _ => return,
@@ -4162,6 +4230,7 @@ pub fn AppShell() -> impl IntoView {
                                 locale=locale
                                 strings=strings
                                 on_op=apply_scene_op
+                                selection_waits=selection_waits
                                 on_select=select_scene_target
                                 on_select_page=select_diagram_page
                                 on_edit_text=edit_scene_text

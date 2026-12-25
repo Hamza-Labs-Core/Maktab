@@ -93,6 +93,10 @@ jobs:
             if [ "$engine" != nosos ]; then
               FORBIDDEN+=(nosos-core nosos-render)
             fi
+            # The caret rules of the desktop apps. Shara2e7's own engine has them too.
+            if [ "$engine" != nosos ] && [ "$engine" != shara2e7 ]; then
+              FORBIDDEN+=(maktab-kit)
+            fi
             if [ "$engine" != wathaeq ]; then
               FORBIDDEN+=(wathaeq-core wathaeq-render)
             fi

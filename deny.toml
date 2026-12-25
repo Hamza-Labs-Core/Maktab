@@ -20,6 +20,7 @@ allow = [
 private = { ignore = true }
 # libFuzzer itself is under the permissive University of Illinois/NCSA licence. It is
 # linked only into the fuzz targets under `fuzz/`, never into a shipped binary.
+# `maktab-kit` is Hamza Labs' own shared code under MPL-2.0 too: the Shara2e7 engine uses it.
 # The Nosos and Wathaeq engine crates are Hamza Labs' own code under MPL-2.0, linked
 # only into their respective web workers. `imbl` and `imbl-sized-chunks` are Loro 1.21.1's
 # transitive persistent-collection crates under weak file-level MPL-2.0. The exceptions name
@@ -38,6 +39,7 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "rosoom-render" },
     { allow = ["MPL-2.0"], crate = "shara2e7-core" },
     { allow = ["MPL-2.0"], crate = "shara2e7-render" },
+    { allow = ["MPL-2.0"], crate = "maktab-kit" },
 ]
 
 [bans]
@@ -58,5 +60,7 @@ allow-git = [
     "https://github.com/Hamza-Labs-Core/Jadawel",
     "https://github.com/Hamza-Labs-Core/Rosoom",
     "https://github.com/Hamza-Labs-Core/Shara2e7",
+    # Pinned by commit for the arrow and word keys of the Nosos worker, and by tag in the
+    # manifest of the Shara2e7 engine.
     "https://github.com/Hamza-Labs-Core/Maktab-Kit",
 ]

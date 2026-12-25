@@ -84,14 +84,30 @@ function checkEditedContent(name: string, original: Buffer, bytes: Buffer) {
   } else if (name.endsWith(".pptx")) {
     const before = unzip(original);
     const after = unzip(bytes);
-    const text = (parts: Map<string, Buffer>, i: number) =>
-      [...parts.get("ppt/slides/slide" + i + ".xml")!.toString().matchAll(/<a:t>(.*?)<\/a:t>/g)].map(m => m[1]);
-    for (let i = 1; i <= 6; i++) {
-      const runs = text(before, i);
+    // The slides in the order they are shown. A slide of the opened file keeps the name
+    // of its part, so a new second slide is not slide2.xml.
+    const shown = (parts: Map<string, Buffer>) => {
+      const targets = new Map([...parts.get("ppt/_rels/presentation.xml.rels")!.toString()
+        .matchAll(/<Relationship\s[^>]*>/g)].map(([tag]) =>
+        [/\sId="([^"]+)"/.exec(tag)![1], /\sTarget="([^"]+)"/.exec(tag)![1]] as const));
+      return [...parts.get("ppt/presentation.xml")!.toString().matchAll(/<p:sldId\s[^>]*?r:id="([^"]+)"/g)]
+        .map(m => "ppt/" + targets.get(m[1])!.replace(/^\/ppt\//, ""));
+    };
+    const text = (parts: Map<string, Buffer>, part: string) =>
+      [...parts.get(part)!.toString().matchAll(/<a:t>(.*?)<\/a:t>/g)].map(m => m[1]);
+    const old = shown(before);
+    const now = shown(after);
+    assert.equal(old.length, 6);
+    assert.equal(now.length, 7, "not one slide more");
+    const [added] = now.splice(1, 1);
+    assert.deepEqual(now, old, "a slide of the file moved to another part or place");
+    old.forEach((part, i) => {
+      const runs = text(before, part);
       assert.ok(runs.length);
-      assert.deepEqual(text(after, i === 1 ? i : i + 1), runs, "lost editable text on slide " + i);
-    }
-    assert.ok(text(after, 2).length, "new slide missing");
+      assert.deepEqual(text(after, part), runs, "lost editable text on slide " + (i + 1));
+    });
+    assert.ok(!before.has(added), "the new slide took the part of another one");
+    assert.ok(text(after, added).length, "new slide missing");
   } else if (name.endsWith(".docx")) {
     const xml = documentXml(bytes);
     assert.match(xml, /Edited/);

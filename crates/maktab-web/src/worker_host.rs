@@ -194,6 +194,8 @@ pub struct EngineView {
     pub mode: Option<PixelMode>,
     pub pack_source: Option<PackSource>,
     pub substituted: bool,
+    /// Why the document is only read: it is signed, or its author restricted editing.
+    pub held: Option<PatchStatus>,
     /// The frame on screen left part of a page out. The shell says so.
     pub partial: bool,
     pub in_sync: bool,
@@ -225,6 +227,7 @@ impl Default for EngineView {
             mode: None,
             pack_source: None,
             substituted: false,
+            held: None,
             partial: false,
             in_sync: true,
             unsynced: false,
@@ -274,6 +277,7 @@ struct Inner {
     rtl: bool,
     pack_source: Option<PackSource>,
     substituted: bool,
+    held: Option<PatchStatus>,
     partial: bool,
     /// Vertical scroll of the view, in document pixels.
     scroll: i32,
@@ -355,8 +359,17 @@ fn canvas() -> Option<HtmlCanvasElement> {
     canvas_by_id(CANVAS_ID)
 }
 
+/// The outline does not show a paragraph that is gone.
+fn forget_outline(document: &web_sys::Document, node: &web_sys::Element) {
+    let id = node.id().replacen("engine-node-", "outline-", 1);
+    if let Some(row) = document.get_element_by_id(&id) {
+        row.remove();
+    }
+}
+
 /// Project a bounded patch as text nodes. Nothing from a worker is parsed as markup.
-fn project(patch: &Patch) {
+/// `whole` says that the patch describes the whole document: what it does not name is gone.
+fn project(patch: &Patch, whole: bool) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
@@ -377,6 +390,8 @@ fn project(patch: &Patch) {
             node.remove();
         }
     }
+    // The nodes come in the order of the document, and are read in it too.
+    let mut before: Option<web_sys::Element> = None;
     for node in &patch.upserts {
         let id = format!("engine-node-{}", node.id);
         let element = match document.get_element_by_id(&id) {
@@ -386,12 +401,37 @@ fn project(patch: &Patch) {
                     continue;
                 };
                 element.set_id(&id);
-                if mirror.append_child(&element).is_err() {
+                let next = before.as_ref().and_then(|el| el.next_sibling());
+                if mirror.insert_before(&element, next.as_ref()).is_err() {
                     continue;
                 }
                 element
             }
         };
+        if whole {
+            // What stands in between is not in the document any more, or comes later.
+            let mut next = match &before {
+                Some(before) => before.next_element_sibling(),
+                None => mirror.first_element_child(),
+            };
+            while let Some(old) = next.filter(|old| !old.is_same_node(Some(&element))) {
+                next = old.next_element_sibling();
+                if !old.id().starts_with("engine-node-") {
+                    continue;
+                }
+                if patch
+                    .upserts
+                    .iter()
+                    .any(|n| old.id() == format!("engine-node-{}", n.id))
+                {
+                    let _ = mirror.insert_before(&element, Some(&old));
+                    break;
+                }
+                forget_outline(&document, &old);
+                old.remove();
+            }
+        }
+        before = Some(element.clone());
         let _ = element.set_attribute("dir", if node.rtl { "rtl" } else { "ltr" });
         element.set_text_content(Some(&node.text));
         // Short paragraphs form the outline. Keep long body text in the accessible mirror.
@@ -435,6 +475,16 @@ fn project(patch: &Patch) {
             row.set_text_content(Some(&node.text));
         }
     }
+    // Neither is anything that is left after the last one.
+    while let Some(old) = before
+        .as_ref()
+        .filter(|_| whole)
+        .and_then(web_sys::Element::next_element_sibling)
+        .filter(|old| old.id().starts_with("engine-node-"))
+    {
+        forget_outline(&document, &old);
+        old.remove();
+    }
 }
 
 fn clear_surface() {
@@ -472,6 +522,7 @@ impl EngineHost {
             rtl: false,
             pack_source: None,
             substituted: false,
+            held: None,
             partial: false,
             scroll: 0,
             scene_view: None,
@@ -576,6 +627,7 @@ impl EngineHost {
                         mode: supervisor.caps().map(|caps| caps.pixel),
                         pack_source: inner.pack_source,
                         substituted: inner.substituted,
+                        held: inner.held,
                         partial: inner.partial,
                         in_sync,
                         unsynced,
@@ -676,6 +728,7 @@ impl EngineHost {
             inner.rtl = rtl;
             inner.pack_source = None;
             inner.substituted = false;
+            inner.held = None;
             inner.partial = false;
             inner.scroll = 0;
             inner.scene_view = None;
@@ -1279,6 +1332,7 @@ impl EngineHost {
             inner.base = Some(latest.clone());
             inner.shadow = Some(latest);
             inner.substituted = false;
+            inner.held = None;
             inner.partial = false;
             supervisor.start(source)
         };
@@ -1775,7 +1829,18 @@ impl EngineHost {
                     if patch.status == PatchStatus::Substituted {
                         self.0.borrow_mut().substituted = true;
                     }
-                    project(&patch);
+                    if matches!(patch.status, PatchStatus::Signed | PatchStatus::Restricted) {
+                        self.0.borrow_mut().held = Some(patch.status);
+                    }
+                    let whole = patch.status == PatchStatus::Complete
+                        && patch.focus.is_none()
+                        && self
+                            .0
+                            .borrow()
+                            .supervisor
+                            .as_ref()
+                            .is_some_and(|supervisor| supervisor.engine() == WebEngine::Nosos);
+                    project(&patch, whole);
                     self.emit_pdf(PdfHostEvent::Patch(patch));
                 }
                 HostAction::EditRejected(code) => {

@@ -238,14 +238,19 @@ mod wired {
         /// Carry out one step. True when the event was consumed.
         fn apply(&self, step: Step) -> bool {
             let host = self.host.get_value();
-            let mut refused = false;
+            let mut refused = 0;
             for intent in step.intents {
                 match intent {
                     Intent::Ask(ask) => {
                         let number = self.doc.read_value().asked();
                         self.ask(ask, number);
                     }
-                    Intent::Edit(command) => refused |= !host.edit(command),
+                    // What was typed after a refused edit does not fit without it.
+                    Intent::Edit(command) => {
+                        if refused > 0 || !host.edit(command) {
+                            refused += 1;
+                        }
+                    }
                 }
             }
             if step.render {
@@ -257,9 +262,9 @@ mod wired {
                 let count = self.notice.get_untracked().map_or(0, |(_, count)| count);
                 self.notice.set(Some((notice, count.wrapping_add(1))));
             }
-            if refused {
+            if refused > 0 {
                 // The edit never left the shell: the surface goes back to the engine's text.
-                let step = self.doc.write_value().rejected(WebErrorCode::Limit);
+                let step = self.doc.write_value().refused(refused, WebErrorCode::Limit);
                 self.apply(step);
             }
             self.composing.set(self.doc.read_value().is_composing());
@@ -549,10 +554,23 @@ mod wired {
             let (Some(unit), Some(canvas)) = (drag.unit, canvas()) else {
                 return;
             };
-            self.press(unit, Reach::Drag);
             let rect = canvas.get_bounding_client_rect();
             let y = f64::from(drag.at.1);
-            if (y < rect.top() || y > rect.bottom()) && !drag.timer {
+            let (above, below) = (rect.top() - y, y - rect.bottom());
+            let outside = above > 0.0 || below > 0.0;
+            let ended = self.doc.read_value().at_end();
+            if above > 0.0 || (below > 0.0 && !ended) {
+                // The text goes by at a speed of its own. It does not follow the caret:
+                // between two pages there is no line for the caret to go to.
+                let by = (above.max(below) as i32).clamp(16, 60);
+                let host = self.host.get_value();
+                host.scroll_to(host.scroll() + if above > 0.0 { -by } else { by });
+            }
+            self.press(unit, Reach::Drag);
+            if outside && !ended {
+                self.follow.set_value(false);
+            }
+            if outside && !drag.timer {
                 // The pointer may rest there while the text goes on.
                 self.drag.update_value(|drag| drag.timer = true);
                 let editor = *self;
@@ -657,6 +675,12 @@ mod wired {
                 return;
             }
             let select = self.selection();
+            {
+                // A deletion says whether something was selected, by whatever name it comes.
+                let mut doc = self.doc.write_value();
+                let nothing = select.0 == select.1 && !doc.is_wide();
+                doc.before_input(nothing);
+            }
             let handled = match kind.as_str() {
                 // The browser's own undo and redo are the document's.
                 "historyUndo" => {
@@ -689,11 +713,7 @@ mod wired {
 
         /// The selection of the input element changed, by the browser or from here.
         fn on_selection(&self) {
-            let known = {
-                let doc = self.doc.read_value();
-                doc.is_composing() || !doc.takes_text()
-            };
-            if known || self.value() != self.doc.read_value().held_text() {
+            if self.value() != self.doc.read_value().held_text() {
                 return;
             }
             let select = self.selection();
