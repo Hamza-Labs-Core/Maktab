@@ -28,7 +28,7 @@ import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -200,6 +200,10 @@ test("chromium Save matrix across editors in both languages", async t => {
   t.after(() => browser.close());
   await saveMatrix(browser, origin);
 });
+
+const SCENE = {
+  list: '#rosoomOutlineList [data-target-kind="node"] button', box: "#rosoomSelectionOverlay", at: "data-node-", app: "rosoom",
+} as const;
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
@@ -737,8 +741,120 @@ for (const engine of [chromium, firefox, webkit]) {
       box: "#rosoomSelectionOverlay",
       at: ["data-node-x", "data-node-y"],
       remove: "#rosoomDelete",
+      others: ["#rosoomConnectBtn"],
       tooMuch: first => first + "\n" + "w".repeat(4000),
     });
+    // Connect was pressed while nobody had chosen the item: no connector begins there.
+    const connect = async (i: number) => {
+      await page.locator(list).nth(i).click();
+      await page.waitForFunction(
+        ([sel, i]) => document.querySelectorAll(sel as string)[i as number]?.getAttribute("aria-pressed") === "true",
+        [list, i] as const);
+      await page.locator("#rosoomConnectBtn").click();
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
+    await connect(1);
+    assert.equal(await page.locator("#rosoomEditor").getAttribute("data-rosoom-edges"), "0");
+    await connect(2);
+    await page.locator('#rosoomEditor[data-rosoom-edges="1"]').waitFor();
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the frame of a shape moves, resizes and turns it while its text is typed, in both languages", async t => {
+    const { page, errors } = await openPorts(t);
+    await theFrameMovesTheShapeWhileTyping(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a shape dragged by its frame loses no letter: touch, input method, slow worker, one line", async t => {
+    const { page, errors } = await openPorts(t);
+    await page.locator("#rosoomAddText").click();
+    await page.locator(SCENE.list).nth(2).waitFor();
+    await theFrameLosesNoLetter(page, SCENE, 2);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a right-click on the frame of a text neither ends the typing nor moves the shape", async t => {
+    const { page, errors } = await openPorts(t);
+    await theFrameTakesOnlyTheMainButton(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a shape beside or on top of the selected one is reached through its frame: mouse, finger, turned", async t => {
+    const { page, errors } = await openPorts(t);
+    await theFrameGivesWayToOtherShapes(page, SCENE, "#rosoomAddRect");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a connector and the ports are reached through the frame of the selected shape", async t => {
+    const { page, errors } = await openPorts(t);
+    const box = "#rosoomSelectionOverlay";
+    await page.locator(box).waitFor();
+    const names = await page.locator(SCENE.list + " bdi").allTextContents();
+    const place = async () => [await num(page, box, "data-node-x"), await num(page, box, "data-node-y")];
+    const was = await place();
+    await page.locator("#engineCanvas").evaluate(el => el.scrollIntoView({ block: "center" }));
+    // Where the connector leaves the box, beside the handle in the middle of that side.
+    const at = (await page.locator(box).boundingBox())!;
+    const [x, y] = [at.x + at.width + 4, at.y + at.height / 2 + 9];
+    assert.ok(await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)!.hasAttribute("data-edge"), [x, y]));
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 40, y + 30, { steps: 4 });
+    await page.mouse.up();
+    const line = page.locator('#rosoomOutlineList [data-target-kind="edge"] button').first();
+    await page.waitForFunction(() => document.querySelector('#rosoomOutlineList [data-target-kind="edge"] button')?.getAttribute("aria-pressed") === "true");
+    // The next letter is for the connector, and nothing has moved.
+    await page.locator("#pdfViewport:focus").waitFor();
+    await page.keyboard.type("n");
+    await page.keyboard.press("Escape");
+    await line.getByText("n", { exact: true }).waitFor();
+    assert.deepEqual(await page.locator(SCENE.list + " bdi").allTextContents(), names);
+    // A finger that drags it does nothing. A tap on it opens its text.
+    const text = page.locator("#sceneText");
+    await text.waitFor({ state: "hidden" });
+    await finger(page, [x, y], 40);
+    assert.ok(await text.isHidden());
+    await finger(page, [x, y]);
+    await page.locator("#sceneText:focus").waitFor();
+    assert.equal(await text.inputValue(), "n");
+    await page.keyboard.press("Escape");
+    await page.locator(SCENE.list).first().click();
+    await page.locator(box).waitFor();
+    assert.deepEqual(await place(), was);
+    // Each port is on top of the frame.
+    for (const port of ["North", "South", "East", "West"]) {
+      const on = await page.locator("#rosoomPort" + port).evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.id;
+      });
+      assert.equal(on, "rosoomPort" + port);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the wheel over the frame of a shape scrolls and zooms the diagram", async t => {
+    const { page, errors } = await openPorts(t);
+    await theWheelWorksOverTheFrame(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a text box on a card is moved by its frame and the card stays: mouse, finger, typing, turned", async t => {
+    const { page, errors } = await openPorts(t);
+    await theFrameHoldsATextOnACard(page, SCENE, "#rosoomAddRect");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a refused text moves with its shape", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "full.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: nearlyFullDrawio(),
+    });
+    await page.locator(SCENE.list).nth(2).waitFor();
+    await aRefusedTextMovesWithItsShape(page, SCENE, "w".repeat(4000));
     assert.deepEqual(errors, []);
   });
 
