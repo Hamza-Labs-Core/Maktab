@@ -1663,6 +1663,51 @@ fn a_shown_slide_is_drawn_once_a_change_and_only_in_its_own_size() {
     shell.let_go();
     assert_eq!(shell.pictures, [(slide, false, 480)]);
     assert_eq!(shell.windows, 0);
+
+    // The page is larger or the screen denser: asked for once, in the pixels it covers, and
+    // every change after that has this size.
+    for edge in [1440, 2048, 960] {
+        fresh(&mut shell);
+        for _ in 0..3 {
+            let actions = shell.sup.slide_long_edge(edge);
+            shell.perform(actions);
+        }
+        assert_eq!(shell.pictures, [(slide, false, edge)]);
+        fresh(&mut shell);
+        shell.type_keys("d");
+        assert_eq!(shell.pictures, [(slide, false, edge)]);
+    }
+}
+
+/// The engine refuses a picture that is too much work. A slide full of large shapes is over
+/// that limit on a dense screen only, and was drawn before.
+#[test]
+fn a_very_full_slide_is_drawn_smaller_and_not_left_out() {
+    let (mut h, slide, _) = deck_with_text();
+    let size = |h: &mut Shara2e7Harness| {
+        let ask = SceneRequest::RenderSlide {
+            slide,
+            long_edge: 2048,
+            thumbnail: false,
+        };
+        let Reply::Frame(meta) = h.send(Request::Scene(ask), None).0 else {
+            panic!("expected a picture");
+        };
+        h.release(meta.lease);
+        (meta.w, meta.h)
+    };
+    assert_eq!(size(&mut h), (2048, 1152));
+    for n in 0..110 {
+        let add = SceneOp::AddSlideShape {
+            slide,
+            kind: SlideShapeKind::RoundRect,
+            bounds: SceneRect::new(0.0, 0.0, 960.0, 540.0).unwrap(),
+            text: String::new(),
+            rtl: false,
+        };
+        assert!(matches!(h.apply(100 + n, add), Reply::Applied { .. }));
+    }
+    assert_eq!(size(&mut h), (1280, 720));
 }
 
 #[test]

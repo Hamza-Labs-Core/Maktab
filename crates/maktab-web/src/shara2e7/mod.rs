@@ -2,6 +2,7 @@
 //! channel (`S01-06`).
 
 pub mod audience;
+pub mod picture;
 pub mod presenter;
 pub mod slides;
 

@@ -89,6 +89,15 @@ async function serve(t: TestContext) {
   return { state, origin: "http://127.0.0.1:" + address.port };
 }
 
+/** The size of the picture for a 16:9 slide on the editor's page: the pixels it covers. */
+function slideOnScreen(page: Page) {
+  return page.evaluate(() => {
+    const { clientWidth, clientHeight } = document.querySelector("#engineCanvas")!;
+    const edge = Math.min(2048, Math.max(320, Math.round(Math.max(clientWidth, clientHeight) * devicePixelRatio)));
+    return [edge, Math.round(edge * 9 / 16)];
+  });
+}
+
 async function openApp(browser: Browser, origin: string) {
   const context = await browser.newContext({
     locale: "en-US",
@@ -1147,7 +1156,71 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " the slide keeps its size and place after typing: Escape, Save, a click, another window, zoom", async t => {
     const { page, errors } = await openNotes(t, fittedPptx);
     await page.setViewportSize({ width: 1440, height: 900 });
-    await thePictureKeepsItsSize(page, SCENE, [0.75, 0.9], async () => [960, 540]);
+    await thePictureKeepsItsSize(page, SCENE, [0.75, 0.9], () => slideOnScreen(page));
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a slide is drawn in the pixels it covers: dense screens, the audience's screen, and back", async t => {
+    const { page, context, errors } = await openNotes(t, fittedPptx);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const dense = (on: Page, ratio: number) => on.evaluate(value => {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value });
+      window.dispatchEvent(new Event("resize"));
+    }, ratio);
+    const drawn = (on: Page, sel: string, [w, h]: number[]) => on.waitForFunction(([sel, w, h]) => {
+      const canvas = document.querySelector<HTMLCanvasElement>(sel as string);
+      return canvas?.width === w && canvas?.height === h;
+    }, [sel, w!, h!] as const);
+    // From a letter in the field to the slide drawn again.
+    await page.evaluate(() => {
+      const state = Object.assign(window as unknown as { __typed: number; __took: number[] }, { __typed: 0, __took: [] });
+      window.addEventListener("input", () => { state.__typed = performance.now(); }, true);
+      new MutationObserver(() => {
+        if (state.__typed) state.__took.push(Math.round(performance.now() - state.__typed));
+        state.__typed = 0;
+      }).observe(document.querySelector("#engineCanvas")!, { attributes: true, attributeFilter: ["width"] });
+    });
+    const sizes: number[] = [];
+    for (const ratio of [1, 1.5, 2, 3]) {
+      await dense(page, ratio);
+      const want = await slideOnScreen(page);
+      await drawn(page, "#engineCanvas", want);
+      sizes.push(want[0]!);
+      await openText(page);
+      await page.evaluate(() => { (window as unknown as { __took: number[] }).__took = []; });
+      for (let n = 1; n <= 8; n += 1) {
+        await page.keyboard.type("a");
+        await page.waitForFunction(n => (window as unknown as { __took: number[] }).__took.length >= n, n);
+      }
+      await page.keyboard.press("Escape");
+      const took = await page.evaluate(() => (window as unknown as { __took: number[] }).__took);
+      console.log(`${name}: slide of ${want.join(" by ")} (${(want[0]! * want[1]! * 4 / 1e6).toFixed(1)} MB a copy), ms from a letter to the slide: ${took.join(", ")}`);
+    }
+    assert.ok(sizes[0]! < sizes[1]! && sizes[1]! < sizes[2]!, sizes.join(", "));
+    assert.equal(sizes[3], 2048, "the most the worker draws");
+    await dense(page, 1);
+    const inEditor = await slideOnScreen(page);
+    await drawn(page, "#engineCanvas", inEditor);
+
+    const opened = context.waitForEvent("page");
+    await page.locator("#shara2e7PresentBtn").click();
+    const popup = await opened;
+    await popup.locator('#audienceView[data-audience-connected="true"]:not([data-audience-frames="0"])').waitFor();
+    // The audience's window is moved to a larger screen, then to a dense one.
+    await popup.setViewportSize({ width: 1600, height: 900 });
+    await drawn(popup, "#audienceCanvas", [1600, 900]);
+    await popup.setViewportSize({ width: 1600, height: 1200 });
+    await dense(popup, 1.25);
+    await drawn(popup, "#audienceCanvas", [2000, 1125]);
+    await dense(popup, 3);
+    await drawn(popup, "#audienceCanvas", [2048, 1152]);
+    // More pixels than the picture has: it fills the screen all the same.
+    const on = await popup.locator("#audienceCanvas").evaluate(el => [el.clientWidth, el.clientHeight, getComputedStyle(el).objectFit]);
+    assert.deepEqual(on, [1600, 1200, "contain"]);
+    await page.bringToFront();
+    await page.keyboard.press("Escape");
+    await page.locator("#shara2e7PresentBtn:focus").waitFor();
+    await drawn(page, "#engineCanvas", await slideOnScreen(page));
     assert.deepEqual(errors, []);
   });
 

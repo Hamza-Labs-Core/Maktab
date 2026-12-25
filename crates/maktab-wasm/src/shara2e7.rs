@@ -140,6 +140,21 @@ fn map_shara2e7_err(err: &impl core::fmt::Display) -> WebErrorCode {
     }
 }
 
+/// Draw at `edge`. The engine refuses a picture that is too much work, and the work grows with
+/// the size: a very full slide is then drawn smaller, as softer is better than not at all.
+fn draw_within_limit<T>(
+    edge: u32,
+    mut draw: impl FnMut(u32) -> Result<T, WebErrorCode>,
+) -> Result<T, WebErrorCode> {
+    let mut drawn = draw(edge);
+    for smaller in [1280, 960] {
+        if smaller < edge && matches!(drawn, Err(WebErrorCode::Limit)) {
+            drawn = draw(smaller);
+        }
+    }
+    drawn
+}
+
 fn text_is_rtl(text: &str) -> bool {
     text.chars()
         .find(|c| c.is_alphabetic())
@@ -1150,8 +1165,10 @@ impl Shara2e7Session {
                 if is_thumb && edge <= DEFAULT_THUMB_EDGE {
                     thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
                 } else {
-                    render_cancellable(&slide, edge, &move || cancel.load(Ordering::Relaxed))
-                        .map_err(|e| map_shara2e7_err(&e))
+                    draw_within_limit(edge, |edge| {
+                        render_cancellable(&slide, edge, &|| cancel.load(Ordering::Relaxed))
+                            .map_err(|e| map_shara2e7_err(&e))
+                    })
                 }
             }
             Shara2e7Doc::Editing { session, .. } => {
@@ -1171,8 +1188,10 @@ impl Shara2e7Session {
                 if is_thumb && edge <= DEFAULT_THUMB_EDGE {
                     thumbnail(&slide).map_err(|e| map_shara2e7_err(&e))
                 } else {
-                    render_cancellable(&slide, edge, &move || cancel.load(Ordering::Relaxed))
-                        .map_err(|e| map_shara2e7_err(&e))
+                    draw_within_limit(edge, |edge| {
+                        render_cancellable(&slide, edge, &|| cancel.load(Ordering::Relaxed))
+                            .map_err(|e| map_shara2e7_err(&e))
+                    })
                 }
             }
         }

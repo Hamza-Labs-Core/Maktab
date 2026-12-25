@@ -1984,6 +1984,17 @@ impl WorkerSupervisor {
         out
     }
 
+    /// The slide on screen is shown larger or smaller now: draw it for that size. Nothing
+    /// happens when it has that size, or when no slide is shown.
+    pub fn slide_long_edge(&mut self, long_edge: u32) -> Vec<HostAction> {
+        match self.shown_slide {
+            Some((slide, old)) if old != long_edge => {
+                self.scene_render_slide(slide, long_edge, false)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Render a single Shara2e7 slide or thumbnail within the shared frame-credit budget.
     pub fn scene_render_slide(
         &mut self,

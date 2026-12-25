@@ -168,6 +168,8 @@ pub enum SceneHostEvent {
     TextDrawn,
     /// The engine's fonts can be used for the text being typed.
     FontReady,
+    /// The page a slide is shown on may have another size now.
+    SlideRoom,
     SlideFrame {
         slide: u64,
         thumbnail: bool,
@@ -311,6 +313,7 @@ struct Inner {
     audience_port: Option<MessagePort>,
     canvas_observer: Option<CanvasObserver>,
     resize_scheduled: bool,
+    room_scheduled: bool,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -515,6 +518,7 @@ impl EngineHost {
             audience_port: None,
             canvas_observer: None,
             resize_scheduled: false,
+            room_scheduled: false,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -986,6 +990,29 @@ impl EngineHost {
             supervisor.scene_render_slide(slide, long_edge, thumbnail)
         });
         self.run(actions, None);
+    }
+
+    /// Draw the slide on screen again if it needs another size.
+    pub fn slide_long_edge(&self, long_edge: u32) {
+        let actions = self.with_supervisor(|supervisor| supervisor.slide_long_edge(long_edge));
+        self.run(actions, None);
+    }
+
+    /// Say once the size has settled a little that the page of a slide has another one.
+    fn schedule_slide_room(&self) {
+        if std::mem::replace(&mut self.0.borrow_mut().room_scheduled, true) {
+            return;
+        }
+        let weak = self.weak();
+        set_timeout(
+            move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.borrow_mut().room_scheduled = false;
+                    EngineHost(inner).emit_scene(SceneHostEvent::SlideRoom);
+                }
+            },
+            Duration::from_millis(150),
+        );
     }
 
     /// Track which slide IDs correspond to editor stage, presenter current, and presenter next.
@@ -1550,13 +1577,11 @@ impl EngineHost {
         let Some(viewport) = self.measure_viewport() else {
             return;
         };
-        let is_jadawel = self
-            .0
-            .borrow()
-            .supervisor
-            .as_ref()
-            .is_some_and(|sup| sup.engine() == WebEngine::Jadawel);
-        if is_jadawel {
+        let engine = self.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
+        if engine == Some(WebEngine::Shara2e7) {
+            self.schedule_slide_room();
+        }
+        if engine == Some(WebEngine::Jadawel) {
             // Sync Jadawel's CSS viewport geometry before requesting Paint so the worker
             // updates `active_viewport` and hit-testing geometry alongside the backing store.
             let (width_px, height_px) = canvas()
