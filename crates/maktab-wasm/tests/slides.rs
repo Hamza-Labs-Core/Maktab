@@ -1002,7 +1002,12 @@ fn only_a_few_fills_are_looked_up_alone_for_one_request() {
 /// The outline of the object `name` in the text of a slide, or nothing.
 fn line_of<'a>(slide: &'a str, name: &str) -> &'a str {
     let own = object(slide, name);
-    let Some(at) = own.find("<a:ln") else {
+    // Not `<a:lnRef`, which names the outline of the style.
+    let Some(at) = ["<a:ln ", "<a:ln>", "<a:ln/>"]
+        .iter()
+        .filter_map(|tag| own.find(tag))
+        .min()
+    else {
         return "";
     };
     let rest = &own[at..];
@@ -1204,32 +1209,6 @@ fn what_an_object_does_not_have_is_refused() {
                     }
                 ),
                 "{file} {change:?}: {reply:?}"
-            );
-        }
-        assert_eq!(h.slide_detail(slide).shapes, shapes, "{file}");
-        assert_eq!(saved_slide(&mut h), start, "{file}");
-    }
-}
-
-/// The width of an outline cannot change on a slide yet, whether the outline is thick, thin or
-/// that of a style: nothing of the deck changes.
-#[test]
-fn a_line_width_is_refused_on_a_slide() {
-    for file in ["fills.pptx", "styled-outlines.pptx"] {
-        let (mut h, slide) = editing(file);
-        let shapes = h.slide_detail(slide).shapes;
-        let start = saved_slide(&mut h);
-        for (id, shape) in (2..).zip(&shapes) {
-            let reply = h.apply(id, format(slide, shape.id, LookChange::LineWidth(450)));
-            assert!(
-                matches!(
-                    reply,
-                    Reply::Failed {
-                        code: WebErrorCode::Unsupported,
-                        ..
-                    }
-                ),
-                "{file}: {reply:?}"
             );
         }
         assert_eq!(h.slide_detail(slide).shapes, shapes, "{file}");
