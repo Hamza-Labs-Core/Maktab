@@ -1192,7 +1192,7 @@ fn typing_goes_on_while_the_engine_numbers_a_list_anew() {
             typed_in(node, &old, gone, "", TypeJoin::New)
         };
         let more =
-            |node, now: &str| typed_in(node, now, (now.len(), now.len()), "!", TypeJoin::Run);
+            |node, now: &str| typed_in(node, now, (now.len(), now.len()), "!", TypeJoin::Step);
         let (mut h, node, _) = labelled(&list, "");
         assert_eq!(h.inspect().pages[0].nodes[0].label, old);
         state_after(h.apply(1, SceneOp::Type(cut(node))));
@@ -1206,11 +1206,22 @@ fn typing_goes_on_while_the_engine_numbers_a_list_anew() {
         let items = format!("&lt;li&gt;{one}&lt;/li&gt;&lt;li&gt;{three}!&lt;/li&gt;");
         assert!(saved.contains(&items), "{saved}");
 
-        // The log can have both as one change.
-        let (mut joined, same, _) = labelled(&list, "");
+        // Replayed, it ends the same.
+        let (mut again, same, _) = labelled(&list, "");
         assert_eq!(same, node);
-        let both = cut(node).then(&more(node, &typed)).expect("one run");
-        assert_eq!(state_after(joined.apply(1, SceneOp::Type(both))), live);
+        state_after(again.apply(1, SceneOp::Type(cut(node))));
+        let replayed = state_after(again.apply(2, SceneOp::Type(more(node, &typed))));
+        assert_eq!(replayed, live);
+
+        // What is typed where the row was is one run with its deletion, and the log can
+        // have both as one change.
+        let there = typed_in(node, &typed, (row, row), "x", TypeJoin::Run);
+        let (mut each, ..) = labelled(&list, "");
+        state_after(each.apply(1, SceneOp::Type(cut(node))));
+        let last = state_after(each.apply(2, SceneOp::Type(there.clone())));
+        let both = cut(node).then(&there).expect("one run");
+        let (mut joined, ..) = labelled(&list, "");
+        assert_eq!(state_after(joined.apply(1, SceneOp::Type(both))), last);
 
         // One Undo brings the old label back. The typed text is not there any more.
         h.apply(3, SceneOp::Undo);
