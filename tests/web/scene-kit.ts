@@ -72,6 +72,7 @@ export async function handleNames(page: Page, overlay: string) {
 
 /** How much ink the text of the first four shapes has on the page the engine drew. */
 export async function inkOfFour(page: Page, list: string, box: string) {
+  await pictureIsDone(page);
   const ink: number[] = [];
   for (let i = 0; i < 4; i += 1) {
     await page.locator(list).nth(i).click();
@@ -79,7 +80,8 @@ export async function inkOfFour(page: Page, list: string, box: string) {
       ([sel, i]) => document.querySelectorAll(sel as string)[i as number]?.getAttribute("aria-pressed") === "true",
       [list, i] as const);
     await page.locator(box).waitFor();
-    await twoFrames(page);
+    // The page of a diagram can get another size with the selection, and is drawn again.
+    await pictureIsDone(page);
     ink.push(await page.evaluate(sel => {
       const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
       const [on, at] = [canvas.getBoundingClientRect(), document.querySelector(sel)!.getBoundingClientRect()];
@@ -95,6 +97,26 @@ export async function inkOfFour(page: Page, list: string, box: string) {
   }
   assert.ok(ink.every(sum => sum > 100), "every text is drawn: " + ink);
   return ink as [number, number, number, number];
+}
+
+/** The canvas has the finished picture of the open file: the same one five times in a row.
+ * What a file is called and what it has is known before its picture comes. The page empties the
+ * canvas when it opens a file and counts the pictures of each file from 0, so a picture that
+ * is there is never one of the file before. */
+async function pictureIsDone(page: Page) {
+  await page.evaluate(() => { (window as any).donePicture = { last: "", times: 0 }; });
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const seen = (window as any).donePicture as { last: string; times: number };
+    const now = `${canvas.width}x${canvas.height} ${canvas.toDataURL()}`;
+    seen.times = now === seen.last ? seen.times + 1 : 1;
+    seen.last = now;
+    if (seen.times < 5) return false;
+    if (!document.querySelector('#enginePanel[data-engine-status="ready"]:not([data-engine-frames="0"])')) return false;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    for (let p = 3; p < data.length; p += 4) if (data[p] === 255) return true;
+    return false;
+  }, null, { polling: 100 });
 }
 
 /** Four boxes hold the same words: Latin and Latin in bold, Arabic and Arabic in bold. The
