@@ -1,5 +1,7 @@
 # S05-02 · Binary WebSocket protocol, WAL compaction and offline journal
 
+> **Changed 2026-12-25 — [live documents](../../spec/04-live-documents-history-and-agents.md).** History is never dropped. Log rows may be pruned only after they are in a verified pack. See S09-01 and S09-02.
+
 ## Metadata
 
 | Field | Value |

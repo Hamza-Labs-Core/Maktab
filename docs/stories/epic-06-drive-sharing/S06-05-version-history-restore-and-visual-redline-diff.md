@@ -1,5 +1,7 @@
 # S06-05 — Version history, restore and visual redline comparison
 
+> **Changed 2026-12-25 — [live documents](../../spec/04-live-documents-history-and-agents.md).** A version is a position in the document's history, not four stored files, and restoring no longer starts a new epoch. See S09-02 and S09-03.
+
 > **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** Version history covers a document while it is shared. Restoring also updates the owner's local file, which keeps its own copy of the version it replaces.
 
 ## Metadata
