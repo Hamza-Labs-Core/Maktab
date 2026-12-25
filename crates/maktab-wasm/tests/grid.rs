@@ -1446,7 +1446,9 @@ fn formatting_rules_are_painted_and_kept() {
         };
         rig.release(frame.lease);
         pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[..3] == [color.r, color.g, color.b])
             .count()
     };
