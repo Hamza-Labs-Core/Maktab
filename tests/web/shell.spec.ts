@@ -251,7 +251,9 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
   // `live` only boxes the closure it is given.
   assert.match(app, /fn live<T>\(value: impl Fn\(\) -> T \+ Send \+ Sync \+ 'static\) -> Live<T> \{\s*Box::new\(value\)\s*\}/);
   assert.match(app, /if cmd == CommandId::SaveCopy \{\s*return untrack\(save_enabled\)/);
-  assert.match(app, /let trigger_save_copy = move \|\|[\s\S]*?match save_plan\.get_untracked\(\)/);
+  // `keep` only holds the closure it is given.
+  assert.match(app, /fn keep<F: 'static>\(closure: F\) -> &'static F \{\s*Box::leak\(Box::new\(closure\)\)\s*\}/);
+  assert.match(app, /let trigger_save_copy = keep\(move \|\|[\s\S]*?match save_plan\.get_untracked\(\)/);
   assert.doesNotMatch(app, /id="btnSaveDoc"/);
   assert.match(app, /if !enabled\(CommandId::SaveCopy\)/);
   assert.match(app, /prepare_recovery_copy\(\)/);
