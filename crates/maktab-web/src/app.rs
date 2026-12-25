@@ -1751,6 +1751,23 @@ pub fn AppShell() -> impl IntoView {
                     announce_error(why);
                 }
             }
+            SceneHostEvent::Losses { format, losses } => {
+                let known = shara2e7_state.with_untracked(|st| st.accepted_losses == losses);
+                if !known {
+                    let ask = text_now(strings, |s| &s.shara2e7_save_loses);
+                    let ask = ask.replace("{list}", &losses);
+                    let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
+                    if yes != Some(true) {
+                        leaves_texts_out.set_value(Vec::new());
+                        return;
+                    }
+                    shara2e7_state.update(|st| st.accepted_losses = losses);
+                }
+                if engine_host.get_value().export_when_idle(format).is_err() {
+                    leaves_texts_out.set_value(Vec::new());
+                    announce_save_failed();
+                }
+            }
             SceneHostEvent::Exported { format, bytes } => {
                 let raw_name = supervisor
                     .read_value()
@@ -1860,7 +1877,14 @@ pub fn AppShell() -> impl IntoView {
             }
         }
         leaves_texts_out.set_value(shara2e7_state.with_untracked(Shara2e7EditorState::stuck_texts));
-        if engine_host.get_value().export_when_idle(format).is_err() {
+        let host = engine_host.get_value();
+        let sent = if is_shara2e7_document.get_untracked() {
+            // What the file would lose is said before it is written.
+            host.losses_when_idle(format, locale.get_untracked() == Locale::Ar)
+        } else {
+            host.export_when_idle(format)
+        };
+        if sent.is_err() {
             leaves_texts_out.set_value(Vec::new());
             announce_save_failed();
         }
@@ -2599,6 +2623,9 @@ pub fn AppShell() -> impl IntoView {
             Notice::Conflict => |s| &s.ime_conflict,
             Notice::TooLong => |s| &s.rich_too_long,
             Notice::OverTable => |s| &s.rich_over_table,
+            Notice::Untaken => |s| &s.rich_untaken,
+            Notice::Uncopied => |s| &s.rich_uncopied,
+            Notice::Waiting => |s| &s.rich_waiting,
             _ => |s| &s.rich_rejected,
         });
     });
@@ -2823,6 +2850,8 @@ pub fn AppShell() -> impl IntoView {
                 .with_untracked(|g| sheet_formula.with_untracked(|f| g.has_unfinished_input(f))))
             || pdf_edit_pending.get_untracked()
             || is_composing.get_untracked()
+            // Letters can wait in the page before the engine hears of them.
+            || (view.rich && rich.loose.get_untracked())
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
     };
@@ -3764,11 +3793,16 @@ pub fn AppShell() -> impl IntoView {
             None => label,
         }
     };
-    // Register only while a local draft would be lost on navigation.
+    // Register only while a local draft would be lost on navigation, or text that is not in
+    // the document yet.
+    let unsaved = Memo::new(move |_| {
+        let waits = engine_view.with(|view| view.rich && view.drafts);
+        is_dirty.get() || rich.loose.get() || waits
+    });
     Effect::new(move |_| {
-        if is_dirty.get() {
+        if unsaved.get() {
             let handle = window_event_listener(ev::beforeunload, move |ev| {
-                if is_dirty.get_untracked() {
+                if unsaved.get_untracked() {
                     ev.prevent_default();
                 }
             });

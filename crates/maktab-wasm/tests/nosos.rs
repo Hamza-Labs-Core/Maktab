@@ -2083,7 +2083,11 @@ fn at(block: u32, byte: u32) -> TextPoint {
 
 impl Page {
     fn new(body: &str) -> Self {
-        let (mut adapter, fonts) = opened(&docx(body));
+        let (adapter, fonts) = opened(&docx(body));
+        Self::of(adapter, fonts)
+    }
+
+    fn of(mut adapter: NososAdapter, fonts: FontStore) -> Self {
         let start = Selection {
             anchor: at(0, 0),
             focus: at(0, 0),
@@ -2200,7 +2204,9 @@ const ARABIC_WORD: &str = "\u{643}\u{62A}\u{627}\u{628}";
 #[test]
 fn a_press_anywhere_finds_the_nearest_place_of_the_nearest_line_and_makes_nothing() {
     for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
-        let words = long(word);
+        // Four times as long as elsewhere: the Arabic word is so narrow that sixty of them
+        // are three lines at most, and the second line has to be a full one here.
+        let words = vec![word; 240].join(" ");
         let body = [
             paragraph(&words, rtl),
             paragraph("", rtl),
@@ -2268,6 +2274,77 @@ fn a_press_anywhere_finds_the_nearest_place_of_the_nearest_line_and_makes_nothin
         assert_eq!(page.selection().anchor.byte, 0);
         assert_eq!(page.at.caret.point.byte, end);
         assert!(page.at.rects.len() > 3, "{:?}", page.at.rects);
+    }
+}
+
+/// Where an edit does not do what the shell would expect, the engine says where the caret is
+/// afterwards, and marks the text beforehand.
+#[test]
+fn the_caret_is_told_after_enter_in_a_form_field_and_after_a_deletion_the_engine_does_its_way() {
+    let changed = |page: &mut Page, block, byte| {
+        page.at.cell = None;
+        let view = page.ask(CaretAsk::Changed(at(block, byte)));
+        (view.caret.point.block, view.caret.point.byte)
+    };
+    let has = |page: &Page, mark: u8| page.at.caret.runs.iter().any(|run| run.marks & mark != 0);
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let run = |text: &str| format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
+        let split = word.chars().next().unwrap().len_utf8() as u32;
+        // A field of several lines gets one more, a field of one line stays as it is.
+        for (kind, line) in [("<w:text w:multiLine=\"1\"/>", "\n"), ("<w:text/>", "")] {
+            let field = format!(
+                "<w:p>{}<w:sdt><w:sdtPr>{kind}</w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt></w:p>",
+                run("1 "),
+                run(word)
+            );
+            let mut page = Page::new(&[field, paragraph(word, rtl)].concat());
+            assert!(has(&page, marks::FIELD), "{kind}");
+            let offset = 2 + split;
+            page.apply(Command::Doc(DocEdit::Split { block: 0, offset }))
+                .unwrap();
+            let (head, tail) = word.split_at(split as usize);
+            assert_eq!(page.text(0), format!("1 {head}{line}{tail}"), "{kind}");
+            assert_eq!(page.adapter.block_count(), 2);
+            let there = offset + line.len() as u32;
+            assert_eq!(changed(&mut page, 1, 0), (0, there), "{kind}");
+        }
+    }
+    for sample in &SAMPLES {
+        for (name, guest, parts, _) in guests(sample) {
+            let (taken, stays) = match name {
+                // Text a review deleted already stays, and the caret goes before it.
+                "tracked changes" => (sample.gone, true),
+                "a footnote" => ("", false),
+                _ => continue,
+            };
+            let (adapter, fonts) = opened(&hosting(sample, &guest, &parts));
+            let whole = adapter.paragraph_text(0).unwrap();
+            let before = if stays {
+                find(&adapter, 0, taken).0
+            } else {
+                sample.before.len()
+            };
+            let after = find(&adapter, 0, sample.after).0;
+            assert!(before + 1 < after, "{name}: more than one letter");
+            let mut page = Page::of(adapter, fonts);
+            assert!(has(&page, marks::OBJECT), "{name}");
+            let last = whole[..after].chars().next_back().unwrap().len_utf8();
+            page.apply(Command::Doc(DocEdit::Erase {
+                block: 0,
+                start: (after - last) as u32,
+                end: after as u32,
+            }))
+            .unwrap();
+            let (at, text) = if stays {
+                (after - last, whole.clone())
+            } else {
+                (before, format!("{}{}", sample.before, sample.after))
+            };
+            assert_eq!(page.text(0), text, "{name}");
+            // Asked with the place the shell has: a letter back.
+            let told = changed(&mut page, 0, (after - last) as u32);
+            assert_eq!(told, (0, at as u32), "{name}");
+        }
     }
 }
 
@@ -3390,7 +3467,10 @@ fn the_caret_goes_to_what_is_taken_back_or_done_again() {
         let clean = page.adapter.fingerprint();
         for (edit, back, again) in cases {
             page.apply(edit.clone()).unwrap();
-            page.show(None, (5, 2), (5, 2));
+            // The caret goes elsewhere, to a paragraph that is there after every one of
+            // these edits. The last one is not: it has another number once two are joined
+            // or one is split, and to ask for a place that is gone is refused.
+            page.show(None, (0, 0), (0, 0));
             page.apply(undo.clone()).unwrap();
             assert_eq!(page.adapter.fingerprint(), clean);
             page.at.cell = None;

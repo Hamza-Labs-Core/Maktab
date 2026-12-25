@@ -1995,6 +1995,13 @@ html[dir="rtl"] .icon-dir {
 .scene-resize-handle[data-handle="ne"],
 .scene-resize-handle[data-handle="sw"] { cursor: nesw-resize; }
 
+/* While its text is typed, the handles stand beside the shape: on its edge they would
+   cover letters of a text that begins there. */
+.scene-selection-overlay[data-typing] .scene-resize-handle[data-handle*="n"] { top: -14px; }
+.scene-selection-overlay[data-typing] .scene-resize-handle[data-handle*="s"] { bottom: -14px; }
+.scene-selection-overlay[data-typing] .scene-resize-handle[data-handle*="w"] { left: -14px; }
+.scene-selection-overlay[data-typing] .scene-resize-handle[data-handle$="e"] { right: -14px; }
+
 .scene-selection-overlay[data-locked="true"] :is(button, .scene-edge) {
   display: none;
 }
@@ -2150,6 +2157,22 @@ html[dir="rtl"] .icon-dir {
   line-height: 1.6;
   color: var(--ink-secondary);
   min-height: 90px;
+}
+
+/* Most slides are there at once, and then nothing flickers. */
+.presenter-next-loading {
+  color: #c9ced6;
+  font-size: 13px;
+  animation: presenter-next-loading 1ms 250ms both;
+}
+
+.presenter-next-loading[hidden],
+.presenter-next-canvas[hidden] {
+  display: none;
+}
+
+@keyframes presenter-next-loading {
+  from { opacity: 0; }
 }
 
 .presenter-end-card {

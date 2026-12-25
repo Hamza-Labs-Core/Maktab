@@ -79,6 +79,53 @@ pub fn ceil_boundary(text: &str, at: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+/// Whether each letter of a script is a word of its own to the rules of Unicode, which know
+/// no words of languages that put no space between them.
+fn stands_alone(c: char) -> bool {
+    matches!(c, '\u{E00}'..='\u{EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}'
+        | '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{309F}' | '\u{3400}'..='\u{9FFF}'
+        | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// Whether a word goes on from the text before byte `at` to the one after it.
+fn word_goes_on(text: &str, at: usize) -> bool {
+    let letter = |c: char| c.is_alphabetic() && !stands_alone(c);
+    let of_word = |c: char| c == '_' || c.is_numeric() || letter(c);
+    // A mark inside a word or a number, as in "don't" and "1,5".
+    let inside = |a: Option<char>, mark: char, b: Option<char>| match (a, b) {
+        (Some(a), Some(b)) if letter(a) && letter(b) => "'\u{2018}\u{2019}.:\u{B7}".contains(mark),
+        (Some(a), Some(b)) if a.is_numeric() && b.is_numeric() => {
+            "'\u{2018}\u{2019}.,;\u{60C}\u{66B}\u{66C}".contains(mark)
+        }
+        _ => false,
+    };
+    let first = |cluster: &str| cluster.chars().next();
+    let mut back = text[..at].graphemes(true).rev().filter_map(first);
+    let mut on = text[at..].graphemes(true).filter_map(first);
+    match (back.next(), on.next()) {
+        (Some(a), Some(b)) if of_word(a) => of_word(b) || inside(Some(a), b, on.next()),
+        (Some(a), Some(b)) if of_word(b) => inside(back.next(), a, Some(b)),
+        _ => false,
+    }
+}
+
+/// The word byte `at` is inside of, not at an edge of, as the Unicode rules for words have
+/// it. Their tables are longer than all of this, and only the engine needs every case.
+pub fn word_around(text: &str, at: usize) -> Option<(usize, usize)> {
+    if !is_boundary(text, at) || !word_goes_on(text, at) {
+        return None;
+    }
+    let (mut start, mut end) = (at, at);
+    while start > 0 && word_goes_on(text, start) {
+        start = floor_boundary(text, start - 1);
+    }
+    while end < text.len() && word_goes_on(text, end) {
+        end = ceil_boundary(text, end + 1);
+    }
+    let word = text[start..end].chars().any(char::is_alphanumeric);
+    word.then_some((start, end))
+}
+
 /// Text from UTF-16 code units as the DOM hands them over. A lone surrogate is
 /// refused instead of being replaced, so nothing is silently changed.
 pub fn decode_utf16(units: &[u16]) -> Result<String, WebErrorCode> {

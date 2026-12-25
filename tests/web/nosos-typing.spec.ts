@@ -14,7 +14,7 @@ import { test, type TestContext } from "node:test";
 import { type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
 import {
   at, caretBox, documentXml, docx, drive, nodeIs, open, openFile, overlay, paragraph, paragraphs, picture, rev, revIs,
-  rich, save, select, selectEnd, selection, serve, setLang, slowWorker, still, table, twoPages,
+  rich, save, select, selectEnd, selection, serve, setLang, slowWorker, still, table, textOf, twoPages,
 } from "./nosos-kit.ts";
 
 const words = { en: "River", ar: "كتاب" };
@@ -134,6 +134,12 @@ for (const engine of [chromium, firefox, webkit]) {
       await overlay(page).focus();
       await at(page, 0, long(word));
       const first = await caretBox(page);
+      // From one line to the next. The height of the caret does not say it: a caret can be
+      // exactly as high as its line, and then a text one line further down is not below
+      // the end of the caret, but at it.
+      await key(page, "ArrowDown");
+      const line = (await caretBox(page)).y - first.y;
+      assert.ok(line > 8, `one line down: ${line}`);
       await key(page, "Control+End");
       await at(page, 1, word);
       const below = await caretBox(page);
@@ -148,10 +154,13 @@ for (const engine of [chromium, firefox, webkit]) {
       await at(page, 0, text);
       assert.deepEqual(await selection(page), [cut + typed.length, cut + typed.length]);
       const caret = await caretBox(page);
-      assert.ok(caret.y > first.y + first.height, "the caret went to the next line with the text");
+      assert.ok(caret.y >= first.y + line - 1,
+        `the caret went to the next line with the text: ${first.y}, then ${caret.y}, a line is ${line}`);
       await key(page, "Control+End");
       await at(page, 1, word);
-      assert.ok((await caretBox(page)).y > below.y + first.height, "the paragraph below moved down");
+      const moved = (await caretBox(page)).y;
+      assert.ok(moved >= below.y + line - 1,
+        `the paragraph below moved down: ${below.y}, then ${moved}, a line is ${line}`);
       assert.deepEqual(await paragraphs(page), [text, word]);
     });
 
@@ -201,14 +210,20 @@ for (const engine of [chromium, firefox, webkit]) {
     test(`${name} ${lang} everything acts on a selection over several paragraphs`, async t => {
       const texts = [`${word} 1 ${word}`, `${word} 2 ${word}`, `${word} 3 ${word}`, `${word} 4`];
       const { page, canvas } = await start(t, engine, texts.map(text => paragraph(text, rtl)).join(""), lang);
-      const lines: number[] = [];
+      const measure = async () => {
+        const found: number[] = [];
+        await key(page, "Control+Home");
+        for (let index = 0; index < 4; index++) {
+          await at(page, index, texts[index]);
+          const box = await caretBox(page);
+          found.push(box.y + box.height / 2);
+          await key(page, "ArrowDown");
+        }
+        return found;
+      };
       await overlay(page).focus();
       await at(page, 0, texts[0]);
-      for (let index = 0; index < 4; index++) {
-        const box = await caretBox(page);
-        lines.push(box.y + box.height / 2);
-        await key(page, "ArrowDown");
-      }
+      let lines = await measure();
       const margins = [canvas.x + 20, canvas.x + canvas.width - 20];
       const [startSide, endSide] = rtl ? margins.reverse() : margins;
       const marks = () => page.locator("#docSelection").getAttribute("d");
@@ -241,6 +256,10 @@ for (const engine of [chromium, firefox, webkit]) {
       await still(page);
       assert.deepEqual(await paragraphs(page), texts);
 
+      // Without its formatting a paragraph has the spacing of a new document. This file says
+      // none, so its lines were closer together before: they are somewhere else now.
+      lines = await measure();
+
       // Copied and pasted at the end: as many paragraphs.
       await press(page, startSide, lines[1]);
       await page.keyboard.down("Shift");
@@ -260,8 +279,10 @@ for (const engine of [chromium, firefox, webkit]) {
       count = await rev(page);
       await page.keyboard.press("Control+c");
       const two = `${texts[1]}\n${texts[2]}`;
+      t.diagnostic(`${name} ${lang} copied: ${(await clipboard()).join("; ")}`);
       await press(page, endSide, lines[3]);
-      assert.deepEqual([await block(page), ...await selection(page)], [3, texts[3].length, texts[3].length]);
+      assert.deepEqual([await block(page), ...await selection(page)], [3, texts[3].length, texts[3].length],
+        (await clipboard()).join("; "));
       await page.keyboard.press("Control+v");
       await page.waitForFunction(() => (window as unknown as { seen: string[] }).seen.length > 1);
       // Some systems end lines their own way.
@@ -269,7 +290,8 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(seen[1], `paste true ${JSON.stringify(two)}`, seen.join("; "));
       await revIs(page, ++count);
       await still(page);
-      assert.deepEqual(await paragraphs(page), [texts[0], texts[1], texts[2], texts[3] + texts[1], texts[2]]);
+      assert.deepEqual(await paragraphs(page),
+        [texts[0], texts[1], texts[2], texts[3] + texts[1], texts[2]], seen.join("; "));
       await key(page, "Control+z");
       await still(page);
       assert.deepEqual(await paragraphs(page), texts);
@@ -361,7 +383,7 @@ for (const engine of [chromium, firefox, webkit]) {
       const xml = documentXml((await save(page)).bytes);
       assert.equal((xml.match(/<w:tr[ >]/g) ?? []).length, 3);
       for (const text of [`${word} Sheds!`, "new", "C1", "D1", "After"]) {
-        assert.ok(xml.replace(/<[^>]+>/g, "").includes(text), text);
+        assert.ok(textOf(xml).includes(text), text);
       }
       // Paragraphs of cells are read too, each in its place, the new row before what
       // follows the table. Tab goes to the start of a cell, so the "b" is before "B1".
@@ -532,8 +554,138 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.deepEqual(await paragraphs(page), [...lines, word]);
       await at(page, last, lines[last]);
       assert.deepEqual(await selection(page), [lines[last].length, lines[last].length]);
-      const saved = documentXml((await save(page)).bytes).replace(/<[^>]+>/g, "");
+      const saved = textOf(documentXml((await save(page)).bytes));
       assert.ok(saved.includes(lines.join("")), saved);
+    });
+
+    test(`${name} ${lang} a press in the middle of a word being composed keeps the word`, async t => {
+      const { page } = await start(t, engine, paragraph(word, rtl) + paragraph(other[lang], rtl), lang);
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(String(error)));
+      await overlay(page).focus();
+      await at(page, 0, word);
+      await key(page, "ArrowDown");
+      await at(page, 1, other[lang]);
+      const box = await caretBox(page);
+      await key(page, "ArrowUp");
+      await key(page, "End");
+      await at(page, 0, word);
+      await drive(page, [{ kind: "start" }, { kind: "input", value: word + other[lang], composing: true }]);
+      // With the mouse itself: only that takes the focus away in the middle of the press.
+      await page.mouse.click(box.x, box.y + box.height / 2);
+      await nodeIs(page, 0, word + other[lang]);
+      await at(page, 1, other[lang]);
+      await page.keyboard.type("1");
+      await still(page);
+      assert.deepEqual(await paragraphs(page), [word + other[lang], "1" + other[lang]]);
+      assert.deepEqual(errors, []);
+    });
+
+    test(`${name} ${lang} cut, copy and paste wait for their turn behind a slow engine`, async t => {
+      const texts = [`${word} 1`, `${word} 2`, `${word} 3`];
+      const { page } = await start(t, engine, texts.map(text => paragraph(text, rtl)).join(""), lang);
+      await overlay(page).focus();
+      await at(page, 0, texts[0]);
+      await key(page, "ArrowDown");
+      await at(page, 1, texts[1]);
+      await key(page, "ArrowDown");
+      await key(page, "End");
+      await at(page, 2, texts[2]);
+      const last = await caretBox(page);
+      const told = () => page.locator("#enginePanel").evaluate(el => (el.closest("main") ?? document.body).innerText);
+      const finish = async () => {
+        await slowWorker(page, 0);
+        await still(page);
+        return paragraphs(page);
+      };
+
+      // Everything is selected and cut before the engine has said what is selected.
+      await key(page, "Control+Home");
+      await slowWorker(page, 40);
+      await page.keyboard.press("Control+Shift+End");
+      await page.keyboard.press("Control+x");
+      await page.keyboard.type("new ");
+      await page.keyboard.press("Control+v");
+      assert.deepEqual(await finish(), [`new ${texts[0]}`, texts[1], texts[2]], await told());
+      // What was cut is on the clipboard too, for other programs.
+      await page.keyboard.press("Control+v");
+      await nodeIs(page, 2, texts[2] + texts[0]);
+      await still(page);
+      assert.deepEqual(await paragraphs(page), [`new ${texts[0]}`, texts[1], texts[2] + texts[0], texts[1], texts[2]]);
+      for (let step = 0; step < 4; step++) await key(page, "Control+z");
+      await still(page);
+      while ((await paragraphs(page))[0] !== texts[0]) {
+        await key(page, "Control+z");
+        await still(page);
+      }
+      assert.deepEqual(await paragraphs(page), texts);
+
+      // Copied, and the caret put elsewhere at once: the copy is of what was selected.
+      await key(page, "Control+Home");
+      await slowWorker(page, 40);
+      await page.keyboard.press("Shift+ArrowDown");
+      await page.keyboard.press("Shift+End");
+      await page.keyboard.press("Control+c");
+      await page.mouse.click(last.x, last.y + last.height / 2);
+      await page.keyboard.press("Control+v");
+      assert.deepEqual(await finish(), [texts[0], texts[1], texts[2] + texts[0], texts[1]], await told());
+    });
+
+    test(`${name} ${lang} a cut the clipboard refuses deletes nothing, whatever is pressed next`, async t => {
+      const texts = [`${word} 1`, `${word} 2`];
+      const { page } = await start(t, engine, texts.map(text => paragraph(text, rtl)).join(""), lang);
+      await page.evaluate(() => {
+        const refuse = () => Promise.reject(new DOMException("refused", "NotAllowedError"));
+        for (const name of ["write", "writeText"]) {
+          Object.defineProperty(navigator.clipboard, name, { value: refuse, configurable: true });
+        }
+      });
+      await overlay(page).focus();
+      await at(page, 0, texts[0]);
+      for (const [then, result] of [
+        [() => page.keyboard.type("new"), [texts[0], texts[1] + "new"]],
+        [() => page.keyboard.press("Control+v"), texts],
+      ] as const) {
+        await key(page, "Control+Home");
+        await slowWorker(page, 40);
+        await page.keyboard.press("Control+Shift+End");
+        await page.keyboard.press("Control+x");
+        await then();
+        await slowWorker(page, 0);
+        await still(page);
+        assert.deepEqual(await paragraphs(page), result);
+        while ((await paragraphs(page))[1] !== texts[1]) {
+          await key(page, "Control+z");
+          await still(page);
+        }
+      }
+    });
+
+    test(`${name} ${lang} leaving asks first while letters still wait`, async t => {
+      const { page } = await start(t, engine, paragraph("", rtl), lang);
+      const leaves = () => page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+      await overlay(page).focus();
+      await at(page, 0, "");
+      assert.equal(await leaves(), true, "nothing was typed yet");
+      // More than the engine is given at once: the last letters are only in the page.
+      await slowWorker(page, 250);
+      const typed = other[lang].repeat(12);
+      await page.keyboard.type(typed);
+      assert.equal(await rev(page) < typed.length, true, "the engine is behind");
+      assert.equal(await leaves(), false, "the browser asks before it closes the page");
+      const asks = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
+      await page.locator("#btnCloseDoc").click();
+      await asks.waitFor();
+      await page.locator("#btnStay").click();
+      await asks.waitFor({ state: "detached" });
+      await openFile(page, "other.docx", docx(paragraph("Other")));
+      await asks.waitFor();
+      await page.locator("#btnStay").click();
+      await asks.waitFor({ state: "detached" });
+      await slowWorker(page, 0);
+      await nodeIs(page, 0, typed);
+      await still(page);
+      assert.deepEqual(await paragraphs(page), [typed]);
     });
 
     test(`${name} ${lang} keys go by lines, words, pages and to the ends`, async t => {
@@ -617,7 +769,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     assert.equal(await download.failure(), null);
     const saved = documentXml(readFileSync(await download.path()));
-    assert.ok(saved.replace(/<[^>]+>/g, "").includes("The very end"));
+    assert.ok(textOf(saved).includes("The very end"));
   });
 
   test(`${name} a selection that is dragged past the edge scrolls the page`, async t => {
@@ -675,7 +827,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await nodeIs(page, 0, "Spoken words!");
   });
 
-  test(`${name} how long a letter takes to be on the page`, async t => {
+  test(`${name} how long a letter takes to be drawn`, async t => {
     const page100 = Array.from({ length: 3000 }, (_, index) => paragraph(`Line ${index} of a long document`)).join("");
     for (const [kind, body] of [["two pages", twoPages()], ["about a hundred pages", docx(page100)]] as const) {
       const { page } = await start(t, engine, body);
@@ -686,9 +838,17 @@ for (const engine of [chromium, firefox, webkit]) {
         const panel = document.querySelector("#enginePanel")!;
         const state = { down: 0, times: [] as number[] };
         (window as unknown as { latency: typeof state }).latency = state;
-        document.addEventListener("keydown", () => { state.down = performance.now(); }, true);
+        // The number of pages drawn so far. It is written again whenever anything about the
+        // engine changes, also when the letter is only sent: only a higher one is a page.
+        const drawn = () => Number(panel.getAttribute("data-engine-frames"));
+        let before = drawn();
+        document.addEventListener("keydown", () => {
+          state.down = performance.now();
+          before = drawn();
+        }, true);
         new MutationObserver(() => {
-          if (state.down) state.times.push(performance.now() - state.down);
+          if (!state.down || drawn() <= before) return;
+          state.times.push(performance.now() - state.down);
           state.down = 0;
         }).observe(panel, { attributes: true, attributeFilter: ["data-engine-frames"] });
       });
@@ -702,6 +862,9 @@ for (const engine of [chromium, firefox, webkit]) {
         (window as unknown as { latency: { times: number[] } }).latency.times.slice().sort((a, b) => a - b));
       t.diagnostic(`${name}, ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms`);
       console.log(`latency ${name} ${kind}: median ${times[10].toFixed(0)} ms, slowest ${times[19].toFixed(0)} ms`);
+      // What is felt as late. The two slowest letters may have met a busy computer.
+      assert.ok(times[10] <= 100, `${kind}, half of the letters: ${times.map(Math.round).join(", ")}`);
+      assert.ok(times[17] <= 250, `${kind}, all but two letters: ${times.map(Math.round).join(", ")}`);
     }
   });
 

@@ -10,8 +10,8 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
-    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TypeJoin,
-    TypedText,
+    ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TextStand,
+    TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -778,7 +778,7 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
     for (target, picture) in [(node, &bare), (edge, &whole)] {
         let style = edit(&mut h, Some(target)).expect("a style");
         assert_eq!(style.target, target);
-        assert!(style.middle && style.size() > 0.0);
+        assert!(style.stand == TextStand::Middle && style.size() > 0.0);
         assert!(paint(&mut h) == *picture, "{target:?}");
     }
     assert_eq!(edit(&mut h, None), None);

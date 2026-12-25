@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CANONICAL_HOST, type AssetEntry, type PackEntry, type ReleaseManifest } from "../src/index.ts";
-import { buildBasePack } from "./build-pack.ts";
+import { buildBasePack, buildWeightsPack } from "./build-pack.ts";
 
 const web = fileURLToPath(new URL("../../../crates/maktab-web/", import.meta.url));
 const output = fileURLToPath(new URL("../public/", import.meta.url));
@@ -161,11 +161,13 @@ await init({ module_or_path: "${binary}" });
       if (entry.includes("WASM_DIGEST")) throw Error("Unpinned worker WASM digest: " + engine);
       workers[engine] = emitLazy("worker-" + engine, "js", jsType, entry);
     }
-    const base = buildBasePack(engines.fonts);
-    const path = emitLazy("pack-base", "bin", "application/octet-stream", base.compressed);
-    if (!path.includes(base.descriptor.brSha256.slice(0, 12))) throw Error("Pack path must carry its digest");
-    emitLazy("pack-base-licenses", "txt", "text/plain; charset=utf-8", base.licenses);
-    packs.push({ ...base.descriptor, path });
+    for (const pack of [buildBasePack(engines.fonts), buildWeightsPack(engines.fonts)]) {
+      const { id, brSha256 } = pack.descriptor;
+      const path = emitLazy("pack-" + id, "bin", "application/octet-stream", pack.compressed);
+      if (!path.includes(brSha256.slice(0, 12))) throw Error("Pack path must carry its digest");
+      emitLazy(`pack-${id}-licenses`, "txt", "text/plain; charset=utf-8", pack.licenses);
+      packs.push({ ...pack.descriptor, path });
+    }
   }
   const html = readFileSync(join(web, "index.html"), "utf8");
   const release = html.match(/name="maktab-release" content="([^"]+)"/)?.[1];

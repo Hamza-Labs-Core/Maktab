@@ -1205,7 +1205,7 @@ fn common_marks(stretches: &[(&Paragraph, Range<usize>, Joint)]) -> u8 {
             }
         }
     }
-    common.unwrap_or(0)
+    common.unwrap_or(0) & !(marks::OBJECT | marks::FIELD)
 }
 
 impl NososAdapter {

@@ -179,6 +179,12 @@ pub fn notice_text(notice: Notice, strings: &LocaleStrings, locale: Locale) -> O
             &format_localized_count(locale, usize::from(level) + 1),
         ),
         Notice::List(None) => strings.rich_list_left.clone(),
-        Notice::Conflict | Notice::TooLong | Notice::Rejected | Notice::OverTable => return None,
+        Notice::Conflict
+        | Notice::TooLong
+        | Notice::Rejected
+        | Notice::OverTable
+        | Notice::Untaken
+        | Notice::Uncopied
+        | Notice::Waiting => return None,
     })
 }

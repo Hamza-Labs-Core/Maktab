@@ -138,8 +138,11 @@ pub enum CaretAsk {
     },
     /// The selected text, for the clipboard.
     Copy(Selection),
-    /// Where the edit is that was just taken back or done again. The point is where the
-    /// caret was: it stays there when that is where the look of the text changed.
+    /// Where the edit is that was just taken back or done again, or that was just made
+    /// beside a [`marks::OBJECT`](super::frame::marks::OBJECT) or a
+    /// [`marks::FIELD`](super::frame::marks::FIELD), where only the engine knows what
+    /// became of it. The point is where the caret was: it stays there when that is where
+    /// the look of the text changed.
     Changed(TextPoint),
 }
 

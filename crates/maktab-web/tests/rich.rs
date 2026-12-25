@@ -341,6 +341,7 @@ fn enter_splits_at_the_caret_and_backspace_at_the_start_joins() {
         doc.surface().unwrap().read_only,
         "typing waits for the joined text"
     );
+    // As dictation may do it all the same. It is not lost, and takes its turn.
     assert!(doc.input("x tail", (1, 1)).intents.is_empty());
     let step = doc.advanced(true);
     let asked = locates(&step);
@@ -351,10 +352,11 @@ fn enter_splits_at_the_caret_and_backspace_at_the_start_joins() {
     assert_eq!(locates(&step), [point(1, 6)]);
     let step = located(&mut doc, caret(1, 6, "Second tail"));
     assert!(step.render);
+    assert_eq!(edits(&step), [text(1, 6, 6, "x")]);
     let surface = doc.surface().unwrap();
     assert_eq!(
         (surface.block, surface.select, surface.read_only),
-        (1, (6, 6), false)
+        (1, (7, 7), false)
     );
 
     // The first paragraph has nothing before it.
@@ -616,7 +618,7 @@ fn everything_acts_on_a_selection_over_several_paragraphs_as_one_step() {
     // A whole table is not typed over: that is said, and the text is read again.
     let mut doc = across();
     doc.text("x", (0, 3));
-    let step = doc.rejected(WebErrorCode::Unsupported);
+    let step = doc.rejected(WebErrorCode::Unsupported, &[span((1, 4), (3, 3), "x")]);
     assert_eq!(step.notice, Some(Notice::OverTable));
     assert_eq!(asks(&step).len(), 1);
 }
@@ -888,23 +890,27 @@ fn undo_and_redo_read_the_paragraph_again_and_a_refusal_restores_it() {
     assert!(step.handled && step.render);
     assert_eq!(edits(&step), [Command::Doc(DocEdit::Undo)]);
     assert!(doc.surface().unwrap().read_only);
-    // Typed while the document is unknown: not sent, and the surface is restored.
+    // Typed while the document is unknown: not sent yet, and the surface is restored.
     let step = doc.input("abcX", (4, 4));
     assert!(step.intents.is_empty() && step.render);
+    assert_eq!(doc.surface().unwrap().text, "abc");
     // The caret goes to the edit that was taken back, which only the engine knows.
     let step = doc.advanced(true);
     assert_eq!(asks(&step), [CaretAsk::Changed(point(1, 3))]);
-    located(&mut doc, caret(1, 2, "ab"));
+    let step = located(&mut doc, caret(1, 2, "ab"));
+    assert_eq!(edits(&step), [text(1, 2, 2, "X")]);
     let surface = doc.surface().unwrap();
     assert_eq!(
         (surface.text.as_str(), surface.select, surface.read_only),
-        ("ab", (2, 2), false)
+        ("abX", (3, 3), false)
     );
+    settle(&mut doc, "abX");
+    let mut doc = placed(2, 1, 2, "ab");
 
     let step = doc.key(Key::Redo, (2, 2));
     assert_eq!(edits(&step), [Command::Doc(DocEdit::Redo)]);
     // Nothing to redo: the engine refuses, nothing is announced, the text is read again.
-    let step = doc.rejected(WebErrorCode::Conflict);
+    let step = doc.rejected(WebErrorCode::Conflict, &[Command::Doc(DocEdit::Redo)]);
     assert_eq!(step.notice, None);
     assert_eq!(locates(&step), [point(1, 2)]);
     located(&mut doc, caret(1, 2, "ab"));
@@ -923,8 +929,8 @@ fn undo_and_redo_read_the_paragraph_again_and_a_refusal_restores_it() {
 
     // A refused edit is announced, and what the surface assumed is thrown away.
     let mut doc = placed(2, 0, 3, "abc");
-    doc.input("abcd", (4, 4));
-    let step = doc.rejected(WebErrorCode::Limit);
+    let lost = edits(&doc.input("abcd", (4, 4)));
+    let step = doc.rejected(WebErrorCode::Limit, &lost);
     assert_eq!(step.notice, Some(Notice::Rejected));
     assert_eq!(locates(&step), [typed_at(0, 3)]);
     located(&mut doc, caret(0, 3, "abc"));
@@ -1950,9 +1956,11 @@ fn an_edit_that_is_refused_behind_others_does_not_take_the_caret_back() {
     let mut doc = placed(2, 1, 0, "");
     doc.input("a", (1, 1));
     doc.input("ab", (2, 2));
-    doc.input("abc", (3, 3));
-    let step = doc.refused(1, WebErrorCode::Limit);
-    assert_eq!(step.notice, Some(Notice::Rejected));
+    let lost = edits(&doc.input("abc", (3, 3)));
+    let step = doc.refused(&lost, WebErrorCode::Limit);
+    // The letter is not thrown away either: it is kept beside the document.
+    assert_eq!(step.notice, Some(Notice::Untaken));
+    assert_eq!(doc.draft(), Some("c"));
     assert!(step.intents.is_empty() && doc.is_busy());
     assert!(asks(&doc.advanced(false)).is_empty());
     let step = doc.advanced(true);
@@ -2064,4 +2072,457 @@ fn an_edit_of_a_selection_says_what_was_selected() {
     answer.anchor = point(1, 4);
     doc.viewed(doc.asked(), answer);
     assert_eq!(doc.surface().unwrap().select, (4, 7));
+
+    // Refused, what was typed over a selection is kept beside the document like any other.
+    let mut doc = picked();
+    let mut lost = sent(&doc.input("one x", (5, 5)));
+    lost.extend(sent(&doc.input("one xy", (6, 6))));
+    assert!(matches!(lost[..], [Command::Over(..), _]));
+    let step = doc.rejected(WebErrorCode::Limit, &lost);
+    assert_eq!(step.notice, Some(Notice::Untaken));
+    assert_eq!(doc.draft(), Some("xy"));
+}
+
+/// Phones compose nearly every word, and some browsers every letter that is not on the
+/// keyboard. Such text takes its turn behind keys that still wait, as any other does.
+#[test]
+fn a_composed_word_does_not_overtake_the_keys_before_it() {
+    // An arrow on its way.
+    let mut doc = placed(3, 1, 3, "abc");
+    doc.go(Motion::Left, false, (3, 3));
+    doc.composition_start();
+    let step = doc.composition_end("abc\u{E9}", (4, 4));
+    assert!(step.intents.is_empty(), "{step:?}");
+    let step = located(&mut doc, caret(1, 2, "abc"));
+    assert_eq!(edits(&step), [text(1, 2, 2, "\u{E9}")]);
+    assert_eq!(doc.surface().unwrap().text, "ab\u{E9}c");
+
+    // An arrow that waits for the letters before it.
+    let mut doc = placed(3, 1, 0, "");
+    for (value, at) in [("a", 1), ("ab", 2), ("abc", 3)] {
+        assert_eq!(edits(&doc.input(value, (at, at))).len(), 1);
+    }
+    assert!(doc.go(Motion::Left, false, (3, 3)).intents.is_empty());
+    doc.composition_start();
+    assert!(doc.composition_end("abc\u{E9}", (4, 4)).intents.is_empty());
+    for _ in 0..2 {
+        assert!(edits(&doc.advanced(false)).is_empty());
+    }
+    assert!(matches!(
+        asks(&doc.advanced(true))[..],
+        [CaretAsk::Move {
+            motion: Motion::Left,
+            ..
+        }]
+    ));
+    let step = located(&mut doc, caret(1, 2, "abc"));
+    assert_eq!(edits(&step), [text(1, 2, 2, "\u{E9}")]);
+
+    // Letters that wait because the engine has as many as it takes.
+    let mut doc = placed(3, 1, 0, "");
+    let mut value = String::new();
+    for at in 1..=MAX_AHEAD {
+        value.push('a');
+        assert_eq!(edits(&doc.input(&value, (at, at))).len(), 1);
+    }
+    assert!(doc.text("b", (MAX_AHEAD, MAX_AHEAD)).intents.is_empty());
+    doc.composition_start();
+    let end = MAX_AHEAD + 1;
+    let step = doc.composition_end(&format!("{value}\u{E9}"), (end, end));
+    assert!(step.intents.is_empty());
+    doc.advanced(false);
+    doc.advanced(false);
+    assert_eq!(doc.surface().unwrap().text, format!("{value}b\u{E9}"));
+}
+
+/// A dictionary or a phone puts a word in place of one that stands there. Behind keys that
+/// wait it still replaces that word, and is not put in beside it.
+#[test]
+fn a_corrected_word_replaces_the_old_one_also_when_it_had_to_wait() {
+    let waiting = |composed: bool| {
+        let mut doc = placed(3, 1, 3, "teh");
+        doc.go(Motion::Right, false, (3, 3));
+        let step = if composed {
+            doc.composition_start();
+            doc.composition_end("the", (3, 3))
+        } else {
+            doc.input("the", (3, 3))
+        };
+        assert!(step.intents.is_empty() && step.render);
+        doc
+    };
+    for composed in [false, true] {
+        let mut doc = waiting(composed);
+        let step = located(&mut doc, caret(1, 3, "teh"));
+        assert_eq!(edits(&step), [text(1, 1, 3, "he")]);
+        let surface = doc.surface().unwrap();
+        assert_eq!((surface.text.as_str(), surface.select), ("the", (3, 3)));
+        // The caret went elsewhere: nothing is put in there. What was composed is kept.
+        let mut doc = waiting(composed);
+        let step = located(&mut doc, caret(2, 1, "below"));
+        assert!(edits(&step).is_empty());
+        assert_eq!(doc.surface().unwrap().text, "below");
+        assert_eq!(doc.draft(), composed.then_some("he"));
+    }
+}
+
+/// Cut deletes what the clipboard has, and nothing when it has nothing.
+#[test]
+fn a_cut_deletes_the_same_text_that_was_copied_and_only_then() {
+    let selected = Selection {
+        anchor: point(1, 4),
+        focus: point(3, 3),
+    };
+    let mut doc = across();
+    let step = doc.copy(true, (0, 3));
+    assert_eq!(asks(&step), [CaretAsk::Copy(selected)]);
+    assert!(edits(&step).is_empty() && doc.is_copying() && doc.is_busy());
+    let step = doc.taken(doc.takes(), None);
+    assert_eq!(step.notice, Some(Notice::Uncopied));
+    assert!(edits(&step).is_empty() && !doc.is_copying());
+    // The caret is behind the text now: what is typed next does not go in its place.
+    assert_eq!(locates(&step), [point(3, 3)]);
+    assert_eq!((doc.wide(), doc.wanted()), (None, Some(point(3, 3))));
+    let mut doc = across();
+    doc.copy(true, (0, 3));
+    let number = doc.takes();
+    let step = doc.taken(number, Some("nd\nThird\nFou".to_owned()));
+    assert_eq!(edits(&step), [span((1, 4), (3, 3), "")]);
+    // An answer that comes twice, or too late, deletes nothing more.
+    assert_eq!(doc.taken(number, Some("x".to_owned())), Step::default());
+
+    // Pressed at once after a longer selection was asked for: it is that one that goes. And
+    // pasted at once, it is that text, and not what the clipboard had before.
+    let mut doc = placed(3, 1, 3, "Second");
+    assert!(doc.go(Motion::LineEnd, true, (3, 3)).handled);
+    assert!(doc.copy(true, (3, 3)).intents.is_empty());
+    assert!(doc.is_copying());
+    assert!(doc.paste("before", (3, 3)).intents.is_empty());
+    let answer = chosen(point(1, 3), caret(1, 6, "Second"), 0);
+    let step = doc.viewed(doc.asked(), answer);
+    assert_eq!(
+        asks(&step),
+        [CaretAsk::Copy(Selection {
+            anchor: point(1, 3),
+            focus: point(1, 6)
+        })]
+    );
+    let step = doc.taken(doc.takes(), Some("ond".to_owned()));
+    assert_eq!(edits(&step), [text(1, 3, 6, ""), text(1, 3, 3, "ond")]);
+    // A copy leaves the text, and a press right after it does not take the copy away.
+    let mut doc = across();
+    doc.copy(false, (0, 3));
+    let press = Point { x: 300, y: 200 };
+    assert!(doc
+        .press(press, Unit::Letter, Reach::New, (0, 3))
+        .intents
+        .is_empty());
+    let step = doc.taken(doc.takes(), Some("nd".to_owned()));
+    assert!(edits(&step).is_empty());
+    assert!(matches!(asks(&step)[..], [CaretAsk::Hit { .. }]));
+}
+
+/// In a form field Enter starts no paragraph, and the mark of a note goes whole. Only the
+/// engine knows what is there then, so what is typed next waits for it.
+#[test]
+fn what_is_typed_after_an_edit_only_the_engine_knows_goes_where_the_caret_is() {
+    let with = |byte: u32, words: &str, runs: &[(u32, u8)]| {
+        let mut doc = RichDocument::new();
+        doc.place(point(1, byte));
+        let runs = runs.iter().map(|(end, marks)| MarkRun {
+            end: *end,
+            marks: *marks,
+        });
+        let caret = Caret {
+            runs: runs.collect(),
+            ..caret(1, byte, words)
+        };
+        located(&mut doc, caret);
+        doc
+    };
+    let mut doc = with(2, "Field", &[(5, marks::FIELD)]);
+    let step = doc.key(Key::Enter, (2, 2));
+    assert_eq!(
+        edits(&step),
+        [Command::Doc(DocEdit::Split {
+            block: 1,
+            offset: 2
+        })]
+    );
+    assert!(doc.text("x", (2, 2)).intents.is_empty());
+    assert_eq!(asks(&doc.advanced(true)), [CaretAsk::Changed(point(1, 2))]);
+    let step = located(&mut doc, caret(1, 3, "Fi\neld"));
+    assert_eq!(edits(&step), [text(1, 3, 3, "x")]);
+
+    let mut doc = with(5, "ab[1]", &[(2, 0), (5, marks::OBJECT)]);
+    doc.before_input(true);
+    let step = doc.input("ab[1", (4, 4));
+    assert_eq!(edits(&step), [erase(1, 4, 5)]);
+    assert!(doc.text("x", (4, 4)).intents.is_empty());
+    assert_eq!(asks(&doc.advanced(true)), [CaretAsk::Changed(point(1, 4))]);
+    let step = located(&mut doc, caret(1, 2, "ab"));
+    assert_eq!(edits(&step), [text(1, 2, 2, "x")]);
+    // Beside such text a letter goes in as anywhere, without waiting.
+    let mut doc = with(2, "ab[1]", &[(2, 0), (5, marks::OBJECT)]);
+    assert_eq!(edits(&doc.input("abc[1]", (3, 3))), [text(1, 2, 2, "c")]);
+    assert_eq!(edits(&doc.input("abcd[1]", (4, 4))).len(), 1);
+}
+
+/// What was typed behind a refused edit has no place any more. It is kept for its author.
+#[test]
+fn words_typed_behind_a_refused_edit_are_kept_and_said() {
+    let mut doc = placed(3, 1, 0, "");
+    let mut lost = edits(&doc.input("a", (1, 1)));
+    lost.extend(edits(&doc.input("ab", (2, 2))));
+    doc.before_input(true);
+    lost.extend(edits(&doc.input("a", (1, 1))));
+    lost.extend(edits(&doc.input("ac", (2, 2))));
+    let step = doc.rejected(WebErrorCode::Limit, &lost);
+    assert_eq!(step.notice, Some(Notice::Untaken));
+    assert_eq!(doc.draft(), Some("ac"));
+    located(&mut doc, caret(1, 0, ""));
+    // Kept beside the document it is not saved with it: leaving asks first.
+    assert!(!doc.is_busy() && doc.is_loose());
+    // Put in again and refused again, it is still there.
+    let lost = edits(&doc.apply_draft((0, 0)));
+    assert_eq!((lost.len(), doc.draft()), (1, None));
+    let step = doc.rejected(WebErrorCode::Limit, &lost);
+    assert_eq!(step.notice, Some(Notice::Untaken));
+    assert_eq!(doc.draft(), Some("ac"));
+    located(&mut doc, caret(1, 0, ""));
+    doc.discard_draft();
+    assert!(!doc.is_loose());
+    // More than one letter that never left the shell, with one that waited behind them.
+    let mut doc = placed(3, 1, 0, "");
+    let (mut value, mut lost) = (String::new(), Vec::new());
+    for at in 1..=MAX_AHEAD {
+        value.push('a');
+        lost.extend(edits(&doc.input(&value, (at, at))));
+    }
+    doc.text("z", (MAX_AHEAD, MAX_AHEAD));
+    let step = doc.refused(&lost[lost.len() - 2..], WebErrorCode::Limit);
+    assert_eq!(step.notice, Some(Notice::Untaken));
+    assert_eq!(doc.draft(), Some("aaz"));
+    assert_eq!(doc.wanted(), Some(point(1, MAX_AHEAD - 2)));
+}
+
+/// Edits of a stopped worker wait for a decision. No other edit is taken until then, so what
+/// is typed waits too, is said to wait, and goes in afterwards.
+#[test]
+fn what_is_typed_while_old_edits_wait_for_a_decision_is_kept() {
+    let mut doc = placed(3, 1, 2, "ab");
+    assert!(!doc.is_loose());
+    doc.suspend();
+    doc.block(true, false);
+    doc.resume();
+    located(&mut doc, caret(1, 2, "ab"));
+    assert!(doc.surface().unwrap().read_only && !doc.takes_text());
+    let step = doc.text("c", (2, 2));
+    assert_eq!(step.notice, Some(Notice::Waiting));
+    assert!(step.intents.is_empty() && doc.is_loose());
+    assert_eq!(doc.text("d", (2, 2)).notice, None);
+    // They are taken now: only once they are in is it known what the text is.
+    assert_eq!(doc.block(false, true), Step::default());
+    let step = doc.block(false, false);
+    assert_eq!(locates(&step), [point(1, 2)]);
+    let step = located(&mut doc, caret(1, 2, "ab"));
+    assert_eq!(edits(&step).len(), 2);
+    assert_eq!(doc.surface().unwrap().text, "abcd");
+
+    // Taken and then refused, they are kept as text. What waits has nothing to do with
+    // them: it goes in where the caret is.
+    let mut doc = placed(3, 1, 2, "ab");
+    doc.suspend();
+    doc.block(true, false);
+    doc.resume();
+    located(&mut doc, caret(1, 2, "ab"));
+    doc.text("c", (2, 2));
+    doc.block(false, true);
+    let step = doc.rejected(WebErrorCode::Limit, &[text(1, 0, 0, "old")]);
+    assert_eq!(step.notice, Some(Notice::Untaken));
+    assert_eq!(doc.draft(), Some("old"));
+    let step = doc.block(false, false);
+    assert_eq!(locates(&step), [point(1, 2)]);
+    let step = located(&mut doc, caret(1, 2, "ab"));
+    assert_eq!(edits(&step), [text(1, 2, 2, "c")]);
+    // An arrow on its way is nothing that could be lost.
+    let mut doc = placed(3, 1, 2, "ab");
+    doc.go(Motion::Left, false, (2, 2));
+    assert!(doc.is_busy() && !doc.is_loose());
+}
+
+/// The clipboard refuses a cut that was pressed ahead of the engine, with more done since.
+/// The message says that nothing was deleted, and nothing is.
+#[test]
+fn a_refused_cut_is_not_done_by_what_was_pressed_after_it() {
+    // Selected on to the end of the document, or back to where it starts.
+    for back in [false, true] {
+        let waiting = || {
+            let mut doc = placed(5, 1, 3, "Second");
+            let motion = if back { Motion::Start } else { Motion::End };
+            doc.go(motion, true, (3, 3));
+            doc.copy(true, (3, 3));
+            doc
+        };
+        // The end of what is selected, and the paragraph the caret is in then.
+        let (end, words) = if back {
+            (point(1, 3), "Second")
+        } else {
+            (point(4, 5), "Fifth")
+        };
+        let selected = |doc: &mut RichDocument| {
+            let to = if back {
+                caret(0, 0, "First")
+            } else {
+                caret(4, 5, words)
+            };
+            let step = doc.viewed(doc.asked(), chosen(point(1, 3), to, 0));
+            assert!(matches!(asks(&step)[..], [CaretAsk::Copy(_)]), "{step:?}");
+        };
+        // Its answer, and that of the engine where the paragraph is not known.
+        let refused = |doc: &mut RichDocument| {
+            let step = doc.taken(doc.takes(), None);
+            assert_eq!(step.notice, Some(Notice::Uncopied));
+            assert_eq!((doc.wide(), doc.is_wide()), (None, false));
+            let mut done = edits(&step);
+            if back {
+                assert!(done.is_empty());
+                assert_eq!(locates(&step), [end]);
+                done = edits(&located(doc, caret(end.block, end.byte, words)));
+            }
+            done
+        };
+
+        let mut doc = waiting();
+        doc.text("new", (3, 3));
+        selected(&mut doc);
+        assert_eq!(
+            refused(&mut doc),
+            [text(end.block, end.byte, end.byte, "new")]
+        );
+
+        // A paste of the text that was not copied is dropped, and the letter after it stays.
+        let mut doc = waiting();
+        doc.paste("older", (3, 3));
+        doc.text("x", (3, 3));
+        selected(&mut doc);
+        assert_eq!(
+            refused(&mut doc),
+            [text(end.block, end.byte, end.byte, "x")]
+        );
+
+        // One that belongs to a later copy is that one's.
+        let mut doc = waiting();
+        doc.paste("older", (3, 3));
+        doc.copy(false, (3, 3));
+        doc.paste("own", (3, 3));
+        selected(&mut doc);
+        // Nothing is selected any more, so that copy takes nothing.
+        assert_eq!(
+            refused(&mut doc),
+            [text(end.block, end.byte, end.byte, "own")]
+        );
+    }
+    // The worker stops before it answers: the same.
+    let mut doc = across();
+    doc.copy(true, (0, 3));
+    doc.paste("older", (0, 3));
+    assert_eq!(doc.suspend().notice, Some(Notice::Uncopied));
+    assert_eq!(locates(&doc.resume()), [point(3, 3)]);
+    assert!(edits(&located(&mut doc, caret(3, 3, "Fourth"))).is_empty());
+    assert!(!doc.is_busy());
+}
+
+/// A copy with nothing selected leaves the clipboard alone, and a paste behind it is of
+/// what the clipboard has, not of an older copy from here.
+#[test]
+fn a_paste_behind_an_empty_copy_is_of_what_the_clipboard_has() {
+    let mut doc = across();
+    doc.copy(false, (0, 3));
+    doc.taken(doc.takes(), Some("old".to_owned()));
+    doc.go(Motion::Right, false, (0, 3));
+    doc.copy(false, (0, 3));
+    assert!(doc.is_copying());
+    doc.paste("newer", (0, 3));
+    let step = located(&mut doc, caret(3, 3, "Fourth"));
+    assert_eq!(edits(&step), [text(3, 3, 3, "newer")]);
+    // Nothing on the clipboard either: nothing is done, also not to a selection.
+    let mut doc = placed(3, 1, 3, "Second");
+    doc.go(Motion::Right, false, (3, 3));
+    doc.copy(false, (3, 3));
+    doc.paste("", (3, 3));
+    assert!(edits(&located(&mut doc, caret(1, 4, "Second"))).is_empty());
+}
+
+/// Each copy has a number, so that the shell can give each its own place on the clipboard.
+#[test]
+fn two_copies_that_wait_are_told_apart() {
+    let mut doc = placed(3, 1, 0, "Second");
+    doc.go(Motion::Right, true, (0, 0));
+    doc.copy(false, (0, 0));
+    let first = doc.copies();
+    doc.go(Motion::Right, true, (0, 0));
+    doc.copy(false, (0, 0));
+    let second = doc.copies();
+    assert_ne!(first, second);
+    let answer = |to| chosen(point(1, 0), caret(1, to, "Second"), 0);
+    doc.viewed(doc.asked(), answer(1));
+    assert_eq!(doc.takes(), first);
+    let step = doc.taken(first, Some("S".to_owned()));
+    assert!(matches!(asks(&step)[..], [CaretAsk::Move { .. }]));
+    doc.viewed(doc.asked(), answer(2));
+    assert_eq!(doc.takes(), second);
+    assert_eq!(doc.taken(first, Some("S".to_owned())), Step::default());
+    assert!(doc.taken(second, Some("Se".to_owned())).handled);
+    assert!(!doc.is_copying());
+}
+
+/// Dictation and spelling menus write into the text box, also while its paragraph is being
+/// looked up. What they write goes in, or is kept when its place is gone.
+#[test]
+fn words_dictated_while_the_paragraph_is_unknown_are_not_lost() {
+    let unknown = || {
+        let mut doc = placed(3, 1, 3, "teh");
+        doc.key(Key::Undo, (3, 3));
+        let step = doc.input("the", (3, 3));
+        assert!(step.intents.is_empty() && step.render && doc.is_loose());
+        doc.advanced(true);
+        doc
+    };
+    let mut doc = unknown();
+    let step = located(&mut doc, caret(1, 3, "teh"));
+    assert_eq!(edits(&step), [text(1, 1, 3, "he")]);
+    let mut doc = unknown();
+    let step = located(&mut doc, caret(1, 0, ""));
+    assert!(edits(&step).is_empty());
+    assert_eq!(step.notice, Some(Notice::Conflict));
+    assert_eq!(doc.draft(), Some("he"));
+}
+
+/// Bold with nothing selected formats the word the caret is in. Where words begin and end
+/// is as the tables of Unicode have it, without having them in the page.
+#[test]
+fn a_word_is_what_the_rules_of_unicode_say() {
+    use maktab_web::graphemes::{is_boundary, word_around};
+    use unicode_segmentation::UnicodeSegmentation;
+    for sample in [
+        "One two, three. (four) five-six",
+        "don't can\u{2019}t a.b e.g. x:y 1,5 3.14 1.a a1b2 10:30 snake_case __",
+        "caf\u{E9} cafe\u{301} na\u{EF}ve stra\u{DF}e \u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}",
+        "\u{645}\u{64F}\u{62D}\u{64E}\u{645}\u{651}\u{64E}\u{62F}\u{64C} \u{643}\u{640}\u{62A}\u{627}\u{628}\u{60C} \u{661}\u{662}\u{66B}\u{663} \u{661}\u{60C}\u{662}",
+        "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947} \u{D55C}\u{AE00} \u{D55C}",
+        "\u{65E5}\u{672C}\u{8A9E}\u{306E}\u{6587} \u{30AB}\u{30BF}\u{30AB}\u{30CA} \u{E20}\u{E32}\u{E29}\u{E32}",
+        "\u{1F468}\u{200D}\u{1F469} ok\u{1F600}ok \u{1F1F8}\u{1F1E6}",
+        "",
+    ] {
+        for at in (0..=sample.len()).filter(|at| is_boundary(sample, *at)) {
+            let wanted = sample
+                .split_word_bound_indices()
+                .map(|(start, word)| (start, start + word.len(), word))
+                .find(|(start, end, _)| *start < at && at < *end)
+                .filter(|(.., word)| word.chars().any(char::is_alphanumeric))
+                .map(|(start, end, _)| (start, end));
+            assert_eq!(word_around(sample, at), wanted, "{at} in {sample:?}");
+        }
+    }
 }

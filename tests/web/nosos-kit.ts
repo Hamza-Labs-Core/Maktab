@@ -84,6 +84,10 @@ export function documentXml(archive: Buffer): string {
   return part.toString("utf8");
 }
 
+/** The text of a main document part, without what only describes it. */
+export const textOf = (xml: string) =>
+  [...xml.matchAll(/<w:t(?: [^<>]*)?>([^<]*)<\/w:t>/g)].map(match => match[1]).join("");
+
 const escapeXml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function paragraph(text: string, rtl = false) {

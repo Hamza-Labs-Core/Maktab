@@ -21,7 +21,7 @@ use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    CaretRequest, CaretView, Command, FrameMeta, PdfEdit, PixelMode, Viewport,
+    CaretRequest, CaretView, Command, FrameMeta, Op, PdfEdit, PixelMode, Viewport,
     MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
 use maktab_protocol::web::pack::FaceFamily;
@@ -159,6 +159,11 @@ pub enum SceneHostEvent {
     Hit(Option<SceneTarget>),
     /// How the text the caret is in is drawn, or that it is not there any more.
     TextStyle(Option<TextStyle>),
+    /// What the file would lose if it was saved in `format` now, one a line.
+    Losses {
+        format: LocalFormat,
+        losses: String,
+    },
     /// The page on screen has the text the caret left.
     TextDrawn,
     /// The engine's fonts can be used for the text being typed.
@@ -297,7 +302,8 @@ struct Inner {
     on_sheet: Option<Rc<dyn Fn(SheetHostEvent)>>,
     on_scene: Option<Rc<dyn Fn(SceneHostEvent)>>,
     /// The page has the engine's Latin and Arabic fonts.
-    faces: [bool; 2],
+    /// Fonts the page was given: Latin, Arabic, and bold Latin.
+    faces: [bool; 3],
     active_slide: Option<u64>,
     presenter_current_slide: Option<u64>,
     presenter_next_slide: Option<u64>,
@@ -537,7 +543,7 @@ impl EngineHost {
             on_pdf: None,
             on_sheet: None,
             on_scene: None,
-            faces: [false; 2],
+            faces: [false; 3],
             active_slide: None,
             presenter_current_slide: None,
             presenter_next_slide: None,
@@ -844,15 +850,26 @@ impl EngineHost {
         }
     }
 
-    /// The cell entries the worker refused, and the edits that were not sent because of
-    /// that: entries come back to be offered again, other edits are sent again.
-    pub fn take_refused_sheet_edits(&self) -> Vec<GridEdit> {
+    fn take_refused(&self) -> Vec<Op> {
         self.0
             .borrow_mut()
             .supervisor
             .as_mut()
             .map(WorkerSupervisor::take_refused)
             .unwrap_or_default()
+    }
+
+    /// The edit of a document the worker refused, then the ones that were not sent because
+    /// of that.
+    pub fn take_refused_edits(&self) -> Vec<Command> {
+        let ops = self.take_refused().into_iter();
+        ops.map(|op| op.command).collect()
+    }
+
+    /// The cell entries the worker refused, and the edits that were not sent because of
+    /// that: entries come back to be offered again, other edits are sent again.
+    pub fn take_refused_sheet_edits(&self) -> Vec<GridEdit> {
+        self.take_refused()
             .into_iter()
             .filter_map(|op| match op.command {
                 Command::Grid(edit) => Some(edit),
@@ -864,12 +881,7 @@ impl EngineHost {
     /// The slide or diagram edit the worker refused, then the ones that were not sent
     /// because of that.
     pub fn take_refused_scene_edits(&self) -> Vec<SceneOp> {
-        self.0
-            .borrow_mut()
-            .supervisor
-            .as_mut()
-            .map(WorkerSupervisor::take_refused)
-            .unwrap_or_default()
+        self.take_refused()
             .into_iter()
             .filter_map(|op| match op.command {
                 Command::SceneOp(op) => Some(op),
@@ -970,11 +982,14 @@ impl EngineHost {
 
     /// Give the page a font the engine draws with, under a name of its own. The bytes
     /// are the worker's: nothing is fetched, and no other font of the device is used.
-    fn add_face(&self, family: FaceFamily, file: &ArrayBuffer) {
-        let known = std::mem::replace(
-            &mut self.0.borrow_mut().faces[usize::from(family != FaceFamily::Carlito)],
-            true,
-        );
+    fn add_face(&self, family: FaceFamily, bold: bool, file: &ArrayBuffer) {
+        let (place, weight) = match (family, bold) {
+            (FaceFamily::Carlito, false) => (0, "400"),
+            (FaceFamily::Carlito, true) => (2, "700"),
+            // One file with every weight between the two.
+            _ => (1, "400 700"),
+        };
+        let known = std::mem::replace(&mut self.0.borrow_mut().faces[place], true);
         let page = web_sys::window().and_then(|window| window.document());
         let (Some(page), false) = (page, known) else {
             return;
@@ -983,6 +998,7 @@ impl EngineHost {
         let Ok(face) = FontFace::new_with_array_buffer(&name, file) else {
             return;
         };
+        face.set_weight(weight);
         let _ = page.fonts().add(&face);
         if let Ok(ready) = face.load() {
             let host = self.clone();
@@ -1212,6 +1228,18 @@ impl EngineHost {
             let mut inner = self.0.borrow_mut();
             let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
             supervisor.export_when_idle(format)?
+        };
+        self.run(actions, None);
+        Ok(())
+    }
+
+    /// Ask what the file would lose, once the edits already sent are in the document.
+    /// The answer is [`SceneHostEvent::Losses`].
+    pub fn losses_when_idle(&self, format: LocalFormat, rtl: bool) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.losses_when_idle(format, rtl)?
         };
         self.run(actions, None);
         Ok(())
@@ -1989,13 +2017,17 @@ impl EngineHost {
                 HostAction::SceneTextStyle(style) => {
                     self.emit_scene(SceneHostEvent::TextStyle(style));
                 }
+                HostAction::SceneLosses { format, losses } => {
+                    self.emit_scene(SceneHostEvent::Losses { format, losses });
+                }
                 HostAction::SceneTextDrawn => self.emit_scene(SceneHostEvent::TextDrawn),
-                HostAction::SceneFace(family) => {
+                action @ (HostAction::SceneFace(family) | HostAction::SceneBoldFace(family)) => {
+                    let bold = matches!(action, HostAction::SceneBoldFace(_));
                     if let Some(file) = payload
                         .filter(|_| !consumed)
                         .and_then(|payload| payload.dyn_ref::<ArrayBuffer>())
                     {
-                        self.add_face(family, file);
+                        self.add_face(family, bold, file);
                     }
                     consumed = true;
                 }
@@ -2006,6 +2038,7 @@ impl EngineHost {
                 } => {
                     if let Some(payload) = payload.filter(|_| !consumed) {
                         consumed = true;
+                        let mut next: Option<HtmlCanvasElement> = None;
                         let (targets, want_audience) = {
                             let inner = self.0.borrow();
                             let mut canvases = Vec::new();
@@ -2015,7 +2048,14 @@ impl EngineHost {
                                 }
                                 if inner.presenter_next_slide == Some(slide) {
                                     if let Some(c) = canvas_by_id("presenterNextCanvas") {
-                                        canvases.push(c);
+                                        // A small picture for the list of slides does
+                                        // not take the place of the one made for here.
+                                        let id = Some(slide.to_string());
+                                        let same = c.get_attribute("data-slide") == id;
+                                        if !same || frame.w >= c.width() {
+                                            next = Some(c.clone());
+                                            canvases.push(c);
+                                        }
                                     }
                                 }
                                 (canvases, false)
@@ -2046,6 +2086,10 @@ impl EngineHost {
                         {
                             Ok(rgba) => {
                                 self.0.borrow_mut().partial = frame.partial;
+                                if let Some(canvas) = next {
+                                    let _ = canvas.set_attribute("data-slide", &slide.to_string());
+                                    crate::scene_views::mark_next_slide(Some(slide));
+                                }
                                 if let Some(bytes) = rgba {
                                     self.forward_audience_frame(frame, bytes);
                                 }

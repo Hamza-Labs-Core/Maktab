@@ -24,6 +24,7 @@ mod wired {
     use crate::locale::{Locale, LocaleStrings};
     use crate::supervisor::EngineStatus;
     use crate::worker_host::{EngineEvent, EngineHost, EngineView, CANVAS_ID};
+    use js_sys::{Array, Function, Object, Promise, Reflect};
     use leptos::ev;
     use leptos::html::{Div, Textarea};
     use leptos::prelude::*;
@@ -32,14 +33,22 @@ mod wired {
     use maktab_protocol::web::WebErrorCode;
     use std::time::Duration;
     use wasm_bindgen::prelude::Closure;
-    use wasm_bindgen::JsCast;
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
     use web_sys::{
-        ClipboardEvent, Element, Event, EventTarget, FocusOptions, InputEvent, KeyboardEvent,
-        MouseEvent, PointerEvent,
+        ClipboardEvent, Element, Event, EventTarget, FocusOptions, InputEvent, MouseEvent,
+        PointerEvent,
     };
 
-    /// The number of a question for the selected text. No other question gets that far.
+    /// The number of a question for the selected text, asked ahead of a copy. No other
+    /// question gets that far.
     const COPY: u32 = u32::MAX;
+
+    /// The same for text that goes to the clipboard as soon as it is there.
+    const TAKE: u32 = COPY - 1;
+
+    /// Longest that the clipboard is waited for. What is typed waits meanwhile.
+    const CLIPBOARD_WAIT: Duration = Duration::from_secs(3);
 
     type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 
@@ -87,15 +96,72 @@ mod wired {
         }
     }
 
-    /// Text the selection takes, kept for the clipboard: a copy cannot wait for the engine.
-    #[derive(Clone, Debug, Default)]
+    /// The text of the selection, kept ahead of a copy: the browser takes it only at once.
+    #[derive(Default)]
     struct Copied {
         of: Option<Selection>,
         text: Option<String>,
         /// Answers still out.
         out: u32,
-        /// It was asked for before it came.
-        wanted: bool,
+        /// The places of the copies that wait, each with the number of its copy.
+        places: Vec<(u32, Reserved)>,
+    }
+
+    /// A place on the clipboard, taken while the key is pressed and filled when the text is
+    /// there. Some browsers refuse a page that comes to the clipboard later than its key.
+    struct Reserved {
+        fill: Function,
+        drop: Function,
+        written: Promise,
+    }
+
+    impl Reserved {
+        /// Nothing where the browser has no such thing.
+        fn new() -> Option<Self> {
+            let mut ends = None;
+            let text = Promise::new(&mut |fill, drop| ends = Some((fill, drop)));
+            let (fill, drop) = ends?;
+            // That it stays empty at times is no error of the page.
+            let empty = JsFuture::from(text.clone());
+            leptos::task::spawn_local(async move {
+                let _ = empty.await;
+            });
+            let item = Object::new();
+            Reflect::set(&item, &"text/plain".into(), &text).ok()?;
+            let kind = Reflect::get(&window(), &"ClipboardItem".into()).ok()?;
+            let kind = kind.dyn_into::<Function>().ok()?;
+            let item = Reflect::construct(&kind, &Array::of1(&item)).ok()?;
+            let clipboard = window().navigator().clipboard();
+            let write = Reflect::get(&clipboard, &"write".into()).ok()?;
+            let write = write.dyn_into::<Function>().ok()?;
+            let written = write
+                .apply(&clipboard, &Array::of1(&Array::of1(&item)))
+                .ok()?;
+            Some(Self {
+                fill,
+                drop,
+                written: written.dyn_into().ok()?,
+            })
+        }
+
+        fn fill(self, text: &str) -> Promise {
+            let bag = web_sys::BlobPropertyBag::new();
+            bag.set_type("text/plain");
+            let parts = Array::of1(&JsValue::from_str(text));
+            let _ = match web_sys::Blob::new_with_str_sequence_and_options(&parts, &bag) {
+                Ok(blob) => self.fill.apply(&JsValue::NULL, &Array::of1(&blob)),
+                Err(error) => self.drop.apply(&JsValue::NULL, &Array::of1(&error)),
+            };
+            self.written
+        }
+
+        /// There is no text for it. The clipboard keeps what it has.
+        fn free(self) {
+            let _ = self.drop.call0(&JsValue::NULL);
+            leptos::task::spawn_local(async move {
+                let _ = JsFuture::from(self.written).await;
+            });
+        }
     }
 
     /// The button is down on the page.
@@ -157,13 +223,15 @@ mod wired {
         follow: StoredValue<bool>,
         /// Scroll position the drawn part of the selection is around.
         around: StoredValue<i32>,
-        copied: StoredValue<Copied>,
+        copied: StoredValue<Copied, LocalStorage>,
         drag: StoredValue<Drag>,
         touch: StoredValue<Touch>,
         pub surface: RwSignal<Option<Surface>>,
         pub draft: RwSignal<Option<String>>,
         pub composing: RwSignal<bool>,
         pub busy: RwSignal<bool>,
+        /// Something typed is not in the engine's document yet.
+        pub loose: RwSignal<bool>,
         /// Last thing to tell the user, with a counter so a repeat is told again.
         pub notice: RwSignal<Option<(Notice, u32)>>,
         /// Bold, italic and underline of the selection, as marks: what the toolbar
@@ -185,13 +253,14 @@ mod wired {
                 by_pointer: StoredValue::new(false),
                 follow: StoredValue::new(true),
                 around: StoredValue::new(0),
-                copied: StoredValue::new(Copied::default()),
+                copied: StoredValue::new_local(Copied::default()),
                 drag: StoredValue::new(Drag::default()),
                 touch: StoredValue::new(Touch::default()),
                 surface: RwSignal::new(None),
                 draft: RwSignal::new(None),
                 composing: RwSignal::new(false),
                 busy: RwSignal::new(false),
+                loose: RwSignal::new(false),
                 notice: RwSignal::new(None),
                 pressed: RwSignal::new(0),
                 said: RwSignal::new(String::new()),
@@ -246,7 +315,7 @@ mod wired {
         }
 
         /// Carry out what a person did. True when the event was consumed.
-        fn act(&self, step: impl FnOnce(&mut RichDocument) -> Step) -> bool {
+        fn act(&self, step: &mut dyn FnMut(&mut RichDocument) -> Step) -> bool {
             self.follow.set_value(true);
             let step = {
                 let mut doc = self.doc.write_value();
@@ -259,17 +328,20 @@ mod wired {
         /// Carry out one step. True when the event was consumed.
         fn apply(&self, step: Step) -> bool {
             let host = self.host.get_value();
-            let mut refused = 0;
+            let mut refused = Vec::new();
             for intent in step.intents {
                 match intent {
                     Intent::Ask(ask) => {
-                        let number = self.doc.read_value().asked();
+                        let number = match ask {
+                            CaretAsk::Copy(_) => TAKE,
+                            _ => self.doc.read_value().asked(),
+                        };
                         self.ask(ask, number);
                     }
                     // What was typed after a refused edit does not fit without it.
                     Intent::Edit(command) => {
-                        if refused > 0 || !host.edit(command) {
-                            refused += 1;
+                        if !refused.is_empty() || !host.edit(command.clone()) {
+                            refused.push(command);
                         }
                     }
                 }
@@ -283,15 +355,50 @@ mod wired {
                 let count = self.notice.get_untracked().map_or(0, |(_, count)| count);
                 self.notice.set(Some((notice, count.wrapping_add(1))));
             }
-            if refused > 0 {
+            if !refused.is_empty() {
                 // The edit never left the shell: the surface goes back to the engine's text.
-                let step = self.doc.write_value().refused(refused, WebErrorCode::Limit);
+                let step = self
+                    .doc
+                    .write_value()
+                    .refused(&refused, WebErrorCode::Limit);
                 self.apply(step);
             }
             self.composing.set(self.doc.read_value().is_composing());
-            self.busy.set(self.doc.read_value().is_busy());
+            self.refresh_busy();
             self.refresh_pressed();
             step.handled
+        }
+
+        /// Whether something is on its way, also the text a copy would take.
+        fn refresh_busy(&self) {
+            let out = self.copied.read_value().out > 0;
+            self.busy.set(out || self.doc.read_value().is_busy());
+            self.loose.set(self.doc.read_value().is_loose());
+            if !self.doc.read_value().is_copying() {
+                self.place_of(u32::MAX);
+            }
+        }
+
+        fn forget_copy(&self) {
+            let mut copied = self.copied.write_value();
+            (copied.of, copied.text, copied.out) = (None, None, 0);
+        }
+
+        /// The place on the clipboard of the copy with this number. The ones before it are
+        /// given up: nothing came of those copies.
+        fn place_of(&self, number: u32) -> Option<Reserved> {
+            let places = std::mem::take(&mut self.copied.write_value().places);
+            let mut mine = None;
+            for (of, place) in places {
+                if of < number {
+                    place.free();
+                } else if of == number {
+                    mine = Some(place);
+                } else {
+                    self.copied.write_value().places.push((of, place));
+                }
+            }
+            mine
         }
 
         /// Put the document state into the overlay. A composing surface is left alone.
@@ -392,7 +499,8 @@ mod wired {
                 doc.reset();
                 doc.suspend();
             }
-            self.copied.set_value(Copied::default());
+            self.forget_copy();
+            self.place_of(u32::MAX);
             self.drag.set_value(Drag::default());
             if let Some(area) = self.area.get_untracked() {
                 area.set_value("");
@@ -402,6 +510,7 @@ mod wired {
             self.draft.set(None);
             self.composing.set(false);
             self.busy.set(false);
+            self.loose.set(false);
             self.notice.set(None);
             self.pressed.set(0);
             self.said.set(String::new());
@@ -412,13 +521,17 @@ mod wired {
             if !view.rich {
                 return;
             }
+            let step = self.doc.write_value().block(view.drafts, view.busy);
+            if step != Step::default() {
+                self.apply(step);
+            }
             let step = {
                 let mut doc = self.doc.write_value();
                 match view.status {
                     EngineStatus::Ready => doc.resume(),
                     _ => {
                         // Its answers do not come any more.
-                        self.copied.set_value(Copied::default());
+                        self.forget_copy();
                         doc.suspend()
                     }
                 }
@@ -434,11 +547,16 @@ mod wired {
                     self.on_selection();
                     self.doc.write_value().viewed(*ask, (**view).clone())
                 }
+                EngineEvent::ViewFailed(TAKE, _) => return self.on_taken(None),
+                EngineEvent::Copied(TAKE, text) => return self.on_taken(Some(text)),
                 EngineEvent::ViewFailed(COPY, _) => return self.on_copied(None),
                 EngineEvent::Copied(_, text) => return self.on_copied(Some(text)),
                 EngineEvent::ViewFailed(ask, code) => self.doc.write_value().failed(*ask, *code),
                 EngineEvent::Advanced { idle } => self.doc.write_value().advanced(*idle),
-                EngineEvent::Rejected(code) => self.doc.write_value().rejected(*code),
+                EngineEvent::Rejected(code) => {
+                    let lost = self.host.get_value().take_refused_edits();
+                    self.doc.write_value().rejected(*code, &lost)
+                }
                 EngineEvent::Exported(_) | EngineEvent::ExportFailed(_) => return,
             };
             self.apply(step);
@@ -458,39 +576,87 @@ mod wired {
             self.copied.update_value(|copied| {
                 copied.of = of;
                 copied.text = None;
-                copied.wanted = false;
                 copied.out += u32::from(of.is_some());
             });
             if let Some(of) = of {
                 self.ask(CaretAsk::Copy(of), COPY);
             }
+            self.refresh_busy();
         }
 
         fn on_copied(&self, text: Option<&String>) {
-            let mut copied = self.copied.write_value();
-            copied.out = copied.out.saturating_sub(1);
-            if copied.out == 0 && copied.of.is_some() {
-                copied.text = text.cloned();
-                if let (true, Some(text)) = (std::mem::take(&mut copied.wanted), text) {
-                    let _ = window().navigator().clipboard().write_text(text);
+            self.copied.update_value(|copied| {
+                copied.out = copied.out.saturating_sub(1);
+                if copied.out == 0 && copied.of.is_some() {
+                    copied.text = text.cloned();
                 }
+            });
+            self.refresh_busy();
+        }
+
+        /// The engine gave the text that was to be copied or cut. It is deleted only once
+        /// the clipboard has it.
+        fn on_taken(&self, text: Option<&String>) {
+            let number = self.doc.read_value().takes();
+            let Some(text) = text.cloned() else {
+                self.place_of(number + 1);
+                return self.taken(number, None);
+            };
+            let editor = *self;
+            let written = self.place_of(number).map(|place| place.fill(&text));
+            leptos::task::spawn_local(async move {
+                let mut has = match written {
+                    Some(written) => JsFuture::from(written).await.is_ok(),
+                    None => false,
+                };
+                if !has {
+                    let written = window().navigator().clipboard().write_text(&text);
+                    has = JsFuture::from(written).await.is_ok();
+                }
+                editor.taken(number, has.then_some(text));
+            });
+            // One that never answers does not hold up what is typed.
+            set_timeout(move || editor.taken(number, None), CLIPBOARD_WAIT);
+        }
+
+        fn taken(&self, number: u32, text: Option<String>) {
+            let step = self
+                .doc
+                .try_update_value(|doc| doc.taken(number, text))
+                .filter(|step| *step != Step::default());
+            if let Some(step) = step {
+                self.apply(step);
             }
         }
 
         /// Copy or cut. What is all in the input element is the browser's to copy.
         fn on_copy(&self, ev: &ClipboardEvent, cut: bool) {
-            if self.doc.read_value().wide().is_none() {
+            let (composing, waits, wide) = {
+                let doc = self.doc.read_value();
+                (doc.is_composing(), doc.waits(), doc.wide())
+            };
+            if composing || (!waits && wide.is_none()) {
                 return;
             }
             ev.prevent_default();
-            let mut copied = self.copied.write_value();
-            let put = copied.text.as_ref().is_some_and(|text| {
-                ev.clipboard_data()
-                    .is_some_and(|data| data.set_data("text/plain", text).is_ok())
-            });
-            copied.wanted = !put;
-            drop(copied);
-            if cut {
+            let put = !waits && {
+                let copied = self.copied.read_value();
+                let text = copied.text.as_ref().filter(|_| copied.of == wide);
+                text.is_some_and(|text| {
+                    ev.clipboard_data()
+                        .is_some_and(|data| data.set_data("text/plain", text).is_ok())
+                })
+            };
+            if !put {
+                // Something goes before it, or its text is not here yet: it takes its turn.
+                // Each copy has its own: another one would be refused or get the wrong text.
+                if let Some(place) = Reserved::new() {
+                    let number = self.doc.read_value().copies() + 1;
+                    self.copied.write_value().places.push((number, place));
+                }
+                let select = self.selection();
+                self.act(&mut |doc| doc.copy(cut, select));
+            } else if cut {
                 self.key(Key::Delete);
             }
         }
@@ -499,10 +665,20 @@ mod wired {
             let text = ev
                 .clipboard_data()
                 .and_then(|data| data.get_data("text/plain").ok());
-            let Some(text) = text else { return };
+            // The clipboard can still have what was there before.
+            let copying = self.doc.read_value().is_copying();
+            if text.is_none() && !copying {
+                return;
+            }
             ev.prevent_default();
-            let select = self.selection();
-            self.act(|doc| doc.text(&text, select));
+            let (text, select) = (text.unwrap_or_default(), self.selection());
+            self.act(&mut |doc| {
+                if copying {
+                    doc.paste(&text, select)
+                } else {
+                    doc.text(&text, select)
+                }
+            });
         }
 
         /// The pointer went down on the page.
@@ -512,10 +688,9 @@ mod wired {
             }
             // The keyboard stays with the input element.
             ev.prevent_default();
-            if let (true, Some(area)) = (
-                self.doc.read_value().is_composing(),
-                self.area.get_untracked(),
-            ) {
+            // Read before: taking the focus away writes to the document at once.
+            let composing = self.doc.read_value().is_composing();
+            if let (true, Some(area)) = (composing, self.area.get_untracked()) {
                 // A press elsewhere ends the word, with what is there of it.
                 let _ = area.blur();
             }
@@ -670,7 +845,7 @@ mod wired {
                     .saturating_add(self.host.get_value().scroll()),
             };
             let select = self.selection();
-            self.act(|doc| doc.press(point, unit, reach, select));
+            self.act(&mut |doc| doc.press(point, unit, reach, select));
         }
 
         /// The pointer moves with its button down.
@@ -748,7 +923,7 @@ mod wired {
 
         fn key(&self, key: Key) -> bool {
             let select = self.selection();
-            self.act(|doc| doc.key(key, select))
+            self.act(&mut |doc| doc.key(key, select))
         }
 
         /// A key of the toolbar. The keyboard goes back to the text.
@@ -789,15 +964,15 @@ mod wired {
             let (name, code, shift) = (ev.key(), ev.code(), ev.shift_key());
             let select = self.selection();
             let handled = if let Some(motion) = motion_of(&name, command, option, mac) {
-                self.act(|doc| doc.go(motion, shift, select))
+                self.act(&mut |doc| doc.go(motion, shift, select))
             } else if (command || option) && matches!(name.as_str(), "Backspace" | "Delete") {
-                self.act(|doc| doc.erase(name == "Backspace", select))
+                self.act(&mut |doc| doc.erase(name == "Backspace", select))
             } else if option {
                 false
             } else if command && !shift && shortcut_key(&name, &code).eq_ignore_ascii_case("a") {
-                self.act(|doc| doc.select_all(select))
+                self.act(&mut |doc| doc.select_all(select))
             } else if let Some(key) = key_of(&name, &code, command, shift) {
-                self.act(|doc| doc.key(key, select))
+                self.act(&mut |doc| doc.key(key, select))
             } else {
                 false
             };
@@ -814,6 +989,10 @@ mod wired {
                 return;
             }
             let select = self.selection();
+            if kind == "insertReplacementText" && self.doc.read_value().wide().is_none() {
+                // Which word is replaced only the input element shows, afterwards.
+                return;
+            }
             {
                 // A deletion says whether something was selected, by whatever name it comes.
                 let mut doc = self.doc.write_value();
@@ -834,14 +1013,14 @@ mod wired {
                 "deleteContentBackward" => self.key(Key::Backspace),
                 "deleteContentForward" => self.key(Key::Delete),
                 _ if kind.starts_with("delete") && kind.ends_with("Backward") => {
-                    self.act(|doc| doc.erase(true, select))
+                    self.act(&mut |doc| doc.erase(true, select))
                 }
                 _ if kind.starts_with("delete") && kind.ends_with("Forward") => {
-                    self.act(|doc| doc.erase(false, select))
+                    self.act(&mut |doc| doc.erase(false, select))
                 }
                 _ if kind.starts_with("insert") && !self.doc.read_value().takes_text() => {
                     let text = ev.data().unwrap_or_default();
-                    self.act(|doc| doc.text(&text, select))
+                    self.act(&mut |doc| doc.text(&text, select))
                 }
                 _ => false,
             };
@@ -866,7 +1045,7 @@ mod wired {
 
         fn on_input(&self) {
             let (value, select) = (self.value(), self.selection());
-            self.act(|doc| doc.input(&value, select));
+            self.act(&mut |doc| doc.input(&value, select));
             self.preview();
         }
 
@@ -874,7 +1053,7 @@ mod wired {
         fn preview(&self) {
             if self.doc.read_value().is_composing() {
                 let (value, select) = (self.value(), self.selection());
-                self.act(|doc| doc.compose(&value, select.1));
+                self.act(&mut |doc| doc.compose(&value, select.1));
             }
         }
 
@@ -886,7 +1065,35 @@ mod wired {
 
         fn on_composition_end(&self) {
             let (value, select) = (self.value(), self.selection());
-            self.act(|doc| doc.composition_end(&value, select));
+            self.act(&mut |doc| doc.composition_end(&value, select));
+        }
+
+        fn on_event(&self, ev: &Event) {
+            fn of<T: JsCast>(ev: &Event, hear: impl FnOnce(&T)) {
+                // A browser that fills in a field sends keys that are none.
+                if let Some(ev) = ev.dyn_ref() {
+                    hear(ev);
+                }
+            }
+            let kind = ev.type_();
+            match kind.as_str() {
+                "focus" => self.on_focus(),
+                "keydown" => of(ev, |ev| self.on_key(ev)),
+                "beforeinput" => of(ev, |ev| self.on_before_input(ev)),
+                "compositionstart" => self.on_composition_start(),
+                "compositionend" => self.on_composition_end(),
+                "input" => self.on_input(),
+                "blur" => self.on_blur(),
+                "paste" => of(ev, |ev| self.on_paste(ev)),
+                "copy" | "cut" => of(ev, |ev| self.on_copy(ev, kind == "cut")),
+                "select" => self.on_selection(),
+                "selectionchange" if in_textbox() => self.on_selection(),
+                "mouseup" => self.on_drop(),
+                "mousemove" => of(ev, |ev| self.on_drag(ev)),
+                "pointermove" => of(ev, |ev| self.on_touch_move(ev)),
+                "pointerup" | "pointercancel" => of(ev, |ev| self.on_touch_end(ev)),
+                _ => {}
+            }
         }
 
         fn on_blur(&self) {
@@ -894,8 +1101,14 @@ mod wired {
                 return;
             }
             let (value, select) = (self.value(), self.selection());
-            self.act(|doc| doc.blur(&value, select));
+            self.act(&mut |doc| doc.blur(&value, select));
         }
+    }
+
+    /// The keyboard is with the document.
+    fn in_textbox() -> bool {
+        let active = document().active_element();
+        active.is_some_and(|el| el.id() == semantics::OVERLAY_ID)
     }
 
     /// A Mac, where Option goes by words and Command to the ends.
@@ -932,60 +1145,32 @@ mod wired {
                 attr(&el, "rows", "1");
                 attr(&el, "aria-multiline", "true");
                 let mut bag = Listeners::default();
-                bag.on(&el, "focus", move |_| editor.on_focus());
-                bag.on(&el, "keydown", move |ev| {
-                    if let Ok(kev) = ev.dyn_into::<KeyboardEvent>() {
-                        editor.on_key(&kev);
-                    }
-                });
-                bag.on(&el, "beforeinput", move |ev| {
-                    if let Ok(iev) = ev.dyn_into::<InputEvent>() {
-                        editor.on_before_input(&iev);
-                    }
-                });
-                bag.on(&el, "compositionstart", move |_| {
-                    editor.on_composition_start();
-                });
-                bag.on(&el, "compositionend", move |_| editor.on_composition_end());
-                bag.on(&el, "input", move |_| editor.on_input());
-                bag.on(&el, "blur", move |_| editor.on_blur());
-                for name in ["copy", "cut", "paste"] {
-                    bag.on(&el, name, move |ev| {
-                        if let Ok(ev) = ev.dyn_into::<ClipboardEvent>() {
-                            match name {
-                                "paste" => editor.on_paste(&ev),
-                                _ => editor.on_copy(&ev, name == "cut"),
-                            }
-                        }
-                    });
+                // One listener for all of them: each one of its own costs the download.
+                let hear = move |ev: Event| editor.on_event(&ev);
+                for name in [
+                    "focus",
+                    "keydown",
+                    "beforeinput",
+                    "compositionstart",
+                    "compositionend",
+                    "input",
+                    "blur",
+                    "copy",
+                    "cut",
+                    "paste",
+                    "select",
+                ] {
+                    bag.on(&el, name, hear);
                 }
-                bag.on(&el, "select", move |_| editor.on_selection());
-                let page = document();
-                bag.on(&page, "selectionchange", move |_| {
-                    let active = document().active_element();
-                    if active.is_some_and(|el| el.id() == semantics::OVERLAY_ID) {
-                        editor.on_selection();
-                    }
-                });
-                for name in ["mousemove", "mouseup"] {
-                    bag.on(&page, name, move |ev| {
-                        if let Ok(ev) = ev.dyn_into::<MouseEvent>() {
-                            match name {
-                                "mouseup" => editor.on_drop(),
-                                _ => editor.on_drag(&ev),
-                            }
-                        }
-                    });
-                }
-                for name in ["pointermove", "pointerup", "pointercancel"] {
-                    bag.on(&page, name, move |ev| {
-                        if let Ok(ev) = ev.dyn_into::<PointerEvent>() {
-                            match name {
-                                "pointermove" => editor.on_touch_move(&ev),
-                                _ => editor.on_touch_end(&ev),
-                            }
-                        }
-                    });
+                for name in [
+                    "selectionchange",
+                    "mousemove",
+                    "mouseup",
+                    "pointermove",
+                    "pointerup",
+                    "pointercancel",
+                ] {
+                    bag.on(&document(), name, hear);
                 }
                 listeners.set_value(bag);
             }
