@@ -453,6 +453,9 @@ pub struct Meta {
     pub blocks: u32,
     pub editable: bool,
     pub rtl: bool,
+    /// How wide the widest page is, where text starts and ends on it, and how many pixels the
+    /// largest page has, all at the scale 1. Zeros where the engine has no pages of text.
+    pub across: [u32; 4],
     /// Opaque canonical state fingerprint. Local only, never logged.
     pub fingerprint: [u8; 32],
 }
@@ -1417,6 +1420,9 @@ impl WireBody for Reply {
                 w.u32(meta.blocks);
                 w.bool(meta.editable);
                 w.bool(meta.rtl);
+                for at in meta.across {
+                    w.u32(at);
+                }
                 w.raw(&meta.fingerprint);
             }
             Self::NeedPack(pack) => {
@@ -1502,6 +1508,7 @@ impl WireBody for Reply {
                 blocks: r.u32()?,
                 editable: r.bool()?,
                 rtl: r.bool()?,
+                across: [r.u32()?, r.u32()?, r.u32()?, r.u32()?],
                 fingerprint: r.array()?,
             }),
             4 => Self::NeedPack(PackId::from_wire(r.u8()?)?),

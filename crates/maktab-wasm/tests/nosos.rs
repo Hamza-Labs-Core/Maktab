@@ -4341,3 +4341,101 @@ fn letters_sent_together_are_undone_like_letters_sent_alone() {
         assert_eq!(page.text(0), "abcd");
     }
 }
+
+/// The shell fits a page to a phone by its width and by where its text starts and ends.
+#[test]
+fn a_document_says_how_wide_its_pages_and_their_text_are() {
+    let across = |sections: &str| {
+        let bytes = docx(&(paragraph("River", false) + sections));
+        let mut adapter = NososAdapter::new(clock);
+        adapter.open(LocalFormat::Docx, &bytes).unwrap().across
+    };
+    let section = |w: u32, h: u32, left: u32, right: u32| {
+        format!(
+            "<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"/><w:pgMar w:top=\"1440\" \
+             w:right=\"{right}\" w:bottom=\"1440\" w:left=\"{left}\" w:header=\"720\" \
+             w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
+        )
+    };
+    assert_eq!(
+        across(&section(12240, 15840, 1440, 1440)),
+        [816, 96, 720, 816 * 1056]
+    );
+    assert_eq!(
+        across(&section(11906, 16838, 1440, 720)),
+        [794, 96, 746, 794 * 1123]
+    );
+    // Of two kinds of pages the wider one counts, and all of the text.
+    let two = format!(
+        "<w:p><w:pPr>{}</w:pPr></w:p>{}{}",
+        section(12240, 15840, 720, 1440),
+        paragraph("Lake", false),
+        section(15840, 12240, 1440, 1440)
+    );
+    assert_eq!(across(&two), [1056, 48, 960, 816 * 1056]);
+}
+
+/// At a scale that is no whole number every page is drawn where the caret and a press are
+/// told it is, and a view that starts aside shows the same page.
+#[test]
+fn pages_are_drawn_where_they_are_at_every_scale() {
+    const WORKSPACE: [u8; 4] = [229, 231, 235, 255];
+    let (mut adapter, fonts) = opened(&two_pages());
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    for scale in [35_700, 40_011, 71_393, 115_000] {
+        let exact = f64::from(scale) / f64::from(Viewport::UNIT_SCALE);
+        // The second page starts under the first one and the gap.
+        let top = (f64::from(1056 + 16) * exact).round() as i32;
+        let view = |x: i32, y: i32| Viewport {
+            x,
+            y,
+            w: 300,
+            h: 200,
+            scale,
+            font_epoch: 0,
+        };
+        let surface = adapter.paint(view(0, top - 1), &limits, &fonts).unwrap();
+        let rows = surface.data.as_chunks::<4>().0;
+        assert_eq!(rows[..300], [WORKSPACE; 300], "above it at {scale}");
+        assert_eq!(rows[300..600], [[255; 4]; 300], "its first line at {scale}");
+        let whole = adapter.paint(view(0, 60), &limits, &fonts).unwrap();
+        let aside = adapter.paint(view(40, 60), &limits, &fonts).unwrap();
+        let (whole, aside) = (whole.data.as_chunks::<4>().0, aside.data.as_chunks::<4>().0);
+        for row in 0..200 {
+            let at = row * 300;
+            assert!(
+                whole[at + 40..at + 300] == aside[at..at + 260],
+                "line {row} at {scale}"
+            );
+        }
+    }
+}
+
+/// A phone draws a page that was made larger at the most the kept pages have room for. Every
+/// paper is drawn then, and the next step of scrolling does not draw it again.
+#[test]
+fn large_papers_are_drawn_at_the_scale_a_phone_asks_for() {
+    let limits = Limits::for_engine(WebEngine::Nosos);
+    // Legal, Tabloid and A3, with the scale the shell takes for them, in 1/65536.
+    for (w, h, scale) in [
+        (12240, 20160, 181_000),
+        (15840, 24480, 144_000),
+        (16838, 23811, 141_000),
+    ] {
+        let sizes = format!("<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"/></w:sectPr>");
+        let (mut adapter, fonts) = opened(&docx(&(paragraph("River", false) + &sizes)));
+        let view = Viewport {
+            x: 0,
+            y: 0,
+            w: 1146,
+            h: 1800,
+            scale,
+            font_epoch: 0,
+        };
+        let surface = adapter.paint(view, &limits, &fonts).unwrap();
+        assert!(!surface.partial, "{w} by {h}");
+        let pixels = surface.data.as_chunks::<4>().0;
+        assert!(pixels.iter().all(|pixel| *pixel != [229, 231, 235, 255]));
+        assert!(pixels.iter().any(|pixel| pixel[0] < 96), "{w} by {h}");
+    }
+}

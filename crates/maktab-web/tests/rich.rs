@@ -19,6 +19,7 @@ use maktab_web::locale::{Locale, LocaleStrings};
 use maktab_web::nosos::document::{
     key_of, motion_of, Intent, Key, Notice, Reach, RichDocument, Step, MAX_AHEAD, RUN_PAUSE_MS,
 };
+use maktab_web::nosos::fit::{most_scale, Fit};
 use maktab_web::nosos::semantics::{self, Mode};
 use maktab_web::session::{InMemorySessionPort, PreparedSave, SessionSupervisor};
 
@@ -2150,6 +2151,42 @@ fn a_composed_word_does_not_overtake_the_keys_before_it() {
     assert_eq!(doc.surface().unwrap().text, format!("{value}b\u{E9}"));
 }
 
+/// Letters that are composed one by one, as Firefox does with those that are not on the
+/// keyboard and phones do too, go in a word at a time when they wait. One by one, a slow engine
+/// falls far behind.
+#[test]
+fn letters_composed_one_by_one_wait_as_words() {
+    let mut doc = placed(3, 1, 0, "");
+    let mut value = String::new();
+    for at in 1..=MAX_AHEAD {
+        value.push('a');
+        assert_eq!(edits(&doc.input(&value, (at, at))).len(), 1);
+    }
+    let (first, second) = (
+        "\u{643}\u{62A}\u{627}\u{628} ",
+        "\u{643}\u{644}\u{645}\u{629}",
+    );
+    for letter in first.chars().chain(second.chars()) {
+        doc.composition_start();
+        let step = doc.composition_end(&format!("{value}{letter}"), (MAX_AHEAD + 1, MAX_AHEAD + 1));
+        assert!(step.intents.is_empty(), "{step:?}");
+    }
+    for word in [first, second] {
+        let put: Vec<String> = edits(&doc.advanced(false))
+            .into_iter()
+            .map(|command| match command {
+                Command::Text(edit) | Command::Type(Typed { edit, .. }) => edit.text,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(put, [word]);
+    }
+    assert_eq!(
+        doc.surface().unwrap().text,
+        format!("{value}{first}{second}")
+    );
+}
+
 /// A dictionary or a phone puts a word in place of one that stands there. Behind keys that
 /// wait it still replaces that word, and is not put in beside it.
 #[test]
@@ -3468,4 +3505,228 @@ fn a_letter_typed_in_front_of_the_same_one_is_before_the_caret() {
     let mut doc = placed(3, 1, 3, "all");
     let step = doc.input("alll", (4, 4));
     assert_eq!(edits(&step), [text(1, 3, 3, "l")]);
+}
+
+/// The document turns out to be only read while a word is composed. The word is kept once, also
+/// when the browser tells of its end afterwards, in whatever order.
+#[test]
+fn a_word_whose_end_is_told_late_is_kept_once() {
+    let units = COMPOSED.encode_utf16().count() as u32;
+    let at = (units, units);
+    type Late = fn(&mut RichDocument, (u32, u32)) -> [Step; 2];
+    let orders: [Late; 2] = [
+        |doc, at| [doc.composition_end(COMPOSED, at), doc.input(COMPOSED, at)],
+        |doc, at| [doc.input(COMPOSED, at), doc.composition_end(COMPOSED, at)],
+    ];
+    for late in orders {
+        let mut doc = RichDocument::new();
+        doc.suspend();
+        doc.composition_start();
+        doc.blur(COMPOSED, at);
+        doc.unopened();
+        assert_eq!(doc.draft(), Some(COMPOSED));
+        for step in late(&mut doc, at) {
+            assert!(step.intents.is_empty() && step.notice.is_none());
+        }
+        assert_eq!(doc.draft(), Some(COMPOSED));
+        // A new word is a new one, also the same again.
+        doc.composition_start();
+        doc.composition_end(COMPOSED, at);
+        assert_eq!(doc.draft(), Some(COMPOSED.repeat(2).as_str()));
+    }
+}
+
+/// The browser puts a space behind the word before it tells of its end. Only the space is new.
+/// A word that is another one by then is kept beside the first: nothing is lost.
+#[test]
+fn a_word_that_is_told_late_and_longer_is_kept_once_with_the_rest() {
+    let late = |values: [&str; 2]| {
+        let mut doc = RichDocument::new();
+        doc.suspend();
+        doc.composition_start();
+        doc.blur("word", (4, 4));
+        doc.unopened();
+        let end = |value: &str| (value.len() as u32, value.len() as u32);
+        doc.composition_end(values[0], end(values[0]));
+        doc.input(values[1], end(values[1]));
+        doc.draft().unwrap().to_owned()
+    };
+    assert_eq!(late(["word ", "word "]), "word ");
+    assert_eq!(late(["word", "word "]), "word ");
+    let other = late(["ward", "ward"]);
+    assert!(
+        other.starts_with("word") && other.contains("ward"),
+        "{other}"
+    );
+}
+
+/// Zooming with the browser is no keyboard, also with one that is there.
+#[test]
+fn only_a_keyboard_or_a_turn_changes_the_room_there_is() {
+    for scale in [1.0, 1.37, 2.0, 5.0] {
+        let height = (780.0_f64 / scale).round();
+        assert!(!semantics::is_other_room(780.0, height * scale), "{scale}");
+        let keys = (450.0_f64 / scale).round();
+        assert!(semantics::is_other_room(780.0, keys * scale), "{scale}");
+    }
+    assert!(semantics::is_other_room(780.0, 390.0));
+}
+
+/// The keys of a phone lie over the page: only what is above them counts as seen.
+#[test]
+fn the_part_of_the_page_above_the_keys_of_a_phone_is_what_is_seen() {
+    // Nothing covers it: the window ends below the page.
+    assert_eq!(semantics::seen_height(560, 100.0, 800.0), 560);
+    assert_eq!(semantics::seen_height(560, 100.0, 660.0), 560);
+    // Half of it is covered, also by parts of a pixel.
+    assert_eq!(semantics::seen_height(560, 100.0, 380.5), 280);
+    // Next to nothing or nothing is left: one line has room.
+    assert_eq!(semantics::seen_height(560, 100.0, 90.0), 40);
+    assert_eq!(semantics::seen_height(20, 100.0, 90.0), 20);
+    // The caret goes above them.
+    let caret = [100, 400, 1, 20];
+    assert_eq!(semantics::scroll_into_view(caret, 0, 560), None);
+    assert_eq!(semantics::scroll_into_view(caret, 0, 280), Some(164));
+}
+
+/// A page of Letter paper with margins of an inch.
+const LETTER: [u32; 4] = [816, 96, 720, 816 * 1056];
+
+/// On a phone whole lines are in view. The margins go out of view before letters get smaller
+/// than needed, and a page that has room is shown as on a computer.
+#[test]
+fn a_page_opens_fitted_to_a_narrow_view() {
+    for width in [353.0, 382.0, 600.0, 750.0, 815.0] {
+        let fit = Fit::new(LETTER, width);
+        assert!(fit.is_narrow() && !fit.moved, "{width}: {fit:?}");
+        let [left, right] = fit.seen();
+        assert!(left >= 0.0 && right <= 816.001, "{width}: {fit:?}");
+        assert!(left <= 96.0 && right >= 720.0, "{width}: {fit:?}");
+        assert!(
+            fit.zoom >= width / 816.0 && fit.zoom <= 1.0,
+            "{width}: {fit:?}"
+        );
+    }
+    // At 360 pixels nothing is left of the margins but a little room.
+    let phone = Fit::new(LETTER, 353.0);
+    assert!((phone.zoom - 337.0 / 624.0).abs() < 1e-9, "{phone:?}");
+    // Where all of the page can be read, all of it is in view.
+    assert_eq!(Fit::new(LETTER, 750.0).seen(), [0.0, 816.0]);
+    // A page that has room, an engine without pages, and a view that is not laid out.
+    for (across, width) in [(LETTER, 816.0), ([0; 4], 353.0), (LETTER, 0.0)] {
+        assert_eq!(Fit::new(across, width), Fit::default());
+    }
+    // Margins that make no sense break nothing.
+    for across in [
+        [816, 700, 700, 0],
+        [816, 900, 100, 1],
+        [816, 0, 2000, 9],
+        [u32::MAX; 4],
+    ] {
+        let fit = Fit::new(across, 353.0);
+        assert!(
+            fit.zoom > 0.0 && fit.zoom <= 1.0 && fit.left >= 0.0,
+            "{fit:?}"
+        );
+    }
+}
+
+/// What is under two fingers stays under them, and there is a way back.
+#[test]
+fn two_fingers_make_the_page_larger_around_them() {
+    let fitted = Fit::new(LETTER, 382.0);
+    let place =
+        |fit: Fit, top: f64, at: [f64; 2]| [fit.left + at[0] / fit.zoom, top + at[1] / fit.zoom];
+    let (from, to) = ([150.0, 200.0], [190.0, 260.0]);
+    let (larger, top) = fitted.pinch(2.0, from, to, 500.0);
+    assert!(larger.moved && (larger.zoom - fitted.zoom * 2.0).abs() < 1e-9);
+    let (before, after) = (place(fitted, 500.0, from), place(larger, top, to));
+    assert!((before[0] - after[0]).abs() < 1e-6 && (before[1] - after[1]).abs() < 1e-6);
+    // It ends at the edges of the page and at the largest size.
+    assert_eq!(larger.pan(-9999.0).left, 0.0);
+    let end = larger.pan(9999.0).seen()[1];
+    assert!((end - 816.0).abs() < 1e-6, "{end}");
+    assert!(fitted.pinch(100.0, from, from, 0.0).0.zoom <= 3.0);
+    // Closed again it is fitted as it was, also when it was moved aside meanwhile.
+    assert_eq!(larger.pan(50.0).pinch(0.1, from, from, top).0, fitted);
+    assert_eq!(larger.fitted(), fitted);
+    // The fitted page does not go aside under a finger.
+    assert_eq!(fitted.pan(40.0), fitted);
+    let (button, top) = fitted.larger(300.0);
+    assert_eq!((button.zoom, button.moved, top), (1.0, true, 300.0));
+    assert!(Fit::new(LETTER, 800.0).larger(0.0).0.zoom > 1.4);
+}
+
+#[test]
+fn the_caret_comes_into_view_across_and_a_turned_phone_keeps_what_was_chosen() {
+    let fitted = Fit::new(LETTER, 382.0);
+    // Both ends of a line are in view, so nothing moves.
+    for x in [96.0, 400.0, 720.0] {
+        assert_eq!(fitted.show(x), fitted);
+    }
+    let (larger, _) = fitted.larger(0.0);
+    for x in [96.0, 720.0] {
+        let shown = larger.show(x);
+        let [left, right] = shown.seen();
+        assert!(left < x && x < right, "{x}: {shown:?}");
+        assert_eq!(shown.zoom, larger.zoom);
+        // Measured again in the same view it stays there.
+        assert_eq!(shown.refit(LETTER, 382.0), shown);
+    }
+    assert_eq!(fitted.refit(LETTER, 764.0), Fit::new(LETTER, 764.0));
+    let turned = larger.show(720.0).refit(LETTER, 764.0);
+    assert!(turned.moved && turned.zoom == 1.0 && turned.seen()[1] <= 816.001);
+    assert_eq!(turned.fitted(), Fit::new(LETTER, 764.0));
+    // Wide enough for the page, and with another document.
+    assert_eq!(larger.refit(LETTER, 827.0), Fit::default());
+    assert_eq!(larger.refit([0; 4], 382.0), Fit::default());
+}
+
+/// The engine keeps 32 MiB of drawn pages and draws none of more than 16 million pixels or
+/// 8192 along a side. No paper is asked for at a larger scale than that.
+#[test]
+fn a_page_is_asked_for_no_larger_than_the_engine_keeps() {
+    for (w, h) in [
+        (816.0, 1056.0),
+        (793.7, 1122.5),
+        (816.0, 1344.0),
+        (1056.0, 1632.0),
+        (1122.5, 1587.4),
+        (2112.0, 2112.0),
+        (96.0, 2112.0),
+    ] {
+        let pixels = f64::ceil(w) * f64::ceil(h);
+        let scale = most_scale([w as u32, 0, w as u32, pixels as u32]);
+        let (across, down) = ((w * scale).ceil(), (h * scale).ceil());
+        assert!(across * down * 4.0 <= 32.0 * 1024.0 * 1024.0, "{w} by {h}");
+        assert!(across.max(down) <= 8192.0, "{w} by {h}");
+    }
+    // Ordinary paper is as sharp as a phone with three pixels for one, up to its own size.
+    assert!(most_scale(LETTER) >= 3.0);
+    assert!(most_scale([0; 4]) > 1.0);
+}
+
+/// The scale the engine can draw a page at bounds the pixels of a fitted page, also below one
+/// for each pixel of the screen, and the picture keeps its shape.
+#[test]
+fn a_fitted_page_has_no_more_pixels_than_its_scale_allows() {
+    use maktab_web::compositor::{at_most, surface_size, MAX_SURFACE_PX};
+    let css = (390, 640);
+    let surface = surface_size(css, 3.0);
+    assert_eq!(surface, (1170, 1920, 3.0));
+    assert_eq!(at_most(css, surface, 3.8), surface, "there is room");
+    assert_eq!(at_most(css, surface, 2.0), (780, 1280, 2.0));
+    assert_eq!(at_most(css, surface, 0.5), (195, 320, 0.5));
+    // A canvas that gave way already gives way further, and never grows again.
+    let css = (3800, 2050);
+    let surface = surface_size(css, 2.0);
+    assert!(surface.2 < 2.0);
+    for most in [0.3, 0.75, surface.2 - 1e-9, surface.2, 2.0] {
+        let (w, h, ratio) = at_most(css, surface, most);
+        assert_eq!(ratio, most.min(surface.2));
+        assert!(w <= surface.0 && h <= surface.1 && w * h <= MAX_SURFACE_PX);
+        for (px, css) in [(w, css.0), (h, css.1)] {
+            assert!((f64::from(px) - f64::from(css) * ratio).abs() <= 1.0);
+        }
+    }
 }

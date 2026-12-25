@@ -998,6 +998,7 @@ impl RosoomSession {
             blocks,
             editable,
             rtl,
+            across: [0; 4],
             fingerprint: self.fingerprint(),
         })
     }

@@ -244,11 +244,11 @@ export async function at(page: Page, block: number, text?: string) {
   }
 }
 
-/** The page is used with fingers from now on, as on a phone. */
-export const fingers = (page: Page) => page.evaluate(() => {
+/** The page is used with fingers from now on, as on a phone, or with `false` with a mouse. */
+export const fingers = (page: Page, are = true) => page.evaluate(matches => {
   const media = window.matchMedia.bind(window);
-  window.matchMedia = query => query === "(pointer: coarse)" ? { matches: true } as MediaQueryList : media(query);
-});
+  window.matchMedia = query => query === "(pointer: coarse)" ? { matches } as MediaQueryList : media(query);
+}, are);
 
 /** Wait until a paragraph of the semantic mirror reads exactly `text`. */
 export async function nodeIs(page: Page, block: number, text: string) {

@@ -6,6 +6,7 @@
 use super::document::Key;
 use super::RichEditor;
 use crate::locale::LocaleStrings;
+use crate::worker_host::EngineView;
 use leptos::html::Div;
 use leptos::prelude::*;
 use maktab_protocol::web::frame::marks;
@@ -55,6 +56,20 @@ fn take_stop(bar: &Element, button: &Element) {
     let _ = button.set_attribute("tabindex", "0");
 }
 
+/// Keep the tab stop on a button that can be used, or Tab passes by the toolbar. While none
+/// can, it stays where it was, unless that button is gone.
+fn keep_stop(bar: &Element) {
+    let find = |what: &str| bar.query_selector(what).ok().flatten();
+    if find("[tabindex='0']:not([disabled])").is_some() {
+        return;
+    }
+    let gone = find("[tabindex='0']:not([hidden])").is_none();
+    let other = find("button:not([disabled])").or_else(|| find("button").filter(|_| gone));
+    if let Some(other) = other {
+        take_stop(bar, &other);
+    }
+}
+
 /// A button pressed in the toolbar becomes its tab stop.
 fn used(ev: &MouseEvent) {
     let bar = ev
@@ -90,14 +105,12 @@ fn rove(ev: &KeyboardEvent) {
         return;
     }
     let active = document().active_element();
-    let current = (0..count)
-        .find(|index| {
-            buttons
-                .item(*index as u32)
-                .and_then(|node| node.dyn_into::<Element>().ok())
-                == active
-        })
-        .unwrap_or(0);
+    let current = (0..count).find(|index| {
+        buttons
+            .item(*index as u32)
+            .and_then(|node| node.dyn_into::<Element>().ok())
+            == active
+    });
     // In a right-to-left toolbar the visual order is mirrored.
     let mirrored = ev.key().starts_with("ArrowL") || ev.key().starts_with("ArrowR");
     let rtl = mirrored
@@ -105,7 +118,10 @@ fn rove(ev: &KeyboardEvent) {
             .document_element()
             .and_then(|root| root.get_attribute("dir"))
             .is_some_and(|dir| dir == "rtl");
-    let next = (current + if rtl { -step } else { step }).rem_euclid(count);
+    let step = if rtl { -step } else { step };
+    // From the toolbar itself to its first or last button.
+    let next = current.map_or(step.min(0), |current| current + step);
+    let next = next.rem_euclid(count);
     if let Some(button) = buttons
         .item(next as u32)
         .and_then(|node| node.dyn_into::<HtmlElement>().ok())
@@ -137,7 +153,11 @@ fn set_text(el: &Element, text: &str) {
 }
 
 #[component]
-pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl IntoView {
+pub fn RichToolbar(
+    editor: RichEditor,
+    view: RwSignal<EngineView>,
+    strings: Memo<LocaleStrings>,
+) -> impl IntoView {
     let wrap = NodeRef::<Div>::new();
     let listeners = StoredValue::new_local(Listeners::default());
 
@@ -163,8 +183,15 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
         bar.set_id("richToolbar");
         attr(&bar, "role", "toolbar");
         attr(&bar, "aria-controls", "caretOverlay");
+        // Escape goes here from the text. The arrow keys go on to the buttons.
+        attr(&bar, "tabindex", "-1");
         bag.on(&bar, "keydown", move |ev| {
             if let Ok(kev) = ev.dyn_into::<KeyboardEvent>() {
+                let plain = !kev.ctrl_key() && !kev.alt_key() && !kev.meta_key();
+                if plain && matches!(kev.key().as_str(), "Escape" | "F6") {
+                    kev.prevent_default();
+                    return editor.focus();
+                }
                 rove(&kev);
             }
         });
@@ -246,7 +273,16 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             Box::new(move || editor.tool(Key::Redo)),
         );
 
-        for b in [&bold, &italic, &underline, &clear, &undo, &redo] {
+        let zoom = mk_btn(
+            &mut bag,
+            "btn rich-btn",
+            "richZoom",
+            "-1",
+            None,
+            Box::new(move || editor.zoom()),
+        );
+
+        for b in [&bold, &italic, &underline, &clear, &undo, &redo, &zoom] {
             crate::scene_views::with_tip(&d, &bar, b);
         }
 
@@ -261,6 +297,29 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
         let _ = host_el.append_child(&announce);
         listeners.set_value(bag);
 
+        // Only for a page that is wider than its view.
+        let around = bar.clone();
+        let fit = Memo::new(move |_| view.with(|view| (view.fit.is_narrow(), view.fit.moved)));
+        Effect::new(move |_| {
+            let (narrow, moved) = fit.get();
+            strings.with(|s| {
+                let (glyph, label) = if moved {
+                    (crate::icons::FIT_PAGE, &s.rich_fit)
+                } else {
+                    (crate::icons::ZOOM_IN, &s.rich_larger)
+                };
+                crate::scene_views::dress(&zoom, glyph, label);
+            });
+            if !narrow && document().active_element().as_ref() == Some(&zoom) {
+                // The keyboard stays in the toolbar.
+                if let Some(bar) = around.dyn_ref::<HtmlElement>() {
+                    let _ = bar.focus();
+                }
+            }
+            set_flag(&zoom, "hidden", !narrow);
+            set_flag(&zoom, "disabled", !narrow);
+            keep_stop(&around);
+        });
         Effect::new(move |_| {
             let s = strings.get();
             // A key pressed while the engine is busy takes its turn.
@@ -306,6 +365,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
                 },
             );
             set_text(&announce, &editor.said.get());
+            keep_stop(&bar);
         });
     });
 

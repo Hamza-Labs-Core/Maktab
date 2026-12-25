@@ -33,6 +33,18 @@ pub fn surface_size(css: (u32, u32), device_ratio: f64) -> (u32, u32, f64) {
     ((css_w * ratio) as u32, (css_h * ratio) as u32, ratio)
 }
 
+/// The same canvas with at most `most` device pixels to one of `css`, which can be less than
+/// one: a large page that is enlarged on a phone is drawn a little softer.
+pub fn at_most(css: (u32, u32), surface: (u32, u32, f64), most: f64) -> (u32, u32, f64) {
+    let (w, h, ratio) = surface;
+    if ratio <= most {
+        return surface;
+    }
+    // Rounded up it is still no larger than before.
+    let scaled = |css: u32, before: u32| ((f64::from(css) * most).round() as u32).min(before);
+    (scaled(css.0, w), scaled(css.1, h), most)
+}
+
 /// Accounting for frames the worker has handed over and not yet got back.
 #[derive(Clone, Debug)]
 pub struct FrameLedger {
