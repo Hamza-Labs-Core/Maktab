@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AssetEntry, PackEntry, ReleaseManifest } from "../src/index.ts";
+import { CANONICAL_HOST, type AssetEntry, type PackEntry, type ReleaseManifest } from "../src/index.ts";
 import { buildBasePack } from "./build-pack.ts";
 
 const web = fileURLToPath(new URL("../../../crates/maktab-web/", import.meta.url));
@@ -168,7 +168,7 @@ await init({ module_or_path: "${binary}" });
   const html = readFileSync(join(web, "index.html"), "utf8");
   const release = html.match(/name="maktab-release" content="([^"]+)"/)?.[1];
   if (!release || !html.includes("{{manifest-sha256}}")) throw Error("Missing release metadata");
-  const manifest = { schema: 1, release, protocolVersion: 1, host: "maktab.hamzalabs.dev", launcher, assets, workers, packs };
+  const manifest = { schema: 1, release, protocolVersion: 1, host: CANONICAL_HOST, launcher, assets, workers, packs };
   const json = JSON.stringify(manifest, null, 2) + "\n";
   writeFileSync(manifestPath, json);
   writeFileSync(join(dir, "index.html"), html.replace("{{manifest-sha256}}", sha(json))

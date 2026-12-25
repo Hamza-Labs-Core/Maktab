@@ -1,5 +1,5 @@
 /**
- * Maktab Anonymous Static Shell Worker (`maktab-shell` at `https://maktab.hamzalabs.dev`).
+ * Maktab Anonymous Static Shell Worker (`maktab-shell` at `https://app.maktab.hamzalabs.dev`).
  *
  * Strictly serves ONLY GET/HEAD for `/` and manifest-allowlisted anonymous assets from `ASSETS`.
  * Carries zero session, auth, R2, KV, D1, telemetry, or regional API bindings.
@@ -50,7 +50,7 @@ export interface EdgeEnv {
   readonly MANIFEST?: ReleaseManifest;
 }
 
-export const CANONICAL_HOST = "maktab.hamzalabs.dev";
+export const CANONICAL_HOST = "app.maktab.hamzalabs.dev";
 
 export const STRICT_CSP = [
   "default-src 'none'",
@@ -76,6 +76,8 @@ function applySecurityHeaders(headers: Headers): void {
   headers.set("Content-Security-Policy", STRICT_CSP);
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Content-Type-Options", "nosniff");
+  // A preview: search engines should not list it yet.
+  headers.set("X-Robots-Tag", "noindex");
 }
 
 function errorResponse(

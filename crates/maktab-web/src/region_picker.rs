@@ -15,7 +15,7 @@ use maktab_protocol::web::RegionalCloudStatus;
 use maktab_protocol::HomeRegion;
 
 /// Exact static anonymous shell host served by `maktab-shell`.
-pub const STATIC_SHELL_HOST: &str = "maktab.hamzalabs.dev";
+pub const STATIC_SHELL_HOST: &str = "app.maktab.hamzalabs.dev";
 /// Exact rel attribute for anonymous regional handoff links.
 pub const PICKER_LINK_REL: &str = "noopener noreferrer";
 /// Exact referrer policy for anonymous regional handoff links.
@@ -47,7 +47,7 @@ pub struct EdgeRouteInventory {
 }
 
 /// Canonical three-host Cloudflare Worker deployment inventory:
-/// `maktab.hamzalabs.dev`, `blobs.eu.maktab.hamzalabs.dev`, `blobs.us.maktab.hamzalabs.dev`.
+/// `app.maktab.hamzalabs.dev`, `blobs.eu.maktab.hamzalabs.dev`, `blobs.us.maktab.hamzalabs.dev`.
 pub const EDGE_ROUTE_INVENTORY: EdgeRouteInventory = EdgeRouteInventory {
     shell_host: STATIC_SHELL_HOST,
     blob_hosts: [BlobRegion::Eu.blob_host(), BlobRegion::Us.blob_host()],
