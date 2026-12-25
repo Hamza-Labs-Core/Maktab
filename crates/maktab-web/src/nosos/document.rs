@@ -336,6 +336,8 @@ pub struct RichDocument {
     /// An edit was taken back or done again, or made where only the engine knows what
     /// comes of it. The engine says where that was.
     undone: bool,
+    /// What is selected as the next edit is made. Taking that back selects it again.
+    picked: Option<Selection>,
     /// Edits of a stopped worker wait for a decision. Until then no other can go.
     blocked: bool,
     /// What is selected is on its way to the clipboard. With `true` it is deleted then.
@@ -401,12 +403,12 @@ fn shorten(text: &mut String, bytes: u32) {
     text.truncate(floor_boundary(text, left));
 }
 
-/// An edit without the cell it is in.
-fn bare(command: &Command) -> &Command {
-    match command {
-        Command::Within(_, command) => command,
-        command => command,
+/// An edit without the cell it is in and what was selected.
+fn bare(mut command: &Command) -> &Command {
+    while let Command::Within(_, inside) | Command::Over(_, inside) = command {
+        command = inside;
     }
+    command
 }
 
 fn is_space(text: &str) -> bool {
@@ -753,7 +755,7 @@ impl RichDocument {
     /// The marks of the selection, in UTF-16 units: what the toolbar shows as pressed.
     pub fn marks(&self, select: (u32, u32)) -> u8 {
         if select == self.select && self.wide().is_some() {
-            return self.common;
+            return self.common & !marks::MARKER;
         }
         let (start, end) = self.bytes(select.0, select.1);
         let shown = self.marks_in(start, end);
@@ -1812,9 +1814,11 @@ impl RichDocument {
 
     /// Send an edit of this paragraph that makes it `value`.
     fn commit(&mut self, edit: TextEdit, value: &str, select: (u32, u32)) -> Step {
+        let picked = self.picked();
         // Whatever the browser calls it: keyboards of phones delete by composing less.
         let nothing = std::mem::take(&mut self.erasing)
             .unwrap_or(self.select.0 == self.select.1 && self.anchor.is_none());
+        self.picked = picked.filter(|_| !nothing);
         let unsure = self.own_way(edit.start, edit.end);
         self.shift_marks(edit.start, edit.end, bytes_of(&edit.text));
         value.clone_into(&mut self.text);
@@ -1863,6 +1867,20 @@ impl RichDocument {
         self.rects.clear();
         self.trail = Trail::default();
         self.beside = point.byte > 0;
+    }
+
+    /// What is selected, from where to where it was selected.
+    fn picked(&self) -> Option<Selection> {
+        if let (Some(anchor), Some(focus)) = (self.anchor, self.wanted) {
+            // Both ends at one place, on two lines, are no selection.
+            let some = (anchor.block, anchor.byte) != (focus.block, focus.byte);
+            return some.then_some(Selection { anchor, focus });
+        }
+        let (start, end) = self.bytes(self.select.0, self.select.1);
+        (start != end).then(|| Selection {
+            anchor: downstream(self.block, start),
+            focus: downstream(self.block, end),
+        })
     }
 
     /// Put text in place of some of this paragraph.
@@ -1984,6 +2002,7 @@ impl RichDocument {
             // cannot hand over a later part, the caret goes to where the ones before it end.
             self.typing.push_back(downstream(at.0, at.1));
         }
+        self.picked = self.picked();
         self.over = from.0 != to.0;
         self.break_run();
         self.settling = true;
@@ -2069,9 +2088,15 @@ impl RichDocument {
             Some(cell) if command.fits_in_cell() => Command::Within(cell, Box::new(command)),
             _ => command,
         };
+        // Only the first of several is made from the selection.
+        let mut picked = self.picked.take();
         commands
             .into_iter()
-            .map(|edit| Intent::Edit(command(edit)))
+            .map(|edit| match picked.take() {
+                Some(selection) => Command::Over(selection, Box::new(command(edit))),
+                None => command(edit),
+            })
+            .map(Intent::Edit)
             .collect()
     }
 
@@ -2079,6 +2104,7 @@ impl RichDocument {
     /// selection that of the whole paragraph.
     fn clear(&mut self) -> Step {
         let (from, to) = self.ends();
+        self.picked = self.picked();
         self.break_run();
         self.common = 0;
         let part = if from == to {
@@ -2118,6 +2144,11 @@ impl RichDocument {
         patch: FormatPatch,
         select: (u32, u32),
     ) -> Step {
+        self.picked = if select.0 == select.1 {
+            None
+        } else {
+            self.picked()
+        };
         self.select = select;
         self.break_run();
         self.paint(start, end, patch);
@@ -2152,6 +2183,7 @@ impl RichDocument {
             let ((start, end), (from, to)) = (self.bytes(select.0, select.1), self.ends());
             self.paint(start, end, patch);
             self.break_run();
+            self.picked = self.picked();
             return Step {
                 intents: self.send(vec![Command::Span(SpanEdit {
                     from,
@@ -2196,6 +2228,32 @@ impl RichDocument {
         let mut step = self.format_bytes(start, end, patch, select);
         step.notice = Some(Notice::Format { mark, on });
         step
+    }
+
+    /// Every list item of a selection over several paragraphs a level deeper or back. What
+    /// is selected stays selected: the engine says where it is beside the new numbers.
+    fn shift(&mut self, deeper: bool) -> Step {
+        let (from, to) = self.ends();
+        self.picked = self.picked();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.unsure();
+        let level = self.list.map(|level| {
+            if deeper {
+                (level + 1).min(MAX_LIST_LEVEL)
+            } else {
+                level.saturating_sub(1)
+            }
+        });
+        Step {
+            intents: self.send(vec![Command::Span(SpanEdit {
+                from,
+                to,
+                change: SpanChange::Shift(deeper),
+            })]),
+            render: true,
+            notice: level.map(|level| Notice::List(Some(level))),
+            ..Step::handled()
+        }
     }
 
     /// Put the paragraph at a list level, or take it out of its list. The engine
@@ -2285,7 +2343,8 @@ impl RichDocument {
             return self.take(Held::Move(motion, false));
         }
         // Outside a list, Tab is the page's: it moves focus, even while settling.
-        if matches!(key, Key::Indent | Key::Outdent) && self.list.is_none() {
+        let items = self.wide().is_some() && self.common & marks::MARKER != 0;
+        if matches!(key, Key::Indent | Key::Outdent) && self.list.is_none() && !items {
             return Step::default();
         }
         if self.waits() || self.barred {
@@ -2317,6 +2376,7 @@ impl RichDocument {
             Key::Backspace if collapsed && self.list.is_some() && start <= self.marker_end() => {
                 self.list_edit(None, start)
             }
+            Key::Indent | Key::Outdent if wide => self.shift(key == Key::Indent),
             Key::Indent => match self.list {
                 Some(level) if level < MAX_LIST_LEVEL => self.list_edit(Some(level + 1), start),
                 // As deep as a list goes: Tab stays in the item.

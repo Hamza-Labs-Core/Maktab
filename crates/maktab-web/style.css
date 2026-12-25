@@ -880,6 +880,8 @@ html[dir="rtl"] .drop-title {
 .engine-stage.rich .engine-canvas {
   height: 560px;
   cursor: text;
+  /* A finger that goes up or down scrolls the document. Across, the browser pans. */
+  touch-action: pan-x pinch-zoom;
 }
 
 .engine-overlay {

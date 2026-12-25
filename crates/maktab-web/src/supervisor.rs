@@ -1308,7 +1308,7 @@ impl WorkerSupervisor {
                 Command::Span(edit) => {
                     matches!(&edit.change, SpanChange::Replace(text) | SpanChange::More(text) if text.len() > MAX_COMMAND_TEXT_BYTES)
                 }
-                Command::Within(_, command) => oversized(command),
+                Command::Within(_, command) | Command::Over(_, command) => oversized(command),
             }
         }
         if self.queued.len() + commands.len() > MAX_QUEUED_EDITS || commands.iter().any(oversized) {

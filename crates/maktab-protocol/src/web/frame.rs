@@ -227,6 +227,9 @@ pub enum Command {
     Span(SpanEdit),
     /// One of the four above in a cell of a table. Its blocks are the cell's paragraphs.
     Within(CellAt, Box<Command>),
+    /// One of the five above, with what was selected when it was made: taking it back
+    /// selects that again. In a cell the blocks are the cell's paragraphs.
+    Over(Selection, Box<Command>),
     Pdf(PdfEdit),
     Sheet(SheetEdit),
     Scene(SceneEdit),
@@ -265,7 +268,7 @@ impl Command {
                 change: SpanChange::Replace(text) | SpanChange::More(text),
                 ..
             }) => text.len(),
-            Self::Within(_, command) => command.text_bytes(),
+            Self::Within(_, command) | Self::Over(_, command) => command.text_bytes(),
             _ => 0,
         }
     }
@@ -283,9 +286,12 @@ impl Command {
 
     pub const fn family(&self) -> CommandFamily {
         match self {
-            Self::Text(_) | Self::Doc(_) | Self::Type(_) | Self::Span(_) | Self::Within(..) => {
-                CommandFamily::Text
-            }
+            Self::Text(_)
+            | Self::Doc(_)
+            | Self::Type(_)
+            | Self::Span(_)
+            | Self::Within(..)
+            | Self::Over(..) => CommandFamily::Text,
             Self::Pdf(_) => CommandFamily::Pdf,
             Self::Sheet(_) | Self::Grid(_) => CommandFamily::Sheet,
             Self::Scene(_) | Self::SceneOp(_) => CommandFamily::Scene,
@@ -1039,6 +1045,11 @@ fn write_command(w: &mut Writer, command: &Command) {
             cell.write(w);
             write_command(w, command);
         }
+        Command::Over(selection, command) => {
+            w.u8(10);
+            selection.write(w);
+            write_command(w, command);
+        }
         Command::Grid(edit) => {
             w.u8(7);
             edit.write(w);
@@ -1152,19 +1163,40 @@ pub(crate) fn read_rect(r: &mut Reader<'_>) -> Result<[i32; 4], WebErrorCode> {
 fn read_op(r: &mut Reader<'_>) -> Result<Op, WebErrorCode> {
     let id = r.array()?;
     let command = match r.u8()? {
-        9 => {
-            let cell = CellAt::read(r)?;
+        10 => {
+            let selection = Selection::read(r)?;
             let tag = r.u8()?;
-            // A cell inside a cell cannot be told, so this never nests.
-            let command = read_command(r, tag)?;
-            if !command.fits_in_cell() {
+            let command = read_placed(r, tag)?;
+            let edits = match &command {
+                Command::Within(..) => true,
+                other => other.fits_in_cell(),
+            };
+            // Undo and what adds a row are made from no selection, and neither is one
+            // that is empty worth telling.
+            let (a, b) = (selection.anchor, selection.focus);
+            if !edits || (a.block, a.byte) == (b.block, b.byte) {
                 return Err(WebErrorCode::BadFrame);
             }
-            Command::Within(cell, Box::new(command))
+            Command::Over(selection, Box::new(command))
         }
-        tag => read_command(r, tag)?,
+        tag => read_placed(r, tag)?,
     };
     Ok(Op { id, command })
+}
+
+/// A command, or one in a cell of a table.
+fn read_placed(r: &mut Reader<'_>, tag: u8) -> Result<Command, WebErrorCode> {
+    if tag != 9 {
+        return read_command(r, tag);
+    }
+    let cell = CellAt::read(r)?;
+    let tag = r.u8()?;
+    // A cell inside a cell cannot be told, so this never nests.
+    let command = read_command(r, tag)?;
+    if !command.fits_in_cell() {
+        return Err(WebErrorCode::BadFrame);
+    }
+    Ok(Command::Within(cell, Box::new(command)))
 }
 
 fn read_command(r: &mut Reader<'_>, tag: u8) -> Result<Command, WebErrorCode> {

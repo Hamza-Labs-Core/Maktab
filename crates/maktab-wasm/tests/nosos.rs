@@ -3536,6 +3536,102 @@ fn paragraphs_are_put_in_behind_the_end_of_the_text() {
     }
 }
 
+/// Undo selects again what was selected, in its direction, also after typing went on. Redo
+/// brings the caret, and the selection when only the look changed. As in the desktop app.
+#[test]
+fn undo_selects_again_what_the_edit_was_made_on() {
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let end = word.len() as u32;
+        let paragraphs: String = (0..3).map(|_| paragraph(word, rtl)).collect();
+        let mut page = Page::new(&[paragraphs, table(), paragraph("After", false)].concat());
+        let undo = Command::Doc(DocEdit::Undo);
+        let redo = Command::Doc(DocEdit::Redo);
+        let ends = |view: &CaretView| {
+            let place = |point: TextPoint| (point.block, point.byte);
+            (view.cell, place(view.anchor), place(view.caret.point))
+        };
+        let far = at(4, 2);
+        let over = |anchor, focus, edit| Command::Over(Selection { anchor, focus }, Box::new(edit));
+        let cell = CellAt {
+            block: 3,
+            row: 1,
+            col: 0,
+        };
+        let replaced = |text: &str| {
+            Command::Span(SpanEdit {
+                from: (0, 0),
+                to: (1, end),
+                change: SpanChange::Replace(text.to_owned()),
+            })
+        };
+        let bold = Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (1, end),
+            change: SpanChange::Format(BOLD),
+        });
+        let in_cell = Command::Within(cell, Box::new(replace(1, 0, 0, 2, "z").command));
+        let caret = |cell, block, byte| (cell, (block, byte), (block, byte));
+        let cases = [
+            (
+                over(at(1, end), at(0, 0), replaced("x")),
+                (None, (1, end), (0, 0)),
+                caret(None, 0, 1),
+            ),
+            (
+                over(at(0, 0), at(1, end), bold),
+                (None, (0, 0), (1, end)),
+                (None, (0, 0), (1, end)),
+            ),
+            (
+                over(at(0, 0), at(0, 2), in_cell),
+                (Some(cell), (0, 0), (0, 2)),
+                caret(Some(cell), 0, 1),
+            ),
+        ];
+        let clean = page.adapter.fingerprint();
+        for (edit, back, again) in cases {
+            page.apply(edit.clone()).unwrap();
+            page.apply(undo.clone()).unwrap();
+            assert_eq!(page.adapter.fingerprint(), clean);
+            page.at.cell = None;
+            assert_eq!(
+                ends(page.ask(CaretAsk::Changed(far))),
+                back,
+                "undo {edit:?}"
+            );
+            assert!(!page.at.rects.is_empty(), "it is drawn: {edit:?}");
+            page.apply(redo.clone()).unwrap();
+            page.at.cell = None;
+            assert_eq!(
+                ends(page.ask(CaretAsk::Changed(far))),
+                again,
+                "redo {edit:?}"
+            );
+            page.apply(undo.clone()).unwrap();
+        }
+        // The word typed over a selection is one step with it or a step of its own: at its
+        // last step back the selection is there.
+        page.apply(over(
+            at(0, 0),
+            at(0, end),
+            replace(1, 0, 0, end, "a").command,
+        ))
+        .unwrap();
+        page.apply(typed(1, 0, 1, "b").command).unwrap();
+        while page.adapter.fingerprint() != clean {
+            page.apply(undo.clone()).unwrap();
+        }
+        assert_eq!(
+            ends(page.ask(CaretAsk::Changed(far))),
+            (None, (0, 0), (0, end))
+        );
+        // The same edit made at a caret says nothing of a selection any more.
+        page.apply(replace(1, 0, 0, end, "a").command).unwrap();
+        page.apply(undo).unwrap();
+        assert_eq!(ends(page.ask(CaretAsk::Changed(far))), caret(None, 0, end));
+    }
+}
+
 /// A text longer than the engine takes at once comes in parts. It is there as a whole, also
 /// behind the numbers of a list and in a cell, and one step takes it back.
 #[test]
@@ -3616,6 +3712,114 @@ fn a_long_text_goes_in_part_by_part_as_one_step() {
     assert!(page.at.caret.text.starts_with("Three!"));
     page.apply(undo).unwrap();
     assert_eq!(page.adapter.fingerprint(), clean);
+}
+
+/// Tab over several list items: each goes a level deeper or back, what is no item stays,
+/// the selection stays, and it is one step.
+#[test]
+fn several_list_items_change_level_as_one_step_and_stay_selected() {
+    let mut page = Page::new(
+        &[
+            list_item("Alpha", 0),
+            list_item("Beta", 0),
+            paragraph("Between", false),
+            list_item("Gamma", 1),
+            list_item("Delta", 8),
+            list_item("Last", 0),
+        ]
+        .concat(),
+    );
+    let levels = |page: &Page| -> Vec<Option<u8>> {
+        (0..6)
+            .map(|block| caret_at(&page.adapter, &page.fonts, block, 0).list)
+            .collect()
+    };
+    let first = [Some(0), Some(0), None, Some(1), Some(8), Some(0)];
+    assert_eq!(levels(&page), first);
+    let clean = page.adapter.fingerprint();
+    let undo = Command::Doc(DocEdit::Undo);
+    for back in [false, true] {
+        // From the middle of "Beta" to the middle of "Delta", or the other way.
+        let ends = [(1, "ta"), (4, "lta")];
+        let place = |page: &Page, (block, rest): (u32, &str)| {
+            (block, (page.text(block).len() - rest.len()) as u32)
+        };
+        let shift = |page: &mut Page, deeper: bool| {
+            let selection = page.selection();
+            let key = |point: TextPoint| (point.block, point.byte);
+            let (a, b) = (key(selection.anchor), key(selection.focus));
+            let edit = SpanEdit {
+                from: a.min(b),
+                to: a.max(b),
+                change: SpanChange::Shift(deeper),
+            };
+            page.apply(Command::Over(selection, Box::new(Command::Span(edit))))
+                .unwrap();
+            page.ask(CaretAsk::Changed(selection.focus));
+        };
+        let selected = |page: &Page| {
+            let ends = ends.map(|end| place(page, end));
+            let selection = page.selection();
+            let is = [selection.anchor, selection.focus].map(|point| (point.block, point.byte));
+            assert_eq!(is, if back { [ends[1], ends[0]] } else { ends });
+        };
+        let [from, to] = ends.map(|end| place(&page, end));
+        if back {
+            page.show(None, to, from);
+        } else {
+            page.show(None, from, to);
+        }
+        assert_ne!(
+            page.at.marks & marks::MARKER,
+            0,
+            "the shell knows of the list"
+        );
+        shift(&mut page, true);
+        assert_eq!(
+            levels(&page),
+            [Some(0), Some(1), None, Some(2), Some(8), Some(0)]
+        );
+        selected(&page);
+        // The last item counts on from the first one now.
+        assert!(page.text(5).starts_with("2."), "{}", page.text(5));
+        page.apply(undo.clone()).unwrap();
+        assert_eq!(page.adapter.fingerprint(), clean);
+        page.ask(CaretAsk::Changed(at(5, 0)));
+        selected(&page);
+        page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+        page.ask(CaretAsk::Changed(at(5, 0)));
+        selected(&page);
+        shift(&mut page, false);
+        assert_eq!(
+            levels(&page),
+            [Some(0), Some(0), None, Some(1), Some(7), Some(0)]
+        );
+        selected(&page);
+        page.apply(undo.clone()).unwrap();
+        page.apply(undo.clone()).unwrap();
+        assert_eq!(page.adapter.fingerprint(), clean);
+    }
+
+    // Down to the start of a paragraph: that one is not meant.
+    let start = (page.text(1).len() - "Beta".len()) as u32;
+    page.show(None, (0, start), (1, start));
+    page.span(SpanChange::Shift(true)).unwrap();
+    assert_eq!(levels(&page)[..2], [Some(1), Some(0)]);
+    page.apply(undo).unwrap();
+    // As far back as it goes: nothing changes, and it stays selected.
+    page.show(None, (0, start), (1, start + 1));
+    let selection = page.selection();
+    let edit = SpanEdit {
+        from: (0, start),
+        to: (1, start + 1),
+        change: SpanChange::Shift(false),
+    };
+    page.apply(Command::Over(selection, Box::new(Command::Span(edit))))
+        .unwrap();
+    assert_eq!(page.adapter.fingerprint(), clean);
+    page.ask(CaretAsk::Changed(selection.focus));
+    assert_eq!(page.selection().anchor.block, 0);
+    assert_eq!(page.selection().focus.block, 1);
 }
 
 /// A paragraph of several pages has a caret like any other, in the body and in a cell, and

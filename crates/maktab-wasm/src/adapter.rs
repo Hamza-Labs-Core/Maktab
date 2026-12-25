@@ -371,7 +371,7 @@ impl EngineSession for TestAdapter {
                 }
             }
             // Paragraph structure, formatting and history belong to a real text engine.
-            Command::Doc(_) | Command::Span(_) | Command::Within(..) => {
+            Command::Doc(_) | Command::Span(_) | Command::Within(..) | Command::Over(..) => {
                 return Err(WebErrorCode::Unsupported)
             }
             Command::Scene(edit) => {

@@ -95,7 +95,9 @@ impl Journal {
                 SpanChange::Replace(text) | SpanChange::More(text) => text.capacity(),
                 _ => 0,
             },
-            Command::Within(_, command) => std::mem::size_of::<Command>() + Self::heap(command),
+            Command::Within(_, command) | Command::Over(_, command) => {
+                std::mem::size_of::<Command>() + Self::heap(command)
+            }
             Command::Grid(edit) => match edit {
                 maktab_protocol::web::sheet::GridEdit::SetInput { raw, .. } => raw.capacity(),
                 _ => 0,

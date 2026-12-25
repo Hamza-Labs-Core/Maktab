@@ -1553,7 +1553,11 @@ impl EngineHost {
         let queued = {
             let mut inner = self.0.borrow_mut();
             // A long insertion goes as several edits, cut between grapheme clusters.
-            let commands = match command {
+            let (selected, command) = match command {
+                Command::Over(selection, inside) => (Some(selection), *inside),
+                other => (None, other),
+            };
+            let mut commands: Vec<Command> = match command {
                 Command::Text(edit) => split_text_edit(edit, MAX_COMMAND_TEXT_BYTES)
                     .into_iter()
                     .map(Command::Text)
@@ -1567,6 +1571,10 @@ impl EngineHost {
                 },
                 other => vec![other],
             };
+            // The first of them takes away what was selected.
+            if let (Some(selection), Some(first)) = (selected, commands.first_mut()) {
+                *first = Command::Over(selection, Box::new(first.clone()));
+            }
             inner
                 .supervisor
                 .as_mut()
