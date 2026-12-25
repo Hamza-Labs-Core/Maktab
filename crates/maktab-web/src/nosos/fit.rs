@@ -153,13 +153,26 @@ impl Fit {
     }
 
     /// The same without a caret: the side of the page is in view where its lines begin.
-    pub fn larger_aside(self, rtl: bool) -> Self {
+    ///
+    /// `lines` is where those of the text in view start and end. The text of a narrower page
+    /// can start elsewhere than that of the widest. A title in the middle, or a line set in a
+    /// little, does not take the view away from where the others start.
+    pub fn larger_aside(self, rtl: bool, lines: Option<[f64; 2]>) -> Self {
         let zoom = self.next();
-        let left = if rtl {
-            self.text[1] + (PAD - self.width) / zoom
+        let room = self.width / zoom;
+        let (side, inward) = if rtl {
+            (self.text[1], -1.0)
         } else {
-            self.text[0] - PAD / zoom
+            (self.text[0], 1.0)
         };
+        let far = |x: f64| (x - side) * inward;
+        let other = |lines: &[f64; 2]| {
+            let [start, end] = lines.map(far);
+            start < 0.0 || start > room / 4.0 && end > room - PAD / zoom
+        };
+        let start = lines.filter(other).map_or(side, |lines| lines[0]);
+        let edge = start - inward * PAD / zoom;
+        let left = if rtl { edge - room } else { edge };
         let larger = Self {
             zoom,
             moved: true,

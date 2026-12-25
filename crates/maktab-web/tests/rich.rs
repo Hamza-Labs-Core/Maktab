@@ -3650,13 +3650,18 @@ fn the_button_makes_the_page_larger_around_the_caret_or_where_lines_begin() {
         assert_eq!((larger.zoom, larger.moved), (1.0, true));
         let x = fitted.left + at[0] / fitted.zoom;
         let y = 300.0 + at[1] / fitted.zoom;
-        assert!(((x - larger.left) * larger.zoom - at[0]).abs() < 1e-6);
+        let at = [(x - larger.left) * larger.zoom, at[1]];
+        assert!((x - fitted.left - at[0] / fitted.zoom).abs() < 1e-6);
         assert!(((y - top) * larger.zoom - at[1]).abs() < 1e-6);
+        // And back around it: all is where it was.
+        let (back, top) = larger.pinch(0.0, at, at, top);
+        assert_eq!(back, fitted);
+        assert!((top - 300.0).abs() < 1e-6, "{top}");
     }
     for width in [353.0, 382.0, 600.0, 800.0] {
         let fitted = Fit::new(LETTER, width);
         for (rtl, start) in [(false, 96.0), (true, 720.0)] {
-            let larger = fitted.larger_aside(rtl);
+            let larger = fitted.larger_aside(rtl, None);
             assert!(larger.moved && larger.zoom >= 1.0 && larger.zoom > fitted.zoom * 1.4);
             let edge = larger.seen()[usize::from(rtl)];
             let room = (start - edge).abs() * larger.zoom;
@@ -3665,6 +3670,28 @@ fn the_button_makes_the_page_larger_around_the_caret_or_where_lines_begin() {
             assert_eq!(larger.refit(LETTER, width), larger);
         }
     }
+}
+
+/// Pages of different width in one document: the text in view says where its lines begin.
+#[test]
+fn the_page_gets_larger_where_the_lines_of_its_own_text_begin() {
+    // The widest is Tabloid on its side. Arabic text on A4 ends at 698.
+    let fitted = Fit::new([1632, 96, 1536, 1632 * 1056], 390.0);
+    let edge = |rtl: bool, lines| fitted.larger_aside(rtl, Some(lines)).seen()[usize::from(rtl)];
+    assert_eq!(edge(true, [698.0, 96.0]), 706.0);
+    assert_eq!(edge(true, [1536.0, 96.0]), 1544.0);
+    assert_eq!(edge(false, [96.0, 698.0]), 88.0);
+    // On Letter most of the line would be out of view, though its start is not.
+    let fitted = Fit::new(LETTER, 382.0);
+    let edge = |rtl: bool, lines| fitted.larger_aside(rtl, Some(lines)).seen()[usize::from(rtl)];
+    assert_eq!(edge(true, [500.0, 96.0]), 508.0);
+    // Text before the others is not cut off.
+    assert_eq!(edge(false, [60.0, 720.0]), 52.0);
+    // A title in the middle that is in view, a first line set in, and an empty line.
+    for lines in [[300.0, 460.0], [144.0, 720.0], [96.0, 97.0]] {
+        assert_eq!(edge(false, lines), 88.0, "{lines:?}");
+    }
+    assert_eq!(edge(true, [516.0, 356.0]), 728.0);
 }
 
 #[test]

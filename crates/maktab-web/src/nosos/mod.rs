@@ -32,7 +32,7 @@ mod wired {
     use leptos::ev;
     use leptos::html::{Div, Textarea};
     use leptos::prelude::*;
-    use maktab_protocol::web::frame::{CaretAsk, CaretRequest, Point, Unit};
+    use maktab_protocol::web::frame::{CaretAsk, CaretRequest, CaretView, Point, Unit};
     use maktab_protocol::web::patch::Selection;
     use maktab_protocol::web::WebErrorCode;
     use std::time::Duration;
@@ -380,20 +380,21 @@ mod wired {
         }
 
         /// Fit the page to the width again, or make it larger where it is fitted: around the
-        /// caret, or without one in view on the side where the lines begin.
+        /// caret, or without one in view on the side where the lines begin. Both ways a caret
+        /// in view stays where it is, and the view does not go to one that is elsewhere.
         pub fn zoom(&self) {
             let host = self.host.get_value();
             let (fit, top) = (host.fit(), f64::from(host.scroll()));
-            let (fit, top) = if fit.moved {
-                (fit.fitted(), top)
-            } else if let Some(at) = self.caret_in_view() {
-                fit.larger(at, top)
-            } else {
-                return self.ask_aside();
+            let caret = self.caret_in_view();
+            self.follow.set_value(caret.is_some());
+            let (fit, top) = match caret {
+                Some(at) if fit.moved => fit.pinch(0.0, at, at, top),
+                Some(at) => fit.larger(at, top),
+                None if fit.moved => (fit.fitted(), top),
+                None => return self.ask_aside(),
             };
             host.set_fit(fit, top, false);
-            if in_textbox() {
-                self.follow.set_value(true);
+            if caret.is_some() && in_textbox() {
                 self.bring();
                 self.show_across();
             }
@@ -439,8 +440,8 @@ mod wired {
         }
 
         /// Make the page larger if that waits for the direction of its text. The top line
-        /// stays, and the view does not go to a caret that is elsewhere.
-        fn larger_aside(&self, rtl: Option<bool>) {
+        /// stays. What a person did since they asked is newer: the view goes along with that.
+        fn larger_aside(&self, view: Option<&CaretView>) {
             if !self.aside.get_value() {
                 return;
             }
@@ -450,13 +451,32 @@ mod wired {
             if fit.moved {
                 return;
             }
-            let rtl = rtl.unwrap_or_else(|| {
-                // The first paragraph is the best guess.
-                let first = document().get_element_by_id("engine-node-0");
-                first.and_then(|el| el.get_attribute("dir")).as_deref() == Some("rtl")
+            if self.follow.get_value() && self.caret_in_view().is_some() {
+                return self.zoom();
+            }
+            let rtl = view.map_or_else(
+                || {
+                    // The first paragraph is the best guess.
+                    let first = document().get_element_by_id("engine-node-0");
+                    first.and_then(|el| el.get_attribute("dir")).as_deref() == Some("rtl")
+                },
+                |view| view.caret.rtl,
+            );
+            let lines = view.map(|view| {
+                let [left, _, width, _] = view.caret.bounds.map(f64::from);
+                let (start, end) = if rtl {
+                    (left + width, left)
+                } else {
+                    (left, left + width)
+                };
+                // A cell in the middle of a table begins no line of the page.
+                [start, if view.cell.is_some() { start } else { end }]
             });
-            self.leave();
-            host.set_fit(fit.larger_aside(rtl), f64::from(host.scroll()), false);
+            host.set_fit(
+                fit.larger_aside(rtl, lines),
+                f64::from(host.scroll()),
+                false,
+            );
         }
 
         /// Ask the engine about the caret.
@@ -827,7 +847,7 @@ mod wired {
             let mut lost_one = false;
             let step = match event {
                 EngineEvent::View(ASIDE, view) => {
-                    self.larger_aside(Some(view.caret.rtl));
+                    self.larger_aside(Some(view.as_ref()));
                     return false;
                 }
                 EngineEvent::ViewFailed(ASIDE, _) => {
