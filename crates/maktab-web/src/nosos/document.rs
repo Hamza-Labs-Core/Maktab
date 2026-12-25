@@ -276,8 +276,9 @@ pub struct RichDocument {
     /// Number of the last question to the engine, and whether its answer is out.
     ask: u32,
     asking: bool,
-    /// The answer says where the caret goes next.
-    moving: bool,
+    /// What was done that the answer says the next place of the caret for. A worker that stops
+    /// before it answers is asked again.
+    moving: Option<Held>,
     /// Tab was pressed. In the last cell the answer is that same cell.
     tabbed: bool,
     /// What a person did since, in order.
@@ -608,7 +609,7 @@ impl RichDocument {
         {
             return;
         }
-        if std::mem::take(&mut self.moving) {
+        if self.moving.take().is_some() {
             // It is newer than the place the engine was asked for. That answer comes late.
             self.ask = self.ask.wrapping_add(1);
             self.asking = false;
@@ -630,7 +631,7 @@ impl RichDocument {
             return Step::default();
         }
         self.wanted = Some(point);
-        self.moving = false;
+        self.moving = None;
         self.cell = None;
         self.anchor = None;
         self.beside = false;
@@ -647,7 +648,7 @@ impl RichDocument {
     /// Focus came without a pointer. A caret that is there stays; otherwise the first
     /// paragraph takes it.
     pub fn enter(&mut self) -> Step {
-        if self.window.is_some() || self.wanted.is_some() || self.moving {
+        if self.window.is_some() || self.wanted.is_some() || self.moving.is_some() {
             return Step::default();
         }
         let step = self.place(downstream(0, 0));
@@ -951,7 +952,7 @@ impl RichDocument {
     fn locate(&mut self) -> Vec<Intent> {
         // While edits are on their way the answer would describe an older document.
         // The acknowledgement asks again. A place that is asked for already comes by itself.
-        let quiet = self.unacked == 0 && !self.moving;
+        let quiet = self.unacked == 0 && self.moving.is_none();
         match self.wanted {
             Some(point) if quiet && !self.suspended && !self.is_composing() => {
                 if self.undone {
@@ -983,7 +984,7 @@ impl RichDocument {
 
     /// Ask again where everything is, such as when other lines come into view.
     pub fn look(&mut self) -> Step {
-        if self.window.is_none() || self.moving || self.settling {
+        if self.window.is_none() || self.moving.is_some() || self.settling {
             return Step::default();
         }
         Step {
@@ -998,7 +999,7 @@ impl RichDocument {
             && !self.suspended
             && !self.blocked
             && self.taking.is_none()
-            && !self.moving
+            && self.moving.is_none()
             && !self.is_composing()
             && (self.window.is_some() || self.wanted.is_none() || self.barred)
     }
@@ -1109,9 +1110,14 @@ impl RichDocument {
                     // What was put in is taken back.
                     return self.do_key(key);
                 }
-                let Some(text) = self.text_of(what) else {
+                let Some(mut text) = self.text_of(what) else {
                     return Step::handled();
                 };
+                // With what was typed right behind it, as far as that was not taken back.
+                self.waiting(&mut text);
+                if text.is_empty() {
+                    return Step::handled();
+                }
                 // Said with the first letter, and not with every one.
                 let said = self.draft.is_none();
                 self.keep(&text);
@@ -1130,6 +1136,8 @@ impl RichDocument {
             anchor: self.anchor.unwrap_or(focus),
             focus,
         });
+        let writes = matches!(what, Held::Text(_) | Held::Paste(_) | Held::Swap(_));
+        let moving = (!writes).then(|| what.clone());
         let ask = match what {
             Held::Key(key) => {
                 let step = self.do_key(key);
@@ -1228,7 +1236,7 @@ impl RichDocument {
             return Step::default();
         };
         self.break_run();
-        self.moving = true;
+        self.moving = moving;
         self.join_tail = None;
         self.seek = 0;
         Step {
@@ -1390,7 +1398,7 @@ impl RichDocument {
             // The text went on since. It still says where the caret is drawn, unless that
             // is in another paragraph. A composing surface is never replaced.
             let here = view.cell == self.cell && view.caret.point.block == self.block;
-            if !stale && std::mem::take(&mut self.moving) {
+            if !stale && self.moving.take().is_some() {
                 // What is composed goes where the caret was on its way to.
                 self.tabbed = false;
                 self.cell = view.cell;
@@ -1414,7 +1422,7 @@ impl RichDocument {
             marks,
             rects,
         } = view;
-        let moved = std::mem::take(&mut self.moving);
+        let moved = self.moving.take().is_some();
         self.barred = false;
         if let (true, Some(at)) = (std::mem::take(&mut self.tabbed) && cell == self.cell, cell) {
             // Tab in the last cell adds a row, and goes to it.
@@ -1491,7 +1499,7 @@ impl RichDocument {
             return Step::default();
         }
         self.asking = false;
-        if std::mem::take(&mut self.moving) {
+        if self.moving.take().is_some() {
             // Nowhere to go: the caret stays.
             self.tabbed = false;
             if code == WebErrorCode::Limit {
@@ -1595,13 +1603,19 @@ impl RichDocument {
         )
     }
 
+    /// A composed word can wait for its turn. Over a restart the text around it may change, so
+    /// it does only where there is none yet.
+    fn can_wait(&self) -> bool {
+        !self.suspended || self.window.is_none()
+    }
+
     fn can_edit(&self) -> bool {
         self.window.is_some() && !self.settling && !self.suspended
     }
 
     fn settle(&mut self, outcome: Outcome, value: &str, select: (u32, u32)) -> Step {
         let drafted = std::mem::take(&mut self.drafted);
-        let early = std::mem::take(&mut self.early) && !self.suspended;
+        let early = std::mem::take(&mut self.early) && self.can_wait();
         match outcome {
             // Nothing came of the word the page shows: it is drawn without it.
             Outcome::Ignore if drafted || early => {
@@ -1666,7 +1680,8 @@ impl RichDocument {
     fn give_up(&mut self, mut step: Step) -> Step {
         let news = self.draft.is_none();
         while let Some(what) = self.held.pop_front() {
-            if let Some(text) = self.text_of(what) {
+            if let Some(mut text) = self.text_of(what) {
+                self.waiting(&mut text);
                 self.keep(&text);
                 step.render = true;
             }
@@ -1737,6 +1752,9 @@ impl RichDocument {
     fn later(&mut self, value: &str) -> Step {
         let what = self.held_input(value, true);
         self.held.extend(what);
+        if self.stopped {
+            return self.give_up(Step::render());
+        }
         let intents = self.locate();
         self.replay(Step {
             intents,
@@ -1758,7 +1776,7 @@ impl RichDocument {
     /// Show the unfinished word of the input method on the page. `caret` is where the
     /// caret of the input element is.
     pub fn compose(&mut self, value: &str, caret: u32) -> Step {
-        if !self.is_composing() || !self.can_edit() || self.moving || self.unacked > 0 {
+        if !self.is_composing() || !self.can_edit() || self.moving.is_some() || self.unacked > 0 {
             return Step::default();
         }
         if self.blocked || !self.held.is_empty() {
@@ -1988,7 +2006,7 @@ impl RichDocument {
 
     pub fn composition_start(&mut self) {
         self.erasing = None;
-        self.early = self.waits() && !self.suspended;
+        self.early = self.waits() && self.can_wait();
         self.reconciler.start(&self.text, self.epoch);
     }
 
@@ -2588,7 +2606,7 @@ impl RichDocument {
         self.seek = 0;
         self.anchor = None;
         self.rects.clear();
-        self.moving = false;
+        self.moving = None;
         self.tabbed = false;
         self.undone = false;
         self.epoch = self.epoch.wrapping_add(1);
@@ -2606,8 +2624,13 @@ impl RichDocument {
         if taking.is_some() {
             self.uncopied();
         }
-        let seek = self.seek;
+        let (seek, anchor, moving) = (self.seek, self.anchor, self.moving.take());
         self.void();
+        if let Some(what) = moving {
+            // Never answered: it is done again before what was typed after it.
+            self.anchor = anchor;
+            self.held.push_front(what);
+        }
         if self.window.is_none() {
             // The search for the first paragraph goes on where it was, such as after a table.
             self.seek = seek;

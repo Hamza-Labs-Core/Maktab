@@ -3943,7 +3943,50 @@ fn the_paper_goes_up_to_the_edge_of_a_view_made_for_a_wider_one() {
     };
     let wide = row(1200);
     let paper = wide.iter().position(|pixel| *pixel == WORKSPACE).unwrap();
-    assert!(row(paper as u32 + 26).iter().all(|pixel| *pixel == wide[0]));
+    assert_eq!(wide[0], [255; 4]);
+    assert!(row(paper as u32 + 26)
+        .iter()
+        .all(|pixel| *pixel == [255; 4]));
     // A wider rest is the workspace, as before.
     assert_eq!(row(paper as u32 + 60)[paper], WORKSPACE);
+}
+
+/// Letters that went to the engine together are undone as when each goes alone: with the word
+/// they belong to, and not with the text that took the place of a selection.
+#[test]
+fn letters_sent_together_are_undone_like_letters_sent_alone() {
+    let letters = |start: u32, text: &str, join| {
+        Command::Type(Typed {
+            edit: TextEdit {
+                block: 0,
+                start,
+                end: start,
+                text: text.to_owned(),
+            },
+            join,
+            format: FormatPatch::default(),
+        })
+    };
+    let together = [letters(1, "bc", false), letters(3, "d", true)];
+    let alone = [
+        letters(1, "b", false),
+        letters(2, "c", true),
+        letters(3, "d", true),
+    ];
+    for sent in [together.to_vec(), alone.to_vec()] {
+        let mut page = Page::new(&[paragraph("Old", false), paragraph("text", false)].concat());
+        page.show(None, (0, 0), (1, 4));
+        page.span(SpanChange::Replace("a".to_owned())).unwrap();
+        for command in sent {
+            page.apply(command).unwrap();
+        }
+        assert_eq!(page.text(0), "abcd");
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!(page.text(0), "a");
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!((page.text(0), page.text(1)), ("Old".into(), "text".into()));
+        page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+        page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+        assert_eq!(page.text(0), "abcd");
+    }
 }

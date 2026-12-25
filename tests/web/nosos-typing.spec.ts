@@ -960,19 +960,32 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.keyboard.press("Enter");
       const burst = `${words[lang]} ${other[lang]} `.repeat(40).slice(0, 299) + "!";
       const before = (await paragraphs(page)).length;
+      // When the engine's last picture came to the page.
+      await page.evaluate(() => {
+        const panel = document.querySelector("#enginePanel")!;
+        const count = () => panel.getAttribute("data-engine-frames");
+        const state = { frames: count(), at: 0 };
+        (window as unknown as { drawn: typeof state }).drawn = state;
+        new MutationObserver(() => {
+          if (count() === state.frames) return;
+          state.frames = count();
+          state.at = Date.now();
+        }).observe(panel, { attributes: true, attributeFilter: ["data-engine-frames"] });
+      });
       await page.keyboard.type(burst);
       const typed = Date.now();
-      const save = page.waitForEvent("download");
+      const save = page.waitForEvent("download").then(file => ({ file, at: Date.now() }));
       await page.keyboard.press("Control+s");
       await page.waitForFunction(
         text => [...document.querySelectorAll("#engineSemantics > p")].at(-1)?.textContent === text, burst);
-      const shown = Date.now() - typed;
-      const file = await save;
-      const saved = Date.now() - typed;
+      const { file, at: done } = await save;
+      const saved = done - typed;
+      // The text is there for screen readers. Wait for the picture of it too.
+      await still(page);
+      const shown = await page.evaluate(() => (window as unknown as { drawn: { at: number } }).drawn.at) - typed;
       console.log(`burst ${name} ${lang}: on the page ${shown} ms and saved ${saved} ms after the last letter`);
       assert.equal(await file.failure(), null);
       assert.ok(textOf(documentXml(readFileSync(await file.path()))).includes(burst), "every letter, in order");
-      await still(page);
       assert.ok((await paragraphs(page)).length <= before + 1);
       assert.ok(shown <= 1500, `on the page after ${shown} ms`);
       assert.ok(saved <= 3000, `saved after ${saved} ms`);

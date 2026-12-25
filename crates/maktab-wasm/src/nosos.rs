@@ -494,17 +494,12 @@ fn fill_edge(
         return;
     }
     for y in at.1.max(0)..(at.1 + page_size.1).min(h) {
-        let (last, end) = (
-            ((y * w + right - 1) * 4) as usize,
-            ((y + 1) * w * 4) as usize,
-        );
-        let Some(row) = surface.get_mut(last..end) else {
+        let (from, end) = (((y * w + right) * 4) as usize, ((y + 1) * w * 4) as usize);
+        let Some(strip) = surface.get_mut(from..end) else {
             return;
         };
-        let (paper, strip) = row.split_at_mut(4);
-        for pixel in strip.as_chunks_mut::<4>().0 {
-            pixel.copy_from_slice(paper);
-        }
+        // The paper is white and opaque. A picture at its edge ends there.
+        strip.fill(u8::MAX);
     }
 }
 

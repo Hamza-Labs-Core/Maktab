@@ -16,7 +16,7 @@ import { chromium, firefox, type Page, webkit } from "playwright";
 import {
   at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, odtFilename, open, openDocument, openFile,
   overlay, paragraph,
-  presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, table, trackedChanges, trap,
+  presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, slowWorker, table, trackedChanges, trap,
   twoPages, unzip, zip, still,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
@@ -99,37 +99,69 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.doesNotMatch(log.join("\n"), secrets);
 
     // The worker stops before it says what is under the press, and a save waits for the text.
+    // The press is done again, and the text is in the one file.
     ({ page, log } = await opened("Start"));
     let downloads = 0;
     page.on("download", () => downloads++);
     await holdWorker(page);
-    const press = () => page.mouse.click(canvas.x + canvas.width / 2, canvas.y + 105);
-    await press();
+    await page.mouse.click(canvas.x + canvas.width / 2, canvas.y + 105);
     await page.locator("#caretOverlay:focus").waitFor();
     await page.keyboard.type("Edited");
     await page.keyboard.press("Control+s");
-    await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
-    await page.waitForFunction(
-      wanted => document.querySelector("#toast.show")?.textContent?.trim() === wanted,
-      locales.en.richUntaken + " " + locales.en.saveFailed);
-    await page.locator("#draftReview:not([hidden])").waitFor();
-    assert.equal(await page.locator("#draftText").textContent(), "Edited");
+    const [file] = await Promise.all([page.waitForEvent("download"),
+      page.evaluate(() => (window as unknown as { __break: () => number }).__break())]);
+    assert.match(documentXml(readFileSync(await file.path())), /Edited/);
     await page.waitForTimeout(300);
-    assert.equal(downloads, 0, "no file without the text");
-    // It is in no document yet, so closing asks about it.
-    await page.locator("#btnCloseDoc").click();
-    await page.locator(asks).waitFor();
-    await page.locator("#btnStay").click();
-    await page.locator(asks).waitFor({ state: "hidden" });
-    // The next press finds a place, and the text goes in there.
-    await rich(page);
-    await press();
-    await at(page, 0);
-    await page.locator("#draftApply:not([disabled])").click();
-    await page.locator("#modeChip.dirty").waitFor();
-    await at(page, 0);
-    assert.match(await overlay(page).inputValue(), /Edited/);
+    assert.equal(downloads, 1, "one save, one file");
+    assert.equal(await page.locator("#draftReview").isVisible(), false);
     assert.doesNotMatch(log.join("\n"), secrets);
+  });
+
+  test(name + " a save while the engine restarts has the last letters or says that it failed", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    for (const sent of [false, true]) {
+      const { page } = await open(browser, origin);
+      await openFile(page, "restart.docx", docx(paragraph("Start")));
+      await rich(page);
+      await overlay(page).focus();
+      await at(page, 0, "Start");
+      await selectEnd(page);
+      await page.keyboard.type("1");
+      // The file that is kept has the text up to here.
+      assert.match(documentXml((await save(page)).bytes), /Start1/);
+      await at(page, 0, "Start1");
+      let downloads = 0;
+      page.on("download", () => downloads++);
+      await page.evaluate(() => {
+        const said: string[] = [];
+        (window as unknown as { said: string[] }).said = said;
+        new MutationObserver(() => said.push(document.querySelector("#toast")?.textContent ?? ""))
+          .observe(document.querySelector("#toast")!, { childList: true, characterData: true, subtree: true });
+      });
+      await holdWorker(page);
+      // On its way when the worker stops: a letter, or only a key that moves.
+      await page.keyboard.press(sent ? "2" : "Home");
+      if (!sent) await page.keyboard.type("2");
+      const stop = () => page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+      if (sent) {
+        await stop();
+        await page.keyboard.press("Control+s");
+        await page.waitForFunction(wanted =>
+          (window as unknown as { said: string[] }).said.some(text => text.includes(wanted)),
+          locales.en.sceneEditsHeld as string);
+        await page.waitForTimeout(300);
+        assert.equal(downloads, 0, "no file without the letter");
+      } else {
+        const saved = page.waitForEvent("download");
+        await stop();
+        await page.keyboard.press("Control+s");
+        assert.match(documentXml(readFileSync(await (await saved).path())), /2Start1/);
+        await page.waitForTimeout(300);
+        assert.equal(downloads, 1, "one save, one file");
+      }
+    }
   });
 
   test(name + " a document that opens is ready to type in", async t => {
@@ -155,6 +187,13 @@ for (const engine of [chromium, firefox, webkit]) {
       await other.page.keyboard.type("At ");
       await nodeIs(other.page, 0, "At First");
     }
+    // Typing starts after the page has the keyboard and before the engine says where the caret is.
+    const early = await open(browser, origin);
+    await slowWorker(early.page, 250);
+    await openFile(early.page, "early.docx", docx(paragraph("First")));
+    await early.page.locator("#caretOverlay:focus:not([data-block])").waitFor();
+    await early.page.keyboard.type("At ");
+    await nodeIs(early.page, 0, "At First");
     // On a phone the keys would cover the page: it waits for a tap.
     const { page } = await open(browser, origin);
     await fingers(page);
@@ -189,6 +228,21 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await page.locator("#draftText").textContent(), "Edited");
       await page.waitForTimeout(300);
       assert.equal(downloads, 0, "no file without it");
+      // It is in no document yet, so closing asks about it.
+      const asks = '.confirm-dialog[aria-labelledby="dirtyTitle"]';
+      await page.locator("#btnCloseDoc").click();
+      await page.locator(asks).waitFor();
+      await page.locator("#btnStay").click();
+      await page.locator(asks).waitFor({ state: "hidden" });
+      // A press finds a place, in a cell here, and the text goes in there.
+      const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+      await page.mouse.click(canvas.x + 120, canvas.y + 85);
+      const placed = page.locator('#caretOverlay[data-block][aria-busy="false"]');
+      await placed.waitFor();
+      await page.locator("#draftApply:not([disabled])").click();
+      await page.locator("#modeChip.dirty").waitFor();
+      await placed.waitFor();
+      assert.match(await overlay(page).inputValue(), /Edited/);
     }
   });
 

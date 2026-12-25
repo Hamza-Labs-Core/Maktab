@@ -624,8 +624,17 @@ fn letters_typed_over_a_selection_are_all_kept_in_their_order() {
     doc.advanced(true);
     let step = located(&mut doc, caret(1, 5, "Secoarth"));
     let sent = edits(&step);
-    assert_eq!(sent, [text(1, 5, 5, "b"), typed(1, 6, "c")]);
-    assert_eq!(doc.surface().unwrap().text, "Secoabcrth");
+    // They waited together, so they go together: one step to undo after the one that replaced
+    // the selection, as when each went alone.
+    let plain = FormatPatch::default();
+    assert_eq!(sent, [typed_with(1, 5, "bc", false, plain)]);
+    let surface = doc.surface().unwrap();
+    assert_eq!(
+        (surface.text.as_str(), surface.select),
+        ("Secoabcrth", (7, 7))
+    );
+    // The word goes on in that step.
+    assert_eq!(edits(&doc.text("d", (7, 7))), [typed(1, 7, "d")]);
 }
 
 #[test]
@@ -1263,8 +1272,15 @@ fn a_typing_run_is_one_undo_step_until_a_pause_a_move_or_a_new_word() {
     assert_eq!(edits(&doc.input("ab cdef", (7, 7))), [text(0, 6, 6, "f")]);
     // Typing somewhere else in the paragraph is not part of the run.
     assert_eq!(edits(&doc.input("xab cdef", (1, 1))), [text(0, 0, 0, "x")]);
+    // The engine has as many edits as it takes: the next one waits for an answer, and is sent
+    // then.
+    assert!(edits(&doc.input("ab cdef", (0, 0))).is_empty());
+    assert_eq!(edits(&doc.advanced(false)), [erase(0, 0, 1)]);
+    assert_eq!(doc.surface().unwrap().text, "ab cdef");
+    for _ in 1..MAX_AHEAD {
+        doc.advanced(false);
+    }
     // A deletion, or a paste of several characters, is a step of its own and ends it.
-    assert_eq!(edits(&doc.input("ab cdef", (0, 0))), [erase(0, 0, 1)]);
     assert_eq!(edits(&doc.input("yab cdef", (1, 1))), [text(0, 0, 0, "y")]);
     assert_eq!(
         edits(&doc.input("yzzab cdef", (3, 3))),
@@ -2247,8 +2263,12 @@ fn what_is_typed_while_old_edits_wait_for_a_decision_is_kept() {
     let step = doc.block(false, false);
     assert_eq!(locates(&step), [point(1, 2)]);
     let step = located(&mut doc, caret(1, 2, "ab"));
-    assert_eq!(edits(&step).len(), 2);
-    assert_eq!(doc.surface().unwrap().text, "abcd");
+    // Both letters, in their order, as one step to undo.
+    let plain = FormatPatch::default();
+    assert_eq!(edits(&step), [typed_with(1, 2, "cd", false, plain)]);
+    let surface = doc.surface().unwrap();
+    assert_eq!((surface.text.as_str(), surface.select), ("abcd", (4, 4)));
+    assert!(doc.draft().is_none());
 
     // Taken and then refused, they are kept as text. What waits has nothing to do with
     // them: it goes in where the caret is.
@@ -2882,7 +2902,12 @@ fn text_typed_with_no_paragraph_to_go_to_waits_for_review() {
     let mut stopped = pressed(HERE);
     stopped.input("Edited", (6, 6));
     assert!(stopped.suspend().notice.is_none());
-    let again = stopped.resume();
+    // It is asked again, and there is no text there.
+    assert!(matches!(
+        asks(&stopped.resume())[..],
+        [CaretAsk::Hit { point: HERE, .. }]
+    ));
+    let again = locate_failed(&mut stopped, WebErrorCode::Unsupported);
     for (mut doc, step) in [(searched, found), (missed, nothing), (stopped, again)] {
         assert_eq!(step.notice, Some(Notice::Conflict));
         assert!(step.render && edits(&step).is_empty() && !doc.is_busy());
@@ -2983,4 +3008,91 @@ fn a_restart_does_not_end_the_search_for_the_first_paragraph() {
     assert_eq!(locates(&step), [point(2, 0)]);
     let step = located(&mut doc, caret(2, 0, "Text"));
     assert_eq!(edits(&step), [text(2, 0, 0, "a")]);
+}
+
+/// A press or an arrow the worker never answered is done again after the restart, and what was
+/// typed behind it goes there, not to the old caret.
+#[test]
+fn a_press_or_an_arrow_lost_in_a_restart_is_done_again() {
+    for pressed in [true, false] {
+        let mut doc = placed(5, 1, 2, "ab");
+        let step = if pressed {
+            doc.press(HERE, Unit::Letter, Reach::New, (2, 2))
+        } else {
+            doc.go(Motion::Down, false, (2, 2))
+        };
+        let asked = asks(&step);
+        assert_eq!(asked.len(), 1);
+        doc.text("x", (2, 2));
+        doc.suspend();
+        assert_eq!(locates(&doc.resume()), [point(1, 2)]);
+        let step = located(&mut doc, caret(1, 2, "ab"));
+        assert!(edits(&step).is_empty(), "not at the old caret");
+        assert_eq!(asks(&step), asked);
+        // Lost once more, it still comes first.
+        doc.suspend();
+        doc.resume();
+        let step = located(&mut doc, caret(1, 2, "ab"));
+        assert_eq!(asks(&step), asked);
+        let step = located(&mut doc, caret(4, 1, "cd"));
+        assert_eq!(edits(&step), [text(4, 1, 1, "x")]);
+    }
+    // One that was answered is not done again.
+    let mut doc = placed(5, 1, 2, "ab");
+    doc.press(HERE, Unit::Letter, Reach::New, (2, 2));
+    located(&mut doc, caret(4, 1, "cd"));
+    doc.suspend();
+    assert_eq!(locates(&doc.resume()), [point(4, 1)]);
+    assert!(asks(&located(&mut doc, caret(4, 1, "cd"))).is_empty());
+}
+
+/// Letters, then a composed word, and the worker stops during that word, all before the first
+/// caret.
+#[test]
+fn a_word_composed_over_a_restart_before_the_first_caret_goes_behind_the_letters() {
+    for ends_first in [true, false] {
+        let mut doc = pressed(HERE);
+        doc.input("a ", (2, 2));
+        doc.composition_start();
+        doc.input(COMPOSED, (3, 3));
+        assert_eq!(doc.suspend().notice, None);
+        let step = if ends_first {
+            let step = doc.composition_end(COMPOSED, (3, 3));
+            assert!(step.intents.is_empty() && step.notice.is_none());
+            doc.resume()
+        } else {
+            assert!(doc.resume().intents.is_empty(), "the word is not done");
+            doc.composition_end(COMPOSED, (3, 3))
+        };
+        assert!(matches!(asks(&step)[..], [CaretAsk::Hit { .. }]));
+        assert!(doc.draft().is_none() && doc.is_loose());
+        let step = located(&mut doc, caret(1, 3, "abc"));
+        assert_eq!(edits(&step), [text(1, 3, 3, &format!("a {COMPOSED}"))]);
+    }
+    // The worker does not come back: both are shown.
+    let mut doc = pressed(HERE);
+    doc.input("a ", (2, 2));
+    doc.composition_start();
+    doc.stop();
+    doc.composition_end(COMPOSED, (3, 3));
+    assert_eq!(doc.draft(), Some(format!("a {COMPOSED}").as_str()));
+}
+
+#[test]
+fn what_was_taken_back_is_not_in_the_text_for_review() {
+    let typed = |doc: &mut RichDocument| {
+        doc.text("a", (0, 0));
+        doc.text("b", (0, 0));
+        doc.key(Key::Backspace, (0, 0));
+        doc.text("c", (0, 0));
+    };
+    let mut nowhere = pressed(HERE);
+    typed(&mut nowhere);
+    locate_failed(&mut nowhere, WebErrorCode::Unsupported);
+    let mut stopped = pressed(HERE);
+    typed(&mut stopped);
+    stopped.stop();
+    for doc in [nowhere, stopped] {
+        assert_eq!(doc.draft(), Some("ac"));
+    }
 }

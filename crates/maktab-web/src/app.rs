@@ -2564,11 +2564,15 @@ pub fn AppShell() -> impl IntoView {
             });
         }
         let settling = view.rich
-            && view.status == EngineStatus::Ready
-            && (view.busy
-                || rich.busy.get()
-                // Once the engine refused to write it there is nothing to wait for.
-                || (sup.engine_draft_stale() && save_refused.get().is_none()));
+            && if view.status == EngineStatus::Ready {
+                view.busy
+                    || rich.busy.get()
+                    // Once the engine refused to write it there is nothing to wait for.
+                    || (sup.engine_draft_stale() && save_refused.get().is_none())
+            } else {
+                // The file that is kept is without what still waits for the worker.
+                view.busy || view.drafts || rich.loose.get()
+            };
         if settling {
             Settling
         } else if ctx.can_export {
@@ -3279,6 +3283,10 @@ pub fn AppShell() -> impl IntoView {
                     );
                 }
                 return;
+            }
+            // Edits from before a restart wait for a decision and are not in the file.
+            SavePlan::Session if engine_view.with_untracked(|v| v.rich && v.drafts) => {
+                return announce_save_failed();
             }
             SavePlan::Session => {}
             _ => return,
