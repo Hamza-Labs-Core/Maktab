@@ -479,6 +479,8 @@ pub struct LocaleStrings {
     pub scene_text_came_back: String,
     pub scene_text_stuck: String,
     pub scene_text_drop_ask: String,
+    pub shara2e7_save_loses: String,
+    pub present_next_loading: String,
     pub scene_slide_number: String,
     pub scene_later_edits_lost: String,
     pub scene_edits_held: String,

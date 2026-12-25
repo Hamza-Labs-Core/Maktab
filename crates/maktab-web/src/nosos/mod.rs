@@ -132,7 +132,9 @@ mod wired {
             let clipboard = window().navigator().clipboard();
             let write = Reflect::get(&clipboard, &"write".into()).ok()?;
             let write = write.dyn_into::<Function>().ok()?;
-            let written = write.call1(&clipboard, &Array::of1(&item)).ok()?;
+            let written = write
+                .apply(&clipboard, &Array::of1(&Array::of1(&item)))
+                .ok()?;
             Some(Self {
                 fill,
                 drop,
@@ -145,8 +147,8 @@ mod wired {
             bag.set_type("text/plain");
             let parts = Array::of1(&JsValue::from_str(text));
             let _ = match web_sys::Blob::new_with_str_sequence_and_options(&parts, &bag) {
-                Ok(blob) => self.fill.call1(&JsValue::NULL, &blob),
-                Err(error) => self.drop.call1(&JsValue::NULL, &error),
+                Ok(blob) => self.fill.apply(&JsValue::NULL, &Array::of1(&blob)),
+                Err(error) => self.drop.apply(&JsValue::NULL, &Array::of1(&error)),
             };
             self.written
         }

@@ -1,5 +1,6 @@
 //! Plays the page around one real engine: the shell's own supervisor and editor state, a
 //! worker that takes its messages one after the other, and a worker that breaks.
+#![allow(dead_code)]
 
 use crate::support::{drawn_base_pack, BuiltPack};
 use maktab_protocol::web::frame::{
@@ -50,7 +51,11 @@ pub struct Shell<E: EngineSession, S> {
     /// What is on its way to the worker.
     mail: VecDeque<Mail>,
     /// The worker is slow: nothing reaches it.
-    hold: bool,
+    pub hold: bool,
+    /// The pictures of slides that were shown: which slide, a small one or not, how wide.
+    pub pictures: Vec<(u64, bool, u32)>,
+    /// What the shell was told a save would lose.
+    pub losses: Vec<String>,
     /// Edits the worker of now was given, replayed ones too.
     applied: usize,
 }
@@ -72,6 +77,8 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
             worker: None,
             mail: VecDeque::new(),
             hold: false,
+            pictures: Vec::new(),
+            losses: Vec::new(),
             applied: 0,
         };
         let view = Viewport {
@@ -122,6 +129,12 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                     header,
                     attachment,
                 }),
+                HostAction::DrawSlideFrame {
+                    slide,
+                    thumbnail,
+                    frame,
+                } => self.pictures.push((slide, thumbnail, frame.w)),
+                HostAction::SceneLosses { losses, .. } => self.losses.push(losses),
                 HostAction::Status(EngineStatus::Recovering) => {
                     let held = !self.sup.drafts().is_empty();
                     self.editor.restarted(held);
@@ -228,7 +241,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
     }
 
     /// Type `text` at the end, a key at a time.
-    fn type_keys(&mut self, text: &str) {
+    pub fn type_keys(&mut self, text: &str) {
         for key in text.chars() {
             let draft = self.editor.draft();
             let mut now = draft.text.clone();
@@ -242,7 +255,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
     }
 
     /// The slow worker goes on.
-    fn let_go(&mut self) {
+    pub fn let_go(&mut self) {
         self.hold = false;
         self.perform(Vec::new());
     }
