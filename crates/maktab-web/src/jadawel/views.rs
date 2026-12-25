@@ -7,12 +7,12 @@
 
 use crate::jadawel::formula_bar::FormulaBarState;
 use crate::jadawel::grid::JadawelGridState;
-use crate::jadawel::queue::{is_cell_block, SheetEffect, SheetInput, SheetKey};
+use crate::jadawel::queue::{is_cell_block, RefusedWhy, SheetEffect, SheetInput, SheetKey};
 use crate::jadawel::semantics::{
     cell_dom_id, cell_state_label, project_accessible_rows_with_selection,
 };
 use crate::jadawel::{a1_address, local_civil_date, parse_a1_jump};
-use crate::locale::{Locale, LocaleStrings};
+use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use leptos::html::Section;
 use leptos::prelude::*;
 use maktab_protocol::web::sheet::{CellValueState, SheetId};
@@ -398,12 +398,18 @@ pub fn JadawelWorkspaceView(
         let refused_prefix = d.create_text_node("");
         let refused_addr = mk(&d, "bdi", "", "");
         attr(&refused_addr, "dir", "ltr");
+        let refused_on = d.create_text_node(" · ");
+        let refused_sheet = mk(&d, "bdi", "", "sheetRefusedSheet");
         let refused_sep = d.create_text_node(" · ");
         let refused_text = mk(&d, "bdi", "", "sheetRefusedText");
         let _ = refused_span.append_child(&refused_prefix);
         let _ = refused_span.append_child(&refused_addr);
+        let _ = refused_span.append_child(&refused_on);
+        let _ = refused_span.append_child(&refused_sheet);
         let _ = refused_span.append_child(&refused_sep);
         let _ = refused_span.append_child(&refused_text);
+        let refused_count = mk(&d, "div", "", "sheetRefusedCount");
+        let _ = refused_span.append_child(&refused_count);
         let _ = b_refused.append_child(&refused_span);
 
         let _ = ws.append_child(&banners);
@@ -877,7 +883,6 @@ pub fn JadawelWorkspaceView(
             let grid_el = grid_el.clone();
             let inline_input = inline_input.clone();
             let tabs_row = tabs_row.clone();
-            let refused_prefix = refused_prefix.clone();
             Effect::new(move |_| {
                 strings.with(|s| {
                     attr(&ws, "aria-label", &s.sheet_workspace_label);
@@ -927,10 +932,6 @@ pub fn JadawelWorkspaceView(
                     set_text(&s_conf, &s.sheet_conflict_banner);
                     set_text(&s_draft, &s.sheet_draft_candidate);
                     set_text(&reapply_btn, &s.sheet_reapply_draft);
-                    let prefix = format!("{} ", s.sheet_refused_entry);
-                    if refused_prefix.text_content().as_deref() != Some(prefix.as_str()) {
-                        refused_prefix.set_text_content(Some(&prefix));
-                    }
                     set_text(&edit_ref_btn, &s.sheet_edit_refused);
                     set_text(&dismiss_ref_btn, &s.sheet_dismiss_refused);
                     set_text(&csv_title, &s.sheet_csv_confirm_title);
@@ -1125,6 +1126,30 @@ pub fn JadawelWorkspaceView(
                     if let Some((at, raw)) = g.refused_entry() {
                         set_text(&refused_addr, &a1_address(at.row.0, at.col.0));
                         set_text(&refused_text, raw);
+                        let sheet = g
+                            .summary
+                            .as_ref()
+                            .and_then(|s| s.sheets.iter().find(|tab| tab.id == at.sheet))
+                            .map_or("", |tab| tab.name.as_str());
+                        set_text(&refused_sheet, sheet);
+                        let count = g.refused_count();
+                        strings.with(|s| {
+                            let why = match g.refused_why() {
+                                Some(RefusedWhy::CellHoldsSomething) => &s.sheet_refused_cell_holds,
+                                _ => &s.sheet_refused_entry,
+                            };
+                            let prefix = format!("{why} ");
+                            if refused_prefix.text_content().as_deref() != Some(prefix.as_str()) {
+                                refused_prefix.set_text_content(Some(&prefix));
+                            }
+                            let several = if count > 1 {
+                                s.sheet_refused_count
+                                    .replace("{n}", &format_localized_count(loc, count))
+                            } else {
+                                String::new()
+                            };
+                            set_text(&refused_count, &several);
+                        });
                         sync_attached(&banners, &b_refused, true);
                     } else {
                         sync_attached(&banners, &b_refused, false);

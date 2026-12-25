@@ -2,7 +2,8 @@
 //! `aria-activedescendant`) and bilingual status announcements for Jadawel.
 
 use crate::jadawel::a1_address;
-use crate::locale::{format_localized_count, Locale, LocaleStrings};
+use crate::jadawel::queue::Dropped;
+use crate::locale::{format_localized_count, isolate_bidi_text, Locale, LocaleStrings};
 use maktab_protocol::web::sheet::{CellSummary, CellValueState, GridPatch, RecalcStatus};
 use maktab_protocol::web::WebErrorCode;
 use std::collections::BTreeMap;
@@ -220,6 +221,24 @@ pub fn sheet_save_refusal(s: &LocaleStrings, code: WebErrorCode) -> String {
         WebErrorCode::Limit | WebErrorCode::Unsupported => s.sheet_save_refused.clone(),
         _ => s.save_failed.clone(),
     }
+}
+
+/// Say what was dropped because an edit before it was not made, or nothing.
+pub fn sheet_dropped(s: &LocaleStrings, dropped: Dropped) -> String {
+    let mut said = Vec::new();
+    if dropped.save {
+        said.push(match dropped.entry {
+            Some(at) => s.sheet_not_saved_entry.replace(
+                "{cell}",
+                &isolate_bidi_text(&a1_address(at.row.0, at.col.0)),
+            ),
+            None => s.sheet_not_saved_edit.clone(),
+        });
+    }
+    if dropped.steps {
+        said.push(s.sheet_steps_dropped.clone());
+    }
+    said.join(" ")
 }
 
 /// Why a sheet edit was refused, in the user's language.
