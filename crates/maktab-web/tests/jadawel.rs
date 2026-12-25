@@ -1955,6 +1955,18 @@ fn save_and_export_wait_for_everything_typed_before_them() {
         k.send(SheetInput::Save(LocalFormat::Xlsx)),
         [SheetEffect::Save(LocalFormat::Xlsx)]
     );
+
+    // A save in line when the worker is lost is taken back, so that the shell can say so,
+    // and the edits before it stay.
+    let mut k = Keyboard::at(0, 0, false);
+    assert!(!k.grid.cancel_saves());
+    k.typ("5");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "5"), Sync]);
+    assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+    assert!(k.grid.cancel_saves());
+    assert!(!k.grid.cancel_saves(), "told once");
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("5", None), []);
 }
 
 #[test]

@@ -496,6 +496,8 @@ pub struct Texts {
     pub scene_slide_number: String,
     pub scene_later_edits_lost: String,
     pub scene_edits_held: String,
+    pub save_other_failed: String,
+    pub save_closed: String,
     pub rosoom_zoom_in: String,
     pub rosoom_zoom_out: String,
     pub rosoom_fit_page: String,

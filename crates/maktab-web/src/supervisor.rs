@@ -467,9 +467,15 @@ pub struct WorkerSupervisor {
     /// An acknowledged edit moved blocks, and the nodes after it are still to be
     /// described again. Kept until no edit is queued behind it.
     redescribe: bool,
-    /// A save asked for while edits were still on their way to the worker. With a
-    /// language it first asks what the file would lose.
-    export_waiting: Option<(LocalFormat, Option<bool>)>,
+    /// Saves that wait for edits on their way to the worker, or for the question about an
+    /// earlier one, in the order they were asked for, one for each format. With a language
+    /// a save first asks what the file would lose.
+    export_waiting: VecDeque<(LocalFormat, Option<bool>)>,
+    /// The shell was told what a file in this format would lose, and has not said yet
+    /// whether to write it. Later saves come after it.
+    asking: Option<LocalFormat>,
+    /// Formats of the saves that ended in [`HostAction::ExportFailed`].
+    failed_saves: Vec<LocalFormat>,
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
@@ -540,7 +546,9 @@ impl WorkerSupervisor {
             refused: Vec::new(),
             queued: VecDeque::new(),
             redescribe: false,
-            export_waiting: None,
+            export_waiting: VecDeque::new(),
+            asking: None,
+            failed_saves: Vec::new(),
             drafts: Vec::new(),
             tiles: VecDeque::new(),
             painting: false,
@@ -726,6 +734,9 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
+        self.lose_sent_saves(&mut out);
+        self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
+        self.asking = None;
         self.source = Some(source);
         self.journal.clear();
         self.ledger.abandon();
@@ -999,11 +1010,8 @@ impl WorkerSupervisor {
     /// Typing on a slide or diagram stays queued and is sent again by itself: each edit
     /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
-        for pending in std::mem::take(&mut self.pending).into_values() {
-            if let Pending::Export(_) | Pending::SceneLosses { .. } = pending {
-                out.push(HostAction::ExportFailed(WebErrorCode::Trap));
-            }
-        }
+        self.lose_sent_saves(out);
+        self.pending.clear();
         if let Some(edit) = self.in_flight.take() {
             self.journal.release(edit.reserved);
             self.queued.push_front(edit.op);
@@ -1140,7 +1148,7 @@ impl WorkerSupervisor {
         }
         self.invalidate(&mut out);
         self.queued.clear();
-        self.export_waiting = None;
+        self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.stage = Stage::Idle;
         self.source = None;
         self.journal.clear();
@@ -1585,6 +1593,10 @@ impl WorkerSupervisor {
     /// Answered with [`HostAction::SceneLosses`], named in Arabic with `rtl`. Then
     /// [`Self::export_when_idle`] writes it. An answer that an edit has overtaken is not
     /// given: it is asked again after that edit, which goes into the file too.
+    ///
+    /// Until the shell writes the file, or says with [`Self::decline_save`] that it does
+    /// not, the saves asked for later wait. So every one of them ends in a file or in
+    /// [`HostAction::ExportFailed`], in the order they were asked for.
     pub fn losses_when_idle(
         &mut self,
         format: LocalFormat,
@@ -1598,15 +1610,97 @@ impl WorkerSupervisor {
         format: LocalFormat,
         ask: Option<bool>,
     ) -> Result<Vec<HostAction>, WebErrorCode> {
+        // The second half of a save the shell was asked about goes before the others.
+        let answered = ask.is_none() && self.asking == Some(format);
+        if answered || ask.is_some() {
+            self.asking = None;
+        }
         if !self.drafts.is_empty() {
             // The file would miss the edits that a fault held back.
             return Err(WebErrorCode::Conflict);
         }
-        if (self.stage == Stage::Ready || self.recovering) && !self.is_idle() {
-            self.export_waiting = Some((format, ask));
+        let asked =
+            |p: &Pending| matches!(p, Pending::SceneLosses { format: f, .. } if *f == format);
+        if ask.is_some() && self.pending.values().any(asked) {
+            // The same save again. Edits made since then are in its file too.
             return Ok(Vec::new());
         }
-        self.save(format, ask)
+        let waits = self.recovering
+            || (self.stage == Stage::Ready
+                && (!self.is_idle() || self.is_asking() || !self.export_waiting.is_empty()));
+        if !waits {
+            return self.save(format, ask);
+        }
+        self.wait_to_save(format, ask, answered);
+        let mut out = Vec::new();
+        self.send_waiting_export(&mut out);
+        Ok(out)
+    }
+
+    /// Put a save in line, or make one of it and the save in the same format that is
+    /// there already.
+    fn wait_to_save(&mut self, format: LocalFormat, ask: Option<bool>, first: bool) {
+        let same = self.export_waiting.iter().position(|save| save.0 == format);
+        let before = same.and_then(|at| self.export_waiting.remove(at));
+        let save = (format, ask.or(before.and_then(|save| save.1)));
+        let at = if first {
+            0
+        } else {
+            same.unwrap_or(self.export_waiting.len())
+        };
+        self.export_waiting.insert(at, save);
+    }
+
+    /// What a file would lose is being asked: the worker, or the user after it.
+    fn is_asking(&self) -> bool {
+        self.asking.is_some()
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::SceneLosses { .. }))
+    }
+
+    /// The user was told what the file would lose and does not want it. The saves asked
+    /// for after it go on.
+    pub fn decline_save(&mut self) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        self.asking = None;
+        self.send_waiting_export(&mut out);
+        out
+    }
+
+    /// A save has not ended yet.
+    pub fn is_saving(&self) -> bool {
+        !self.export_waiting.is_empty()
+            || self.is_asking()
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Export(_)))
+    }
+
+    /// Take the formats of the saves that failed since this was last asked.
+    pub fn take_failed_saves(&mut self) -> Vec<LocalFormat> {
+        std::mem::take(&mut self.failed_saves)
+    }
+
+    fn save_failed(&mut self, out: &mut Vec<HostAction>, format: LocalFormat, code: WebErrorCode) {
+        if matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7) {
+            self.failed_saves.push(format);
+        }
+        out.push(HostAction::ExportFailed(code));
+    }
+
+    /// The worker that was to answer these saves is gone.
+    fn lose_sent_saves(&mut self, out: &mut Vec<HostAction>) {
+        let sent = |pending: &Pending| match pending {
+            Pending::Export(format) | Pending::SceneLosses { format, .. } => Some(*format),
+            _ => None,
+        };
+        let lost: Vec<_> = self.pending.values().filter_map(sent).collect();
+        for format in lost {
+            self.save_failed(out, format, WebErrorCode::Trap);
+        }
     }
 
     fn save(
@@ -1631,24 +1725,27 @@ impl WorkerSupervisor {
     }
 
     fn send_waiting_export(&mut self, out: &mut Vec<HostAction>) {
-        if !self.is_idle() {
+        if self.stage != Stage::Ready || !self.is_idle() {
             return;
         }
         if !self.drafts.is_empty() {
             // The file would miss the edits the last fault held back.
             return self.drop_waiting_export(out, WebErrorCode::Conflict);
         }
-        if let Some((format, ask)) = self.export_waiting.take() {
+        while !self.is_asking() {
+            let Some((format, ask)) = self.export_waiting.pop_front() else {
+                return;
+            };
             match self.save(format, ask) {
                 Ok(actions) => out.extend(actions),
-                Err(code) => out.push(HostAction::ExportFailed(code)),
+                Err(code) => self.save_failed(out, format, code),
             }
         }
     }
 
     fn drop_waiting_export(&mut self, out: &mut Vec<HostAction>, code: WebErrorCode) {
-        if self.export_waiting.take().is_some() {
-            out.push(HostAction::ExportFailed(code));
+        for (format, _) in std::mem::take(&mut self.export_waiting) {
+            self.save_failed(out, format, code);
         }
     }
 
@@ -2348,8 +2445,8 @@ impl WorkerSupervisor {
             (Pending::Export(format), Reply::Bytes { len }) => {
                 out.push(HostAction::Exported { format, len });
             }
-            (Pending::Export(_), Reply::Failed { code, .. }) => {
-                out.push(HostAction::ExportFailed(code));
+            (Pending::Export(format), Reply::Failed { code, .. }) => {
+                self.save_failed(&mut out, format, code);
             }
             (Pending::PdfInspect, Reply::Pdf(PdfReply::Document(summary))) => {
                 out.push(HostAction::PdfDocument(summary));
@@ -2547,20 +2644,22 @@ impl WorkerSupervisor {
             }
             (Pending::SceneLosses { format, rtl }, Reply::Scene(SceneReply::Losses(losses))) => {
                 if self.is_idle() {
+                    self.asking = Some(format);
                     out.push(HostAction::SceneLosses { format, losses });
                 } else {
-                    // The file waits for the edits on their way, and they may lose more.
-                    // A save pressed since then is the one that counts.
-                    self.export_waiting.get_or_insert((format, Some(rtl)));
+                    // The file waits for the edits on their way, and they may lose more. It
+                    // was asked for before the saves that wait already.
+                    self.wait_to_save(format, Some(rtl), true);
                 }
             }
-            (Pending::SceneLosses { .. }, Reply::Failed { code, .. }) => {
-                out.push(HostAction::ExportFailed(code));
+            (Pending::SceneLosses { format, .. }, Reply::Failed { code, .. }) => {
+                self.save_failed(&mut out, format, code);
+                self.send_waiting_export(&mut out);
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
-                if let Pending::Export(_) | Pending::SceneLosses { .. } = pending {
-                    out.push(HostAction::ExportFailed(WebErrorCode::BadFrame));
+                if let Pending::Export(format) | Pending::SceneLosses { format, .. } = pending {
+                    self.save_failed(&mut out, format, WebErrorCode::BadFrame);
                 }
                 discard(&mut out);
                 self.fail(&mut out, Fault::Decode);

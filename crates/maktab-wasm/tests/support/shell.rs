@@ -8,7 +8,7 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::scene::{SceneOp, SceneTarget};
-use maktab_protocol::web::{WebEngine, WebErrorCode};
+use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, EngineSession, Inbound, Payload};
 use maktab_web::recovery::DocSource;
 use maktab_web::scene::TextDraft;
@@ -60,6 +60,12 @@ pub struct Shell<E: EngineSession, S> {
     pub text_drawn: Vec<usize>,
     /// What the shell was told a save would lose.
     pub losses: Vec<String>,
+    /// What the user says when asked about them, if anything.
+    pub agrees: Option<bool>,
+    /// The files that were written, in order.
+    pub saved: Vec<LocalFormat>,
+    /// How many saves were reported as failed.
+    pub lost: usize,
     /// Edits the worker of now was given, replayed ones too.
     applied: usize,
 }
@@ -85,6 +91,9 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
             windows: 0,
             text_drawn: Vec::new(),
             losses: Vec::new(),
+            agrees: None,
+            saved: Vec::new(),
+            lost: 0,
             applied: 0,
         };
         let view = Viewport {
@@ -142,7 +151,17 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
                 } => self.pictures.push((slide, thumbnail, frame.w)),
                 HostAction::Draw { .. } => self.windows += 1,
                 HostAction::SceneTextDrawn => self.text_drawn.push(self.pictures.len()),
-                HostAction::SceneLosses { losses, .. } => self.losses.push(losses),
+                HostAction::SceneLosses { format, losses } => {
+                    self.losses.push(losses);
+                    let more = match self.agrees {
+                        Some(true) => self.sup.export_when_idle(format).expect("it is saved"),
+                        Some(false) => self.sup.decline_save(),
+                        None => Vec::new(),
+                    };
+                    self.run(more);
+                }
+                HostAction::Exported { format, .. } => self.saved.push(format),
+                HostAction::ExportFailed(_) => self.lost += 1,
                 HostAction::Status(EngineStatus::Recovering) => {
                     let held = !self.sup.drafts().is_empty();
                     self.editor.restarted(held);
@@ -269,7 +288,7 @@ impl<E: EngineSession + Default, S: Editor> Shell<E, S> {
     }
 
     /// The worker breaks, with everything on its way to it.
-    fn break_worker(&mut self) {
+    pub fn break_worker(&mut self) {
         self.mail.clear();
         self.hold = false;
         let generation = self.sup.generation();

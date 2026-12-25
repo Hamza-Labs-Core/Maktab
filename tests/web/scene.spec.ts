@@ -1182,6 +1182,99 @@ for (const engine of [chromium, firefox, webkit]) {
     await context.close();
   });
 
+  test(name + " a save followed by an edit and a picture gives both files, or says which one is missing, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    const files: string[] = [];
+    page.on("download", file => files.push(file.suggestedFilename().replace(/^.*\./, "")));
+    const come = async (n: number) => {
+      for (let i = 0; i < 200 && files.length < n; i++) await page.waitForTimeout(50);
+      assert.equal(files.length, n, files.join());
+    };
+    for (const lang of ["en", "ar"] as const) {
+      const s = JSON.parse(readFileSync(new URL("../../crates/maktab-web/locales/" + lang + ".json", import.meta.url), "utf8"));
+      await setLang(page, lang);
+      await page.locator("#fileInput").setInputFiles({
+        name: "one.drawio", mimeType: "application/vnd.jgraph.mxfile",
+        buffer: Buffer.from(`<mxfile><diagram name="One"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" value="One" vertex="1" parent="1"><mxGeometry x="40" y="40" width="200" height="100" as="geometry"/></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`),
+      });
+      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+      await page.locator(SCENE.list).first().click();
+      // Two edits. One stays when the other is undone, so the diagram is never the opened
+      // file, which would be written without the worker.
+      for (const letter of ["!", "?"]) {
+        const before = Number(await page.locator("#enginePanel").getAttribute("data-engine-rev"));
+        await openText(page);
+        await page.keyboard.type(letter);
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(
+          rev => Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-rev")) > rev, before);
+      }
+      const undo = page.locator("#rosoomUndo:enabled"), redo = page.locator("#rosoomRedo:enabled");
+      await undo.waitFor();
+
+      // The question about the save is on its way when the edit comes, then the picture.
+      files.length = 0;
+      let release = await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await undo.click();
+      await page.locator("#rosoomExportSvg").click();
+      assert.deepEqual(files, [], "both wait");
+      await release();
+      await come(2);
+      assert.deepEqual(files, ["drawio", "svg"], "in the order they were asked for");
+
+      // The save waits for an edit, and so does the picture.
+      files.length = 0;
+      await redo.waitFor();
+      release = await holdWorker(page);
+      await redo.click();
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#rosoomExportSvg").click();
+      assert.deepEqual(files, [], "both wait");
+      await release();
+      await come(2);
+      assert.deepEqual(files, ["drawio", "svg"]);
+
+      // The worker breaks with the question. The picture is still written, and with it the
+      // user is told which file is missing.
+      files.length = 0;
+      await undo.click();
+      await redo.waitFor();
+      await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#rosoomExportSvg").click();
+      await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+      await come(1);
+      assert.deepEqual(files, ["svg"]);
+      const parts = s.saveOtherFailed.split("{files}") as string[];
+      await page.waitForFunction(([before, after]) => {
+        const text = document.querySelector("#toast.show")?.textContent?.trim() ?? "";
+        return text.startsWith(before!) && text.endsWith(after!) && text.includes(".drawio");
+      }, parts);
+
+      // Closed before the save is written: the user is told that there is no file.
+      files.length = 0;
+      await page.locator('#enginePanel[data-engine-status="ready"]').waitFor();
+      await page.locator('#modeChip.dirty').waitFor({ state: "attached" });
+      release = await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#btnCloseDoc").click();
+      await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"] .btn-primary').click();
+      await page.locator("#btnOpenTop:focus").waitFor();
+      await page.waitForFunction(why => document.querySelector("#toast.show")?.textContent?.trim() === why,
+        s.saveClosed as string);
+      await release();
+      assert.deepEqual(files, []);
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
   test(name + " letters without a colour are white on a dark page and black on a light one, also while typed", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
