@@ -141,7 +141,7 @@ pub fn plan_tiles(view: Viewport, max_px: u32) -> Vec<Viewport> {
 #[cfg(target_arch = "wasm32")]
 pub use dom::{
     dispose, draw, draw_and_retain, draw_cached, draw_rgba_letterboxed, draw_to_canvases,
-    supports_bitmap, CachedTile,
+    resize_keeping, supports_bitmap, CachedTile,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -181,6 +181,57 @@ mod dom {
     pub fn dispose(payload: &JsValue) {
         if let Some(bitmap) = payload.dyn_ref::<ImageBitmap>() {
             bitmap.close();
+        }
+    }
+
+    fn context_2d(canvas: &HtmlCanvasElement) -> Option<CanvasRenderingContext2d> {
+        canvas.get_context("2d").ok().flatten()?.dyn_into().ok()
+    }
+
+    /// Give `canvas` another size and keep its picture until the new one comes. A new size
+    /// empties a canvas, so the picture is put back in the same step: as large as it was on
+    /// the page, at the top left corner, or at the top right one for a sheet that starts
+    /// there. A place in the canvas then still shows what is there in the new size. `scale`
+    /// is how many pixels there are now for each one before: 1 unless the browser's zoom, the
+    /// screen or the limit for large canvases changed it.
+    pub fn resize_keeping(
+        canvas: &HtmlCanvasElement,
+        w: u32,
+        h: u32,
+        scale: f64,
+        from_right: bool,
+    ) {
+        let (old_w, old_h) = (canvas.width(), canvas.height());
+        if (old_w, old_h) == (w, h) && scale == 1.0 {
+            return;
+        }
+        let copy = canvas
+            .owner_document()
+            .and_then(|document| document.create_element("canvas").ok())
+            .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok())
+            .filter(|copy| {
+                copy.set_width(old_w);
+                copy.set_height(old_h);
+                context_2d(copy).is_some_and(|context| {
+                    context
+                        .draw_image_with_html_canvas_element(canvas, 0.0, 0.0)
+                        .is_ok()
+                })
+            });
+        canvas.set_width(w);
+        canvas.set_height(h);
+        if let (Some(copy), Some(context)) = (copy, context_2d(canvas)) {
+            let (kept_w, kept_h) = (f64::from(old_w) * scale, f64::from(old_h) * scale);
+            let x = if from_right {
+                f64::from(w) - kept_w
+            } else {
+                0.0
+            };
+            let _ = context
+                .draw_image_with_html_canvas_element_and_dw_and_dh(&copy, x, 0.0, kept_w, kept_h);
+            // Safari keeps the memory of a canvas for a while after it is gone.
+            copy.set_width(0);
+            copy.set_height(0);
         }
     }
 

@@ -102,6 +102,8 @@ pub enum PdfHostEvent {
         tiles_drawn: u64,
     },
     TileDiscarded,
+    /// The page in view cannot be shown. The canvas is empty and has its size.
+    PageFailed,
     Exported {
         format: LocalFormat,
         bytes: Vec<u8>,
@@ -168,6 +170,8 @@ pub enum SceneHostEvent {
     TextDrawn,
     /// The engine's fonts can be used for the text being typed.
     FontReady,
+    /// The page a slide is shown on may have another size now.
+    SlideRoom,
     SlideFrame {
         slide: u64,
         thumbnail: bool,
@@ -295,6 +299,15 @@ struct Inner {
     /// A ready worker acknowledged an edit, and the shell has not been told yet.
     acked: bool,
     pdf_tile_cache: TileCache<CachedTile>,
+    /// A page of a PDF is on the canvas.
+    pdf_shown: bool,
+    /// The size of the canvas for the page that is on its way. It is set with the first
+    /// part of that page, so the page before it stays until then.
+    pdf_canvas: Option<(u32, u32)>,
+    /// A part of the page that was asked for last is on the canvas.
+    pdf_drawn: bool,
+    /// Canvas pixels for each CSS pixel, as the canvas was last measured.
+    canvas_ratio: Option<f64>,
     pdf_cache_rev: Option<u32>,
     last_view: EngineView,
     on_view: Rc<dyn Fn(EngineView)>,
@@ -311,6 +324,13 @@ struct Inner {
     audience_port: Option<MessagePort>,
     canvas_observer: Option<CanvasObserver>,
     resize_scheduled: bool,
+    /// Counts what may have changed the page of a slide, so that only the last one is told.
+    room_changes: u32,
+    /// How often that was told, and whether a change waits for it now.
+    room_told: u32,
+    room_waits: bool,
+    /// Counts the pictures that came smaller than asked.
+    soft_slides: u32,
 }
 
 /// Owner of at most one engine worker for the active document.
@@ -371,6 +391,15 @@ fn fit_canvas(canvas: &HtmlCanvasElement, w: u32, h: u32) {
         canvas.set_width(w);
     }
     if canvas.height() != h {
+        canvas.set_height(h);
+    }
+}
+
+/// Before a part of a PDF page is drawn: the first one of a new page or place empties the
+/// canvas and sets its size, in the same step.
+fn begin_pdf_page(canvas: &HtmlCanvasElement, size: &mut Option<(u32, u32)>) {
+    if let Some((w, h)) = size.take() {
+        canvas.set_width(w);
         canvas.set_height(h);
     }
 }
@@ -501,6 +530,10 @@ impl EngineHost {
             on_event: None,
             acked: false,
             pdf_tile_cache: TileCache::default(),
+            pdf_shown: false,
+            pdf_canvas: None,
+            pdf_drawn: false,
+            canvas_ratio: None,
             pdf_cache_rev: None,
             last_view: EngineView::default(),
             on_view: Rc::new(on_view),
@@ -515,6 +548,10 @@ impl EngineHost {
             audience_port: None,
             canvas_observer: None,
             resize_scheduled: false,
+            room_changes: 0,
+            room_told: 0,
+            room_waits: false,
+            soft_slides: 0,
         })));
         host.listen("visibilitychange", true, |host| {
             let visible = web_sys::window()
@@ -716,6 +753,8 @@ impl EngineHost {
             inner.blocks = 0;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
+            inner.pdf_shown = false;
+            inner.pdf_canvas = None;
             inner.active_slide = None;
             inner.presenter_current_slide = None;
             inner.presenter_next_slide = None;
@@ -992,10 +1031,84 @@ impl EngineHost {
 
     /// Request a bounded raster render of a specific Shara2e7 slide (full or thumbnail).
     pub fn scene_render_slide(&self, slide: u64, long_edge: u32, thumbnail: bool) {
+        // An edit does not end the wait for a window that is being resized: the slide keeps
+        // its size until the new one is told.
+        let kept = {
+            let inner = self.0.borrow();
+            let shown = inner.supervisor.as_ref().filter(|_| inner.room_waits);
+            shown.and_then(|supervisor| supervisor.long_edge_of(slide))
+        };
+        let long_edge = kept.filter(|_| !thumbnail).unwrap_or(long_edge);
         let actions = self.with_supervisor(|supervisor| {
             supervisor.scene_render_slide(slide, long_edge, thumbnail)
         });
         self.run(actions, None);
+    }
+
+    /// Draw the slide on screen again if it needs another size.
+    pub fn slide_long_edge(&self, long_edge: u32) {
+        let actions = self.with_supervisor(|supervisor| supervisor.slide_long_edge(long_edge));
+        self.run(actions, None);
+    }
+
+    /// Say that the page of a slide has another size once it has stayed the same for a moment.
+    /// While a window is being resized for longer, say it about once a second.
+    fn schedule_slide_room(&self) {
+        let (change, told, first) = {
+            let mut inner = self.0.borrow_mut();
+            inner.room_changes = inner.room_changes.wrapping_add(1);
+            let first = !std::mem::replace(&mut inner.room_waits, true);
+            (inner.room_changes, inner.room_told, first)
+        };
+        self.tell_slide_room(150, told, Some(change));
+        if first {
+            self.tell_slide_room(1_000, told, None);
+        }
+    }
+
+    /// Say it in `ms`, unless it was said since, or something came after `change`.
+    fn tell_slide_room(&self, ms: u64, told: u32, change: Option<u32>) {
+        let weak = self.weak();
+        set_timeout(
+            move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                {
+                    let mut inner = inner.borrow_mut();
+                    if inner.room_told != told || change.is_some_and(|c| c != inner.room_changes) {
+                        return;
+                    }
+                    inner.room_told = told.wrapping_add(1);
+                    inner.room_waits = false;
+                }
+                EngineHost(inner).emit_scene(SceneHostEvent::SlideRoom);
+            },
+            Duration::from_millis(ms),
+        );
+    }
+
+    /// Ask for the slide once more in `ms`, unless another picture comes smaller than asked.
+    fn sharpen_slide_in(&self, ms: u32) {
+        let count = {
+            let mut inner = self.0.borrow_mut();
+            inner.soft_slides = inner.soft_slides.wrapping_add(1);
+            inner.soft_slides
+        };
+        let weak = self.weak();
+        set_timeout(
+            move || {
+                if let Some(inner) = weak
+                    .upgrade()
+                    .filter(|inner| inner.borrow().soft_slides == count)
+                {
+                    let host = EngineHost(inner);
+                    let actions = host.with_supervisor(WorkerSupervisor::sharpen_slide);
+                    host.run(actions, None);
+                }
+            },
+            Duration::from_millis(u64::from(ms)),
+        );
     }
 
     /// Track which slide IDs correspond to editor stage, presenter current, and presenter next.
@@ -1130,9 +1243,14 @@ impl EngineHost {
     /// any cached tiles directly from the 32 MiB LRU pixel cache, and queue only misses.
     pub fn pdf_render_tiles(&self, tiles: Vec<PdfTileRequest>, canvas_w: u32, canvas_h: u32) {
         let canvas = canvas();
-        if let Some(canvas) = canvas.as_ref() {
-            let w = canvas_w.clamp(1, 2048);
-            let h = canvas_h.clamp(1, 2048);
+        let (w, h) = (canvas_w.clamp(1, 2048), canvas_h.clamp(1, 2048));
+        let waits = self.0.borrow().pdf_shown && tiles.iter().any(|tile| !tile.thumbnail);
+        {
+            let mut inner = self.0.borrow_mut();
+            inner.pdf_canvas = waits.then_some((w, h));
+            inner.pdf_drawn = false;
+        }
+        if let Some(canvas) = canvas.as_ref().filter(|_| !waits) {
             canvas.set_width(w);
             canvas.set_height(h);
         }
@@ -1140,6 +1258,7 @@ impl EngineHost {
         let mut hits_drawn = 0u64;
         let cache_stats = {
             let mut inner = self.0.borrow_mut();
+            let inner = &mut *inner;
             for tile in tiles {
                 let key = TileCacheKey::new(tile.key, tile.region);
                 if let Some(cached) = inner.pdf_tile_cache.get_mut(&key) {
@@ -1149,6 +1268,10 @@ impl EngineHost {
                         canvas.clone()
                     };
                     if let Some(canvas) = target.filter(|canvas| {
+                        if !tile.thumbnail {
+                            begin_pdf_page(canvas, &mut inner.pdf_canvas);
+                            (inner.pdf_shown, inner.pdf_drawn) = (true, true);
+                        }
                         compositor::draw_cached(canvas, cached, tile.canvas_x, tile.canvas_y)
                             .is_ok()
                     }) {
@@ -1233,6 +1356,8 @@ impl EngineHost {
             inner.scene_view = None;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
+            inner.pdf_shown = false;
+            inner.pdf_canvas = None;
             inner.active_slide = None;
             inner.presenter_current_slide = None;
             inner.presenter_next_slide = None;
@@ -1494,7 +1619,15 @@ impl EngineHost {
         };
         // A slide is as large as its picture, and only that sets its canvas.
         if engine != Some(WebEngine::Shara2e7) {
-            fit_canvas(&canvas, w, h);
+            let from_right = engine == Some(WebEngine::Jadawel)
+                && web_sys::window()
+                    .and_then(|window| window.document())
+                    .and_then(|document| document.get_element_by_id("jadawelWorkspace"))
+                    .and_then(|sheet| sheet.get_attribute("data-sheet-rtl"))
+                    .is_some_and(|rtl| rtl == "true");
+            let before = self.0.borrow_mut().canvas_ratio.replace(ratio);
+            let scale = before.map_or(1.0, |before| ratio / before);
+            compositor::resize_keeping(&canvas, w, h, scale, from_right);
         }
         let (scroll, scene) = {
             let inner = self.0.borrow();
@@ -1560,13 +1693,11 @@ impl EngineHost {
         let Some(viewport) = self.measure_viewport() else {
             return;
         };
-        let is_jadawel = self
-            .0
-            .borrow()
-            .supervisor
-            .as_ref()
-            .is_some_and(|sup| sup.engine() == WebEngine::Jadawel);
-        if is_jadawel {
+        let engine = self.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
+        if engine == Some(WebEngine::Shara2e7) {
+            self.schedule_slide_room();
+        }
+        if engine == Some(WebEngine::Jadawel) {
             // Sync Jadawel's CSS viewport geometry before requesting Paint so the worker
             // updates `active_viewport` and hit-testing geometry alongside the backing store.
             let (width_px, height_px) = canvas()
@@ -1775,6 +1906,12 @@ impl EngineHost {
                             };
                         match target {
                             Some(canvas) => {
+                                if key.options & maktab_protocol::web::pdf::TILE_OPT_THUMBNAIL == 0
+                                {
+                                    let mut inner = self.0.borrow_mut();
+                                    begin_pdf_page(&canvas, &mut inner.pdf_canvas);
+                                    (inner.pdf_shown, inner.pdf_drawn) = (true, true);
+                                }
                                 match compositor::draw_and_retain(&canvas, &frame, payload, dx, dy)
                                 {
                                     Ok(cached) => {
@@ -1950,6 +2087,22 @@ impl EngineHost {
                 HostAction::PdfUnlockFailed(code) => {
                     self.emit_pdf(PdfHostEvent::UnlockFailed(code));
                 }
+                HostAction::PdfPageFailed => {
+                    // Parts kept from before may be on the canvas: then the page is shown.
+                    let failed = {
+                        let mut inner = self.0.borrow_mut();
+                        if !inner.pdf_drawn {
+                            if let Some(canvas) = canvas() {
+                                begin_pdf_page(&canvas, &mut inner.pdf_canvas);
+                            }
+                            inner.pdf_shown = false;
+                        }
+                        !inner.pdf_drawn
+                    };
+                    if failed {
+                        self.emit_pdf(PdfHostEvent::PageFailed);
+                    }
+                }
                 HostAction::PdfTileDiscarded => {
                     self.emit_pdf(PdfHostEvent::TileDiscarded);
                 }
@@ -1978,6 +2131,7 @@ impl EngineHost {
                     self.emit_scene(SceneHostEvent::Losses { format, losses });
                 }
                 HostAction::SceneTextDrawn => self.emit_scene(SceneHostEvent::TextDrawn),
+                HostAction::SharpenSlide { ms } => self.sharpen_slide_in(ms),
                 action @ (HostAction::SceneFace(family) | HostAction::SceneBoldFace(family)) => {
                     let bold = matches!(action, HostAction::SceneBoldFace(_));
                     if let Some(file) = payload
