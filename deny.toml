@@ -60,7 +60,7 @@ allow-git = [
     "https://github.com/Hamza-Labs-Core/Jadawel",
     "https://github.com/Hamza-Labs-Core/Rosoom",
     "https://github.com/Hamza-Labs-Core/Shara2e7",
-    # Pinned by commit for the arrow and word keys of the Nosos worker, and by tag in the
-    # manifest of the Shara2e7 engine.
+    # By tag, for the arrow and word keys of the Nosos worker and in the manifest of the
+    # Shara2e7 engine. A test holds the tag to its commit.
     "https://github.com/Hamza-Labs-Core/Maktab-Kit",
 ]

@@ -594,6 +594,29 @@ fn fonts_from_any_other_commit_are_refused() {
     }
 }
 
+/// The shared kit, for the caret rules of the desktop apps.
+const KIT: &str = "https://github.com/Hamza-Labs-Core/Maktab-Kit";
+const KIT_TAG: &str = "v0.9.42";
+const KIT_COMMIT: &str = "883e3754b9cceedb09a4ad2a03076d6d4745c397";
+
+/// A tag can be moved. The lock file says which commit it stands for.
+#[test]
+fn the_kit_is_one_source_and_its_tag_the_commit_it_was() {
+    let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let Ok(lock) = std::fs::read_to_string(lock) else {
+        return;
+    };
+    let kits: Vec<&str> = lock
+        .split("[[package]]")
+        .filter(|package| package.lines().any(|line| line == "name = \"maktab-kit\""))
+        .filter_map(|package| package.lines().find(|line| line.starts_with("source = ")))
+        .collect();
+    assert_eq!(
+        kits,
+        [format!("source = \"git+{KIT}?tag={KIT_TAG}#{KIT_COMMIT}\"")]
+    );
+}
+
 #[test]
 fn worker_sources_respect_the_platform_guardrails() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -635,15 +658,11 @@ fn worker_sources_respect_the_platform_guardrails() {
             );
         } else if line.starts_with("maktab-kit") {
             // The desktop apps' own rules for the caret, which need no toolkit and no
-            // other feature. The whole line is fixed but for the commit, which is the
-            // one the pinned Nosos names in its own manifest.
+            // other feature. By the tag that the pinned Nosos and Shara2e7 name.
             kit_crates += 1;
-            let rev = line
-                .strip_prefix("maktab-kit = { git = \"https://github.com/Hamza-Labs-Core/Maktab-Kit\", rev = \"")
-                .and_then(|tail| tail.strip_suffix("\", default-features = false, features = [\"caret\"], optional = true }"));
-            assert!(
-                rev.is_some_and(|rev| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
-                "{line}"
+            assert_eq!(
+                line,
+                format!("maktab-kit = {{ git = \"{KIT}\", tag = \"{KIT_TAG}\", default-features = false, features = [\"caret\"], optional = true }}")
             );
         } else if line.starts_with("wathaeq-") {
             wathaeq_crates += 1;

@@ -27,10 +27,10 @@ nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f27573
 nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f275730b714c967a1f49fbcb234473aa5e472b83", default-features = false, optional = true }
 # Where the keys bring the caret in Arabic, English and mixed text: the same rules as in
 # the desktop apps. No Slint comes with this feature.
-# This line moves with the Nosos lines above: the commit is the one of the maktab-kit tag
-# that the Cargo.toml of Nosos names at that revision (v0.9.42). Only its desktop crates
-# use it, so a lock file here cannot show whether the two are the same.
-maktab-kit = { git = "https://github.com/Hamza-Labs-Core/Maktab-Kit", rev = "883e3754b9cceedb09a4ad2a03076d6d4745c397", default-features = false, features = ["caret"], optional = true }
+# This line moves with the engine lines above: the tag is the one in the Cargo.toml of
+# Nosos and of Shara2e7, written as there. The kit links a native library, so Cargo takes
+# one source of it only, and a commit in place of the tag would be another source.
+maktab-kit = { git = "https://github.com/Hamza-Labs-Core/Maktab-Kit", tag = "v0.9.42", default-features = false, features = ["caret"], optional = true }
 unicode-segmentation = { version = "1", optional = true }
 maktab-protocol.workspace = true
 maktab-telemetry.workspace = true
