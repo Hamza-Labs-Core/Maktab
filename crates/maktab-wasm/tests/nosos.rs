@@ -580,6 +580,267 @@ fn tracked_changes_are_edited_around_and_never_flattened() {
     assert_eq!(changes(&saved), before);
 }
 
+/// The parts of a ZIP archive, stored or deflated, by its directory.
+fn unzip(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let short = |at: usize| usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()));
+    let long = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let end = bytes
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")
+        .unwrap();
+    let mut at = long(end + 16);
+    (0..short(end + 10))
+        .map(|_| {
+            assert_eq!(&bytes[at..at + 4], b"PK\x01\x02");
+            let (method, size, name_len) = (short(at + 10), long(at + 20), short(at + 28));
+            let name = String::from_utf8(bytes[at + 46..at + 46 + name_len].to_vec()).unwrap();
+            let local = long(at + 42);
+            at += 46 + name_len + short(at + 30) + short(at + 32);
+            let from = local + 30 + short(local + 26) + short(local + 28);
+            let raw = &bytes[from..from + size];
+            let data = match method {
+                0 => raw.to_vec(),
+                8 => miniz_oxide::inflate::decompress_to_vec(raw).unwrap(),
+                other => panic!("method {other}"),
+            };
+            (name, data)
+        })
+        .collect()
+}
+
+/// A part a document refers to as `rId7`: its path, relationship and content type.
+type Related = (&'static str, &'static str, &'static str, Vec<u8>);
+
+/// A DOCX package with one related part, as Word writes it.
+fn docx_related(body: &str, related: Option<&Related>) -> Vec<u8> {
+    const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+    const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let (mut kind, mut link) = (String::new(), String::new());
+    if let Some((path, relation, content, data)) = related {
+        kind = format!("<Override PartName=\"/word/{path}\" ContentType=\"{content}\"/>");
+        link = format!("<Relationship Id=\"rId7\" Type=\"{REL}/{relation}\" Target=\"{path}\"/>");
+        entries.push((format!("word/{path}"), data.clone()));
+    }
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+    let texts = [
+        (
+            "[Content_Types].xml",
+            format!(
+                "<Types xmlns=\"{TYPES}\"><Default Extension=\"rels\" \
+                 ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+                 <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+                 <Override PartName=\"/word/document.xml\" ContentType=\"{main}\"/>{kind}</Types>"
+            ),
+        ),
+        (
+            "_rels/.rels",
+            format!(
+                "<Relationships xmlns=\"{RELS}\"><Relationship Id=\"rId1\" \
+                 Type=\"{REL}/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!("<Relationships xmlns=\"{RELS}\">{link}</Relationships>"),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                "<w:document xmlns:w=\"{W}\" xmlns:r=\"{REL}\"><w:body>{body}</w:body></w:document>"
+            ),
+        ),
+    ];
+    entries.extend(texts.map(|(name, text)| (name.to_owned(), text.into_bytes())));
+    let all: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    zip_with(&all, None)
+}
+
+/// A drawing of the picture `rId7`, in the line or floating on the page.
+fn drawing(floating: bool) -> String {
+    let (tag, place) = if floating {
+        (
+            "wp:anchor",
+            "<wp:positionH relativeFrom=\"page\"><wp:posOffset>914400</wp:posOffset></wp:positionH>\
+             <wp:positionV relativeFrom=\"page\"><wp:posOffset>914400</wp:posOffset></wp:positionV>",
+        )
+    } else {
+        ("wp:inline", "")
+    };
+    format!(
+        "<w:r><w:drawing><{tag} \
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">\
+         {place}<wp:extent cx=\"914400\" cy=\"914400\"/>\
+         <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+         <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:blipFill><a:blip r:embed=\"rId7\"/></pic:blipFill>\
+         </pic:pic></a:graphicData></a:graphic></{tag}></w:drawing></w:r>"
+    )
+}
+
+#[test]
+fn text_typed_beside_what_the_page_only_shows_is_saved_and_all_of_it_stays() {
+    let mark = "w:author=\"a\" w:date=\"2026-01-01T00:00:00Z\"";
+    let story = |root: &str, inside: &str| {
+        format!("<w:{root} xmlns:w=\"{W}\">{inside}</w:{root}>").into_bytes()
+    };
+    let words = |name: &str| format!("<w:p><w:r><w:t>Words of the {name}</w:t></w:r></w:p>");
+    let picture = || {
+        (
+            "media/image1.png",
+            "image",
+            "image/png",
+            png_declaring(8, 8),
+        )
+    };
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+    let content = |name: &str| -> &'static str { format!("{main}{name}+xml").leak() };
+    let section = |tag: &str| {
+        format!(
+            "<w:sectPr><w:{tag}Reference w:type=\"default\" r:id=\"rId7\"/>\
+             <w:pgSz w:w=\"12240\" w:h=\"15840\"/></w:sectPr>"
+        )
+    };
+    // What stands right after the word "Text", what follows the paragraph, the part it
+    // refers to, and what must still be in the body afterwards, word for word.
+    let insertion = format!("<w:ins w:id=\"1\" {mark}><w:r><w:t>inserted</w:t></w:r></w:ins>");
+    let deletion =
+        format!("<w:del w:id=\"2\" {mark}><w:r><w:delText>deleted</w:delText></w:r></w:del>");
+    let comment = "<w:r><w:commentReference w:id=\"1\"/></w:r>".to_owned();
+    let footnote = "<w:r><w:footnoteReference w:id=\"1\"/></w:r>".to_owned();
+    let endnote = "<w:r><w:endnoteReference w:id=\"1\"/></w:r>".to_owned();
+    let kinds: Vec<(&str, String, String, Option<Related>)> = vec![
+        ("a tracked insertion", insertion, String::new(), None),
+        ("a tracked deletion", deletion, String::new(), None),
+        ("a picture", drawing(false), String::new(), Some(picture())),
+        (
+            "a floating picture",
+            drawing(true),
+            String::new(),
+            Some(picture()),
+        ),
+        (
+            "a header",
+            String::new(),
+            section("header"),
+            Some((
+                "header1.xml",
+                "header",
+                content("header"),
+                story("hdr", &words("header")),
+            )),
+        ),
+        (
+            "a footer",
+            String::new(),
+            section("footer"),
+            Some((
+                "footer1.xml",
+                "footer",
+                content("footer"),
+                story("ftr", &words("footer")),
+            )),
+        ),
+        (
+            "a footnote",
+            footnote,
+            String::new(),
+            Some((
+                "footnotes.xml",
+                "footnotes",
+                content("footnotes"),
+                story(
+                    "footnotes",
+                    &format!("<w:footnote w:id=\"1\">{}</w:footnote>", words("footnote")),
+                ),
+            )),
+        ),
+        (
+            "an endnote",
+            endnote,
+            String::new(),
+            Some((
+                "endnotes.xml",
+                "endnotes",
+                content("endnotes"),
+                story(
+                    "endnotes",
+                    &format!("<w:endnote w:id=\"1\">{}</w:endnote>", words("endnote")),
+                ),
+            )),
+        ),
+        (
+            "a comment",
+            comment,
+            String::new(),
+            Some((
+                "comments.xml",
+                "comments",
+                content("comments"),
+                story(
+                    "comments",
+                    &format!(
+                        "<w:comment w:id=\"1\" {mark}>{}</w:comment>",
+                        words("comment")
+                    ),
+                ),
+            )),
+        ),
+    ];
+    let fonts = fonts();
+    for (name, inside, after, related) in &kinds {
+        let body = format!(
+            "<w:p><w:r><w:t>Text</w:t></w:r>{inside}<w:r><w:t>Tail</w:t></w:r></w:p>{after}"
+        );
+        let bytes = docx_related(&body, related.as_ref());
+        let mut adapter = NososAdapter::new(clock);
+        let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
+        assert!(meta.editable, "{name}");
+        // Typed right beside it, and at the end of the paragraph.
+        adapter
+            .apply(&replace(1, 0, 4, 4, "BESIDE"), &fonts)
+            .unwrap();
+        let end = adapter.paragraph_text(0).unwrap().len() as u32;
+        adapter
+            .apply(&replace(2, 0, end, end, "END"), &fonts)
+            .unwrap();
+        let saved = adapter
+            .export(LocalFormat::Docx)
+            .unwrap_or_else(|code| panic!("{name}: {code:?}"));
+
+        let (old, new) = (unzip(&bytes), unzip(&saved));
+        let xml = String::from_utf8(new["word/document.xml"].clone()).unwrap();
+        assert!(
+            xml.contains("BESIDE") && xml.contains("END"),
+            "{name}: {xml}"
+        );
+        assert!(xml.contains(inside.as_str()), "{name}: {xml}");
+        assert!(xml.contains(after.as_str()), "{name}: {xml}");
+        // Every other part is the same, byte for byte, and none is gone.
+        for (part, data) in &old {
+            if part != "word/document.xml" {
+                assert_eq!(new.get(part), Some(data), "{name}: {part}");
+            }
+        }
+        // It opens again for editing, with the text.
+        let mut reopened = NososAdapter::new(clock);
+        assert!(
+            reopened.open(LocalFormat::Docx, &saved).unwrap().editable,
+            "{name}"
+        );
+        assert_eq!(
+            reopened.paragraph_text(0),
+            adapter.paragraph_text(0),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn an_odt_opens_in_reading_mode_and_keeps_its_bytes() {
     let content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
