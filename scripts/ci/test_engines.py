@@ -595,6 +595,101 @@ class Updates(unittest.TestCase):
         self.update("Shara2e7")
         self.assertEqual([p["state"] for p in self.prs], ["closed"])
 
+    def test_a_closed_pull_request_in_conflict_with_main_stays_closed(self):
+        self.releases["Jadawel"] = ("v0.1.2", NEW)
+        self.update()
+        self.prs[0]["state"] = "closed"
+        self.conflict()
+        tip = self.tip(self.BRANCH)
+        self.update()
+        self.assertEqual((self.tip(self.BRANCH), len(self.prs)), (tip, 1))
+        # A person who asks for this app gets a new one, without the conflict.
+        self.update(at_once=True)
+        self.assertEqual([p["state"] for p in self.prs], ["closed", "open"])
+        self.assertIn("optional", self.git(self.origin, "show", f"{self.BRANCH}:Cargo.toml"))
+
+    def test_a_warning_goes_when_it_fits_although_the_next_release_does_not(self):
+        self.shara_is_open()
+        before = dict(self.prs[0])
+        self.nosos_files(kit="v0.9.42")
+        with self.assertRaisesRegex(Problem, "waits for Nosos"):
+            self.update("Shara2e7")
+        self.assertTrue(self.prs[0]["isDraft"])
+        self.on_main("Cargo.toml", lambda text: text.replace(NOSOS, NEWER).replace("v0.9.42", "v0.9.43"))
+        self.in_web["Shara2e7", NEWEST] = "v0.9.44"
+        self.releases["Shara2e7"] = ("v0.1.4", NEWEST)
+        with self.assertRaisesRegex(Problem, r"v0\.9\.44"):
+            self.update("Shara2e7")
+        self.assertEqual(self.prs, [before])
+
+    def test_a_withdrawn_release_keeps_its_warning_when_the_next_one_does_not_fit(self):
+        self.shara_is_open()
+        self.releases["Shara2e7"] = ("v0.1.2", NEW)
+        self.update("Shara2e7")
+        stopped = dict(self.prs[0])
+        self.assertTrue(stopped["title"].startswith(STOP))
+        self.in_web["Shara2e7", NEWEST] = "v0.9.44"
+        self.releases["Shara2e7"] = ("v0.1.4", NEWEST)
+        # The withdrawn one fits first, and then not even that.
+        for kit in ("v0.9.43", "v0.9.42"):
+            if kit == "v0.9.43":
+                self.nosos_files(kit=kit)
+                self.on_main("Cargo.toml", lambda text: text.replace(NOSOS, NEWER))
+            else:
+                self.on_main("Cargo.toml", lambda text: text.replace(NEWER, NOSOS).replace("v0.9.43", kit))
+            with self.assertRaisesRegex(Problem, "waits for Nosos"):
+                self.update("Shara2e7")
+            self.assertEqual(self.prs, [stopped])
+
+    def test_a_warning_stays_in_a_conflict_until_the_fit_is_checked(self):
+        self.shara_is_open()
+        person = self.person()
+        (person / "adapter.rs").write_text("fixed", encoding="utf-8")
+        self.commit(person, "adapt", "person@example.com")
+        self.git(person, "push", "--quiet")
+        self.nosos_files(kit="v0.9.42")
+        with self.assertRaisesRegex(Problem, "waits for Nosos"):
+            self.update("Shara2e7")
+        self.conflict()
+        # Neither the conflict nor a newer release on top of it says that it would build.
+        self.in_web["Shara2e7", NEWEST] = "v0.9.43"
+        for version, commit in [("0.1.3", NEWER), ("0.1.4", NEWEST)]:
+            self.releases["Shara2e7"] = (f"v{version}", commit)
+            self.assertIn("in conflict with main", self.update("Shara2e7"))
+            pr = self.prs[0]
+            self.assertEqual((pr["title"], pr["isDraft"]), (f"{UNFIT}Use the Shara2e7 {version} engine on the web", True))
+            self.assertEqual(pr["body"].count("Do not merge"), 1)
+            self.assertIn(f"Shara2e7 v{version} is released", pr["body"])
+            self.assertEqual(self.pinned(self.BRANCH)["Shara2e7"], commit)
+        # The person puts both together, and now it can be checked.
+        self.on_main("Cargo.toml", lambda text: text.replace(NOSOS, NEWER).replace("v0.9.42", "v0.9.43"))
+        self.git(person, "pull", "--quiet", "--ff-only")
+        self.git(person, "-c", "user.name=x", "-c", "user.email=person@example.com",
+                 "merge", "--quiet", "--no-edit", "-X", "ours", "origin/main")
+        self.git(person, "push", "--quiet")
+        self.update("Shara2e7")
+        self.assertEqual((self.prs[0]["title"], self.prs[0]["isDraft"]), ("Use the Shara2e7 0.1.4 engine on the web", False))
+        self.assertNotIn("Do not merge", self.prs[0]["body"])
+
+    def test_what_a_person_made_a_draft_stays_one_after_a_warning(self):
+        self.shara_is_open()
+        self.prs[0]["isDraft"] = True
+        before = dict(self.prs[0])
+        self.nosos_files(kit="v0.9.42")
+        for _ in range(2):
+            with self.assertRaisesRegex(Problem, "waits for Nosos"):
+                self.update("Shara2e7")
+            self.assertTrue(self.prs[0]["title"].startswith(UNFIT))
+        self.on_main("Cargo.toml", lambda text: text.replace(NOSOS, NEWER).replace("v0.9.42", "v0.9.43"))
+        self.update("Shara2e7")
+        self.assertEqual(self.prs, [before])
+        # The same for a release that is withdrawn and comes back.
+        for release in [("v0.1.2", NEW), ("v0.1.3", NEWER)]:
+            self.releases["Shara2e7"] = release
+            self.update("Shara2e7")
+            self.assertTrue(self.prs[0]["isDraft"])
+        self.assertEqual(self.prs, [before])
+
     def test_an_answer_that_does_not_come_stops_no_pull_request(self):
         self.shara_is_open()
         before = dict(self.prs[0])

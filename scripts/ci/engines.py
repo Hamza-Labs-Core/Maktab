@@ -50,6 +50,9 @@ MARKS = ("<!-- engines.py writes this part -->", "<!-- end of what engines.py wr
 STOP = "DO NOT MERGE, release withdrawn: "
 UNFIT = "DO NOT MERGE, it would not build: "
 WARNED = "**Do not merge.**"
+# At the end of a warning: which one it is, and whether the updater made the pull request a draft.
+KIND = {STOP: "<!-- engines.py: withdrawn -->", UNFIT: "<!-- engines.py: unfit -->"}
+DRAFTED = "<!-- engines.py: made a draft -->"
 WARNING = re.compile(r"\A> \[!CAUTION\]\r?\n> [^\n]*\n\r?\n")
 # In our comment on a pull request that nobody needs any more, so that there is only one.
 OUTDATED = "<!-- engines.py: outdated -->"
@@ -398,25 +401,55 @@ def outdated(app: str, pr: dict, people: bool, pinned: str) -> None:
     print(f"{app}: pull request {number} is outdated. People have worked on it, so it stays open")
 
 
-def warn(app: str, branch: str, start: str, why: str) -> None:
-    """Nobody should merge the branch as it is, and GitHub merges no draft. The next run that finds
-    nothing wrong takes this back."""
-    for pr in pull_requests(branch, "open"):
-        body = with_part(pr["body"], f"> [!CAUTION]\n> {WARNED} {' '.join(why.split())}\n\n{WARNING.sub('', written(pr['body']))}")
-        title = start + pr["title"].removeprefix(STOP).removeprefix(UNFIT) if ours(app, pr["title"]) else pr["title"]
-        if not same(pr["title"], title) or not same(pr["body"], body):
-            run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", body)
-        if not pr["isDraft"]:
-            run("gh", "pr", "ready", str(pr["number"]), "--undo")
+def warning(pr: dict) -> str:
+    """The warning in our part of the text of a pull request, or nothing."""
+    found = WARNING.search(written(pr["body"]))
+    return found[0] if found else ""
+
+
+def edit(app: str, pr: dict, title: str, part: str) -> None:
+    """Give a pull request this title, unless a person changed it, and this as our part of its text."""
+    title, body = title if ours(app, pr["title"]) else pr["title"], with_part(pr["body"], part)
+    if not same(pr["title"], title) or not same(pr["body"], body):
+        run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", body)
+
+
+def plain(pr: dict) -> str:
+    return pr["title"].removeprefix(STOP).removeprefix(UNFIT)
+
+
+def warn(app: str, pr: dict, start: str, why: str) -> None:
+    """Nobody should merge the pull request as it is, and GitHub merges no draft."""
+    said = warning(pr)
+    drafted = DRAFTED if not pr["isDraft"] or DRAFTED in said else ""
+    line = f"> [!CAUTION]\n> {WARNED} {' '.join(why.split())} {KIND[start]}{drafted}\n\n"
+    edit(app, pr, start + plain(pr), line + written(pr["body"])[len(said):])
+    if not pr["isDraft"]:
+        run("gh", "pr", "ready", str(pr["number"]), "--undo")
+
+
+def undraft(pr: dict) -> None:
+    """Take back only what the updater did. What a person made a draft stays one."""
+    if DRAFTED in warning(pr) and pr["isDraft"]:
+        run("gh", "pr", "ready", str(pr["number"]))
+
+
+def fits(app: str, pr: dict) -> None:
+    """Take back the warning that it would not build."""
+    said = warning(pr)
+    if KIND[UNFIT] in said:
+        undraft(pr)
+        edit(app, pr, plain(pr), written(pr["body"])[len(said):])
 
 
 def withdrawn(app: str, branch: str, tag: str) -> None:
     """The release that the branch moves to is gone. The branch stays as it is, for a person."""
     print(f"::warning title={app} release withdrawn::Do not merge {branch}. {app} released {tag} instead.")
-    warn(app, branch, STOP, (
-        f"{app} has withdrawn the release that this moves to. The released version is {tag}. The next newer release "
-        f"replaces this. To move to {tag} now, start the workflow \"Engines of the web editors\" by hand for {app}."
-    ))
+    for pr in pull_requests(branch, "open"):
+        warn(app, pr, STOP, (
+            f"{app} has withdrawn the release that this moves to. The released version is {tag}. The next newer release "
+            f"replaces this. To move to {tag} now, start the workflow \"Engines of the web editors\" by hand for {app}."
+        ))
 
 
 def update(app: str, at_once: bool = False) -> None:
@@ -455,43 +488,57 @@ def update(app: str, at_once: bool = False) -> None:
                     print(f"{app}: {tag} is released. The pull request moves once a day and stays at {known[3]} until then")
                     tag, commit, ahead, title = "v" + known[3], there, distance, known[2]
     # In conflict with main, it is made again. After a person worked on it, that is up to them.
-    result = merged(remote) if there else ""
-    stuck = bool(there) and not result
+    # A pull request that a person closed stays closed, unless a person asks for this app.
+    closed = (there and not at_once and not pull_requests(branch, "open")
+              and any(pr["headRefOid"] == tip for pr in pull_requests(branch, "closed")))
+    result = merged(remote) if there and not closed else ""
+    stuck = bool(there) and not closed and not result
     if stuck and people:
         print(f"::warning title={app}::{branch} is in conflict with main. People have worked on it, so it is not made again")
     # Main can change so that the two no longer build together, without a conflict and with all
-    # checks of the branch still green. A pull request that a person closed stays closed.
-    closed = there and any(pr["headRefOid"] == tip for pr in pull_requests(branch, "closed"))
-    why = unfit(app, result) if result and not closed else ""
+    # checks of the branch still green.
+    why = unfit(app, result) if result else ""
+    # Whether the branch as it is now builds together with main. In a conflict nobody knows.
+    proven = bool(result) and not why
+
+    def say_if_it_fits() -> None:
+        """On the pull request as it is, when it does not move. One whose release is withdrawn says that."""
+        for pr in pull_requests(branch, "open"):
+            if there != commit and KIND[STOP] in warning(pr):
+                continue
+            if why:
+                warn(app, pr, UNFIT, why)
+            elif proven:
+                fits(app, pr)
+
     if there != commit or ((stuck or why) and not people):
-        # Before the checkout, so that an answer that does not come leaves nothing half done.
-        sums, kit = (font_sums(commit), kit_of(commit)) if app == "Nosos" else ({}, "")
-        # What a person added to adapt us to the engine stays. The new pin goes on top.
-        run("git", "checkout", "--quiet", "-B", branch, remote if there and people else "origin/main")
         try:
+            # Before the checkout, so that an answer that does not come leaves nothing half done.
+            sums, kit = (font_sums(commit), kit_of(commit)) if app == "Nosos" else ({}, "")
+            # What a person added to adapt us to the engine stays. The new pin goes on top.
+            run("git", "checkout", "--quiet", "-B", branch, remote if there and people else "origin/main")
             move(app, commit, sums, kit)
+            who = ("-c", "user.name=github-actions[bot]", "-c", f"user.email={BOT}")
+            # Made again for the same release, it keeps the time of the move.
+            when = moved if there == commit and moved else int(now())
+            run("git", *who, "commit", "--quiet", "--all", f"--date={when} +0000", "-m", title)
+            # What people did can be older than main.
+            after = merged("HEAD") if people else ""
+            if after and (still := unfit(app, after)):
+                raise Unfit(still)
         except Problem:
             # The next app starts from main.
             run("git", "checkout", "--quiet", "--detach", "origin/main")
-            if why:
-                warn(app, branch, UNFIT, why)
+            say_if_it_fits()
             raise
-        who = ("-c", "user.name=github-actions[bot]", "-c", f"user.email={BOT}")
-        # Made again for the same release, it keeps the time of the move.
-        when = moved if there == commit and moved else int(now())
-        run("git", *who, "commit", "--quiet", "--all", f"--date={when} +0000", "-m", title)
-        # What people did can be older than main.
-        if people and (after := merged("HEAD")) and (still := unfit(app, after)):
-            run("git", "checkout", "--quiet", "--detach", "origin/main")
-            if why:
-                warn(app, branch, UNFIT, why)
-            raise Unfit(still)
         # The lease refuses to replace a commit that came in since the fetch.
         run("git", "push", f"--force-with-lease=refs/heads/{branch}:{tip}", "origin", f"HEAD:refs/heads/{branch}")
         tip = run("git", "rev-parse", "HEAD")
         run("git", "checkout", "--quiet", "--detach", "origin/main")
+        # Made from main, it was checked by `move`.
+        proven = bool(after) or not people
     elif why:
-        warn(app, branch, UNFIT, why)
+        say_if_it_fits()
         raise Unfit(why)
     # Asked every time, so a check that could not be started is started by the next run.
     for check in CHECKS:
@@ -514,12 +561,12 @@ def update(app: str, at_once: bool = False) -> None:
         )
     if open_ones := pull_requests(branch, "open"):
         pr = open_ones[0]
-        if WARNED in written(pr["body"]) and pr["isDraft"]:
-            run("gh", "pr", "ready", str(pr["number"]))
-        text = with_part(pr["body"], body)
-        title = title if ours(app, pr["title"]) else pr["title"]
-        if not same(pr["title"], title) or not same(pr["body"], text):
-            run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", text)
+        said = warning(pr)
+        if KIND[UNFIT] in said and not proven:
+            edit(app, pr, UNFIT + title, said + body)
+        else:
+            undraft(pr)
+            edit(app, pr, title, body)
         print(f"{app}: pull request {pr['number']} has {tag}")
     elif at_once or not any(pr["headRefOid"] == tip for pr in pull_requests(branch, "closed")):
         try:
