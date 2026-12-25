@@ -25,6 +25,9 @@ jobs:
           while read -r name run; do
             gh run download "$run" -n staged-web-shell -D "target/$name"
           done < tests/web/speed-runs.txt
+          # The helpers of the browser tests read the list of files here.
+          mkdir -p workers/edge-gateway/public
+          cp -r target/main/. workers/edge-gateway/public/
       - run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
       - run: bash scripts/ci/install-browsers.sh ${{ matrix.browser }}
       - run: node --experimental-strip-types tests/web/speed.ts ${{ matrix.browser }}
