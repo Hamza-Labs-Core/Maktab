@@ -45,8 +45,8 @@ use crate::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
-    drop_left_text, is_in_scene_text, slide_size, InlineAudienceView, PresenterConsoleView,
-    RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
+    drop_left_text, is_in_scene_text, slide_size, RosoomEditorView, SceneCanvasOverlays,
+    SceneSurface, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
@@ -59,6 +59,7 @@ use crate::shell_views::{
     AppGridView, CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem,
     QueuedFilesView, SideRailView, StatusBarView, SuiteMenuView,
 };
+use crate::show_part::{self, ShowParts, ShowView};
 use crate::step_keys;
 use crate::suite::SuiteApp;
 use crate::supervisor::EngineStatus;
@@ -2151,10 +2152,48 @@ pub fn AppShell() -> impl IntoView {
             .flatten()?;
         Some((origin, popup))
     };
+    // The views of a show are loaded with the first slides, and again at the start of a show
+    // if they could not be. A show that began before they are here gets its pictures and the
+    // focus then.
+    let show_view = RwSignal::new(None::<ShowView>);
+    let load_show = move || {
+        if show_view.get_untracked().is_some() {
+            return;
+        }
+        spawn_local(async move {
+            let loaded = show_part::load().await;
+            let is_first = show_view.get_untracked().is_none();
+            let is_presenting = shara2e7_state.with_untracked(|d| d.presenter.is_presenting());
+            match loaded {
+                Ok(view) if is_first => {
+                    show_view.set(Some(view));
+                    if is_presenting {
+                        sync_presenter_host_slides();
+                        request_animation_frame(|| {
+                            for id in ["presenterConsole", "inlineAudienceView"] {
+                                focus_by_id(id);
+                            }
+                        });
+                    }
+                }
+                Err(_) if is_first && is_presenting => {
+                    end_presentation();
+                    say(|s| &s.scene_tools_failed);
+                }
+                _ => {}
+            }
+        });
+    };
+    Effect::new(move |_| {
+        if is_shara2e7_document.get() {
+            load_show();
+        }
+    });
     let start_presentation = StoredValue::new_local(Box::new(move || {
         if !save_scene_text() {
             return;
         }
+        load_show();
         shara2e7_state.update(|d| {
             d.shape_text.close();
             d.notes.close();
@@ -2244,6 +2283,16 @@ pub fn AppShell() -> impl IntoView {
             });
         }
     }) as Box<dyn Fn()>);
+    let show_parts = move |is_inline: bool| ShowParts {
+        is_inline,
+        deck: shara2e7_state,
+        locale,
+        strings,
+        elapsed_ms: present_elapsed_ms.read_only(),
+        on_action: handle_presenter_action,
+        on_resume_recovery: resume_presenter_recovery,
+        on_request_fullscreen: request_audience_fullscreen,
+    };
     let apply_pdf_edit = move |edit: PdfEdit| {
         if pdf_edit_pending.get_untracked()
             || !pdf_viewer.with_untracked(WathaeqViewerState::can_organize)
@@ -4736,24 +4785,10 @@ pub fn AppShell() -> impl IntoView {
                             />
                         </Show>
                         <Show when=live(move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && !d.presenter.is_inline_fallback()))>
-                            <PresenterConsoleView
-                                deck=shara2e7_state
-                                locale=locale
-                                strings=strings
-                                elapsed_ms=present_elapsed_ms.read_only()
-                                on_action=handle_presenter_action
-                                on_resume_recovery=resume_presenter_recovery
-                                on_request_fullscreen=request_audience_fullscreen
-                            />
+                            {move || show_view.get().map(|view| view(show_parts(false)))}
                         </Show>
                         <Show when=live(move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback()))>
-                            <InlineAudienceView
-                                deck=shara2e7_state
-                                strings=strings
-                                on_action=handle_presenter_action
-                                on_resume_recovery=resume_presenter_recovery
-                                on_request_fullscreen=request_audience_fullscreen
-                            />
+                            {move || show_view.get().map(|view| view(show_parts(true)))}
                         </Show>
                         <Show when=live(move || is_pdf_document.get())>
                             <WathaeqViewerView

@@ -54,7 +54,8 @@ jobs:
 
   web-shell-build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    # Longer for this trial: it builds the launcher twice.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -75,16 +76,37 @@ jobs:
             fi
           done
       - name: Build release wasm32 launcher
-        run: cargo build -p maktab-web --profile wasm-release --target wasm32-unknown-unknown
+        run: cargo build -p maktab-web --features split-show --profile wasm-release --target wasm32-unknown-unknown
         env:
           # The names of the functions stay until wasm-opt has sorted by them. It writes none.
-          RUSTFLAGS: ${{ env.LAUNCHER_RUSTFLAGS }} -Csymbol-mangling-version=v0
+          # The split needs to know what every function uses.
+          RUSTFLAGS: ${{ env.LAUNCHER_RUSTFLAGS }} -Csymbol-mangling-version=v0 -Clink-args=--emit-relocs
           CARGO_PROFILE_WASM_RELEASE_STRIP: none
       - name: Generate JS glue with the resolved wasm-bindgen version
         run: |
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
           cargo install wasm-bindgen-cli --locked --version "=$VERSION"
-          wasm-bindgen --target web --out-dir target/web-bindgen --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
+          cargo install wasm_split_cli_support --locked --version =0.2.5 --features build-binary
+          wasm-split-cli target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm target/web-split --out-name maktab-web --target web
+          ls -l target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm target/web-split
+          wasm-bindgen --target web --keep-lld-exports --out-dir target/web-bindgen --out-name maktab-web target/web-split/maktab-web.wasm
+          rm target/web-split/maktab-web.wasm
+          cp target/web-split/* target/web-bindgen/
+          cat target/web-split/__wasm_split.js
+      - name: List the size of what is in the launcher and in its parts
+        run: |
+          cargo install rustfilt --locked
+          mkdir -p target/sizes
+          for file in target/web-bindgen/*.wasm; do
+            node scripts/web/wasm-sizes.mjs "$file" | rustfilt > "target/sizes/$(basename "$file" .wasm).txt"
+          done
+          head -n 40 target/sizes/*.txt
+      - name: Upload the lists of sizes
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-sizes
+          path: target/sizes
+          retention-days: 7
       - name: Optimize launcher WASM with pinned wasm-opt
         run: |
           BINARYEN_TAG="version_134.a"
@@ -93,6 +115,14 @@ jobs:
           echo "${BINARYEN_SHA256}  target/binaryen.tar.gz" | sha256sum -c -
           mkdir -p target/binaryen
           tar -xzf target/binaryen.tar.gz --strip-components=1 -C target/binaryen
+          for part in target/web-split/*.wasm; do
+            name="target/web-bindgen/$(basename "$part")"
+            target/binaryen/bin/wasm-opt -Oz --converge --reorder-functions-by-name --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue "$part" -o "$name"
+            if grep -aqE '_R[A-Za-z0-9_]{20}' "$name"; then
+              echo "A part still has the names of its functions: $name" >&2
+              exit 1
+            fi
+          done
           target/binaryen/bin/wasm-opt -Oz --converge --reorder-functions-by-name --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/web-bindgen/maktab-web_bg.wasm -o target/web-bindgen/maktab-web_bg.opt.wasm
           # Sorted by name, the copies of one generic function are side by side and compress better.
           if grep -aqF 'reactive_graph[' target/web-bindgen/maktab-web_bg.opt.wasm; then
@@ -189,6 +219,28 @@ jobs:
         run: |
           node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/web-bindgen workers/edge-gateway/public target/worker-bindgen target/nosos-fonts/nosos-text/fonts
           node --experimental-strip-types tests/web/measure-transfer.ts workers/edge-gateway/public
+      # The trial compares with the same program in one piece, built with the same flags.
+      - name: Build and stage the launcher in one piece
+        run: |
+          cargo build -p maktab-web --profile wasm-release --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/whole-bindgen --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
+          target/binaryen/bin/wasm-opt -Oz --converge --reorder-functions-by-name --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue target/whole-bindgen/maktab-web_bg.wasm -o target/whole-bindgen/opt.wasm
+          mv target/whole-bindgen/opt.wasm target/whole-bindgen/maktab-web_bg.wasm
+          node scripts/web/shorten-imports.mjs target/whole-bindgen
+          node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/whole-bindgen target/whole-public target/worker-bindgen target/nosos-fonts/nosos-text/fonts
+          node --experimental-strip-types tests/web/measure-transfer.ts target/whole-public
+          for file in target/whole-public/assets/maktab-web*.wasm target/whole-public/assets/maktab-web.*.js workers/edge-gateway/public/assets/maktab-web*.wasm workers/edge-gateway/public/assets/maktab-web.*.js; do
+            echo "$file: $(wc -c < "$file") bytes, $(gzip -9c "$file" | wc -c) to download"
+          done
+        env:
+          RUSTFLAGS: ${{ env.LAUNCHER_RUSTFLAGS }} -Csymbol-mangling-version=v0 -Clink-args=--emit-relocs
+          CARGO_PROFILE_WASM_RELEASE_STRIP: none
+      - name: Upload the launcher in one piece
+        uses: actions/upload-artifact@v4
+        with:
+          name: staged-whole-shell
+          path: target/whole-public
+          retention-days: 1
       - name: Upload staged web shell for the browser jobs
         uses: actions/upload-artifact@v4
         with:
@@ -222,6 +274,10 @@ jobs:
         with:
           name: staged-web-shell
           path: workers/edge-gateway/public
+      - uses: actions/download-artifact@v5
+        with:
+          name: staged-whole-shell
+          path: target/whole-public
       - &playwright-package
         name: Install pinned Playwright package
         id: playwright
@@ -251,7 +307,7 @@ jobs:
         env:
           FILTER: ${{ matrix.filter }}
         run: |
-          node --test --test-timeout=420000 --test-concurrency=2 --experimental-strip-types "$FILTER" tests/web/browser.spec.ts tests/web/frames.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/nosos-typing.spec.ts tests/web/nosos-fit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/collab-journal.spec.ts
+          node --test --test-timeout=420000 --test-concurrency=2 --experimental-strip-types "$FILTER" tests/web/browser.spec.ts tests/web/frames.spec.ts tests/web/workers.spec.ts tests/web/nosos.spec.ts tests/web/nosos-edit.spec.ts tests/web/nosos-typing.spec.ts tests/web/nosos-fit.spec.ts tests/web/wathaeq.spec.ts tests/web/jadawel.spec.ts tests/web/jadawel-random-*.spec.ts tests/web/scene.spec.ts tests/web/presenter.spec.ts tests/web/split.spec.ts tests/web/collab-journal.spec.ts
 
   shared-nosos:
     runs-on: ubuntu-24.04

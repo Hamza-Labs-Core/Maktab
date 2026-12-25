@@ -69,6 +69,32 @@ export interface EngineInputs {
   readonly fonts: string;
 }
 
+/**
+ * The script of wasm-split-cli, which loads the parts of the launcher, inside the script of the
+ * launcher. The two name each other, so as two files neither could have its content in its
+ * name. Every part is fetched under its full digest.
+ */
+export function inlineParts(glue: string, loader: string, emitPart: (stem: string) => { path: string; sha256: string }) {
+  const names: string[] = [];
+  const once = (text: string, pattern: RegExp, by: string) => {
+    if (text.match(new RegExp(pattern, pattern.flags + "g"))?.length !== 1) throw Error("Expected once: " + pattern);
+    return text.replace(pattern, () => by);
+  };
+  const body = once(loader, /^import \{ initSync \} from "\.\/maktab-web\.js";\n/m, "")
+    .replace(/fetch\(new URL\("\.\/([a-z0-9_]+)\.wasm", import\.meta\.url\)\)/g, (_, stem: string) => {
+      const { path, sha256 } = emitPart(stem);
+      return `fetch(${JSON.stringify(path)}, { integrity: "sha256-${Buffer.from(sha256, "hex").toString("base64")}", credentials: "omit" })`;
+    })
+    .replace(/^export const (\w+) =/gm, (_, name: string) => {
+      names.push(name);
+      return `const ${name} =`;
+    });
+  if (!names.length || /\bimport\b|^export\b|\.wasm", import/m.test(body)) throw Error("Unexpected loader of the parts");
+  const line = /^import \* as (\w+) from ["']\.\/__wasm_split\.js["'];?$/m;
+  const name = line.exec(glue)?.[1];
+  return once(glue, line, `const ${name} = (() => {\n${body}\nreturn { ${names.join(", ")} };\n})();`);
+}
+
 export function stageRelease(build: string, dir = output, engines?: EngineInputs) {
   const manifestPath = join(dir, "manifest.json");
   const assets: Record<string, AssetEntry> = {
@@ -124,8 +150,16 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
   // The tab icon. Its own dark tile keeps it readable on light and dark tabs.
   const icon = emit("icon", "svg", "image/svg+xml", readFileSync(new URL("../../../assets/logo-small.svg", import.meta.url)));
   const jsType = "text/javascript; charset=utf-8";
-  const glue = readFileSync(join(build, "maktab-web.js"), "utf8")
+  let glue = readFileSync(join(build, "maktab-web.js"), "utf8")
     .replaceAll("maktab-web_bg.wasm", binary);
+  if (existsSync(join(build, "__wasm_split.js"))) {
+    glue = inlineParts(glue, readFileSync(join(build, "__wasm_split.js"), "utf8"), stem => {
+      const part = readFileSync(join(build, stem + ".wasm"));
+      if (!WebAssembly.validate(part)) throw Error("Invalid part of the launcher: " + stem);
+      const path = emitLazy("maktab-web-" + stem, "wasm", "application/wasm", part);
+      return { path, sha256: assets[path].sha256! };
+    });
+  }
   const module = emit("maktab-web", "js", jsType, glue);
   const boot = emit("launcher", "js", jsType, `import init from "${module}";
 const hex = document.querySelector('meta[name="maktab-manifest-sha256"]').content;

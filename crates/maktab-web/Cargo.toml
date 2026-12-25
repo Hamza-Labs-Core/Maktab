@@ -7,6 +7,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The views of a show as a part of the program of their own. The build then needs
+# `wasm-split-cli` between cargo and wasm-bindgen, see web.yml.
+split-show = []
+
 [dependencies]
 maktab-protocol.workspace = true
 maktab-telemetry.workspace = true
