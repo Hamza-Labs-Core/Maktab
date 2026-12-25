@@ -316,6 +316,8 @@ impl Dropped {
 pub struct NotSaved {
     /// The entry before it that was not made, unless it was another edit.
     pub entry: Option<CellRef>,
+    /// The user has discarded that entry since.
+    pub discarded: bool,
     format: LocalFormat,
 }
 
@@ -406,6 +408,9 @@ pub struct SheetQueue {
     refused: VecDeque<((CellRef, String), RefusedWhy)>,
     /// The save or export that waits for the user's answer: it would leave out entries.
     asked_save: Option<SheetInput>,
+    /// How many saves and exports were asked for, and how often one led to the question.
+    saves: u32,
+    questions: u32,
     not_saved: Option<NotSaved>,
     /// The user is in another field, a dialog or a button: a late answer must not take
     /// the focus from there.
@@ -558,6 +563,9 @@ impl JadawelGridState {
         date: CivilDate,
     ) -> Vec<SheetEffect> {
         let mut out = Vec::new();
+        if input.saves().is_some() {
+            self.queue.saves = self.queue.saves.wrapping_add(1);
+        }
         if let SheetInput::Key(key) = &input {
             if key.types_text() {
                 return self.start_typing(formula);
@@ -965,6 +973,7 @@ impl JadawelGridState {
                         self.end_question(self.asks_to_leave_out().first().copied());
                     }
                     self.queue.asked_save = Some(input);
+                    self.queue.questions = self.queue.questions.wrapping_add(1);
                 }
             }
             SheetInput::Agreed(save) => save_now(&save, out),
@@ -1192,7 +1201,11 @@ impl JadawelGridState {
             .map(|missed| missed.format)
             .filter(|format| *format != LocalFormat::Csv)
             .unwrap_or(format);
-        self.queue.not_saved = Some(NotSaved { entry, format });
+        self.queue.not_saved = Some(NotSaved {
+            entry,
+            discarded: false,
+            format,
+        });
     }
 
     /// The question ends without an answer: the save it was about was not made.
@@ -1245,6 +1258,16 @@ impl JadawelGridState {
             .asked_save
             .as_ref()
             .map_or_else(Vec::new, |save| self.left_out(save))
+    }
+
+    /// Changes with every save or export the user asks for.
+    pub fn saves_asked(&self) -> u32 {
+        self.queue.saves
+    }
+
+    /// Changes each time a save leads to the question, also when it is open already.
+    pub fn questions_asked(&self) -> u32 {
+        self.queue.questions
     }
 
     /// The user agreed to save without them. An entry that is refused after this stops the
@@ -1306,6 +1329,17 @@ impl JadawelGridState {
         self.queue.refused.pop_front();
         if self.asks_to_leave_out().is_empty() {
             self.end_question(entry);
+        }
+        if let Some(missed) = &mut self.queue.not_saved {
+            let waits = |at| {
+                self.queue
+                    .refused
+                    .iter()
+                    .any(|((other, _), _)| *other == at)
+            };
+            if entry.is_some_and(|at| missed.entry == Some(at) && !waits(at)) {
+                missed.discarded = true;
+            }
         }
     }
 

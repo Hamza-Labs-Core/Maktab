@@ -3134,6 +3134,7 @@ pub fn AppShell() -> impl IntoView {
                         )
                         .is_ok()
                     {
+                        sheet_grid.update(|g| g.on_saved(source.format));
                         say_offered();
                     } else {
                         say(|s| &s.save_failed);
