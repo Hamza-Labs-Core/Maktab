@@ -221,7 +221,7 @@ impl PdfRig {
                         }
                     }
                     // A PDF has no text caret: nothing here asks for one.
-                    HostAction::Caret(_) | HostAction::CaretFailed(_) => {
+                    HostAction::Caret(_) | HostAction::CaretFailed(_) | HostAction::HitFailed => {
                         panic!("the PDF viewer never asks where a text caret is")
                     }
                     HostAction::Watch { .. }
