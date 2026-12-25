@@ -14,6 +14,8 @@ mod database;
 mod routes;
 #[cfg(not(target_arch = "wasm32"))]
 mod settings;
+#[cfg(not(target_arch = "wasm32"))]
+mod stop;
 
 /// The library also builds for wasm32; the program does not run there.
 #[cfg(target_arch = "wasm32")]
@@ -26,7 +28,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod program {
-    use crate::{database, routes, settings};
+    use crate::{database, routes, settings, stop};
     use std::future::IntoFuture;
     use std::net::Ipv4Addr;
     use std::process::ExitCode;
@@ -51,7 +53,9 @@ mod program {
                 Err(problems) => return refuse(&problems),
             },
             [command] if command == "migrate" => match settings::migrate(&get) {
-                Ok(settings) => database::migrate(settings),
+                Ok(settings) => stop::Stop::watch()
+                    .map_err(|error| format!("could not start: {error}"))
+                    .and_then(|stop| database::migrate(settings, &stop)),
                 Err(problems) => return refuse(&problems),
             },
             _ => {
@@ -85,7 +89,7 @@ mod program {
     }
 
     async fn run(settings: settings::Serve) -> Result<(), String> {
-        let stop = stop_signal().map_err(|error| format!("could not start: {error}"))?;
+        let stop = stop::signal().map_err(|error| format!("could not start: {error}"))?;
         let app = routes::router(settings.site, database::Readiness::new(settings.logins)?);
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, settings.port))
             .await
@@ -109,28 +113,5 @@ mod program {
         }
         println!("stopped");
         Ok(())
-    }
-
-    /// Resolves at the first SIGTERM or SIGINT. The handlers are in place when this
-    /// function returns, so a signal during startup is not lost.
-    #[cfg(unix)]
-    fn stop_signal() -> std::io::Result<impl std::future::Future<Output = ()> + Send + 'static> {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut terminate = signal(SignalKind::terminate())?;
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        Ok(async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-        })
-    }
-
-    #[cfg(not(unix))]
-    fn stop_signal() -> std::io::Result<impl std::future::Future<Output = ()> + Send + 'static> {
-        let mut interrupt = tokio::signal::windows::ctrl_c()?;
-        Ok(async move {
-            interrupt.recv().await;
-        })
     }
 }

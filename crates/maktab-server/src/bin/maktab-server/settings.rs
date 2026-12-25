@@ -164,6 +164,18 @@ fn parse_address(value: &str, login: Option<&str>) -> Result<Config, &'static st
     Ok(config)
 }
 
+/// The host in lower case and without `-pooler`, which is how the direct and the pooled
+/// address of one Neon server differ. Other hosts must follow the same rule.
+fn server(config: &Config) -> Option<String> {
+    let [Host::Tcp(host)] = config.get_hosts() else {
+        return None;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let (label, domain) = host.split_once('.').unwrap_or((host.as_str(), ""));
+    let label = label.strip_suffix("-pooler").unwrap_or(label);
+    Some(format!("{label}.{domain}"))
+}
+
 pub fn serve(get: Get<'_>) -> Result<Serve, Vec<Problem>> {
     let mut read = Reader {
         get,
@@ -231,6 +243,9 @@ pub fn migrate(get: Get<'_>) -> Result<Migrate, Vec<Problem>> {
         for (login, config) in &logins {
             if config.get_dbname() != owner.get_dbname() {
                 read.problem(login.setting, "names another database than the owner's");
+            }
+            if server(config) != server(owner) {
+                read.problem(login.setting, "names another server than the owner's");
             }
         }
     }
@@ -361,5 +376,30 @@ mod tests {
             format!("postgresql://owner:{SECRET}@db.example/other"),
         );
         assert_eq!(run(&all).len(), LOGINS.len());
+    }
+
+    #[test]
+    fn migrate_needs_the_owner_and_every_login_on_one_server() {
+        const APP: &str = "MAKTAB_APP_DATABASE_URL";
+        let domain = "eu-central-1.aws.neon.tech";
+        let mut all = good();
+        for login in LOGINS {
+            let host = format!("ep-a-1-pooler.{domain}");
+            all.insert(login.setting, url(login.name, &host, ""));
+        }
+        let run = |all: &HashMap<&'static str, String>| {
+            shown(migrate(&|name| all.get(name).cloned()).err())
+        };
+        all.insert(OWNER_URL, url("owner", &format!("EP-a-1.{domain}"), ""));
+        assert!(run(&all).is_empty());
+        for other in [
+            format!("ep-b-2-pooler.{domain}"),
+            String::from("ep-a-1-pooler.us-east-1.aws.neon.tech"),
+            String::from("ep-a-1-pooler"),
+        ] {
+            all.insert(APP, url("maktab_login_app", &other, ""));
+            let expected = format!("{APP} names another server than the owner's");
+            assert_eq!(run(&all), [expected], "{other}");
+        }
     }
 }

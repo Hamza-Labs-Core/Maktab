@@ -5,13 +5,15 @@
 //! may be asleep when the first connection arrives.
 
 use crate::settings::{Login, Migrate};
+use crate::stop::Stop;
 use maktab_server::db::{
     RolePosture, DRIVE_APP_SERVICE_ROLE, PIN_SEARCH_PATH_SQL, RUNTIME_ROLE_POSTURE_SQL,
     SET_DRIVE_APP_ROLE_SQL,
 };
-use maktab_server::drive::pg::apply_all_migrations;
+use maktab_server::drive::pg::{apply_migration, prepare_migration_record};
 use rustls::{ClientConfig, RootCertStore};
 use std::error::Error as _;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -23,7 +25,8 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 const CHECK_LIMIT: Duration = Duration::from_secs(20);
 /// Answers within this time repeat the last check, so callers cannot load the database.
 const CHECK_KEPT: Duration = Duration::from_secs(5);
-/// Session lock of the `migrate` command ("maktab" in ASCII).
+/// Held by `migrate` until it ends ("maktab" in ASCII). `scripts/db/migrate.sh` takes the
+/// same lock.
 const MIGRATE_LOCK: i64 = 0x6d61_6b74_6162;
 
 /// TLS that always checks the certificate, against the machine's trusted roots, and the
@@ -48,39 +51,71 @@ fn tls() -> Result<MakeRustlsConnect, String> {
 /// A fixed code, safe to show to anyone.
 type Reason = &'static str;
 
+type Answer = Result<(), Reason>;
+
 /// Whether the database can serve requests, checked when asked and never in the
 /// background: a regular check would keep a database that sleeps when idle awake.
 pub struct Readiness {
-    logins: Vec<(Login, Config)>,
-    tls: MakeRustlsConnect,
-    last: Mutex<Option<(Instant, Result<(), Reason>)>>,
+    logins: Arc<Logins>,
+    last: Arc<LastAnswer>,
 }
 
 impl Readiness {
     pub fn new(logins: Vec<(Login, Config)>) -> Result<Self, String> {
         Ok(Self {
-            logins,
-            tls: tls()?,
-            last: Mutex::new(None),
+            logins: Arc::new(Logins {
+                logins,
+                tls: tls()?,
+            }),
+            last: Arc::default(),
         })
     }
 
-    /// Callers that arrive during a check wait for its answer.
-    pub async fn check(&self) -> Result<(), Reason> {
-        let mut last = self.last.lock().await;
-        if let Some((at, result)) = *last {
-            if at.elapsed() < CHECK_KEPT {
-                return result;
-            }
-        }
-        let result = tokio::time::timeout(CHECK_LIMIT, self.check_logins())
+    pub async fn check(&self) -> Answer {
+        let logins = Arc::clone(&self.logins);
+        Arc::clone(&self.last)
+            .get_or(async move {
+                tokio::time::timeout(CHECK_LIMIT, logins.check())
+                    .await
+                    .unwrap_or(Err("database_timeout"))
+            })
             .await
-            .unwrap_or(Err("database_timeout"));
-        *last = Some((Instant::now(), result));
-        result
     }
+}
 
-    async fn check_logins(&self) -> Result<(), Reason> {
+#[derive(Default)]
+struct LastAnswer(Mutex<Option<(Instant, Answer)>>);
+
+impl LastAnswer {
+    /// The kept answer, or a new one from `check`. Callers that arrive during a check wait
+    /// for its answer. This is a task of its own: a caller that disconnects does not end
+    /// the check, so the next caller does not have to start another one.
+    async fn get_or(
+        self: Arc<Self>,
+        check: impl Future<Output = Answer> + Send + 'static,
+    ) -> Answer {
+        let task = tokio::spawn(async move {
+            let mut last = self.0.lock().await;
+            if let Some((at, answer)) = *last {
+                if at.elapsed() < CHECK_KEPT {
+                    return answer;
+                }
+            }
+            let answer = check.await;
+            *last = Some((Instant::now(), answer));
+            answer
+        });
+        task.await.unwrap_or(Err("check_failed"))
+    }
+}
+
+struct Logins {
+    logins: Vec<(Login, Config)>,
+    tls: MakeRustlsConnect,
+}
+
+impl Logins {
+    async fn check(&self) -> Answer {
         for (login, config) in &self.logins {
             self.check_login(login, config).await?;
         }
@@ -89,7 +124,7 @@ impl Readiness {
 
     /// Connects as `login`, refuses it if it can do more than it should, and reads the
     /// sharing switch, which the newest migration created.
-    async fn check_login(&self, login: &Login, config: &Config) -> Result<(), Reason> {
+    async fn check_login(&self, login: &Login, config: &Config) -> Answer {
         let (mut client, connection) = config
             .connect(self.tls.clone())
             .await
@@ -152,12 +187,28 @@ fn failed(step: &str) -> impl Fn(postgres::Error) -> String + '_ {
 }
 
 /// Applies the migrations that are not in the database yet, then creates the server's
-/// logins or sets their passwords. Running it again changes nothing else.
-pub fn migrate(settings: Migrate) -> Result<(), String> {
+/// logins or sets their passwords. Running it again changes nothing else, also after a run
+/// that was stopped or cut off.
+pub fn migrate(settings: Migrate, stop: &Stop) -> Result<(), String> {
+    let tls = tls()?;
     let mut client = postgres::Config::from(settings.owner)
-        .connect(tls()?)
+        .connect(tls.clone())
         .map_err(failed("could not connect as the owner"))?;
+    stop.connected(client.cancel_token(), tls);
+    prepare(&mut client, &settings.logins, stop).map_err(|error| {
+        if stop.asked() {
+            format!("stopped by a signal; run `migrate` again to continue. {error}")
+        } else {
+            error
+        }
+    })
+}
 
+fn prepare(
+    client: &mut postgres::Client,
+    logins: &[(Login, Config)],
+    stop: &Stop,
+) -> Result<(), String> {
     let owner = client
         .query_one(
             "SELECT r.rolsuper OR (r.rolcreaterole AND r.rolbypassrls), \
@@ -190,14 +241,20 @@ pub fn migrate(settings: Migrate) -> Result<(), String> {
         ));
     }
 
-    apply_all_migrations(&mut client).map_err(failed("a migration failed"))?;
+    prepare_migration_record(client).map_err(|error| error.to_string())?;
+    for migration in maktab_server::MIGRATIONS {
+        if stop.asked() {
+            return Err(format!("migration {} was not started", migration.id));
+        }
+        apply_migration(client, migration).map_err(|error| error.to_string())?;
+    }
     println!(
         "migrations: all {} are in the database",
         maktab_server::MIGRATIONS.len()
     );
-    for (login, config) in &settings.logins {
+    for (login, config) in logins {
         // Only the code: this statement holds the password.
-        provision(&mut client, login, config).map_err(|error| {
+        provision(client, login, config).map_err(|error| {
             format!(
                 "could not prepare {}: SQLSTATE {} (XX000 on Neon: the password is too weak)",
                 login.name,
@@ -252,4 +309,33 @@ fn provision(
         .get(0);
     tx.batch_execute(&connect)?;
     tx.commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn callers_that_disconnect_do_not_each_start_a_check() {
+        let last = Arc::new(LastAnswer::default());
+        let started = Arc::new(AtomicUsize::new(0));
+        let database = Arc::new(Notify::new());
+        let ask = || {
+            let (started, database) = (Arc::clone(&started), Arc::clone(&database));
+            Arc::clone(&last).get_or(async move {
+                started.fetch_add(1, Ordering::SeqCst);
+                database.notified().await;
+                Ok(())
+            })
+        };
+        for _ in 0..5 {
+            let disconnected = tokio::time::timeout(Duration::from_millis(20), ask()).await;
+            assert!(disconnected.is_err());
+        }
+        database.notify_one();
+        assert_eq!(ask().await, Ok(()));
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+    }
 }

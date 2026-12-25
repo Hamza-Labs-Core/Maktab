@@ -20,7 +20,7 @@ finish() {
     docker logs maktab-server 2>&1 | tail -n 30 || true
     "${compose[@]}" logs --tail 40 || true
   fi
-  docker rm -f maktab-server >/dev/null 2>&1 || true
+  docker rm -f maktab-server maktab-migrate >/dev/null 2>&1 || true
   "${compose[@]}" down -v >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -58,10 +58,12 @@ once() {
   shift
   timeout 120 docker run --rm "${locked[@]}" "$@" > "$work/out" 2>&1 || got=$?
   [ "$got" -eq "$want" ] || { cat "$work/out" >&2; fail "exit code $got, expected $want"; }
-  ! grep -q -e 'test-[a-z-]*password' "$work/out" || fail "a password was printed"
+  no_password "$work/out"
 }
+no_password() { ! grep -q -e 'test-[a-z-]*password' "$1" || fail "a password was printed"; }
 said() { grep -qF -- "$1" "$work/out" || { cat "$work/out" >&2; fail "did not say: $1"; }; }
 
+# start <docker run arguments...>
 start() {
   docker rm -f maktab-server >/dev/null 2>&1 || true
   docker run -d --name maktab-server "${locked[@]}" "${site[@]}" --env-file "$logins" \
@@ -79,7 +81,10 @@ answers() {
 }
 # The server repeats a readiness answer for 5 seconds.
 fresh() { sleep 6; }
-sql() { "${compose[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d maktab -Atc "$1"; }
+# sql <statement> [database] [login]
+sql() {
+  "${compose[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U "${3:-postgres}" -d "${2:-maktab}" -qAtc "$1"
+}
 
 "${compose[@]}" up -d --wait --quiet-pull
 
@@ -97,6 +102,8 @@ once 2 "${site[@]}" --env-file "$logins" -e "MAKTAB_APP_DATABASE_URL=$owner" "$i
 said "MAKTAB_APP_DATABASE_URL must use its own restricted login"
 once 2 --env-file "$logins" -e "MAKTAB_OWNER_DATABASE_URL=${owner/@db/@db-pooler}" "$image" migrate
 said "MAKTAB_OWNER_DATABASE_URL must be the direct address"
+once 2 --env-file "$logins" -e "MAKTAB_OWNER_DATABASE_URL=${owner/@db/@another}" "$image" migrate
+said "MAKTAB_APP_DATABASE_URL names another server than the owner's"
 passed "missing and invalid settings stop the program, by name and without values"
 
 # --- before the migration
@@ -109,12 +116,42 @@ passed "an empty database is not ready"
 migrate=("${trust[@]}" --env-file "$logins" -e "MAKTAB_OWNER_DATABASE_URL=$owner" "$image" migrate)
 once 1 --env-file "$logins" -e "MAKTAB_OWNER_DATABASE_URL=$owner" "$image" migrate
 said "could not connect as the owner"
-[ "$(sql "SELECT to_regclass('public.schema_migrations') IS NULL")" = t ] || fail "touched the database"
+said "UnknownIssuer"
+untouched() {
+  [ "$(sql "SELECT to_regclass('public.schema_migrations') IS NULL")" = t ] || fail "touched the database"
+}
+untouched
 passed "a certificate from an unknown authority is refused"
 
+other_name="$work/other-name.env"
+sed 's/@db-pooler/@db-other-name-pooler/' "$logins" > "$other_name"
+once 1 "${trust[@]}" --env-file "$other_name" \
+  -e "MAKTAB_OWNER_DATABASE_URL=${owner/@db/@db-other-name}" "$image" migrate
+said "could not connect as the owner"
+said "not valid for name"
+untouched
+passed "a trusted certificate for another host name is refused"
+
+for right in CREATEROLE BYPASSRLS; do
+  sql "ALTER ROLE test_owner NO$right"
+  once 1 "${migrate[@]}"
+  said "nothing was changed: the owner login lacks CREATEROLE or BYPASSRLS"
+  sql "ALTER ROLE test_owner $right"
+done
+sql "ALTER DATABASE maktab OWNER TO postgres"
+once 1 "${migrate[@]}"
+said "nothing was changed: the login does not own this database"
+sql "ALTER DATABASE maktab OWNER TO test_owner"
+untouched
+passed "an owner without CREATEROLE, BYPASSRLS or the database is refused"
+
+# schema <database>
+schema() {
+  "${compose[@]}" exec -T db pg_dump -U postgres -d "$1" --schema-only | grep -vE '^\\(un)?restrict '
+}
 state() {
   sql "SELECT id, sha256, applied_at FROM public.schema_migrations ORDER BY id"
-  "${compose[@]}" exec -T db pg_dump -U postgres -d maktab --schema-only | grep -vE '^\\(un)?restrict '
+  schema maktab
 }
 once 0 "${migrate[@]}"
 state > "$work/first"
@@ -124,6 +161,83 @@ state > "$work/second"
   "$(ls "$here"/../../migrations/*.sql | wc -l)" ] || fail "not every migration is recorded"
 cmp "$work/first" "$work/second" || fail "the second run changed the database"
 passed "migrate works twice, and the second run changes nothing"
+
+# --- two migrations at once, and interrupted ones, in a second database that makes the
+# second migration wait in the middle, right after it created its fourth table
+sql "CREATE DATABASE maktab_cut OWNER test_owner"
+sql "CREATE SCHEMA ci; GRANT USAGE ON SCHEMA ci TO PUBLIC;
+  CREATE FUNCTION ci.wait() RETURNS event_trigger LANGUAGE plpgsql AS \$\$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger_ddl_commands()
+                WHERE object_identity = 'public.refreshes') THEN
+      PERFORM pg_catalog.pg_sleep(600);
+    END IF;
+  END \$\$;
+  CREATE EVENT TRIGGER wait ON ddl_command_end WHEN TAG IN ('CREATE TABLE')
+    EXECUTE FUNCTION ci.wait()" maktab_cut
+sed 's#/maktab?#/maktab_cut?#' "$logins" > "$work/cut.env"
+cut_owner="${owner/\/maktab\?//maktab_cut?}"
+cut=("${trust[@]}" --env-file "$work/cut.env" -e "MAKTAB_OWNER_DATABASE_URL=$cut_owner" "$image" migrate)
+script=(--tmpfs /tmp -v "$here/../../../..:/repo:ro" -e "DATABASE_URL=$cut_owner"
+  "$(docker inspect -f '{{.Config.Image}}' "$("${compose[@]}" ps -q db)")"
+  bash /repo/scripts/db/migrate.sh)
+waiting="datname = 'maktab_cut' AND wait_event = 'PgSleep'"
+
+begin() {
+  docker run -d --name maktab-migrate "${locked[@]}" "${cut[@]}" >/dev/null
+  for _ in $(seq 60); do
+    [ "$(sql "SELECT count(*) FROM pg_stat_activity WHERE $waiting")" != 1 ] || return 0
+    sleep 1
+  done
+  docker logs maktab-migrate >&2
+  fail "the migration did not get to its waiting point"
+}
+# The interrupted migration ended with an error that names it, and left nothing behind.
+undone() {
+  local got
+  got="$(timeout 30 docker wait maktab-migrate)" || fail "migrate did not stop"
+  docker logs maktab-migrate > "$work/out" 2>&1
+  docker rm maktab-migrate >/dev/null
+  [ "$got" = 1 ] || { cat "$work/out" >&2; fail "exit code $got, expected 1"; }
+  no_password "$work/out"
+  said "migration 0402_devices did not finish"
+  [ "$(sql "SELECT string_agg(id, ' ') FROM public.schema_migrations" maktab_cut)" = 0401_identity ] \
+    || fail "the interrupted migration is recorded"
+  [ "$(sql "SELECT to_regclass('public.devices') IS NULL" maktab_cut)" = t ] \
+    || fail "the interrupted migration left a table"
+}
+
+begin
+once 1 "${cut[@]}"
+said "another migration is running"
+once 3 "${script[@]}"
+said "another migration is running"
+sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE $waiting" >/dev/null
+undone
+passed "a second migration is refused, and a cut connection leaves nothing half done"
+for signal in TERM INT; do
+  begin
+  docker kill -s "$signal" maktab-migrate >/dev/null
+  undone
+  said "stopped by a signal"
+done
+passed "migrate stops on SIGTERM and SIGINT and undoes the open migration"
+sql "DROP EVENT TRIGGER wait; DROP SCHEMA ci CASCADE" maktab_cut
+once 0 "${cut[@]}"
+once 0 "${script[@]}"
+said "applied=0"
+schema maktab > "$work/whole"
+schema maktab_cut > "$work/continued"
+cmp "$work/whole" "$work/continued" || fail "an interrupted database ends up different"
+passed "after an interruption migrate continues to the same database"
+
+# --- the question of docs/runbooks/neon-trial-branch.md, step 9, as the owner
+fence="BEGIN; GRANT maktab_identity_restore TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+  SET LOCAL ROLE maktab_identity_restore; SELECT public.auth_restore_pending(); ROLLBACK"
+[ "$(sql "$fence" maktab test_owner)" = f ] || fail "a database that was not restored is fenced"
+sql "UPDATE public.auth_restore_state SET timeline = timeline + 1"
+[ "$(sql "$fence" maktab test_owner)" = t ] || fail "another timeline does not fence sign-in"
+sql "UPDATE public.auth_restore_state SET timeline = timeline - 1"
+passed "the owner can ask whether the restore fence is closed"
 
 # --- ready, and closed
 fresh
@@ -164,3 +278,12 @@ exec 3>&-
 [ "$(docker inspect -f '{{.State.ExitCode}}' maktab-server)" = 0 ] || fail "did not stop cleanly"
 docker logs maktab-server 2>&1 | grep -x stopped >/dev/null || fail "did not say that it stopped"
 passed "stops cleanly on SIGTERM"
+
+# --- the server's own log, after every failure above and after a refused password
+docker logs maktab-server > "$work/log" 2>&1
+start "${trust[@]}" \
+  -e MAKTAB_APP_DATABASE_URL=postgresql://maktab_login_app:test-wrong-password@db-pooler/maktab
+answers 503 '"ready":false' "$base/readyz"
+docker logs maktab-server >> "$work/log" 2>&1
+no_password "$work/log"
+passed "no password in the server's log"

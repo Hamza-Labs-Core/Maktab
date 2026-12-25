@@ -21,6 +21,10 @@ services:
       - ${CERTS}:/certs:ro
       - ./pg_hba.conf:/etc/pg_hba.test.conf:ro
       - ./provider.sql:/docker-entrypoint-initdb.d/provider.sql:ro
+    networks:
+      default:
+        # A name that the certificate does not have.
+        aliases: [db-other-name]
     healthcheck:
       # Over TCP: during its first setup PostgreSQL answers on the socket only.
       test: pg_isready -h 127.0.0.1 -U postgres
