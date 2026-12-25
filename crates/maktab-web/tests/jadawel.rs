@@ -1272,13 +1272,26 @@ fn what_was_dropped_is_said_in_both_languages() {
         assert!(steps(0, 1, 0).starts_with(one), "{}", steps(0, 1, 0));
         assert!(steps(2, 0, 1).ends_with(several), "{}", steps(2, 0, 1));
 
-        let text = sheet_not_saved(&s, Some(at));
-        assert!(text.contains(saved) && text.contains("A50"), "{text}");
-        assert!(!text.contains('{'), "{text}");
-        assert_eq!(sheet_not_saved(&s, None), s.sheet_not_saved_edit);
+        let tabs = sample_summary(false, true, false).sheets;
+        for discarded in [false, true] {
+            // The name of the sheet is there if there are several.
+            let text = sheet_not_saved(&s, Some(at), discarded, &tabs);
+            assert!(text.contains(saved) && text.contains("A50"), "{text}");
+            assert!(text.contains(&tabs[0].name), "{text}");
+            assert!(!text.contains('{'), "{text}");
+            let text = sheet_not_saved(&s, Some(at), discarded, &tabs[..1]);
+            assert!(!text.contains(&tabs[0].name), "{text}");
+        }
+        assert_ne!(
+            sheet_not_saved(&s, Some(at), true, &tabs),
+            sheet_not_saved(&s, Some(at), false, &tabs)
+        );
+        assert_eq!(
+            sheet_not_saved(&s, None, false, &tabs),
+            s.sheet_not_saved_edit
+        );
 
         // Every cell has its name, up to a number, and its sheet if there are several.
-        let tabs = sample_summary(false, true, false).sheets;
         let cells: Vec<CellRef> = (0..22).map(|row| CellRef::new(2, row, 1)).collect();
         let text = sheet_leave_out(&s, locale, &cells[..2], &tabs);
         assert!(text.contains("B1") && text.contains("B2"), "{text}");
@@ -1364,14 +1377,21 @@ fn a_question_that_ends_without_an_answer_says_that_nothing_was_saved() {
     let mut k = asked();
     k.grid.edit_refused(&mut k.formula, k.date);
     assert_eq!(entry(&k), Some(Some(at)));
+    assert!(!k.grid.not_saved().unwrap().discarded);
     let mut k = asked();
     k.grid.dismiss_refused();
     assert_eq!(entry(&k), Some(Some(at)));
+    assert!(k.grid.not_saved().unwrap().discarded);
 
-    // The same save again is the same question. Another one takes its place, and a CSV copy
-    // does not make up for the workbook.
+    // The same save again is the same question, and it is brought to the user again. Another
+    // one takes its place, and a CSV copy does not make up for the workbook.
     let mut k = asked();
+    let before = (k.grid.saves_asked(), k.grid.questions_asked());
     assert_eq!(k.send(SheetInput::Save(LocalFormat::Xlsx)), [Held]);
+    assert_eq!(
+        (k.grid.saves_asked(), k.grid.questions_asked()),
+        (before.0 + 1, before.1 + 1)
+    );
     assert_eq!(k.grid.not_saved(), None);
     assert_eq!(k.send(SheetInput::ExportCsv(SheetId(1))), [Held]);
     assert_eq!(

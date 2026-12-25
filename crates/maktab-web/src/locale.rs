@@ -396,6 +396,7 @@ pub struct Texts {
     pub sheet_refused_cell_holds: String,
     pub sheet_refused_count: String,
     pub sheet_not_saved_entry: String,
+    pub sheet_not_saved_discarded: String,
     pub sheet_not_saved_edit: String,
     pub sheet_step_dropped: String,
     pub sheet_steps_dropped: String,

@@ -18,7 +18,7 @@ use leptos::html::Section;
 use leptos::prelude::*;
 use maktab_protocol::web::sheet::{CellValueState, SheetId};
 use maktab_protocol::web::LocalFormat;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
@@ -437,6 +437,11 @@ pub fn JadawelWorkspaceView(
         let leave_row = mk(&d, "div", "pdf-dialog-row", "");
         let _ = leave_dialog.append_child(&leave_copy);
         let _ = leave_dialog.append_child(&leave_row);
+        // Reads the question out when the focus does not move to it.
+        let leave_live = mk(&d, "div", "visually-hidden", "sheetLeaveOutLive");
+        attr(&leave_live, "aria-live", "assertive");
+        attr(&leave_live, "aria-atomic", "true");
+        let _ = ws.append_child(&leave_live);
 
         // --- CSV confirm dialog (detached until needed) ---
         let csv_dialog = mk(&d, "div", "confirm-dialog", "sheetCsvConfirmDialog");
@@ -485,6 +490,8 @@ pub fn JadawelWorkspaceView(
         let mut edit_ref_btn_slot = None;
         let mut dismiss_ref_btn_slot = None;
         let mut leave_buttons = None;
+        // Whether the user did something else since they last asked for a save.
+        let moved_on = Rc::new(Cell::new(false));
         let mut csv_cancel_slot = None;
         let mut csv_confirm_slot = None;
 
@@ -575,6 +582,24 @@ pub fn JadawelWorkspaceView(
                 sheet_grid.update(JadawelGridState::dismiss_not_saved);
                 focus_by_id("jadawelGrid");
             });
+            if let Some(page) = d.document_element() {
+                let moved = moved_on.clone();
+                bag.on(&page, "keydown", move |ev| {
+                    let counts = ev.dyn_ref::<KeyboardEvent>().is_some_and(|key| {
+                        // A key held down since the save is not something new.
+                        !key.repeat()
+                            && !matches!(
+                                key.key().as_str(),
+                                "Control" | "Meta" | "Shift" | "Alt" | "AltGraph"
+                            )
+                    });
+                    if counts {
+                        moved.set(true);
+                    }
+                });
+                let moved = moved_on.clone();
+                bag.on(&page, "pointerdown", move |_| moved.set(true));
+            }
             bag.on(&leave_dialog, "keydown", move |ev| {
                 if ev
                     .dyn_ref::<KeyboardEvent>()
@@ -1087,6 +1112,9 @@ pub fn JadawelWorkspaceView(
             let grid_el = grid_el.clone();
             let tabs_row = tabs_row.clone();
             let live_chip = live_chip.clone();
+            // The saves and questions seen so far, and the question as it was read out.
+            let (saves, questions) = (Cell::new(0), Cell::new(0));
+            let told = RefCell::new(String::new());
             Effect::new(move |_| {
                 let loc = locale.get();
                 let Some(d) = doc() else {
@@ -1220,33 +1248,64 @@ pub fn JadawelWorkspaceView(
                         sync_attached(&banners, &b_refused, false);
                     }
 
+                    let sheets = g.summary.as_ref().map_or(&[][..], |s| s.sheets.as_slice());
                     let not_saved = g.not_saved();
                     if let Some(missed) = not_saved {
-                        strings.with(|s| set_text(&s_not_saved, &sheet_not_saved(s, missed.entry)));
+                        strings.with(|s| {
+                            let text = sheet_not_saved(s, missed.entry, missed.discarded, sheets);
+                            set_text(&s_not_saved, &text);
+                        });
                     }
                     sync_attached(&banners, &b_not_saved, not_saved.is_some());
 
                     let left_out = g.asks_to_leave_out();
                     let asks = !left_out.is_empty();
-                    if asks {
-                        let sheets = g.summary.as_ref().map_or(&[][..], |s| s.sheets.as_slice());
-                        strings.with(|s| {
-                            set_text(&leave_body, &sheet_leave_out(s, loc, &left_out, sheets));
-                        });
+                    if g.saves_asked() != saves.replace(g.saves_asked()) {
+                        moved_on.set(false);
                     }
-                    let is_new = asks && leave_dialog.parent_element().is_none();
+                    let asked = g.questions_asked() != questions.replace(g.questions_asked());
                     sync_before(&ws, &leave_dialog, &grid_el, asks);
-                    if is_new {
+                    let question = if asks {
+                        strings.with(|s| {
+                            let body = sheet_leave_out(s, loc, &left_out, sheets);
+                            set_text(&leave_body, &body);
+                            format!("{} {body}", s.sheet_leave_out_title)
+                        })
+                    } else {
+                        String::new()
+                    };
+                    let is_news = question != *told.borrow();
+                    told.replace(question.clone());
+                    if asks && asked {
+                        // Empty first: the same text again would not be read out.
+                        set_text(&leave_live, "");
+                        let (dialog, live) = (leave_dialog.clone(), leave_live.clone());
+                        let moved_on = moved_on.clone();
                         // Not from in here, where the sheet's state is being read.
                         set_timeout(
                             move || {
-                                // Whoever is typing in a cell by now goes on there.
-                                if !sheet_formula.with_untracked(|f| f.editing) {
+                                if dialog.parent_element().is_none() {
+                                    return;
+                                }
+                                let is_there = doc()
+                                    .and_then(|d| d.active_element())
+                                    .is_some_and(|el| dialog.contains(Some(&el)));
+                                // Whoever went on with something else stays there. Saving
+                                // again brings them to the question.
+                                if is_there
+                                    || moved_on.get()
+                                    || sheet_formula.with_untracked(|f| f.editing)
+                                {
+                                    set_text(&live, &question);
+                                } else {
                                     focus_by_id("sheetLeaveOutCancel");
                                 }
                             },
                             std::time::Duration::ZERO,
                         );
+                    } else if is_news {
+                        // Another entry was not made while the question is open, or it ended.
+                        set_text(&leave_live, &question);
                     }
                     sync_before(&ws, &csv_dialog, &grid_el, g.pending_csv_confirm.is_some());
 

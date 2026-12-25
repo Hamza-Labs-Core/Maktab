@@ -210,6 +210,7 @@
   "sheetRefusedCellHolds": "Not entered, because the cell already holds something:",
   "sheetRefusedCount": "Entries that need your attention: {n}",
   "sheetNotSavedEntry": "Not saved, because the entry in {cell} couldn't be made. You can save again now, with or without it.",
+  "sheetNotSavedDiscarded": "Not saved, because the entry in {cell} couldn't be made. You have discarded it since. You can save again now.",
   "sheetNotSavedEdit": "Not saved, because the change before it couldn't be made. You can save again now.",
   "sheetStepDropped": "{steps} was not carried out, because the change before it couldn't be made.",
   "sheetStepsDropped": "These were not carried out, because the change before them couldn't be made: {steps}.",

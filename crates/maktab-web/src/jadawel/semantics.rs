@@ -255,15 +255,32 @@ fn list_separator(locale: Locale) -> &'static str {
     }
 }
 
-/// Say that a save was dropped because of an edit before it.
-pub fn sheet_not_saved(s: &LocaleStrings, entry: Option<CellRef>) -> String {
-    match entry {
-        Some(at) => s.sheet_not_saved_entry.replace(
-            "{cell}",
-            &isolate_bidi_text(&a1_address(at.row.0, at.col.0)),
-        ),
-        None => s.sheet_not_saved_edit.clone(),
+/// The address of a cell, with the name of its sheet if there are several.
+fn cell_and_sheet(at: CellRef, sheets: &[SheetTabSummary]) -> String {
+    let cell = isolate_bidi_text(&a1_address(at.row.0, at.col.0));
+    match sheets.iter().find(|tab| tab.id == at.sheet) {
+        Some(tab) if sheets.len() > 1 => format!("{cell} ({})", isolate_bidi_text(&tab.name)),
+        _ => cell,
     }
+}
+
+/// Say that a save was not made because of an edit before it, or of an entry the user has
+/// `discarded` since.
+pub fn sheet_not_saved(
+    s: &LocaleStrings,
+    entry: Option<CellRef>,
+    discarded: bool,
+    sheets: &[SheetTabSummary],
+) -> String {
+    let text = match entry {
+        Some(_) if discarded => &s.sheet_not_saved_discarded,
+        Some(_) => &s.sheet_not_saved_entry,
+        None => return s.sheet_not_saved_edit.clone(),
+    };
+    text.replace(
+        "{cell}",
+        &entry.map_or_else(String::new, |at| cell_and_sheet(at, sheets)),
+    )
 }
 
 /// More cells than this are counted instead of named.
@@ -280,15 +297,7 @@ pub fn sheet_leave_out(
     let mut named: Vec<String> = cells
         .iter()
         .take(MAX_NAMED_CELLS)
-        .map(|at| {
-            let cell = isolate_bidi_text(&a1_address(at.row.0, at.col.0));
-            match sheets.iter().find(|tab| tab.id == at.sheet) {
-                Some(tab) if sheets.len() > 1 => {
-                    format!("{cell} ({})", isolate_bidi_text(&tab.name))
-                }
-                _ => cell,
-            }
-        })
+        .map(|at| cell_and_sheet(*at, sheets))
         .collect();
     let more = cells.len().saturating_sub(MAX_NAMED_CELLS);
     if more > 0 {
