@@ -45,8 +45,9 @@ use crate::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
-    drop_left_text, is_in_scene_text, slide_size, InlineAudienceView, PresenterConsoleView,
-    RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
+    drop_left_text, finger_place, focus_line_handle, is_in_scene_text, slide_size,
+    InlineAudienceView, PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface,
+    Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
@@ -1592,6 +1593,17 @@ pub fn AppShell() -> impl IntoView {
             |s| &s.save_failed
         });
     };
+    // An edit that cannot be sent is not made. What was dragged is back at its place, so the
+    // user is told why.
+    let edit_scene = StoredValue::new_local(Box::new(move |op: SceneOp| {
+        if send_scene_op(op).is_err() {
+            say(if engine_view.with_untracked(|view| view.drafts) {
+                |s| &s.scene_edits_held
+            } else {
+                |s| &s.scene_not_done
+            });
+        }
+    }) as Box<dyn Fn(SceneOp)>);
     // Text being typed goes into the document: while it is typed, and before anything
     // else happens to the document. False means it could not be sent: it is then kept
     // where it is typed.
@@ -1726,6 +1738,9 @@ pub fn AppShell() -> impl IntoView {
                 rosoom_state.update(|st| st.on_summary(summary));
                 send_typed(false);
             }
+            SceneHostEvent::Line { rev, view, is_last } => {
+                rosoom_state.update(|st| st.on_line(rev, view, is_last));
+            }
             SceneHostEvent::Deck(summary) => {
                 shara2e7_state.update(|st| st.on_summary(summary));
                 let detail_target = shara2e7_state.with_untracked(|d| {
@@ -1811,6 +1826,10 @@ pub fn AppShell() -> impl IntoView {
                     handle_presenter_action
                         .with_value(|f| f(PresentKeyAction::from_nav_intent(intent)));
                 }
+            }
+            SceneHostEvent::EditUnchanged { rev } => {
+                rosoom_state.update(|st| st.edit_unchanged(rev));
+                send_typed(false);
             }
             SceneHostEvent::EditRejected(code) => {
                 let ops = engine_host.get_value().take_refused_scene_edits();
@@ -1982,8 +2001,8 @@ pub fn AppShell() -> impl IntoView {
         if acts_on_selected(&op) && selection_waits.with_value(|waits| waits()) {
             return;
         }
-        if save_scene_text() && send_scene_op(op).is_err() {
-            say(|s| &s.save_failed);
+        if save_scene_text() {
+            edit_scene.with_value(|edit| edit(op));
         }
     }) as Box<dyn Fn(SceneOp)>);
     let export_scene = StoredValue::new_local(Box::new(move |format: LocalFormat| {
@@ -2062,6 +2081,7 @@ pub fn AppShell() -> impl IntoView {
         tapped: StoredValue::new(false),
         holds: StoredValue::new(None),
         from_list: StoredValue::new(false),
+        fingers: StoredValue::new(Vec::new()),
     };
     let edit_scene_text = StoredValue::new_local(Box::new(move || {
         scene_surface.edit_text(false);
@@ -2070,7 +2090,9 @@ pub fn AppShell() -> impl IntoView {
     // where it would be after letting go.
     Effect::new(move |_| {
         let mut trial = None;
+        let mut line = None;
         let target = if is_rosoom_document.get() {
+            line = rosoom_state.with(RosoomEditorState::line_ask);
             trial = rosoom_state.with(RosoomEditorState::trial);
             rosoom_state.with(|st| st.text_target().filter(|_| st.label.open))
         } else if is_shara2e7_document.get() {
@@ -2081,6 +2103,7 @@ pub fn AppShell() -> impl IntoView {
         let host = engine_host.get_value();
         host.scene_edit_text(target);
         host.scene_try(trial);
+        host.scene_line(line);
     });
     let schedule_present_tick = move || {
         fn tick(
@@ -2963,36 +2986,12 @@ pub fn AppShell() -> impl IntoView {
             .get_value()
             .set_scene_view(page, t.zoom, t.pan_x, t.pan_y);
     });
-    // Two fingers on a diagram pinch to zoom and move it together.
-    let pinch: StoredValue<Vec<(i32, f32, f32)>> = StoredValue::new(Vec::new());
-    let touch_point = |ev: &ev::PointerEvent| -> Option<(f32, f32)> {
-        let rect = web_sys::window()?
-            .document()?
-            .get_element_by_id(CANVAS_ID)?
-            .get_bounding_client_rect();
-        Some((
-            ev.client_x() as f32 - rect.left() as f32,
-            ev.client_y() as f32 - rect.top() as f32,
-        ))
-    };
-    let pinch_down = move |ev: &ev::PointerEvent| -> bool {
-        if ev.pointer_type() != "touch" || !is_rosoom_document.get_untracked() {
-            return false;
-        }
-        let Some((x, y)) = touch_point(ev) else {
-            return false;
-        };
-        pinch.update_value(|p| {
-            p.retain(|(id, _, _)| *id != ev.pointer_id());
-            p.push((ev.pointer_id(), x, y));
-        });
-        pinch.with_value(Vec::len) >= 2
-    };
+    let pinch = scene_surface.fingers;
     let pinch_move = move |ev: &ev::PointerEvent| -> bool {
         if pinch.with_value(Vec::len) < 2 {
             return false;
         }
-        let Some((x, y)) = touch_point(ev) else {
+        let Some((x, y)) = finger_place(ev) else {
             return false;
         };
         let Some((before, after)) = pinch
@@ -3997,7 +3996,7 @@ pub fn AppShell() -> impl IntoView {
         let up_handle = window_event_listener(ev::pointerup, move |ev| {
             pinch_up(ev.pointer_id());
             if let Some(op) = scene_surface.release(&ev) {
-                let _ = send_scene_op(op);
+                edit_scene.with_value(|edit| edit(op));
             }
         });
         let cancel_handle = window_event_listener(ev::pointercancel, move |ev| {
@@ -4822,9 +4821,7 @@ pub fn AppShell() -> impl IntoView {
                                     if is_in_scene_text(&ev) {
                                         return;
                                     }
-                                    if pinch_down(&ev) {
-                                        // The second finger turns a drag into a pinch.
-                                        scene_surface.cancel(None);
+                                    if scene_surface.finger(&ev) {
                                         return;
                                     }
                                     scene_surface.press(&ev, save_scene_text);
@@ -4876,20 +4873,28 @@ pub fn AppShell() -> impl IntoView {
                                     if is_rosoom_document.get_untracked()
                                         && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key()
                                     {
-                                        if let Some((dx, dy)) = arrow_nudge_delta(&ev.key(), ev.shift_key()) {
+                                        // To the ends and bends of the selected connector.
+                                        if matches!(key.as_str(), "PageDown" | "PageUp")
+                                            && focus_line_handle(key == "PageUp")
+                                        {
+                                            ev.prevent_default();
+                                            return;
+                                        }
+                                        if moves {
                                             let op = rosoom_state.with_untracked(|st| {
                                                 if !st.can_edit() {
                                                     return None;
                                                 }
-                                                let SceneTarget::Node { page: _, node } = st.selected.filter(|_| st.can_move_selected())? else {
-                                                    return None;
+                                                let (dx, dy) = st.arrow_delta(&key, ev.shift_key())?;
+                                                let Some(SceneTarget::Node { page: _, node }) = st.selected.filter(|_| st.can_move_selected()) else {
+                                                    return st.nudge_line(dx, dy);
                                                 };
                                                 let page = st.active_page_summary()?;
                                                 nudge_node(page, node, dx, dy).ok()
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
-                                                let _ = send_scene_op(op);
+                                                edit_scene.with_value(|edit| edit(op));
                                             }
                                             return;
                                         }
@@ -4909,7 +4914,7 @@ pub fn AppShell() -> impl IntoView {
                                             });
                                             if let Some(op) = op {
                                                 ev.prevent_default();
-                                                let _ = send_scene_op(op);
+                                                edit_scene.with_value(|edit| edit(op));
                                             }
                                             return;
                                         }
@@ -4954,7 +4959,7 @@ pub fn AppShell() -> impl IntoView {
                                 <div class="engine-overlay" hidden=live(move || !engine_view.get().rich)>
                                     <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
                                 </div>
-                                <SceneCanvasOverlays surface=scene_surface strings=strings />
+                                <SceneCanvasOverlays surface=scene_surface strings=strings on_op=apply_scene_op />
                                 <Show when=live(move || is_pdf_document.get())>
                                     <PdfOverlayView
                                         pdf_viewer=pdf_viewer

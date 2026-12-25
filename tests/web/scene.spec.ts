@@ -32,9 +32,12 @@ import {
   textStaysInSight, theCaretStaysInAList, thePictureKeepsItsSize, theKeysUndoAndRedo, pressStep, watchStepKeys, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 import {
-  aDragGivenUpLeavesNothing, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
-  otherPixels, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio,
+  aDragGivenUpLeavesNothing, isAt, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
+  otherPixels, revision, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio, aNewConnectorIsClearOnADarkPage,
 } from "./drag-kit.ts";
+import {
+  aDragThatCannotBeSentIsTold, aHandleGivenUpOrBrokenIsBack, aPinchOnAHandleOnlyZooms, bentDrawio, everyHandleIsDrawnAsItWillBe, theKeysDoTheSame, theViewGoesToTheFocus,
+} from "./line-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -180,6 +183,15 @@ async function closeDoc(page: Page) {
   await page.locator("#btnOpenTop:focus").waitFor();
 }
 
+/** Close a file with changes that are not saved: the page asks first. */
+async function discardDoc(page: Page) {
+  const asks = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
+  await page.locator("#btnCloseDoc").click();
+  await asks.locator(".btn-primary").click();
+  await page.locator("#btnOpenTop:focus").waitFor();
+  assert.equal(await asks.count(), 0);
+}
+
 async function readDownload(download: Download): Promise<Buffer> {
   const stream = await download.createReadStream();
   assert.ok(stream, "expected download stream");
@@ -318,7 +330,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const xAfterSmallNudge = Number(await page.locator("#rosoomSelectionOverlay").getAttribute("data-node-x"));
     await page.keyboard.press("Shift+ArrowRight");
     await page.waitForFunction(
-      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-x")) >= prev + 35,
+      prev => Number(document.querySelector("#rosoomSelectionOverlay")?.getAttribute("data-node-x")) >= prev + 45,
       xAfterSmallNudge,
     );
 
@@ -894,11 +906,24 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Escape");
     await line.getByText("n", { exact: true }).waitFor();
     assert.deepEqual(await page.locator(SCENE.list + " bdi").allTextContents(), names);
-    // A finger that drags it does nothing. A tap on it opens its text.
+    // A finger takes hold of the end that is near and puts it beside the shape. A tap opens
+    // the text of the connector.
     const text = page.locator("#sceneText");
     await text.waitFor({ state: "hidden" });
+    const start = '#rosoomLine [data-line-part="start"]';
+    await page.locator(start + '[data-look="attached"]').waitFor();
+    const rev = await revision(page);
     await finger(page, [x, y], 40);
+    await page.locator(`#rosoomLine[data-line-rev="${rev + 1}"] [data-line-part="start"][data-look="free"]`).waitFor();
+    await isAt(page, rev + 1);
+    // It is where the finger let go, at the nearest place of the grid, in one step.
+    const put = (await page.locator(start).boundingBox())!;
+    const off = [put.x + put.width / 2 - x - 40, put.y + put.height / 2 - y - 40];
+    assert.ok(off.every(by => Math.abs(by) <= 6), `${off} from the finger`);
+    assert.equal(await revision(page), rev + 1);
     assert.ok(await text.isHidden());
+    await page.locator("#rosoomUndo:enabled").click();
+    await page.locator(start + '[data-look="attached"]').waitFor();
     await finger(page, [x, y]);
     await page.locator("#sceneText:focus").waitFor();
     assert.equal(await text.inputValue(), "n");
@@ -1581,6 +1606,18 @@ for (const engine of [chromium, firefox, webkit]) {
     await waitNum(page, box, "data-node-y", y + 30);
   });
 
+  test(name + " a new connector is clear on a dark page while it is drawn and after it", async t => {
+    const { page, load, errors } = await openPorts(t);
+    await closeDoc(page);
+    for (const [lang, file] of [["en", "Contract_approval"], ["ar", "اعتماد_العقود"]] as const) {
+      await setLang(page, lang);
+      await load(readFileSync(new URL(`./fixtures/desktop/${file}-dark.drawio`, import.meta.url)), 9);
+      await aNewConnectorIsClearOnADarkPage(page, "#1C1F24");
+      await discardDoc(page);
+    }
+    assert.deepEqual(errors, []);
+  });
+
   for (const lang of ["en", "ar"]) {
     test(name + " what is dragged in a diagram is drawn as it will be, with its connectors: " + lang, async t => {
       const { page, load, errors } = await openPorts(t);
@@ -1591,6 +1628,51 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.deepEqual(errors, []);
     });
   }
+
+  for (const lang of ["en", "ar"] as const) {
+    test(name + " the ends and bends of a connector are drawn as they will be, and are saved: " + lang, async t => {
+      const { page, load, errors } = await openPorts(t);
+      await setLang(page, lang);
+      await closeDoc(page);
+      await load(bentDrawio(), 3);
+      await everyHandleIsDrawnAsItWillBe(page, lang, async () => {
+        const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+        const saved = await readDownload(file);
+        await closeDoc(page);
+        await load(saved, 3);
+        return saved.toString();
+      });
+      assert.deepEqual(errors, []);
+    });
+
+    test(name + " the ends and bends of a connector from the keyboard, each with a name: " + lang, async t => {
+      const { page, load, errors } = await openPorts(t);
+      await setLang(page, lang);
+      await closeDoc(page);
+      await load(bentDrawio(), 3);
+      await theKeysDoTheSame(page, WORDS[lang]!);
+      const ids = (await auditIcons(page, lang)).map(icon => icon.id);
+      assert.ok(ids.includes("rosoomLine0"), "the handles are looked at too: " + ids);
+      await aDragThatCannotBeSentIsTold(page, WORDS[lang]!);
+      await theViewGoesToTheFocus(page);
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  test(name + " a bend that is given up is back: a finger, Escape, a double click, a broken worker", async t => {
+    const { page, load } = await openPorts(t);
+    await closeDoc(page);
+    await load(bentDrawio(), 3);
+    await aHandleGivenUpOrBrokenIsBack(page);
+  });
+
+  test(name + " two fingers zoom a diagram when the first is on a handle, and nothing is changed", async t => {
+    const { page, load, errors } = await openPorts(t);
+    await closeDoc(page);
+    await load(bentDrawio(), 3);
+    await aPinchOnAHandleOnlyZooms(page);
+    assert.deepEqual(errors, []);
+  });
 
   test(name + " a drag in a diagram that is given up leaves nothing: no shape, Escape, a finger", async t => {
     const { page, load, errors } = await openPorts(t);
@@ -1614,7 +1696,8 @@ for (const engine of [chromium, firefox, webkit]) {
     const seen = await howFastItFollows(page, "#rosoomSelectionOverlay", 60);
     const size = await page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) => `${el.width}x${el.height}`);
     t.diagnostic(`${name}: ${seen.pictures} pictures of ${size} for 60 moves, ${seen.middle} ms from one to the next, at most ${seen.slowest} ms`);
-    assert.ok(seen.pictures > 1, "it follows while it is dragged");
+    // Measured on the test machines: 75 to 103 ms from one to the next, and at most 111 ms.
+    assert.ok(seen.pictures > 3 && seen.middle <= 400 && seen.slowest <= 1000, "it follows while it is dragged: " + JSON.stringify({ ...seen, rest: "", during: "" }));
     await page.mouse.up();
     await page.locator('#rosoomEditor[data-rosoom-rev="1"]').waitFor();
     assert.equal(await otherPixels(page, seen.during, await settledPicture(page)), 0);

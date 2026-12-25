@@ -907,7 +907,7 @@ pub(crate) fn format_from(tag: u8) -> Result<LocalFormat, WebErrorCode> {
         .ok_or(WebErrorCode::BadFrame)
 }
 
-const CODES: [WebErrorCode; 13] = [
+const CODES: [WebErrorCode; 14] = [
     WebErrorCode::BadVersion,
     WebErrorCode::BadFrame,
     WebErrorCode::CorruptPack,
@@ -921,6 +921,7 @@ const CODES: [WebErrorCode; 13] = [
     WebErrorCode::TimedOut,
     WebErrorCode::Cancelled,
     WebErrorCode::MergeSize,
+    WebErrorCode::Unchanged,
 ];
 
 fn code_tag(code: WebErrorCode) -> u8 {

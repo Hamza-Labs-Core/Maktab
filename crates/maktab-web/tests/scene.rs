@@ -3,6 +3,7 @@
 //! stable IDs, deleted target orphaning, and simplified/flattened save guards.
 #![cfg(not(target_arch = "wasm32"))]
 
+use maktab_protocol::web::line::LineRoute;
 use maktab_protocol::web::look::{DiagramLook, FontName, Letters, Look, LookChange};
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
@@ -177,6 +178,13 @@ fn snap_object_alignment_grid_nudge_and_bounds_guard_coordinates() {
     assert_eq!(arrow_nudge_delta("ArrowUp", false), Some((0.0, -10.0)));
     assert_eq!(arrow_nudge_delta("ArrowDown", true), Some((0.0, 40.0)));
     assert_eq!(arrow_nudge_delta("KeyA", false), None);
+    // In a diagram a step of the grid, and five with Shift, as in the app.
+    let mut grid = RosoomEditorState::default();
+    assert_eq!(grid.arrow_delta("ArrowLeft", false), Some((-10.0, 0.0)));
+    assert_eq!(grid.arrow_delta("ArrowDown", true), Some((0.0, 50.0)));
+    grid.snap_grid = 4.0;
+    assert_eq!(grid.arrow_delta("ArrowUp", true), Some((0.0, -20.0)));
+    assert_eq!(grid.arrow_delta("KeyA", true), None);
 
     assert!(validate_page_bounds(
         SceneRect::new(10.0, 10.0, 100.0, 50.0).unwrap(),
@@ -262,7 +270,8 @@ fn pointer_drag_resize_rotate_and_port_connect_gestures_commit_single_revision_b
     let connect_op = state.finish_drag().unwrap().unwrap();
     assert!(matches!(
         connect_op,
-        SceneOp::Connect { from, to, .. } if from.node == 101 && to.node == 102
+        SceneOp::Connect { from, to, route: LineRoute::Curved, .. }
+            if from.node == 101 && matches!(to.port, ScenePort::Near { at, .. } if at == pt(350.0, 150.0))
     ));
 
     // Cancel clears ghost without emitting any edit.
@@ -323,7 +332,6 @@ fn rosoom_outline_stable_ids_deleted_targets_and_simplified_overwrite_guard() {
             node: 102,
             port: ScenePort::West,
         },
-        true,
         "رابط".to_owned(),
     )
     .is_ok());
@@ -340,7 +348,6 @@ fn rosoom_outline_stable_ids_deleted_targets_and_simplified_overwrite_guard() {
                 node: 999,
                 port: ScenePort::West,
             },
-            true,
             String::new(),
         ),
         Err(WebErrorCode::Conflict)
@@ -3110,14 +3117,27 @@ fn a_drag_is_tried_as_the_edit_it_will_make() {
     state
         .begin_connect_drag(from, pt(220.0, 130.0), Some(1))
         .unwrap();
-    let free = pt(260.0, 400.0);
-    state.update_drag(free, GRID).unwrap();
-    assert_eq!(state.trial(), Some(SceneTrial::Line { from, to: free }));
-    // Over another shape it is connected, as it will be.
-    state.update_drag(pt(350.0, 150.0), GRID).unwrap();
-    let trial = state.trial();
+    // Whether a shape is there, and which of its points, the worker finds out.
+    let mut last = None;
+    for at in [pt(260.0, 400.0), pt(350.0, 150.0)] {
+        state.update_drag(at, GRID).unwrap();
+        last = state.trial();
+        let to = PortRef {
+            port: ScenePort::Near { at, reach: 640 },
+            ..from
+        };
+        let route = LineRoute::Curved;
+        let label = String::new();
+        let op = SceneOp::Connect {
+            from,
+            to,
+            route,
+            label,
+        };
+        assert_eq!(last, Some(SceneTrial::Edit(op)));
+    }
     let op = state.finish_drag().unwrap().expect("a connector");
-    assert_eq!(trial, Some(SceneTrial::Edit(op)));
+    assert_eq!(last, Some(SceneTrial::Edit(op)));
 }
 
 /// A canvas with more pixels than one picture may have is drawn a little softer. Its height

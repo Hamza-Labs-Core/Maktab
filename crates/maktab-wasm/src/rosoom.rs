@@ -13,8 +13,12 @@ use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
-use crate::rosoom_look;
+use crate::rosoom_hold::{Hand, Moved};
+use crate::rosoom_line::LineParts;
+use crate::{rosoom_line, rosoom_look};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::line::{LineAct, LineAsk, LineHold, LineMove, LineView, NEAR_PARTS};
+use maktab_protocol::web::look::LookChange;
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
@@ -27,7 +31,7 @@ use maktab_protocol::web::scene::{
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{
-    DiagramPage, DiagramSession, Lettering, NodeKind, Port, RouteKind, Terminal,
+    DiagramPage, DiagramSession, Lettering, Look, NodeKind, Port, RouteKind, Terminal,
 };
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
@@ -72,6 +76,12 @@ pub struct RosoomSession {
     /// Labels that were without part of their formatting in the last saved file. The
     /// next save does not tell about them again, as on the desktop.
     saved_plain: HashSet<u64>,
+    /// How the connector looks whose line was changed last. New ones look like it.
+    look: Option<Look>,
+    /// The selected connector as it is at this revision.
+    line: Option<(u32, Arc<LineParts>)>,
+    /// What the last edits moved of a connector.
+    moved: Moved,
     /// The label the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
     clock: fn() -> u64,
@@ -132,13 +142,14 @@ pub(crate) fn from_node_kind(kind: NodeKind) -> DiagramNodeKind {
     }
 }
 
-fn to_port(port: ScenePort) -> Port {
+pub(crate) fn to_port(port: ScenePort) -> Port {
     match port {
         ScenePort::North => Port::North,
         ScenePort::South => Port::South,
         ScenePort::East => Port::East,
         ScenePort::West => Port::West,
         ScenePort::Center => Port::Center,
+        ScenePort::Floating | ScenePort::Near { .. } => Port::Floating,
     }
 }
 
@@ -366,15 +377,21 @@ fn set_label(
     .map_err(|e| map_rosoom_err(&e))
 }
 
-/// Make an edit that comes from dragging. It gives the object that was changed.
-fn drag(session: &mut DiagramSession, op: &SceneOp) -> Result<u64, WebErrorCode> {
+/// Make an edit that comes from dragging. It gives the object it is about, and whether
+/// anything changed: when not, there is nothing to undo either.
+fn drag(
+    session: &mut DiagramSession,
+    op: &SceneOp,
+    look: Option<&Look>,
+) -> Result<(u64, bool), WebErrorCode> {
+    let before = session.revision();
     match op {
         SceneOp::Move {
             target: SceneTarget::Node { page, node },
             delta,
         } => session
             .move_node(*page as usize, *node, delta.dx(), delta.dy())
-            .map(|()| *node),
+            .map(|()| (*node, true)),
         SceneOp::Resize {
             target: SceneTarget::Node { page, node },
             bounds,
@@ -382,56 +399,119 @@ fn drag(session: &mut DiagramSession, op: &SceneOp) -> Result<u64, WebErrorCode>
             let bounds = Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h());
             session
                 .resize_node(*page as usize, *node, bounds)
-                .map(|()| *node)
+                // The row of a table is always as wide as the table.
+                .map(|()| (*node, session.revision() != before))
         }
         SceneOp::Rotate {
             target: SceneTarget::Node { page, node },
             angle,
         } => session
             .rotate_node(*page as usize, *node, angle.degrees())
-            .map(|()| *node),
+            // A table, a group and an official logo stay upright.
+            .map(|()| (*node, session.revision() != before)),
+        // Its free ends and its bends. What is attached stays with its shape.
+        SceneOp::Move {
+            target: SceneTarget::Edge { page, edge },
+            delta,
+        } => session
+            .move_edge(*page as usize, *edge, delta.dx(), delta.dy())
+            .map(|changed| (*edge, changed)),
+        SceneOp::Bend {
+            target: SceneTarget::Edge { page, edge },
+            part,
+            to,
+            near,
+            level,
+        } => session
+            .bend(
+                *page as usize,
+                *edge,
+                rosoom_line::to_grip(*part),
+                (to.x(), to.y()),
+                *near as f32 / NEAR_PARTS,
+                *level,
+            )
+            .map(|changed| (*edge, changed)),
+        SceneOp::SetEnd {
+            target: SceneTarget::Edge { page, edge },
+            start,
+            to,
+        } => session
+            .set_terminal(*page as usize, *edge, *start, rosoom_line::to_terminal(*to))
+            .map(|changed| (*edge, changed)),
         SceneOp::Connect {
             from,
             to,
-            orthogonal,
+            route,
             label,
         } => {
             if from.page != to.page {
                 return Err(WebErrorCode::Conflict);
             }
-            session.add_edge(
-                from.page as usize,
-                (from.node, to_port(from.port)),
-                (to.node, to_port(to.port)),
-                *orthogonal,
-                label.clone(),
-            )
+            let Some(end) = rosoom_line::goal(session, from, to) else {
+                return Ok((from.node, false));
+            };
+            let kind = rosoom_line::to_kind(*route);
+            let ends = [rosoom_line::start(session, from), end];
+            rosoom_line::connect(session, from.page as usize, ends, kind, label, look)
+                .map(|edge| (edge, true))
         }
         _ => return Err(WebErrorCode::Unsupported),
     }
     .map_err(|e| map_rosoom_err(&e))
 }
 
+/// The look that new connectors take over from `change`: that of the first connector it is
+/// for. What is about letters says nothing about lines.
+fn line_look(
+    session: &DiagramSession,
+    targets: &[SceneTarget],
+    change: &LookChange,
+) -> Option<Look> {
+    if !matches!(
+        change,
+        LookChange::Outline(_) | LookChange::LineWidth(_) | LookChange::Dashed(_)
+    ) {
+        return None;
+    }
+    targets.iter().find_map(|target| match *target {
+        SceneTarget::Edge { page, edge } => {
+            let page = session.pages().get(page as usize)?;
+            page.edges.iter().find(|e| e.id == edge).map(|e| e.look())
+        }
+        _ => None,
+    })
+}
+
 /// The diagram as it will be after `trial`. It is a copy without anything to undo, so
 /// nothing that is tried can stay in the document.
-fn tried(session: &DiagramSession, trial: &SceneTrial) -> Result<DiagramSession, WebErrorCode> {
+fn tried(
+    session: &DiagramSession,
+    trial: &SceneTrial,
+    look: Option<&Look>,
+) -> Result<DiagramSession, WebErrorCode> {
     let mut copy = session.without_history();
-    match trial {
+    // The very connector that is made when it reaches a shape, with a free end until then.
+    let (from, to) = match trial {
         SceneTrial::Edit(op) => {
-            drag(&mut copy, op)?;
+            let (_, changed) = drag(&mut copy, op, look)?;
+            match op {
+                SceneOp::Connect { from, to, .. } if !changed => match to.port {
+                    ScenePort::Near { at, .. } => (from, at),
+                    _ => return Ok(copy),
+                },
+                _ => return Ok(copy),
+            }
         }
-        SceneTrial::Line { from, to } => {
-            copy.connect(
-                from.page as usize,
-                0,
-                Terminal::Node(from.node, to_port(from.port)),
-                Terminal::Point(to.x(), to.y()),
-                RouteKind::RightAngled,
-                "",
-            )
-            .map_err(|e| map_rosoom_err(&e))?;
-        }
-    }
+        SceneTrial::Line { from, to } => (from, *to),
+    };
+    let ends = [
+        rosoom_line::start(&copy, from),
+        Terminal::Point(to.x(), to.y()),
+    ];
+    let page = from.page as usize;
+    rosoom_line::connect(&mut copy, page, ends, RouteKind::Curved, "", look)
+        .map_err(|e| map_rosoom_err(&e))?;
     Ok(copy)
 }
 
@@ -508,6 +588,9 @@ impl RosoomSession {
             typing: None,
             asked: HashMap::new(),
             saved_plain: HashSet::new(),
+            look: None,
+            line: None,
+            moved: Moved::default(),
             text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -516,7 +599,7 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v6");
+        buf.extend_from_slice(b"rosoom-v7");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
@@ -561,6 +644,14 @@ impl RosoomSession {
                         buf.extend_from_slice(&edge.id.to_le_bytes());
                         hash_port(&mut buf, edge.from_node);
                         hash_port(&mut buf, edge.to_node);
+                        for free in [edge.from_point, edge.to_point] {
+                            buf.push(u8::from(free.is_some()));
+                            let (x, y) = free.unwrap_or_default();
+                            buf.extend_from_slice(&x.to_bits().to_le_bytes());
+                            buf.extend_from_slice(&y.to_bits().to_le_bytes());
+                        }
+                        // A line bent by hand no longer finds its way by itself.
+                        buf.push(u8::from(edge.finds_its_way()));
                         buf.extend_from_slice(&(edge.waypoints.len() as u32).to_le_bytes());
                         for (x, y) in &edge.waypoints {
                             buf.extend_from_slice(&x.to_bits().to_le_bytes());
@@ -571,7 +662,7 @@ impl RosoomSession {
                             buf.extend_from_slice(&label.id.to_le_bytes());
                             hash_text(&mut buf, &label.text);
                         }
-                        buf.push(u8::from(edge.orthogonal));
+                        buf.push(u8::from(edge.orthogonal) | u8::from(edge.curved) << 1);
                         buf.extend_from_slice(&(edge.label.len() as u32).to_le_bytes());
                         buf.extend_from_slice(edge.label.as_bytes());
                         buf.push(match edge.rtl {
@@ -602,9 +693,51 @@ impl RosoomSession {
         sha256(&buf)
     }
 
+    /// The parts of a connector as it is now. `None` when it is not there, or is locked.
+    pub fn line_parts(&self, page: u32, edge: u64) -> Option<LineParts> {
+        let Some(RosoomDoc::Editable(session)) = &self.doc else {
+            return None;
+        };
+        rosoom_line::parts(session.pages().get(page as usize)?, page, edge)
+    }
+
+    /// The same, worked out once for each revision: a drag asks for it all the time.
+    fn known_line(&mut self, page: u32, edge: u64) -> Option<Arc<LineParts>> {
+        let known = self.line.as_ref();
+        if let Some((_, line)) =
+            known.filter(|(rev, line)| (*rev, line.page, line.edge) == (self.rev, page, edge))
+        {
+            return Some(line.clone());
+        }
+        let line = Arc::new(self.line_parts(page, edge)?);
+        self.line = Some((self.rev, line.clone()));
+        Some(line)
+    }
+
+    /// The edit that `op` is on the connector as it is now, and what it leaves held. `None`
+    /// when it does nothing.
+    fn line_edit(&mut self, op: &LineMove) -> Result<Option<(SceneOp, LineHold)>, WebErrorCode> {
+        let line = self.known_line(op.page, op.edge);
+        let Some(RosoomDoc::Editable(session)) = &self.doc else {
+            return Err(WebErrorCode::Permission);
+        };
+        Ok(line.and_then(|line| {
+            let hand = Hand::new(session, &line, op.pixel);
+            let hold = self.moved.held_by(&line, op)?;
+            hand.edit(hold.0, hand.find(hold)?, &op.act)
+        }))
+    }
+
     /// Apply `op`. `typing` is what the edit before it typed.
     fn edit(&mut self, op: &Op, typing: Option<Typing>) -> Result<Patch, WebErrorCode> {
         let started = (self.clock)();
+        // What the page says about a connector is one of the edits below.
+        let held = match &op.command {
+            Command::SceneOp(SceneOp::Line(line)) => {
+                Some((line, self.line_edit(line)?.ok_or(WebErrorCode::Unchanged)?))
+            }
+            _ => None,
+        };
         let Some(RosoomDoc::Editable(session)) = self.doc.as_mut() else {
             return Err(WebErrorCode::Permission);
         };
@@ -639,6 +772,7 @@ impl RosoomSession {
                 ("move", Some(target_id))
             }
             Command::SceneOp(scene_op) => {
+                let scene_op = held.as_ref().map_or(scene_op, |(_, (op, _))| op);
                 let name = scene_op.action_name();
                 let focus_id = match scene_op {
                     SceneOp::AddNode {
@@ -675,7 +809,27 @@ impl RosoomSession {
                     SceneOp::Move { .. }
                     | SceneOp::Resize { .. }
                     | SceneOp::Rotate { .. }
-                    | SceneOp::Connect { .. } => Some(drag(session, scene_op)?),
+                    | SceneOp::Connect { .. }
+                    | SceneOp::Bend { .. }
+                    | SceneOp::SetEnd { .. } => {
+                        let (id, changed) = drag(session, scene_op, self.look.as_ref())?;
+                        if !changed {
+                            return Err(WebErrorCode::Unchanged);
+                        }
+                        Some(id)
+                    }
+                    SceneOp::RemoveBend {
+                        target: SceneTarget::Edge { page, edge },
+                        part,
+                    } => {
+                        let changed = session
+                            .remove_bend(*page as usize, *edge, rosoom_line::to_grip(*part))
+                            .map_err(|e| map_rosoom_err(&e))?;
+                        if !changed {
+                            return Err(WebErrorCode::Unchanged);
+                        }
+                        Some(*edge)
+                    }
                     SceneOp::Label { target, .. } if is_mute(session.pages(), *target) => {
                         return Err(WebErrorCode::Unsupported);
                     }
@@ -738,10 +892,12 @@ impl RosoomSession {
                     }
                     SceneOp::Format { target, change } => {
                         rosoom_look::format(session, &[*target], change)?;
+                        self.look = line_look(session, &[*target], change).or(self.look.take());
                         Some(target.semantic_id())
                     }
                     SceneOp::FormatAll { targets, change } => {
                         rosoom_look::format(session, targets, change)?;
+                        self.look = line_look(session, targets, change).or(self.look.take());
                         targets.first().map(|target| target.semantic_id())
                     }
                     SceneOp::DeleteTarget { target } => match *target {
@@ -798,6 +954,13 @@ impl RosoomSession {
             Command::SceneOp(op) => op.steps(),
             _ => 1,
         });
+        match held {
+            Some((line, (_, now))) => {
+                let is_there = line.act != LineAct::Remove;
+                self.moved.add(self.rev, line, is_there.then_some(now));
+            }
+            None => self.moved.forget(),
+        }
         self.dirty = match &self.doc {
             Some(RosoomDoc::Editable(s)) => s.is_dirty(),
             _ => false,
@@ -1179,6 +1342,8 @@ impl EngineSession for RosoomSession {
         self.source_digest = sha256(bytes);
         self.active_page = 0;
         self.rev = 0;
+        self.line = None;
+        self.moved.forget();
         self.dirty = false;
         self.last_partial = false;
         self.too_large = false;
@@ -1257,6 +1422,8 @@ impl EngineSession for RosoomSession {
         self.doc = Some(RosoomDoc::Editable(Box::new(session)));
         self.active_page = 0;
         self.rev = 0;
+        self.line = None;
+        self.moved.forget();
         self.dirty = false;
         self.last_partial = false;
         self.too_large = false;
@@ -1397,6 +1564,8 @@ impl EngineSession for RosoomSession {
         self.source_digest = [0; 32];
         self.active_page = 0;
         self.rev = 0;
+        self.line = None;
+        self.moved.forget();
         self.dirty = false;
         self.last_partial = false;
         self.too_large = false;
@@ -1406,6 +1575,7 @@ impl EngineSession for RosoomSession {
         self.typing = None;
         self.asked.clear();
         self.saved_plain.clear();
+        self.look = None;
         self.text_open = None;
     }
 
@@ -1481,6 +1651,14 @@ impl EngineSession for RosoomSession {
         Ok(Some(style))
     }
 
+    fn scene_line(&mut self, ask: &LineAsk) -> Result<Option<LineView>, WebErrorCode> {
+        let line = self.known_line(ask.page, ask.edge);
+        let Some(RosoomDoc::Editable(session)) = &self.doc else {
+            return Err(WebErrorCode::Permission);
+        };
+        Ok(line.map(|line| Hand::new(session, &line, ask.pixel).view(ask, &self.moved)))
+    }
+
     fn scene_hit_test(
         &self,
         page_or_slide: u64,
@@ -1506,6 +1684,16 @@ impl EngineSession for RosoomSession {
         limits: &Limits,
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
+        let line = match trial {
+            Some(SceneTrial::Edit(SceneOp::Line(op))) => self.line_edit(op)?,
+            _ => None,
+        };
+        let line = line.map(|(op, _)| SceneTrial::Edit(op));
+        let trial = match trial {
+            // It changes nothing, and is drawn as it is.
+            Some(SceneTrial::Edit(SceneOp::Line(_))) => line.as_ref(),
+            trial => trial,
+        };
         let Some(trial) = trial else {
             self.active_page = page as usize;
             return self.render_page_internal(page as usize, view, limits, fonts);
@@ -1513,7 +1701,7 @@ impl EngineSession for RosoomSession {
         let Some(RosoomDoc::Editable(session)) = &self.doc else {
             return Err(WebErrorCode::Permission);
         };
-        let copy = RosoomDoc::Editable(Box::new(tried(session, trial)?));
+        let copy = RosoomDoc::Editable(Box::new(tried(session, trial, self.look.as_ref())?));
         let partial = self.last_partial;
         let document = self.doc.replace(copy);
         let surface = self.render_page_internal(page as usize, view, limits, fonts);

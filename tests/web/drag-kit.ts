@@ -87,6 +87,60 @@ export async function otherPixels(page: Page, one: string, two: string): Promise
   return seen;
 }
 
+/** How many pixels of `now` were `ground` before and stand out from it by 3 to 1 or more. */
+export async function clearPixels(page: Page, before: string, now: string, ground: string): Promise<number> {
+  return page.evaluate(([before, now, ground]) => {
+    const kept = (name: string) => (window as unknown as Keeper).keptPictures.find(kept => kept.name === name)!;
+    const light = (red: number, green: number, blue: number) => {
+      const [r, g, b] = [red, green, blue].map(v => v / 255)
+        .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) as [number, number, number];
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+    };
+    const parts = [1, 3, 5].map(i => parseInt(ground!.slice(i, i + 2), 16)) as [number, number, number];
+    const page = light(...parts);
+    const [a, b] = [kept(before!), kept(now!)].map(({ pixels }) => new Uint8Array(pixels.buffer)) as [Uint8Array, Uint8Array];
+    let clear = 0;
+    for (let i = 0; i < b.length; i += 4) {
+      if (a[i + 3] !== 255 || b[i + 3] !== 255 || parts.some((part, k) => Math.abs(a[i + k]! - part) > 2)) continue;
+      const line = light(b[i]!, b[i + 1]!, b[i + 2]!);
+      if (Math.max(line, page) / Math.min(line, page) >= 3) clear += 1;
+    }
+    return clear;
+  }, [before, now, ground]);
+}
+
+/** A new connector on a dark page is clear against it while it is drawn and after it. */
+export async function aNewConnectorIsClearOnADarkPage(page: Page, ground: string) {
+  const shapes = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
+  const lines = page.locator('#rosoomOutlineList [data-target-kind="edge"] button');
+  await page.locator("#rosoomFitPage").click();
+  await shapes.last().click();
+  await page.locator("#rosoomSelectionOverlay").waitFor();
+  await settledPicture(page);
+  const goal = (await page.locator("#rosoomSelectionOverlay").boundingBox())!;
+  await shapes.first().click();
+  await page.locator("#rosoomPortSouth").waitFor();
+  const rest = await settledPicture(page);
+  const count = await lines.count();
+  const rev = await revision(page);
+  await page.keyboard.down("Alt");
+  await holdAndMove(page, "#rosoomPortSouth", [30, 50]);
+  const open = await settledPicture(page, rest);
+  const clear = [await clearPixels(page, rest, open, ground)];
+  await page.mouse.move(goal.x + goal.width / 2, goal.y + goal.height / 2, { steps: 6 });
+  const held = await settledPicture(page, open);
+  clear.push(await clearPixels(page, rest, held, ground));
+  await watchPictures(page);
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await isAt(page, rev + 1);
+  await isDrawnAgain(page);
+  const after = await settledPicture(page);
+  assert.equal(await otherPixels(page, held, after), 0, "it stays as it was shown");
+  assert.equal(await lines.count(), count + 1, "a connector is made");
+  assert.ok(clear.every(pixels => pixels > 40), `it is clear against ${ground}: ${clear} pixels`);
+}
+
 /** Take hold of the middle of `selector` and move by `by` CSS pixels, without letting go. */
 export async function holdAndMove(page: Page, selector: string, by: [number, number], steps = 6) {
   const box = (await page.locator(selector).boundingBox())!;
@@ -120,14 +174,14 @@ export function crowdedDrawio(shapes: number): Buffer {
   return Buffer.from(`<mxfile><diagram id="p" name="p"><mxGraphModel pageWidth="2300" pageHeight="1700"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram></mxfile>`, "utf8");
 }
 
-const revision = async (page: Page) =>
+export const revision = async (page: Page) =>
   Number(await page.locator("#rosoomEditor").getAttribute("data-rosoom-rev"));
 
 /** The page as it is after an edit has been drawn since `watchPictures`. */
-const isDrawnAgain = (page: Page) =>
+export const isDrawnAgain = (page: Page) =>
   page.waitForFunction(() => (window as unknown as { drawn: Drawn[] }).drawn.length > 0);
 
-const isAt = (page: Page, rev: number) =>
+export const isAt = (page: Page, rev: number) =>
   page.locator(`#rosoomEditor[data-rosoom-rev="${rev}"]`).waitFor();
 
 /** The page during a drag is the one after letting go, to the last pixel: text, connectors

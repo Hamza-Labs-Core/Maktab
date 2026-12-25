@@ -1,5 +1,7 @@
 //! Rosoom worker integration tests (`--features rosoom`, S01-06).
 
+#[path = "support/lines.rs"]
+mod lines;
 #[path = "support/shell.rs"]
 mod shell;
 mod support;
@@ -8,6 +10,7 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
+use maktab_protocol::web::line::LineRoute;
 use maktab_protocol::web::look::{DiagramLook, Letters, LookChange};
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
@@ -181,7 +184,7 @@ fn diagram_create_edit_connect_rotate_label_undo_save_and_reopen() {
                     node: n2,
                     port: ScenePort::West,
                 },
-                orthogonal: true,
+                route: LineRoute::RightAngled,
                 label: "تدفق".into(),
             }
         ),
@@ -884,7 +887,7 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
         SceneOp::Connect {
             from: port(nodes[0], ScenePort::East),
             to: port(nodes[1], ScenePort::West),
-            orthogonal: false,
+            route: LineRoute::Straight,
             label: String::new(),
         },
     );
@@ -994,9 +997,15 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
 }
 
 impl Editor for RosoomEditorState {
-    fn news(&mut self, news: HostAction, _: &mut WorkerSupervisor) -> Vec<HostAction> {
+    fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
         match news {
             HostAction::SceneDiagram(summary) => self.on_summary(summary),
+            HostAction::SceneLine { rev, view, is_last } => {
+                self.on_line(rev, view, is_last);
+                // The page asks on with the focus where it is now.
+                return sup.scene_line(self.line_ask());
+            }
+            HostAction::EditUnchanged { rev } => self.edit_unchanged(rev),
             HostAction::SceneTextStyle(None) => self.label.close(),
             HostAction::SceneTextStyle(style) => self.label.style = style,
             HostAction::EditRejected(code) | HostAction::SceneInspectFailed(code) => {
@@ -2772,7 +2781,7 @@ fn a_drag_is_drawn_as_it_will_be_and_leaves_no_trace() {
         SceneOp::Connect {
             from: port(2, ScenePort::East),
             to: port(1, ScenePort::South),
-            orthogonal: true,
+            route: LineRoute::Curved,
             label: String::new(),
         },
     ];
@@ -2835,7 +2844,8 @@ type DiagramShell = Shell<RosoomSession, RosoomEditorState>;
 /// What the page does after each change of the editor.
 fn show_drag(shell: &mut DiagramShell) {
     let trial = shell.editor.trial();
-    let actions = shell.sup.scene_try(trial);
+    let mut actions = shell.sup.scene_try(trial);
+    actions.extend(shell.sup.scene_line(shell.editor.line_ask()));
     shell.perform(actions);
 }
 

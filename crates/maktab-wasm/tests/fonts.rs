@@ -829,14 +829,25 @@ fn worker_sources_respect_the_platform_guardrails() {
         root.join("src").join("nosos.rs"),
         root.join("src").join("nosos").join("caret.rs"),
     ];
-    // The Rosoom worker's sources: the session, the reader that shows what fits of a
-    // diagram too large to read whole, and the looks. They build only with the rosoom
-    // feature.
-    let rosoom_files = [
-        root.join("src").join("rosoom.rs"),
-        root.join("src").join("rosoom_fit.rs"),
-        root.join("src").join("rosoom_look.rs"),
-    ];
+    // The Rosoom worker's sources: `src/rosoom.rs` and every `src/rosoom_*.rs`. They build
+    // only with the rosoom feature.
+    let modules = std::fs::read_to_string(root.join("src").join("lib.rs")).unwrap();
+    let modules = modules.replace('\r', "");
+    let is_rosoom_file = |path: &std::path::Path| {
+        let name = path.file_stem().and_then(|name| name.to_str());
+        let Some(name) = name.filter(|name| *name == "rosoom" || name.starts_with("rosoom_"))
+        else {
+            return false;
+        };
+        let is_source = *path == root.join("src").join(format!("{name}.rs"));
+        let gated = ["", "pub "].iter().any(|public| {
+            modules.contains(&format!(
+                "#[cfg(feature = \"rosoom\")]\n{public}mod {name};\n"
+            ))
+        });
+        assert!(!is_source || gated, "{name} builds without its feature");
+        is_source
+    };
     let shara2e7_dir = root.join("src").join("shara2e7");
     for (path, text) in &source_files {
         for needle in always_forbidden {
@@ -911,7 +922,7 @@ fn worker_sources_respect_the_platform_guardrails() {
                 );
             }
         }
-        if !rosoom_files.contains(path) {
+        if !is_rosoom_file(path) {
             for engine_crate in [
                 "rosoom-core",
                 "rosoom_core",

@@ -418,4 +418,150 @@ mod native {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["event"], "pdf.open");
     }
+
+    /// Everything the two subscribers have to agree about: spans in and beside each other, an
+    /// event that names its span or that is in none, places that are used again, and what
+    /// is not for the log.
+    fn events_of_all_kinds() {
+        let request = |id: u128| LocalWebContext {
+            request_id: RequestId(Uuid::from_u128(id)),
+            op_id: OperationId(Uuid::from_u128(id + 100)),
+        };
+        tracing::info!(name: "shell.mount", locale = "ar", outcome = "ok", "outside");
+        for id in 1..4 {
+            let outer = request(id).span();
+            let again = outer.clone();
+            let _outer = outer.entered();
+            let _twice = again.enter();
+            let beside = tracing::info_span!("open", engine = "rosoom", attempts = 7u64);
+            tracing::info!(name: "worker.start", generation = 1u64, "in the request");
+            {
+                let _inner = request(id + 10).span().entered();
+                let _engine =
+                    tracing::info_span!(target: "rosoom_core::edit", "edit", engine = "rosoom")
+                        .entered();
+                tracing::warn!(name: "file.save", outcome = "cancelled", op_id = 5u128, "nested");
+                tracing::info!(name: "scene.commit", parent: &beside, outcome = "ok");
+                tracing::info!(name: "pdf.tile", parent: None::<tracing::span::Id>, outcome = "evicted");
+            }
+            // The span lives on in the one inside it.
+            let inside = tracing::info_span!(parent: &beside, "inside", locale = "en");
+            drop(beside);
+            tracing::error!(name: "present.state", parent: &inside, outcome = "rejected");
+            tracing::info!(name: "render.frame", target: "resvg::render", outcome = "ok");
+            tracing::info!(outcome = "ok", "no name");
+            tracing::info!(name: "ws.negotiate", outcome = "imported", reason = "none");
+        }
+        tracing::info!(name: "locale.change", locale = "SECRET", outcome = "ok", "after all");
+    }
+
+    #[test]
+    fn a_page_logs_the_same_lines_as_a_file() {
+        let read = |lines: Vec<String>| -> Vec<serde_json::Value> {
+            let mut out = Vec::new();
+            for line in lines {
+                let mut line: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let at = line.as_object_mut().unwrap().remove("timestamp_ms");
+                assert!(at.is_some_and(|at| at.is_u64()));
+                out.push(line);
+            }
+            out
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("both");
+        let file = subscriber(TelemetryConfig {
+            log_dir: log_dir.clone(),
+        })
+        .unwrap();
+        tracing::subscriber::with_default(file, events_of_all_kinds);
+        let entry = fs::read_dir(log_dir).unwrap().next().unwrap().unwrap();
+        let output = fs::read_to_string(entry.path()).unwrap();
+        let file = read(output.lines().map(str::to_owned).collect());
+
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let lines = told.clone();
+        let page = page::PageSubscriber::new(move |line: &str| {
+            lines.lock().unwrap().push(line.to_owned());
+        });
+        tracing::subscriber::with_default(page, events_of_all_kinds);
+        let page = read(std::mem::take(&mut *told.lock().unwrap()));
+
+        assert_eq!(page, file);
+        assert_eq!(page.len(), 2 + 3 * 6);
+        // They are not only alike, but right.
+        let id = |id: u128| Uuid::from_u128(id).to_string();
+        assert_eq!(page[2]["event"], "file.save");
+        assert_eq!(page[2]["request_id"], id(11));
+        assert_eq!(page[2]["op_id"], id(111));
+        assert!(page[2].get("engine").is_none());
+        assert_eq!(page[3]["request_id"], id(1));
+        assert_eq!(page[3]["engine"], "rosoom");
+        assert_eq!(page[3]["attempts"], 7);
+        assert!(page[4].get("request_id").is_none());
+        assert_eq!(page[5]["locale"], "en");
+        assert_eq!(page[5]["request_id"], id(1));
+        assert_eq!(page[6]["reason"], "none");
+        let last = page.last().unwrap();
+        assert!(last.get("request_id").is_none() && last.get("locale").is_none());
+    }
+
+    /// What the page and the workers send is all there without the codes of servers, and those
+    /// are not.
+    #[test]
+    fn a_page_keeps_its_own_codes_without_those_of_servers() {
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let lines = told.clone();
+        let page = page::PageSubscriber::new(move |line: &str| {
+            lines.lock().unwrap().push(line.to_owned());
+        });
+        let mut wanted: Vec<Vec<(&str, &str)>> = Vec::new();
+        macro_rules! sends {
+            ($event:literal: $($field:ident = $value:literal),+) => {
+                tracing::info!(name: $event, $($field = $value),+);
+                wanted.push(vec![("event", $event), $((stringify!($field), $value)),+]);
+            };
+        }
+        tracing::subscriber::with_default(page, || {
+            sends!("file.pick": outcome = "cancelled", picker_mode = "input", size_bucket = "le_1m");
+            sends!("file.save": outcome = "written", engine = "nosos");
+            sends!("file.save": outcome = "download_offered");
+            sends!("file.save": outcome = "redirected_to_copy");
+            sends!("session.recover": outcome = "restarted");
+            sends!("session.recover": outcome = "recovered");
+            sends!("session.recover": outcome = "quarantined");
+            sends!("locale.change": outcome = "ok", locale = "en");
+            sends!("worker.trap": outcome = "stopped", fault = "watchdog", code = "timed_out");
+            sends!("worker.replay": outcome = "diverged");
+            sends!("pack.verify": outcome = "failed", pack_id = "base", source = "cache");
+            sends!("ime.commit": outcome = "ok", op_kind = "replace", direction = "rtl");
+            sends!("ime.conflict": outcome = "failed", code = "conflict");
+            sends!("pdf.tile": outcome = "evicted");
+            sends!("pdf.open": outcome = "denied", engine = "wathaeq");
+            sends!("present.state": outcome = "rejected", present_state = "live");
+            sends!("ws.negotiate": outcome = "imported", reason = "none");
+            tracing::info!(name: "auth.callback", outcome = "rate_limited", reason = "step_up");
+            tracing::info!(name: "acl.resolve", decision = "allowed", epoch = 3u64);
+        });
+        let told: Vec<serde_json::Value> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(told.len(), wanted.len() + 2);
+        for (line, wanted) in told.iter().zip(&wanted) {
+            for (field, value) in wanted {
+                assert_eq!(line[*field], *value, "{line}");
+            }
+        }
+        for (line, event) in told[wanted.len()..]
+            .iter()
+            .zip(["auth.callback", "acl.resolve"])
+        {
+            assert_eq!(line["event"], event);
+            for field in ["outcome", "reason", "decision", "epoch"] {
+                assert!(line.get(field).is_none(), "{line}");
+            }
+        }
+    }
 }

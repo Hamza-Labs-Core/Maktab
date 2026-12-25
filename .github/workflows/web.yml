@@ -85,6 +85,18 @@ jobs:
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
           cargo install wasm-bindgen-cli --locked --version "=$VERSION"
           wasm-bindgen --target web --out-dir target/web-bindgen --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
+      - name: Leave out the classes that nothing uses, and list the size of the rest
+        run: |
+          node scripts/web/drop-unused.mjs classes target/web-bindgen
+          node scripts/web/wasm-sizes.mjs target/web-bindgen/maktab-web_bg.wasm > target/launcher-sizes.txt
+          head -n 40 target/launcher-sizes.txt
+      # Also when the launcher is over its limit later: then it is needed most.
+      - name: Upload the list of sizes
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-sizes
+          path: target/launcher-sizes.txt
+          retention-days: 7
       - name: Optimize launcher WASM with pinned wasm-opt
         run: |
           BINARYEN_TAG="version_134.a"
@@ -101,7 +113,9 @@ jobs:
           fi
           mv target/web-bindgen/maktab-web_bg.opt.wasm target/web-bindgen/maktab-web_bg.wasm
       - name: Shorten the names the launcher and its script share
-        run: node scripts/web/shorten-imports.mjs target/web-bindgen
+        run: |
+          node scripts/web/drop-unused.mjs imports target/web-bindgen
+          node scripts/web/shorten-imports.mjs target/web-bindgen
       - name: Verify each engine worker links only its own engine and rejects feature unions
         run: |
           for engine in nosos wathaeq jadawel rosoom shara2e7; do

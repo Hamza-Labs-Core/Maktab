@@ -1,6 +1,7 @@
 //! Rosoom connector port resolution, node creation, and single-page SVG export helpers (`S01-06`).
 
 use crate::scene::{hit_test_rotated_rect, rotate_point};
+use maktab_protocol::web::line::LineRoute;
 use maktab_protocol::web::scene::{
     is_near_line, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef,
     SceneOp, ScenePoint, ScenePort, SceneRect,
@@ -18,7 +19,8 @@ pub fn resolve_port_anchor(
         ScenePort::South => (b.x() + b.w() * 0.5, b.y() + b.h()),
         ScenePort::East => (b.x() + b.w(), b.y() + b.h() * 0.5),
         ScenePort::West => (b.x(), b.y() + b.h() * 0.5),
-        ScenePort::Center => (b.x() + b.w() * 0.5, b.y() + b.h() * 0.5),
+        ScenePort::Center | ScenePort::Floating => (b.x() + b.w() * 0.5, b.y() + b.h() * 0.5),
+        ScenePort::Near { at, .. } => return Ok(at),
     };
     let center = (b.x() + b.w() * 0.5, b.y() + b.h() * 0.5);
     let deg = node.angle.degrees();
@@ -73,7 +75,6 @@ pub fn build_connect_op(
     page: &DiagramPageSummary,
     from: PortRef,
     to: PortRef,
-    orthogonal: bool,
     label: String,
 ) -> Result<SceneOp, WebErrorCode> {
     if from.page != page.index || to.page != page.index {
@@ -87,7 +88,7 @@ pub fn build_connect_op(
     Ok(SceneOp::Connect {
         from,
         to,
-        orthogonal,
+        route: LineRoute::between(from, to),
         label,
     })
 }
