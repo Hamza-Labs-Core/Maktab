@@ -15,11 +15,17 @@ const out = process.argv[2];
 if (!out) throw Error("Expected an output directory");
 mkdirSync(out, { recursive: true });
 const run = (command, args) => execFileSync(command, args, { stdio: "inherit" });
+// Whoever types in a document waits for its page to be drawn at every letter. What draws
+// letters is built for speed, not for size as everything else is.
+const FAST = {
+  nosos: ["nosos-render", "nosos-text", "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser"],
+};
 const wasm = "target/wasm32-unknown-unknown/wasm-release/maktab-wasm.wasm";
 
 for (const engine of ENGINES) {
   run("cargo", ["build", "-p", "maktab-wasm", "--bin", "maktab-wasm", "--features", engine,
-    "--profile", "wasm-release", "--target", "wasm32-unknown-unknown"]);
+    "--profile", "wasm-release", "--target", "wasm32-unknown-unknown",
+    ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`])]);
   run("wasm-bindgen", ["--target", "web", "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
   const code = readFileSync(join(out, `maktab-wasm-${engine}_bg.wasm`));
   if (!WebAssembly.validate(code)) throw Error("Invalid worker WASM: " + engine);
