@@ -21,11 +21,11 @@ use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use leptos::prelude::{request_animation_frame, set_timeout};
 use maktab_protocol::web::frame::{
-    Caret, Command, FrameMeta, PdfEdit, PixelMode, Point, Viewport, MAX_COMMAND_TEXT_BYTES,
-    MAX_HEADER_BYTES,
+    CaretRequest, CaretView, Command, FrameMeta, Op, PdfEdit, PixelMode, Viewport,
+    MAX_COMMAND_TEXT_BYTES, MAX_HEADER_BYTES,
 };
 use maktab_protocol::web::pack::FaceFamily;
-use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
+use maktab_protocol::web::patch::{Patch, PatchStatus};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
     UnlockInput,
@@ -65,11 +65,11 @@ const FALLBACK_SURFACE: (u32, u32) = (640, 160);
 /// [`EngineView`] these carry document content and are never logged.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EngineEvent {
-    /// Where a pointer landed, as a logical position.
-    Selection(Selection),
-    /// A caret was placed, with its paragraph.
-    Caret(Caret),
-    CaretFailed(WebErrorCode),
+    /// Where the caret and the selection are, for the question with this number.
+    View(u32, Box<CaretView>),
+    ViewFailed(u32, WebErrorCode),
+    /// The selected text.
+    Copied(u32, String),
     /// The worker acknowledged edits. `idle` when none is left in flight or queued.
     Advanced {
         idle: bool,
@@ -102,8 +102,11 @@ pub enum PdfHostEvent {
         tiles_drawn: u64,
     },
     TileDiscarded,
-    /// The page in view cannot be shown. The canvas is empty and has its size.
-    PageFailed,
+    /// The page in view cannot be shown, or parts of it cannot (`partly`). What is missing is
+    /// empty, and the canvas has the size of the page.
+    PageFailed {
+        partly: bool,
+    },
     Exported {
         format: LocalFormat,
         bytes: Vec<u8>,
@@ -385,6 +388,14 @@ fn canvas() -> Option<HtmlCanvasElement> {
     canvas_by_id(CANVAS_ID)
 }
 
+/// The outline does not show a paragraph that is gone.
+fn forget_outline(document: &web_sys::Document, node: &web_sys::Element) {
+    let id = node.id().replacen("engine-node-", "outline-", 1);
+    if let Some(row) = document.get_element_by_id(&id) {
+        row.remove();
+    }
+}
+
 /// Give `canvas` room for `w` by `h` pixels. Another size also clears it.
 fn fit_canvas(canvas: &HtmlCanvasElement, w: u32, h: u32) {
     if canvas.width() != w {
@@ -405,7 +416,8 @@ fn begin_pdf_page(canvas: &HtmlCanvasElement, size: &mut Option<(u32, u32)>) {
 }
 
 /// Project a bounded patch as text nodes. Nothing from a worker is parsed as markup.
-fn project(patch: &Patch) {
+/// `whole` says that the patch describes the whole document: what it does not name is gone.
+fn project(patch: &Patch, whole: bool) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
@@ -426,6 +438,8 @@ fn project(patch: &Patch) {
             node.remove();
         }
     }
+    // The nodes come in the order of the document, and are read in it too.
+    let mut before: Option<web_sys::Element> = None;
     for node in &patch.upserts {
         let id = format!("engine-node-{}", node.id);
         let element = match document.get_element_by_id(&id) {
@@ -435,12 +449,37 @@ fn project(patch: &Patch) {
                     continue;
                 };
                 element.set_id(&id);
-                if mirror.append_child(&element).is_err() {
+                let next = before.as_ref().and_then(|el| el.next_sibling());
+                if mirror.insert_before(&element, next.as_ref()).is_err() {
                     continue;
                 }
                 element
             }
         };
+        if whole {
+            // What stands in between is not in the document any more, or comes later.
+            let mut next = match &before {
+                Some(before) => before.next_element_sibling(),
+                None => mirror.first_element_child(),
+            };
+            while let Some(old) = next.filter(|old| !old.is_same_node(Some(&element))) {
+                next = old.next_element_sibling();
+                if !old.id().starts_with("engine-node-") {
+                    continue;
+                }
+                if patch
+                    .upserts
+                    .iter()
+                    .any(|n| old.id() == format!("engine-node-{}", n.id))
+                {
+                    let _ = mirror.insert_before(&element, Some(&old));
+                    break;
+                }
+                forget_outline(&document, &old);
+                old.remove();
+            }
+        }
+        before = Some(element.clone());
         let _ = element.set_attribute("dir", if node.rtl { "rtl" } else { "ltr" });
         element.set_text_content(Some(&node.text));
         // Short paragraphs form the outline. Keep long body text in the accessible mirror.
@@ -483,6 +522,16 @@ fn project(patch: &Patch) {
             let _ = row.set_attribute("dir", "auto");
             row.set_text_content(Some(&node.text));
         }
+    }
+    // Neither is anything that is left after the last one.
+    while let Some(old) = before
+        .as_ref()
+        .filter(|_| whole)
+        .and_then(web_sys::Element::next_element_sibling)
+        .filter(|old| old.id().starts_with("engine-node-"))
+    {
+        forget_outline(&document, &old);
+        old.remove();
     }
 }
 
@@ -863,15 +912,26 @@ impl EngineHost {
         }
     }
 
-    /// The cell entries the worker refused, and the edits that were not sent because of
-    /// that: entries come back to be offered again, other edits are sent again.
-    pub fn take_refused_sheet_edits(&self) -> Vec<GridEdit> {
+    fn take_refused(&self) -> Vec<Op> {
         self.0
             .borrow_mut()
             .supervisor
             .as_mut()
             .map(WorkerSupervisor::take_refused)
             .unwrap_or_default()
+    }
+
+    /// The edit of a document the worker refused, then the ones that were not sent because
+    /// of that.
+    pub fn take_refused_edits(&self) -> Vec<Command> {
+        let ops = self.take_refused().into_iter();
+        ops.map(|op| op.command).collect()
+    }
+
+    /// The cell entries the worker refused, and the edits that were not sent because of
+    /// that: entries come back to be offered again, other edits are sent again.
+    pub fn take_refused_sheet_edits(&self) -> Vec<GridEdit> {
+        self.take_refused()
             .into_iter()
             .filter_map(|op| match op.command {
                 Command::Grid(edit) => Some(edit),
@@ -883,12 +943,7 @@ impl EngineHost {
     /// The slide or diagram edit the worker refused, then the ones that were not sent
     /// because of that.
     pub fn take_refused_scene_edits(&self) -> Vec<SceneOp> {
-        self.0
-            .borrow_mut()
-            .supervisor
-            .as_mut()
-            .map(WorkerSupervisor::take_refused)
-            .unwrap_or_default()
+        self.take_refused()
             .into_iter()
             .filter_map(|op| match op.command {
                 Command::SceneOp(op) => Some(op),
@@ -1503,6 +1558,13 @@ impl EngineHost {
                     .into_iter()
                     .map(Command::Text)
                     .collect(),
+                Command::Within(cell, inside) => match *inside {
+                    Command::Text(edit) => split_text_edit(edit, MAX_COMMAND_TEXT_BYTES)
+                        .into_iter()
+                        .map(|edit| Command::Within(cell, Box::new(Command::Text(edit))))
+                        .collect(),
+                    other => vec![Command::Within(cell, Box::new(other))],
+                },
                 other => vec![other],
             };
             inner
@@ -1519,15 +1581,10 @@ impl EngineHost {
         }
     }
 
-    /// Ask which logical position is under a point, in document pixels.
-    pub fn hit(&self, point: Point) {
-        let actions = self.with_supervisor(|supervisor| supervisor.hit(point));
-        self.run(actions, None);
-    }
-
-    /// Ask where a caret is. The answer arrives as an event.
-    pub fn locate(&self, point: TextPoint) {
-        let actions = self.with_supervisor(|supervisor| supervisor.locate(point));
+    /// Ask about the caret, the selection or the selected text. The answer arrives as an
+    /// event with the number `ask`.
+    pub fn caret(&self, request: CaretRequest, ask: u32) {
+        let actions = self.with_supervisor(|supervisor| supervisor.caret(request, ask));
         self.run(actions, None);
     }
 
@@ -1996,7 +2053,15 @@ impl EngineHost {
                     if matches!(patch.status, PatchStatus::Signed | PatchStatus::Restricted) {
                         self.0.borrow_mut().held = Some(patch.status);
                     }
-                    project(&patch);
+                    let whole = patch.status == PatchStatus::Complete
+                        && patch.focus.is_none()
+                        && self
+                            .0
+                            .borrow()
+                            .supervisor
+                            .as_ref()
+                            .is_some_and(|supervisor| supervisor.engine() == WebEngine::Nosos);
+                    project(&patch, whole);
                     self.emit_pdf(PdfHostEvent::Patch(patch));
                 }
                 HostAction::EditRejected(code) => {
@@ -2114,8 +2179,8 @@ impl EngineHost {
                     self.emit_pdf(PdfHostEvent::UnlockFailed(code));
                 }
                 HostAction::PdfPageFailed => {
-                    // Parts kept from before may be on the canvas: then the page is shown.
-                    let failed = {
+                    // Parts drawn now or kept from before may be on the canvas.
+                    let partly = {
                         let mut inner = self.0.borrow_mut();
                         if !inner.pdf_drawn {
                             if let Some(canvas) = canvas() {
@@ -2123,11 +2188,9 @@ impl EngineHost {
                             }
                             inner.pdf_shown = false;
                         }
-                        !inner.pdf_drawn
+                        inner.pdf_drawn
                     };
-                    if failed {
-                        self.emit_pdf(PdfHostEvent::PageFailed);
-                    }
+                    self.emit_pdf(PdfHostEvent::PageFailed { partly });
                 }
                 HostAction::PdfTileDiscarded => {
                     self.emit_pdf(PdfHostEvent::TileDiscarded);
@@ -2294,9 +2357,17 @@ impl EngineHost {
                 HostAction::SheetConflict => {
                     self.emit_sheet(SheetHostEvent::Conflict);
                 }
-                HostAction::Selection(selection) => events.push(EngineEvent::Selection(selection)),
-                HostAction::Caret(caret) => events.push(EngineEvent::Caret(caret)),
-                HostAction::CaretFailed(code) => events.push(EngineEvent::CaretFailed(code)),
+                HostAction::View { ask, view } => events.push(EngineEvent::View(ask, view)),
+                HostAction::ViewFailed { ask, code } => {
+                    events.push(EngineEvent::ViewFailed(ask, code));
+                }
+                HostAction::Copied { ask } => {
+                    consumed = true;
+                    let text = payload
+                        .and_then(|payload| payload.dyn_ref::<ArrayBuffer>())
+                        .and_then(|text| String::from_utf8(Uint8Array::new(text).to_vec()).ok());
+                    events.push(EngineEvent::Copied(ask, text.unwrap_or_default()));
+                }
             }
         }
         if let Some(payload) = payload.filter(|_| !consumed) {

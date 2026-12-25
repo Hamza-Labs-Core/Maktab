@@ -24,6 +24,7 @@ import { dir, drawn, openApp, openSheet, pasteText, serve, settled, workerMemory
 import { buildLargeXlsx } from "./fixtures/generate-large.ts";
 import { buildRoomXlsx } from "./fixtures/generate-room.ts";
 import { unzip } from "./nosos-kit.ts";
+import { holdWorker } from "./scene-kit.ts";
 import {
   buildBoldXlsx,
   buildKeyboardNavXlsx,
@@ -778,7 +779,9 @@ for (const engine of [chromium, firefox, webkit]) {
     page.on("download", (download) => downloads.push(download.suggestedFilename()));
     await enter("A1", "!", ["undo", "save"]);
     await page.locator("#sheetRefusedText").filter({ hasText: "onemore!" }).waitFor();
-    await page.waitForFunction(() => /Not saved: an entry in .?A1/.test(document.body.innerText));
+    const notSaved = page.locator("#sheetNotSavedBanner");
+    await notSaved.filter({ hasText: /Not saved, because the entry in .?A1/ }).waitFor();
+    await page.waitForFunction(() => /Undo was not carried out/.test(document.body.innerText));
     const banner = await page.locator("#sheetRefusedBanner").innerText();
     assert.match(banner, /already holds something: ?A1 · Room · onemore!/);
     await settled(page);
@@ -796,12 +799,126 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Enter");
     await page.locator('#jadawelWorkspace[data-sheet-active="B2"]').waitFor();
     assert.equal(await page.locator("#grid-cell-r0-c0").innerText(), "onemore");
+    // What happened since has not hidden that nothing was saved.
+    assert.ok(await notSaved.isVisible());
+    // A save now asks first and names the cell. Esc saves nothing.
+    const question = page.locator("#sheetLeaveOutDialog");
+    await page.locator("#btnSaveTop").click();
+    await page.locator("#sheetLeaveOutCancel:focus").waitFor();
+    assert.match(await question.innerText(), /What you typed in these cells is not in the sheet.*A1/);
+    await page.keyboard.press("Escape");
+    await question.waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    assert.deepEqual(downloads, []);
+    assert.ok(await notSaved.isVisible());
+    await page.locator("#btnSaveTop").click();
+    const [saved] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#sheetLeaveOutConfirm").click(),
+    ]);
+    assert.ok(readFileSync((await saved.path())!).length > 0);
+    await question.waitFor({ state: "detached" });
+    await notSaved.waitFor({ state: "detached" });
     // Both entries are kept, the older one first.
     await page.locator("#sheetDismissRefused").click();
     await page.locator("#sheetRefusedText").filter({ hasText: "onemore?" }).waitFor();
     assert.equal(await page.locator("#sheetRefusedCount").innerText(), "");
+
+    // The save has to wait and the user goes on in the name box: the question opens, is read
+    // out, and leaves the focus there. Enter goes to the cell and answers nothing.
+    const focus = () => page.evaluate(() => document.activeElement?.id);
+    const cancelHasFocus = page.locator("#sheetLeaveOutCancel:focus");
+    const readOut = page.locator("#sheetLeaveOutLive").filter({ hasText: /A1/ });
+    const saysHow = readOut.filter({ hasText: /Press (Ctrl|Cmd)\+S to answer/ });
+    const made = downloads.length;
+    await settled(page);
+    await page.locator("#jadawelGrid").focus();
+    let letGo = await holdWorker(page);
+    await page.keyboard.press("Control+ArrowDown");
+    await page.keyboard.press("Control+s");
+    await page.locator("#sheetNameBox").click();
+    await page.locator("#sheetNameBox").fill("C3");
+    assert.equal(await question.count(), 0, "the save waits for the move");
+    await letGo();
+    await question.waitFor();
+    await saysHow.waitFor({ state: "attached" });
+    assert.equal(await focus(), "sheetNameBox");
+    await page.keyboard.press("Enter");
+    await page.locator('#jadawelWorkspace[data-sheet-active="C3"]').waitFor();
+    await settled(page);
+    assert.ok(await question.isVisible());
+    // Saving again brings the user to the question. Once they are there it is read out again.
+    await page.keyboard.press("Control+s");
+    await cancelHasFocus.waitFor();
+    await page.locator("#sheetLeaveOutLive").evaluate((el) => { el.textContent = ""; });
+    await page.keyboard.press("Control+s");
+    await readOut.waitFor({ state: "attached" });
+    assert.equal(await saysHow.count(), 0, "they are at the question already");
+    assert.equal(await focus(), "sheetLeaveOutCancel");
+    await page.keyboard.press("Escape");
+    await question.waitFor({ state: "detached" });
+
+    // The same in the sheet itself.
+    await settled(page);
+    await page.locator("#jadawelGrid").focus();
+    letGo = await holdWorker(page);
+    await page.keyboard.press("Control+ArrowUp");
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Enter");
+    assert.equal(await question.count(), 0, "the save waits for the move");
+    await letGo();
+    await question.waitFor();
+    await saysHow.waitFor({ state: "attached" });
+    assert.equal(await focus(), "jadawelGrid");
+    await page.keyboard.press("Enter");
+    await settled(page);
+    assert.ok(await question.isVisible());
+    // Another entry is not made while the question is open: it is read out with that cell too.
+    assert.doesNotMatch((await readOut.textContent())!, /D3/);
+    await enter("D3", "!", ["name"]);
+    await saysHow.filter({ hasText: /D3/ }).waitFor({ state: "attached" });
+    await settled(page);
+    assert.equal(await focus(), "sheetNameBox");
+    await page.keyboard.press("Control+s");
+    await cancelHasFocus.waitFor();
+    await page.keyboard.press("Escape");
+    await question.waitFor({ state: "detached" });
+
+    // Enter in the command palette asks for the save: that key is not something done since.
+    await page.locator("#jadawelGrid").focus();
+    await page.keyboard.press("Control+k");
+    await page.locator("#commandInput:focus").waitFor();
+    await page.keyboard.type("Save a copy");
+    await page.locator(".cmd-item.active").filter({ hasText: "Save a copy" }).waitFor();
+    await page.keyboard.press("Enter");
+    await cancelHasFocus.waitFor();
+    await page.keyboard.press("Escape");
+    await question.waitFor({ state: "detached" });
+    assert.equal(downloads.length, made);
+
+    await page.locator("#sheetDismissRefused").click();
+    await page.locator("#sheetRefusedText").filter({ hasText: "two!" }).waitFor();
     await page.locator("#sheetDismissRefused").click();
     await page.locator("#sheetRefusedBanner").waitFor({ state: "detached" });
+
+    // Going back to the entry instead of answering: the notice says that nothing was saved,
+    // and the user is in the cell with their text.
+    await enter("A1", ".", ["name"]);
+    await page.locator("#sheetRefusedText").filter({ hasText: "onemore." }).waitFor();
+    await settled(page);
+    assert.equal(await notSaved.count(), 0);
+    await page.locator("#btnSaveTop").click();
+    await cancelHasFocus.waitFor();
+    assert.equal(await notSaved.count(), 0);
+    await page.locator("#sheetEditRefused").click();
+    await notSaved.filter({ hasText: /Not saved, because the entry in .?A1/ }).waitFor();
+    assert.equal(await question.count(), 0);
+    await page.locator("#sheetInlineEditor:focus").waitFor();
+    await settled(page);
+    assert.equal(await focus(), "sheetInlineEditor");
+    assert.equal(await page.locator("#sheetInlineEditor").inputValue(), "onemore.");
+    await page.keyboard.press("Escape");
+    assert.equal(downloads.length, made);
 
     // The browser asks before the page is left as long as such an entry waits, also when
     // nothing in the file was changed.
@@ -816,8 +933,63 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#sheetRefusedText").filter({ hasText: "205" }).waitFor();
     await settled(page);
     assert.equal(await warns(), true);
+    await page.locator("#btnSaveTop").click();
+    await cancelHasFocus.waitFor();
     await page.locator("#sheetDismissRefused").click();
     await page.waitForFunction(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    // The question ended without an answer. Saving the unchanged file makes up for it.
+    await notSaved.filter({ hasText: /in .?A2.* discarded/ }).waitFor();
+    assert.equal(await question.count(), 0);
+    await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    await notSaved.waitFor({ state: "detached" });
+    // Moves that wait for a worker that does not answer are nothing to lose. Typing is.
+    await settled(page);
+    await page.locator("#jadawelGrid").focus();
+    const release = await holdWorker(page);
+    await page.keyboard.press("Control+ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.locator("#jadawelWorkspace").getAttribute("data-sheet-settled"), "false");
+    assert.equal(await warns(), false);
+    await page.keyboard.type("7");
+    assert.equal(await warns(), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await warns(), false);
+    await release();
+    await settled(page);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Jadawel: the empty place of the notice about saved results goes when the sheet is scrolled", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    const sales = readFileSync(new URL("./fixtures/desktop/sales-en-light.xlsx", import.meta.url));
+    const place = page.locator(".sheet-values-notice");
+    const top = () => page.locator("#engineCanvas").evaluate((el) => Math.round(el.getBoundingClientRect().top));
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await openSheet(page, `sales-${width}.xlsx`, XLSX_MIME, sales);
+      await page.locator("#sheetCacheOnlyBanner").waitFor();
+      await drawn(page);
+      const before = await top();
+      await goTo(page, "A2");
+      await page.keyboard.type("7");
+      await page.keyboard.press("Enter");
+      await page.locator("#sheetCacheOnlyBanner").waitFor({ state: "hidden" });
+      await settled(page);
+      // Every formula in it can be calculated, so no other notice takes the place.
+      assert.equal(await page.locator("#sheetIncompleteBanner").isVisible(), false);
+      assert.equal(await place.count(), 1);
+      assert.equal(await top(), before, `${width}: the edit moved the sheet`);
+      const box = (await page.locator("#engineCanvas").boundingBox())!;
+      await page.mouse.move(box.x + 200, box.y + 150);
+      await page.mouse.wheel(0, 200);
+      await place.waitFor({ state: "detached" });
+      assert.ok(await top() < before, `${width}: the sheet took the place`);
+      await settled(page);
+      await closeDoc(page, true);
+    }
     assert.deepEqual(errors, []);
   });
 

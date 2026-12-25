@@ -4,9 +4,10 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    check_attachment, marks, release_tag, Attachment, Caps, Caret, Command, DocEdit, Envelope,
-    EnvelopeHead, FormatPatch, FrameMeta, MarkRun, Meta, Op, PdfEdit, PixelMode, Point, Reply,
-    Request, SceneEdit, SheetEdit, TextEdit, Typed, Viewport, Window, ENVELOPE_LEN,
+    check_attachment, marks, release_tag, Attachment, Caps, Caret, CaretAsk, CaretRequest,
+    CaretView, CellAt, Command, DocEdit, Envelope, EnvelopeHead, FormatPatch, FrameMeta, MarkRun,
+    Meta, Motion, Op, PdfEdit, PixelMode, Point, Reply, Request, SceneEdit, SheetEdit, SpanChange,
+    SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window, ENVELOPE_LEN, MAX_CARET_TEXT_BYTES,
     MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
@@ -131,8 +132,110 @@ fn caret() -> Caret {
     }
 }
 
-fn every_request() -> Vec<Request> {
+const CELL: CellAt = CellAt {
+    block: 4,
+    row: 1,
+    col: 2,
+};
+
+/// Bytes 1 of block 1 to byte 3 of block 2.
+fn stretch() -> Selection {
+    let at = |block, byte| TextPoint {
+        block,
+        byte,
+        affinity: Affinity::Downstream,
+    };
+    Selection {
+        anchor: at(1, 1),
+        focus: at(2, 3),
+    }
+}
+
+fn change(id: u8, command: Command) -> Request {
+    Request::Apply(Op {
+        id: [id; 16],
+        command,
+    })
+}
+
+fn span(change: SpanChange) -> Command {
+    Command::Span(SpanEdit {
+        from: (1, 1),
+        to: (2, 3),
+        change,
+    })
+}
+
+/// What is asked about the caret, and the edits that came with it.
+fn caret_requests() -> Vec<Request> {
+    let ask = |cell, ask| {
+        Request::Caret(CaretRequest {
+            cell,
+            band: [-1, 600],
+            ask,
+        })
+    };
     vec![
+        ask(None, CaretAsk::Show(stretch())),
+        ask(
+            None,
+            CaretAsk::Hit {
+                point: Point { x: 7, y: -2 },
+                unit: Unit::Word,
+                base: Some(stretch()),
+            },
+        ),
+        ask(
+            Some(CELL),
+            CaretAsk::Move {
+                selection: stretch(),
+                motion: Motion::PreviousCell,
+                extend: true,
+                trail: Trail {
+                    column: Some(9),
+                    left_down: Some(true),
+                },
+                page: 500,
+            },
+        ),
+        ask(None, CaretAsk::All),
+        ask(
+            None,
+            CaretAsk::Compose {
+                selection: stretch(),
+                text: "\u{639}".into(),
+                caret: 2,
+            },
+        ),
+        ask(None, CaretAsk::Copy(stretch())),
+        change(0xE1, span(SpanChange::Replace("a\n".into()))),
+        change(
+            0xE2,
+            Command::Within(
+                CELL,
+                Box::new(span(SpanChange::Format(FormatPatch {
+                    bold: Some(true),
+                    italic: None,
+                    underline: None,
+                }))),
+            ),
+        ),
+        change(0xE3, span(SpanChange::Clear)),
+        change(0xE6, span(SpanChange::More("b\n".into()))),
+        doc_op(0xE4, DocEdit::AddRow { block: 4 }),
+        ask(
+            None,
+            CaretAsk::Changed(TextPoint {
+                block: 3,
+                byte: 14,
+                affinity: Affinity::Upstream,
+            }),
+        ),
+    ]
+}
+
+fn every_request() -> Vec<Request> {
+    let mut requests = vec![
         Request::Hello {
             engine: WebEngine::Wathaeq,
             release: release_tag(WEB_RELEASE),
@@ -312,7 +415,23 @@ fn every_request() -> Vec<Request> {
         })),
         Request::Pdf(PdfRequest::PageMeta { index: 589 }),
         Request::Pdf(PdfRequest::PageMetaBySlot(PageSlotId([9; 16]))),
-    ]
+    ];
+    requests.extend(caret_requests());
+    requests
+}
+
+fn caret_view() -> CaretView {
+    CaretView {
+        cell: Some(CELL),
+        caret: caret(),
+        anchor: stretch().anchor,
+        trail: Trail {
+            column: None,
+            left_down: Some(false),
+        },
+        marks: marks::ITALIC,
+        rects: vec![[1, 2, 3, 4]],
+    }
 }
 
 fn every_reply() -> Vec<Reply> {
@@ -368,6 +487,7 @@ fn every_reply() -> Vec<Reply> {
         },
         Reply::Closed,
         Reply::Caret(caret()),
+        Reply::View(Box::new(caret_view())),
         Reply::Pdf(PdfReply::Document(PdfDocumentSummary {
             rev: 1,
             page_count: 1,
@@ -518,6 +638,7 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
         &[7, 1, 0, 0, 0, 5, 0, 0, 0, 4, 0, 0, 0],
         &[7],
         &[8],
+        &[9],
     ] {
         assert_eq!(
             Envelope::<Request>::decode(&op(1, tail)).err(),
@@ -606,6 +727,85 @@ fn paragraph_edit_and_caret_vectors_are_stable() {
     ] {
         let bytes = envelope(Reply::Caret(broken)).encode();
         assert!(bytes.is_err() || Envelope::<Reply>::decode(&bytes.unwrap()).is_err());
+    }
+}
+
+#[test]
+fn caret_question_and_span_vectors_are_stable() {
+    // Anchor and focus: block, byte and side of each.
+    const STRETCH: &[u8] = &[1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 0, 1];
+    const CELL_BYTES: &[u8] = &[4, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0];
+    const BAND: &[u8] = &[0xFF, 0xFF, 0xFF, 0xFF, 0x58, 2, 0, 0];
+    let asked = |cell: Option<&[u8]>, parts: &[&[u8]]| {
+        let mut bytes = vec![0x11, u8::from(cell.is_some())];
+        bytes.extend_from_slice(cell.unwrap_or_default());
+        bytes.extend_from_slice(BAND);
+        bytes.extend(parts.concat());
+        golden(&bytes)
+    };
+    let changed = |id: u8, parts: &[&[u8]]| {
+        let mut bytes = vec![0x05];
+        bytes.extend_from_slice(&[id; 16]);
+        bytes.extend(parts.concat());
+        golden(&bytes)
+    };
+    let from_to: &[u8] = &[1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0];
+    let expected = [
+        asked(None, &[&[1], STRETCH]),
+        asked(
+            None,
+            &[&[2, 7, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF, 1, 1], STRETCH],
+        ),
+        asked(
+            Some(CELL_BYTES),
+            &[&[3], STRETCH, &[17, 1, 1, 9, 0, 0, 0, 1, 1, 0xF4, 1, 0, 0]],
+        ),
+        asked(None, &[&[4]]),
+        asked(
+            None,
+            &[&[5], STRETCH, &[2, 0, 0, 0, 0xD8, 0xB9, 2, 0, 0, 0]],
+        ),
+        asked(None, &[&[6], STRETCH]),
+        changed(0xE1, &[&[8], from_to, &[1, 2, 0, 0, 0, b'a', b'\n']]),
+        changed(0xE2, &[&[9], CELL_BYTES, &[8], from_to, &[2, 2, 0, 0]]),
+        changed(0xE3, &[&[8], from_to, &[3]]),
+        changed(0xE6, &[&[8], from_to, &[4, 2, 0, 0, 0, b'b', b'\n']]),
+        changed(0xE4, &[&[5, 8, 4, 0, 0, 0]]),
+        asked(None, &[&[7, 3, 0, 0, 0, 14, 0, 0, 0, 0]]),
+    ];
+    for (request, bytes) in caret_requests().into_iter().zip(expected) {
+        let name = format!("{request:?}");
+        assert_eq!(envelope(request).encode().unwrap(), bytes, "{name}");
+    }
+    let sent = envelope(Reply::View(Box::new(caret_view())));
+    let bytes = sent.encode().unwrap();
+    assert_eq!(bytes[ENVELOPE_LEN], 0x0F);
+    assert_eq!(Envelope::<Reply>::decode(&bytes).unwrap(), sent);
+
+    // Refused before an engine sees them: a stretch that runs backwards, a format that
+    // changes nothing, an undo or a second cell inside a cell, a key that does not exist
+    // and a caret inside a letter.
+    let backwards: &[u8] = &[2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+    for broken in [
+        changed(1, &[&[8], backwards, &[3]]),
+        changed(1, &[&[8], from_to, &[2, 0, 0, 0]]),
+        changed(1, &[&[9], CELL_BYTES, &[5, 4]]),
+        changed(
+            1,
+            &[&[9], CELL_BYTES, &[9], CELL_BYTES, &[8], from_to, &[3]],
+        ),
+        asked(None, &[&[3], STRETCH, &[18, 0, 0, 0, 0, 0, 0, 0]]),
+        asked(
+            None,
+            &[&[5], STRETCH, &[2, 0, 0, 0, 0xD8, 0xB9, 1, 0, 0, 0]],
+        ),
+        asked(None, &[&[7]]),
+        asked(None, &[&[8]]),
+    ] {
+        assert_eq!(
+            Envelope::<Request>::decode(&broken).err(),
+            Some(WebErrorCode::BadFrame)
+        );
     }
 }
 
@@ -1507,4 +1707,21 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
         Envelope::<Request>::decode(&bad_bytes),
         Err(WebErrorCode::BadFrame)
     );
+}
+
+/// A caret in the longest paragraph there is fits in a message, and in a longer one it does
+/// not come through.
+#[test]
+fn a_caret_comes_with_a_long_paragraph() {
+    for (length, fits) in [
+        (MAX_CARET_TEXT_BYTES, true),
+        (MAX_CARET_TEXT_BYTES + 1, false),
+    ] {
+        let mut view = caret_view();
+        view.caret.text = "x".repeat(length);
+        view.caret.runs = Vec::new();
+        let reply = envelope(Reply::View(Box::new(view)));
+        let read = Envelope::<Reply>::decode(&reply.encode().unwrap());
+        assert_eq!(read.is_ok_and(|read| read == reply), fits);
+    }
 }

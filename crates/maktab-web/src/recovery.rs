@@ -5,7 +5,7 @@
 //! to IndexedDB, the public font cache or any network. Reload and process loss need a
 //! separately authorized regional store.
 
-use maktab_protocol::web::frame::{Command, Op, Typed};
+use maktab_protocol::web::frame::{Command, Op, SpanChange, Typed};
 use maktab_protocol::web::scene::{SceneOp, TypeJoin, TypedText};
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::rc::Rc;
@@ -80,19 +80,27 @@ impl Journal {
     /// count as much as they cost. The spare capacity of the entry list itself is
     /// not counted.
     pub fn cost(op: &Op) -> usize {
-        let heap = match &op.command {
+        std::mem::size_of::<Entry>() + Self::heap(&op.command)
+    }
+
+    fn heap(command: &Command) -> usize {
+        match command {
             Command::Text(edit) | Command::Type(Typed { edit, .. }) => edit.text.capacity(),
             Command::Sheet(edit) => edit.input.capacity(),
             Command::Pdf(edit) => edit.heap_bytes(),
             Command::Scene(_) => 0,
             Command::SceneOp(op) => op.heap_bytes(),
             Command::Doc(_) => 0,
+            Command::Span(edit) => match &edit.change {
+                SpanChange::Replace(text) | SpanChange::More(text) => text.capacity(),
+                _ => 0,
+            },
+            Command::Within(_, command) => std::mem::size_of::<Command>() + Self::heap(command),
             Command::Grid(edit) => match edit {
                 maktab_protocol::web::sheet::GridEdit::SetInput { raw, .. } => raw.capacity(),
                 _ => 0,
             },
-        };
-        std::mem::size_of::<Entry>() + heap
+        }
     }
 
     /// Reserve room for an operation before it is sent. An edit that could not be

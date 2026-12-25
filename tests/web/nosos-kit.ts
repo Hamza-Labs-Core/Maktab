@@ -84,6 +84,10 @@ export function documentXml(archive: Buffer): string {
   return part.toString("utf8");
 }
 
+/** The text of a main document part, without what only describes it. */
+export const textOf = (xml: string) =>
+  [...xml.matchAll(/<w:t(?: [^<>]*)?>([^<]*)<\/w:t>/g)].map(match => match[1]).join("");
+
 const escapeXml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function paragraph(text: string, rtl = false) {
@@ -296,4 +300,64 @@ export function drive(page: Page, steps: Step[]) {
 /** Set the overlay value without an event, as an input method does before `compositionend`. */
 export function setValue(page: Page, value: string) {
   return overlay(page).evaluate((el: HTMLTextAreaElement, v: string) => { el.value = v; }, value);
+}
+
+/** Where the caret is drawn, in the window. */
+export async function caretBox(page: Page) {
+  const box = await page.locator("#docCaret").boundingBox();
+  assert.ok(box, "a caret is drawn");
+  return box;
+}
+
+/** Nothing is on its way: neither an answer nor a picture. */
+export async function still(page: Page) {
+  await page.locator('#caretOverlay[aria-busy="false"]').waitFor();
+  await page.waitForFunction(async () => {
+    const panel = document.querySelector("#enginePanel")!;
+    const seen = () => panel.getAttribute("data-engine-frames") + "/" + panel.getAttribute("data-engine-rev");
+    const before = seen();
+    await new Promise(done => setTimeout(done, 250));
+    return seen() === before && document.querySelector("#caretOverlay")?.getAttribute("aria-busy") === "false";
+  });
+}
+
+/**
+ * Every message to the engine takes this many milliseconds from now on, one after the
+ * other and in order. 0 ends it.
+ */
+export function slowWorker(page: Page, delay: number) {
+  return page.evaluate(ms => {
+    const w = window as unknown as { __worker?: { delay: number } };
+    if (w.__worker) {
+      w.__worker.delay = ms;
+      return;
+    }
+    const state = { delay: ms };
+    w.__worker = state;
+    const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+    let last = Promise.resolve();
+    let waiting = 0;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      if (!state.delay && !waiting) return post.apply(this, args);
+      waiting++;
+      last = last.then(() => new Promise<void>(done => setTimeout(done, state.delay))).then(() => {
+        waiting--;
+        post.apply(this, args);
+      });
+    } as typeof Worker.prototype.postMessage;
+  }, delay);
+}
+
+/** What the page shows, as an image. */
+export const picture = (page: Page) =>
+  page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) => el.toDataURL());
+
+/** The paragraphs of the body, as assistive technology reads them. */
+export const paragraphs = (page: Page) => page.locator("#engineSemantics > p").allTextContents();
+
+export function table(rows: [string, boolean][][]): string {
+  const cells = (row: [string, boolean][]) => row.map(([text, rtl]) =>
+    `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${paragraph(text, rtl)}</w:tc>`).join("");
+  return '<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/>' +
+    `<w:gridCol w:w="4000"/></w:tblGrid>${rows.map(row => `<w:tr>${cells(row)}</w:tr>`).join("")}</w:tbl>`;
 }

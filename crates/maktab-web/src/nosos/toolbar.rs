@@ -3,20 +3,15 @@
 //! One tab stop: the arrow keys move between its buttons. A button acts on the
 //! selection of the caret overlay and hands focus back to it.
 
+use super::document::Key;
 use super::RichEditor;
 use crate::locale::LocaleStrings;
 use leptos::html::Div;
 use leptos::prelude::*;
-use maktab_protocol::web::frame::{marks, FormatPatch};
+use maktab_protocol::web::frame::marks;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, Event, EventTarget, HtmlElement, KeyboardEvent, MouseEvent};
-
-const PLAIN: FormatPatch = FormatPatch {
-    bold: Some(false),
-    italic: Some(false),
-    underline: Some(false),
-};
 
 type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 
@@ -208,7 +203,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             "richBold",
             "0",
             Some("Control+B Meta+B"),
-            Box::new(move || editor.toggle(marks::BOLD)),
+            Box::new(move || editor.tool(Key::Bold)),
         );
         let italic = mk_btn(
             &mut bag,
@@ -216,7 +211,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             "richItalic",
             "-1",
             Some("Control+I Meta+I"),
-            Box::new(move || editor.toggle(marks::ITALIC)),
+            Box::new(move || editor.tool(Key::Italic)),
         );
         let underline = mk_btn(
             &mut bag,
@@ -224,7 +219,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             "richUnderline",
             "-1",
             Some("Control+U Meta+U"),
-            Box::new(move || editor.toggle(marks::UNDERLINE)),
+            Box::new(move || editor.tool(Key::Underline)),
         );
         let clear = mk_btn(
             &mut bag,
@@ -232,7 +227,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             "richClear",
             "-1",
             None,
-            Box::new(move || editor.format(PLAIN)),
+            Box::new(move || editor.tool(Key::Clear)),
         );
         let undo = mk_btn(
             &mut bag,
@@ -240,7 +235,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             "richUndo",
             "-1",
             Some("Control+Z Meta+Z"),
-            Box::new(move || editor.undo()),
+            Box::new(move || editor.tool(Key::Undo)),
         );
         let redo = mk_btn(
             &mut bag,
@@ -248,7 +243,7 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
             "richRedo",
             "-1",
             Some("Control+Y Meta+Shift+Z"),
-            Box::new(move || editor.redo()),
+            Box::new(move || editor.tool(Key::Redo)),
         );
 
         for b in [&bold, &italic, &underline, &clear, &undo, &redo] {
@@ -268,7 +263,8 @@ pub fn RichToolbar(editor: RichEditor, strings: Memo<LocaleStrings>) -> impl Int
 
         Effect::new(move |_| {
             let s = strings.get();
-            let idle = editor.surface.get().is_none() || editor.busy.get();
+            // A key pressed while the engine is busy takes its turn.
+            let idle = editor.surface.get().is_none() || editor.composing.get();
             let p = editor.pressed.get();
             attr(&bar, "aria-label", &s.rich_toolbar_label);
             for (b, label, glyph) in [

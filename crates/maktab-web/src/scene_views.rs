@@ -5,6 +5,7 @@
 //! `web_sys` + `Effect::new` so the anonymous launcher WASM stays well under the 750 KiB
 //! budget without duplicating dozens of `tachys` button/banner monomorphizations.
 
+use crate::commands::StepKey;
 use crate::icons;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::rosoom::outline::{
@@ -14,8 +15,8 @@ use crate::rosoom::outline::{
 use crate::rosoom::tools::{build_connect_op, can_export_single_page_svg, create_node_op};
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft,
-    DRAG_THRESHOLD_PX,
+    field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, Steps,
+    TextDraft, DRAG_THRESHOLD_PX,
 };
 use crate::scene_format::{self, Format, Objects};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
@@ -24,6 +25,7 @@ use crate::shara2e7::slides::{
     move_slide_later, nudge_shape, resize_shape_by, rotate_shape_by, toggle_slide_hidden,
 };
 use crate::shara2e7::Shara2e7EditorState;
+use crate::step_keys;
 use crate::worker_host::CANVAS_ID;
 use leptos::html::Div;
 use leptos::prelude::*;
@@ -373,6 +375,8 @@ pub fn RosoomEditorView(
     /// Nobody chose what is selected, or its text was refused: then this says so.
     selection_waits: StoredValue<Box<dyn Fn() -> bool>, LocalStorage>,
     on_select: LocalCb<Option<SceneTarget>>,
+    /// Take an object to what is selected, or out of it.
+    on_toggle: LocalCb<SceneTarget>,
     on_select_page: LocalRetCb<u32, bool>,
     on_edit_text: LocalVoidCb,
     on_export: LocalCb<LocalFormat>,
@@ -475,6 +479,10 @@ pub fn RosoomEditorView(
                 let _ = banners.append_child(&b_simp);
                 let _ = banners.append_child(&b_svg);
                 let _ = sec.append_child(&banners);
+                // How many are selected is told without a look at the screen.
+                let count = mk(&d, "div", "visually-hidden", "rosoomSelectedCount");
+                attr(&count, "role", "status");
+                let _ = sec.append_child(&count);
 
                 let tb = mk(&d, "div", "pdf-toolbar", "rosoomToolbar");
                 attr(&tb, "role", "toolbar");
@@ -492,6 +500,9 @@ pub fn RosoomEditorView(
                 attr(&g1, "id", "shapeTiles");
 
                 let g2 = mk(&d, "div", "pdf-toolbar-group", "");
+                icon_btn(&d, bag, &g2, BTN_SEC, "rosoomSelectSeveral", move || {
+                    rosoom.update(|st| st.several = !st.several);
+                });
                 icon_btn(&d, bag, &g2, BTN_SEC, "rosoomConnectBtn", move || {
                     // Neither from nor to an item that a text selected by itself.
                     if selection_waits.with_value(|waits| waits()) {
@@ -571,10 +582,10 @@ pub fn RosoomEditorView(
 
                 let g3 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomUndo", move || {
-                    emit_op(SceneOp::Undo)
+                    step_keys::step(rosoom, StepKey::Undo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomRedo", move || {
-                    emit_op(SceneOp::Redo)
+                    step_keys::step(rosoom, StepKey::Redo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "rosoomExportSvg", move || {
                     emit_export(LocalFormat::Svg)
@@ -606,7 +617,7 @@ pub fn RosoomEditorView(
                 let _ = panel.append_child(&mk(&d, "h3", "panel-title", "propTitle"));
                 let _ = panel.append_child(&mk(&d, "div", "selection-info", "diagramBounds"));
                 let _ = panel.append_child(&form);
-                format.build_diagram(&d, bag, &panel);
+                format.build_diagram(&d, bag, &tb, &panel);
                 let _ = body.append_child(&panel);
                 for id in ["rosoomBringFront", "rosoomSendBack"] {
                     if let Some(wrap) = g2
@@ -750,16 +761,20 @@ pub fn RosoomEditorView(
                     ("rosoomBringFront", icons::TO_FRONT, &s.rosoom_bring_front),
                     ("rosoomSendBack", icons::TO_BACK, &s.rosoom_send_back),
                     ("rosoomDelete", icons::DELETE, &s.rosoom_delete),
-                    ("rosoomUndo", icons::UNDO, &s.pdf_undo),
-                    ("rosoomRedo", icons::REDO, &s.pdf_redo),
                     ("rosoomExportSvg", icons::PICTURE, &s.rosoom_export_svg),
                     ("rosoomEditText", icons::EDIT, &s.scene_edit_text),
+                    (
+                        "rosoomSelectSeveral",
+                        icons::SELECT_SEVERAL,
+                        &s.rosoom_select_several,
+                    ),
                     ("rosoomZoomIn", icons::ZOOM_IN, &s.rosoom_zoom_in),
                     ("rosoomZoomOut", icons::ZOOM_OUT, &s.rosoom_zoom_out),
                     ("rosoomFitPage", icons::FIT_PAGE, &s.rosoom_fit_page),
                     ("rosoomZoomLevel", "", &s.rosoom_zoom_level),
                 ],
             );
+            step_keys::dress_steps(&d, step_keys::DIAGRAM, s);
             if let Some(el) = by_id("rosoomPageTabs") {
                 attr(&el, "aria-label", &s.rosoom_pages);
             }
@@ -781,10 +796,10 @@ pub fn RosoomEditorView(
             }
         });
 
-        rosoom.with(|st| {
+        let steps = rosoom.with(|st| {
             let can_edit = st.can_edit();
             let has_node = st.can_move_selected();
-            let has_sel = can_edit && st.selected.is_some();
+            let has_sel = can_edit && st.selected.is_some() && !st.has_several();
             // An edit can make a diagram outgrow the editor. Undo leads back out.
             let outgrown = st.inspect_failed.is_some() && st.summary.is_some();
             let can_undo = outgrown || st.summary.as_ref().is_some_and(|x| x.can_undo);
@@ -830,6 +845,10 @@ pub fn RosoomEditorView(
                     _ => String::new(),
                 };
                 attr(&sec, "data-rosoom-selected", &sel_s);
+            }
+            if let Some(el) = by_id("rosoomSelectSeveral") {
+                attr(&el, "aria-pressed", &st.several.to_string());
+                set_flag(&el, "disabled", !can_edit);
             }
             if let Some(el) = by_id("rosoomPartialBanner") {
                 set_flag(&el, "hidden", !st.is_partial());
@@ -936,7 +955,16 @@ pub fn RosoomEditorView(
                 }
             }
             if let Some(el) = by_id("diagramBounds") {
-                let text = if let Some(node) = st.selected_node() {
+                let several = st.has_several().then(|| {
+                    let count = st.all_selected().len().to_string();
+                    strings.with(|s| s.rosoom_several.replace("{count}", &count))
+                });
+                if let Some(status) = by_id("rosoomSelectedCount") {
+                    set_text(&status, several.as_deref().unwrap_or_default());
+                }
+                let text = if let Some(several) = several {
+                    several
+                } else if let Some(node) = st.selected_node() {
                     let r = node.bounds;
                     format!(
                         "X  {:.0}    Y  {:.0}\nW  {:.0}    H  {:.0}",
@@ -996,7 +1024,7 @@ pub fn RosoomEditorView(
                         it.id,
                         it.is_edge,
                         it.rtl,
-                        st.selected == Some(it.target),
+                        st.is_selected(it.target),
                         it.label.clone(),
                     )
                 })
@@ -1009,7 +1037,7 @@ pub fn RosoomEditorView(
                         bag.clear();
                         ul.set_text_content(None);
                         for item in items {
-                            let is_sel = st.selected == Some(item.target);
+                            let is_sel = st.is_selected(item.target);
                             let dir = if item.rtl { "rtl" } else { "ltr" };
                             let kind = if item.is_edge { "edge" } else { "node" };
                             let text = item.label;
@@ -1024,15 +1052,18 @@ pub fn RosoomEditorView(
                             attr(&li, "data-target-id", &item.id.to_string());
                             attr(&li, "data-target-dir", dir);
                             let target = item.target;
-                            let b = mk_btn(
-                                &d,
-                                bag,
-                                "btn btn-ghost btn-xs scene-outline-btn",
-                                "",
-                                move || {
+                            let b = mk(&d, "button", "btn btn-ghost btn-xs scene-outline-btn", "");
+                            attr(&b, "type", "button");
+                            bag.on(&b, "click", move |ev| {
+                                if ev
+                                    .dyn_ref::<MouseEvent>()
+                                    .is_some_and(|ev| adds(rosoom, ev))
+                                {
+                                    on_toggle.with_value(|f| f(target));
+                                } else {
                                     on_select.with_value(|f| f(Some(target)));
-                                },
-                            );
+                                }
+                            });
                             on_f2(bag, &b, move || {
                                 on_select.with_value(|f| f(Some(target)));
                                 on_edit_text.with_value(|f| f());
@@ -1048,7 +1079,10 @@ pub fn RosoomEditorView(
                     }
                 }
             }
+            [can_undo || st.has_rejected_text(), can_redo]
         });
+        step_keys::leave_what_is_off(&d);
+        step_keys::go_on(rosoom, steps, emit_op);
     });
 
     view! { <div node_ref=host_ref></div> }
@@ -1289,10 +1323,10 @@ pub fn Shara2e7EditorView(
 
                 let g3 = mk(&d, "div", "pdf-toolbar-group", "");
                 icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Undo", move || {
-                    emit_op(SceneOp::Undo)
+                    step_keys::step(deck, StepKey::Undo, emit_op)
                 });
                 icon_btn(&d, bag, &g3, BTN_SEC, "shara2e7Redo", move || {
-                    emit_op(SceneOp::Redo)
+                    step_keys::step(deck, StepKey::Redo, emit_op)
                 });
 
                 let _ = tb.append_child(&g3);
@@ -1343,7 +1377,12 @@ pub fn Shara2e7EditorView(
                 on_typing(
                     bag,
                     &nta,
-                    move |change| deck.update(|st| change(&mut st.notes)),
+                    move |change| {
+                        deck.update(|st| {
+                            st.sent_edits().forget_steps();
+                            change(&mut st.notes);
+                        })
+                    },
                     on_commit_text,
                 );
                 bag.on(&nta, "focus", move |_| {
@@ -1454,14 +1493,13 @@ pub fn Shara2e7EditorView(
                     ),
                     ("shara2e7Rotate15", icons::ROTATE, &s.rosoom_rotate15),
                     ("shara2e7DeleteShape", icons::DELETE, &s.rosoom_delete),
-                    ("shara2e7Undo", icons::UNDO, &s.pdf_undo),
-                    ("shara2e7Redo", icons::REDO, &s.pdf_redo),
                     ("shara2e7EditText", icons::EDIT, &s.scene_edit_text),
                 ],
             );
+            step_keys::dress_steps(&d, step_keys::DECK, s);
         });
 
-        deck.with(|st| {
+        let steps = deck.with(|st| {
             let editing = st.is_editing_mode();
             if let Some(el) = by_id("slideSelection") {
                 let info = st.selected_shape_summary().map(|sh| {
@@ -1489,8 +1527,11 @@ pub fn Shara2e7EditorView(
             let has_shape = editing && st.selected_shape.is_some();
             let can_text = st.can_edit_shape_text();
             let can_notes = st.can_edit_slide_text();
-            let can_undo = st.summary.as_ref().is_some_and(|s| s.can_undo);
-            let can_redo = st.summary.as_ref().is_some_and(|s| s.can_redo);
+            // An edit can make a deck outgrow the editor. Undo leads back out.
+            let outgrown =
+                st.inspect_failed.is_some() && st.summary.as_ref().is_some_and(|s| s.editing);
+            let can_undo = outgrown || st.summary.as_ref().is_some_and(|s| s.can_undo);
+            let can_redo = !outgrown && st.summary.as_ref().is_some_and(|s| s.can_redo);
             let no_slides = st.summary.as_ref().is_none_or(|s| s.slides.is_empty());
 
             if let Some(sec) = by_id("shara2e7Editor") {
@@ -1864,7 +1905,15 @@ pub fn Shara2e7EditorView(
                     }
                 }
             }
+            [
+                outgrown || editing && (can_undo || st.has_rejected_text()),
+                editing && can_redo,
+            ]
         });
+        if !deck.with_untracked(|st| st.presenter.is_presenting()) {
+            step_keys::leave_what_is_off(&d);
+        }
+        step_keys::go_on(deck, steps, emit_op);
     });
 
     view! { <div node_ref=host_ref></div> }
@@ -2383,6 +2432,11 @@ pub fn is_in_scene_text(ev: &Event) -> bool {
         .is_some()
 }
 
+/// A press on an object takes it to what is selected in the diagram, or out of it.
+fn adds(rosoom: RwSignal<RosoomEditorState>, ev: &MouseEvent) -> bool {
+    ev.shift_key() || ev.ctrl_key() || ev.meta_key() || rosoom.with_untracked(|st| st.several)
+}
+
 /// The event happened on the frame around the selection.
 fn is_on_frame(ev: &Event) -> bool {
     ev.target()
@@ -2516,6 +2570,9 @@ impl SceneSurface {
         };
         let reach = EDGE_REACH_PX * scale;
         if self.is_rosoom.get_untracked() {
+            if adds(self.rosoom, ev) {
+                return;
+            }
             let hit = self
                 .rosoom
                 .with_untracked(|st| st.target_at(point, reach, is_on_frame(ev)));
@@ -2624,7 +2681,14 @@ impl SceneSurface {
                 return self.let_go(&save_text);
             };
             ev.prevent_default();
-            if leave(self.rosoom.with_untracked(|st| st.selected == Some(target))) {
+            if adds(self.rosoom, ev) {
+                if leave(false) {
+                    self.rosoom.update(|st| st.begin_toggle(target, point, id));
+                }
+                return;
+            }
+            let same = |st: &RosoomEditorState| st.selected == Some(target) && !st.has_several();
+            if leave(self.rosoom.with_untracked(same)) {
                 self.rosoom.update(|st| {
                     let _ = st.begin_drag(target, point, id);
                 });
@@ -2864,6 +2928,8 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
         tips: Element,
         guides_ov: Element,
         ghost_ov: Element,
+        /// The frames of the other objects that are selected.
+        also_ov: Element,
         handles: Vec<(Element, Element, Handle)>,
     }
     let host_ref = NodeRef::<Div>::new();
@@ -2973,12 +3039,15 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
                 attr(&guides_ov, "aria-hidden", "true");
                 let ghost_ov = mk(&d, "div", "scene-drag-ghost", "rosoomDragGhost");
                 attr(&ghost_ov, "aria-hidden", "true");
+                let also_ov = mk(&d, "div", "", "rosoomAlsoSelected");
+                attr(&also_ov, "aria-hidden", "true");
 
                 *els.borrow_mut() = Some(OverlayDom {
                     boxes,
                     tips,
                     guides_ov,
                     ghost_ov,
+                    also_ov,
                     handles,
                 });
             });
@@ -2989,6 +3058,7 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
             tips,
             guides_ov,
             ghost_ov,
+            also_ov,
             handles,
         }) = els.borrow().clone()
         else {
@@ -3012,25 +3082,65 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
                 let Some(node) = s.selected_node().filter(|_| s.can_edit()) else {
                     return false;
                 };
-                let rect = ghost_rect(s.gesture).unwrap_or(node.bounds);
-                let angle = ghost_angle(s.gesture).unwrap_or_else(|| node.angle.degrees());
-                let Ok(on_screen) = s.transform.rect_to_screen(rect) else {
+                // A press on another object is not a drag of this one.
+                let gesture = s.gesture.filter(|g| Some(g.target) == s.selected);
+                let rect = ghost_rect(gesture).unwrap_or(node.bounds);
+                let angle = ghost_angle(gesture).unwrap_or_else(|| node.angle.degrees());
+                if !place_on_screen(&rosoom_ov, s, rect) {
                     return false;
-                };
+                }
                 place_box(&rosoom_ov, "node", node.id, rect, angle);
                 attr(&rosoom_ov, "data-locked", &node.locked.to_string());
                 set_flag(&rosoom_ov, "data-typing", s.label.open);
-                for (prop, v) in [
-                    ("left", on_screen.x()),
-                    ("top", on_screen.y()),
-                    ("width", on_screen.w()),
-                    ("height", on_screen.h()),
-                ] {
-                    set_css(&rosoom_ov, prop, &format!("{v:.1}px"));
-                }
+                set_flag(&rosoom_ov, "data-several", s.has_several());
                 true
             });
         sync_attached(&host_el, &rosoom_ov, shown);
+        also_ov.set_text_content(None);
+        if is_rosoom {
+            surface.rosoom.with(|s| {
+                let page = s.active_page_summary().filter(|_| s.has_several());
+                // A connector has no frame of its own, so all of them get one here.
+                for edge in page.into_iter().flat_map(|page| &page.edges) {
+                    let target = SceneTarget::Edge {
+                        page: page.map_or(0, |page| page.index),
+                        edge: edge.id,
+                    };
+                    let Some(around) = s
+                        .is_selected(target)
+                        .then(|| bounds_of(&edge.points, 6.0 / s.transform.zoom))
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    let frame = mk(&d, "div", "scene-also-frame", "");
+                    if place_on_screen(&frame, s, around) {
+                        attr(&frame, "data-edge-id", &edge.id.to_string());
+                        let _ = also_ov.append_child(&frame);
+                    }
+                }
+                for node in page.into_iter().flat_map(|page| &page.nodes) {
+                    let Some(SceneTarget::Node { page, .. } | SceneTarget::Edge { page, .. }) =
+                        s.selected
+                    else {
+                        return;
+                    };
+                    let target = SceneTarget::Node {
+                        page,
+                        node: node.id,
+                    };
+                    if s.selected == Some(target) || !s.is_selected(target) {
+                        continue;
+                    }
+                    let frame = mk(&d, "div", "scene-also-frame", "");
+                    if place_on_screen(&frame, s, node.bounds) {
+                        place_box(&frame, "node", node.id, node.bounds, node.angle.degrees());
+                        let _ = also_ov.append_child(&frame);
+                    }
+                }
+            });
+        }
+        sync_attached(&host_el, &also_ov, also_ov.child_element_count() > 0);
 
         // 2. Shara2e7 selection box
         let shown = is_shara
@@ -3207,6 +3317,10 @@ impl SceneSurface {
             area,
             move |change| {
                 if self.holds_selected() {
+                    self.rosoom
+                        .update_untracked(|st| st.sent_edits().forget_steps());
+                    self.deck
+                        .update_untracked(|st| st.sent_edits().forget_steps());
                     self.change_text(change);
                 }
             },
@@ -3402,6 +3516,34 @@ fn ghost_rect(gesture: Option<Gesture>) -> Option<SceneRect> {
 
 fn ghost_angle(gesture: Option<Gesture>) -> Option<f32> {
     gesture?.ghost_angle_deg()
+}
+
+/// The box around `points`, with `room` on each side.
+fn bounds_of(points: &[ScenePoint], room: f32) -> Option<SceneRect> {
+    let first = points.first()?;
+    let (mut left, mut top, mut right, mut bottom) = (first.x(), first.y(), first.x(), first.y());
+    for point in points {
+        (left, right) = (left.min(point.x()), right.max(point.x()));
+        (top, bottom) = (top.min(point.y()), bottom.max(point.y()));
+    }
+    let (w, h) = (right - left + 2.0 * room, bottom - top + 2.0 * room);
+    SceneRect::new(left - room, top - room, w, h).ok()
+}
+
+/// Put `frame` where `rect` of the diagram is on the screen. False when it is nowhere.
+fn place_on_screen(frame: &Element, st: &RosoomEditorState, rect: SceneRect) -> bool {
+    let Ok(on_screen) = st.transform.rect_to_screen(rect) else {
+        return false;
+    };
+    for (prop, v) in [
+        ("left", on_screen.x()),
+        ("top", on_screen.y()),
+        ("width", on_screen.w()),
+        ("height", on_screen.h()),
+    ] {
+        set_css(frame, prop, &format!("{v:.1}px"));
+    }
+    true
 }
 
 /// Geometry of the selection in page units, and its turn. The box turns with the shape,

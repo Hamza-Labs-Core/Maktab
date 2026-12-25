@@ -32,7 +32,7 @@ import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, thePictureKeepsItsSize, typeOver, waitNum, wholePage,
+  textStaysInSight, theKeysUndoAndRedo, thePictureKeepsItsSize, pressStep, watchStepKeys, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 import { unzip, zip } from "./nosos-kit.ts";
 
@@ -826,6 +826,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const browser = await engine.launch();
     t.after(() => browser.close());
     const { page } = await openApp(browser, origin);
+    await watchStepKeys(page);
     for (const truncated of [false, true]) {
       const mimeType = "application/vnd.oasis.opendocument.presentation";
       const depth = truncated ? 14 : 0;
@@ -834,6 +835,9 @@ for (const engine of [chromium, firefox, webkit]) {
         ["content.xml", Buffer.from(xml)]]);
       await page.locator("#fileInput").setInputFiles({ name: "view.odp", mimeType, buffer });
       await page.locator(`#shara2e7Editor[data-deck-slides="1"][data-deck-truncated="${truncated}"]`).waitFor();
+      // The keys of Undo and Redo stay with the browser.
+      await page.locator("#pdfViewport").focus();
+      for (const keys of ["Control+z", "Control+y"]) await pressStep(page, keys, false);
       const save = page.locator("#btnSaveTop");
       assert.ok(await save.isEnabled());
       const [file] = await Promise.all([page.waitForEvent("download"), save.click()]);
@@ -1990,6 +1994,24 @@ for (const engine of [chromium, firefox, webkit]) {
   const deckRev = (page: Page) => num(page, "#shara2e7Editor", "data-deck-rev");
   const isRev = (page: Page, rev: number) => page.waitForFunction(
     rev => Number(document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev")) === rev, rev);
+
+  test(name + " Ctrl+Z and Ctrl+Y undo and redo in a deck from every place but a field that is typed in or a show, in both languages", async t => {
+    const { page, context, errors } = await openNotes(t, boldPptx);
+    await theKeysUndoAndRedo(page, {
+      undo: "shara2e7Undo", redo: "shara2e7Redo", area: "pageAreaSlide", remove: "#shara2e7DeleteShape",
+      rev: () => deckRev(page), isRev: rev => isRev(page, rev),
+      places: [SCENE.list, "#shara2e7SlideList .slide-select-btn", "#shara2e7AddShape", "#shapeFill", "#shapeSize", "#shapeFont"],
+      size: "#shapeSize", typed: ["#shara2e7NotesInput"],
+    });
+    // In a show the keys are for the show.
+    const shown = context.waitForEvent("page");
+    await page.locator("#shara2e7PresentBtn").click();
+    await (await shown).waitForLoadState("domcontentloaded");
+    await page.locator('#presenterConsole[data-present-state="live"]').waitFor();
+    await page.locator("#presenterConsole").focus();
+    await pressStep(page, "Control+z", false);
+    assert.deepEqual(errors, []);
+  });
 
   test(name + " text in two sizes, a picture, a gradient and a pattern are named and changed without harm, in both languages", async t => {
     const { page, errors } = await openNotes(t, fillsPptx);

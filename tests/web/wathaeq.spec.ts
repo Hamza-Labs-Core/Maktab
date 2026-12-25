@@ -10,7 +10,7 @@
 
 import { memoryProbe, workerMemory } from "./jadawel-kit.ts";
 import { checkSave } from "./save-matrix.ts";
-import { holdWorker } from "./scene-kit.ts";
+import { holdWorker, pressStep, stepButtonsNameTheirKeys, watchStepKeys } from "./scene-kit.ts";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { once } from "node:events";
@@ -643,7 +643,11 @@ for (const engine of [chromium, firefox, webkit]) {
           if (bytes[34] === 13 && bytes[35] === 4 && bytes.at(-1) === 0) {
             const slot = bytes.subarray(36, 52);
             first ??= slot.join();
-            if (slot.join() !== first) {
+            // Later only one part of the page is refused, each time it is asked for.
+            const kept = window as any;
+            const part = bytes.subarray(52).join();
+            if (kept.onePart && slot.join() !== first) kept.part ??= part;
+            if (slot.join() !== first && (!kept.onePart || kept.part === part)) {
               slot.fill(255);
               (window as any).refused = ((window as any).refused ?? 0) + 1;
             }
@@ -677,6 +681,23 @@ for (const engine of [chromium, firefox, webkit]) {
     await banner.waitFor({ state: "detached" });
     const [r, , , a] = await red();
     assert.ok(r! > 200 && a! > 200, "page 1 is back");
+
+    // A page of which one part cannot be shown says that, and shows the rest.
+    await page.evaluate(() => { (window as any).onePart = true; });
+    await page.locator("#pdfNextPage").click();
+    await page.locator('#wathaeqViewer[data-pdf-page="2"]').waitFor();
+    await banner.waitFor();
+    assert.match(await banner.innerText(), /تعذّر عرض أجزاء من هذه الصفحة/);
+    await setLang(page, "en");
+    assert.match(await banner.innerText(), /Parts of this page can't be shown here/);
+    const covered = await page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+      let pixels = 0;
+      for (let p = 3; p < data.length; p += 4) pixels += data[p]! > 0 ? 1 : 0;
+      return pixels / (canvas.width * canvas.height);
+    });
+    assert.ok(covered > 0.05 && covered < 0.95, `${covered} of the page is there`);
     assert.deepEqual(errors, []);
   });
 
@@ -1089,6 +1110,89 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assertPdfTelemetryRedacted(log);
+  });
+
+  test(name + " Ctrl+Z and Ctrl+Y undo and redo in a PDF from every place but a field that is typed in, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await openPdf(page, "color-pages.pdf", colorPagesPdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="6"]:not([data-pdf-tiles="0"])').waitFor();
+    await watchStepKeys(page);
+    await stepButtonsNameTheirKeys(page, "pdfUndo", "pdfRedo", "pageAreaPdf");
+    const turned = (deg: number) => page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="0"][data-rotation="${deg}"]`).waitFor();
+    await turned(0);
+    const row = page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"]');
+    await row.locator("summary").click();
+    await row.locator(".pdf-rotate-cw").click();
+    await turned(90);
+    // Right after the turn, wherever that left the focus.
+    await pressStep(page, "Control+z");
+    await turned(0);
+    // The last step is taken back with the button, which turns itself off. The keys work on.
+    await pressStep(page, "Control+y");
+    await turned(90);
+    await page.locator("#pdfUndo:enabled").focus();
+    await page.keyboard.press("Enter");
+    await turned(0);
+    await page.locator("#pdfViewport:focus").waitFor();
+    await pressStep(page, "Control+Shift+z");
+    await turned(90);
+    for (const place of ["#pdfViewport", "#pdfOrganizer", "#pdfZoomIn"]) {
+      for (const [undo, redo] of [["Control+z", "Control+y"], ["Meta+z", "Meta+Shift+z"], ["ئ", "غ"]] as const) {
+        await page.locator(place).focus();
+        await pressStep(page, undo);
+        await turned(0);
+        await pressStep(page, redo);
+        await turned(90);
+      }
+    }
+    // Cmd+Y is the browser's own on a Mac, also in the list of pages.
+    await page.locator("#pdfOrganizer").focus();
+    await pressStep(page, "Control+z");
+    await turned(0);
+    await pressStep(page, "Meta+y", false);
+    await page.waitForTimeout(300);
+    await turned(0);
+    await pressStep(page, "Control+y");
+    await turned(90);
+    // Save is off while an edit is on its way. It is not the editor's, so the page does not
+    // take the focus from it.
+    await page.locator("#btnSaveTop:enabled").focus();
+    await pressStep(page, "Control+z");
+    await turned(0);
+    await page.locator("#btnSaveTop:enabled").waitFor();
+    assert.notEqual(await page.evaluate(() => document.activeElement?.id), "pdfViewport");
+    await page.locator("#pdfZoomIn").focus();
+    await pressStep(page, "Control+y");
+    await turned(90);
+    // Quick presses all count, by the keys and with the button.
+    for (const deg of [180, 270]) {
+      await row.locator("summary").click();
+      await row.locator(".pdf-rotate-cw").click();
+      await turned(deg);
+    }
+    let release = await holdWorker(page);
+    for (let i = 0; i < 3; i++) await pressStep(page, "Control+z");
+    await release();
+    await turned(0);
+    release = await holdWorker(page);
+    for (let i = 0; i < 3; i++) await pressStep(page, "Control+y");
+    await release();
+    await turned(270);
+    release = await holdWorker(page);
+    for (let i = 0; i < 2; i++) await page.locator("#pdfUndo").click();
+    await release();
+    await turned(90);
+    for (const field of ["#pdfSearchInput", "#pdfPageInput"]) {
+      await page.locator(field).focus();
+      await page.keyboard.type("1");
+      await pressStep(page, "Control+z", false);
+      await page.waitForTimeout(300);
+      await turned(90);
+    }
+    assert.deepEqual(errors, []);
   });
 
   test(name + " Wathaeq page 5 zoom/rotate canvas pixels, real tile cache hits, and 600-page organizer/jump", async t => {

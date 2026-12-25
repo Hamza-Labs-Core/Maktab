@@ -4,10 +4,10 @@
 //! textbox: the plain surface for text files, the caret overlay for a document the
 //! engine edits. Never both. Everything here is a pure function of state.
 
-use super::document::{Notice, Surface};
+use super::document::Notice;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::overlay::is_rtl_text;
-use maktab_protocol::web::frame::marks;
+use maktab_protocol::web::frame::{marks, CellAt};
 use maktab_protocol::web::patch::PatchStatus;
 use maktab_protocol::web::WebErrorCode;
 
@@ -69,56 +69,41 @@ pub const fn textbox_id(rich: bool) -> &'static str {
 }
 
 pub const OVERLAY_ID: &str = "caretOverlay";
+/// The caret that is seen, and the outline of the selection.
+pub const CARET_ID: &str = "docCaret";
+pub const SELECTION_ID: &str = "docSelection";
 
-/// Border of the canvas the overlay sits on, in CSS pixels.
-const CANVAS_BORDER: i32 = 1;
-/// The overlay is never narrower than this, so an empty paragraph can be typed in.
-const MIN_WIDTH: i32 = 160;
-const MIN_FONT: i32 = 9;
-const MAX_FONT: i32 = 96;
-
-/// Font size that fits a line of this height.
-pub fn font_px(line_height: i32) -> i32 {
-    (line_height.saturating_mul(10) / 13).clamp(MIN_FONT, MAX_FONT)
+/// Style of what is at the caret, for the shell to set piece by piece: the input element,
+/// so that the window of an input method opens there, and the caret itself. `height` is
+/// that of the view. The input element stays inside it: a browser scrolls to one that is
+/// not.
+pub fn overlay_style(caret: [i32; 4], scroll: i32, height: Option<i32>) -> String {
+    let [left, top, _, line] = caret;
+    let line = line.max(1);
+    let mut top = top.saturating_sub(scroll);
+    if let Some(height) = height {
+        top = top.clamp(0, height.saturating_sub(line).max(0));
+    }
+    format!("left:{}px;top:{}px;height:{}px", left, top, line,)
 }
 
-/// Every property [`overlay_style`] may set. The page's content policy refuses style
-/// attributes, so the shell applies them one by one and clears the rest.
-pub const OVERLAY_PROPERTIES: [&str; 8] = [
-    "left",
-    "top",
-    "width",
-    "height",
-    "min-height",
-    "font-size",
-    "line-height",
-    "opacity",
-];
+/// The outline of what is selected, as an SVG path.
+pub fn selection_path(rects: &[[i32; 4]]) -> String {
+    use std::fmt::Write;
+    let mut path = String::new();
+    for [left, top, width, height] in rects {
+        let _ = write!(path, "M{left} {top}h{width}v{height}h-{width}z");
+    }
+    path
+}
 
-/// Inline style placing the overlay on its paragraph. Without a paragraph the overlay
-/// stays focusable and takes no room.
-pub fn overlay_style(surface: Option<&Surface>, scroll: i32) -> String {
-    let Some(surface) = surface else {
-        return "left:0;top:0;width:1px;height:1px;opacity:0".to_owned();
-    };
-    let [left, top, width, height] = surface.bounds;
-    let line = surface.caret[3].max(1);
-    let width = width.max(MIN_WIDTH);
-    // A right-to-left paragraph keeps its right edge when it is widened.
-    let left = if surface.rtl {
-        left.saturating_add(surface.bounds[2]).saturating_sub(width)
-    } else {
-        left
-    };
-    format!(
-        "left:{}px;top:{}px;width:{}px;height:{}px;font-size:{}px;line-height:{}px",
-        left.saturating_add(CANVAS_BORDER),
-        top.saturating_sub(scroll).saturating_add(CANVAS_BORDER),
-        width,
-        height.max(line),
-        font_px(line),
-        line,
-    )
+/// The part of the document a selection is drawn in: the view and as much around it.
+pub fn band(scroll: i32, height: i32) -> [i32; 2] {
+    let around = height.max(400);
+    [
+        scroll.saturating_sub(around),
+        scroll.saturating_add(height).saturating_add(around),
+    ]
 }
 
 /// Language tag for the paragraph, when its script decides it.
@@ -144,6 +129,15 @@ pub fn paragraph_label(template: &str, locale: Locale, block: u32, blocks: u32) 
             "{total}",
             &format_localized_count(locale, blocks.max(number) as usize),
         )
+}
+
+/// Accessible name of the overlay in a cell of a table. `template` has `{row}` and
+/// `{col}` too.
+pub fn cell_label(template: &str, locale: Locale, cell: CellAt, block: u32, blocks: u32) -> String {
+    let number = |at: u32| format_localized_count(locale, at.saturating_add(1) as usize);
+    paragraph_label(template, locale, block, blocks)
+        .replace("{row}", &number(cell.row))
+        .replace("{col}", &number(cell.col))
 }
 
 /// Scroll position that brings the caret into a view of `height` pixels, if it is not
@@ -185,6 +179,12 @@ pub fn notice_text(notice: Notice, strings: &LocaleStrings, locale: Locale) -> O
             &format_localized_count(locale, usize::from(level) + 1),
         ),
         Notice::List(None) => strings.rich_list_left.clone(),
-        Notice::Conflict | Notice::TooLong | Notice::Rejected => return None,
+        Notice::Conflict
+        | Notice::TooLong
+        | Notice::Rejected
+        | Notice::OverTable
+        | Notice::Untaken
+        | Notice::Uncopied
+        | Notice::Waiting => return None,
     })
 }
