@@ -982,7 +982,9 @@ for (const engine of [chromium, firefox, webkit]) {
       const saved = done - typed;
       // The text is there for screen readers. Wait for the picture of it too.
       await still(page);
-      const shown = await page.evaluate(() => (window as unknown as { drawn: { at: number } }).drawn.at) - typed;
+      const last = await page.evaluate(() => (window as unknown as { drawn: { at: number } }).drawn.at);
+      assert.notEqual(last, 0, "a picture came since the first letter");
+      const shown = last - typed;
       console.log(`burst ${name} ${lang}: on the page ${shown} ms and saved ${saved} ms after the last letter`);
       assert.equal(await file.failure(), null);
       assert.ok(textOf(documentXml(readFileSync(await file.path()))).includes(burst), "every letter, in order");

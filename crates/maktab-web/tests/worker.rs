@@ -17,7 +17,7 @@ use maktab_protocol::web::frame::Op;
 use maktab_protocol::web::scene::{
     text_sum, SceneOp, SceneRequest, SceneTarget, TextPlace, TypeJoin, TypedText,
 };
-use maktab_web::supervisor::EDIT_WATCHDOG_MS_PER_KB;
+use maktab_web::supervisor::{EDIT_WATCHDOG_MS_PER_KB, MAX_UNDRAWN_EDITS};
 use shared::*;
 
 #[test]
@@ -2616,10 +2616,37 @@ fn a_page_is_not_drawn_for_every_letter_that_waits() {
     for _ in 0..40 {
         rig.edit(insert(0, "x"));
     }
-    rig.release();
+    // One message after the other, as a browser hands them over. `release` answers each before
+    // the ones that were sent ahead of the answer: the edits would overtake the question for a
+    // page, and the worker refuses a question older than the last one.
+    let mut shown = vec![rig.sup.rev()];
+    while let Some(action) = rig.held.pop_front() {
+        let HostAction::Post {
+            generation,
+            header,
+            attachment,
+        } = action
+        else {
+            panic!("only posts are held");
+        };
+        let before = rig.drawn.len();
+        rig.deliver(generation, &header, attachment.as_deref());
+        if rig.drawn.len() > before {
+            shown.push(rig.sup.rev());
+        }
+    }
     assert_eq!(rig.sup.rev(), 41);
     let count = rig.paints - paints;
     assert!((2..=8).contains(&count), "{count} pages for 40 letters");
+    // Every page that was asked for is shown, the first ones while letters still wait.
     assert_eq!(rig.drawn.len() - drawn, count);
+    assert_eq!(rig.discarded, 0);
+    assert!(shown[1] < 41 && shown.last() == Some(&41), "{shown:?}");
+    // The question itself is answered behind the edit that was sent before it.
+    let most = MAX_UNDRAWN_EDITS + 2;
+    assert!(
+        shown.windows(2).all(|pair| pair[1] - pair[0] <= most),
+        "{shown:?}"
+    );
     assert!(!rig.sup.is_painting() && rig.sup.is_settled());
 }
