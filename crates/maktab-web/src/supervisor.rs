@@ -452,8 +452,9 @@ pub struct WorkerSupervisor {
     sorter: VecDeque<u64>,
     /// Pictures of slides that did not come, to be asked for once the worker has room.
     late: VecDeque<SlideRender>,
-    /// The slide last asked for in full size. An older one is not wanted any more.
-    shown_slide: Option<u64>,
+    /// The slide last asked for in full size, and its longer side in pixels. It is what
+    /// the canvas shows, and the only picture that is drawn there.
+    shown_slide: Option<(u64, u32)>,
     in_flight: Option<InFlight>,
     /// Edits the worker refused, and the ones queued behind them, which were not sent.
     refused: Vec<Op>,
@@ -715,6 +716,7 @@ impl WorkerSupervisor {
         self.queued.clear();
         self.redescribe = false;
         self.drafts.clear();
+        self.shown_slide = None;
         // The first page drawn of a new document clears what an old one left.
         self.text_left = Some(None);
         self.meta = None;
@@ -1123,6 +1125,7 @@ impl WorkerSupervisor {
         self.drafts.clear();
         self.meta = None;
         self.viewport = None;
+        self.shown_slide = None;
         self.recovering = false;
         self.status = EngineStatus::Starting;
         out
@@ -1316,6 +1319,11 @@ impl WorkerSupervisor {
         self.is_idle() && self.drafts.is_empty()
     }
 
+    /// The viewport last measured, which is the size of a canvas drawn with `Draw`.
+    pub fn viewport(&self) -> Option<Viewport> {
+        self.viewport
+    }
+
     /// The visible viewport changed. Requests for older views are collapsed.
     /// Wathaeq renders strictly via bounded `PdfRequest::RenderTile` and ignores full-view paint.
     pub fn set_viewport(&mut self, viewport: Viewport) -> Vec<HostAction> {
@@ -1325,8 +1333,11 @@ impl WorkerSupervisor {
         }
         if self.viewport != Some(viewport) {
             self.viewport = Some(viewport);
-            self.view = self.view.wrapping_add(1);
-            self.schedule_paint(&mut out);
+            // A slide has its own size, and the page scales it to the room there is.
+            if self.shown_slide.is_none() {
+                self.view = self.view.wrapping_add(1);
+                self.schedule_paint(&mut out);
+            }
         }
         out
     }
@@ -1398,13 +1409,22 @@ impl WorkerSupervisor {
         if self.stage != Stage::Ready || !self.visible || self.engine == WebEngine::Wathaeq {
             return;
         }
-        let Some(viewport) = self.viewport else {
-            return;
-        };
         if self.painting {
             self.paint_dirty = true;
             return;
         }
+        if let Some((slide, long_edge)) = self.shown_slide {
+            let render = SlideRender {
+                slide,
+                long_edge,
+                thumbnail: false,
+                again: false,
+            };
+            return self.render_slide(out, render);
+        }
+        let Some(viewport) = self.viewport else {
+            return;
+        };
         self.paint_dirty = false;
         let cap = self.caps.map_or(MAX_SURFACE_PX, |caps| {
             caps.max_surface_px.min(MAX_SURFACE_PX)
@@ -1904,6 +1924,7 @@ impl WorkerSupervisor {
         let mut out = Vec::new();
         if self.scene_text != target {
             self.scene_text = target;
+            self.view = self.view.wrapping_add(1);
             let last = self.queued.back();
             let last = last.or(self.in_flight.as_ref().map(|edit| &edit.op));
             self.text_left = Some(last.map(|op| op.id));
@@ -1977,14 +1998,22 @@ impl WorkerSupervisor {
             thumbnail,
             again: false,
         };
-        if !thumbnail {
-            self.shown_slide = Some(slide);
+        if !thumbnail && self.engine == WebEngine::Shara2e7 {
+            let shown = Some((slide, long_edge));
+            if self.shown_slide != shown {
+                self.shown_slide = shown;
+                self.view = self.view.wrapping_add(1);
+            } else if self.painting {
+                // The same picture is on its way. If it turns out to be outdated, it is
+                // asked for again.
+                return out;
+            }
+            self.schedule_paint(&mut out);
+            return out;
         }
         // A small picture for the list does not stand in for a larger one.
-        self.late.retain(|old| {
-            old.thumbnail != thumbnail
-                || (thumbnail && (old.slide != slide || old.long_edge > long_edge))
-        });
+        self.late
+            .retain(|old| !old.thumbnail || old.slide != slide || old.long_edge > long_edge);
         if self.stage == Stage::Ready && self.engine == WebEngine::Shara2e7 {
             if self.visible {
                 self.render_slide(&mut out, render);
@@ -1996,7 +2025,7 @@ impl WorkerSupervisor {
     }
 
     fn render_slide(&mut self, out: &mut Vec<HostAction>, render: SlideRender) {
-        let _ = self.send(
+        let sent = self.send(
             out,
             Request::Scene(SceneRequest::RenderSlide {
                 slide: render.slide,
@@ -2006,6 +2035,11 @@ impl WorkerSupervisor {
             None,
             Some((Pending::SceneRenderSlide(render), EDIT_WATCHDOG_MS)),
         );
+        if !render.thumbnail {
+            self.painting = sent.is_ok();
+            self.paint_dirty = false;
+            self.late.retain(|old| old.thumbnail);
+        }
     }
 
     /// The picture did not come, but it is still wanted: ask for it when nothing else is
@@ -2019,7 +2053,7 @@ impl WorkerSupervisor {
             .pending
             .values()
             .any(|p| matches!(p, Pending::SceneRenderSlide(other) if same(other)));
-        let wanted = render.thumbnail || self.shown_slide == Some(render.slide);
+        let wanted = render.thumbnail || self.shown_slide == Some((render.slide, render.long_edge));
         if wanted && !asked && !self.late.iter().any(same) {
             self.late.push_back(SlideRender {
                 again: true,
@@ -2086,7 +2120,12 @@ impl WorkerSupervisor {
                     }
                     Stage::Installing => self.open_document(&mut out),
                     // A late optional pack makes older geometry obsolete.
-                    Stage::Ready => self.schedule_paint(&mut out),
+                    Stage::Ready => {
+                        if self.shown_slide.is_some() {
+                            self.view = self.view.wrapping_add(1);
+                        }
+                        self.schedule_paint(&mut out);
+                    }
                     _ => {}
                 }
             }
@@ -2378,11 +2417,15 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneBoldFace(family));
             }
             (Pending::SceneRenderSlide(render), Reply::Frame(frame)) => {
+                self.painting &= render.thumbnail;
                 if self.ledger.admit(&frame).is_err() {
                     out.push(HostAction::Discard);
                     self.fail(&mut out, Fault::Transfer);
                 } else {
-                    let current = envelope.rev == self.rev;
+                    // The view is another one once a different slide or size is shown, or
+                    // the caret went into another text.
+                    let current = envelope.rev == self.rev
+                        && (render.thumbnail || envelope.view == self.view);
                     if current {
                         out.push(HostAction::DrawSlideFrame {
                             slide: render.slide,
@@ -2391,20 +2434,34 @@ impl WorkerSupervisor {
                         });
                     } else {
                         out.push(HostAction::Discard);
-                        self.render_later(render);
+                        if render.thumbnail {
+                            self.render_later(render);
+                        }
                     }
                     if self.ledger.settle(frame.lease, current) {
                         let _ = self.send(&mut out, Request::Release(frame.lease), None, None);
                     }
+                    if !render.thumbnail {
+                        if current {
+                            self.paint_dirty = false;
+                            self.text_is_drawn(&mut out);
+                        } else {
+                            self.schedule_paint(&mut out);
+                        }
+                    }
                 }
             }
-            (Pending::SceneRenderSlide(_), Reply::NeedPack(id)) => {
+            (Pending::SceneRenderSlide(render), Reply::NeedPack(id)) => {
+                self.painting &= render.thumbnail;
                 self.want_pack(&mut out, id);
             }
             // The worker keeps two pictures at most, until they are given back. One more
             // is refused. When nothing else is on its way, a refusal is for good.
             (Pending::SceneRenderSlide(render), Reply::Failed { retryable, .. }) => {
-                if retryable && !render.again {
+                self.painting &= render.thumbnail;
+                if !render.thumbnail && std::mem::take(&mut self.paint_dirty) {
+                    self.schedule_paint(&mut out);
+                } else if retryable && !render.again {
                     self.render_later(render);
                 }
             }
@@ -2528,8 +2585,15 @@ impl WorkerSupervisor {
             self.schedule_paint(out);
         } else if !self.tiles.is_empty() {
             self.next_tile(out);
-        } else if self.text_left.is_some_and(|last| !self.is_waiting(last)) {
-            // A page asked for before the caret left was not current any more.
+        } else {
+            self.text_is_drawn(out);
+        }
+    }
+
+    /// The page as it is now is drawn. A page asked for before the caret left a text was
+    /// not current any more.
+    fn text_is_drawn(&mut self, out: &mut Vec<HostAction>) {
+        if self.text_left.is_some_and(|last| !self.is_waiting(last)) {
             self.text_left = None;
             out.push(HostAction::SceneTextDrawn);
         }

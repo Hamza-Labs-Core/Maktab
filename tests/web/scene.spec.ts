@@ -29,7 +29,7 @@ import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
   boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
+  textStaysInSight, thePictureKeepsItsSize, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -838,6 +838,16 @@ for (const engine of [chromium, firefox, webkit]) {
       });
       assert.equal(on, "rosoomPort" + port);
     }
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the diagram keeps its size and place after typing: Escape, Save, a click, another window, zoom", async t => {
+    const { page, errors } = await openPorts(t);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const sized = () => page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) =>
+      [el.clientWidth, el.clientHeight].map(css => Math.round(css * devicePixelRatio)));
+    await thePictureKeepsItsSize(page, SCENE, [0.5, 0.9], sized,
+      () => page.locator("#rosoomZoomLevel").selectOption("50"));
     assert.deepEqual(errors, []);
   });
 

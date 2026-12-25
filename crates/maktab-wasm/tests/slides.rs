@@ -1932,6 +1932,71 @@ fn a_picture_of_a_slide_that_was_refused_or_not_sent_comes_later() {
     assert!(shell.pictures.is_empty());
 }
 
+/// The canvas has the size of the slide's picture. A picture in the size of the window would
+/// be drawn into a part of it, so there is none, and each change is drawn once.
+#[test]
+fn a_shown_slide_is_drawn_once_a_change_and_only_in_its_own_size() {
+    let mut shell = shell_with("fitted.pptx");
+    let detail = shell.editor.active_slide_detail().expect("the slide");
+    let (slide, shape) = (detail.id, detail.shapes[0].id);
+    shell.editor.select_shape(Some(shape));
+    let view = |w| Viewport {
+        x: 0,
+        y: 0,
+        w,
+        h: 240,
+        scale: Viewport::UNIT_SCALE,
+        font_epoch: 0,
+    };
+    let once = [(slide, false, 320)];
+    let fresh = |shell: &mut Shell<_, _>| {
+        shell.pictures.clear();
+        shell.text_drawn.clear();
+        shell.windows = 0;
+    };
+
+    fresh(&mut shell);
+    shell.enter_text();
+    assert_eq!(shell.pictures, once, "without the text");
+    for letter in ["a", "b", "c"] {
+        fresh(&mut shell);
+        shell.type_keys(letter);
+        assert_eq!(shell.pictures, once, "{letter}");
+        assert_eq!(shell.windows, 0);
+    }
+    fresh(&mut shell);
+    let actions = shell.sup.scene_edit_text(None);
+    shell.perform(actions);
+    assert_eq!(shell.pictures, once, "with the text");
+    assert_eq!(shell.text_drawn, [1], "the picture has the text");
+    assert_eq!(shell.windows, 0);
+
+    // The page scales the picture to a window of another size.
+    fresh(&mut shell);
+    let actions = shell.sup.set_viewport(view(500));
+    shell.perform(actions);
+    assert_eq!((shell.pictures.len(), shell.windows), (0, 0));
+
+    // A picture on its way is not shown if it has another size or still the text.
+    shell.hold = true;
+    let actions = shell.sup.scene_render_slide(slide, 640, false);
+    shell.perform(actions);
+    let actions = shell.sup.scene_render_slide(slide, 480, false);
+    shell.perform(actions);
+    shell.let_go();
+    assert_eq!(shell.pictures, [(slide, false, 480)]);
+    fresh(&mut shell);
+    shell.hold = true;
+    let actions = shell.sup.scene_render_slide(slide, 480, false);
+    shell.perform(actions);
+    let target = Some(SceneTarget::Shape { slide, shape });
+    let actions = shell.sup.scene_edit_text(target);
+    shell.perform(actions);
+    shell.let_go();
+    assert_eq!(shell.pictures, [(slide, false, 480)]);
+    assert_eq!(shell.windows, 0);
+}
+
 #[test]
 fn a_save_asks_for_its_losses_after_the_last_edit() {
     let mut shell = shell_with("macros.pptx");

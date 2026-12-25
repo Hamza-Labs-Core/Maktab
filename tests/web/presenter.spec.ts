@@ -33,7 +33,7 @@ import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText, boldHasMoreInk, inkOfFour,
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
-  textStaysInSight, typeOver, waitNum, wholePage,
+  textStaysInSight, thePictureKeepsItsSize, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -42,6 +42,7 @@ const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url),
 const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url));
 const flattenedPptx = readFileSync(new URL("./fixtures/flattened.pptx", import.meta.url));
 const macrosPptx = readFileSync(new URL("./fixtures/macros.pptx", import.meta.url));
+const fittedPptx = readFileSync(new URL("./fixtures/fitted.pptx", import.meta.url));
 const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 /** Six objects: a picture, a gradient, a pattern and a color as fill, a thin outline, and text in two sizes. */
@@ -1145,6 +1146,13 @@ for (const engine of [chromium, firefox, webkit]) {
   test(name + " the frame of a shape moves, resizes and turns it while its text is typed, in both languages", async t => {
     const { page, errors } = await openNotes(t);
     await theFrameMovesTheShapeWhileTyping(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the slide keeps its size and place after typing: Escape, Save, a click, another window, zoom", async t => {
+    const { page, errors } = await openNotes(t, fittedPptx);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await thePictureKeepsItsSize(page, SCENE, [0.75, 0.9], async () => [960, 540]);
     assert.deepEqual(errors, []);
   });
 
