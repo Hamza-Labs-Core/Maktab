@@ -24,6 +24,7 @@ use crate::shara2e7::slides::{
     move_slide_later, nudge_shape, resize_shape_by, rotate_shape_by, toggle_slide_hidden,
 };
 use crate::shara2e7::Shara2e7EditorState;
+use crate::step_keys;
 use crate::worker_host::CANVAS_ID;
 use leptos::html::Div;
 use leptos::prelude::*;
@@ -748,8 +749,6 @@ pub fn RosoomEditorView(
                     ("rosoomBringFront", icons::TO_FRONT, &s.rosoom_bring_front),
                     ("rosoomSendBack", icons::TO_BACK, &s.rosoom_send_back),
                     ("rosoomDelete", icons::DELETE, &s.rosoom_delete),
-                    ("rosoomUndo", icons::UNDO, &s.pdf_undo),
-                    ("rosoomRedo", icons::REDO, &s.pdf_redo),
                     ("rosoomExportSvg", icons::PICTURE, &s.rosoom_export_svg),
                     ("rosoomEditText", icons::EDIT, &s.scene_edit_text),
                     ("rosoomZoomIn", icons::ZOOM_IN, &s.rosoom_zoom_in),
@@ -758,6 +757,7 @@ pub fn RosoomEditorView(
                     ("rosoomZoomLevel", "", &s.rosoom_zoom_level),
                 ],
             );
+            step_keys::dress_steps(&d, step_keys::DIAGRAM, s);
             if let Some(el) = by_id("rosoomPageTabs") {
                 attr(&el, "aria-label", &s.rosoom_pages);
             }
@@ -899,10 +899,10 @@ pub fn RosoomEditorView(
                 set_flag(&el, "disabled", !has_sel || locked);
             }
             if let Some(el) = by_id("rosoomUndo") {
-                set_flag(&el, "disabled", !can_undo && !st.has_rejected_text());
+                step_keys::set_step(&el, !can_undo && !st.has_rejected_text());
             }
             if let Some(el) = by_id("rosoomRedo") {
-                set_flag(&el, "disabled", !can_redo);
+                step_keys::set_step(&el, !can_redo);
             }
             if let Some(el) = by_id("rosoomExportSvg") {
                 set_flag(&el, "disabled", !can_svg);
@@ -1440,11 +1440,10 @@ pub fn Shara2e7EditorView(
                     ),
                     ("shara2e7Rotate15", icons::ROTATE, &s.rosoom_rotate15),
                     ("shara2e7DeleteShape", icons::DELETE, &s.rosoom_delete),
-                    ("shara2e7Undo", icons::UNDO, &s.pdf_undo),
-                    ("shara2e7Redo", icons::REDO, &s.pdf_redo),
                     ("shara2e7EditText", icons::EDIT, &s.scene_edit_text),
                 ],
             );
+            step_keys::dress_steps(&d, step_keys::DECK, s);
         });
 
         deck.with(|st| {
@@ -1572,10 +1571,10 @@ pub fn Shara2e7EditorView(
             }
             strings.with(|s| scene_format::sync(&d, st, s));
             if let Some(el) = by_id("shara2e7Undo") {
-                set_flag(&el, "disabled", !can_undo && !st.has_rejected_text());
+                step_keys::set_step(&el, !can_undo && !st.has_rejected_text());
             }
             if let Some(el) = by_id("shara2e7Redo") {
-                set_flag(&el, "disabled", !can_redo);
+                step_keys::set_step(&el, !can_redo);
             }
 
             if let Some(ta) =

@@ -220,6 +220,11 @@ impl Shara2e7EditorState {
         self.summary.as_ref().map_or(0, |s| s.rev)
     }
 
+    /// An Undo or Redo is on its way.
+    pub fn step_waits(&self) -> bool {
+        self.sent.has_step()
+    }
+
     /// Revision the deck will have once every edit on its way has arrived.
     pub fn expected_rev(&self) -> u32 {
         let base = self.expected_confirmed();

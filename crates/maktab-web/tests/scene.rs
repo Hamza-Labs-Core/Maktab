@@ -1282,6 +1282,14 @@ fn a_new_look_in_a_diagram_shows_at_once_and_only_where_it_can_be() {
     state.select(Some(edge));
     assert!(!look(&state).dashed);
 
+    // One Undo at a time: whether there is another step, its answer tells.
+    assert!(!state.step_waits());
+    state.sent(SceneOp::Undo);
+    assert!(state.step_waits());
+    summary.rev = 8;
+    state.on_summary(summary.clone());
+    assert!(!state.step_waits());
+
     // Locked, or only to be viewed: nothing.
     summary.rev = 9;
     summary.pages[0].edges[0].look.locked = true;

@@ -6,8 +6,10 @@
 //! `scene_views.rs` and `jadawel/views.rs`) so the anonymous launcher stays comfortably under
 //! the 750 KiB cold transfer budget without hundreds of `tachys` monomorphizations.
 
+use crate::commands::StepKey;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::scene_views::{dress, with_tip};
+use crate::step_keys::{dress_step, set_step};
 use crate::wathaeq::organizer::{
     delete_slot_count, handle_organizer_key_at, move_slot_earlier_at, move_slot_later_at,
     move_slot_to, redo_edit, rotate_slot_cw, undo_edit, OrganizerIntent,
@@ -672,8 +674,8 @@ pub fn WathaeqViewerView(
                 attr(&search_input, "placeholder", &s.pdf_search_placeholder);
                 dress(&search_prev, crate::icons::ARROW_UP, &s.pdf_search_prev);
                 dress(&search_next, crate::icons::ARROW_DOWN, &s.pdf_search_next);
-                dress(&undo_btn, crate::icons::UNDO, &s.pdf_undo);
-                dress(&redo_btn, crate::icons::REDO, &s.pdf_redo);
+                dress_step(&undo_btn, StepKey::Undo, &s);
+                dress_step(&redo_btn, StepKey::Redo, &s);
 
                 attr(&organizer, "aria-label", &s.pdf_organizer_label);
                 set_text(&org_title, &s.pdf_organizer_label);
@@ -785,14 +787,12 @@ pub fn WathaeqViewerView(
                     );
                     set_text(&zoom_level, &format!("{zoom_pct}%"));
                     let can_org = v.can_organize();
-                    set_flag(
+                    set_step(
                         &undo_btn,
-                        "disabled",
                         !can_org || !v.summary.as_ref().is_some_and(|sum| sum.can_undo),
                     );
-                    set_flag(
+                    set_step(
                         &redo_btn,
-                        "disabled",
                         !can_org || !v.summary.as_ref().is_some_and(|sum| sum.can_redo),
                     );
 

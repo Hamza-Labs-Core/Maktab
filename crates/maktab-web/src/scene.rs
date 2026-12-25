@@ -1435,6 +1435,12 @@ impl SentEdits {
         self.0.is_empty()
     }
 
+    /// An Undo or Redo is on its way. Only its answer tells whether there is another one.
+    pub fn has_step(&self) -> bool {
+        let is_step = |op: &SceneOp| matches!(op, SceneOp::Undo | SceneOp::Redo);
+        self.0.iter().any(|(_, op)| is_step(op))
+    }
+
     /// Where `target` is shown: its place `rect` and turn `deg` in the document at
     /// `base_rev`, with only edits whose target revision is strictly newer than `base_rev`.
     pub fn shown_after(

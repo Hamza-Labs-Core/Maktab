@@ -234,6 +234,26 @@ pub fn shortcut_key<'a>(key: &'a str, code: &'a str) -> &'a str {
         .unwrap_or(key)
 }
 
+/// A key that takes back the last step of a document, or makes it again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StepKey {
+    Undo,
+    Redo,
+}
+
+/// Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z, on a Mac with Cmd. Cmd+Y is the browser's own there.
+pub fn step_key(input: KeyEventInput<'_>, code: &str) -> Option<StepKey> {
+    if input.is_composing || input.alt || input.ctrl == input.meta {
+        return None;
+    }
+    match shortcut_key(input.key, code) {
+        "z" | "Z" if input.shift => Some(StepKey::Redo),
+        "z" | "Z" => Some(StepKey::Undo),
+        "y" | "Y" if input.ctrl && !input.shift => Some(StepKey::Redo),
+        _ => None,
+    }
+}
+
 /// Display label of a command's keyboard shortcut, if it has one.
 pub fn shortcut_label(cmd: CommandId) -> Option<&'static str> {
     SHORTCUT_BINDINGS

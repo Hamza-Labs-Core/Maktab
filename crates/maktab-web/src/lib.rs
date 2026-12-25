@@ -38,6 +38,8 @@ pub mod session;
 pub mod shara2e7;
 #[cfg(target_arch = "wasm32")]
 pub mod shell_views;
+#[cfg(target_arch = "wasm32")]
+mod step_keys;
 pub mod suite;
 pub mod supervisor;
 pub mod theme;

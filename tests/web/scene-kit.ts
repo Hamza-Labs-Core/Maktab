@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { Page } from "playwright";
 import { neverEmpty, watchFrames } from "./frames.ts";
 
@@ -1619,4 +1620,150 @@ export async function thePictureKeepsItsSize(
   await page.evaluate(() => Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.25 }));
   await resize({ width: before.width / 1.25, height: before.height / 1.25 });
   await type("Escape with the browser zoomed in", escape);
+}
+
+/** From now on, note for each Undo or Redo key whether the page took it. */
+export async function watchStepKeys(page: Page) {
+  await page.evaluate(() => {
+    const taken: boolean[] = [];
+    Object.assign(window, { __stepKeys: taken });
+    // Added after the page's own listener, so it hears of a key after that one.
+    window.addEventListener("keydown", ev => {
+      if (/^Key[ZY]$/.test(ev.code)) taken.push(ev.defaultPrevented);
+    });
+  });
+}
+
+/** Press `keys`. With `taken` the page has to use them, else they stay with the browser. "ئ"
+ * and "غ" are the keys marked Z and Y under an Arabic layout, with Ctrl. */
+export async function pressStep(page: Page, keys: string, taken = true) {
+  await page.evaluate(() => { (window as unknown as { __stepKeys: boolean[] }).__stepKeys.length = 0; });
+  const code = ({ "ئ": "KeyZ", "غ": "KeyY" } as Record<string, string>)[keys];
+  if (code) {
+    await page.evaluate(([key, code]) => (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key, code, ctrlKey: true, bubbles: true, cancelable: true })), [keys, code] as const);
+  } else {
+    await page.keyboard.press(keys);
+  }
+  await page.waitForFunction(() => (window as unknown as { __stepKeys: boolean[] }).__stepKeys.length > 0);
+  const list = await page.evaluate(() => (window as unknown as { __stepKeys: boolean[] }).__stepKeys);
+  const focus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+  assert.deepEqual(list, [taken], `${keys} with the focus on ${focus}`);
+}
+
+/** The buttons `undo` and `redo` name their keys, in both languages. */
+export async function stepButtonsNameTheirKeys(page: Page, undo: string, redo: string) {
+  const mac = await page.evaluate(() => /^(Mac|iP)/.test(navigator.platform));
+  for (const lang of ["ar", "en"] as const) {
+    if (await page.evaluate(() => document.documentElement.lang) !== lang) {
+      await page.locator(`#langToggle[data-lang="${lang}"]`).click();
+    }
+    await page.locator(`html[lang="${lang}"]`).waitFor();
+    const words = JSON.parse(readFileSync(`crates/maktab-web/locales/${lang}.json`, "utf8")) as Record<string, string>;
+    for (const [id, name, keys, all] of [
+      [undo, words.pdfUndo, mac ? "⌘Z" : "Ctrl+Z", "Control+Z Meta+Z"],
+      [redo, words.pdfRedo, mac ? "⇧⌘Z" : "Ctrl+Y", "Control+Y Control+Shift+Z Meta+Shift+Z"],
+    ] as const) {
+      const want = `${name} (\u2066${keys}\u2069)`;
+      await page.locator(`#tip-${id} .tip-text`).getByText(want, { exact: true }).waitFor({ state: "attached" });
+      assert.equal(await page.locator("#" + id).getAttribute("aria-label"), want);
+      assert.equal(await page.locator("#" + id).getAttribute("aria-keyshortcuts"), all);
+    }
+  }
+}
+
+/** Undo and Redo by the keys in a deck or a diagram that was just opened, with a shape
+ * selected: from each of `places`, and never out of a field that is typed in. */
+export async function theKeysUndoAndRedo(page: Page, editor: {
+  undo: string, redo: string, rev: () => Promise<number>, isRev: (rev: number) => Promise<unknown>,
+  /** Buttons, lists and controls that can have the focus. */
+  places: string[],
+  /** A field for a number, and fields for text. */
+  size: string, typed: string[],
+}) {
+  const start = await page.locator("#shapeFill").inputValue();
+  const other = "#fff0c0";
+  assert.notEqual(start, other);
+  let rev = await editor.rev();
+  const fillIs = async (want: string) => {
+    await page.waitForFunction(want =>
+      (document.getElementById("shapeFill") as HTMLInputElement | null)?.value === want, want);
+    await editor.isRev(rev);
+  };
+  const paint = async () => {
+    await page.locator("#shapeFill").fill(other);
+    await page.locator("#shapeFill").dispatchEvent("change");
+    rev += 1;
+    await fillIs(other);
+  };
+  const step = async (keys: string, want: string) => {
+    await pressStep(page, keys);
+    rev += 1;
+    await fillIs(want);
+  };
+  await watchStepKeys(page);
+  await stepButtonsNameTheirKeys(page, editor.undo, editor.redo);
+  // Nothing to take back yet: nothing happens, also not in the browser.
+  await page.locator("#pdfViewport").focus();
+  await pressStep(page, "Control+z");
+  await fillIs(start);
+
+  // The Undo button turns itself off with the last step. The keys work on after it.
+  await paint();
+  await page.locator(`#${editor.undo}:enabled`).focus();
+  await page.keyboard.press("Enter");
+  rev += 1;
+  await fillIs(start);
+  await page.locator("#pdfViewport:focus").waitFor();
+  await step("Control+y", other);
+  await step("Control+z", start);
+
+  for (const place of ["#pdfViewport", ...editor.places]) {
+    await paint();
+    const el = page.locator(place).first();
+    await el.focus();
+    assert.ok(await el.evaluate(el => el === document.activeElement), place);
+    await step("Control+z", start);
+    await step("Control+y", other);
+    await step("Control+z", start);
+  }
+  await page.locator("#pdfViewport").focus();
+  await step("Control+Shift+z", other);
+  await step("Meta+z", start);
+  await step("Meta+Shift+z", other);
+  await step("ئ", start);
+  await step("غ", other);
+
+  // A number that is half typed is the browser's to undo. One that is done is not.
+  await page.locator(editor.size).click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("7");
+  await pressStep(page, "Control+z", false);
+  await fillIs(other);
+  await page.keyboard.press("Escape");
+  await step("Control+z", start);
+  await step("Control+y", other);
+  // So are the words in the palette, and in any text.
+  await page.keyboard.press("Control+k");
+  await page.locator("#commandInput:focus").waitFor();
+  await page.keyboard.type("a");
+  await pressStep(page, "Control+z", false);
+  await page.keyboard.press("Escape");
+  await page.locator("#commandInput").waitFor({ state: "hidden" });
+  await fillIs(other);
+  const still = async () => {
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator("#shapeFill").inputValue(), other);
+  };
+  await openText(page);
+  await page.keyboard.type("ab");
+  await pressStep(page, "Control+z", false);
+  await still();
+  await page.keyboard.press("Escape");
+  for (const field of editor.typed) {
+    await page.locator(field).focus();
+    await page.keyboard.type("ab");
+    await pressStep(page, "Control+z", false);
+    await still();
+  }
 }

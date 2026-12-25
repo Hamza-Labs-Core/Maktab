@@ -13,7 +13,7 @@ use crate::browser::{
 };
 use crate::commands::{
     dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_key, shortcut_label,
-    CommandId, KeyEventInput,
+    step_key, CommandId, KeyEventInput,
 };
 use crate::files::{sanitize_download_name, PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
@@ -59,6 +59,7 @@ use crate::shell_views::{
     AppGridView, CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem,
     QueuedFilesView, SideRailView, StatusBarView, SuiteMenuView,
 };
+use crate::step_keys;
 use crate::suite::SuiteApp;
 use crate::supervisor::EngineStatus;
 use crate::theme::{Theme, THEME_STORAGE_KEY};
@@ -3683,6 +3684,37 @@ pub fn AppShell() -> impl IntoView {
                 dark_paper.update(|dark| *dark = !*dark);
                 return;
             }
+            let key_str = ev.key();
+            let code = ev.code();
+            let pressed = KeyEventInput {
+                key: &key_str,
+                ctrl: ev.ctrl_key(),
+                meta: ev.meta_key(),
+                alt: ev.alt_key(),
+                shift: ev.shift_key(),
+                is_composing: composing,
+                in_editor: false,
+            };
+            if let Some(key) = step_key(pressed, &code) {
+                // The page of a slide, a diagram and a PDF has no undo of its own.
+                let (buttons, can_edit, waits) = if is_rosoom_document.get_untracked() {
+                    let (can_edit, waits) =
+                        rosoom_state.with_untracked(|st| (st.can_edit(), st.step_waits()));
+                    (step_keys::DIAGRAM, can_edit, waits)
+                } else if is_shara2e7_document.get_untracked() {
+                    let (can_edit, waits) =
+                        shara2e7_state.with_untracked(|d| (d.is_editing_mode(), d.step_waits()));
+                    (step_keys::DECK, can_edit, waits)
+                } else {
+                    // Any other editor has no such buttons, and keys of its own.
+                    let can_edit = pdf_viewer.with_untracked(WathaeqViewerState::can_organize);
+                    (step_keys::PDF, can_edit, pdf_edit_pending.get_untracked())
+                };
+                if !supervisor.read_value().command_context(false).modal_open {
+                    step_keys::press(&ev, buttons, key, can_edit, waits);
+                }
+                return;
+            }
             let in_editor = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.active_element())
@@ -3708,8 +3740,6 @@ pub fn AppShell() -> impl IntoView {
                                 .is_some())
                 });
             let ctx = supervisor.read_value().command_context(composing);
-            let key_str = ev.key();
-            let code = ev.code();
             // A shortcut letter is the same under an Arabic layout.
             let key = if ev.ctrl_key() || ev.meta_key() {
                 shortcut_key(&key_str, &code)
@@ -3718,12 +3748,8 @@ pub fn AppShell() -> impl IntoView {
             };
             let input = KeyEventInput {
                 key,
-                ctrl: ev.ctrl_key(),
-                meta: ev.meta_key(),
-                alt: ev.alt_key(),
-                shift: ev.shift_key(),
-                is_composing: composing,
                 in_editor,
+                ..pressed
             };
             if let Some(cmd) = dispatch_keyboard_shortcut(input, ctx) {
                 ev.prevent_default();

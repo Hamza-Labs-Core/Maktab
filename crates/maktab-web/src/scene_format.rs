@@ -22,6 +22,11 @@ const BEGUN: &str = "data-begun";
 /// an arrow goes past, and only the last one is a choice.
 const LOOKING: &str = "data-looking";
 
+/// `el` holds a value that is not in the document yet.
+pub(crate) fn is_begun(el: &Element) -> bool {
+    el.has_attribute(BEGUN)
+}
+
 const STYLES: [(&str, &str); 3] = [
     ("shapeBold", "b"),
     ("shapeItalic", "i"),

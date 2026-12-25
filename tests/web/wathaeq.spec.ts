@@ -10,6 +10,7 @@
 
 import { memoryProbe, workerMemory } from "./jadawel-kit.ts";
 import { checkSave } from "./save-matrix.ts";
+import { pressStep, stepButtonsNameTheirKeys, watchStepKeys } from "./scene-kit.ts";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { once } from "node:events";
@@ -1064,6 +1065,52 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assertPdfTelemetryRedacted(log);
+  });
+
+  test(name + " Ctrl+Z and Ctrl+Y undo and redo in a PDF from every place but a field that is typed in, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await openPdf(page, "color-pages.pdf", colorPagesPdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="6"]:not([data-pdf-tiles="0"])').waitFor();
+    await watchStepKeys(page);
+    await stepButtonsNameTheirKeys(page, "pdfUndo", "pdfRedo");
+    const turned = (deg: number) => page.locator(`#pdfOrganizerList .pdf-org-item[data-page-index="0"][data-rotation="${deg}"]`).waitFor();
+    await turned(0);
+    const row = page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"]');
+    await row.locator("summary").click();
+    await row.locator(".pdf-rotate-cw").click();
+    await turned(90);
+    // Right after the turn, wherever that left the focus.
+    await pressStep(page, "Control+z");
+    await turned(0);
+    // The last step is taken back with the button, which turns itself off. The keys work on.
+    await pressStep(page, "Control+y");
+    await turned(90);
+    await page.locator("#pdfUndo:enabled").focus();
+    await page.keyboard.press("Enter");
+    await turned(0);
+    await page.locator("#pdfViewport:focus").waitFor();
+    await pressStep(page, "Control+Shift+z");
+    await turned(90);
+    for (const place of ["#pdfViewport", "#pdfOrganizer", "#pdfZoomIn"]) {
+      for (const [undo, redo] of [["Control+z", "Control+y"], ["Meta+z", "Meta+Shift+z"], ["ئ", "غ"]] as const) {
+        await page.locator(place).focus();
+        await pressStep(page, undo);
+        await turned(0);
+        await pressStep(page, redo);
+        await turned(90);
+      }
+    }
+    for (const field of ["#pdfSearchInput", "#pdfPageInput"]) {
+      await page.locator(field).focus();
+      await page.keyboard.type("1");
+      await pressStep(page, "Control+z", false);
+      await page.waitForTimeout(300);
+      await turned(90);
+    }
+    assert.deepEqual(errors, []);
   });
 
   test(name + " Wathaeq page 5 zoom/rotate canvas pixels, real tile cache hits, and 600-page organizer/jump", async t => {
