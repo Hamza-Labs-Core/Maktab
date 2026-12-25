@@ -24,6 +24,7 @@ use maktab_protocol::web::frame::{
     Caret, Command, FrameMeta, PdfEdit, PixelMode, Point, Viewport, MAX_COMMAND_TEXT_BYTES,
     MAX_HEADER_BYTES,
 };
+use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::patch::{Patch, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfSearchQuery, PdfSearchResults, PdfTileRequest,
@@ -43,10 +44,10 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
-    Event, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, ResizeObserver, Worker,
-    WorkerOptions, WorkerType,
+    Event, FontFace, HtmlCanvasElement, ImageBitmap, MessageEvent, MessagePort, ResizeObserver,
+    Worker, WorkerOptions, WorkerType,
 };
 use zeroize::Zeroize;
 
@@ -158,6 +159,10 @@ pub enum SceneHostEvent {
     Hit(Option<SceneTarget>),
     /// How the text the caret is in is drawn, or that it is not there any more.
     TextStyle(Option<TextStyle>),
+    /// The page on screen has the text the caret left.
+    TextDrawn,
+    /// The engine's fonts can be used for the text being typed.
+    FontReady,
     SlideFrame {
         slide: u64,
         thumbnail: bool,
@@ -284,6 +289,8 @@ struct Inner {
     on_pdf: Option<Rc<dyn Fn(PdfHostEvent)>>,
     on_sheet: Option<Rc<dyn Fn(SheetHostEvent)>>,
     on_scene: Option<Rc<dyn Fn(SceneHostEvent)>>,
+    /// The page has the engine's Latin and Arabic fonts.
+    faces: [bool; 2],
     active_slide: Option<u64>,
     presenter_current_slide: Option<u64>,
     presenter_next_slide: Option<u64>,
@@ -476,6 +483,7 @@ impl EngineHost {
             on_pdf: None,
             on_sheet: None,
             on_scene: None,
+            faces: [false; 2],
             active_slide: None,
             presenter_current_slide: None,
             presenter_next_slide: None,
@@ -885,6 +893,32 @@ impl EngineHost {
     pub fn scene_edit_text(&self, target: Option<SceneTarget>) {
         let actions = self.with_supervisor(|supervisor| supervisor.scene_edit_text(target));
         self.run(actions, None);
+    }
+
+    /// Give the page a font the engine draws with, under a name of its own. The bytes
+    /// are the worker's: nothing is fetched, and no other font of the device is used.
+    fn add_face(&self, family: FaceFamily, file: &ArrayBuffer) {
+        let known = std::mem::replace(
+            &mut self.0.borrow_mut().faces[usize::from(family != FaceFamily::Carlito)],
+            true,
+        );
+        let page = web_sys::window().and_then(|window| window.document());
+        let (Some(page), false) = (page, known) else {
+            return;
+        };
+        let name = format!("Maktab {}", family.name());
+        let Ok(face) = FontFace::new_with_array_buffer(&name, file) else {
+            return;
+        };
+        let _ = page.fonts().add(&face);
+        if let Ok(ready) = face.load() {
+            let host = self.clone();
+            spawn_local(async move {
+                if JsFuture::from(ready).await.is_ok() {
+                    host.emit_scene(SceneHostEvent::FontReady);
+                }
+            });
+        }
     }
 
     /// Perform page/slide-space hit testing inside the active scene worker.
@@ -1838,6 +1872,16 @@ impl EngineHost {
                 }
                 HostAction::SceneTextStyle(style) => {
                     self.emit_scene(SceneHostEvent::TextStyle(style));
+                }
+                HostAction::SceneTextDrawn => self.emit_scene(SceneHostEvent::TextDrawn),
+                HostAction::SceneFace(family) => {
+                    if let Some(file) = payload
+                        .filter(|_| !consumed)
+                        .and_then(|payload| payload.dyn_ref::<ArrayBuffer>())
+                    {
+                        self.add_face(family, file);
+                    }
+                    consumed = true;
                 }
                 HostAction::DrawSlideFrame {
                     slide,

@@ -77,6 +77,82 @@ export async function textIsOver(page: Page, box: string) {
   }, box);
 }
 
+/** The field is set in the engine's own fonts, which come from its worker. */
+export async function fieldHasTheEngineFonts(page: Page) {
+  await page.waitForFunction(() => ["Maktab Carlito", "Maktab Noto Naskh Arabic"].every(name =>
+    [...document.fonts].some(f => f.family.replace(/["']/g, "") === name && f.status === "loaded")));
+  const widths = await page.evaluate(() => {
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const width = (font: string, text: string) => {
+      ctx.font = "40px " + font;
+      return ctx.measureText(text).width;
+    };
+    return [["Maktab Carlito", "illicit"], ["Maktab Noto Naskh Arabic", "مرحبا"]]
+      .map(([name, text]) => [width(`"${name}", monospace`, text!), width("monospace", text!)]);
+  });
+  for (const [own, other] of widths) assert.notEqual(own, other, "the font is not in use");
+  const used = await page.locator("#sceneText").evaluate(el => getComputedStyle(el).fontFamily);
+  assert.match(used, /^["']?Maktab Carlito["']?, ["']?Maktab Noto Naskh Arabic/);
+}
+
+/** End typing with `leave` and look at every frame until the page is drawn again: the text
+ * over `box` is in its field, in the copy of the field, or on the page, never nowhere.
+ * `inset` keeps the outline of the shape out of the part that is looked at. */
+export async function textStaysInSight(page: Page, box: string, inset: number, leave: () => Promise<unknown>) {
+  await page.evaluate(([sel, inset]) => {
+    const at = document.querySelector(sel as string)!.getBoundingClientRect();
+    const edge = inset as number;
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+    const drawn = () => {
+      const on = canvas.getBoundingClientRect();
+      const [kx, ky] = [canvas.width / on.width, canvas.height / on.height];
+      const { data } = canvas.getContext("2d")!.getImageData(
+        Math.round((at.x - on.x + at.width * edge) * kx),
+        Math.round((at.y - on.y + at.height * edge) * ky),
+        Math.max(1, Math.round(at.width * (1 - 2 * edge) * kx)),
+        Math.max(1, Math.round(at.height * (1 - 2 * edge) * ky)),
+      );
+      // Letters stand out from the even colour of the shape.
+      for (let i = 4; i < data.length; i += 4) {
+        const off = Math.abs(data[i]! - data[0]!) + Math.abs(data[i + 1]! - data[1]!) + Math.abs(data[i + 2]! - data[2]!);
+        if (off > 150) return true;
+      }
+      return false;
+    };
+    const watch = { drawn, frames: 0, gone: 0, copies: [] as string[], on: true };
+    (window as any).textWatch = watch;
+    const field = document.querySelector<HTMLElement>(".scene-text")!;
+    new MutationObserver(all => {
+      for (const node of all.flatMap(m => [...m.addedNodes])) {
+        if (node instanceof HTMLElement && node.matches(".scene-text-left")) {
+          watch.copies.push(node.querySelector("textarea")!.value);
+        }
+      }
+    }).observe(field.parentElement!, { childList: true });
+    const look = () => {
+      watch.frames += 1;
+      const typed = !field.hidden && field.style.opacity === "1";
+      if (!typed && !document.querySelector(".scene-text-left") && !drawn()) watch.gone += 1;
+      if (watch.on) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }, [box, inset] as const);
+  // The page is drawn without the text while it is typed, or this would prove nothing.
+  await page.waitForFunction(() => !(window as any).textWatch.drawn());
+  const text = await page.locator("#sceneText").inputValue();
+  await leave();
+  await page.locator("#sceneText").waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    !document.querySelector(".scene-text-left") && (window as any).textWatch.drawn());
+  const seen = await page.evaluate(() => {
+    const { frames, gone, copies } = Object.assign((window as any).textWatch, { on: false });
+    return { frames, gone, copies };
+  });
+  assert.ok(seen.frames > 1);
+  assert.equal(seen.gone, 0, `the text was gone in ${seen.gone} of ${seen.frames} frames`);
+  assert.deepEqual(seen.copies, [text], "one copy stood in for the text");
+}
+
 /** A tap of one finger in the middle of `box`, as a phone sends them. */
 export async function tap(page: Page, box: string) {
   await page.locator(box).evaluate(el => {
@@ -102,5 +178,42 @@ export async function digitsKeepTheFile(page: Page, focus: string, name: string,
     const shown = await page.evaluate(() => document.querySelector("#docFilename bdi")?.textContent?.trim());
     assert.equal(shown, name, `typing ${digit} in ${focus} left the open file`);
     assert.equal(await page.locator(editor).count(), 1, `typing ${digit} in ${focus} replaced the document`);
+  }
+}
+
+/** Give the selected item long names and see each cut at its end in `row` of the list, in
+ * both languages of the interface, with the whole name for a pointer and a screen reader. */
+export async function longNamesKeepTheirStart(page: Page, row: string) {
+  for (const [name, dir] of [
+    ["Review the new request with Vendor services before the scope, fee and timeline are agreed", "ltr"],
+    ["مراجعة الطلب الجديد مع خدمات الموردين قبل الاتفاق على النطاق والرسوم والجدول الزمني كاملا", "rtl"],
+  ] as const) {
+    await typeOver(page, name);
+    await page.keyboard.press("Escape");
+    const item = page.locator(row).first();
+    await item.getByText(name, { exact: true }).waitFor();
+    for (let round = 0; round < 2; round += 1) {
+      const lang = await page.evaluate(() => document.documentElement.lang);
+      const seen = await item.locator("bdi").evaluate(el => {
+        const first = document.createRange();
+        first.setStart(el.firstChild!, 0);
+        first.setEnd(el.firstChild!, 1);
+        const at = first.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        const button = el.closest("button")!.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return {
+          cut: el.scrollWidth > el.clientWidth,
+          end: style.textOverflow,
+          dir: style.direction,
+          start: at.left >= Math.max(box.left, button.left) - 1 && at.right <= Math.min(box.right, button.right) + 1,
+          hover: el.getAttribute("title"),
+        };
+      });
+      assert.deepEqual(seen, { cut: true, end: "ellipsis", dir, start: true, hover: name }, `${dir} name, ${lang} interface`);
+      assert.ok(await page.getByRole("button", { name, exact: true }).first().isVisible());
+      await page.locator("#langToggle").click();
+      await page.waitForFunction(was => document.documentElement.lang !== was, lang);
+    }
   }
 }

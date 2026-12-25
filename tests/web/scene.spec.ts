@@ -27,7 +27,8 @@ import {
 import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  digitsKeepTheFile, dragBy, handleNames, num, openText, tap, textIsOver, typeOver, waitNum,
+  digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
+  textStaysInSight, typeOver, waitNum,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -551,6 +552,12 @@ for (const engine of [chromium, firefox, webkit]) {
     }
   });
 
+  test(name + " a long name in the diagram's list is cut at its end, in both languages", async t => {
+    const { page, errors } = await openPorts(t);
+    await longNamesKeepTheirStart(page, '#rosoomOutlineList [data-target-kind="node"] button');
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " a label is typed on the diagram itself: live, one undo step, by mouse, keys, touch and input method", async t => {
     const { page, errors } = await openPorts(t);
     const box = "#rosoomSelectionOverlay";
@@ -580,8 +587,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Shift+Enter");
     await page.keyboard.type("two");
     assert.match(await text.inputValue(), /live\ntwo$/);
-    await page.keyboard.press("Enter");
-    await text.waitFor({ state: "hidden" });
+    await fieldHasTheEngineFonts(page);
+    await textStaysInSight(page, box, 0.2, () => page.keyboard.press("Enter"));
     await page.locator("#pdfViewport:focus").waitFor();
     await page.locator(box).waitFor();
     await item(0).getByText("two").waitFor();

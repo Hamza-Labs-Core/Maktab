@@ -31,7 +31,8 @@ import {
 } from "./measure-transfer.ts";
 import { auditIcons } from "./icons.ts";
 import {
-  digitsKeepTheFile, dragBy, handleNames, num, openText, tap, textIsOver, typeOver, waitNum,
+  digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, longNamesKeepTheirStart, num, openText, tap, textIsOver,
+  textStaysInSight, typeOver, waitNum,
 } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
@@ -818,6 +819,12 @@ for (const engine of [chromium, firefox, webkit]) {
     }
   });
 
+  test(name + " a long name in the slide's list is cut at its end, in both languages", async t => {
+    const { page, errors } = await openNotes(t);
+    await longNamesKeepTheirStart(page, '#shara2e7ShapeList button');
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " text is typed on the slide itself, and notes too: live, one undo step, kept when the show starts", async t => {
     const { context, page } = await openNotes(t);
     const box = "#shara2e7SelectionOverlay";
@@ -843,8 +850,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await shape.getByText("two").waitFor();
     await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
     assert.ok(await text.evaluate(el => el === document.activeElement), "typing goes on");
-    await page.keyboard.press("Escape");
-    await text.waitFor({ state: "hidden" });
+    await fieldHasTheEngineFonts(page);
+    await textStaysInSight(page, box, 0.04, () => page.keyboard.press("Escape"));
     await page.locator("#pdfViewport:focus").waitFor();
     await page.locator("#shara2e7Undo:enabled").click();
     await page.waitForFunction(

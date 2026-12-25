@@ -736,15 +736,16 @@ fn one_visit_to_a_text_is_one_undo_step_that_carries_only_what_changed() {
 
 #[test]
 fn a_text_written_anew_takes_the_direction_of_its_letters() {
-    let style = |rtl| TextStyle {
-        rtl,
-        ..TextStyle::new(
+    let style = |rtl| {
+        let mut style = TextStyle::new(
             NODE,
             SceneRect::new(0.0, 0.0, 100.0, 40.0).unwrap(),
             SceneAngle::new(0.0).unwrap(),
             12.0,
         )
-        .unwrap()
+        .unwrap();
+        style.rtl = rtl;
+        style
     };
     let mut draft = TextDraft::default();
     draft.load("Start");

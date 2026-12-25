@@ -660,7 +660,7 @@ html[data-theme="light"] .cmd-overlay {
   animation: riseIn 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.toolbar-left, .toolbar-right {
+.toolbar-right {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -991,14 +991,6 @@ html[dir="rtl"] .drop-title {
   display: none;
 }
 
-.editor-footer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
 .editor-meta {
   font-size: 12px;
   color: var(--ink-muted);
@@ -1217,16 +1209,6 @@ html[dir="rtl"] .drop-title {
 .tb-icon-btn svg {
   width: 15px;
   height: 15px;
-}
-
-.icon-btn-lg {
-  width: 40px;
-  height: 40px;
-}
-
-.icon-btn-lg svg {
-  width: 19px;
-  height: 19px;
 }
 
 .state-icon {
@@ -1668,7 +1650,14 @@ html[dir="rtl"] .icon-dir {
   justify-content: flex-start;
   text-align: start;
   overflow: hidden;
+}
+
+/* The name is cut, not the button: it ends where its own direction ends. */
+.scene-outline-btn bdi {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .scene-label-form {
@@ -1766,15 +1755,21 @@ html[dir="rtl"] .icon-dir {
   padding: 2px 4px;
 }
 
-/* Text is typed over the shape it belongs to; the page is drawn without it meanwhile. */
-.scene-text {
+/* Text is typed over the shape it belongs to; the page is drawn without it meanwhile.
+   A copy stays for the moment between leaving the text and the page being drawn. */
+.scene-text,
+.scene-text-left {
   position: absolute;
   z-index: 5;
   box-sizing: border-box;
   display: flex;
   align-items: flex-start;
   line-height: 1.2;
-  font-family: Carlito, Calibri, "Noto Naskh Arabic", var(--font-ui, sans-serif);
+  font-family: "Maktab Carlito", "Maktab Noto Naskh Arabic", Carlito, Calibri, var(--font-ui, sans-serif);
+  text-rendering: geometricPrecision;
+}
+
+.scene-text {
   outline: 1px dashed var(--accent-rosoom);
 }
 
@@ -1786,7 +1781,11 @@ html[dir="rtl"] .icon-dir {
   display: none;
 }
 
-.scene-text textarea {
+.scene-text-left {
+  pointer-events: none;
+}
+
+:is(.scene-text, .scene-text-left) textarea {
   flex: 1;
   min-width: 0;
   margin: 0;
@@ -2452,12 +2451,11 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 .workspace-window:has(.active.editor-view) > :not(.editor-view) { flex: none; }
 .active.editor-view { min-height: 260px; }
 .active.editor-view .engine-panel { flex: 1; min-height: 0; gap: 0; }
-.editor-footer-bar, .engine-bar {
+.engine-bar {
   padding: 3px 12px;
   background: var(--bg-pane);
   border-block-start: 1px solid var(--border-card);
 }
-.editor-footer-bar { flex-wrap: nowrap; }
 .engine-status, .editor-meta { color: var(--ink-secondary); font-size: 11px; }
 .engine-panel:has(.rich) {
   display: grid;
@@ -2611,7 +2609,6 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 }
 #rosoomPageBar { grid-area: 4 / 2; padding-inline: 10px; }
 .editor-view:has(#rosoomEditor) .engine-panel { grid-area: 3 / 2; min-width: 0; }
-.editor-view:has(#rosoomEditor) .editor-footer-bar { grid-area: 5 / 1 / 6 / -1; }
 #rosoomToolbar {
   border-radius: 0;
   flex-wrap: nowrap;
@@ -2652,7 +2649,6 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   #rosoomOutline { padding: 5px; }
   #rosoomPageBar { grid-area: 6 / 1; overflow: auto; }
   .editor-view:has(#rosoomEditor) .engine-panel { grid-area: 3 / 1; }
-  .editor-view:has(#rosoomEditor) .editor-footer-bar { grid-area: 7 / 1; }
 }
 
 /* Jadawel keeps the focusable semantic grid mounted for keyboard and AT input.
@@ -2742,7 +2738,6 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   overflow: visible;
   box-shadow: 0 8px 22px #0003;
 }
-.editor-view:has(#shara2e7Editor) .editor-footer-bar { grid-area: 5 / 1 / 6 / -1; }
 #shara2e7PresentBtn { background: var(--accent-shara2e7); color: #171717; }
 
 #shara2e7PresentBtn, #shara2e7AddSlide, #shara2e7AddShape { white-space: nowrap; width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; }
@@ -2755,7 +2750,6 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   #shara2e7SlideRail { grid-area: 4 / 1; }
   #shara2e7ShapesPanel { grid-area: 4 / 2; }
   #shara2e7NotesSection { grid-area: 5 / 1 / 6 / -1; }
-  .editor-view:has(#shara2e7Editor) .editor-footer-bar { grid-area: 6 / 1 / 7 / -1; }
 }
 
 #slideObjectsTitle, .item-menu summary { cursor: pointer; padding: 6px; }
@@ -2857,7 +2851,6 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
   width: 100%;
 }
 .pdf-overlay { overflow: clip; }
-.editor-view:has(#wathaeqViewer) .editor-footer-bar { grid-area: 3 / 1 / 4 / -1; }
 
 /* Launcher */
 .shell:not(:has(.editor-view.active)) {
@@ -2887,7 +2880,6 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
   #wathaeqViewer .pdf-workspace-grid { grid-area: 3 / 1; flex-direction: row; gap: 0; }
   #pdfOrganizer { min-width: 45%; }
   .pdf-reading-column { max-height: none; max-width: 50%; }
-  .editor-view:has(#wathaeqViewer) .editor-footer-bar { grid-area: 4 / 1; }
 }
 @media (max-width: 480px) {
   .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -76,6 +76,24 @@ impl RosoomHarness {
         (reply, out.payload)
     }
 
+    /// Gives a picture back. The worker sends no answer to that.
+    fn release(&mut self, lease: u32) {
+        self.request += 1;
+        let header = Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: 1,
+            request: self.request,
+            rev: self.dispatcher.rev(),
+            view: 1,
+            body: Request::Release(lease),
+        }
+        .encode()
+        .expect("encode release");
+        assert!(self.dispatcher.handle(&header, Inbound::None).is_none());
+        assert_eq!(self.dispatcher.live_leases(), 0);
+    }
+
     fn apply(&mut self, id: u8, op: SceneOp) -> Reply {
         self.send(
             Request::Apply(Op {
@@ -713,7 +731,7 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
         let Reply::Frame(meta) = reply else {
             panic!("expected a frame, got {reply:?}");
         };
-        h.send(Request::Release(meta.lease), None);
+        h.release(meta.lease);
         match payload {
             Payload::Bytes(bytes) => bytes,
             _ => panic!("expected pixels"),

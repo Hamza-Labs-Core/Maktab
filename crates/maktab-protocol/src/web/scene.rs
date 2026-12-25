@@ -10,6 +10,7 @@
 //! boundary by construction.
 
 use super::frame::{FrameMeta, PixelMode, Reader, Writer};
+use super::pack::FaceFamily;
 use super::{LocalFormat, WebErrorCode};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -1022,6 +1023,9 @@ pub enum SceneRequest {
     /// The caret is in the text of this target, or in none. The page is then drawn
     /// without that text, which the shell shows itself, and the answer says how.
     EditText(Option<SceneTarget>),
+    /// The regular font of this family, as the engine draws with it. The shell shows
+    /// text being typed in the same letters. Answered with the bytes of the font file.
+    Face(FaceFamily),
 }
 
 impl SceneRequest {
@@ -1072,6 +1076,10 @@ impl SceneRequest {
                 w.u8(6);
                 write_opt_target(w, *target);
             }
+            Self::Face(family) => {
+                w.u8(7);
+                w.u8(family.wire());
+            }
         }
     }
 
@@ -1119,6 +1127,7 @@ impl SceneRequest {
             }
             5 => Self::SlideDetail { slide: r.u64()? },
             6 => Self::EditText(read_opt_target(r)?),
+            7 => Self::Face(FaceFamily::from_wire(r.u8()?)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -2013,6 +2022,10 @@ mod tests {
         }
         for target in [None, Some(shape)] {
             let request = Request::Scene(SceneRequest::EditText(target));
+            assert_eq!(roundtrip_request(request.clone()), request);
+        }
+        for family in FaceFamily::ALL {
+            let request = Request::Scene(SceneRequest::Face(family));
             assert_eq!(roundtrip_request(request.clone()), request);
         }
         let bounds = SceneRect::new(10.0, 20.0, 300.0, 40.0).unwrap();

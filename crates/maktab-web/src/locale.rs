@@ -165,7 +165,6 @@ locale_strings! {
 #[derive(Default, Eq)]
 pub struct LocaleStrings {
     pub brand: String,
-    pub host_tag: String,
     pub skip_to_main: String,
     pub toolbar_label: String,
     pub lang_switcher_label: String,
@@ -203,10 +202,6 @@ pub struct LocaleStrings {
     pub type_shara2e7: String,
     pub app_rosoom: String,
     pub type_rosoom: String,
-    pub app_sign: String,
-    pub type_sign: String,
-    pub cloud_title: String,
-    pub cloud_sub: String,
     #[serde(rename = "regionSA")]
     pub region_sa: String,
     #[serde(rename = "regionEU")]
@@ -222,10 +217,7 @@ pub struct LocaleStrings {
     pub status_ready: String,
     pub status_offline: String,
     pub status_dirty: String,
-    pub status_saved: String,
-    pub status_download_offered: String,
     pub status_recovered: String,
-    pub status_recovering: String,
     pub toast_saved: String,
     pub toast_download_offered: String,
     pub toast_opened: String,

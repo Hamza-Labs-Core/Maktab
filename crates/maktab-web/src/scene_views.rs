@@ -63,7 +63,11 @@ struct Listeners {
 
 impl Listeners {
     fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
-        let cb = Closure::<dyn FnMut(Event)>::new(f);
+        self.add(el, ev, Closure::new(f));
+    }
+
+    /// The part that is the same for every listener, built once.
+    fn add(&mut self, el: &Element, ev: &'static str, cb: Closure<dyn FnMut(Event)>) {
         let target: EventTarget = el.clone().into();
         let _ = target.add_event_listener_with_callback(ev, cb.as_ref().unchecked_ref());
         self.entries.push((target, ev, cb));
@@ -231,6 +235,17 @@ fn canvas_size() -> (f32, f32) {
                 c.client_height().max(1) as f32,
             )
         })
+}
+
+/// The name of an item in a list. It runs in the direction of its own letters, so a name
+/// too long for the row is cut at its end. All of it is there on hover, and for a screen
+/// reader.
+fn append_name(d: &Document, row: &Element, name: &str) {
+    let bdi = mk(d, "bdi", "", "");
+    attr(&bdi, "dir", "auto");
+    attr(&bdi, "title", name);
+    set_text(&bdi, name);
+    let _ = row.append_child(&bdi);
 }
 
 /// One tab per page, the shown one selected, and the zoom level shown.
@@ -973,10 +988,7 @@ pub fn RosoomEditorView(
                                 on_edit_text.with_value(|f| f());
                             });
                             attr(&b, "aria-pressed", &is_sel.to_string());
-                            let bdi = mk(&d, "bdi", "", "");
-                            attr(&bdi, "dir", dir);
-                            set_text(&bdi, &text);
-                            let _ = b.append_child(&bdi);
+                            append_name(&d, &b, &text);
                             let _ = li.append_child(&b);
                             let _ = ul.append_child(&li);
                         }
@@ -1735,7 +1747,6 @@ pub fn Shara2e7EditorView(
                         ul.set_text_content(None);
                         for sh in shapes {
                             let is_sel = st.selected_shape == Some(sh.id);
-                            let dir = if sh.rtl { "rtl" } else { "ltr" };
                             let label = if sh.text.is_empty() {
                                 let r = sh.bounds;
                                 format!("{} × {}  ·  X {} Y {}", r.w(), r.h(), r.x(), r.y())
@@ -1768,10 +1779,7 @@ pub fn Shara2e7EditorView(
                                 on_edit_text.with_value(|f| f());
                             });
                             attr(&b, "aria-pressed", &is_sel.to_string());
-                            let bdi = mk(&d, "bdi", "", "");
-                            attr(&bdi, "dir", dir);
-                            set_text(&bdi, &label);
-                            let _ = b.append_child(&bdi);
+                            append_name(&d, &b, &label);
                             let _ = li.append_child(&b);
                             let _ = ul.append_child(&li);
                         }
@@ -2934,9 +2942,15 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
         let Some(frame) = area.parent_element() else {
             return;
         };
-        set_flag(&frame, "hidden", shown.is_none());
         if let Some(shown) = shown {
+            set_flag(&frame, "hidden", false);
             shown.show(&frame, &area);
+        } else if !frame.has_attribute("hidden") {
+            leave_copy(&frame, &area);
+            set_flag(&frame, "hidden", true);
+        }
+        if !is_rosoom && !surface.is_shara2e7.get() {
+            drop_left_text("");
         }
     });
 
@@ -2985,6 +2999,31 @@ impl SceneSurface {
     }
 }
 
+/// The caret left the text, and the page is still drawn without it. A picture of the
+/// field stands there until the page has the text.
+fn leave_copy(frame: &Element, area: &HtmlTextAreaElement) -> Option<()> {
+    let style = frame.get_attribute("style")?;
+    if style.contains("opacity: 0") {
+        return None;
+    }
+    let copy: Element = frame.clone_node_with_deep(true).ok()?.unchecked_into();
+    copy.set_class_name("scene-text-left");
+    set_flag(&copy, "inert", true);
+    let text: HtmlTextAreaElement = copy.first_element_child()?.unchecked_into();
+    let _ = text.remove_attribute("id");
+    text.set_value(&area.value());
+    frame.parent_element()?.append_child(&copy).ok()?;
+    Some(())
+}
+
+/// Take away the pictures of fields that `which` selects: the page has their text.
+pub fn drop_left_text(which: &str) {
+    let which = format!(".scene-text-left{which}");
+    while let Some(copy) = doc().and_then(|d| d.query_selector(&which).ok().flatten()) {
+        copy.remove();
+    }
+}
+
 /// The text being typed as the page shows it.
 struct TextShown {
     /// `None` while a word is composed: the input method owns the field then.
@@ -3023,6 +3062,16 @@ impl TextShown {
         let Some((style, rect, k)) = self.placed else {
             return;
         };
+        let (page, item) = match style.target {
+            SceneTarget::Node { page, node: item } | SceneTarget::Edge { page, edge: item } => {
+                (u64::from(page), item)
+            }
+            SceneTarget::Shape { slide, shape } => (slide, shape),
+        };
+        let of = format!("{page}.{item}");
+        attr(frame, "data-text", &of);
+        // Back in a text that was just left: the field takes over from its picture.
+        drop_left_text(&format!("[data-text=\"{of}\"]"));
         let [r, g, b, a] = style.color;
         // Text written in the other direction starts at the other side.
         let side = match (style.side, self.rtl != style.rtl) {

@@ -1881,3 +1881,113 @@ fn a_restarted_worker_is_told_again_which_text_the_caret_is_in() {
     rig.run(actions);
     assert_eq!(asked(&rig), [target, target, None]);
 }
+
+/// Deliver the posts that are held back one at a time, with `check` after each.
+fn deliver_each(rig: &mut Rig, mut check: impl FnMut(&Rig)) {
+    while let Some(action) = rig.held.pop_front() {
+        let HostAction::Post {
+            generation,
+            header,
+            attachment,
+        } = action
+        else {
+            panic!("only posts are held back");
+        };
+        rig.deliver(generation, &header, attachment.as_deref());
+        check(rig);
+    }
+}
+
+#[test]
+fn a_left_text_is_called_drawn_only_when_the_page_has_its_last_edit() {
+    use maktab_protocol::web::frame::SceneEdit;
+    use maktab_protocol::web::scene::{SceneOp, SceneTarget};
+    let mut rig = Rig::new(WebEngine::Rosoom);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    let actions = rig.sup.set_viewport(view(320, 96));
+    rig.run(actions);
+    assert_eq!(rig.text_drawn, [1], "a new page holds nothing back");
+
+    let actions = rig
+        .sup
+        .scene_edit_text(Some(SceneTarget::Node { page: 0, node: 1 }));
+    rig.run(actions);
+    rig.text_drawn.clear();
+    let edit = |dx| Command::Scene(SceneEdit { node: 1, dx, dy: 0 });
+    let actions = rig.sup.set_viewport(view(330, 96));
+    rig.run(actions);
+    assert!(rig.text_drawn.is_empty(), "it is said once");
+
+    // The caret leaves while a page is on its way and three edits are not in it yet.
+    rig.hold = true;
+    let actions = rig.sup.set_viewport(view(340, 96));
+    rig.run(actions);
+    for dx in [1, 2, 3] {
+        rig.edit(edit(dx));
+    }
+    let actions = rig.sup.scene_edit_text(None);
+    rig.run(actions);
+    let before = rig.drawn.len();
+    let mut answers = 0;
+    deliver_each(&mut rig, |rig| {
+        answers += 1;
+        assert!(
+            rig.text_drawn.is_empty() || rig.sup.is_idle(),
+            "after {answers} answers an edit is still missing on the page"
+        );
+    });
+    assert_eq!(rig.applies(), 3);
+    assert_eq!(rig.text_drawn.len(), 1);
+    assert!(rig.text_drawn[0] > before);
+    assert_eq!(rig.text_drawn[0], rig.drawn.len());
+
+    // An edit that is refused changes no page, and does not hold the answer back.
+    let target = Some(SceneTarget::Node { page: 0, node: 2 });
+    let actions = rig.sup.scene_edit_text(target);
+    rig.run(actions);
+    rig.edit(Command::SceneOp(SceneOp::Label {
+        target: SceneTarget::Node { page: 0, node: 2 },
+        text: "refused".to_owned(),
+        rtl: None,
+    }));
+    let actions = rig.sup.scene_edit_text(None);
+    rig.run(actions);
+    deliver_each(&mut rig, |_| {});
+    assert_eq!(rig.rejected.len(), 1);
+    assert_eq!(rig.text_drawn.len(), 2);
+
+    // Neither does a worker that is lost with an edit on its way.
+    rig.hold = false;
+    let actions = rig.sup.scene_edit_text(target);
+    rig.run(actions);
+    rig.hold = true;
+    rig.edit(edit(4));
+    let actions = rig.sup.scene_edit_text(None);
+    rig.run(actions);
+    rig.held.clear();
+    rig.hold = false;
+    let before = rig.text_drawn.len();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.text_drawn.len(), before + 1);
+}
+
+#[test]
+fn the_first_text_typed_brings_the_fonts_the_engine_draws_with() {
+    use maktab_protocol::web::scene::SceneTarget;
+    let mut rig = Rig::new(WebEngine::Shara2e7);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert!(rig.faces.is_empty(), "a deck that is only read needs none");
+    for shape in [1, 2] {
+        let actions = rig
+            .sup
+            .scene_edit_text(Some(SceneTarget::Shape { slide: 1, shape }));
+        rig.run(actions);
+    }
+    let fonts = [
+        (FaceFamily::Carlito, support::latin_font()),
+        (FaceFamily::NotoNaskhArabic, support::arabic_font()),
+    ];
+    assert_eq!(rig.faces, fonts, "each is sent once, byte for byte");
+}

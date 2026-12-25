@@ -970,6 +970,16 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .scene_edit_text(target)
                 .map(|style| (Reply::Scene(SceneReply::TextStyle(style)), Payload::None)),
+            SceneRequest::Face(family) => {
+                let face = self
+                    .fonts
+                    .faces()
+                    .find(|face| face.family == family && face.weight == 400 && !face.italic)
+                    .ok_or(WebErrorCode::Unsupported)?;
+                let bytes = face.data().to_vec();
+                let len = u32::try_from(bytes.len()).map_err(|_| WebErrorCode::Limit)?;
+                Ok((Reply::Bytes { len }, Payload::Bytes(bytes)))
+            }
             SceneRequest::HitTest {
                 page_or_slide,
                 point,

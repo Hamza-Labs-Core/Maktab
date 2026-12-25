@@ -38,7 +38,7 @@ use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{arrow_nudge_delta, TextDraft};
 use crate::scene_views::{
-    is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
+    drop_left_text, is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
     SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
@@ -233,6 +233,14 @@ fn is_text_entry_target(ev: &KeyboardEvent) -> bool {
 }
 
 /// Root Leptos 0.8 CSR component for the anonymous Maktab web shell.
+/// A value on the page that follows the state. The view code behind it is built once for
+/// every kind of value, not once for every place, which keeps the launcher small.
+type Live<T> = Box<dyn Fn() -> T + Send + Sync>;
+
+fn live<T>(value: impl Fn() -> T + Send + Sync + 'static) -> Live<T> {
+    Box::new(value)
+}
+
 #[component]
 pub fn AppShell() -> impl IntoView {
     let browser_prefs = browser_languages();
@@ -1522,7 +1530,19 @@ pub fn AppShell() -> impl IntoView {
                     rosoom_state.update(|st| st.select(target));
                 }
             }
+            // Another slide is on the page now: a text left on the old one goes with it.
+            SceneHostEvent::SlideFrame {
+                slide,
+                thumbnail: false,
+                ..
+            } => drop_left_text(&format!(":not([data-text^=\"{slide}.\"])")),
             SceneHostEvent::SlideFrame { .. } => {}
+            SceneHostEvent::TextDrawn => drop_left_text(""),
+            SceneHostEvent::FontReady => {
+                // The field is measured again with its own font.
+                rosoom_state.update(|_| {});
+                shara2e7_state.update(|_| {});
+            }
             SceneHostEvent::AudienceNav(intent) => {
                 if shara2e7_state.with_untracked(|d| d.presenter.is_presenting()) {
                     handle_presenter_action
@@ -3467,9 +3487,13 @@ pub fn AppShell() -> impl IntoView {
         let _ = el.set_attribute("data-engine-saved", &engine_saved.get().to_string());
     });
 
+    // One text of the catalog in the current language.
+    let tr =
+        move |pick: fn(&LocaleStrings) -> &String| live(move || strings.with(|s| pick(s).clone()));
+
     view! {
         <a class="skip-link" href="#main-workspace" tabindex="0">
-            {move || strings.get().skip_to_main}
+            {tr(|s| &s.skip_to_main)}
         </a>
 
         <input
@@ -3482,7 +3506,7 @@ pub fn AppShell() -> impl IntoView {
             on:change=on_file_input_change
         />
 
-        <header class="titlebar" data-suite=move || current_app().slug() role="banner" aria-label=move || strings.get().titlebar_label>
+        <header class="titlebar" data-suite=live(move || current_app().slug()) role="banner" aria-label=tr(|s| &s.titlebar_label)>
             <div class="tb-start">
                 <div class="tb-switcher" on:keydown=on_switcher_keydown>
                     <button
@@ -3492,28 +3516,28 @@ pub fn AppShell() -> impl IntoView {
                         node_ref=switcher_button_ref
                         aria-haspopup="true"
                         aria-controls="suiteMenu"
-                        aria-expanded=move || if switcher_open.get() { "true" } else { "false" }
-                        aria-label=move || strings.get().suite_switcher_label
+                        aria-expanded=live(move || if switcher_open.get() { "true" } else { "false" })
+                        aria-label=tr(|s| &s.suite_switcher_label)
                         aria-describedby="tip-suite"
                         data-tip="tip-suite"
                         on:click=move |_| switcher_open.update(|open| *open = !*open)
                     >
-                        <span class="tb-app-icon" inner_html=move || current_app().icon_svg()></span>
+                        <span class="tb-app-icon" inner_html=live(move || current_app().icon_svg())></span>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_CHEVRON></span>
                     </button>
-                    {tip("tip-suite", move || strings.get().suite_switcher_label, None)}
-                    <Show when=move || switcher_open.get()>
+                    {tip("tip-suite", tr(|s| &s.suite_switcher_label), None)}
+                    <Show when=live(move || switcher_open.get())>
                         <SuiteMenuView switcher_open=switcher_open strings=strings />
                     </Show>
                 </div>
                 <a class="brand" href="/" on:click=on_back_to_launcher aria-describedby="tip-brand" data-tip="tip-brand">
-                    <span class="wordmark">{move || current_app().name(&strings.get())}</span>
+                    <span class="wordmark">{live(move || current_app().name(&strings.get()))}</span>
                 </a>
-                {tip("tip-brand", move || strings.get().back_to_launcher, None)}
-                <nav class="toolbar-row" role="toolbar" aria-label=move || strings.get().toolbar_label>
+                {tip("tip-brand", tr(|s| &s.back_to_launcher), None)}
+                <nav class="toolbar-row" role="toolbar" aria-label=tr(|s| &s.toolbar_label)>
                     <button type="button" class="btn btn-primary" id="btnOpenTop" on:click=move |_| trigger_open_picker()>
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                        <span>{move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file }}</span>
+                        <span>{live(move || if is_editor_open() { if ar() { "ملف".to_string() } else { "File".to_string() } } else { strings.get().open_file })}</span>
                         <kbd class="kbd hide-sm">"Ctrl+O"</kbd>
                     </button>
 
@@ -3521,8 +3545,8 @@ pub fn AppShell() -> impl IntoView {
                         type="button"
                         class="icon-btn"
                         id="btnSaveTop"
-                        disabled=move || !save_enabled()
-                        aria-label=move || strings.get().save_copy
+                        disabled=live(move || !save_enabled())
+                        aria-label=tr(|s| &s.save_copy)
                         aria-keyshortcuts="Control+S Meta+S"
                         aria-describedby="tip-save-top"
                         data-tip="tip-save-top"
@@ -3544,42 +3568,42 @@ pub fn AppShell() -> impl IntoView {
                         type="button"
                         class="icon-btn"
                         id="btnKeepTop"
-                        hidden=move || !can_resume.get()
-                        aria-label=move || strings.get().keep_editing
+                        hidden=live(move || !can_resume.get())
+                        aria-label=tr(|s| &s.keep_editing)
                         aria-keyshortcuts="Control+E Meta+E"
                         aria-describedby="tip-keep-top"
                         data-tip="tip-keep-top"
                         inner_html=icons::EDIT
                         on:click=move |_| keep_editing_action()
                     ></button>
-                    {tip("tip-keep-top", move || strings.get().keep_editing, shortcut_label(CommandId::KeepEditing))}
+                    {tip("tip-keep-top", tr(|s| &s.keep_editing), shortcut_label(CommandId::KeepEditing))}
                 </nav>
                 <span class="tb-divider" aria-hidden="true"></span>
-                <span class="tb-doc-title" class:has-file=is_editor_open id="tbDocTitle">
-                    <span id="docFilename"><bdi>{move || filename.get().unwrap_or_else(|| strings.get().untitled_file)}</bdi></span>
+                <span class="tb-doc-title" class:has-file=live(is_editor_open) id="tbDocTitle">
+                    <span id="docFilename"><bdi>{live(move || filename.get().unwrap_or_else(|| strings.get().untitled_file))}</bdi></span>
                 </span>
                 <span
                     class="state-icon mode-chip"
-                    class:dirty=move || is_dirty.get()
+                    class:dirty=live(move || is_dirty.get())
                     id="modeChip"
                     role="img"
-                    aria-label=mode_label
+                    aria-label=live(mode_label)
                     aria-describedby="tip-mode"
                     data-tip="tip-mode"
-                    inner_html=move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER }
+                    inner_html=live(move || if is_dirty.get() { icons::UNSAVED } else { icons::BROWSER })
                 ></span>
                 {tip("tip-mode", mode_label, None)}
-                <Show when=move || saved_on_device.get() && !is_dirty.get()>
+                <Show when=live(move || saved_on_device.get() && !is_dirty.get())>
                     <span
                         class="state-icon state-ok"
                         id="tbSaved"
                         role="img"
-                        aria-label=move || strings.get().saved_on_device
+                        aria-label=tr(|s| &s.saved_on_device)
                         aria-describedby="tip-saved"
                         data-tip="tip-saved"
                         inner_html=icons::SAVED_DEVICE
                     ></span>
-                    {tip("tip-saved", move || strings.get().saved_on_device, None)}
+                    {tip("tip-saved", tr(|s| &s.saved_on_device), None)}
                 </Show>
             </div>
 
@@ -3591,77 +3615,77 @@ pub fn AppShell() -> impl IntoView {
                     node_ref=command_field_ref
                     aria-haspopup="dialog"
                     aria-keyshortcuts="Control+K Meta+K"
-                    aria-expanded=move || if palette_open.get() { "true" } else { "false" }
+                    aria-expanded=live(move || if palette_open.get() { "true" } else { "false" })
                     on:click=move |_| open_palette()
                 >
                     <span class="tb-command-left">
                         <span class="svg-slot" aria-hidden="true" inner_html=SVG_SEARCH></span>
-                        <span class="tb-command-text">{move || strings.get().command_placeholder}</span>
+                        <span class="tb-command-text">{tr(|s| &s.command_placeholder)}</span>
                     </span>
                     <kbd class="kbd-chip">"Ctrl+K"</kbd>
                 </button>
             </div>
 
             <div class="tb-end">
-                <Show when=is_editor_open>
+                <Show when=live(is_editor_open)>
                     <button
                         type="button"
                         class="icon-btn"
                         id="btnCloseDoc"
-                        aria-label=move || strings.get().back_to_launcher
+                        aria-label=tr(|s| &s.back_to_launcher)
                         aria-describedby="tip-close-doc"
                         data-tip="tip-close-doc"
                         inner_html=icons::LAUNCHER
                         on:click=on_back_to_launcher
                     ></button>
-                    {tip("tip-close-doc", move || strings.get().back_to_launcher, None)}
+                    {tip("tip-close-doc", tr(|s| &s.back_to_launcher), None)}
                 </Show>
-                <Show when=paper_available>
+                <Show when=live(paper_available)>
                     <button type="button" id="paperToggle" class="paper-control"
                         aria-keyshortcuts="Control+Shift+9 Meta+Shift+9"
                         on:click=move |_| dark_paper.update(|v| *v = !*v)>
-                        {move || match (ar(),dark_paper.get()) {
+                        {live(move || match (ar(),dark_paper.get()) {
                             (true,true) => "صفحة بيضاء", (true,false) => "صفحة داكنة",
                             (false,true) => "White page", (false,false) => "Dark page",
-                        }}
+                        })}
                     </button>
                     <select id="paperTone" class="paper-control"
-                        aria-label=move || if ar() { "لون الصفحة" } else { "Page colour" }
+                        aria-label=live(move || if ar() { "لون الصفحة" } else { "Page colour" })
                         prop:value=move || paper_tone.get()
                         on:change=move |ev| { paper_tone.set(event_target_value(&ev)); dark_paper.set(true); }>
-                        <option value="graphite">{move || if ar() {"غرافيت"} else {"Graphite"}}</option>
-                        <option value="slate">{move || if ar() {"أردوازي"} else {"Slate"}}</option>
-                        <option value="warm">{move || if ar() {"فحمي دافئ"} else {"Warm charcoal"}}</option>
+                        <option value="graphite">{live(move || if ar() {"غرافيت"} else {"Graphite"})}</option>
+                        <option value="slate">{live(move || if ar() {"أردوازي"} else {"Slate"})}</option>
+                        <option value="warm">{live(move || if ar() {"فحمي دافئ"} else {"Warm charcoal"})}</option>
                     </select>
                 </Show>
                 <button
                     type="button"
                     class="icon-btn tb-icon-btn"
                     id="themeToggle"
-                    aria-label=move || format!("{} · {}", if ar() { "المظهر" } else { "Appearance" }, theme_label())
+                    aria-label=live(move || format!("{} · {}", if ar() { "المظهر" } else { "Appearance" }, theme_label()))
                     aria-describedby="tip-theme"
                     data-tip="tip-theme"
                     on:click=move |_| toggle_theme()
-                ><span inner_html=icons::THEME></span><span class="tb-action-label">{move || if ar() { "المظهر" } else { "Appearance" }}</span></button>
+                ><span inner_html=icons::THEME></span><span class="tb-action-label">{live(move || if ar() { "المظهر" } else { "Appearance" })}</span></button>
                 {tip("tip-theme", theme_label, None)}
                 <button
                     type="button"
                     class="icon-btn tb-icon-btn"
                     id="langToggle"
-                    data-lang=move || locale.get().toggle().as_str()
-                    aria-label=move || format!("{} · {}", if ar() { "English" } else { "العربية" }, strings.get().switch_lang)
+                    data-lang=live(move || locale.get().toggle().as_str())
+                    aria-label=live(move || format!("{} · {}", if ar() { "English" } else { "العربية" }, strings.get().switch_lang))
                     aria-keyshortcuts="Control+L Meta+L"
                     aria-describedby="tip-lang"
                     data-tip="tip-lang"
                     on:click=move |_| toggle_locale_action(locale.get_untracked().toggle())
-                ><span inner_html=icons::LANGUAGE></span><span class="tb-action-label" lang=move || locale.get().toggle().as_str()>{move || if ar() { "English" } else { "العربية" }}</span></button>
-                {tip("tip-lang", move || strings.get().switch_lang, shortcut_label(CommandId::SwitchLanguage))}
+                ><span inner_html=icons::LANGUAGE></span><span class="tb-action-label" lang=live(move || locale.get().toggle().as_str())>{live(move || if ar() { "English" } else { "العربية" })}</span></button>
+                {tip("tip-lang", tr(|s| &s.switch_lang), shortcut_label(CommandId::SwitchLanguage))}
             </div>
         </header>
 
 
 
-        <Show when=move || palette_open.get()>
+        <Show when=live(move || palette_open.get())>
             <CommandPaletteView
                 palette_query=palette_query
                 palette_index=palette_index
@@ -3673,16 +3697,16 @@ pub fn AppShell() -> impl IntoView {
             />
         </Show>
 
-        <main class="shell" data-editor=move || current_app().slug() id="main-workspace" tabindex="-1" aria-label=move || strings.get().workspace_label>
-            <section class="main-col" aria-label=move || strings.get().workspace_label>
+        <main class="shell" data-editor=live(move || current_app().slug()) id="main-workspace" tabindex="-1" aria-label=tr(|s| &s.workspace_label)>
+            <section class="main-col" aria-label=tr(|s| &s.workspace_label)>
                 <div class="workspace-window">
-                    <Show when=move || downloads.available.get()>
+                    <Show when=live(move || downloads.available.get())>
                         <a
                             id="retryDownload"
                             href="#"
                             class="icon-btn"
                             role="button"
-                            aria-label=move || strings.get().retry_download
+                            aria-label=tr(|s| &s.retry_download)
                             aria-describedby="tip-retry"
                             data-tip="tip-retry"
                             inner_html=icons::RETRY_DOWNLOAD
@@ -3691,9 +3715,9 @@ pub fn AppShell() -> impl IntoView {
                                 let _ = downloads.click();
                             }
                         ></a>
-                        {tip("tip-retry", move || strings.get().retry_download, None)}
+                        {tip("tip-retry", tr(|s| &s.retry_download), None)}
                     </Show>
-                    <Show when=move || !queued.get().is_empty()>
+                    <Show when=live(move || !queued.get().is_empty())>
                         <QueuedFilesView
                             queued=queued
                             locale=locale
@@ -3702,38 +3726,38 @@ pub fn AppShell() -> impl IntoView {
                         />
                     </Show>
 
-                    <Show when=move || phase.get() == Phase::Recovering>
+                    <Show when=live(move || phase.get() == Phase::Recovering)>
                         <div class="recovery-banner" role="alert">
                             <div class="recovery-copy">
-                                <span class="recovery-title">{move || strings.get().recovery_title}</span>
-                                <span class="recovery-hint">{move || if restart_failed.get() { strings.get().restart_failed } else { strings.get().recovery_hint }}</span>
+                                <span class="recovery-title">{tr(|s| &s.recovery_title)}</span>
+                                <span class="recovery-hint">{live(move || if restart_failed.get() { strings.get().restart_failed } else { strings.get().recovery_hint })}</span>
                             </div>
                             <div class="toolbar-right">
-                                <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=move || busy.get() || has_dirty_prompt.get() on:click=move |_| on_restart_recovery()>
-                                    {move || strings.get().recovery_restart}
+                                <button type="button" class="btn btn-primary" node_ref=restart_ref disabled=live(move || busy.get() || has_dirty_prompt.get()) on:click=move |_| on_restart_recovery()>
+                                    {tr(|s| &s.recovery_restart)}
                                 </button>
                                 <button
                                     type="button"
                                     class="icon-btn"
                                     id="btnRecoverySave"
                                     node_ref=recovery_save_ref
-                                    disabled=move || busy.get() || has_dirty_prompt.get()
-                                    aria-label=move || strings.get().recovery_save
+                                    disabled=live(move || busy.get() || has_dirty_prompt.get())
+                                    aria-label=tr(|s| &s.recovery_save)
                                     aria-describedby="tip-recovery-save"
                                     data-tip="tip-recovery-save"
                                     inner_html=icons::DOWNLOAD
                                     on:click=move |_| save_recovery()
                                 ></button>
-                                {tip("tip-recovery-save", move || strings.get().recovery_save, None)}
+                                {tip("tip-recovery-save", tr(|s| &s.recovery_save), None)}
                             </div>
                         </div>
                     </Show>
 
-                    <Show when=move || has_dirty_prompt.get()>
+                    <Show when=live(move || has_dirty_prompt.get())>
                         <div class="confirm-dialog" role="alertdialog" aria-labelledby="dirtyTitle" aria-modal="false">
                             <div class="recovery-copy">
-                                <span class="recovery-title" id="dirtyTitle">{move || strings.get().dirty_prompt_title}</span>
-                                <span class="recovery-hint">{move || if closing.get() { strings.get().close_prompt } else { strings.get().dirty_prompt_body }}</span>
+                                <span class="recovery-title" id="dirtyTitle">{tr(|s| &s.dirty_prompt_title)}</span>
+                                <span class="recovery-hint">{live(move || if closing.get() { strings.get().close_prompt } else { strings.get().dirty_prompt_body })}</span>
                             </div>
                             <div class="toolbar-right">
                                 <button
@@ -3741,15 +3765,15 @@ pub fn AppShell() -> impl IntoView {
                                     class="icon-btn"
                                     id="btnStay"
                                     node_ref=cancel_ref
-                                    aria-label=move || strings.get().dirty_prompt_cancel
+                                    aria-label=tr(|s| &s.dirty_prompt_cancel)
                                     aria-describedby="tip-stay"
                                     data-tip="tip-stay"
                                     inner_html=icons::CANCEL
                                     on:click=on_cancel_replace
                                 ></button>
-                                {tip("tip-stay", move || strings.get().dirty_prompt_cancel, None)}
+                                {tip("tip-stay", tr(|s| &s.dirty_prompt_cancel), None)}
                                 <button type="button" class="btn btn-primary" on:click=on_confirm_replace>
-                                    {move || if closing.get() { strings.get().discard_edits } else { strings.get().dirty_prompt_discard }}
+                                    {live(move || if closing.get() { strings.get().discard_edits } else { strings.get().dirty_prompt_discard })}
                                 </button>
                             </div>
                         </div>
@@ -3757,12 +3781,12 @@ pub fn AppShell() -> impl IntoView {
 
                     <div
                         class="dropzone"
-                        class:dragover=move || is_dragover.get()
-                        class:hidden=is_editor_open
+                        class:dragover=live(move || is_dragover.get())
+                        class:hidden=live(is_editor_open)
                         id="dropzone"
                         tabindex="0"
                         role="region"
-                        aria-label=move || strings.get().dropzone_label
+                        aria-label=tr(|s| &s.dropzone_label)
                         on:dragenter=move |ev: ev::DragEvent| {
                             ev.prevent_default();
                             set_is_dragover.set(true);
@@ -3779,14 +3803,14 @@ pub fn AppShell() -> impl IntoView {
                     >
                         <div class="drop-icon-wrap" aria-hidden="true" inner_html=SVG_DROP_DOC></div>
                         <h1 class="drop-title" id="dropTitle">
-                            <span>{move || strings.get().drop_lead}</span>
+                            <span>{tr(|s| &s.drop_lead)}</span>
                             " "
-                            <span class="rose">{move || strings.get().drop_accent}</span>
+                            <span class="rose">{tr(|s| &s.drop_accent)}</span>
                         </h1>
                         <div class="drop-actions">
                             <button type="button" class="btn btn-primary" id="btnOpenMain" on:click=move |_| trigger_open_picker()>
                                 <span class="svg-slot" aria-hidden="true" inner_html=SVG_UPLOAD></span>
-                                <span>{move || strings.get().open_file}</span>
+                                <span>{tr(|s| &s.open_file)}</span>
                             </button>
                         </div>
                         <p class="drop-formats">".pdf · .docx · .xlsx · .pptx · .drawio · .svg · .mktb · .txt"</p>
@@ -3794,33 +3818,33 @@ pub fn AppShell() -> impl IntoView {
 
                     // Keyed editor surface remains mounted across language toggles so active
                     // IME composition and draft edits are never lost.
-                    <div class="editor-view" class:active=is_editor_open id="editorView">
-                        <Show when=move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
+                    <div class="editor-view" class:active=live(is_editor_open) id="editorView">
+                        <Show when=live(move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback()))>
                         <textarea
                             class="editor-surface"
-                            class:compact-scene-surface=move || is_rosoom_document.get() || is_shara2e7_document.get()
+                            class:compact-scene-surface=live(move || is_rosoom_document.get() || is_shara2e7_document.get())
                             id="editorSurface"
                             node_ref=editor_ref
                             // A PDF or sheet has its own surface, and a document edited in place
                             // has the caret overlay.
-                            hidden=move || {
+                            hidden=live(move || {
                                 is_pdf_document.get()
                                     || is_rosoom_document.get()
                                     || is_shara2e7_document.get()
                                     || is_sheet_document.get()
                                     || engine_view.get().rich
-                            }
+                            })
                             spellcheck="false"
-                            aria-label=move || strings.get().editor_label
-                            readonly=move || !editable.get() || has_dirty_prompt.get()
-                            placeholder=move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only }
+                            aria-label=tr(|s| &s.editor_label)
+                            readonly=live(move || !editable.get() || has_dirty_prompt.get())
+                            placeholder=live(move || if editable.get() { strings.get().placeholder } else if binary_draft.get() { strings.get().binary_draft } else { strings.get().read_only })
                             on:compositionstart=on_composition_start
                             on:compositionend=on_composition_end
                             on:input=on_editor_input
                             on:blur=on_editor_blur
                         />
                         </Show>
-                        <Show when=move || is_rosoom_document.get()>
+                        <Show when=live(move || is_rosoom_document.get())>
                             <RosoomEditorView
                                 rosoom=rosoom_state
                                 locale=locale
@@ -3832,7 +3856,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_export=export_scene
                             />
                         </Show>
-                        <Show when=move || is_shara2e7_document.get() && !shara2e7_state.with(|d| d.presenter.is_presenting())>
+                        <Show when=live(move || is_shara2e7_document.get() && !shara2e7_state.with(|d| d.presenter.is_presenting()))>
                             <Shara2e7EditorView
                                 deck=shara2e7_state
                                 locale=locale
@@ -3848,7 +3872,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_start_present=start_presentation
                             />
                         </Show>
-                        <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && !d.presenter.is_inline_fallback())>
+                        <Show when=live(move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && !d.presenter.is_inline_fallback()))>
                             <PresenterConsoleView
                                 deck=shara2e7_state
                                 locale=locale
@@ -3859,7 +3883,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_request_fullscreen=request_audience_fullscreen
                             />
                         </Show>
-                        <Show when=move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
+                        <Show when=live(move || is_shara2e7_document.get() && shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback()))>
                             <InlineAudienceView
                                 deck=shara2e7_state
                                 strings=strings
@@ -3868,7 +3892,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_request_fullscreen=request_audience_fullscreen
                             />
                         </Show>
-                        <Show when=move || is_pdf_document.get()>
+                        <Show when=live(move || is_pdf_document.get())>
                             <WathaeqViewerView
                                 pdf_viewer=pdf_viewer
                                 pdf_search=pdf_search
@@ -3881,7 +3905,7 @@ pub fn AppShell() -> impl IntoView {
                                 actions=wathaeq_view_actions
                             />
                         </Show>
-                        <Show when=move || is_sheet_document.get()>
+                        <Show when=live(move || is_sheet_document.get())>
                             <JadawelWorkspaceView
                                 sheet_grid=sheet_grid
                                 sheet_formula=sheet_formula
@@ -3896,25 +3920,25 @@ pub fn AppShell() -> impl IntoView {
                         // Pixels come from the engine worker. The canvas belongs to the
                         // shell, so a stopped worker never strands it.
                         // Unmounted during inline audience fallback so no private semantics DOM exists.
-                        <Show when=move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback())>
+                        <Show when=live(move || !shara2e7_state.with(|d| d.presenter.is_presenting() && d.presenter.is_inline_fallback()))>
                         <section
                             class="engine-panel"
                             id="enginePanel"
-                            data-paper=move || if paper_available() && dark_paper.get() {paper_tone.get()} else {"white".to_string()}
+                            data-paper=live(move || if paper_available() && dark_paper.get() {paper_tone.get()} else {"white".to_string()})
                             node_ref=engine_panel_ref
                         >
-                            <div hidden=move || !engine_view.get().rich>
+                            <div hidden=live(move || !engine_view.get().rich)>
                                 <RichToolbar editor=rich strings=strings />
                             </div>
                             <div
                                 class="engine-canvas-stage engine-stage"
-                                class:rich=move || engine_view.get().rich
-                                class:scene-canvas-stage=move || is_rosoom_document.get() || is_shara2e7_document.get()
-                                class:slide-stage=move || is_shara2e7_document.get()
+                                class:rich=live(move || engine_view.get().rich)
+                                class:scene-canvas-stage=live(move || is_rosoom_document.get() || is_shara2e7_document.get())
+                                class:slide-stage=live(move || is_shara2e7_document.get())
                                 id="pdfViewport"
-                                class:pdf-zoomed=move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON)
+                                class:pdf-zoomed=live(move || is_pdf_document.get() && pdf_viewer.with(|v| (v.zoom - 1.0).abs() > f64::EPSILON))
                                 dir="ltr"
-                                tabindex=move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" }
+                                tabindex=live(move || if is_pdf_document.get() || is_rosoom_document.get() || is_shara2e7_document.get() { "0" } else { "-1" })
                                 on:dblclick=move |ev: ev::MouseEvent| {
                                     if !is_in_scene_text(&ev) {
                                         scene_surface.edit_at(&ev, save_scene_text);
@@ -4016,11 +4040,11 @@ pub fn AppShell() -> impl IntoView {
                                     on:click=on_canvas_click
                                     on:wheel=on_canvas_wheel
                                 ></canvas>
-                                <div class="engine-overlay" hidden=move || !engine_view.get().rich>
+                                <div class="engine-overlay" hidden=live(move || !engine_view.get().rich)>
                                     <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
                                 </div>
                                 <SceneCanvasOverlays surface=scene_surface strings=strings />
-                                <Show when=move || is_pdf_document.get()>
+                                <Show when=live(move || is_pdf_document.get())>
                                     <PdfOverlayView
                                         pdf_viewer=pdf_viewer
                                         pdf_search=pdf_search
@@ -4036,11 +4060,11 @@ pub fn AppShell() -> impl IntoView {
                                 on_discard=discard_draft
                                 strings=strings
                             />
-                            <aside class="document-outline" aria-labelledby="outlineTitle" hidden=move || !engine_view.get().rich>
-                                <h2 id="outlineTitle">{move || if ar() { "مخطط المستند" } else { "Outline" }}</h2>
+                            <aside class="document-outline" aria-labelledby="outlineTitle" hidden=live(move || !engine_view.get().rich)>
+                                <h2 id="outlineTitle">{live(move || if ar() { "مخطط المستند" } else { "Outline" })}</h2>
                                 <div id="documentOutline"></div>
                             </aside>
-                            <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=move || editable.get().to_string()></div>
+                            <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=live(move || editable.get().to_string())></div>
                         </section>
                         </Show>
                     </div>
@@ -4058,7 +4082,7 @@ pub fn AppShell() -> impl IntoView {
         </main>
 
         <div class="document-status">
-            <Show when=is_editor_open>
+            <Show when=live(is_editor_open)>
                 <span class="editor-meta" id="editorMeta">{word_meta_text}</span>
             </Show>
             <EngineBarView
@@ -4076,12 +4100,12 @@ pub fn AppShell() -> impl IntoView {
         </div>
         <div
             class="toast"
-            class:show=move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get())
+            class:show=live(move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get()))
             id="toast"
             role="status"
             aria-live="polite"
         >
-            {move || toast_message.get().unwrap_or_default()}
+            {live(move || toast_message.get().unwrap_or_default())}
         </div>
     }.into_any()
 }

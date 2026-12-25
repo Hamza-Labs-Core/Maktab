@@ -6,6 +6,7 @@ use maktab_protocol::web::frame::{
     release_tag, Command, Envelope, Op, Reply, Request, Viewport, Window, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
+use maktab_protocol::web::pack::FaceFamily;
 use maktab_protocol::web::scene::{
     text_sum, DeckSummary, SceneDelta, SceneOp, SceneRect, SceneReply, SceneRequest, SceneTarget,
     SlideLayout, SlideShapeKind, TextPlace, TextStyle, TypedText,
@@ -74,6 +75,24 @@ impl Shara2e7Harness {
             .expect("decode reply")
             .body;
         (reply, out.payload)
+    }
+
+    /// Gives a picture back. The worker sends no answer to that.
+    fn release(&mut self, lease: u32) {
+        self.request += 1;
+        let header = Envelope {
+            v: PROTOCOL_VERSION,
+            session: self.session,
+            generation: 1,
+            request: self.request,
+            rev: self.dispatcher.rev(),
+            view: 1,
+            body: Request::Release(lease),
+        }
+        .encode()
+        .expect("encode release");
+        assert!(self.dispatcher.handle(&header, Inbound::None).is_none());
+        assert_eq!(self.dispatcher.live_leases(), 0);
     }
 
     fn apply(&mut self, id: u8, op: SceneOp) -> Reply {
@@ -668,7 +687,7 @@ fn slide_pixels(h: &mut Shara2e7Harness, slide: u64, thumbnail: bool) -> Vec<u8>
     let Reply::Frame(meta) = reply else {
         panic!("expected slide frame, got {reply:?}");
     };
-    h.send(Request::Release(meta.lease), None);
+    h.release(meta.lease);
     match payload {
         Payload::Bytes(bytes) => bytes,
         _ => panic!("expected pixels"),
@@ -764,4 +783,30 @@ fn the_slide_is_drawn_without_the_text_the_caret_is_in() {
 
     assert_eq!(text_style(&mut h, None), None);
     assert_eq!(slide_pixels(&mut h, slide, false), whole);
+}
+
+#[test]
+fn the_worker_hands_over_only_the_fonts_it_draws_with() {
+    let (mut h, _, _) = deck_with_text();
+    let mut ask = |family| h.send(Request::Scene(SceneRequest::Face(family)), None);
+    for (family, file) in [
+        (FaceFamily::Carlito, support::latin_font()),
+        (FaceFamily::NotoNaskhArabic, support::arabic_font()),
+    ] {
+        let (reply, payload) = ask(family);
+        assert_eq!(
+            reply,
+            Reply::Bytes {
+                len: file.len() as u32
+            }
+        );
+        assert!(matches!(payload, Payload::Bytes(bytes) if bytes == file));
+    }
+    assert!(matches!(
+        ask(FaceFamily::Caladea).0,
+        Reply::Failed {
+            code: WebErrorCode::Unsupported,
+            ..
+        }
+    ));
 }
