@@ -63,6 +63,9 @@ pub struct RosoomSession {
     typing: Option<Typing>,
     /// The last label the engine kept in another way than it was asked to.
     asked: Option<Asked>,
+    /// Labels that were without part of their formatting in the last saved file. The
+    /// next save does not tell about them again, as on the desktop.
+    saved_plain: HashSet<u64>,
     /// The label the shell shows itself, because the caret is in it.
     text_open: Option<SceneTarget>,
     clock: fn() -> u64,
@@ -408,6 +411,7 @@ impl RosoomSession {
             registered_epoch: 0,
             typing: None,
             asked: None,
+            saved_plain: HashSet::new(),
             text_open: None,
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1312,6 +1316,7 @@ impl EngineSession for RosoomSession {
         self.svg_fonts_epoch = 0;
         self.typing = None;
         self.asked = None;
+        self.saved_plain.clear();
         self.text_open = None;
     }
 
@@ -1319,9 +1324,19 @@ impl EngineSession for RosoomSession {
         Ok(SceneReply::Diagram(self.summary()?))
     }
 
+    fn exported(&mut self, format: LocalFormat) {
+        if let (true, Some(RosoomDoc::Editable(session))) =
+            (format != LocalFormat::Svg, self.doc.as_ref())
+        {
+            self.saved_plain = session.plain_labels();
+        }
+    }
+
     fn scene_losses(&self, rtl: bool) -> Result<String, WebErrorCode> {
         let loses = match self.doc.as_ref() {
-            Some(RosoomDoc::Editable(session)) => session.lost_label_formatting(),
+            Some(RosoomDoc::Editable(session)) => {
+                !(session.plain_labels()).is_subset(&self.saved_plain)
+            }
             _ => false,
         };
         Ok(match (loses, rtl) {

@@ -43,6 +43,8 @@ const notesPptx = readFileSync(new URL("./fixtures/notes.pptx", import.meta.url)
 const flattenedPptx = readFileSync(new URL("./fixtures/flattened.pptx", import.meta.url));
 const macrosPptx = readFileSync(new URL("./fixtures/macros.pptx", import.meta.url));
 const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
+/** One slide with two boxes, each a slide number. */
+const fieldsPptx = readFileSync(new URL("./fixtures/fields.pptx", import.meta.url));
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
@@ -214,7 +216,7 @@ for (const engine of [chromium, firefox, webkit]) {
       });
       await app.page.locator("#shara2e7BeginEdit").click();
       const single = '#shara2e7Editor[data-deck-slides="1"][data-deck-editing="true"]';
-      await app.page.locator([macrosPptx, boldPptx].includes(buffer) ? single : open).waitFor();
+      await app.page.locator([macrosPptx, boldPptx, fieldsPptx].includes(buffer) ? single : open).waitFor();
       // Only setup here: the keyboard opens the list wherever the summary is on screen.
       if (!(await app.page.locator("#slideObjects[open]").count())) {
         await app.page.locator("#slideObjectsTitle").press("Enter");
@@ -1487,7 +1489,10 @@ for (const engine of [chromium, firefox, webkit]) {
     const saved = await save();
     assert.equal(asked.length, 3);
     assert.ok(!saved.includes("vbaProject"), "the file is without the macros");
-    // What was agreed to is not asked again, and another deck is asked about anew.
+    // What was agreed to is not asked again, in no language, and another deck is asked about anew.
+    await save();
+    await page.locator("#langToggle").click();
+    await page.locator('html[lang="en"]').waitFor();
     await save();
     assert.equal(asked.length, 3);
     await closeDoc(page);
@@ -1496,6 +1501,44 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.keyboard.press("Escape");
     await save();
     assert.equal(asked.length, 4);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a slide that loses something new is asked about again, and never with an empty list", async t => {
+    const { page, errors } = await openNotes(t, fieldsPptx);
+    const asked: string[] = [];
+    page.on("dialog", dialog => {
+      asked.push(dialog.message());
+      return dialog.accept();
+    });
+    const saved = async (questions: number, what: string) => {
+      await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
+      assert.equal(asked.length, questions, what);
+    };
+    const write = async (i: number) => {
+      await page.locator("#shara2e7ShapeList button").nth(i).click();
+      await page.waitForFunction(i =>
+        document.querySelectorAll("#shara2e7ShapeList button")[i]?.getAttribute("aria-pressed") === "true", i);
+      await page.locator("#shara2e7EditText:enabled").waitFor();
+      await typeOver(page, "12");
+      await page.keyboard.press("Escape");
+    };
+    await saved(0, "nothing was changed");
+    await write(0);
+    await saved(1, "a slide number became text");
+    await page.locator("#langToggle").click();
+    await page.locator('html[lang="ar"]').waitFor();
+    await saved(1, "agreed to in every language");
+    await write(1);
+    await saved(2, "the other one on the same slide");
+    await page.locator("#shara2e7Undo:enabled").click();
+    await saved(2, "taken back");
+    await page.locator("#shara2e7ShapeList button").nth(1).click();
+    await page.locator("#shara2e7DeleteShape:enabled").click();
+    await page.waitForFunction(() => document.querySelectorAll("#shara2e7ShapeList button").length === 1);
+    await saved(2, "deleted");
+    for (const question of asked) assert.match(question, /•/, "it says what is lost");
     assert.deepEqual(errors, []);
   });
 

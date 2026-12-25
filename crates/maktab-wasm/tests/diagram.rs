@@ -1336,6 +1336,59 @@ fn a_save_says_when_an_edit_cost_a_label_its_formatting() {
         state_after(h.apply(4, SceneOp::Undo));
         assert_eq!(losses(&mut h, false), "", "it is back");
     }
+
+    // What a saved file is without already is not told again. Another label is.
+    let shape = |id: &str, y: u32| {
+        format!(
+            r#"<mxCell id="{id}" value="&lt;b&gt;To do&lt;/b&gt;&lt;hr&gt;One" style="html=1;" vertex="1" parent="1"><mxGeometry x="40" y="{y}" width="200" height="80" as="geometry"/></mxCell>"#
+        )
+    };
+    let page = model(&[shape("a", 20), shape("b", 120)].concat());
+    let xml = format!(r#"<mxfile><diagram name="Page">{page}</diagram></mxfile>"#);
+    let mut h = RosoomHarness::ready();
+    let opened = open_bytes(&mut h, xml.as_bytes());
+    assert!(matches!(opened, Reply::Opened(_)), "{opened:?}");
+    let nodes: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
+    let join = |i: usize| {
+        let node = SceneTarget::Node {
+            page: 0,
+            node: nodes[i],
+        };
+        SceneOp::Type(typed_in(node, "To do\nOne", (5, 6), " ", TypeJoin::New))
+    };
+    let save = |h: &mut RosoomHarness, format| {
+        let (reply, payload) = h.send(Request::Export(format), None);
+        assert!(matches!(payload, Payload::Bytes(_)), "{reply:?}");
+    };
+    state_after(h.apply(1, join(0)));
+    assert_ne!(losses(&mut h, false), "");
+    save(&mut h, LocalFormat::Svg);
+    assert_ne!(losses(&mut h, false), "", "a picture is not the saved file");
+    save(&mut h, LocalFormat::Drawio);
+    assert_eq!(losses(&mut h, false), "");
+    state_after(h.apply(2, join(1)));
+    assert_ne!(losses(&mut h, false), "", "the second label");
+    save(&mut h, LocalFormat::Drawio);
+    assert_eq!(losses(&mut h, false), "");
+    state_after(h.apply(3, SceneOp::Undo));
+    assert_eq!(
+        losses(&mut h, false),
+        "",
+        "only the first is left, and known"
+    );
+    save(&mut h, LocalFormat::Drawio);
+    state_after(h.apply(4, join(1)));
+    assert_ne!(losses(&mut h, true), "", "the file had it again");
+    let target = SceneTarget::Node {
+        page: 0,
+        node: nodes[1],
+    };
+    state_after(h.apply(5, SceneOp::DeleteTarget { target }));
+    assert_eq!(
+        losses(&mut h, true),
+        "",
+        "it is gone, and so is what it lost"
+    );
 }
 
 /// The colour of `word` as the engine draws it.

@@ -1026,7 +1026,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await context.close();
   });
 
-  test(name + " a diagram whose text lost formatting to an edit is saved only after a yes, asked once, in both languages", async t => {
+  test(name + " a diagram whose text lost formatting to an edit is saved only after a yes, asked again only for another label, in both languages", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
     t.after(() => browser.close());
@@ -1055,11 +1055,18 @@ for (const engine of [chromium, firefox, webkit]) {
         name: "line.drawio", mimeType: "application/vnd.jgraph.mxfile",
         buffer: Buffer.from(`<mxfile><diagram name="Line"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
           <mxCell id="n" value="${label}" vertex="1" parent="1" style="html=1;"><mxGeometry x="40" y="40" width="200" height="100" as="geometry"/></mxCell>
+          <mxCell id="m" value="${label}" vertex="1" parent="1" style="html=1;"><mxGeometry x="40" y="180" width="200" height="100" as="geometry"/></mxCell>
           </root></mxGraphModel></diagram></mxfile>`),
       });
-      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
-      await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
-      await page.locator("#rosoomEditText:enabled").waitFor();
+      await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+      const choose = async (i: number) => {
+        await page.locator(SCENE.list).nth(i).click();
+        await page.waitForFunction(
+          ([list, i]) => document.querySelectorAll(list as string)[i as number]?.getAttribute("aria-pressed") === "true",
+          [SCENE.list, i] as const);
+        await page.locator("#rosoomEditText:enabled").waitFor();
+      };
+      await choose(0);
       asked.length = 0;
       answer = false;
       // An edit that keeps the line is saved without a question.
@@ -1083,10 +1090,38 @@ for (const engine of [chromium, firefox, webkit]) {
       answer = true;
       const saved = await save();
       assert.equal(asked.length, 2);
-      assert.doesNotMatch(saved, /&lt;hr/);
-      // What was agreed to is not asked again.
+      assert.equal(saved.split("&lt;hr").length - 1, 1, "only the other label has its line");
+      // What was agreed to is not asked again, also after more typing in that label.
+      await save();
+      await openText(page);
+      await page.keyboard.type("?");
+      await page.keyboard.press("Escape");
       await save();
       assert.equal(asked.length, 2);
+      // Another label is.
+      await choose(1);
+      await typeOver(page, `${first} ${second}`);
+      await page.keyboard.press("Escape");
+      assert.doesNotMatch(await save(), /&lt;hr/);
+      assert.equal(asked.length, 3);
+      assert.match(asked[2]!, said);
+      // Not in another language either, and not with an empty list when it is taken back.
+      await setLang(page, lang === "en" ? "ar" : "en");
+      await save();
+      await page.locator("#rosoomUndo:enabled").click();
+      assert.match(await save(), /&lt;hr/);
+      await setLang(page, lang);
+      assert.equal(asked.length, 3);
+      // The file had the line again, so this is new. The box takes it along.
+      await choose(1);
+      await typeOver(page, `${first} ${second}`);
+      await page.keyboard.press("Escape");
+      await save();
+      assert.equal(asked.length, 4);
+      await page.locator("#rosoomDelete:enabled").click();
+      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+      await save();
+      assert.equal(asked.length, 4);
       await closeDoc(page);
     }
     assert.deepEqual(errors, []);

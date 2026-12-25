@@ -1746,24 +1746,14 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             SceneHostEvent::Losses { format, losses } => {
-                let is_diagram = is_rosoom_document.get_untracked();
-                let known = if is_diagram {
-                    rosoom_state.with_untracked(|st| st.accepted_losses == losses)
-                } else {
-                    shara2e7_state.with_untracked(|st| st.accepted_losses == losses)
-                };
-                if !known {
+                // Only what the last saved file still had is told.
+                if !losses.is_empty() {
                     let ask = text_now(strings, |s| &s.shara2e7_save_loses);
                     let ask = ask.replace("{list}", &losses);
                     let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
                     if yes != Some(true) {
                         leaves_texts_out.set_value(Vec::new());
                         return;
-                    }
-                    if is_diagram {
-                        rosoom_state.update(|st| st.accepted_losses = losses);
-                    } else {
-                        shara2e7_state.update(|st| st.accepted_losses = losses);
                     }
                 }
                 if engine_host.get_value().export_when_idle(format).is_err() {
