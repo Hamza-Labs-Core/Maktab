@@ -141,15 +141,11 @@ jobs:
       - name: Show which engines were built
         run: python3 -B scripts/ci/engines.py built
       # The public Base pack is built from the fonts nosos-text ships, pinned by commit
-      # here and by SHA-256 in build-pack.ts, so web and native lay out with one set.
+      # in Cargo.toml and by SHA-256 in build-pack.ts, so web and native lay out with one set.
       - name: Fetch the pinned public document fonts
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: Hamza-Labs-Core/Nosos
-          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
-          path: target/nosos-fonts
-          sparse-checkout: nosos-text/fonts
-          persist-credentials: false
+        run: |
+          python3 -B scripts/ci/test_nosos_fonts.py
+          python3 -B scripts/ci/nosos_fonts.py target/nosos-fonts
       # The same seeded mutation loops the workspace tests run on synthetic fonts,
       # here over the real Base pack TrueType files.
       - name: Mutate the real Base pack fonts against the font reader and pack parser
@@ -308,16 +304,13 @@ jobs:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - name: Fetch the pinned public document fonts
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: Hamza-Labs-Core/Nosos
-          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
-          path: target/nosos-fonts
-          sparse-checkout: nosos-text/fonts
-          persist-credentials: false
+        run: |
+          python3 -B scripts/ci/test_nosos_fonts.py
+          python3 -B scripts/ci/nosos_fonts.py target/nosos-fonts
       - run: cargo clippy -p maktab-wasm --features nosos --all-targets -- -D warnings
       - name: Test the worker crate with the Nosos engine
-        run: cargo test -p maktab-wasm --features nosos
+        # Every test binary runs even after one failed, so one run shows all of it.
+        run: cargo test -p maktab-wasm --features nosos --no-fail-fast
         env:
           # Absolute: a test binary runs from its crate directory.
           MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts

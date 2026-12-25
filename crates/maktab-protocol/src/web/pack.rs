@@ -109,10 +109,12 @@ pub enum FaceFamily {
     LiberationMono,
     NotoSansSymbols2,
     NotoEmoji,
+    /// Arrows, mathematics and other signs none of the faces above has.
+    NososSymbols,
 }
 
 impl FaceFamily {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Carlito,
         Self::NotoNaskhArabic,
         Self::Caladea,
@@ -121,6 +123,7 @@ impl FaceFamily {
         Self::LiberationMono,
         Self::NotoSansSymbols2,
         Self::NotoEmoji,
+        Self::NososSymbols,
     ];
 
     /// Registration name. Fixed by this enum, never taken from a document.
@@ -134,6 +137,7 @@ impl FaceFamily {
             Self::LiberationMono => "Liberation Mono",
             Self::NotoSansSymbols2 => "Noto Sans Symbols 2",
             Self::NotoEmoji => "Noto Emoji",
+            Self::NososSymbols => "Nosos Symbols",
         }
     }
 

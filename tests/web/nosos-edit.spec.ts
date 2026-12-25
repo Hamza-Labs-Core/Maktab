@@ -13,7 +13,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chromium, firefox, webkit } from "playwright";
 import {
-  at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, open, openFile, overlay, paragraph,
+  at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, odtFilename, open, openDocument, openFile,
+  overlay, paragraph,
   presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, trackedChanges, trap,
   twoPages,
 } from "./nosos-kit.ts";
@@ -192,7 +193,12 @@ for (const engine of [chromium, firefox, webkit]) {
     await nodeIs(again.page, 1, text);
     await nodeIs(again.page, 2, "Line " + "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ" + " 0");
     assert.equal(await again.page.locator("#engineSemantics > p").count(), 72);
-    assert.match(documentXml(saved.bytes), /<w:b\b/);
+    // Clearing took bold from the first word, whether the engine says so or leaves it out,
+    // and nothing from the words beside it.
+    xml = documentXml(saved.bytes);
+    assert.doesNotMatch(xml, /<w:b(?: w:val="(?:1|true|on)")?\/>/);
+    assert.match(xml, /<w:i\/>[^]*?>Second</);
+    assert.match(xml, /<w:u w:val="single"\/>[^]*?>paragraph</);
 
     // Nothing from the document reaches the console.
     assert.doesNotMatch(log.concat(again.log).join("\n"), secrets);
@@ -634,8 +640,13 @@ for (const engine of [chromium, firefox, webkit]) {
     t.after(() => browser.close());
     const { page } = await open(browser, origin);
 
-    // A document with tracked changes is only read: no overlay, no toolbar.
+    // The engine keeps tracked changes in the file, so such a document is edited.
     await openFile(page, fixture.docxFilename, trackedChanges());
+    await rich(page, { use: "editing" });
+    await closeDocument(page);
+
+    // An OpenDocument text is only read: no overlay, no toolbar.
+    await openFile(page, odtFilename, openDocument());
     await presented(page, { rich: "false", use: "reading" });
     assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.en.richModeReading);
     assert.equal(await page.getByRole("textbox").count(), 1);
