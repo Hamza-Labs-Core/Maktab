@@ -12,6 +12,7 @@
 //! Sends only navigation intents ([`AudienceNavIntent`]) back to the presenter
 //! when keys or presentation clickers are pressed while this window has focus.
 
+use crate::commands::shortcut_key;
 use crate::compositor::draw_rgba_letterboxed;
 use crate::icons;
 use crate::locale::{Locale, LocaleStrings};
@@ -309,6 +310,12 @@ pub fn AudienceView(locale: Locale) -> impl IntoView {
             let decoder_cell = key_decoder.clone();
             let on_keydown = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
                 if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+                    // There is no document in this window for the browser to save.
+                    if !ev.alt_key()
+                        && shortcut_key(&ev.key(), &ev.code()).eq_ignore_ascii_case("s")
+                    {
+                        ev.prevent_default();
+                    }
                     return;
                 }
                 if ev.key().eq_ignore_ascii_case("f") && !ev.is_composing() && !ev.repeat() {

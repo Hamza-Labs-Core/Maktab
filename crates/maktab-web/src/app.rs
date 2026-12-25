@@ -515,14 +515,30 @@ pub fn AppShell() -> impl IntoView {
         );
     };
     let say = move |pick: Pick| announce_error(text_now(strings, pick));
-    let say_offered = move || {
+    // A save that succeeded. Text a document keeps for review is not in the file.
+    let say_saved = move |pick: Pick| {
+        let mut said = text_now(strings, pick);
+        if rich.draft.with_untracked(Option::is_some) {
+            said.push_str(". ");
+            said.push_str(&text_now(strings, |s| &s.save_without_draft));
+        }
         announce(
             set_status_live,
             set_status_assertive,
             set_toast_message,
-            text_now(strings, |s| &s.toast_download_offered),
+            said,
             false,
         );
+    };
+    let say_offered = move || say_saved(|s| &s.toast_download_offered);
+    // Ask before a save. The browser can stop showing such questions, and then it answers
+    // no by itself: without a word, saving would just do nothing.
+    let agreed = move |ask: &str| {
+        let yes = web_sys::window().and_then(|w| w.confirm_with_message(ask).ok()) == Some(true);
+        if !yes {
+            say(|s| &s.save_not_made);
+        }
+        yes
     };
     let render_pdf_tiles = move || {
         let mut tiles = Vec::new();
@@ -1817,8 +1833,7 @@ pub fn AppShell() -> impl IntoView {
                 if !losses.is_empty() {
                     let ask = text_now(strings, |s| &s.shara2e7_save_loses);
                     let ask = ask.replace("{list}", &losses);
-                    let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
-                    if yes != Some(true) {
+                    if !agreed(&ask) {
                         leaves_texts_out.set_value(Vec::new());
                         engine_host.get_value().decline_save();
                         return;
@@ -1954,7 +1969,7 @@ pub fn AppShell() -> impl IntoView {
                 &waiting,
                 &[|s| &s.scene_text_stuck, |s| &s.scene_text_drop_ask],
             );
-            if web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok()) != Some(true) {
+            if !agreed(&ask) {
                 return;
             }
         }
@@ -3136,9 +3151,7 @@ pub fn AppShell() -> impl IntoView {
             }
             SavePlan::ExcelCopy => {
                 if let Some(message) = untrack(save_reason) {
-                    if web_sys::window().and_then(|w| w.confirm_with_message(&message).ok())
-                        == Some(true)
-                    {
+                    if agreed(&message) {
                         sheet_input(SheetInput::Save(LocalFormat::Xlsx));
                     }
                 }
@@ -3191,6 +3204,7 @@ pub fn AppShell() -> impl IntoView {
                     Err(SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => {
                         say(|s| &s.save_failed);
                     }
+                    Ok(SaveOutcome::Written(_)) => say_saved(|s| &s.toast_saved),
                     _ => {}
                 }
             });
@@ -3200,6 +3214,7 @@ pub fn AppShell() -> impl IntoView {
             .write_value()
             .prepare_save(SaveDestination::DownloadFallback);
         let refused = matches!(prepared, PreparedSave::Outcome(_));
+        let mut offered = false;
         if let PreparedSave::DownloadOffered {
             ticket,
             filename,
@@ -3216,11 +3231,14 @@ pub fn AppShell() -> impl IntoView {
             } else {
                 SaveOutcome::Failed(WebErrorCode::Permission)
             };
+            offered = matches!(outcome, SaveOutcome::DownloadOffered { .. });
             supervisor.write_value().complete_save(ticket, outcome);
         }
         sync();
         if refused {
             say(|s| &s.save_failed);
+        } else if offered {
+            say_offered();
         }
     };
     Effect::new(move |_| {
@@ -3781,15 +3799,36 @@ pub fn AppShell() -> impl IntoView {
     // Global keyboard shortcut listener respecting IME `isComposing`.
     {
         let handle = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
-            // The open palette and active presentation own the keyboard (including digit+Enter jump).
-            if palette_open.get_untracked()
-                || shara2e7_state.with_untracked(|d| d.presenter.is_presenting())
-            {
-                return;
-            }
             let composing = ev.is_composing()
                 || is_composing.get_untracked()
                 || pdf_search.with_untracked(|s| s.is_composing);
+            // Saving comes first: also from the palette and during a slide show. Whenever a
+            // document is open the browser does not save the page itself. A document that
+            // cannot be saved now waits, or says why.
+            let palette = palette_open.get_untracked();
+            if (ev.ctrl_key() || ev.meta_key())
+                && !ev.alt_key()
+                && shortcut_key(&ev.key(), &ev.code()).eq_ignore_ascii_case("s")
+            {
+                let ctx = supervisor.read_value().command_context(composing);
+                if ctx.has_document || palette {
+                    ev.prevent_default();
+                }
+                if !ctx.has_document || composing {
+                    return;
+                }
+                if ctx.modal_open {
+                    return say(|s| &s.save_answer_first);
+                }
+                if palette {
+                    close_palette();
+                }
+                return trigger_save_copy();
+            }
+            // The open palette and active presentation own the keyboard (including digit+Enter jump).
+            if palette || shara2e7_state.with_untracked(|d| d.presenter.is_presenting()) {
+                return;
+            }
             if !composing
                 && (ev.ctrl_key() || ev.meta_key())
                 && ev.shift_key()
@@ -3825,12 +3864,7 @@ pub fn AppShell() -> impl IntoView {
                                 .flatten()
                                 .is_some())
                 });
-            // A document that cannot be saved now is not saved by the browser as a web page:
-            // the save waits, or says why there is none.
-            let ctx = crate::commands::CommandContext {
-                can_export: true,
-                ..supervisor.read_value().command_context(composing)
-            };
+            let ctx = supervisor.read_value().command_context(composing);
             let key_str = ev.key();
             let code = ev.code();
             // A shortcut letter is the same under an Arabic layout.
@@ -3852,14 +3886,15 @@ pub fn AppShell() -> impl IntoView {
                 ev.prevent_default();
                 match cmd {
                     CommandId::OpenFile => trigger_open_picker(),
-                    CommandId::SaveCopy => trigger_save_copy(),
                     CommandId::KeepEditing => keep_editing_action(),
                     CommandId::SwitchLanguage => {
                         toggle_locale_action(locale.get_untracked().toggle())
                     }
                     CommandId::LaunchEngine(engine) => launch_engine_action(engine),
                     CommandId::OpenCommandPalette => open_palette(),
-                    CommandId::ToggleTheme
+                    // Handled above, before anything else owns the keyboard.
+                    CommandId::SaveCopy
+                    | CommandId::ToggleTheme
                     | CommandId::BackToLauncher
                     | CommandId::RestartSession
                     | CommandId::SaveRecoveryCopy => {}

@@ -1805,6 +1805,8 @@ impl EngineHost {
                     | HostAction::SceneDiagram(_)
                     | HostAction::SceneDeck(_)
                     | HostAction::SceneSlideDetail { .. }
+                    // The answer to it is a save.
+                    | HostAction::SceneLosses { .. }
             );
             if is_news
                 && queue
