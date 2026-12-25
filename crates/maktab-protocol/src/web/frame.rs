@@ -134,6 +134,13 @@ pub enum DocEdit {
         block: u32,
         level: Option<u8>,
     },
+    /// Delete text nobody selected, as Backspace and Ctrl+Backspace do. A picture or a
+    /// text box that stands in it stays.
+    Erase {
+        block: u32,
+        start: u32,
+        end: u32,
+    },
 }
 
 /// Text typed at the caret.
@@ -888,6 +895,12 @@ fn write_op(w: &mut Writer, op: &Op) {
                     w.u32(*block);
                     w.u8(level.unwrap_or(0xFF));
                 }
+                DocEdit::Erase { block, start, end } => {
+                    w.u8(7);
+                    w.u32(*block);
+                    w.u32(*start);
+                    w.u32(*end);
+                }
             }
         }
         Command::Grid(edit) => {
@@ -985,6 +998,14 @@ fn read_doc_edit(r: &mut Reader<'_>) -> Result<DocEdit, WebErrorCode> {
                 _ => return Err(WebErrorCode::BadFrame),
             };
             DocEdit::List { block, level }
+        }
+        7 => {
+            let (block, start, end) = (r.u32()?, r.u32()?, r.u32()?);
+            // Nothing to delete is not an edit.
+            if end <= start {
+                return Err(WebErrorCode::BadFrame);
+            }
+            DocEdit::Erase { block, start, end }
         }
         _ => return Err(WebErrorCode::BadFrame),
     })

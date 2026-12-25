@@ -142,7 +142,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
+          ref: f275730b714c967a1f49fbcb234473aa5e472b83
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
@@ -307,13 +307,14 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hamza-Labs-Core/Nosos
-          ref: bad63062f1f7008f5e68e0362bfb6629d41f7dc7
+          ref: f275730b714c967a1f49fbcb234473aa5e472b83
           path: target/nosos-fonts
           sparse-checkout: nosos-text/fonts
           persist-credentials: false
       - run: cargo clippy -p maktab-wasm --features nosos --all-targets -- -D warnings
       - name: Test the worker crate with the Nosos engine
-        run: cargo test -p maktab-wasm --features nosos
+        # Every test binary runs even after one failed, so one run shows all of it.
+        run: cargo test -p maktab-wasm --features nosos --no-fail-fast
         env:
           # Absolute: a test binary runs from its crate directory.
           MAKTAB_BASE_FONTS_DIR: ${{ github.workspace }}/target/nosos-fonts/nosos-text/fonts

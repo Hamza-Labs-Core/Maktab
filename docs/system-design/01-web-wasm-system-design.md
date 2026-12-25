@@ -128,7 +128,7 @@ sequenceDiagram
 
 ## 4. Font loader and pixels
 
-Use S00-01's shared `FontPackManifest` and runtime registry. Keep the 10.44 MiB bundled TTF set out of the shell and all web engine binaries. The ~136.9 KiB WOFF2 subset supplies bilingual controls only. Load the ~374 KiB Brotli-9 Base Doc Pack (Carlito Regular and Noto Naskh Arabic Regular) for office layout. A PDF can use embedded faces and request allowed fallback pairs. Extended bold, italic, Caladea, Liberation Mono, Noto Sans Symbols 2 and Noto Emoji packs load by fixed ID on demand. The manifest maps stable face IDs to font indices, coverage, style, lengths and SHA-256 hashes. Never send characters, ranges, document font names or arbitrary URLs to the asset host.
+Use S00-01's shared `FontPackManifest` and runtime registry. Keep the 10.44 MiB bundled TTF set out of the shell and all web engine binaries. The ~136.9 KiB WOFF2 subset supplies bilingual controls only. Load the ~386 KiB Brotli-9 Base Doc Pack (Carlito Regular, Noto Naskh Arabic Regular and Nosos Symbols, 399 signs neither has) for office layout. A PDF can use embedded faces and request allowed fallback pairs. Extended bold, italic, Caladea, Liberation Mono, Noto Sans Symbols 2 and Noto Emoji packs load by fixed ID on demand. The manifest maps stable face IDs to font indices, coverage, style, lengths and SHA-256 hashes. Never send characters, ranges, document font names or arbitrary URLs to the asset host.
 
 ```rust
 struct PackRef { schema: u16, id: PackId, version: u32, br_len: u32,
