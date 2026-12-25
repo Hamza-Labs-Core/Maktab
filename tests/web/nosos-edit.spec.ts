@@ -13,7 +13,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chromium, firefox, webkit } from "playwright";
 import {
-  at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, open, openFile, overlay, paragraph,
+  at, closeDocument, documentXml, docx, drive, fixture, locales, nodeIs, odtFilename, open, openDocument, openFile,
+  overlay, paragraph,
   presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, trackedChanges, trap,
   twoPages,
 } from "./nosos-kit.ts";
@@ -634,8 +635,13 @@ for (const engine of [chromium, firefox, webkit]) {
     t.after(() => browser.close());
     const { page } = await open(browser, origin);
 
-    // A document with tracked changes is only read: no overlay, no toolbar.
+    // The engine keeps tracked changes in the file, so such a document is edited.
     await openFile(page, fixture.docxFilename, trackedChanges());
+    await rich(page, { use: "editing" });
+    await closeDocument(page);
+
+    // An OpenDocument text is only read: no overlay, no toolbar.
+    await openFile(page, odtFilename, openDocument());
     await presented(page, { rich: "false", use: "reading" });
     assert.equal((await page.locator("#engineMode").innerText()).trim(), locales.en.richModeReading);
     assert.equal(await page.getByRole("textbox").count(), 1);

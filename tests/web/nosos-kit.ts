@@ -120,13 +120,24 @@ export function twoPages(): Buffer {
   return docx(body);
 }
 
-/** A paragraph with a tracked insertion and deletion, which is only read. */
+/** A paragraph with a tracked insertion and deletion, which stay in the file. */
 export function trackedChanges(): Buffer {
   const mark = 'w:author="a" w:date="2026-01-01T00:00:00Z"';
   return docx(paragraph("First") +
     "<w:p><w:r><w:t>kept </w:t></w:r>" +
     `<w:ins w:id="1" ${mark}><w:r><w:t>inserted</w:t></w:r></w:ins>` +
     `<w:del w:id="2" ${mark}><w:r><w:delText>deleted</w:delText></w:r></w:del></w:p>`);
+}
+
+export const odtFilename = "report.odt";
+
+/** An OpenDocument text, which is only read. */
+export function openDocument(): Buffer {
+  return zip([
+    ["mimetype", Buffer.from("application/vnd.oasis.opendocument.text")],
+    ["styles.xml", Buffer.from("<document-styles/>")],
+    ["content.xml", Buffer.from("<document-content><body><text><p>First</p><p>Second</p></text></body></document-content>")],
+  ]);
 }
 
 /**

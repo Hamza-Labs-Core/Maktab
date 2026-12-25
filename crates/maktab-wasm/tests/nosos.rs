@@ -541,7 +541,7 @@ fn an_untouched_file_exports_its_original_bytes_and_other_formats_are_refused() 
 }
 
 #[test]
-fn tracked_changes_open_in_reading_mode_and_are_never_flattened() {
+fn tracked_changes_are_edited_around_and_never_flattened() {
     let body = format!(
         "{}<w:p><w:r><w:t>kept </w:t></w:r>\
          <w:ins w:id=\"1\" w:author=\"a\" w:date=\"2026-01-01T00:00:00Z\"><w:r><w:t>inserted</w:t></w:r></w:ins>\
@@ -550,8 +550,55 @@ fn tracked_changes_open_in_reading_mode_and_are_never_flattened() {
         paragraph("First", false)
     );
     let bytes = docx(&body);
+    // Every run of the second paragraph, with the tracked change it belongs to.
+    let changes = |bytes: &[u8]| {
+        let doc = nosos_core::parse(bytes).unwrap();
+        assert!(doc.has_revisions);
+        let Some(nosos_core::Block::Paragraph(paragraph)) = doc.blocks.get(1) else {
+            panic!("the second block is a paragraph")
+        };
+        paragraph
+            .runs
+            .iter()
+            .map(|run| (run.text.clone(), run.format.change.clone()))
+            .collect::<Vec<_>>()
+    };
+    let before = changes(&bytes);
+    assert!(before.contains(&("inserted".into(), Some(nosos_core::Change::Insertion))));
+    assert!(before.contains(&("deleted".into(), Some(nosos_core::Change::Deletion))));
+
     let mut adapter = NososAdapter::new(clock);
-    let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
+    assert!(adapter.open(LocalFormat::Docx, &bytes).unwrap().editable);
+    // Until something changes the export is the file as it came.
+    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    let fonts = fonts();
+    adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).unwrap();
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    let mut reopened = NososAdapter::new(clock);
+    assert!(reopened.open(LocalFormat::Docx, &saved).unwrap().editable);
+    assert_eq!(reopened.paragraph_text(0).unwrap(), "xFirst");
+    assert_eq!(changes(&saved), before);
+}
+
+#[test]
+fn an_odt_opens_in_reading_mode_and_keeps_its_bytes() {
+    let content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+        xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">\
+        <office:body><office:text><text:p>First</text:p><text:p>Second</text:p></office:text>\
+        </office:body></office:document-content>";
+    let bytes = zip_with(
+        &[
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.text".as_slice(),
+            ),
+            ("content.xml", content.as_bytes()),
+        ],
+        None,
+    );
+    let mut adapter = NososAdapter::new(clock);
+    let meta = adapter.open(LocalFormat::Odt, &bytes).unwrap();
     assert!(!meta.editable);
     let fonts = fonts();
     let before = adapter.fingerprint();
@@ -576,7 +623,7 @@ fn tracked_changes_open_in_reading_mode_and_are_never_flattened() {
     let limits = Limits::for_engine(WebEngine::Nosos);
     assert!(adapter.paint(view(0, 1), &limits, &fonts).is_ok());
     // The only export is the file as it came.
-    assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    assert_eq!(adapter.export(LocalFormat::Odt).unwrap(), bytes);
 }
 
 #[test]
@@ -785,8 +832,8 @@ fn a_picture_the_renderer_leaves_out_makes_the_frame_partial() {
     let bytes = oversized_picture();
     let mut adapter = NososAdapter::new(clock);
     let meta = adapter.open(LocalFormat::Docx, &bytes).unwrap();
-    // A picture cannot be written back yet, so the document is read only.
-    assert!(!meta.editable);
+    // The picture stays in the file as it is, so the text around it is edited.
+    assert!(meta.editable);
     let fonts = fonts();
     let limits = Limits::for_engine(WebEngine::Nosos);
     let surface = adapter.paint(view(0, 1), &limits, &fonts).unwrap();
@@ -799,9 +846,24 @@ fn a_picture_the_renderer_leaves_out_makes_the_frame_partial() {
         .iter()
         .any(|px| px[0] < 96 && px[1] < 96 && px[2] < 96));
     let patch = adapter.describe(all(256), &fonts).unwrap();
-    assert_eq!(patch.status, PatchStatus::ReadOnly);
+    assert_eq!(patch.status, PatchStatus::Complete);
     assert_eq!(patch.upserts[0].text, "Text above a picture");
     assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
+    // An edit keeps it.
+    adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).unwrap();
+    let saved = adapter.export(LocalFormat::Docx).unwrap();
+    let kept = nosos_core::parse(&saved).unwrap();
+    let pictures = kept
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            nosos_core::Block::Paragraph(paragraph) => Some(&paragraph.runs),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|run| run.picture.as_ref()?.data.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(pictures, [png_declaring(4097, 1).as_slice()]);
     // A whole document paints whole.
     let (mut whole, fonts) = opened(&two_pages());
     assert!(!whole.paint(view(0, 1), &limits, &fonts).unwrap().partial);
