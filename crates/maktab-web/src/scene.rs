@@ -434,7 +434,7 @@ impl WaitingText {
 /// what is selected.
 pub fn acts_on_selected(op: &SceneOp) -> bool {
     matches!(
-        op,
+        op.deed(),
         SceneOp::Move { .. }
             | SceneOp::Resize { .. }
             | SceneOp::Rotate { .. }
@@ -484,7 +484,7 @@ impl Refusal {
             .iter()
             .skip(1)
             .any(|op| place.is_some() && typed_place(op) == place);
-        let goes_on = |op: &SceneOp| match op {
+        let goes_on = |op: &SceneOp| match op.deed() {
             SceneOp::Undo | SceneOp::Redo => false,
             SceneOp::Type(_)
             | SceneOp::Move { .. }
@@ -1585,7 +1585,7 @@ impl SentEdits {
     ) -> (SceneRect, f32) {
         self.ops.iter().filter(|(rev, _)| *rev > base_rev).fold(
             (rect, deg),
-            |(rect, deg), (_, op)| match *op {
+            |(rect, deg), (_, op)| match *op.deed() {
                 SceneOp::Move { target: t, delta } if t == target => (
                     SceneRect::new(
                         rect.x() + delta.dx(),

@@ -24,14 +24,15 @@ use maktab_protocol::web::patch::{
     MAX_PATCH_NODES,
 };
 use maktab_protocol::web::scene::{
-    text_sum, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
-    DiagramSummary, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort, SceneRect,
-    SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide, TextStand, TextStyle, TypeJoin,
-    MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
+    text_sum, Arrow, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
+    DiagramSummary, KeyPress, SceneAngle, SceneFallbackReason, SceneOp, ScenePoint, ScenePort,
+    SceneRect, SceneReply, SceneTarget, SceneTrial, TextPlace, TextSide, TextStand, TextStyle,
+    TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES, MAX_SUMMARY_EDGES,
+    MAX_SUMMARY_NODES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{
-    DiagramPage, DiagramSession, Lettering, Look, NodeKind, Port, RouteKind, Terminal,
+    Cell, DiagramPage, DiagramSession, Held, Lettering, Look, NodeKind, Port, RouteKind, Terminal,
 };
 use rosoom_core::refusal::Refusal;
 use rosoom_core::write::{write_drawio, write_svg};
@@ -40,6 +41,7 @@ use rosoom_render::{render_surface, FontRegistry, LocalText};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 const DEFAULT_WIDTH: f32 = 1200.0;
 const DEFAULT_HEIGHT: f32 = 800.0;
@@ -726,6 +728,51 @@ impl RosoomSession {
             let hold = self.moved.held_by(&line, op)?;
             hand.edit(hold.0, hand.find(hold)?, &op.act)
         }))
+    }
+
+    /// Do what an arrow key `moves`. The engine says whether it is a part of the step before.
+    fn press(
+        &mut self,
+        id: [u8; 16],
+        key: KeyPress,
+        moves: &SceneOp,
+        typing: Option<Typing>,
+    ) -> Result<Patch, WebErrorCode> {
+        let (page, cell) = match *moves {
+            SceneOp::Move {
+                target: SceneTarget::Node { page, node },
+                ..
+            } => (page, Cell::Shape(node)),
+            SceneOp::Move {
+                target: SceneTarget::Edge { page, edge },
+                ..
+            } => (page, Cell::Line(edge)),
+            SceneOp::Line(line) => (line.page, Cell::Line(line.edge)),
+            _ => return Err(WebErrorCode::Unsupported),
+        };
+        let Some(RosoomDoc::Editable(session)) = &mut self.doc else {
+            return Err(WebErrorCode::Permission);
+        };
+        let held = Held {
+            way: match key.arrow {
+                Arrow::Left => (-1, 0),
+                Arrow::Right => (1, 0),
+                Arrow::Up => (0, -1),
+                Arrow::Down => (0, 1),
+            },
+            page: page as usize,
+            cells: vec![cell],
+        };
+        session.press(held, key.repeats, Duration::from_millis(key.at));
+        let op = Op {
+            id,
+            command: Command::SceneOp(moves.clone()),
+        };
+        let done = self.edit(&op, typing);
+        if let Some(RosoomDoc::Editable(session)) = &mut self.doc {
+            session.pressed();
+        }
+        done
     }
 
     /// Apply `op`. `typing` is what the edit before it typed.
@@ -1444,7 +1491,17 @@ impl EngineSession for RosoomSession {
 
     fn apply(&mut self, op: &Op, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
         let typing = self.typing.take();
-        let done = self.edit(op, typing);
+        let done = match &op.command {
+            Command::SceneOp(SceneOp::Press { key, moves }) => {
+                self.press(op.id, *key, moves, typing)
+            }
+            _ => {
+                if let Some(RosoomDoc::Editable(session)) = &mut self.doc {
+                    session.let_go();
+                }
+                self.edit(op, typing)
+            }
+        };
         if done.is_err() {
             // A refused edit changed nothing, so typing goes on as before it.
             self.typing = typing;

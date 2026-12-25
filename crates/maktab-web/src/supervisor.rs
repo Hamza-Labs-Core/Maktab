@@ -2552,6 +2552,7 @@ impl WorkerSupervisor {
                     return out;
                 };
                 let reshaped = match &edit.op.command {
+                    Command::SceneOp(SceneOp::Press { .. }) => true,
                     Command::SceneOp(
                         SceneOp::Move { .. }
                         | SceneOp::Resize { .. }

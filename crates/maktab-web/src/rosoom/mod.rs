@@ -1,5 +1,6 @@
 //! Rosoom diagram web editor state, outline, and connector tools (`S01-06`).
 
+pub mod keys;
 pub mod line;
 pub mod outline;
 pub mod tools;

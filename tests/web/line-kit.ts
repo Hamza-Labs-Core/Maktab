@@ -225,6 +225,106 @@ export async function theKeysDoTheSame(page: Page, words: Record<string, string>
   assert.ok(Math.abs(moved.at(-1)!.x - was.at(-1)!.x - 10) < 0.05, "the free end goes along");
 }
 
+/**
+ * An arrow key that is held down is one undo step for a shape, a connector, a bend and an end.
+ * After a click, another key or another window it starts a new one, although it is still down.
+ */
+export async function aHeldArrowKeyIsOneStep(page: Page) {
+  const shape = page.locator('#rosoomOutlineList [data-target-kind="node"] button').first();
+  const stage = page.locator("#pdfViewport");
+  // The first time it goes down, and after that it repeats.
+  const right = async (times: number) => {
+    for (let i = 0; i < times; i += 1) await page.keyboard.down("ArrowRight");
+  };
+  const undoAll = async () => {
+    let steps = 0;
+    for (const undo = page.locator("#rosoomUndo"); await undo.isEnabled(); steps += 1) {
+      const rev = await revision(page);
+      await undo.click();
+      await isAt(page, rev + 1);
+    }
+    return steps;
+  };
+  const chooseShape = async () => {
+    await shape.click();
+    await page.locator("#rosoomResizeHandle").waitFor();
+    await stage.focus();
+  };
+  const at = async (part: string) => (await marks(page)).find(mark => mark.part === part)!;
+
+  // The shape has a connector at its right side, which goes along with it.
+  for (const what of ["shape", "line", "bend-0", "end"]) {
+    await chooseLine(page, 0);
+    const before = await marks(page);
+    const seen = what === "shape" ? "start" : what === "line" ? "bend-0" : what;
+    if (what === "shape") await chooseShape();
+    else await (what === "line" ? stage : page.locator(handle(what))).focus();
+    const rev = await revision(page);
+    await right(8);
+    await page.keyboard.up("ArrowRight");
+    await isAt(page, rev + 8);
+    if (what === "shape") await chooseLine(page, 0);
+    await linesAre(page, rev + 8);
+    const [was, now] = [before.find(({ part }) => part === seen)!, await at(seen)];
+    assert.ok(now.x > was.x + 20, `${what}: it went to the right, from ${was.x} to ${now.x}`);
+    assert.equal(await undoAll(), 1, `${what}: one step`);
+    if (what === "shape") await chooseLine(page, 0);
+    await linesAre(page, rev + 9);
+    assert.ok(same(await marks(page), before), `${what}: all of it is taken back`);
+  }
+
+  const meanwhile: Array<[string, number, () => Promise<void>]> = [
+    ["Shift", 1, () => page.keyboard.press("Shift")],
+    ["a click", 2, () => page.locator(handle("bend-0")).click()],
+    ["another key", 2, async () => {
+      await page.keyboard.press("PageDown");
+      await focused(page, "leg-1");
+      await page.keyboard.press("PageUp");
+      await focused(page, "bend-0");
+    }],
+    // Nothing is pressed for it: a screen reader can do that.
+    ["another handle and back", 2, async () => {
+      await page.locator(handle("end")).focus();
+      await focused(page, "end");
+      await page.locator(handle("bend-0")).focus();
+      await focused(page, "bend-0");
+    }],
+    // The key can be let go there, and nobody tells the page.
+    ["another window", 2, () => page.evaluate(() => void window.dispatchEvent(new Event("blur")))],
+    ["another tab", 2, () => page.evaluate(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))],
+  ];
+  await chooseLine(page, 0);
+  for (const [what, steps, act] of meanwhile) {
+    await page.locator(handle("bend-0")).focus();
+    const [rev, start] = [await revision(page), await at("bend-0")];
+    await right(3);
+    // What stays one step may not take three seconds on a slow machine.
+    if (steps > 1) await linesAre(page, rev + 3);
+    await act();
+    await right(3);
+    await page.keyboard.up("ArrowRight");
+    await linesAre(page, rev + 6);
+    assert.ok(Math.abs((await at("bend-0")).x - start.x - 60) < 0.05, `${what}: no move is lost`);
+    assert.equal(await undoAll(), steps, what);
+    await linesAre(page, rev + 6 + steps);
+  }
+
+  // Undo takes back all of it while the key is down. The key then starts anew.
+  await page.locator(handle("bend-0")).focus();
+  const [rev, start] = [await revision(page), await at("bend-0")];
+  await right(4);
+  await linesAre(page, rev + 4);
+  await page.keyboard.press("Control+z");
+  await linesAre(page, rev + 5);
+  assert.ok(Math.abs((await at("bend-0")).x - start.x) < 0.05, "all of it is taken back");
+  await page.locator(handle("bend-0")).focus();
+  await right(2);
+  await page.keyboard.up("ArrowRight");
+  await linesAre(page, rev + 7);
+  assert.ok(Math.abs((await at("bend-0")).x - start.x - 20) < 0.05);
+  assert.equal(await undoAll(), 1);
+}
+
 /** As many edits wait as there is room for. A drag more is not made, and the page says so. */
 export async function aDragThatCannotBeSentIsTold(page: Page, words: Record<string, string>) {
   await chooseLine(page, 1);

@@ -5,6 +5,8 @@ use maktab_protocol::web::line::{
     LineAct, LineAsk, LineEnd, LineHandle, LineLook, LinePart, NEAR_PARTS, PIXEL_PARTS,
 };
 use maktab_wasm::rosoom_line::{LineEndPlace, LineParts};
+use maktab_web::rosoom::keys::HeldKey;
+use maktab_web::rosoom::outline::nudge_node;
 
 /// A name, the style in the file and the bends.
 type LineKind = (&'static str, &'static str, &'static [(i32, i32)]);
@@ -109,20 +111,6 @@ fn kept_ends(line: &LineParts) -> [(bool, bool); 2] {
     line.ends.map(|end| (end.node.is_some(), end.fixed))
 }
 
-/// How far `line` goes from `other`.
-fn strays(line: &[ScenePoint], other: &[ScenePoint]) -> f32 {
-    let gap = |p: &ScenePoint| {
-        let parts = other.windows(2).map(|w| {
-            let (dx, dy) = (w[1].x() - w[0].x(), w[1].y() - w[0].y());
-            let (x, y) = (p.x() - w[0].x(), p.y() - w[0].y());
-            let t = ((x * dx + y * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
-            (x - dx * t).hypot(y - dy * t)
-        });
-        parts.fold(f32::INFINITY, f32::min)
-    };
-    line.iter().map(gap).fold(0.0, f32::max)
-}
-
 fn fingerprint(reply: Reply, what: &str) -> [u8; 32] {
     match reply {
         Reply::Applied { patch, .. } => patch.fingerprint,
@@ -202,11 +190,7 @@ fn every_change_of_every_connector_is_as_it_was_drawn_and_is_saved() {
             assert!(page_pixels(&mut h) == tried, "{what}: it is what was shown");
             let now = line_parts(&mut h);
 
-            let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
-            let Payload::Bytes(saved) = saved else {
-                panic!("{what}: no file");
-            };
-            let saved = String::from_utf8(saved).unwrap();
+            let saved = exported(&mut h);
             let mut opened = open_to_edit(&saved);
             let read = line_parts(&mut opened);
             // Where a line meets a shape that it is not fixed to follows from its way.
@@ -219,26 +203,11 @@ fn every_change_of_every_connector_is_as_it_was_drawn_and_is_saved() {
             {
                 wrong.push(format!("{what}: {:?} and {:?}", read.ends, now.ends));
             }
-            // Rosoom writes the way a curve found by itself as two bends when it came from
-            // draw.io, and does not find its way any more after that: Rosoom #256. The app
-            // does the same. So its parts differ, but the line is drawn nearly the same.
-            // When they do not differ any more, that is fixed: take this exception out.
-            let is_known = kind == "curved" && matches!(op, SceneOp::SetEnd { .. });
-            if is_known {
-                if other_line(&read, &now).is_none() {
-                    wrong.push(format!("{what}: Rosoom #256 is fixed, compare it in full"));
-                }
-                let far = strays(&read.drawn, &now.drawn).max(strays(&now.drawn, &read.drawn));
-                if far > 20.0 {
-                    wrong.push(format!("{what}: it is drawn {far} off in {saved}"));
-                }
-            } else {
-                if let Some(other) = other_line(&read, &now) {
-                    wrong.push(format!("{what}: {other} in {saved}"));
-                }
-                if page_pixels(&mut opened) != tried {
-                    wrong.push(format!("{what}: it looks different in {saved}"));
-                }
+            if let Some(other) = other_line(&read, &now) {
+                wrong.push(format!("{what}: {other} in {saved}"));
+            }
+            if page_pixels(&mut opened) != tried {
+                wrong.push(format!("{what}: it looks different in {saved}"));
             }
 
             both(&mut h, &SceneOp::Undo, &what);
@@ -250,6 +219,54 @@ fn every_change_of_every_connector_is_as_it_was_drawn_and_is_saved() {
         }
     }
     assert!(wrong.is_empty(), "opened again: {}", wrong.join("\n"));
+}
+
+fn exported(h: &mut RosoomHarness) -> String {
+    let (_, saved) = h.send(Request::Export(LocalFormat::Drawio), None);
+    let Payload::Bytes(saved) = saved else {
+        panic!("no file");
+    };
+    String::from_utf8(saved).unwrap()
+}
+
+/// A curve without bends finds its way by itself. After its file was saved and opened again
+/// it still does: it goes along with its shape as it would have without that.
+#[test]
+fn a_saved_curve_still_finds_its_own_way() {
+    let mut h = open_to_edit(&one_line("curved=1;html=1;", &[]));
+    let edge = line_parts(&mut h).edge;
+    let end = SceneOp::SetEnd {
+        target: SceneTarget::Edge { page: 0, edge },
+        start: false,
+        to: LineEnd::Free(ScenePoint::new(150.0, 220.0).unwrap()),
+    };
+    fingerprint(h.apply(1, end), "the end is let go");
+    for round in 0..2 {
+        let what = format!("round {round}");
+        let mut opened = open_to_edit(&exported(&mut h));
+        let move_first = |h: &mut RosoomHarness| {
+            let before = line_parts(h);
+            let node = h.inspect().pages[0].nodes[0].id;
+            let moved = SceneOp::Move {
+                target: SceneTarget::Node { page: 0, node },
+                delta: SceneDelta::new(30.0, 60.0).unwrap(),
+            };
+            fingerprint(h.apply(2 + round, moved), &what);
+            let now = line_parts(h);
+            assert!(now.drawn != before.drawn, "{what}: it went along");
+            now
+        };
+        let (here, there) = (move_first(&mut h), move_first(&mut opened));
+        let bends = there.grips.iter();
+        let bends = bends.filter(|(part, _)| matches!(part, LinePart::Bend(_)));
+        assert_eq!(bends.count(), 0, "{what}: {:?}", there.grips);
+        assert_eq!(other_line(&here, &there), None, "{what}");
+        let mut drawn = here.drawn.iter().zip(&there.drawn);
+        assert_eq!(here.drawn.len(), there.drawn.len(), "{what}");
+        assert!(drawn.all(|(a, b)| is_near(*a, *b)), "{what}: the same way");
+        assert!(page_pixels(&mut h) == page_pixels(&mut opened), "{what}");
+        h = opened;
+    }
 }
 
 /// A bend can be taken out, and the middle of a part that has none cannot.
@@ -574,6 +591,200 @@ fn the_keys_move_ends_and_bends_and_none_is_lost() {
     key(&mut shell, by(20.0, 10.0));
     assert_eq!(end(&shell).node, None);
     assert!(is_near(end(&shell).at, at(was.x() + 20.0, was.y() + 10.0)));
+}
+
+/// An arrow key, and what the page remembers of it.
+#[derive(Default)]
+struct Keys {
+    held: HeldKey,
+    now: f64,
+}
+
+impl Keys {
+    /// The key goes down, or repeats, so many milliseconds after the last time.
+    fn send(&mut self, shell: &mut DiagramShell, key: &str, repeats: bool, ms: f64, op: SceneOp) {
+        self.now += ms;
+        self.held.hear(key);
+        let op = self.held.press(key, repeats, self.now, op);
+        shell.edit(op);
+        show_drag(shell);
+    }
+
+    /// The key is held down: it moves what is selected so many times, to the right.
+    fn hold(&mut self, shell: &mut DiagramShell, moves: usize) {
+        for i in 0..moves {
+            let op = to_the_right(shell);
+            let ms = if i == 1 { 500.0 } else { 33.0 };
+            self.send(shell, "ArrowRight", i > 0, ms, op);
+        }
+    }
+
+    /// It is still down, and goes on after so many milliseconds.
+    fn go_on(&mut self, shell: &mut DiagramShell, ms: f64) {
+        for ms in [ms, 33.0, 33.0] {
+            let op = to_the_right(shell);
+            self.send(shell, "ArrowRight", true, ms, op);
+        }
+    }
+}
+
+/// What the page makes of the right arrow.
+fn to_the_right(shell: &DiagramShell) -> SceneOp {
+    let editor = &shell.editor;
+    if let Some(SceneTarget::Node { node, .. }) = editor.selected {
+        let page = editor.active_page_summary().unwrap();
+        return nudge_node(page, node, 10.0, 0.0).unwrap();
+    }
+    let handle = editor.line_key(by(10.0, 0.0));
+    let line = || editor.nudge_line(10.0, 0.0);
+    handle.or_else(line).expect("something is selected")
+}
+
+fn select_third(shell: &mut DiagramShell) {
+    let node = shell.editor.active_page_summary().unwrap().nodes[2].id;
+    shell
+        .editor
+        .select(Some(SceneTarget::Node { page: 0, node }));
+    show_drag(shell);
+}
+
+/// Take back all there is. How many steps it was.
+fn undo_all(shell: &mut DiagramShell) -> usize {
+    let mut steps = 0;
+    while shell.editor.summary.as_ref().unwrap().can_undo {
+        shell.edit(SceneOp::Undo);
+        steps += 1;
+    }
+    steps
+}
+
+/// A held arrow key is one undo step for whatever it moves, however long it is held, also
+/// when it is faster than the worker, and when the worker breaks on the way.
+#[test]
+fn a_held_arrow_key_is_one_step_whatever_it_moves() {
+    type Select = fn(&mut DiagramShell);
+    let selections: [(&str, Select); 5] = [
+        ("a shape", select_third),
+        ("a connector", |shell| {
+            select_line(shell);
+        }),
+        ("a bend", |shell| {
+            select_line(shell);
+            focus(shell, BEND(0));
+        }),
+        ("a middle that becomes a bend", |shell| {
+            select_line(shell);
+            focus(shell, LEG(0));
+        }),
+        ("an end", |shell| {
+            select_line(shell);
+            focus(shell, LineHandle::End);
+        }),
+    ];
+    for (what, select) in selections {
+        let mut shell = open_shell(&one_line("html=1;", &[(120, 100)]));
+        let state = |shell: &DiagramShell| shell.document().fingerprint();
+        let before = state(&shell);
+        select(&mut shell);
+        let mut keys = Keys::default();
+        keys.hold(&mut shell, 20);
+        shell.break_worker();
+        show_drag(&mut shell);
+        shell.hold = true;
+        keys.go_on(&mut shell, 33.0);
+        shell.let_go();
+        show_drag(&mut shell);
+        assert_eq!(done(&shell), (23, 23), "{what}: none is lost");
+        let after = state(&shell);
+        assert!(after != before, "{what}");
+        shell.edit(SceneOp::Undo);
+        assert!(state(&shell) == before, "{what}: one step");
+        assert_eq!(undo_all(&mut shell), 0, "{what}");
+        shell.edit(SceneOp::Redo);
+        assert!(state(&shell) == after, "{what}: done again");
+        // The log gives a new worker the same steps.
+        shell.break_worker();
+        assert!(state(&shell) == after, "{what}");
+        assert_eq!(undo_all(&mut shell), 1, "{what}");
+        assert!(state(&shell) == before, "{what}");
+    }
+}
+
+/// What happens while the key is held, and how many undo steps there are after it went on.
+#[test]
+fn what_ends_the_step_of_a_held_arrow_key() {
+    type Meanwhile = fn(&mut DiagramShell, &mut Keys);
+    let cases: [(&str, f64, usize, Meanwhile); 13] = [
+        ("nothing", 33.0, 1, |_, _| {}),
+        ("a pause of three seconds", 3_000.0, 1, |_, _| {}),
+        ("a longer pause", 3_001.0, 2, |_, _| {}),
+        ("Shift", 33.0, 1, |_, keys| keys.held.hear("Shift")),
+        ("the file is saved", 33.0, 1, |shell, _| save(shell)),
+        // A press, another window or another tab: the page hears of them.
+        ("a click", 33.0, 2, |_, keys| keys.held.let_go()),
+        ("Tab", 33.0, 2, |_, keys| keys.held.hear("Tab")),
+        ("the same key again", 33.0, 2, |shell, keys| {
+            let op = to_the_right(shell);
+            keys.send(shell, "ArrowRight", false, 33.0, op);
+        }),
+        ("another arrow key", 33.0, 3, |shell, keys| {
+            let op = to_the_right(shell);
+            keys.send(shell, "ArrowDown", true, 33.0, op);
+        }),
+        // The rest the engine finds out by itself.
+        ("another edit", 33.0, 3, |shell, _| {
+            let op = name_third(shell, "New");
+            shell.edit(op);
+        }),
+        ("another edit, taken back", 33.0, 2, |shell, _| {
+            let op = name_third(shell, "New");
+            shell.edit(op);
+            shell.edit(SceneOp::Undo);
+        }),
+        ("undone and done again", 33.0, 2, |shell, _| {
+            shell.edit(SceneOp::Undo);
+            shell.edit(SceneOp::Redo);
+        }),
+        ("a command that changes nothing", 33.0, 2, |shell, _| {
+            // The connector is attached at both ends and has no bends.
+            let edge = shell.editor.active_page_summary().unwrap().edges[0].id;
+            let rev = shell.sup.rev();
+            shell.edit(SceneOp::Move {
+                target: SceneTarget::Edge { page: 0, edge },
+                delta: SceneDelta::new(10.0, 0.0).unwrap(),
+            });
+            assert_eq!(shell.sup.rev(), rev);
+        }),
+    ];
+    let x = |shell: &DiagramShell| {
+        let page = shell.editor.active_page_summary().unwrap();
+        page.nodes[2].bounds.x()
+    };
+    for (what, ms, steps, meanwhile) in cases {
+        let mut shell = open_shell(&one_line("html=1;", &[]));
+        select_third(&mut shell);
+        let start = x(&shell);
+        let mut keys = Keys::default();
+        keys.hold(&mut shell, 3);
+        meanwhile(&mut shell, &mut keys);
+        keys.go_on(&mut shell, ms);
+        assert!(x(&shell) >= start + 60.0, "{what}: every move is there");
+        assert_eq!(undo_all(&mut shell), steps, "{what}");
+        assert_eq!(x(&shell), start, "{what}");
+    }
+
+    // Undo takes back all of it although the key is still down, which then starts anew.
+    let mut shell = open_shell(&one_line("html=1;", &[]));
+    select_third(&mut shell);
+    let start = x(&shell);
+    let mut keys = Keys::default();
+    keys.hold(&mut shell, 5);
+    shell.edit(SceneOp::Undo);
+    assert_eq!(x(&shell), start);
+    keys.go_on(&mut shell, 33.0);
+    assert_eq!(x(&shell), start + 30.0);
+    assert_eq!(undo_all(&mut shell), 1);
+    assert_eq!(x(&shell), start);
 }
 
 const SQUARE: LineKind = (
