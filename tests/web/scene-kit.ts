@@ -1369,9 +1369,14 @@ export async function thePictureKeepsItsSize(
     const at = (await page.locator(scene.box).boundingBox())!;
     await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
   });
-  await type("Save", () => Promise.all([
-    page.waitForEvent("download"), page.locator("#btnSaveTop").click(),
-  ]));
+  const save = () => Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+  if (scene.app === "rosoom") {
+    // The first saved copy puts a button to download it again above the page. A diagram fills
+    // the room that is left, so its picture is lower from then on. A slide keeps its size.
+    await save();
+    await page.locator("#retryDownload").waitFor();
+  }
+  await type("Save", save);
   await type("a click elsewhere", async () => {
     const on = (await page.locator("#engineCanvas").boundingBox())!;
     await page.mouse.click(on.x + on.width * empty[0], on.y + on.height * empty[1]);
