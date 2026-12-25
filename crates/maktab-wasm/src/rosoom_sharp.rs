@@ -191,8 +191,16 @@ mod tests {
             .collect();
         let found = areas(&places, VIEW, 2.0, 1 << 22).unwrap();
         assert!(found.len() <= MAX_REDRAWN_AREAS);
-        for at in 0..5700 {
+        // The last place ends 69 * 40 + 44 from the left of the page, with 2 pixels to each.
+        for at in 0..2 * (69 * 40 + 44) {
             assert_eq!(has(&found, 100 + at, at / 2 + 2), 1, "{at}");
+        }
+        // The line is only the middle of them. Their corners are there too.
+        for i in 0..70 {
+            let (left, top) = (100 + i * 80, i * 40);
+            for (x, y) in [(0, 0), (87, 0), (0, 47), (87, 47)] {
+                assert_eq!(has(&found, left + x, top + y), 1, "{i}: {x}, {y}");
+            }
         }
         let pixels: u32 = found.iter().map(|[_, _, w, h]| w * h).sum();
         assert!(pixels < 2_000_000, "{pixels}");
