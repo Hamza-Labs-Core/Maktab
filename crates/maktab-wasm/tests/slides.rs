@@ -1051,6 +1051,32 @@ fn a_new_outline_color_keeps_everything_else() {
     }
 }
 
+/// The width of an outline cannot change on a slide yet, whether the outline is thick, thin or
+/// that of a style: nothing of the deck changes.
+#[test]
+fn a_line_width_is_refused_on_a_slide() {
+    for file in ["fills.pptx", "styled-outlines.pptx"] {
+        let (mut h, slide) = editing(file);
+        let shapes = h.slide_detail(slide).shapes;
+        let start = saved_slide(&mut h);
+        for (id, shape) in (2..).zip(&shapes) {
+            let reply = h.apply(id, format(slide, shape.id, LookChange::LineWidth(450)));
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Failed {
+                        code: WebErrorCode::Unsupported,
+                        ..
+                    }
+                ),
+                "{file}: {reply:?}"
+            );
+        }
+        assert_eq!(h.slide_detail(slide).shapes, shapes, "{file}");
+        assert_eq!(saved_slide(&mut h), start, "{file}");
+    }
+}
+
 /// An object without text has the name of what it is, in both languages.
 #[test]
 fn an_object_without_text_is_named() {
