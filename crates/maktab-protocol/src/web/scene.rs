@@ -2224,7 +2224,7 @@ mod tests {
             fill_kind: Some(crate::web::look::FillKind::Gradient),
             outline: None,
             outline_width: 0,
-            outline_own: false,
+            connector: false,
         };
         let mut now = look.clone();
         for change in [
@@ -2263,20 +2263,26 @@ mod tests {
             );
             assert_eq!(now.with(&change), now, "not on a slide");
         }
-        // Without an outline, and with one that is only that of its style, there is no width
-        // to change. Another colour makes it one of its own, and the same one does not.
+        // Without an outline there is no width to change.
         let width = LookChange::LineWidth(300);
         assert_eq!(now.with(&width), now);
-        let styled = Look {
-            outline: Some([4, 5, 6]),
-            outline_width: 75,
-            ..now.clone()
-        };
-        assert_eq!(styled.with(&width), styled);
-        assert_eq!(styled.with(&LookChange::Outline(Some([4, 5, 6]))), styled);
-        let own = styled.with(&LookChange::Outline(Some([7, 5, 6])));
-        assert_eq!((own.outline_width, own.outline_own), (75, true));
-        assert_eq!(own.with(&width).outline_width, 300);
+        // A connector has only the colour and the width of its line.
+        let line = Look::of_connector(Some(([4, 5, 6], 75)));
+        let ink = LookChange::Outline(Some([7, 5, 6]));
+        assert_eq!(
+            line.with(&width),
+            Look::of_connector(Some(([4, 5, 6], 300)))
+        );
+        assert_eq!(line.with(&ink), Look::of_connector(Some(([7, 5, 6], 75))));
+        for change in [
+            LookChange::Fill(Some([1, 2, 3])),
+            LookChange::Outline(None),
+            LookChange::Bold(true),
+            LookChange::Size(200),
+            LookChange::SizeStep(true),
+        ] {
+            assert!(!line.changes_with(&change), "{change:?}");
+        }
         for larger in [true, false] {
             let step = LookChange::SizeStep(larger);
             assert_eq!(roundtrip_request(request(step.clone())), request(step));
@@ -2325,7 +2331,7 @@ mod tests {
                 shape(None),
                 SlideShapeSummary {
                     name: None,
-                    ..shape(Some(own))
+                    ..shape(Some(line))
                 },
             ],
         }));

@@ -52,9 +52,10 @@ const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.met
 /** Six objects: a picture, a gradient, a pattern and a color as fill, a thin outline, and text in two sizes. */
 const fillsPptx = readFileSync(new URL("./fixtures/fills.pptx", import.meta.url));
 /**
- * Six objects: a rectangle with the outline of its style, one with that of its layout, a group
+ * Seven objects: a rectangle with the outline of its style, one with that of its layout, a group
  * of a rounded rectangle with the outline of its style and an ellipse with its own, a connector,
- * and a rectangle with text, a style and an outline of its own.
+ * a rectangle with text, a style and an outline of its own, and a connector with the line of its
+ * style. The lines of the theme are 0.75, 2 and 3 points wide.
  */
 const outlinesPptx = readFileSync(new URL("./fixtures/styled-outlines.pptx", import.meta.url));
 
@@ -2089,7 +2090,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const xml = unzip(await readDownload(file)).get("ppt/slides/slide1.xml")!.toString();
     const at = xml.indexOf(`name="${named}"`);
     assert.ok(at > 0, named);
-    return xml.slice(at, xml.indexOf("</p:sp>", at)).match(/<a:ln[ >][^]*?<\/a:ln>/)?.[0] ?? "";
+    return xml.slice(at).split(/<\/p:(?:sp|cxnSp)>/)[0]!.match(/<a:ln(?: [^>]*?)?(?:\/>|>[^]*?<\/a:ln>)/)?.[0] ?? "";
   }
   const pickShape = async (page: Page, i: number) => {
     await page.locator(SCENE.list).nth(i).click();
@@ -2159,45 +2160,47 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
-  test(name + " an outline of the style or the layout keeps the color of the theme until it gets its own, in both languages", async t => {
+  test(name + " a new width or color of an outline of the style or the layout, or of a connector, is written alone, in both languages", async t => {
     const { page, errors } = await openNotes(t, outlinesPptx);
-    const field = page.locator("#shapeLineWidth");
-    const note = page.locator("#shapeLookNote");
+    const red = '<a:solidFill><a:srgbClr val="C80028"/></a:solidFill>';
     for (const lang of ["ar", "en"] as const) {
       const say = await inLanguage(page, lang);
-      for (const [i, named, width] of [[0, "Styled", "0.75"], [1, "Placeholder", "3"], [2, "Grouped", "0.75"]] as const) {
+      // [which, its name in the file, its width and its color as shown]
+      for (const [i, named, width, color] of [
+        [0, "Styled", "2", "#f97316"], [1, "Placeholder", "3", "#f97316"], [2, "Grouped", "2", "#f97316"],
+        [4, "Straight Connector 6", "2.25", "#2563eb"], [6, "Straight Connector 8", "0.75", "#2563eb"],
+      ] as const) {
         await pickShape(page, i);
-        await note.getByText(say.shapeOutlineStyled!, { exact: true }).waitFor();
         await shows(page, "shapeLineWidth", width);
-        await shows(page, "shapeOutline", "#f97316");
-        assert.ok(await field.isDisabled(), named);
-        assert.equal(await savedOutline(page, named), "", "the outline is that of the theme");
-        const rev = await deckRev(page);
-        await paintOutline(page, "#c80028");
-        await isRev(page, rev + 1);
-        await note.waitFor({ state: "hidden" });
-        await page.locator("#shapeLineWidth:enabled").waitFor();
-        await typeWidth(page, "4.5");
-        await isRev(page, rev + 2);
-        const saved = await savedOutline(page, named);
-        assert.ok(saved.includes('w="57150"') && saved.includes('srgbClr val="C80028"'), saved);
-        for (const n of [3, 4]) {
-          await page.locator("#shara2e7Undo:enabled").click();
-          await isRev(page, rev + n);
+        await shows(page, "shapeOutline", color);
+        const connector = i === 4 || i === 6;
+        assert.equal(await page.locator("#shapeOutlineLabel").innerText(), connector ? say.shapeLine : say.shapeOutline);
+        // A connector has a line, and no fill or letters.
+        for (const id of ["shapeFill", "shapeTextColor", "shapeFont", "shapeArabicFont", "shapeSize", "shapeBold", "shapeSizeLarger", "shapeAlignLeft", "shapeNoOutline"]) {
+          assert.equal(await page.locator("#" + id).isDisabled(), connector, `${named}: ${id}`);
         }
-        await note.getByText(say.shapeOutlineStyled!, { exact: true }).waitFor();
-        assert.ok(await field.isDisabled(), named);
-        assert.equal(await savedOutline(page, named), "");
+        const was = await savedOutline(page, named);
+        const [wide, painted] = i === 4
+          ? [was.replace('w="28575"', 'w="57150"'), was.replace('schemeClr val="accent1"', 'srgbClr val="C80028"')]
+          : i === 6
+            ? [was.replace("<a:ln>", '<a:ln w="57150">'), was.replace("<a:ln>", "<a:ln>" + red)]
+            : ['<a:ln w="57150"/>', `<a:ln>${red}</a:ln>`];
+        for (const [change, id, before, after, wanted] of [
+          [() => typeWidth(page, "4.5"), "shapeLineWidth", width, "4.5", wide],
+          [() => paintOutline(page, "#c80028"), "shapeOutline", color, "#c80028", painted],
+        ] as const) {
+          assert.notEqual(wanted, was);
+          const rev = await deckRev(page);
+          await change();
+          await isRev(page, rev + 1);
+          await shows(page, id, after);
+          assert.equal(await savedOutline(page, named), wanted, named);
+          await page.locator("#shara2e7Undo:enabled").click();
+          await isRev(page, rev + 2);
+          await shows(page, id, before);
+          assert.equal(await savedOutline(page, named), was, named);
+        }
       }
-      // One of its own in the same group, and one with a style behind it.
-      for (const i of [3, 5]) {
-        await pickShape(page, i);
-        await shows(page, "shapeLineWidth", "1");
-        assert.ok(await field.isEnabled() && await note.isHidden());
-      }
-      // A connector has no controls for its line yet.
-      await pickShape(page, 4);
-      assert.ok(await field.isDisabled() && await page.locator("#shapeOutline").isDisabled() && await note.isHidden());
     }
     assert.deepEqual(errors, []);
   });
@@ -2222,9 +2225,9 @@ for (const engine of [chromium, firefox, webkit]) {
       });
     }, parts);
     for (const [lang, names, words] of [
-      ["ar", ["مستطيل 260 × 150", "مستطيل 260 × 150.3", "مستطيل مستدير الزوايا", "شكل بيضاوي", "Straight Connector 6", "Own"],
+      ["ar", ["مستطيل 260 × 150", "مستطيل 260 × 150.3", "مستطيل مستدير الزوايا", "شكل بيضاوي", "Straight Connector 6", "Own", "Straight Connector 8"],
         ["العرض", "الارتفاع", "الزاوية"]],
-      ["en", ["Rectangle 260 × 150", "Rectangle 260 × 150.3", "Rounded rectangle", "Ellipse", "Straight Connector 6", "Own"],
+      ["en", ["Rectangle 260 × 150", "Rectangle 260 × 150.3", "Rounded rectangle", "Ellipse", "Straight Connector 6", "Own", "Straight Connector 8"],
         ["Width", "Height", "Angle"]],
     ] as const) {
       await inLanguage(page, lang);

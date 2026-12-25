@@ -1,4 +1,4 @@
-//! How a shape on a slide looks, and how to change that for all of it.
+//! How a shape or a connector on a slide looks, and how to change that for all of it.
 
 use super::map_shara2e7_err as fault;
 use maktab_protocol::web::look::{stepped, FillKind, Look, LookChange, Rgb, MAX_FONT_NAME_BYTES};
@@ -81,21 +81,15 @@ fn align_of(side: TextSide) -> TextAlign {
 
 /// How `el` looks. `None` for what has no look of its own to change: a picture, a table, a
 /// chart.
-/// `outline_own`: its outline is its own, as [`super::outline::Outlines::is_own`] tells.
-pub(crate) fn look_of(
-    el: &SlideElement,
-    new_text_pt: f32,
-    fills: &Fills,
-    outline_own: bool,
-) -> Option<Look> {
+pub(crate) fn look_of(el: &SlideElement, new_text_pt: f32, fills: &Fills) -> Option<Look> {
+    let stroke = el.kind.outline()?;
     let ElementKind::Shape {
-        fill,
-        stroke,
-        paragraphs,
-        ..
+        fill, paragraphs, ..
     } = &el.kind
     else {
-        return None;
+        return Some(Look::of_connector(
+            stroke.map(|(color, width)| (rgb(color), hundredths(width))),
+        ));
     };
     let new = TextRun::plain("", new_text_pt);
     let all = || paragraphs.iter().flat_map(|p| &p.runs);
@@ -134,7 +128,7 @@ pub(crate) fn look_of(
         fill_kind,
         outline: stroke.map(|(color, _)| rgb(color)),
         outline_width: stroke.map_or(0, |(_, width)| hundredths(width)),
-        outline_own: outline_own && stroke.is_some(),
+        connector: false,
     })
 }
 
@@ -392,14 +386,13 @@ fn restyle(paragraphs: &mut [TextParagraph], change: &LookChange) {
 }
 
 /// Give all of shape `id` on slide `idx` the look of `change`, in one undo step. One that
-/// has it already gets no step. `outline_own`: see [`look_of`].
+/// has it already gets no step.
 pub(crate) fn format_shape(
     session: &mut DeckSession,
     idx: usize,
     id: u64,
     change: &LookChange,
     new_text_pt: f32,
-    outline_own: bool,
 ) -> Result<(), WebErrorCode> {
     if !change.is_valid() {
         return Err(WebErrorCode::Limit);
@@ -411,33 +404,30 @@ pub(crate) fn format_shape(
         .slide(idx)
         .and_then(|slide| slide.element(id))
         .ok_or(WebErrorCode::Conflict)?;
-    let ElementKind::Shape {
-        fill,
-        stroke,
-        paragraphs,
-        ..
-    } = &el.kind
-    else {
-        return Err(WebErrorCode::Unsupported);
+    let stroke = el.kind.outline().ok_or(WebErrorCode::Unsupported)?;
+    let (fill, paragraphs) = match &el.kind {
+        ElementKind::Shape {
+            fill, paragraphs, ..
+        } => (*fill, paragraphs.as_slice()),
+        // A connector.
+        _ if change.is_for_connector() => (None, &[][..]),
+        _ => return Err(WebErrorCode::Unsupported),
     };
     let paint = match change {
         LookChange::Fill(color) => {
-            let fill = plain_fill(session, idx, el, *color, *fill)?;
-            Some((fill, *stroke))
+            let fill = plain_fill(session, idx, el, *color, fill)?;
+            Some((fill, stroke))
         }
-        LookChange::Outline(color) => Some((*fill, outlined(*color, *stroke))),
+        LookChange::Outline(color) => Some((fill, outlined(*color, stroke))),
         LookChange::LineWidth(width) => {
-            // For an outline of its style the engine would write the colour too.
-            let (color, now) = stroke
-                .filter(|_| outline_own)
-                .ok_or(WebErrorCode::Unsupported)?;
+            let (color, now) = stroke.ok_or(WebErrorCode::Unsupported)?;
             // The width of the file can be a little off the one that is shown.
             let next = if hundredths(now) == *width {
                 now
             } else {
                 *width as f32 / HUNDREDTHS
             };
-            Some((*fill, Some((color, next))))
+            Some((fill, Some((color, next))))
         }
         _ => None,
     };
@@ -446,7 +436,7 @@ pub(crate) fn format_shape(
             .set_shape_paint(idx, id, fill, outline)
             .map_err(|e| fault(&e));
     }
-    let mut next = paragraphs.clone();
+    let mut next = paragraphs.to_vec();
     if next.is_empty() {
         next.push(TextParagraph::plain("", new_text_pt, false));
     }
@@ -457,12 +447,24 @@ pub(crate) fn format_shape(
         }
     }
     restyle(&mut next, change);
-    if next == *paragraphs {
+    if next == paragraphs {
         return Ok(());
     }
     session
         .set_shape_paragraphs(idx, id, next)
         .map_err(|e| fault(&e))
+}
+
+fn hash_color(buf: &mut Vec<u8>, color: Option<[u8; 4]>) {
+    buf.push(u8::from(color.is_some()));
+    buf.extend_from_slice(&color.unwrap_or_default());
+}
+
+/// The outline of a shape or the line of a connector, for a fingerprint.
+pub(crate) fn hash_outline(buf: &mut Vec<u8>, outline: Outline) {
+    hash_color(buf, outline.map(|(color, _)| color));
+    let width = outline.map_or(0.0, |(_, width)| width);
+    buf.extend_from_slice(&width.to_bits().to_le_bytes());
 }
 
 /// What a person sees of the text, the fill and the outline of a shape, for a fingerprint.
@@ -476,14 +478,8 @@ pub(crate) fn hash_look(buf: &mut Vec<u8>, el: &SlideElement) {
     else {
         return;
     };
-    let color = |buf: &mut Vec<u8>, color: Fill| {
-        buf.push(u8::from(color.is_some()));
-        buf.extend_from_slice(&color.unwrap_or_default());
-    };
-    color(buf, *fill);
-    color(buf, stroke.map(|(color, _)| color));
-    let width = stroke.map_or(0.0, |(_, width)| width);
-    buf.extend_from_slice(&width.to_bits().to_le_bytes());
+    hash_color(buf, *fill);
+    hash_outline(buf, *stroke);
     for p in paragraphs {
         buf.push(side_of(p.align) as u8);
         buf.extend_from_slice(&(p.runs.len() as u32).to_le_bytes());

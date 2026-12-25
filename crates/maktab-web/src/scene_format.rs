@@ -381,12 +381,7 @@ impl Format {
         let _ = form.append_child(&self.row(d, bag, Field::Color));
         self.side_row(d, bag, &form);
         self.paint_rows(d, bag, &form);
-        let row = self.row(d, bag, Field::LineWidth);
-        if let Some(el) = row.query_selector("input").ok().flatten() {
-            attr(&el, "aria-describedby", "shapeLookNote");
-        }
-        let _ = form.append_child(&row);
-        let _ = form.append_child(&mk(d, "p", "shape-note", "shapeLookNote"));
+        let _ = form.append_child(&self.row(d, bag, Field::LineWidth));
         let _ = panel.append_child(&form);
     }
 
@@ -815,6 +810,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
     let look = st.selected_look();
     let shape = st.selected_shape_summary();
     let is_line = st.selected_is_line();
+    let connector = look.is_some_and(|look| look.connector);
     let can_edit = st.can_edit_slide_text();
     if let Some(el) = by_id("shapeLook") {
         attr(&el, "aria-label", &s.shape_look);
@@ -829,9 +825,11 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             Field::ArabicFont => &s.shape_arabic_font,
             Field::Color => &s.shape_text_color,
             Field::Fill => &s.shape_fill,
+            Field::Outline if connector => &s.shape_line,
             Field::Outline => &s.shape_outline,
             Field::LineWidth => &s.shape_line_width,
         };
+        let look = look.filter(|look| field.is_part_of(look));
         name_field(d, &el, field, words);
         if !can_edit {
             // The document is away, as when its worker starts again. The value was for a
@@ -868,6 +866,7 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             set_value(&el, &value.unwrap_or_default());
         }
     }
+    let look = look.filter(|_| !connector);
     show_letters(
         d,
         s,
@@ -896,10 +895,5 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             .unwrap_or_default();
         set_flag(&note, "hidden", words.is_empty());
         set_text(&note, &words);
-    }
-    if let Some(note) = by_id("shapeLookNote") {
-        let styled = look.is_some_and(|look| look.outline.is_some() && !look.outline_own);
-        set_flag(&note, "hidden", !styled);
-        set_text(&note, if styled { &s.shape_outline_styled } else { "" });
     }
 }

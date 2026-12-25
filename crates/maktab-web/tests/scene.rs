@@ -1673,7 +1673,7 @@ fn a_new_look_shows_at_once_and_ends_the_undo_step_of_the_typing() {
         fill_kind: None,
         outline: None,
         outline_width: 0,
-        outline_own: false,
+        connector: false,
     };
     let mut state = Shara2e7EditorState::default();
     state.on_summary(deck(1));

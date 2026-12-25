@@ -66,9 +66,8 @@ pub struct Look {
     pub outline: Option<Rgb>,
     /// In hundredths of a point. 0 without an outline.
     pub outline_width: u32,
-    /// The shape has the outline itself, and not only from its style or layout. Then its width
-    /// can change alone.
-    pub outline_own: bool,
+    /// It is a connector: a line, which is its outline here, without a fill and letters.
+    pub connector: bool,
 }
 
 /// One thing a person chose for all of a shape, in one undo step.
@@ -394,6 +393,11 @@ impl LookChange {
         }
     }
 
+    /// A connector on a slide can have this: only another line.
+    pub fn is_for_connector(&self) -> bool {
+        matches!(self, Self::Outline(Some(_)) | Self::LineWidth(_))
+    }
+
     pub(crate) fn heap_bytes(&self) -> usize {
         match self {
             Self::Font(name) | Self::ArabicFont(name) => name.capacity(),
@@ -486,9 +490,32 @@ impl LookChange {
 }
 
 impl Look {
+    /// The look of a connector with a line of this colour and width.
+    pub fn of_connector(line: Option<(Rgb, u32)>) -> Self {
+        Self {
+            font: None,
+            arabic_font: None,
+            size: 0,
+            sizes: false,
+            bold: None,
+            italic: None,
+            underline: None,
+            color: None,
+            side: None,
+            fill: None,
+            fill_kind: None,
+            outline: line.map(|(color, _)| color),
+            outline_width: line.map_or(0, |(_, width)| width),
+            connector: true,
+        }
+    }
+
     /// How it looks after `change`.
     pub fn with(&self, change: &LookChange) -> Self {
         let mut next = self.clone();
+        if self.connector && !change.is_for_connector() {
+            return next;
+        }
         match change {
             LookChange::Font(name) => next.font = Some(name.clone()),
             LookChange::ArabicFont(name) => next.arabic_font = Some(name.clone()),
@@ -501,8 +528,6 @@ impl Look {
             LookChange::Fill(color) => (next.fill, next.fill_kind) = (*color, None),
             LookChange::Outline(color) => {
                 next.outline = *color;
-                // One in another colour is one of its own.
-                next.outline_own = color.is_some() && (self.outline_own || *color != self.outline);
                 next.outline_width = match (color, self.outline) {
                     (None, _) => 0,
                     (Some(_), None) => NEW_OUTLINE_WIDTH,
@@ -510,7 +535,7 @@ impl Look {
                 };
             }
             LookChange::SizeStep(larger) => next.size = stepped(self.size, *larger),
-            LookChange::LineWidth(width) if self.outline_takes_width() => {
+            LookChange::LineWidth(width) if self.outline.is_some() => {
                 next.outline_width = *width;
             }
             LookChange::LineWidth(_) => {}
@@ -524,11 +549,6 @@ impl Look {
     pub fn changes_with(&self, change: &LookChange) -> bool {
         // The smallest text may be at the end already while the rest is not.
         self.sizes && matches!(change, LookChange::SizeStep(_)) || self.with(change) != *self
-    }
-
-    /// The outline can get another width and keep everything else it has in the file.
-    pub fn outline_takes_width(&self) -> bool {
-        self.outline.is_some() && self.outline_own
     }
 
     pub(crate) fn write(&self, w: &mut Writer) {
@@ -546,7 +566,7 @@ impl Look {
         write_option(w, self.fill_kind, |w, kind| w.u8(kind as u8));
         write_option(w, self.outline, write_rgb);
         w.u32(self.outline_width);
-        w.bool(self.outline_own);
+        w.bool(self.connector);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
@@ -566,7 +586,7 @@ impl Look {
             fill_kind: read_option(r, read_fill_kind)?,
             outline: read_option(r, read_rgb)?,
             outline_width: r.u32()?,
-            outline_own: r.bool()?,
+            connector: r.bool()?,
         })
     }
 }

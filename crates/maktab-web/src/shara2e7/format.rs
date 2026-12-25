@@ -131,13 +131,20 @@ impl Field {
         }
     }
 
-    /// The control can change a shape on a slide that looks like `look`.
+    /// The control is for something that an object on a slide with this `look` has. A
+    /// connector has only a line.
+    pub fn is_part_of(self, look: &Look) -> bool {
+        !look.connector || matches!(self, Self::Outline | Self::LineWidth)
+    }
+
+    /// The control can change an object on a slide that looks like `look`.
     pub fn is_for_shape(self, look: &Look, is_line: bool) -> bool {
-        match self {
-            Self::Fill => !is_line,
-            Self::LineWidth => look.outline_takes_width(),
-            _ => true,
-        }
+        self.is_part_of(look)
+            && match self {
+                Self::Fill => !is_line,
+                Self::LineWidth => look.outline.is_some(),
+                _ => true,
+            }
     }
 
     /// What the control holds for `look`, the look of an object in a diagram.
@@ -387,7 +394,7 @@ mod tests {
             fill_kind: None,
             outline: Some([16, 0, 0]),
             outline_width: 113,
-            outline_own: true,
+            connector: false,
         }
     }
 
@@ -405,19 +412,16 @@ mod tests {
                 change => assert_eq!(look.with(&change), look, "{field:?}"),
             }
         }
-        // A shape without an outline has no width of one, and one of a style keeps its own.
+        // A shape without an outline has no width of one, and a connector has only a line.
         let on = |look: &Look| Field::SLIDE.map(|field| field.is_for_shape(look, false));
         assert_eq!(on(&look), [true; 7]);
         let bare = look.with(&LookChange::Outline(None));
         assert_eq!(Field::LineWidth.value(&bare), "");
-        let styled = Look {
-            outline_own: false,
-            ..look.clone()
-        };
-        assert_eq!(Field::LineWidth.value(&styled), "1.13");
-        for look in [bare, styled] {
-            assert_eq!(on(&look), [true, true, true, true, true, true, false]);
-        }
+        assert_eq!(on(&bare), [true, true, true, true, true, true, false]);
+        let line = Look::of_connector(Some(([16, 0, 0], 113)));
+        assert_eq!(on(&line), [false, false, false, false, false, true, true]);
+        assert_eq!(Field::Outline.value(&line), "#100000");
+        assert_eq!(Field::LineWidth.value(&line), "1.13");
         assert!(!Field::Fill.is_for_shape(&look, true));
         let mixed = Look {
             sizes: true,
