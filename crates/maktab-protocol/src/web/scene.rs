@@ -13,6 +13,7 @@ use super::frame::{FrameMeta, PixelMode, Reader, Writer};
 use super::look::{read_option, write_option, DiagramLook, Look, LookChange, LookRun};
 use super::pack::FaceFamily;
 use super::{LocalFormat, WebErrorCode};
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -1124,6 +1125,57 @@ impl SceneOp {
     }
 }
 
+/// What a drag will do when the pointer lets go now. A page can be drawn with it, and
+/// the document stays as it is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SceneTrial {
+    /// A move, a resize, a turn or a new connector.
+    Edit(SceneOp),
+    /// A new connector that has no second shape yet. It ends at the pointer.
+    Line { from: PortRef, to: ScenePoint },
+}
+
+impl SceneTrial {
+    /// The only edits that are made by dragging.
+    const fn is_dragged(op: &SceneOp) -> bool {
+        matches!(
+            op,
+            SceneOp::Move { .. }
+                | SceneOp::Resize { .. }
+                | SceneOp::Rotate { .. }
+                | SceneOp::Connect { .. }
+        )
+    }
+
+    fn write(&self, w: &mut Writer) {
+        match self {
+            Self::Edit(op) => {
+                w.u8(1);
+                op.write(w);
+            }
+            Self::Line { from, to } => {
+                w.u8(2);
+                from.write(w);
+                to.write(w);
+            }
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        match r.u8()? {
+            1 => Some(SceneOp::read(r)?)
+                .filter(Self::is_dragged)
+                .map(Self::Edit)
+                .ok_or(WebErrorCode::BadFrame),
+            2 => Ok(Self::Line {
+                from: PortRef::read(r)?,
+                to: ScenePoint::read(r)?,
+            }),
+            _ => Err(WebErrorCode::BadFrame),
+        }
+    }
+}
+
 /// Scene-specific read/render requests carried in `Request::Scene`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SceneRequest {
@@ -1145,6 +1197,9 @@ pub enum SceneRequest {
         h: u32,
         scale: u32,
         font_epoch: u32,
+        /// Draw the page as it will be after this drag. It is refused when the document
+        /// has another revision than the request, so no drag is ever shown twice.
+        trial: Option<Box<SceneTrial>>,
     },
     /// Fetch full untruncated notes and shape text for a single slide (up to 64 KiB each).
     SlideDetail {
@@ -1194,8 +1249,9 @@ impl SceneRequest {
                 h: height,
                 scale,
                 font_epoch,
+                trial,
             } => {
-                w.u8(4);
+                w.u8(if trial.is_some() { 10 } else { 4 });
                 w.u32(*page);
                 w.i32(*x);
                 w.i32(*y);
@@ -1203,6 +1259,9 @@ impl SceneRequest {
                 w.u32(*height);
                 w.u32(*scale);
                 w.u32(*font_epoch);
+                if let Some(trial) = trial {
+                    trial.write(w);
+                }
             }
             Self::SlideDetail { slide } => {
                 w.u8(5);
@@ -1247,7 +1306,7 @@ impl SceneRequest {
                     thumbnail,
                 }
             }
-            4 => {
+            tag @ (4 | 10) => {
                 let page = r.u32()?;
                 let x = r.i32()?;
                 let y = r.i32()?;
@@ -1267,6 +1326,10 @@ impl SceneRequest {
                     h,
                     scale,
                     font_epoch,
+                    trial: match tag {
+                        10 => Some(Box::new(SceneTrial::read(r)?)),
+                        _ => None,
+                    },
                 }
             }
             5 => Self::SlideDetail { slide: r.u64()? },
@@ -2793,10 +2856,75 @@ mod tests {
                 h: 600,
                 scale: 1 << 16,
                 font_epoch: 1,
+                trial: None,
             }),
         ];
         for req in scene_reqs {
             assert_eq!(roundtrip_request(req.clone()), req);
+        }
+    }
+
+    #[test]
+    fn a_page_is_asked_for_as_a_drag_would_leave_it_and_with_no_other_edit() {
+        let target = SceneTarget::Node { page: 1, node: 7 };
+        let port = |node, port| PortRef {
+            page: 1,
+            node,
+            port,
+        };
+        let ask = |trial| {
+            Request::Scene(SceneRequest::RenderPage {
+                page: 1,
+                x: -20,
+                y: 40,
+                w: 640,
+                h: 480,
+                scale: 3 << 15,
+                font_epoch: 2,
+                trial: Some(Box::new(trial)),
+            })
+        };
+        for trial in [
+            SceneTrial::Edit(SceneOp::Move {
+                target,
+                delta: SceneDelta::new(12.5, -3.0).unwrap(),
+            }),
+            SceneTrial::Edit(SceneOp::Resize {
+                target,
+                bounds: SceneRect::new(1.0, 2.0, 30.0, 40.0).unwrap(),
+            }),
+            SceneTrial::Edit(SceneOp::Rotate {
+                target,
+                angle: SceneAngle::new(45.0).unwrap(),
+            }),
+            SceneTrial::Edit(SceneOp::Connect {
+                from: port(7, ScenePort::East),
+                to: port(8, ScenePort::North),
+                orthogonal: true,
+                label: String::new(),
+            }),
+            SceneTrial::Line {
+                from: port(7, ScenePort::South),
+                to: ScenePoint::new(300.0, 10.25).unwrap(),
+            },
+        ] {
+            let req = ask(trial);
+            assert_eq!(roundtrip_request(req.clone()), req);
+        }
+        // Anything else that changes a document is not for trying out.
+        for op in [SceneOp::Undo, SceneOp::DeleteTarget { target }] {
+            let bytes = Envelope {
+                v: PROTOCOL_VERSION,
+                session: [1; 16],
+                generation: 1,
+                request: 1,
+                rev: 0,
+                view: 0,
+                body: ask(SceneTrial::Edit(op)),
+            }
+            .encode()
+            .unwrap();
+            assert!(Envelope::<Request>::decode(&bytes).is_err());
         }
     }
 

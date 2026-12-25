@@ -2066,16 +2066,21 @@ pub fn AppShell() -> impl IntoView {
     let edit_scene_text = StoredValue::new_local(Box::new(move || {
         scene_surface.edit_text(false);
     }) as Box<dyn Fn()>);
-    // The engine draws the page without the text the caret is in.
+    // The engine draws the page without the text the caret is in, and with what is dragged
+    // where it would be after letting go.
     Effect::new(move |_| {
+        let mut trial = None;
         let target = if is_rosoom_document.get() {
+            trial = rosoom_state.with(RosoomEditorState::trial);
             rosoom_state.with(|st| st.text_target().filter(|_| st.label.open))
         } else if is_shara2e7_document.get() {
             shara2e7_state.with(|d| d.text_target().filter(|_| d.shape_text.open))
         } else {
             None
         };
-        engine_host.get_value().scene_edit_text(target);
+        let host = engine_host.get_value();
+        host.scene_edit_text(target);
+        host.scene_try(trial);
     });
     let schedule_present_tick = move || {
         fn tick(
