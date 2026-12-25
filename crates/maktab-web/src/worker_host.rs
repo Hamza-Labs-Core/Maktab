@@ -1338,6 +1338,32 @@ impl EngineHost {
         Ok(())
     }
 
+    /// The user does not want the file [`SceneHostEvent::Losses`] was about.
+    pub fn decline_save(&self) {
+        let actions = self.with_supervisor(WorkerSupervisor::decline_save);
+        self.run(actions, None);
+    }
+
+    /// A save the user asked for has not ended yet. A text document is written by itself
+    /// after every edit, which is not one.
+    pub fn is_saving(&self) -> bool {
+        let inner = self.0.borrow();
+        inner
+            .supervisor
+            .as_ref()
+            .is_some_and(|s| s.engine() != WebEngine::Nosos && s.is_saving())
+    }
+
+    /// The formats of the slide or diagram saves that failed since this was last asked.
+    pub fn take_failed_saves(&self) -> Vec<LocalFormat> {
+        self.0
+            .borrow_mut()
+            .supervisor
+            .as_mut()
+            .map(WorkerSupervisor::take_failed_saves)
+            .unwrap_or_default()
+    }
+
     /// End the session. The worker, the journal and every draft are dropped.
     pub fn close(&self) {
         let actions = self.with_supervisor(WorkerSupervisor::close);

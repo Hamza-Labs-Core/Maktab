@@ -19,6 +19,7 @@ import {
   presented, rev, revIs, rich, save, select, selectEnd, selection, serve, setLang, setValue, trackedChanges, trap,
   twoPages, unzip, zip,
 } from "./nosos-kit.ts";
+import { holdWorker } from "./scene-kit.ts";
 
 const secrets = /TOP_SECRET_DOCUMENT_BODY|VAULT_KEY_XYZ|مُحَمَّدٌ|Second paragraph|Edited|ابت/;
 
@@ -329,6 +330,31 @@ for (const engine of [chromium, firefox, webkit]) {
       () => (document.querySelector("#editorSurface") as HTMLTextAreaElement).value === "Note");
 
     assert.doesNotMatch(log.concat(again.log, note.log).join("\n"), secrets);
+  });
+
+  test(name + " Ctrl+S right after typing waits for the engine and has every letter", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    await openFile(page, "note.docx", docx(paragraph("Start")));
+    await rich(page, { generation: "1", rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, "Start");
+    await selectEnd(page);
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const release = await holdWorker(page);
+    await page.keyboard.type(" and end");
+    await page.keyboard.press("Control+s");
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 0, "the engine has not written it yet");
+    const [file] = await Promise.all([page.waitForEvent("download"), release()]);
+    const words = documentXml(readFileSync(await file.path())).matchAll(/<w:t(?: [^>]*)?>([^<]*)/g);
+    assert.match([...words].map(word => word[1]).join(""), /Start and end/);
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 1, "one save, one file");
+    assert.doesNotMatch(log.join("\n"), secrets);
   });
 
   test(name + " commits a composition on the overlay once, whatever order its events arrive in", async t => {
