@@ -22,7 +22,7 @@ use maktab_web::recovery::DocSource;
 use maktab_web::scene::TextDraft;
 use maktab_web::shara2e7::Shara2e7EditorState;
 use maktab_web::supervisor::{HostAction, WorkerSupervisor};
-use shell::{typed_text_outlives_its_worker, Editor, Shell};
+use shell::{typed_text_outlives_its_worker, Editor, Shell, NOW};
 use support::{drawn_base_pack, unzip};
 
 struct Shara2e7Harness {
@@ -1204,6 +1204,12 @@ fn the_worker_hands_over_only_the_fonts_it_draws_with() {
     ));
 }
 
+thread_local! {
+    /// How many pixels the page of a slide covers. As in the browser, the page asks for its
+    /// slide in the size it has at that moment.
+    static PAGE_EDGE: std::cell::Cell<u32> = const { std::cell::Cell::new(320) };
+}
+
 impl Editor for Shara2e7EditorState {
     fn news(&mut self, news: HostAction, sup: &mut WorkerSupervisor) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -1212,7 +1218,7 @@ impl Editor for Shara2e7EditorState {
                 self.on_summary(summary);
                 if let Some(slide) = self.active_slide {
                     out.extend(sup.scene_slide_detail(slide));
-                    out.extend(sup.scene_render_slide(slide, 320, false));
+                    out.extend(sup.scene_render_slide(slide, PAGE_EDGE.get(), false));
                 }
             }
             HostAction::SceneSlideDetail { rev, detail } => self.on_slide_detail(detail, rev),
@@ -2055,6 +2061,174 @@ fn a_shown_slide_is_drawn_once_a_change_and_only_in_its_own_size() {
     shell.let_go();
     assert_eq!(shell.pictures, [(slide, false, 480)]);
     assert_eq!(shell.windows, 0);
+
+    // The page is larger or the screen denser: asked for once, in the pixels it covers, and
+    // every change after that has this size.
+    for edge in [1440, 2048, 960] {
+        PAGE_EDGE.set(edge);
+        fresh(&mut shell);
+        for _ in 0..3 {
+            let actions = shell.sup.slide_long_edge(edge);
+            shell.perform(actions);
+        }
+        assert_eq!(shell.pictures, [(slide, false, edge)]);
+        fresh(&mut shell);
+        shell.type_keys("d");
+        assert_eq!(shell.pictures, [(slide, false, edge)]);
+    }
+}
+
+/// The size a slide comes in when 2048 pixels are asked for.
+fn size_on_a_dense_screen(h: &mut Shara2e7Harness, slide: u64) -> (u32, u32) {
+    let ask = SceneRequest::RenderSlide {
+        slide,
+        long_edge: 2048,
+        thumbnail: false,
+    };
+    let Reply::Frame(meta) = h.send(Request::Scene(ask), None).0 else {
+        panic!("expected a picture");
+    };
+    h.release(meta.lease);
+    (meta.w, meta.h)
+}
+
+/// A slide with 110 shapes as large as itself, and these shapes.
+fn very_full_slide() -> (Shara2e7Harness, u64, Vec<SceneTarget>) {
+    let (mut h, slide, _) = deck_with_text();
+    h.dispatcher.set_clock(|| NOW.get());
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
+    for n in 0..110 {
+        let add = SceneOp::AddSlideShape {
+            slide,
+            kind: SlideShapeKind::RoundRect,
+            bounds: SceneRect::new(0.0, 0.0, 960.0, 540.0).unwrap(),
+            text: String::new(),
+            rtl: false,
+        };
+        assert!(matches!(h.apply(100 + n, add), Reply::Applied { .. }));
+    }
+    let shapes = h.slide_detail(slide).shapes;
+    let shapes = (shapes.iter().skip(1))
+        .map(|s| SceneTarget::Shape { slide, shape: s.id })
+        .collect();
+    (h, slide, shapes)
+}
+
+/// The engine refuses a picture that is too much work. A slide full of large shapes is over
+/// that limit on a dense screen only, and was drawn before.
+#[test]
+fn a_very_full_slide_is_drawn_smaller_and_not_left_out() {
+    let (mut h, slide, shapes) = very_full_slide();
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+
+    // The full size would fit after these, but while somebody works on the slide it is not
+    // tried: a try can cost a whole drawing for each letter.
+    let small = SceneRect::new(10.0, 10.0, 20.0, 20.0).unwrap();
+    for (n, target) in shapes.iter().take(60).enumerate() {
+        let resize = SceneOp::Resize {
+            target: *target,
+            bounds: small,
+        };
+        assert!(matches!(
+            h.apply(2 + n as u8, resize),
+            Reply::Applied { .. }
+        ));
+    }
+    for _ in 0..3 {
+        NOW.set(NOW.get() + 4_000);
+        assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+    }
+    // After a pause it is.
+    NOW.set(NOW.get() + 5_000);
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
+}
+
+/// The worker keeps a very full slide small while somebody works on it. The last change may
+/// leave it small although it fits by then, and nobody else would ask for it again.
+#[test]
+fn a_slide_left_small_is_asked_for_once_more_after_a_pause() {
+    let mut shell = shell_with("fitted.pptx");
+    let slide = shell.editor.active_slide_detail().expect("the slide").id;
+    PAGE_EDGE.set(2048);
+    // Nothing is drawn for a window nobody sees, so the shapes are there quickly.
+    let see = |shell: &mut Shell<_, _>, visible| {
+        let actions = shell.sup.set_visible(visible);
+        shell.perform(actions);
+    };
+    let main = |shell: &mut Shell<Shara2e7Session, Shara2e7EditorState>| {
+        let all = std::mem::take(&mut shell.pictures);
+        let main = all.into_iter().filter(|p| !p.1).map(|p| p.2);
+        main.collect::<Vec<_>>()
+    };
+    see(&mut shell, false);
+    let full = SceneRect::new(0.0, 0.0, 960.0, 540.0).unwrap();
+    for _ in 0..110 {
+        shell.edit(SceneOp::AddSlideShape {
+            slide,
+            kind: SlideShapeKind::RoundRect,
+            bounds: full,
+            text: String::new(),
+            rtl: false,
+        });
+    }
+    let actions = shell.sup.scene_render_slide(slide, 2048, false);
+    shell.perform(actions);
+    main(&mut shell);
+    see(&mut shell, true);
+    assert_eq!(main(&mut shell).last(), Some(&1280), "it is too much work");
+
+    // It still is after a pause. That is tried once, and not again until something changes.
+    shell.pass(5_000);
+    assert!(main(&mut shell).is_empty(), "too early");
+    shell.pass(1_000);
+    assert_eq!(main(&mut shell), [1280]);
+    shell.pass(60_000);
+    assert!(main(&mut shell).is_empty(), "only once a change");
+
+    // It fits after these edits. The worker has just drawn it small, and does so again.
+    let shapes = shell.editor.active_slide_detail().expect("it").shapes.len();
+    assert!(shapes > 100, "{shapes}");
+    let last = shell.editor.active_slide_detail().expect("it").shapes[shapes - 1].id;
+    shell.edit(SceneOp::Resize {
+        target: SceneTarget::Shape { slide, shape: last },
+        bounds: SceneRect::new(0.0, 0.0, 959.0, 540.0).unwrap(),
+    });
+    assert_eq!(main(&mut shell).last(), Some(&1280));
+    let ids: Vec<_> = (shell.editor.active_slide_detail().expect("it").shapes)
+        .iter()
+        .map(|shape| shape.id)
+        .collect();
+    see(&mut shell, false);
+    for shape in ids.into_iter().rev().take(60) {
+        shell.edit(SceneOp::Resize {
+            target: SceneTarget::Shape { slide, shape },
+            bounds: SceneRect::new(10.0, 10.0, 20.0, 20.0).unwrap(),
+        });
+    }
+    main(&mut shell);
+    see(&mut shell, true);
+    assert_eq!(main(&mut shell).last(), Some(&1280), "small for now");
+    // Nothing is asked for here: the page does it by itself.
+    shell.pass(5_000);
+    assert!(main(&mut shell).is_empty(), "too early");
+    shell.pass(1_000);
+    assert_eq!(main(&mut shell), [2048], "sharp by itself");
+    shell.pass(60_000);
+    assert!(main(&mut shell).is_empty(), "and that was all");
+}
+
+#[test]
+fn a_full_slide_that_loses_much_is_sharp_at_once() {
+    let (mut h, slide, shapes) = very_full_slide();
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (1280, 720));
+    for (n, target) in shapes.iter().take(60).enumerate() {
+        let delete = SceneOp::DeleteTarget { target: *target };
+        assert!(matches!(
+            h.apply(2 + n as u8, delete),
+            Reply::Applied { .. }
+        ));
+    }
+    assert_eq!(size_on_a_dense_screen(&mut h, slide), (2048, 1152));
 }
 
 #[test]
