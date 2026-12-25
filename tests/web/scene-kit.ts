@@ -477,6 +477,67 @@ export async function holdWorker(page: Page): Promise<() => Promise<number>> {
 }
 
 /**
+ * After `holdWorker`: the worker breaks, and the one started in its place gets nothing yet, so
+ * it is not ready. `go` lets it go on, `fail` breaks it too.
+ */
+export async function breakWorker(page: Page) {
+  const lost = await page.evaluate(() => {
+    const state = window as unknown as { __break: () => number; __go: () => void; __fail?: () => void };
+    const lost = state.__break();
+    const post = Worker.prototype.postMessage;
+    const held: Array<() => void> = [];
+    state.__fail = undefined;
+    // In the same turn, so nothing gets to the new worker before.
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      held.push(() => (post as (...a: unknown[]) => void).apply(this, args));
+      state.__fail = () => {
+        Worker.prototype.postMessage = post;
+        this.dispatchEvent(new Event("error", { cancelable: true }));
+      };
+    } as typeof post;
+    state.__go = () => {
+      Worker.prototype.postMessage = post;
+      held.forEach(send => send());
+    };
+    return lost;
+  });
+  assert.ok(lost > 0, "an edit was on its way");
+  await page.locator("#engineRecover").waitFor();
+  return {
+    go: () => page.evaluate(() => (window as unknown as { __go: () => void }).__go()),
+    fail: async () => {
+      await page.waitForFunction(() => (window as unknown as { __fail?: () => void }).__fail);
+      await page.evaluate(() => (window as unknown as { __fail: () => void }).__fail());
+    },
+  };
+}
+
+/** Where "Recover edits" and "Discard pending edits" are on the screen. */
+export async function recoveryButtons(page: Page) {
+  const [recover, discard] = [page.locator("#engineRecover"), page.locator("#engineDiscard")];
+  await recover.scrollIntoViewIfNeeded();
+  return { recover: (await recover.boundingBox())!, discard: await discard.boundingBox() };
+}
+
+/**
+ * Press "Recover edits" while the new worker starts, and let it get ready in the middle of the
+ * press. Neither button may move. `text` is what the bar says by then.
+ */
+export async function pressRecoverWhileItGetsReady(page: Page, go: () => Promise<unknown>, text: string) {
+  const where = await recoveryButtons(page);
+  assert.ok(where.discard, "both buttons are there");
+  const { x, y, width, height } = where.recover;
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await go();
+  await page.locator('#enginePanel[data-engine-status="ready"]').waitFor();
+  await page.locator(".engine-bar").getByText(text, { exact: true }).waitFor();
+  assert.deepEqual(await recoveryButtons(page), where, "no button moved at " + page.viewportSize()?.width);
+  assert.equal(await page.locator("#enginePanel").getAttribute("data-engine-drafts"), "true", "nothing is recovered yet");
+  await page.mouse.up();
+}
+
+/**
  * The document gives a list other marks than were typed: it numbers the rows anew and
  * takes what is left of a bullet away. The caret and what is selected stay with their
  * letters, also when more was typed or a word was composed before the document answered,

@@ -1051,7 +1051,6 @@ html[dir="rtl"] .drop-title {
   display: flex;
   align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
   min-height: 28px;
 }
 
@@ -2691,17 +2690,25 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   display: flex; align-items: center; flex: none; min-height: 32px;
   background: var(--bg-card); border-block-start: 1px solid var(--border-card);
 }
-.document-status .engine-bar { padding: 0 12px; background: transparent; border: 0; }
+/* One line at every width. What does not fit is scrolled to. */
+.document-status .engine-bar {
+  min-width: 0; padding: 0 12px; overflow: auto hidden; background: transparent; border: 0;
+}
+.document-status .engine-bar > * { flex: none; }
 .document-status .statusbar { border: 0; flex: 1; min-width: 0; }
 .document-status .editor-meta { margin-inline-start: 14px; font-weight: 600; }
 .document-status:has(#editorMeta) .statusbar { justify-content: end; flex: 0 1 auto; margin-inline-start: auto; }
 .document-status:has(#editorMeta) .status-group:last-child,
 .document-status:not(:has(#editorMeta)) .engine-bar { display: none; }
 .document-status:has(#editorMeta) #statusFile { display: block; }
-.document-status:has(#engineDiscard:not([hidden])) { flex-wrap: wrap; }
-/* No text here may move the buttons to another row while someone presses one. */
-.document-status:has(#engineDiscard:not([hidden])) .engine-bar { flex: 1 1 0; min-width: 0; }
-.document-status:has(#engineDiscard:not([hidden])) .statusbar { flex: 1 0 100%; }
+/* While edits wait for a choice the file name and messages have a row of their own, whatever
+   the texts say. Else a text that changes could move a button up or down under the pointer.
+   The scrollbar has its place from the start for the same reason. */
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) { flex-wrap: wrap; }
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-bar {
+  flex: 1 1 0; padding-block: 4px; overflow-x: scroll; scrollbar-width: thin;
+}
+.document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .statusbar { flex: 1 0 100%; }
 .titlebar { --primary: var(--accent-nosos); --on-primary: white; }
 .titlebar[data-suite="rosoom"] { --primary: var(--accent-rosoom); --on-primary: #071f28; }
 .titlebar[data-suite="jadawel"] { --primary: var(--accent-jadawel); --on-primary: #071f18; }
@@ -2731,8 +2738,6 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   .titlebar .tb-end { gap: 5px; }
 }
 @media (max-width: 850px) {
-  .document-status .engine-bar { flex-wrap: nowrap; overflow: auto; min-width: 0; }
-  .document-status .engine-bar > * { flex: none; }
   .document-status .statusbar { padding-inline: 5px; }
   .document-status:has(#editorMeta) .status-group { gap: 4px; }
   .document-status #statusFile { max-width: 32vw; }

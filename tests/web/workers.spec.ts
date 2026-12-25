@@ -20,6 +20,7 @@ import {
   COLD_DOCUMENT_BUDGET_BYTES, evaluateColdDocumentBudget, stagedDocument, stagedLauncher, WORKER_ENGINES,
 } from "./measure-transfer.ts";
 import { watchLifecycle } from "./lifecycle.ts";
+import { breakWorker, holdWorker, pressRecoverWhileItGetsReady } from "./scene-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/pack-rtl.json", import.meta.url), "utf8"));
@@ -96,6 +97,10 @@ async function open(browser: Browser, origin: string) {
 const panel = (page: Page, attrs: Record<string, string>) => page.locator("#enginePanel" +
   Object.entries(attrs).map(([name, value]) => `[data-engine-${name}="${value}"]`).join(""));
 const attr = (page: Page, name: string) => page.locator("#enginePanel").getAttribute("data-engine-" + name);
+
+/** What a screen reader adds to the name of a button. */
+const described = (page: Page, id: string) => page.locator(id).evaluate(el =>
+  (el.getAttribute("aria-describedby") ?? "").split(" ").map(id => document.getElementById(id)?.textContent).join(" "));
 
 /** The worker is ready and at least one frame was drawn to the shell canvas. */
 async function presented(page: Page, attrs: Record<string, string> = {}) {
@@ -411,6 +416,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#engineStatus").innerText(), fixture.locales.en.stopped);
     assert.equal(await page.locator("#engineRetry").innerText(), fixture.locales.en.retry);
     assert.equal(await page.locator("#engineRecover").innerText(), fixture.locales.en.recoverEdits);
+    assert.equal(await described(page, "#engineRecover"), fixture.locales.en.stopped);
+    assert.equal(await described(page, "#engineRetry"), fixture.locales.en.stopped);
     await setLang(page, "ar");
     assert.equal(await page.locator("#engineStatus").innerText(), fixture.locales.ar.stopped);
     assert.equal(await page.locator("#engineRecover").innerText(), fixture.locales.ar.recoverEdits);
@@ -432,6 +439,30 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#engineSemantics #engine-node-0").textContent(), firstText);
     assert.equal(state.served.filter(x => x.path === manifest.workers.nosos).length, 3);
     assert.match(log.join("\n"), /worker\.trap/);
+    assertRedacted(log);
+  });
+
+  test(name + " typing in a note while the worker starts again moves no button of the recovery", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log } = await open(browser, origin);
+    await openText(page, fixture.sampleFilename, "Note");
+    await presented(page, { generation: "1" });
+    let text = "Note";
+    for (const width of [900, 390]) {
+      await holdWorker(page);
+      await page.locator("#editorSurface").fill(text += " one");
+      await page.setViewportSize({ width, height: 720 });
+      const { go } = await breakWorker(page);
+      assert.equal(await described(page, "#engineDiscard"), await page.locator("#engineStatus").textContent());
+      // This waits behind the edit that was lost, and the bar has a long text for it.
+      await page.locator("#editorSurface").fill(text += " two");
+      await pressRecoverWhileItGetsReady(page, go, fixture.locales.en.unsynced);
+      await panel(page, { status: "ready", drafts: "false", sync: "true" }).waitFor();
+      await page.waitForFunction(
+        wanted => document.querySelector("#engineSemantics #engine-node-0")?.textContent === wanted, text);
+    }
     assertRedacted(log);
   });
 
@@ -487,6 +518,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#engineCheckpointNote").innerText(), fixture.locales.en.checkpointNote);
     assert.equal(await page.locator("#engineCheckpoint").innerText(), fixture.locales.en.checkpoint);
     assert.equal(await page.locator("#engineDiscard").isEnabled(), true);
+    assert.equal(await described(page, "#engineDiscard"), fixture.locales.en.unsynced);
+    assert.equal(await described(page, "#engineCheckpoint"), fixture.locales.en.checkpointNote);
     await setLang(page, "ar");
     assert.equal(await page.locator("#engineUnsynced").innerText(), fixture.locales.ar.unsynced);
     assert.equal(await page.locator("#engineDiscard").innerText(), fixture.locales.ar.discardEdits);

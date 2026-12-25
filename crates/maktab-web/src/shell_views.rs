@@ -329,10 +329,12 @@ pub fn EngineBarView(
 
         let retry = mk(&d, "button", "btn", "engineRetry");
         attr(&retry, "type", "button");
+        attr(&retry, "aria-describedby", "engineStatus");
         bag.on(&retry, "click", move |_| actions.retry.with_value(|f| f()));
 
         let recover = mk(&d, "button", "btn", "engineRecover");
         attr(&recover, "type", "button");
+        attr(&recover, "aria-describedby", "engineStatus");
         bag.on(&recover, "click", move |_| {
             actions.recover.with_value(|f| f());
         });
@@ -351,6 +353,7 @@ pub fn EngineBarView(
 
         let cp_btn = mk(&d, "button", "btn", "engineCheckpoint");
         attr(&cp_btn, "type", "button");
+        attr(&cp_btn, "aria-describedby", "engineCheckpointNote");
         bag.on(&cp_btn, "click", move |_| {
             actions.checkpoint.with_value(|f| f());
         });
@@ -427,6 +430,16 @@ pub fn EngineBarView(
                 terminal || !(view.drafts || view.unsynced),
             );
             set_flag(&discard, "disabled", view.busy);
+            // A hidden text would be read out all the same.
+            attr(
+                &discard,
+                "aria-describedby",
+                if view.unsynced {
+                    "engineUnsynced"
+                } else {
+                    "engineStatus"
+                },
+            );
             set_text(&discard, &s.engine_discard_edits);
 
             set_flag(&cp_note, "hidden", !view.checkpoint);
