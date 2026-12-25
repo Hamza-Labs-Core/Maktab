@@ -676,6 +676,9 @@ impl EngineHost {
             let visible = web_sys::window()
                 .and_then(|window| window.document())
                 .is_none_or(|document| !document.hidden());
+            if !visible {
+                host.drop_sharp();
+            }
             let actions = host.with_supervisor(|supervisor| supervisor.set_visible(visible));
             host.run(actions, None);
         });
@@ -1968,6 +1971,17 @@ impl EngineHost {
         Some(view((w, h, ratio)))
     }
 
+    /// Give back the memory of the sharp picture until there is another one.
+    fn drop_sharp(&self) {
+        hide_sharp();
+        if let Some(sharp) = canvas_by_id(SHARP_ID) {
+            fit_canvas(&sharp, 0, 0);
+        }
+        if let Some(supervisor) = self.0.borrow_mut().supervisor.as_mut() {
+            supervisor.drop_sharp();
+        }
+    }
+
     /// Draw a part of the sharp picture, and show it once it has all of them.
     fn draw_sharp(&self, frame: &FrameMeta, payload: &JsValue, at: (i32, i32), last: bool) {
         let of = {
@@ -1980,12 +1994,13 @@ impl EngineHost {
         // The one before may still be there, and nobody sees two of them mixed.
         sharp.set_hidden(true);
         let size = (of.w, of.h);
-        if compositor::draw_sharp(&sharp, size, frame, payload, at.0, at.1).is_ok() {
-            sharp.set_hidden(!last);
-            return;
+        match compositor::draw_sharp(&sharp, size, frame, payload, at.0, at.1) {
+            Ok(()) => return sharp.set_hidden(!last),
+            // The picture there is stays, or a smaller one takes its place.
+            Err(WebErrorCode::Limit) => fit_canvas(&sharp, 0, 0),
+            // It says nothing about the next one.
+            Err(_) => return self.drop_sharp(),
         }
-        // The picture there is stays, or a smaller one takes its place.
-        fit_canvas(&sharp, 0, 0);
         self.with_supervisor(|supervisor| supervisor.set_sharp(None));
         {
             let mut inner = self.0.borrow_mut();

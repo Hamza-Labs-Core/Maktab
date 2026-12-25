@@ -2977,14 +2977,93 @@ fn a_sharp_picture_that_fails_changes_nothing() {
     sharpen(&mut rig);
     is_one_sharp_picture(&rig);
 
-    // A new worker knows nothing of the parts the old one was asked for.
+    // A worker that ends over something else has a successor that draws them too.
     rig.sharp.clear();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    sharpen(&mut rig);
+    is_one_sharp_picture(&rig);
+}
+
+/// The worker does not finish a part of a sharp picture in time, or ends over it. The
+/// document can do without: it gets no more of them, keeps the edit that waited behind, and
+/// has the restarts it had.
+#[test]
+fn a_sharp_picture_never_stops_the_editor() {
+    let undo = || Command::SceneOp(SceneOp::Undo);
+    for crash_first in [false, true] {
+        let mut rig = resting_diagram();
+        let mut faults = [crash_first, !crash_first].into_iter();
+        // One while it is drawn, which does not count.
+        rig.hold = true;
+        sharpen(&mut rig);
+        let (generation, request, _) = *rig.watches.last().unwrap();
+        rig.edit(undo());
+        let behind = rig.watches.last().unwrap().2;
+        assert!(
+            behind >= 2 * EDIT_WATCHDOG_MS,
+            "it has its time after the part"
+        );
+        rig.held.clear();
+        rig.hold = false;
+        let mut fail = |rig: &mut Rig, request| {
+            let generation = rig.sup.generation();
+            let actions = if faults.next().unwrap() {
+                rig.sup.fault(generation, Fault::WorkerError)
+            } else {
+                rig.sup.timed_out(SESSION, generation, request)
+            };
+            assert!(!actions.is_empty());
+            rig.run(actions);
+            assert_eq!(rig.sup.stage(), Stage::Ready);
+        };
+        fail(&mut rig, request);
+        assert!(rig.sup.generation() > generation);
+        assert!(rig.sup.drafts().is_empty(), "nobody has to send it again");
+        assert_eq!(
+            (rig.applies(), rig.rejected.len()),
+            (1, 1),
+            "it was sent anew"
+        );
+
+        // No more of them, whatever changes.
+        let posts = rig.posts.len();
+        let actions = rig.sup.set_sharp(Some(view(2900, 1500)));
+        rig.run(actions);
+        sharpen(&mut rig);
+        assert_eq!(rig.posts.len(), posts);
+        assert!(rig.sharp.is_empty());
+
+        // The other kind over something else: the document still has its own restart.
+        rig.hold = true;
+        let actions = rig.sup.set_viewport(view(330, 96));
+        rig.run(actions);
+        let request = rig.watches.last().unwrap().1;
+        rig.held.clear();
+        rig.hold = false;
+        fail(&mut rig, request);
+        rig.edit(undo());
+        assert_eq!(rig.applies(), 2, "it can be edited");
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+
+        // Another document has its own.
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        sharpen(&mut rig);
+        assert!(rig.sharp.last().is_some_and(|part| part.3));
+    }
+}
+
+/// What was drawn of a sharp picture is gone: the part on its way is not shown, and all of
+/// them come after the next picture.
+#[test]
+fn a_sharp_picture_whose_canvas_is_given_back_is_drawn_anew() {
+    let mut rig = resting_diagram();
     rig.hold = true;
     sharpen(&mut rig);
-    rig.held.clear();
-    rig.hold = false;
-    rig.fault(Fault::Watchdog);
-    assert_eq!(rig.sup.stage(), Stage::Ready);
+    rig.sup.drop_sharp();
+    rig.release();
+    assert!(rig.sharp.is_empty());
     sharpen(&mut rig);
     is_one_sharp_picture(&rig);
 }

@@ -563,6 +563,8 @@ pub struct WorkerSupervisor {
     /// What is still to be asked for of it. One part is asked for at a time.
     sharp_tiles: VecDeque<Viewport>,
     sharp_asked: bool,
+    /// The worker failed on one. This document gets no more of them, as it can do without.
+    no_sharp: bool,
     painting: bool,
     /// The diagram is drawn as this drag would leave it. The document knows nothing of it.
     trial: Option<SceneTrial>,
@@ -658,6 +660,7 @@ impl WorkerSupervisor {
             sharp_count: 0,
             sharp_tiles: VecDeque::new(),
             sharp_asked: false,
+            no_sharp: false,
             trial: None,
             trial_again: false,
             landing: false,
@@ -792,10 +795,16 @@ impl WorkerSupervisor {
         });
         if let Some((pending, ms)) = pending {
             self.pending.insert(request, pending);
+            // It waits for a part of a sharp picture first, which has its own time.
+            let first = if self.sharp_asked {
+                EDIT_WATCHDOG_MS
+            } else {
+                0
+            };
             out.push(HostAction::Watch {
                 generation: self.generation,
                 request,
-                ms: ms.saturating_add(self.owed),
+                ms: ms.saturating_add(self.owed).saturating_add(first),
             });
         }
         Ok(request)
@@ -885,6 +894,7 @@ impl WorkerSupervisor {
         self.meta = None;
         self.fingerprint = [0; 32];
         self.recovering = false;
+        self.no_sharp = false;
         self.restarts_in_episode = 0;
         self.auto_restarts = 0;
         self.spawn(&mut out);
@@ -1134,7 +1144,7 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
-        self.invalidate(out);
+        self.invalidate(out, false);
         self.drafts.extend(self.queued.drain(..));
         self.drop_waiting_export(out, WebErrorCode::Trap);
         self.stage = Stage::Failed;
@@ -1146,8 +1156,9 @@ impl WorkerSupervisor {
     /// Forget everything tied to the current generation. In-flight and queued edits
     /// become pending drafts, because their acknowledgement can no longer arrive.
     /// Typing on a slide or diagram stays queued and is sent again by itself: each edit
-    /// names the text it was made to, so it can only be applied where it belongs.
-    fn invalidate(&mut self, out: &mut Vec<HostAction>) {
+    /// names the text it was made to, so it can only be applied where it belongs. With
+    /// `resend` that is so for all of them.
+    fn invalidate(&mut self, out: &mut Vec<HostAction>, resend: bool) {
         self.lose_sent_saves(out);
         self.pending.clear();
         if let Some(edit) = self.in_flight.take() {
@@ -1155,7 +1166,7 @@ impl WorkerSupervisor {
             self.queued.push_front(edit.op);
         }
         let typed = |op: &Op| matches!(op.command, Command::SceneOp(SceneOp::Type(_)));
-        if !self.queued.iter().all(typed) {
+        if !resend && !self.queued.iter().all(typed) {
             self.drafts.extend(self.queued.drain(..));
         }
         self.ledger.abandon();
@@ -1188,9 +1199,11 @@ impl WorkerSupervisor {
     }
 
     fn fail(&mut self, out: &mut Vec<HostAction>, fault: Fault) {
-        let restart = self.restarts_in_episode == 0
-            && self.auto_restarts < MAX_AUTO_RESTARTS
-            && self.source.is_some();
+        // A picture that nobody asked for does not use up what the document has.
+        let spare = std::mem::take(&mut self.sharp_asked);
+        self.no_sharp |= spare;
+        let counts = self.restarts_in_episode == 0 && self.auto_restarts < MAX_AUTO_RESTARTS;
+        let restart = (spare || counts) && self.source.is_some();
         {
             let _guard = self.context(self.next_request, None).span().entered();
             tracing::error!(
@@ -1214,9 +1227,12 @@ impl WorkerSupervisor {
         out.push(HostAction::Terminate {
             generation: self.generation,
         });
-        self.invalidate(out);
-        self.restarts_in_episode += 1;
-        self.auto_restarts += 1;
+        // The edits behind it had no part in that, and the worker did not come to them.
+        self.invalidate(out, spare);
+        if !spare {
+            self.restarts_in_episode += 1;
+            self.auto_restarts += 1;
+        }
         self.recovering = true;
         self.spawn(out);
     }
@@ -1290,7 +1306,7 @@ impl WorkerSupervisor {
                 generation: self.generation,
             });
         }
-        self.invalidate(&mut out);
+        self.invalidate(&mut out, false);
         self.queued.clear();
         self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.stage = Stage::Idle;
@@ -1527,9 +1543,16 @@ impl WorkerSupervisor {
         out
     }
 
+    /// The shell gave back the canvas of the sharp picture, or could not draw a part of it.
+    /// It is drawn anew when the diagram rests after its next picture.
+    pub fn drop_sharp(&mut self) {
+        self.sharp_tiles.clear();
+        self.sharp_count = self.sharp_count.wrapping_add(1);
+    }
+
     /// The diagram on screen may stay as it is for a while.
     fn rests(&self, out: &mut Vec<HostAction>) {
-        if self.engine == WebEngine::Rosoom && self.sharp.is_some() {
+        if self.engine == WebEngine::Rosoom && self.sharp.is_some() && !self.no_sharp {
             out.push(HostAction::Sharpen { ms: REST_MS });
         }
     }
@@ -2463,6 +2486,9 @@ impl WorkerSupervisor {
     pub fn sharpen(&mut self) -> Vec<HostAction> {
         let mut out = Vec::new();
         if self.engine == WebEngine::Rosoom {
+            if self.no_sharp {
+                return out;
+            }
             if self.stage == Stage::Ready && (self.sharp_asked || !self.is_idle()) {
                 // An edit that is refused draws nothing that would end in another try.
                 self.rests(&mut out);
@@ -3166,12 +3192,12 @@ impl WorkerSupervisor {
         frame: FrameMeta,
         asked: (u32, u32, u32),
     ) {
-        self.sharp_asked = false;
         let fits = (frame.x, frame.y, frame.w, frame.h) == (tile.x, tile.y, tile.w, tile.h);
         if !fits || self.ledger.admit(&frame).is_err() {
             out.push(HostAction::Discard);
             return self.fail(out, Fault::Transfer);
         }
+        self.sharp_asked = false;
         let current = self.is_at_rest() && asked == (self.rev, self.view, self.sharp_count);
         // With something left out it is no better than what is on screen.
         let shown = self.sharp.filter(|_| current && !frame.partial);

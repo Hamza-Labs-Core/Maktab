@@ -27,12 +27,43 @@ function fullDrawio(): Buffer {
   return Buffer.from(`<mxfile><diagram id="p" name="p"><mxGraphModel pageWidth="1600" pageHeight="900"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join("")}</root></mxGraphModel></diagram></mxfile>`, "utf8");
 }
 
-async function openOn(t: TestContext, engine: BrowserType, screen: { height: number; deviceScaleFactor: number }, before?: (page: Page) => Promise<unknown>) {
+/** A green shape without a border and a violet arrow, apart from each other. */
+function markedDrawio(): Buffer {
+  return Buffer.from(`<mxfile><diagram id="p" name="p"><mxGraphModel pageWidth="1600" pageHeight="900"><root><mxCell id="0"/><mxCell id="1" parent="0"/>`
+    + `<mxCell id="s" style="rounded=0;html=1;fillColor=#00a000;strokeColor=none;" vertex="1" parent="1"><mxGeometry x="213" y="117" width="331" height="173" as="geometry"/></mxCell>`
+    + `<mxCell id="a" style="endArrow=classic;strokeWidth=4;strokeColor=#c000c0;html=1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="701" y="409" as="sourcePoint"/><mxPoint x="1303" y="757" as="targetPoint"/></mxGeometry></mxCell>`
+    + `</root></mxGraphModel></diagram></mxfile>`, "utf8");
+}
+
+/** Where a color starts and ends in both canvases, in CSS pixels of the place they are in. */
+const placeOf = (page: Page, color: [number, number, number]) => page.evaluate(color => {
+  const [usual, sharp] = ["engineCanvas", "engineSharp"].map(id => {
+    const canvas = document.getElementById(id) as HTMLCanvasElement;
+    const { width: w, height: h } = canvas;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, w, h);
+    const box = [w, h, 0, 0];
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3]! < 255 || color.some((part, k) => Math.abs(data[i + k]! - part) > 90)) continue;
+      const [x, y] = [(i / 4) % w, Math.floor(i / 4 / w)];
+      box[0] = Math.min(box[0]!, x);
+      box[1] = Math.min(box[1]!, y);
+      box[2] = Math.max(box[2]!, x + 1);
+      box[3] = Math.max(box[3]!, y + 1);
+    }
+    const room = canvas.getBoundingClientRect();
+    return { box: box.map((at, i) => at * (i % 2 ? room.height / h : room.width / w)), pixel: room.width / w };
+  });
+  return { usual: usual!.box, sharp: sharp!.box, pixel: usual!.pixel };
+}, color);
+
+type Screen = { width?: number; height: number; deviceScaleFactor: number };
+
+async function openOn(t: TestContext, engine: BrowserType, screen: Screen, before?: (page: Page) => Promise<unknown>) {
   const { origin } = await serve(t);
   const browser = await engine.launch();
   t.after(() => browser.close());
   const app = await openApp(browser, origin, false, {
-    viewport: { width: 1920, height: screen.height }, deviceScaleFactor: screen.deviceScaleFactor,
+    viewport: { width: screen.width ?? 1920, height: screen.height }, deviceScaleFactor: screen.deviceScaleFactor,
   });
   await before?.(app.page);
   await app.page.locator("#fileInput").setInputFiles({
@@ -76,10 +107,10 @@ async function isOnTheScreen(page: Page) {
       const parts = Math.ceil(all / most);
       return Math.floor(all * Math.floor(parts / 2) / parts);
     };
-    const meet = [cut(canvas.width, 2048), cut(canvas.height, 1024)].map(at => Math.floor(at / 4) * 4 - 100) as [number, number];
+    const meet = [cut(canvas.width, 2048), cut(canvas.height, 1024)].map(at => Math.floor(at / 12) * 12 - 120) as [number, number];
     Object.assign(window, { meet });
     const px = 1 / devicePixelRatio;
-    return [200, { x: left + meet[0] * px, y: top + meet[1] * px, width: 200 * px, height: 200 * px }] as const;
+    return [240, { x: left + meet[0] * px, y: top + meet[1] * px, width: 240 * px, height: 240 * px }] as const;
   });
   const shot = (await page.screenshot({ clip, scale: "device" })).toString("base64");
   const seen = await page.evaluate(async ([shot, side]) => {
@@ -150,6 +181,29 @@ for (const engine of [chromium, firefox, webkit]) {
   });
 }
 
+for (const engine of [chromium, firefox, webkit]) {
+  test(engine.name() + " with 1.5 pixels to a CSS pixel the sharp picture is where the usual one was", async t => {
+    const { page, errors } = await openOn(t, engine, { width: 2560, height: 1440, deviceScaleFactor: 1.5 });
+    await page.locator(SHARP).waitFor({ state: "attached" });
+    await hasEveryPixel(page, t);
+    await isOnTheScreen(page);
+
+    await page.locator("#fileInput").setInputFiles({
+      name: "marks.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: markedDrawio(),
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+    await page.locator(SHARP).waitFor({ state: "attached" });
+    for (const [what, color] of [["shape", [0, 160, 0]], ["arrow", [192, 0, 192]]] as const) {
+      const { usual, sharp, pixel } = await placeOf(page, [...color]);
+      assert.ok(sharp[2]! - sharp[0]! > 100 && sharp[3]! - sharp[1]! > 50, `the ${what} is there: ${sharp}`);
+      for (const side of [0, 1, 2, 3]) {
+        assert.ok(Math.abs(usual[side]! - sharp[side]!) <= pixel + 0.01, `${what}: ${usual} and ${sharp}, a pixel is ${pixel}`);
+      }
+    }
+    assert.deepEqual(errors, []);
+  });
+}
+
 test("chromium a diagram on an 8K screen, and the window goes to another screen", async t => {
   const { page, errors } = await openOn(t, chromium, EIGHT_K);
   await page.locator(SHARP).waitFor({ state: "attached" });
@@ -165,6 +219,18 @@ test("chromium a diagram on an 8K screen, and the window goes to another screen"
   const edited = Date.now();
   await shown(page, 2);
   t.diagnostic(`8K: the edit took ${edited - from} ms, the sharp picture ${Date.now() - edited} ms more, with 150 ms of rest`);
+
+  // A tab that nobody sees keeps no memory for it. On return there is the usual picture first.
+  const tab = (hidden: boolean) => page.evaluate(hidden => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+    const canvas = document.querySelector<HTMLCanvasElement>("#engineSharp")!;
+    return [canvas.hidden, canvas.width, getComputedStyle(document.querySelector("#engineCanvas")!).opacity];
+  }, hidden);
+  assert.deepEqual(await tab(true), [true, 0, "1"]);
+  await tab(false);
+  await page.locator(SHARP).waitFor({ state: "attached" });
+  await hasEveryPixel(page, t);
 
   // The same window on a usual screen, and back: its size in CSS pixels does not change.
   const cdp = await page.context().newCDPSession(page);

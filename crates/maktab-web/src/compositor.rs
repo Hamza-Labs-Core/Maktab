@@ -479,7 +479,7 @@ mod dom {
     }
 
     /// [`draw`] a part of a picture of `size` on a canvas that nobody sees yet. It gets that
-    /// size first. An error when the browser has no such canvas: it does not say so, but
+    /// size first. `Limit` when the browser has no such canvas: it does not say so, but
     /// nothing that is drawn on it stays.
     pub fn draw_sharp(
         canvas: &HtmlCanvasElement,
@@ -501,7 +501,7 @@ mod dom {
             });
             if !stays {
                 dispose(payload);
-                return Err(WebErrorCode::Unsupported);
+                return Err(WebErrorCode::Limit);
             }
         }
         draw(canvas, frame, payload, dx, dy)
