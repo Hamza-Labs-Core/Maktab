@@ -1557,6 +1557,16 @@ impl EngineSession for Shara2e7Session {
         Ok(Some(style))
     }
 
+    fn exported(&mut self, format: LocalFormat) {
+        if self.keeps_original(format) {
+            // That file has everything.
+            return;
+        }
+        if let Some(Shara2e7Doc::Editing { session, .. }) = self.doc.as_mut() {
+            session.accept_losses();
+        }
+    }
+
     fn scene_losses(&self, rtl: bool) -> Result<String, WebErrorCode> {
         let Some(Shara2e7Doc::Editing { session, .. }) = self.doc.as_ref() else {
             // The file is saved as it was opened.

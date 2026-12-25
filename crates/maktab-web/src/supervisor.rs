@@ -324,8 +324,11 @@ enum Pending {
     SceneFace(FaceFamily),
     SceneBoldFace(FaceFamily),
     SceneRenderSlide(SlideRender),
-    /// Asked before the document is saved in this format, with names in Arabic if `true`.
-    SceneLosses(LocalFormat, bool),
+    /// Asked before the document is saved in this format, named in Arabic with `rtl`.
+    SceneLosses {
+        format: LocalFormat,
+        rtl: bool,
+    },
 }
 
 /// A picture of a slide the worker is asked for.
@@ -804,10 +807,12 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Diagrams and slides are laid out with the bold font from the start.
+    /// Diagrams, slides and sheets are laid out with the bold font from the start.
     fn wants_bold(&self) -> bool {
-        matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
-            && !self.regular_only
+        matches!(
+            self.engine,
+            WebEngine::Rosoom | WebEngine::Shara2e7 | WebEngine::Jadawel
+        ) && !self.regular_only
             && self.pack(PackId::Weights).is_some()
     }
 
@@ -981,7 +986,7 @@ impl WorkerSupervisor {
     /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
         for pending in std::mem::take(&mut self.pending).into_values() {
-            if let Pending::Export(_) | Pending::SceneLosses(..) = pending {
+            if let Pending::Export(_) | Pending::SceneLosses { .. } = pending {
                 out.push(HostAction::ExportFailed(WebErrorCode::Trap));
             }
         }
@@ -1315,6 +1320,11 @@ impl WorkerSupervisor {
         self.in_flight.is_none() && self.queued.is_empty()
     }
 
+    /// A frame is on its way, or the one on screen is not the newest any more.
+    pub fn is_painting(&self) -> bool {
+        self.painting || self.paint_dirty || !self.tiles.is_empty()
+    }
+
     /// No edit is in flight, queued or waiting as a draft.
     pub fn is_settled(&self) -> bool {
         self.is_idle() && self.drafts.is_empty()
@@ -1537,7 +1547,8 @@ impl WorkerSupervisor {
 
     /// The first half of a save: what would the file lose as it is after the last edit?
     /// Answered with [`HostAction::SceneLosses`], named in Arabic with `rtl`. Then
-    /// [`Self::export_when_idle`] writes it.
+    /// [`Self::export_when_idle`] writes it. An answer that an edit has overtaken is not
+    /// given: it is asked again after that edit, which goes into the file too.
     pub fn losses_when_idle(
         &mut self,
         format: LocalFormat,
@@ -1578,7 +1589,7 @@ impl WorkerSupervisor {
             &mut out,
             Request::Scene(SceneRequest::Losses { rtl }),
             None,
-            Some((Pending::SceneLosses(format, rtl), OPEN_WATCHDOG_MS)),
+            Some((Pending::SceneLosses { format, rtl }, OPEN_WATCHDOG_MS)),
         )?;
         Ok(out)
     }
@@ -2466,24 +2477,21 @@ impl WorkerSupervisor {
                     self.render_later(render);
                 }
             }
-            (Pending::SceneLosses(format, rtl), Reply::Scene(SceneReply::Losses(losses))) => {
-                if envelope.rev == self.rev && self.is_settled() {
+            (Pending::SceneLosses { format, rtl }, Reply::Scene(SceneReply::Losses(losses))) => {
+                if self.is_idle() {
                     out.push(HostAction::SceneLosses { format, losses });
                 } else {
-                    // Something was edited since the question left, and is written too. A
-                    // deck without edits loses nothing, one with an edit may.
-                    match self.losses_when_idle(format, rtl) {
-                        Ok(actions) => out.extend(actions),
-                        Err(code) => out.push(HostAction::ExportFailed(code)),
-                    }
+                    // The file waits for the edits on their way, and they may lose more.
+                    // A save pressed since then is the one that counts.
+                    self.export_waiting.get_or_insert((format, Some(rtl)));
                 }
             }
-            (Pending::SceneLosses(..), Reply::Failed { code, .. }) => {
+            (Pending::SceneLosses { .. }, Reply::Failed { code, .. }) => {
                 out.push(HostAction::ExportFailed(code));
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
-                if let Pending::Export(_) | Pending::SceneLosses(..) = pending {
+                if let Pending::Export(_) | Pending::SceneLosses { .. } = pending {
                     out.push(HostAction::ExportFailed(WebErrorCode::BadFrame));
                 }
                 discard(&mut out);

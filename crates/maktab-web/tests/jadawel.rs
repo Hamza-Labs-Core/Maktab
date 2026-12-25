@@ -22,6 +22,7 @@ use maktab_web::jadawel::queue::{
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
     project_accessible_rows, project_accessible_rows_with_selection, sheet_edit_refusal,
+    sheet_save_refusal,
 };
 use maktab_web::jadawel::{
     a1_address, normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump,
@@ -1063,6 +1064,60 @@ fn shift_arrow_then_ctrl_d_fills_whole_merged_rows() {
 }
 
 #[test]
+fn a_typed_number_is_read_as_rust_reads_it() {
+    use maktab_web::jadawel::typed_number;
+    for text in [
+        "0",
+        "-0",
+        "7",
+        "150",
+        "+150",
+        "-25",
+        "87.5",
+        "33.3",
+        "0.1",
+        ".5",
+        "5.",
+        "007.250",
+        "1e2",
+        "1E+2",
+        "125e-1",
+        "1.5e3",
+        "0e999",
+        "123456789012345",
+        "3.14159265358979",
+        "399.99999",
+        "112.35",
+        "1e22",
+        "0.001",
+        "",
+        ".",
+        "+",
+        "-",
+        "e5",
+        "1e",
+        "1e+",
+        "--1",
+        "1 0",
+        "1_0",
+        "1,5",
+        "12a",
+        "0x10",
+        "1.2.3",
+        "1e2.5",
+        "٥",
+        "%",
+    ] {
+        assert_eq!(typed_number(text), text.parse::<f64>().ok(), "{text:?}");
+    }
+    // Neither is a number that a view can have. The caller refuses what is not finite.
+    assert_eq!(typed_number("inf"), None);
+    assert_eq!(typed_number("NaN"), None);
+    assert_eq!(typed_number("1e999"), Some(f64::INFINITY));
+    assert_eq!(typed_number("1e-999"), Some(0.0));
+}
+
+#[test]
 fn a_refused_fill_names_the_merged_cells_in_both_languages() {
     let en = LocaleStrings::load(Locale::En);
     let ar = LocaleStrings::load(Locale::Ar);
@@ -1078,6 +1133,24 @@ fn a_refused_fill_names_the_merged_cells_in_both_languages() {
             sheet_edit_refusal(strings, WebErrorCode::Trap),
             strings.save_failed
         );
+    }
+}
+
+#[test]
+fn a_refused_save_says_why_and_that_the_file_is_unchanged() {
+    let en = LocaleStrings::load(Locale::En);
+    let ar = LocaleStrings::load(Locale::Ar);
+    for (strings, words) in [(&en, "original file is unchanged"), (&ar, "لم يتغير")] {
+        for code in [WebErrorCode::Limit, WebErrorCode::Unsupported] {
+            let shown = sheet_save_refusal(strings, code);
+            assert!(shown.contains(words), "{shown}");
+        }
+        for (code, shown) in [
+            (WebErrorCode::UnsafeExport, &strings.sheet_export_refused),
+            (WebErrorCode::Trap, &strings.save_failed),
+        ] {
+            assert_eq!(&sheet_save_refusal(strings, code), shown);
+        }
     }
 }
 

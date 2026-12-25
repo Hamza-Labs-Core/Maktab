@@ -600,6 +600,8 @@ pub struct GridViewport {
     pub sel_focus_row: u32,
     pub sel_focus_col: u32,
     pub dark: bool,
+    /// The language of the app, for what stands in the place of a picture.
+    pub arabic: bool,
     /// Client session/recovery epoch paired with `nav_seq` so resets after open or worker
     /// recovery are distinguishable from stale replies.
     pub nav_epoch: u32,
@@ -623,6 +625,7 @@ impl GridViewport {
         w.u32(self.sel_focus_row);
         w.u32(self.sel_focus_col);
         w.bool(self.dark);
+        w.bool(self.arabic);
         w.u32(self.nav_epoch);
         w.u64(self.nav_seq);
     }
@@ -642,6 +645,7 @@ impl GridViewport {
             sel_focus_row: r.u32()?,
             sel_focus_col: r.u32()?,
             dark: r.bool()?,
+            arabic: r.bool()?,
             nav_epoch: r.u32()?,
             nav_seq: r.u64()?,
         };

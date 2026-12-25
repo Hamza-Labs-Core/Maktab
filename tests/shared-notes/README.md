@@ -20,7 +20,7 @@ and WebKit, ws 8 and pngjs 7. From the repository root run the build commands
 through the usual build wrapper.
 
 ```sh
-cargo build -p maktab-web --target wasm32-unknown-unknown --profile wasm-release
+RUSTFLAGS='--cfg erase_components' cargo build -p maktab-web --target wasm32-unknown-unknown --profile wasm-release
 wasm-bindgen --target web --out-dir target/shared-notes --out-name shell target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
 cargo build -p maktab-sdk --example shared_room
 RUSTFLAGS='--cfg getrandom_backend="wasm_js"' cargo build -p maktab-sdk --example shared_replica --target wasm32-unknown-unknown --profile wasm-release
