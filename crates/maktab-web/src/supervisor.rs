@@ -2167,10 +2167,12 @@ impl WorkerSupervisor {
                     Command::SceneOp(
                         SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
                     ) => true,
+                    // The open text has the colour of its shape, also after Undo.
+                    Command::SceneOp(SceneOp::Format { .. } | SceneOp::Undo | SceneOp::Redo) => {
+                        true
+                    }
                     // A box on a slide can grow with its text, and text can shrink to fit.
-                    Command::SceneOp(
-                        SceneOp::Type(_) | SceneOp::Format { .. } | SceneOp::Undo | SceneOp::Redo,
-                    ) => self.engine == WebEngine::Shara2e7,
+                    Command::SceneOp(SceneOp::Type(_)) => self.engine == WebEngine::Shara2e7,
                     _ => false,
                 };
                 if edit.op.id != id || self.rev.checked_add(1) != Some(next) {

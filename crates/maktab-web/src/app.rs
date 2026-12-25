@@ -4191,6 +4191,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_select_page=select_diagram_page
                                 on_edit_text=edit_scene_text
                                 on_export=export_scene
+                                on_error=StoredValue::new_local(Box::new(announce_error) as Box<dyn Fn(String)>)
                             />
                         </Show>
                         <Show when=live(move || is_shara2e7_document.get() && !shara2e7_state.with(|d| d.presenter.is_presenting()))>
@@ -4297,12 +4298,19 @@ pub fn AppShell() -> impl IntoView {
                                     let key = ev.key();
                                     // Bold, italic and underlined, as in PowerPoint, also while
                                     // typing. The browser has something else on these keys.
-                                    if is_shara2e7_document.get_untracked()
+                                    let diagram = is_rosoom_document.get_untracked();
+                                    if (diagram || is_shara2e7_document.get_untracked())
                                         && (ev.ctrl_key() || ev.meta_key())
                                         && !ev.alt_key() && !ev.shift_key()
                                         && is_letter_style(shortcut_key(&key, &ev.code()))
                                     {
                                         ev.prevent_default();
+                                        if diagram {
+                                            if !ev.repeat() {
+                                                say(|s| &s.shape_note_letters);
+                                            }
+                                            return;
+                                        }
                                         let op = shara2e7_state.with_untracked(|d| {
                                             let shown = !ev.repeat() && !d.presenter.is_presenting();
                                             d.style_letters(shortcut_key(&key, &ev.code())).filter(|_| shown)

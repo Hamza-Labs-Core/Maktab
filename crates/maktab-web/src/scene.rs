@@ -7,7 +7,7 @@
 
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
-use maktab_protocol::web::look::Look;
+use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
     is_near_line, text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect,
     SceneTarget, TextPlace, TextStyle, TypeJoin, TypedText,
@@ -1387,10 +1387,21 @@ impl SentEdits {
     /// How `target` looks after the edits newer than `base_rev`: `look` is how it looks
     /// at that revision.
     pub fn look_after(&self, base_rev: u32, target: SceneTarget, look: Look) -> Look {
-        let newer = self.0.iter().filter(|(rev, _)| *rev > base_rev);
-        newer.fold(look, |look, (_, op)| match op {
-            SceneOp::Format { target: t, change } if *t == target => look.with(change),
-            _ => look,
+        self.look_changes(base_rev, target)
+            .fold(look, |look, change| look.with(change))
+    }
+
+    /// The new looks for `target` in the edits newer than `base_rev`.
+    pub fn look_changes(
+        &self,
+        base_rev: u32,
+        target: SceneTarget,
+    ) -> impl Iterator<Item = &LookChange> + '_ {
+        self.0.iter().filter_map(move |(rev, op)| match op {
+            SceneOp::Format { target: t, change } if *t == target && *rev > base_rev => {
+                Some(change)
+            }
+            _ => None,
         })
     }
 
