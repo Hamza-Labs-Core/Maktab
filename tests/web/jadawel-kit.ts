@@ -12,8 +12,31 @@ export const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 const trapSource = readFileSync(new URL("./fixtures/trap.mjs", import.meta.url), "utf8");
 
+// Goes in front of the worker's entry module on the wire, so release files carry no test hook.
+const memoryProbe = `{
+  const instantiate = WebAssembly.instantiate;
+  WebAssembly.instantiate = async (...all) => {
+    const made = await instantiate.apply(WebAssembly, all);
+    self.testMemory = (made.instance ?? made).exports.memory;
+    return made;
+  };
+}
+`;
+
+/** Bytes of the engine's memory. It never shrinks, so this is also the most it ever took. */
+export async function workerMemory(page: Page): Promise<number> {
+  const worker = page.workers().find(w => new URL(w.url()).pathname === manifest.workers.jadawel);
+  assert.ok(worker, "no Jadawel worker");
+  return worker.evaluate(() => (self as any).testMemory.buffer.byteLength);
+}
+
 export async function serve(t: TestContext) {
-  const state = { served: [] as Array<{ path: string; bytes: number }>, traps: [] as number[] };
+  const state = {
+    served: [] as Array<{ path: string; bytes: number }>,
+    traps: [] as number[],
+    /** Lets `workerMemory` see the memory of the workers that start from now on. */
+    memory: false,
+  };
   const server = createServer(async (req, res) => {
     const path = req.url!;
     let injected = false;
@@ -31,6 +54,10 @@ export async function serve(t: TestContext) {
                 raw,
                 Buffer.from("\n" + trapSource.replace('"__TRAP_AFTER__"', after)),
               ]);
+            }
+            if (asset === manifest.workers.jadawel && state.memory) {
+              injected = true;
+              raw = Buffer.concat([Buffer.from(memoryProbe), raw]);
             }
             if (asset.endsWith(".woff2") || asset.endsWith(".bin")) return new Response(raw);
             return new Response(gzipSync(raw, { level: 9 }), {

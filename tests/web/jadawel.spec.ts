@@ -20,7 +20,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
-import { dir, openApp, openSheet, serve, settled, XLSX_MIME } from "./jadawel-kit.ts";
+import { dir, openApp, openSheet, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
+import { buildLargeXlsx } from "./fixtures/generate-large.ts";
 import {
   buildKeyboardNavXlsx,
   buildSparseWorkloadXlsx,
@@ -615,4 +616,36 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.deepEqual(external, []);
     },
   );
+
+  test(name + " Jadawel: files that unpack to very much leave the page alive", async (t) => {
+    const MIB = 1024 * 1024;
+    const { state, origin } = await serve(t);
+    state.memory = true;
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    for (const [what, large] of [
+      ["within the 128 MiB of before", { pictures: 2, side: 2800, level: 0, sheets: 2, filling: 30 * MIB }],
+      ["close to the 256 MiB of now", { pictures: 4, side: 2800, level: 0, sheets: 4, filling: 30 * MIB }],
+      ["the largest picture that is drawn", { pictures: 1, side: 8000, level: 1, sheets: 1, filling: 0 }],
+    ] as const) {
+      const { file, unpacked } = buildLargeXlsx(large);
+      const { context, page, errors } = await openApp(browser, origin);
+      await openSheet(page, "large.xlsx", XLSX_MIME, file);
+      await settled(page);
+      const memory = await workerMemory(page);
+      t.diagnostic(
+        `${what}: file ${(file.length / MIB).toFixed(1)} MiB, unpacked ${(unpacked / MIB).toFixed(1)} MiB, ` +
+          `worker ${(memory / MIB).toFixed(1)} MiB`,
+      );
+      // The worker has no limit of its own below the 4 GiB of WebAssembly.
+      assert.ok(memory < 1024 * MIB, `${what}: the worker took ${memory} bytes`);
+      await goTo(page, "A2");
+      await page.keyboard.type("7");
+      await page.keyboard.press("Enter");
+      await settled(page);
+      assert.equal(await page.locator("#grid-cell-r1-c0").innerText(), "7");
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  });
 }
