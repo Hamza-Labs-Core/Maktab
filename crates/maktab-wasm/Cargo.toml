@@ -54,8 +54,8 @@ percent-encoding = { version = "2", optional = true }
 anyhow = { version = "1", optional = true }
 rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "7d63ffd46fd19361eb5c695faeda78735b37177c", default-features = false, optional = true }
 # The slides engine.
-shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "047e3533dd9465ef1ef16c494f7e31ca8253b644", default-features = false, optional = true }
-shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "047e3533dd9465ef1ef16c494f7e31ca8253b644", default-features = false, optional = true }
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "984b7f43bc32e259b5750885a9ba93cf0788b98e", default-features = false, optional = true }
+shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "984b7f43bc32e259b5750885a9ba93cf0788b98e", default-features = false, optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
