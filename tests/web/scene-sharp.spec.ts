@@ -115,8 +115,8 @@ async function isOnTheScreen(page: Page) {
       const parts = Math.ceil(all / most);
       return Math.floor(all * Math.floor(parts / 2) / parts);
     };
-    // Even CSS pixels are whole ones of the screen, also with 1.5 to each.
-    const near = (start: number, at: number) => 2 * Math.floor((start + at / ratio) / 2) - 60;
+    // Every fourth CSS pixel is a whole one of the screen, also with 1.5 or 1.25 to each.
+    const near = (start: number, at: number) => 4 * Math.floor((start + at / ratio) / 4) - 60;
     const [x, y] = [near(left, cut(canvas.width, 2048)), near(top, cut(canvas.height, 1024))];
     return {
       clip: { x, y, width: 120, height: 120 }, side: 120 * ratio, from: [left * ratio, top * ratio],
@@ -283,9 +283,9 @@ for (const engine of [chromium, firefox, webkit]) {
   });
 }
 
-for (const engine of [chromium, firefox, webkit]) {
-  test(engine.name() + " with 1.5 pixels to a CSS pixel the sharp picture is where the usual one was", async t => {
-    const { page, errors } = await openOn(t, engine, { width: 2560, height: 1440, deviceScaleFactor: 1.5 });
+for (const engine of [chromium, firefox, webkit]) for (const [ratio, width, height] of [[1.5, 2560, 1440], [1.25, 3072, 1728]] as const) {
+  test(engine.name() + ` with ${ratio} pixels to a CSS pixel the sharp picture is where the usual one was`, async t => {
+    const { page, errors } = await openOn(t, engine, { width, height, deviceScaleFactor: ratio });
     await page.locator(SHARP).waitFor({ state: "attached" });
     await hasEveryPixel(page, t);
     await isOnTheScreen(page);

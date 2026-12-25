@@ -1318,6 +1318,11 @@ impl EngineHost {
                     .filter(|inner| inner.borrow().soft_slides == count)
                 {
                     let host = EngineHost(inner);
+                    let engine = host.0.borrow().supervisor.as_ref().map(|sup| sup.engine());
+                    if engine == Some(WebEngine::Rosoom) {
+                        // Nothing says so when the canvas moved and is as large as before.
+                        host.measure();
+                    }
                     let actions = host.with_supervisor(WorkerSupervisor::sharpen);
                     host.run(actions, None);
                 }
@@ -2077,6 +2082,10 @@ impl EngineHost {
         });
         if let Ok(observer) = ResizeObserver::new(cb.as_ref().unchecked_ref()) {
             observer.observe(&el);
+            // A diagram's canvas can move in it without another size.
+            if let Some(panel) = stage().and_then(|stage| stage.parent_element()) {
+                observer.observe(&panel);
+            }
             self.0.borrow_mut().canvas_observer = Some((observer, cb));
         }
     }
