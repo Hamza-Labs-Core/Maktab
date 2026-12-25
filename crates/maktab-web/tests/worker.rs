@@ -864,9 +864,11 @@ fn a_stale_frame_is_closed_its_lease_returned_and_the_newest_view_painted() {
     rig.run(actions);
     let actions = rig.sup.set_viewport(view(128, 64));
     rig.run(actions);
+    assert!(rig.sup.is_painting());
 
     rig.release();
 
+    assert!(!rig.sup.is_painting());
     assert_eq!(
         rig.discarded, 1,
         "the frame of the superseded view is closed"

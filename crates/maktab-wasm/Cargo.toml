@@ -20,20 +20,20 @@ shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 
 [dependencies]
 brotli-decompressor = "5"
-jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "b07b92ed4d2b3f0bd8c6cb18aa14a11f52b326c9", default-features = false, optional = true }
-jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "b07b92ed4d2b3f0bd8c6cb18aa14a11f52b326c9", default-features = false, optional = true }
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "1bc6f2edbb278ec300726c1b56e3a5413fc509e9", default-features = false, optional = true }
+jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "1bc6f2edbb278ec300726c1b56e3a5413fc509e9", default-features = false, optional = true }
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
-nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
-nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
-nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "bad63062f1f7008f5e68e0362bfb6629d41f7dc7", default-features = false, optional = true }
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f275730b714c967a1f49fbcb234473aa5e472b83", default-features = false, optional = true }
+nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f275730b714c967a1f49fbcb234473aa5e472b83", default-features = false, optional = true }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "f275730b714c967a1f49fbcb234473aa5e472b83", default-features = false, optional = true }
 maktab-protocol.workspace = true
 maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }
 tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
-wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "5761d5795ad97ccff670df0f7039b3e64c9888a6", default-features = false, optional = true }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "4760e93d8128866878311a7d37ce4d8937cb52a6", default-features = false, optional = true }
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "19958aff02d45ecde76d0b1c69d14271225b5ba1", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
 # engine already reads diagrams with.
@@ -43,8 +43,8 @@ base64 = { version = "0.22", optional = true }
 percent-encoding = { version = "2", optional = true }
 anyhow = { version = "1", optional = true }
 rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "19958aff02d45ecde76d0b1c69d14271225b5ba1", default-features = false, optional = true }
-shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "4fdc0927e90b3aa39143aed440ef1065e9b9b115", default-features = false, optional = true }
-shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "4fdc0927e90b3aa39143aed440ef1065e9b9b115", default-features = false, optional = true }
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "047e3533dd9465ef1ef16c494f7e31ca8253b644", default-features = false, optional = true }
+shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "047e3533dd9465ef1ef16c494f7e31ca8253b644", default-features = false, optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

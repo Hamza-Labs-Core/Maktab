@@ -1222,6 +1222,11 @@ impl WorkerSupervisor {
         self.in_flight.is_none() && self.queued.is_empty()
     }
 
+    /// A frame is on its way, or the one on screen is not the newest any more.
+    pub fn is_painting(&self) -> bool {
+        self.painting || self.paint_dirty || !self.tiles.is_empty()
+    }
+
     /// No edit is in flight, queued or waiting as a draft.
     pub fn is_settled(&self) -> bool {
         self.is_idle() && self.drafts.is_empty()
@@ -1945,6 +1950,12 @@ impl WorkerSupervisor {
                 let Some(edit) = self.in_flight.take() else {
                     return out;
                 };
+                let reshaped = matches!(
+                    edit.op.command,
+                    Command::SceneOp(
+                        SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. }
+                    )
+                );
                 if edit.op.id != id || self.rev.checked_add(1) != Some(next) {
                     self.journal.release(edit.reserved);
                     self.drafts.push(edit.op);
@@ -1983,6 +1994,10 @@ impl WorkerSupervisor {
                         None,
                         Some((Pending::SceneInspect, EDIT_WATCHDOG_MS)),
                     );
+                    if reshaped && self.scene_text.is_some() {
+                        // A text that is still open goes along with its shape.
+                        self.ask_text_style(&mut out);
+                    }
                 }
                 if self.engine == WebEngine::Jadawel {
                     let _ = self.send(

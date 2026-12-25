@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
-import { dir, openApp, openSheet, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
+import { dir, drawn, openApp, openSheet, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
 import { buildLargeXlsx } from "./fixtures/generate-large.ts";
 import { buildRoomXlsx } from "./fixtures/generate-room.ts";
 import { unzip } from "./nosos-kit.ts";
@@ -664,10 +664,13 @@ for (const engine of [chromium, firefox, webkit]) {
       await settled(page);
       assert.equal(await page.locator("#grid-cell-r1-c0").innerText(), "7");
       if (inFrame !== null) {
+        // The worker answers with the cells first and with the picture after them.
+        const frames = await drawn(page);
         const english = await pixels(page);
         await setLang(page, "ar");
-        await settled(page);
-        assert.equal((await pixels(page)) !== english, inFrame, `${what}: the text in the frame`);
+        await drawn(page, frames);
+        const arabic = await pixels(page);
+        assert.equal(arabic !== english, inFrame, `${what}: the text in the frame`);
       }
       assert.deepEqual(errors, []);
       await context.close();
