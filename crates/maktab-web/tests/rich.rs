@@ -563,6 +563,143 @@ fn focus_without_a_pointer_starts_at_the_first_paragraph_that_holds_a_caret() {
 }
 
 #[test]
+fn text_typed_before_the_first_caret_goes_in_at_that_caret() {
+    // Right after opening: the first paragraph is asked for, and the answer is late.
+    let mut doc = RichDocument::new();
+    doc.enter();
+    assert_eq!(doc.input("E", (1, 1)), Step::default());
+    assert_eq!(doc.input("Ed", (2, 2)), Step::default());
+    assert_eq!(doc.ahead(), "Ed");
+    assert!(doc.is_busy(), "a save waits for it");
+    let step = doc.located(caret(0, 0, "First"));
+    assert_eq!(edits(&step), [text(0, 0, 0, "Ed")], "one edit, one undo");
+    assert!(step.render && doc.ahead().is_empty());
+    let surface = doc.surface().unwrap();
+    assert_eq!((surface.text.as_str(), surface.select), ("EdFirst", (2, 2)));
+    // Typing goes on from there.
+    let step = doc.input("EdiFirst", (3, 3));
+    assert_eq!(edits(&step), [text(0, 2, 2, "i")]);
+    settle(&mut doc, "EdiFirst");
+    assert!(!doc.is_busy());
+
+    // After a press on the page it goes where the press was, also through a restart.
+    let mut doc = RichDocument::new();
+    doc.input(BASE, (2, 2));
+    doc.suspend();
+    doc.resume();
+    assert_eq!(locates(&doc.place(point(1, 3))), [point(1, 3)]);
+    let step = doc.located(caret(1, 3, "abc"));
+    assert_eq!(edits(&step), [text(1, 3, 3, BASE)]);
+
+    // A line ending makes a paragraph, which is read back from the engine.
+    let mut doc = RichDocument::new();
+    doc.enter();
+    doc.input("a\nb", (3, 3));
+    let step = doc.located(caret(0, 0, "First"));
+    assert_eq!(edits(&step), [text(0, 0, 0, "a\nb")]);
+    assert!(doc.surface().unwrap().read_only);
+
+    // What was taken back before the caret came is no edit.
+    let mut doc = RichDocument::new();
+    doc.enter();
+    doc.input("E", (1, 1));
+    doc.input("", (0, 0));
+    let step = doc.located(caret(0, 0, "First"));
+    assert!(edits(&step).is_empty() && !doc.is_busy());
+
+    // Another document gets nothing of it.
+    let mut doc = RichDocument::new();
+    doc.input("secret", (6, 6));
+    doc.reset();
+    doc.enter();
+    assert!(edits(&doc.located(caret(0, 0, "First"))).is_empty());
+}
+
+#[test]
+fn a_word_composed_before_the_first_caret_is_kept() {
+    // The caret comes while the word is composed. It is dropped, and asked for again.
+    let mut doc = RichDocument::new();
+    doc.enter();
+    doc.input("a ", (2, 2));
+    doc.composition_start();
+    let value = format!("a {COMPOSED}");
+    doc.input(&value, (5, 5));
+    assert_eq!(doc.located(caret(0, 0, "First")), Step::default());
+    let step = doc.composition_end(&value, (5, 5));
+    assert_eq!(locates(&step), [point(0, 0)]);
+    assert!(doc.draft().is_none() && step.notice.is_none());
+    let step = doc.located(caret(0, 0, "First"));
+    assert_eq!(edits(&step), [text(0, 0, 0, &value)]);
+
+    // The answer to a press comes meanwhile: the word goes where the press was, or
+    // waits for review when there is no text.
+    let mut doc = RichDocument::new();
+    doc.composition_start();
+    assert_eq!(doc.place(point(1, 3)), Step::default());
+    let step = doc.composition_end(COMPOSED, (3, 3));
+    assert_eq!(locates(&step), [point(1, 3)]);
+    let step = doc.located(caret(1, 3, "abc"));
+    assert_eq!(edits(&step), [text(1, 3, 3, COMPOSED)]);
+    let mut doc = RichDocument::new();
+    doc.composition_start();
+    assert_eq!(doc.missed(), Step::default());
+    doc.composition_end(COMPOSED, (3, 3));
+    assert_eq!(doc.draft(), Some(COMPOSED));
+
+    // A cancelled one leaves what was typed before it, and the caret still comes.
+    let mut doc = RichDocument::new();
+    doc.enter();
+    doc.composition_start();
+    doc.located(caret(0, 0, "First"));
+    let step = doc.composition_end("", (0, 0));
+    assert_eq!(locates(&step), [point(0, 0)]);
+    assert!(edits(&doc.located(caret(0, 0, "First"))).is_empty());
+}
+
+#[test]
+fn text_typed_ahead_with_no_paragraph_to_go_to_waits_for_review() {
+    let mut doc = RichDocument::new();
+    doc.enter();
+    doc.input("Edited", (6, 6));
+    // A table only: the search ends past the last block.
+    doc.locate_failed(WebErrorCode::Unsupported);
+    assert_eq!(doc.ahead(), "Edited");
+    let step = doc.locate_failed(WebErrorCode::Conflict);
+    assert_eq!(step.notice, Some(Notice::Conflict));
+    assert!(step.render && doc.ahead().is_empty() && !doc.is_busy());
+    assert_eq!(doc.draft(), Some("Edited"));
+
+    // What is typed after that joins it, and is not hidden either. Then a press finds text.
+    let step = doc.input("!", (1, 1));
+    assert!(step.render && !doc.is_busy());
+    assert_eq!(doc.draft(), Some("Edited!"));
+    doc.place(point(0, 2));
+    doc.located(caret(0, 2, "ab"));
+    assert_eq!(edits(&doc.apply_draft((2, 2))), [text(0, 2, 2, "Edited!")]);
+
+    // The same after a press where there is no text.
+    let mut doc = RichDocument::new();
+    doc.input("Edited", (6, 6));
+    assert_eq!(doc.missed().notice, Some(Notice::Conflict));
+    assert_eq!(doc.draft(), Some("Edited"));
+    // With a caret, or one on its way, such a press changes nothing.
+    assert_eq!(placed(1, 0, 0, "abc").missed(), Step::default());
+    let mut doc = RichDocument::new();
+    doc.enter();
+    doc.input("Edited", (6, 6));
+    assert_eq!(doc.missed(), Step::default());
+    assert_eq!(doc.ahead(), "Edited");
+
+    // A paragraph that went away under the caret is not text somebody typed ahead.
+    let mut doc = placed(1, 0, 0, "old");
+    doc.undo();
+    doc.advanced(true);
+    doc.locate_failed(WebErrorCode::Conflict);
+    assert!(doc.surface().is_none() && doc.ahead().is_empty());
+    assert!(doc.draft().is_none());
+}
+
+#[test]
 fn the_overlay_is_the_only_textbox_and_sits_on_its_paragraph() {
     assert_eq!(semantics::mode(false, false, false), None);
     assert_eq!(semantics::mode(true, false, true), None);

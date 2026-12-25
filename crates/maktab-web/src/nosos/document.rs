@@ -161,7 +161,8 @@ pub struct Surface {
 pub struct RichDocument {
     /// Last caret the engine placed. Its geometry may trail the text by one edit.
     window: Option<Caret>,
-    /// The paragraph as the surface holds it, with every committed edit applied.
+    /// The paragraph as the surface holds it, with every committed edit applied. Before
+    /// the first caret is there: what was typed ahead of it, see [`Self::ahead`].
     text: String,
     block: u32,
     select: (u32, u32),
@@ -180,6 +181,8 @@ pub struct RichDocument {
     stable: Option<TextPoint>,
     /// After joining paragraphs: bytes of the joined one, counted from the end.
     join_tail: Option<u32>,
+    /// The engine found no place for a first caret, so what is typed has none either.
+    nowhere: bool,
     /// Direction to keep looking in when a block cannot hold a caret.
     seek: i8,
     /// A composition that could not be applied, kept for the user to review.
@@ -259,7 +262,17 @@ impl RichDocument {
 
     /// True while edits are on their way or the paragraph is being looked up.
     pub fn is_busy(&self) -> bool {
-        self.unacked > 0 || self.settling || self.suspended
+        self.unacked > 0 || self.settling || self.suspended || !self.ahead().is_empty()
+    }
+
+    /// Text typed before the engine placed the first caret, such as right after opening.
+    /// The surface keeps it, and it goes in at that caret.
+    pub fn ahead(&self) -> &str {
+        if self.window.is_none() {
+            &self.text
+        } else {
+            ""
+        }
     }
 
     pub fn draft(&self) -> Option<&str> {
@@ -532,6 +545,7 @@ impl RichDocument {
         // Before the worker is ready this is only remembered, and asked on resume.
         self.wanted = Some(downstream(0, 0));
         self.seek = 1;
+        self.nowhere = false;
         Step {
             intents: self.locate(),
             ..Step::default()
@@ -541,10 +555,16 @@ impl RichDocument {
     /// Put the caret at a logical position, such as the one under a pointer.
     pub fn place(&mut self, point: TextPoint) -> Step {
         if self.is_composing() {
+            if self.window.is_none() {
+                // Asked when the composition ends. Its text goes there.
+                self.wanted = Some(point);
+                self.nowhere = false;
+            }
             return Step::default();
         }
         self.wanted = Some(point);
         self.seek = 0;
+        self.nowhere = false;
         self.join_tail = None;
         self.break_run();
         Step {
@@ -570,6 +590,11 @@ impl RichDocument {
                 };
             }
         }
+        let ahead = if self.window.is_none() {
+            std::mem::take(&mut self.text)
+        } else {
+            String::new()
+        };
         if self.window.is_none() || self.block != caret.point.block || self.text != caret.text {
             self.epoch = self.epoch.wrapping_add(1);
         }
@@ -589,7 +614,11 @@ impl RichDocument {
         self.settling = false;
         self.seek = 0;
         self.window = Some(caret);
-        Step::render()
+        if ahead.is_empty() {
+            Step::render()
+        } else {
+            self.insert(ahead, (at, at))
+        }
     }
 
     /// The engine could not place a caret at the wanted position.
@@ -631,11 +660,56 @@ impl RichDocument {
             self.window = None;
             self.stable = None;
             self.wanted = None;
+            self.text.clear();
         }
+        let mut step = self.no_place();
+        step.render = true;
+        if code == WebErrorCode::Limit {
+            step.notice = Some(Notice::TooLong);
+        }
+        step
+    }
+
+    /// There is no text under the pointer.
+    pub fn missed(&mut self) -> Step {
+        if self.wanted.is_some() {
+            // The caret stays, or is on its way.
+            return Step::default();
+        }
+        if self.is_composing() {
+            // Said when the composition ends.
+            self.nowhere = true;
+            return Step::default();
+        }
+        self.no_place()
+    }
+
+    /// No first caret is coming. What was typed ahead of it is kept for the user to
+    /// decide, not left where nobody sees it.
+    fn no_place(&mut self) -> Step {
+        if self.window.is_some() {
+            return Step::default();
+        }
+        self.nowhere = true;
+        if self.text.is_empty() {
+            return Step::default();
+        }
+        let ahead = std::mem::take(&mut self.text);
+        self.draft.get_or_insert_with(String::new).push_str(&ahead);
         Step {
             render: true,
-            notice: (code == WebErrorCode::Limit).then_some(Notice::TooLong),
+            notice: Some(Notice::Conflict),
             ..Step::default()
+        }
+    }
+
+    /// The surface holds this, and there is no caret yet.
+    fn type_ahead(&mut self, value: &str) -> Step {
+        value.clone_into(&mut self.text);
+        if self.nowhere {
+            self.no_place()
+        } else {
+            Step::default()
         }
     }
 
@@ -658,6 +732,16 @@ impl RichDocument {
 
     fn settle(&mut self, outcome: Outcome, value: &str, select: (u32, u32)) -> Step {
         match outcome {
+            // A caret that came while this was composed was dropped: ask for it again.
+            Outcome::Ignore | Outcome::Commit { .. }
+                if self.window.is_none() && !self.is_composing() =>
+            {
+                let step = self.type_ahead(value);
+                Step {
+                    intents: self.locate(),
+                    ..step
+                }
+            }
             Outcome::Ignore => Step::default(),
             Outcome::Commit { edit, .. } => {
                 if !self.can_edit() {
@@ -730,6 +814,10 @@ impl RichDocument {
 
     /// An `input` event with the surface's whole value and its selection.
     pub fn input(&mut self, value: &str, select: (u32, u32)) -> Step {
+        if !self.is_composing() && self.window.is_none() {
+            // No caret yet: the surface keeps the text until there is one.
+            return self.type_ahead(value);
+        }
         if !self.is_composing() && !self.can_edit() {
             // Typing waits for the paragraph: the surface goes back to what is known.
             return Step::render();
@@ -1118,24 +1206,30 @@ impl RichDocument {
         let Some(draft) = self.draft.take() else {
             return Step::default();
         };
+        self.insert(draft, select)
+    }
+
+    /// Put text the surface does not show yet at the selection, as one edit.
+    fn insert(&mut self, text: String, select: (u32, u32)) -> Step {
         self.break_run();
         let (start, end) = self.bytes(select.0, select.1);
-        self.text
-            .replace_range(start as usize..end as usize, &draft);
-        let inserted = u32::try_from(draft.len()).unwrap_or(u32::MAX);
+        self.text.replace_range(start as usize..end as usize, &text);
+        let inserted = u32::try_from(text.len()).unwrap_or(u32::MAX);
         self.shift_marks(start, end, inserted);
-        let byte = start.saturating_add(u32::try_from(draft.len()).unwrap_or(u32::MAX));
+        let byte = start.saturating_add(inserted);
         let at = GraphemeIndex::new(&self.text)
             .snap_utf8(byte, Snap::Forward)
             .utf16;
         self.select = (at, at);
         self.wanted = Some(downstream(self.block, byte));
         self.epoch = self.epoch.wrapping_add(1);
+        // A line ending makes a new paragraph, so what this one holds is read back.
+        self.settling |= text.contains(['\n', '\r']);
         let intents = self.send(vec![Command::Text(TextEdit {
             block: self.block,
             start,
             end,
-            text: draft,
+            text,
         })]);
         Step {
             intents,

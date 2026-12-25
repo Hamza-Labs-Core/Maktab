@@ -45,6 +45,45 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(await page.locator("#documentOutline p").allTextContents(), ["First", "Middle", "Last"]);
   });
 
+  test(name + " text typed before the first caret is there goes into the document", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const opened = async (first: string) => {
+      const shell = await open(browser, origin);
+      await openFile(shell.page, "early.docx", docx(paragraph(first) + paragraph("Last")));
+      await rich(shell.page, { rev: "0" });
+      return shell;
+    };
+
+    // By keyboard, with the engine slow to say where the caret is.
+    let { page, log } = await opened("First");
+    let release = await holdWorker(page);
+    await overlay(page).focus();
+    await page.keyboard.type("Edited ");
+    assert.equal(await overlay(page).getAttribute("data-block"), null, "no caret yet");
+    assert.ok((await release()) > 0, "the caret was asked for");
+    await at(page, 0, "Edited First");
+    await nodeIs(page, 0, "Edited First");
+    await page.locator("#modeChip.dirty").waitFor();
+    assert.deepEqual(await selection(page), [7, 7]);
+    assert.match(documentXml((await save(page)).bytes), /Edited/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+
+    // By pointer: a press on the page, and typing at once.
+    ({ page, log } = await opened("Start"));
+    release = await holdWorker(page);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    await page.mouse.click(canvas.x + canvas.width / 2, canvas.y + 105);
+    await page.locator("#caretOverlay:focus").waitFor();
+    await page.keyboard.type("Edited");
+    assert.ok((await release()) > 0, "the press was held back");
+    await page.locator("#modeChip.dirty").waitFor();
+    await page.locator('#caretOverlay[data-block][aria-busy="false"]').waitFor();
+    assert.match(await overlay(page).inputValue(), /Edited/);
+    assert.doesNotMatch(log.join("\n"), secrets);
+  });
+
   test(name + " edits a DOCX in place, saves what the engine writes and reopens it", async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();

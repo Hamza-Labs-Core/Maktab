@@ -67,6 +67,8 @@ const FALLBACK_SURFACE: (u32, u32) = (640, 160);
 pub enum EngineEvent {
     /// Where a pointer landed, as a logical position.
     Selection(Selection),
+    /// There is no text where a pointer landed.
+    HitFailed,
     /// A caret was placed, with its paragraph.
     Caret(Caret),
     CaretFailed(WebErrorCode),
@@ -2183,6 +2185,7 @@ impl EngineHost {
                     self.emit_sheet(SheetHostEvent::Conflict);
                 }
                 HostAction::Selection(selection) => events.push(EngineEvent::Selection(selection)),
+                HostAction::HitFailed => events.push(EngineEvent::HitFailed),
                 HostAction::Caret(caret) => events.push(EngineEvent::Caret(caret)),
                 HostAction::CaretFailed(code) => events.push(EngineEvent::CaretFailed(code)),
             }

@@ -195,6 +195,15 @@ mod wired {
                 }
                 self.shown.set_value(Some(surface.block));
             }
+            if let (Some(area), None, false) =
+                (self.area.get_untracked(), surface.as_ref(), composing)
+            {
+                // Only what was typed ahead of the first caret, if anything.
+                let ahead = self.doc.read_value().ahead().to_owned();
+                if area.value() != ahead {
+                    area.set_value(&ahead);
+                }
+            }
             if let Some(surface) = surface.as_ref() {
                 let host = self.host.get_value();
                 let height = document()
@@ -273,6 +282,7 @@ mod wired {
                 let mut doc = self.doc.write_value();
                 match event {
                     EngineEvent::Selection(selection) => doc.place(selection.focus),
+                    EngineEvent::HitFailed => doc.missed(),
                     EngineEvent::Caret(caret) => doc.located(caret.clone()),
                     EngineEvent::CaretFailed(code) => doc.locate_failed(*code),
                     EngineEvent::Advanced { idle } => doc.advanced(*idle),
@@ -504,11 +514,12 @@ mod wired {
                 }
             }
             // Read-only while the paragraph is looked up, but never under an open
-            // composition: that would end it.
+            // composition: that would end it. Before the first caret there is no text
+            // to protect, and what is typed is kept for it.
             set_flag(
                 &el,
                 "readonly",
-                !composing && surface.as_ref().is_none_or(|sf| sf.read_only),
+                !composing && surface.as_ref().is_some_and(|sf| sf.read_only),
             );
             match surface.as_ref() {
                 Some(sf) => attr(&el, "data-block", &sf.block.to_string()),
