@@ -1907,6 +1907,105 @@ fn a_diagram_edited_before_its_losses_are_known_is_asked_again() {
     assert_eq!(shell.losses, ["• جزء من تنسيق النص الذي عدّلته"]);
 }
 
+/// Save, edit, then export a picture before the save is written: both files come, in the
+/// order they were asked for, whether the save waits for its question or for an edit.
+#[test]
+fn a_save_is_not_lost_to_a_picture_asked_for_after_it() {
+    use LocalFormat::{Drawio, Svg};
+    let cell = r#"<mxCell id="n" value="One" vertex="1" parent="1"><mxGeometry x="40" y="20" width="200" height="120" as="geometry"/></mxCell>"#;
+    let xml = format!(
+        r#"<mxfile><diagram name="Page">{}</diagram></mxfile>"#,
+        model(cell)
+    );
+    let start = |agrees: bool| {
+        let source = DocSource::Bytes {
+            format: Drawio,
+            bytes: xml.as_bytes().into(),
+        };
+        let mut shell = Shell::<RosoomSession, _>::open(
+            WebEngine::Rosoom,
+            RosoomEditorState::default(),
+            source,
+        );
+        shell.agrees = Some(agrees);
+        shell.hold = true;
+        shell
+    };
+    let edit = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let page = shell.editor.active_page_summary().expect("the page");
+        let target = SceneTarget::Node {
+            page: page.index,
+            node: page.nodes[0].id,
+        };
+        let delta = SceneDelta::new(10.0, 0.0).unwrap();
+        shell.edit(SceneOp::Move { target, delta });
+    };
+    let save = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let actions = shell.sup.losses_when_idle(Drawio, false);
+        shell.perform(actions.expect("it is asked, or waits"));
+    };
+    let picture = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let actions = shell.sup.export_when_idle(Svg);
+        shell.perform(actions.expect("it is written, or waits"));
+    };
+
+    // The question was on its way when the edit came.
+    let mut shell = start(true);
+    save(&mut shell);
+    edit(&mut shell);
+    picture(&mut shell);
+    assert!(shell.sup.is_saving());
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+    assert_eq!(shell.losses.len(), 1, "asked once");
+    assert!(!shell.sup.is_saving());
+
+    // The save only waits for the edit. Pressed twice, it is still one.
+    let mut shell = start(true);
+    edit(&mut shell);
+    save(&mut shell);
+    picture(&mut shell);
+    save(&mut shell);
+    picture(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+
+    // Nothing was edited, and the question is still open.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    save(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+
+    // The user does not want the first file. The picture is written all the same.
+    let mut shell = start(false);
+    save(&mut shell);
+    edit(&mut shell);
+    picture(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Svg][..], 0));
+    assert!(!shell.sup.is_saving());
+
+    // The worker breaks with the question. That save is reported, by its format, and the
+    // picture is written by the worker that takes over.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    shell.break_worker();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Svg][..], 1));
+    assert_eq!(shell.sup.take_failed_saves(), [Drawio]);
+
+    // The document is closed: both are reported.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    let actions = shell.sup.close();
+    shell.perform(actions);
+    assert_eq!((shell.saved.len(), shell.lost), (0, 2));
+    assert_eq!(shell.sup.take_failed_saves(), [Drawio, Svg]);
+}
+
 /// The log joins the edits of a visit. A worker that is given the joined edit ends in the
 /// same state as the one that saw every letter, and Undo and Redo do the same there.
 #[test]

@@ -52,6 +52,10 @@ export async function checkSave(page: Page, row: Case, lang: "ar" | "en") {
       assert.ok((await page.locator("#shara2e7FlattenedBanner").innerText()).includes(chip!));
     }
     if (row.reason === "binaryDraft") assert.equal(await page.locator("#editorSurface:read-write").count(), 0);
+    // The shortcut says why there is no file.
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(why => document.querySelector("#toast.show")?.textContent?.trim() === why,
+      s[row.reason!] as string);
     return;
   }
   let prompt = "";

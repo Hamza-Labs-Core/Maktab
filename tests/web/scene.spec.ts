@@ -667,12 +667,18 @@ for (const engine of [chromium, firefox, webkit]) {
     const text = page.locator("#sceneText");
     const old = await item(0).innerText();
     // The label has no field in the editor's bars and panels, neither now nor while it is
-    // typed: only the look of an object is chosen there, and a file.
-    const look = ["shapeTextColor", "shapeFill", "shapeOutline", "shapeLineWidth"];
-    const noFieldForTheLabel = async () => assert.deepEqual(await page.locator("#rosoomEditor").evaluate((editor, look) =>
-      [...editor.querySelectorAll('input:not([type=file]), textarea, [contenteditable], [role="textbox"]')]
-        .filter(el => !look.includes(el.id)).map(el => el.outerHTML), look), []);
-    await noFieldForTheLabel();
+    // typed: only the look of an object is chosen there (its text size is a number), and a file.
+    // The fields for the look do not hold the label either.
+    const look = ["shapeTextColor", "shapeFill", "shapeOutline", "shapeLineWidth", "shapeSize"];
+    const noFieldForTheLabel = async (label: string) => {
+      assert.ok(label.trim());
+      assert.deepEqual(await page.locator("#rosoomEditor").evaluate((editor, { look, label }) =>
+        [...editor.querySelectorAll('input:not([type=file]), textarea, [contenteditable], [role="textbox"]')]
+          .filter(el => !look.includes(el.id)
+            || ((el as HTMLInputElement).value ?? el.textContent ?? "").includes(label))
+          .map(el => el.outerHTML), { look, label }), []);
+    };
+    await noFieldForTheLabel(old);
     await page.locator(box).waitFor();
 
     // A double-click puts the caret in the label, where the label is.
@@ -682,7 +688,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#sceneText:focus").waitFor();
     assert.equal(await text.inputValue(), old);
     await textIsOver(page, box);
-    await noFieldForTheLabel();
+    await noFieldForTheLabel(old);
     assert.ok((await text.getAttribute("aria-label"))?.trim());
 
     // The document follows every letter, before anything is confirmed.
@@ -691,6 +697,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await item(0).getByText("live").waitFor();
     await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
     assert.ok(await text.evaluate(el => el === document.activeElement), "typing goes on");
+    await noFieldForTheLabel("live");
     // Shift+Enter starts a line, Enter finishes and leaves the shape selected.
     await page.keyboard.press("Shift+Enter");
     await page.keyboard.type("two");
@@ -1278,6 +1285,99 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.doesNotMatch((await readDownload(file)).toString("utf8"), /&lt;hr/, "the edit is in the file");
     assert.equal(asked.length, 1, "asked once, before the file is written");
     assert.match(asked[0]!, /• Part of the formatting of the text you edited/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test(name + " a save followed by an edit and a picture gives both files, or says which one is missing, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    const files: string[] = [];
+    page.on("download", file => files.push(file.suggestedFilename().replace(/^.*\./, "")));
+    const come = async (n: number) => {
+      for (let i = 0; i < 200 && files.length < n; i++) await page.waitForTimeout(50);
+      assert.equal(files.length, n, files.join());
+    };
+    for (const lang of ["en", "ar"] as const) {
+      const s = JSON.parse(readFileSync(new URL("../../crates/maktab-web/locales/" + lang + ".json", import.meta.url), "utf8"));
+      await setLang(page, lang);
+      await page.locator("#fileInput").setInputFiles({
+        name: "one.drawio", mimeType: "application/vnd.jgraph.mxfile",
+        buffer: Buffer.from(`<mxfile><diagram name="One"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" value="One" vertex="1" parent="1"><mxGeometry x="40" y="40" width="200" height="100" as="geometry"/></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`),
+      });
+      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+      await page.locator(SCENE.list).first().click();
+      // Two edits. One stays when the other is undone, so the diagram is never the opened
+      // file, which would be written without the worker.
+      for (const letter of ["!", "?"]) {
+        const before = Number(await page.locator("#enginePanel").getAttribute("data-engine-rev"));
+        await openText(page);
+        await page.keyboard.type(letter);
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(
+          rev => Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-rev")) > rev, before);
+      }
+      const undo = page.locator("#rosoomUndo:enabled"), redo = page.locator("#rosoomRedo:enabled");
+      await undo.waitFor();
+
+      // The question about the save is on its way when the edit comes, then the picture.
+      files.length = 0;
+      let release = await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await undo.click();
+      await page.locator("#rosoomExportSvg").click();
+      assert.deepEqual(files, [], "both wait");
+      await release();
+      await come(2);
+      assert.deepEqual(files, ["drawio", "svg"], "in the order they were asked for");
+
+      // The save waits for an edit, and so does the picture.
+      files.length = 0;
+      await redo.waitFor();
+      release = await holdWorker(page);
+      await redo.click();
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#rosoomExportSvg").click();
+      assert.deepEqual(files, [], "both wait");
+      await release();
+      await come(2);
+      assert.deepEqual(files, ["drawio", "svg"]);
+
+      // The worker breaks with the question. The picture is still written, and with it the
+      // user is told which file is missing.
+      files.length = 0;
+      await undo.click();
+      await redo.waitFor();
+      await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#rosoomExportSvg").click();
+      await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+      await come(1);
+      assert.deepEqual(files, ["svg"]);
+      const parts = s.saveOtherFailed.split("{files}") as string[];
+      await page.waitForFunction(([before, after]) => {
+        const text = document.querySelector("#toast.show")?.textContent?.trim() ?? "";
+        return text.startsWith(before!) && text.endsWith(after!) && text.includes(".drawio");
+      }, parts);
+
+      // Closed before the save is written: the user is told that there is no file.
+      files.length = 0;
+      await page.locator('#enginePanel[data-engine-status="ready"]').waitFor();
+      await page.locator('#modeChip.dirty').waitFor({ state: "attached" });
+      release = await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#btnCloseDoc").click();
+      await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"] .btn-primary').click();
+      await page.locator("#btnOpenTop:focus").waitFor();
+      await page.waitForFunction(why => document.querySelector("#toast.show")?.textContent?.trim() === why,
+        s.saveClosed as string);
+      await release();
+      assert.deepEqual(files, []);
+    }
     assert.deepEqual(errors, []);
     await context.close();
   });

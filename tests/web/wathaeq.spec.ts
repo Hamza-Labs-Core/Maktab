@@ -10,6 +10,7 @@
 
 import { memoryProbe, workerMemory } from "./jadawel-kit.ts";
 import { checkSave } from "./save-matrix.ts";
+import { holdWorker } from "./scene-kit.ts";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { once } from "node:events";
@@ -1024,6 +1025,30 @@ for (const engine of [chromium, firefox, webkit]) {
     // With the 256 MiB for copies that the desktop has, the copies alone would take 250.
     assert.ok(memory < 256 * MIB, `the worker took ${memory} bytes`);
     assert.deepEqual(errors, []);
+  });
+
+  test(name + " Wathaeq: Ctrl+S right after a page is turned waits for it, and the file has it", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, external, errors } = await openApp(browser, origin, false);
+    await openPdf(page, "arabic-rotated.pdf", arabicRotatedPdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="12"]:not([data-pdf-tiles="0"])').waitFor();
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] summary').click();
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const release = await holdWorker(page);
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-rotate-cw').click();
+    await page.locator("#btnSaveTop:disabled").waitFor();
+    await page.keyboard.press("Control+s");
+    await page.waitForTimeout(300);
+    assert.equal(downloads, 0, "the page is not turned yet");
+    const [file] = await Promise.all([page.waitForEvent("download"), release()]);
+    const saved = readFileSync(await file.path());
+    assert.ok(saved.length > arabicRotatedPdf.length, "the turned page is in the file");
+    assert.match(saved.subarray(arabicRotatedPdf.length).toString("latin1"), /\/Rotate\s+180/);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
   });
 
   test(name + " Wathaeq worker-crash recovery replays slot order and restores active page by slot", async t => {
