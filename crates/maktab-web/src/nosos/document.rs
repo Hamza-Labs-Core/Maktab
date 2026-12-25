@@ -1106,15 +1106,16 @@ impl RichDocument {
     }
 
     /// Letters that waited one behind the other go in as one edit, as far as undo takes them
-    /// back together: a word with the spaces after it.
+    /// back together: a word with the spaces after it. A phone and some browsers compose each
+    /// letter by itself, which is typing too.
     fn spell(&mut self, what: Held) -> Held {
         let one = |text: &str| text.graphemes(true).count() == 1 && !text.contains(['\n', '\r']);
         let mut word = match what {
-            Held::Text(text) if self.window.is_some() && one(&text) => text,
+            Held::Text(text) | Held::Composed(text) if self.window.is_some() && one(&text) => text,
             what => return what,
         };
         let mut space = is_space(&word);
-        while let Some(Held::Text(next)) = self.held.front() {
+        while let Some(Held::Text(next) | Held::Composed(next)) = self.held.front() {
             let ends = space && !is_space(next);
             if !one(next) || ends || word.len() + next.len() > MAX_TYPED_RUN_BYTES {
                 break;
