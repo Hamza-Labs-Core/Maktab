@@ -1771,6 +1771,21 @@ fn the_guard_sees_split_quoted_lower_case_and_dynamic_writes() {
     assert!(write_guard::without_tests(&format!("{code}{tests}\nfn c() {{}}\n")).is_err());
     assert!(write_guard::without_tests(&format!("{code}{tests}{tests}")).is_err());
     assert!(write_guard::without_tests("#[cfg(test)]\nmod tests;\nfn c() {}\n").is_err());
+    let hidden = "\nfn c() {\n    write();\n}\n";
+    for module in [
+        "mod tests;\n",
+        "mod tests {}\n",
+        "mod tests { fn b() {} }\n",
+        "mod tests {\n    fn b() {}\n}\n",
+        "mod tests {\n    fn b() {}\n} // tests\n",
+    ] {
+        let file = format!("{code}#[cfg(test)]\n{module}{hidden}");
+        assert!(write_guard::without_tests(&file).is_err(), "{file}");
+    }
+    for module in ["mod tests;\n", "mod tests {}\n"] {
+        let file = format!("{code}#[cfg(test)]\n{module}");
+        assert_eq!(write_guard::without_tests(&file), Ok(code), "{file}");
+    }
     // A name passed on rather than called.
     let code = "fn caller() { let f = Store::acl_delete_entry; tx.map(f) }";
     assert!(write_guard::references(code, "acl_delete_entry"));

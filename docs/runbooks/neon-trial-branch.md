@@ -5,11 +5,11 @@ This tries `maktab-server` on a new branch of the existing Neon project, in a ne
 **Rules**
 
 - Confirm each `neon` command before it runs. Run one step at a time and stop when a result differs from the one described.
-- Every command names the project and the branch. **Neon's CLI takes an empty name as "not given": it then uses the default branch, which is `production`, and deletes without asking.** So every command here stops on an empty name (`${BRANCH:?}`), and every command that changes a branch first runs `trial`, which accepts the two trial names only and refuses the default branch. Do not shorten the commands.
+- Every command names the project and the branch. **Neon's CLI takes an empty name as "not given": it then uses the default branch, which is `production`, and deletes without asking.** So every command here stops on an empty name (`${BRANCH:?}`), and every command that creates, changes or deletes a branch, or something on it, first runs a check. `trial` accepts the two trial names only and refuses the default branch. Step 3 uses `trial_name`, which checks the name only, because the branch does not exist yet. Do not shorten the commands.
 - Use one Git Bash window for steps 1 to 9. Names and passwords live only in that window. In a new window, start again with step 1.
 - Replace what stands in `<angle brackets>`. Never type or paste a password or an address with a password: the commands fetch and make them without showing them, so none ends up in the shell history or in a command line.
 
-**You need** the Neon CLI 4.9 or later (`neon --version`), already signed in; Docker; `gh`; `openssl`; `curl`.
+**You need** the Neon CLI 9.23.0 or later (`neon --version`), already signed in; Docker; `gh`; `openssl`; `curl`.
 
 Commands follow the Neon documentation of 24 December 2026 and the source of CLI 9.23.0: [branches](https://neon.com/docs/cli/branches), [databases](https://neon.com/docs/cli/databases), [roles](https://neon.com/docs/cli/roles), [connection-string](https://neon.com/docs/cli/connection-string), [schema-only branches](https://neon.com/docs/guides/branching-schema-only). They have not been run against Neon yet.
 
@@ -40,13 +40,17 @@ PROJECT='<neon-project-id>'
 BRANCH='maktab-server-trial'
 DB='maktab_trial'
 
-# trial <branch>: shows the branch, and fails unless it is one of the two trial branches.
-trial() {
-  local shown
+# trial_name <branch>: fails unless this is one of the two trial names.
+trial_name() {
   case "${1:-}" in
     maktab-server-trial | maktab-server-trial-copy) ;;
     *) echo "STOP: '${1:-}' is not a trial branch"; return 1 ;;
   esac
+}
+# trial <branch>: shows the branch, and fails unless it is one of the two trial branches.
+trial() {
+  local shown
+  trial_name "${1:-}" || return 1
   shown="$(neon branches get "$1" --project-id "${PROJECT:?}" --output json)" || return 1
   grep -E '^  "(id|name|default|created_at)":' <<<"$shown"
   grep -q "^  \"name\": \"$1\"" <<<"$shown" && grep -q '^  "default": false' <<<"$shown" ||
@@ -67,10 +71,11 @@ Reads only. Expect `production` as the default branch and no `maktab-server-tria
 ## 3. Create the branch
 
 ```bash
+RESET_FOR=''
 EXPIRES="$(date -u -d '+3 days' +%Y-%m-%dT%H:%M:%SZ)"
-neon branches create --project-id "${PROJECT:?}" --name "${BRANCH:?}" --parent production \
+trial_name "${BRANCH:?}" && neon branches create --project-id "${PROJECT:?}" --name "${BRANCH:?}" --parent production \
   --schema-only --no-secrets --expires-at "${EXPIRES:?}"
-trial "$BRANCH"
+trial "${BRANCH:?}"
 ```
 
 Creates a new branch with its own compute, which Neon deletes after 3 days. `--schema-only` copies table definitions and roles from `production`, but no rows. Neon reads `production` for this and does not change it. A new branch in the same project always starts from an existing one; step 4 adds the empty database. The last command reads only: expect the new branch with `"default": false`.
@@ -84,20 +89,22 @@ Undo: `trial "${BRANCH:?}" && neon branches delete "${BRANCH:?}" --project-id "$
 ## 4. Give the owner a new password and create the empty database
 
 ```bash
+RESET_FOR='' OWNER_PASSWORD='' DB_HOST=''
 trial "${BRANCH:?}" && neon roles list --project-id "${PROJECT:?}" --branch "${BRANCH:?}"
 OWNER='<owner-role-from-the-list>'
 ```
 
-Reads only. The owner is usually `neondb_owner`.
+Reads only, and forgets an earlier password reset. The owner is usually `neondb_owner`.
 
 **Until the next command has run, treat the owner's password on this branch as the password of `production`.** A new branch [has the same roles and passwords as its parent](https://neon.com/docs/manage/branches) unless the parent is a protected branch. Neon does not say it separately for schema-only branches.
 
 ```bash
+RESET_FOR='' OWNER_PASSWORD='' DB_HOST=''
 trial "${BRANCH:?}" && neon roles reset-password "${OWNER:?}" --project-id "${PROJECT:?}" --branch "${BRANCH:?}" >/dev/null &&
-  echo "new password set on ${BRANCH:?}"
+  RESET_FOR="$PROJECT/$BRANCH/$OWNER" && echo "new password set on $BRANCH"
 ```
 
-Neon makes a new password for this role on this branch only: "[Resets are branch-scoped](https://neon.com/docs/manage/roles)". The password on `production` stays as it is. The command would print the new password, so its output is thrown away. If it does not end with `new password set`, stop: do not continue with the old password.
+Neon makes a new password for this role on this branch only: "[Resets are branch-scoped](https://neon.com/docs/manage/roles)". The password on `production` stays as it is. The command would print the new password, so its output is thrown away. It must end with `new password set`. If it does not, stop. Step 5 then refuses to fetch the password: it needs a reset that succeeded in this window, for the same project, branch and owner.
 
 Other roles that can log in keep the passwords they have on `production`. This trial does not use them.
 
@@ -112,9 +119,13 @@ Undo: `trial "${BRANCH:?}" && neon databases delete "${DB:?}" --project-id "${PR
 ## 5. Build the addresses, without showing them
 
 ```bash
-# owner_of <branch>: fetches the owner's address of that branch into this window.
+# owner_of <branch>: fetches the owner's address of that branch into this window, but only
+# after step 4 set a new password on the trial branch. The copy in step 9 takes that one over.
 owner_of() {
   local url
+  OWNER_PASSWORD='' DB_HOST=''
+  [ "${RESET_FOR:-}" = "${PROJECT:?}/${BRANCH:?}/${OWNER:?}" ] ||
+    { echo "STOP: no new owner password was set in this window. Do step 4 again."; return 1; }
   trial "${1:-}" || return 1
   url="$(neon connection-string "$1" --project-id "${PROJECT:?}" --database-name "${DB:?}" --role-name "${OWNER:?}")" || return 1
   url="${url#*://}"
@@ -124,7 +135,7 @@ owner_of() {
 }
 owner_of "${BRANCH:?}"
 
-login() { printf 'postgresql://%s:%s@%s/%s?sslmode=verify-full' "$1" "$(openssl rand -hex 32)" "${DB_HOST/./-pooler.}" "${DB:?}"; }
+login() { : "${DB_HOST:?}"; printf 'postgresql://%s:%s@%s/%s?sslmode=verify-full' "$1" "$(openssl rand -hex 32)" "${DB_HOST/./-pooler.}" "${DB:?}"; }
 APP_URL="$(login maktab_login_app)"
 DRIVE_APP_URL="$(login maktab_login_drive_app)"
 DRIVE_LOCATOR_URL="$(login maktab_login_drive_locator)"
@@ -229,7 +240,7 @@ First take the expiry date off the trial branch: Neon allows [no child of a bran
 
 ```bash
 trial "${BRANCH:?}" && neon branches set-expiration "${BRANCH:?}" --project-id "${PROJECT:?}"
-neon branches create --project-id "${PROJECT:?}" --name "${BRANCH:?}-copy" --parent "${BRANCH:?}" --no-secrets \
+trial "${BRANCH:?}" && neon branches create --project-id "${PROJECT:?}" --name "${BRANCH:?}-copy" --parent "${BRANCH:?}" --no-secrets \
   --expires-at "$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)"
 ```
 

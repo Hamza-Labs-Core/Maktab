@@ -385,9 +385,19 @@ pub fn without_tests(text: &str) -> Result<&str, &'static str> {
     let Some((code, tests)) = text.split_once("#[cfg(test)]\nmod ") else {
         return Ok(text);
     };
-    match tests.split_once("\n}\n") {
-        Some((_, after)) if after.trim().is_empty() => Ok(code),
-        _ => Err("the test module must be the last thing in the file, or the guards miss code"),
+    let (first, rest) = tests.split_once('\n').unwrap_or((tests, ""));
+    let name = first.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let after = match &first[name.len()..] {
+        // The whole module is on this line.
+        ";" | " {}" => Some(rest),
+        // It ends at the first `}` that starts a line.
+        " {" => tests.split_once("\n}").map(|(_, after)| after),
+        _ => None,
+    };
+    if after.is_some_and(|after| after.trim().is_empty()) {
+        Ok(code)
+    } else {
+        Err("the test module must be the last thing in the file, or the guards miss code")
     }
 }
 
