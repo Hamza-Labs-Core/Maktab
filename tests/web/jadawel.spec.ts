@@ -666,10 +666,24 @@ for (const engine of [chromium, firefox, webkit]) {
       await settled(page);
       assert.equal(await page.locator("#grid-cell-r1-c0").innerText(), "7");
       if (inFrame !== null) {
-        const english = await pixels(page);
+        // The picture can come a little after the cells. It is there once it stays the same.
+        const still = async () => {
+          let [before, now] = ["", await pixels(page)];
+          for (let tries = 0; tries < 50 && now !== before; tries += 1) {
+            await page.waitForTimeout(100);
+            [before, now] = [now, await pixels(page)];
+          }
+          return now;
+        };
+        const english = await still();
         await setLang(page, "ar");
         await settled(page);
-        assert.equal((await pixels(page)) !== english, inFrame, `${what}: the text in the frame`);
+        let arabic = await still();
+        for (let tries = 0; tries < 50 && inFrame && arabic === english; tries += 1) {
+          await page.waitForTimeout(100);
+          arabic = await still();
+        }
+        assert.equal(arabic !== english, inFrame, `${what}: the text in the frame`);
       }
       assert.deepEqual(errors, []);
       await context.close();
