@@ -391,6 +391,9 @@ pub(crate) fn format_shape(
     if !change.is_valid() {
         return Err(WebErrorCode::Limit);
     }
+    if matches!(change, LookChange::LineWidth(_) | LookChange::Dashed(_)) {
+        return Err(WebErrorCode::Unsupported);
+    }
     let el = session
         .slide(idx)
         .and_then(|slide| slide.element(id))
