@@ -32,7 +32,7 @@ import {
   textStaysInSight, theCaretStaysInAList, thePictureKeepsItsSize, theKeysUndoAndRedo, pressStep, watchStepKeys, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 import {
-  aDragGivenUpLeavesNothing, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
+  aDragGivenUpLeavesNothing, isAt, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
   otherPixels, revision, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio, aNewConnectorIsClearOnADarkPage,
 } from "./drag-kit.ts";
 import {
@@ -181,6 +181,15 @@ async function setLang(page: Page, lang: string) {
 async function closeDoc(page: Page) {
   await page.locator("#btnCloseDoc").click();
   await page.locator("#btnOpenTop:focus").waitFor();
+}
+
+/** Close a file with changes that are not saved: the page asks first. */
+async function discardDoc(page: Page) {
+  const asks = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
+  await page.locator("#btnCloseDoc").click();
+  await asks.locator(".btn-primary").click();
+  await page.locator("#btnOpenTop:focus").waitFor();
+  assert.equal(await asks.count(), 0);
 }
 
 async function readDownload(download: Download): Promise<Buffer> {
@@ -906,6 +915,7 @@ for (const engine of [chromium, firefox, webkit]) {
     const rev = await revision(page);
     await finger(page, [x, y], 40);
     await page.locator(`#rosoomLine[data-line-rev="${rev + 1}"] [data-line-part="start"][data-look="free"]`).waitFor();
+    await isAt(page, rev + 1);
     // It is where the finger let go, at the nearest place of the grid, in one step.
     const put = (await page.locator(start).boundingBox())!;
     const off = [put.x + put.width / 2 - x - 40, put.y + put.height / 2 - y - 40];
@@ -1598,11 +1608,12 @@ for (const engine of [chromium, firefox, webkit]) {
 
   test(name + " a new connector is clear on a dark page while it is drawn and after it", async t => {
     const { page, load, errors } = await openPorts(t);
+    await closeDoc(page);
     for (const [lang, file] of [["en", "Contract_approval"], ["ar", "اعتماد_العقود"]] as const) {
       await setLang(page, lang);
-      await closeDoc(page);
       await load(readFileSync(new URL(`./fixtures/desktop/${file}-dark.drawio`, import.meta.url)), 9);
       await aNewConnectorIsClearOnADarkPage(page, "#1C1F24");
+      await discardDoc(page);
     }
     assert.deepEqual(errors, []);
   });

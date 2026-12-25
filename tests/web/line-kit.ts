@@ -34,9 +34,15 @@ export async function chooseLine(page: Page, index: number) {
   await linesAre(page, await revision(page));
 }
 
-/** The handles are where the document of revision `rev` has them. */
-const linesAre = (page: Page, rev: number) =>
-  page.locator(`#rosoomLine[data-line-rev="${rev}"]`).waitFor({ state: "attached" });
+/**
+ * The handles are where the document of revision `rev` has them, and the list and the buttons
+ * are those of that revision too. Each comes with an answer of its own, and with several edits
+ * on their way the handles are a whole picture ahead of the list.
+ */
+async function linesAre(page: Page, rev: number) {
+  await page.locator(`#rosoomLine[data-line-rev="${rev}"]`).waitFor({ state: "attached" });
+  await isAt(page, rev);
+}
 
 type Mark = { part: string; look: string; x: number; y: number; name: string };
 
@@ -164,13 +170,12 @@ export async function theKeysDoTheSame(page: Page, words: Record<string, string>
   const go = await holdWorker(page);
   for (let i = 0; i < 4; i += 1) await page.keyboard.press("ArrowDown");
   await go();
-  await page.waitForFunction(([sel, y]) =>
-    Math.abs(Number(document.querySelector(sel as string)?.getAttribute("data-y")) - (y as number)) < 0.05
-      && document.querySelector("#rosoomLine")!.hasAttribute("data-line-rev"), [handle("bend-0"), all[2]!.y + 40] as const);
+  const now = rev + 4;
+  await linesAre(page, now);
+  const down = (await marks(page)).find(({ part }) => part === "bend-0")!.y - all[2]!.y;
+  assert.ok(Math.abs(down - 40) < 0.05, `four steps of the grid, not ${down}`);
   await focused(page, "bend-0");
   // A middle becomes a bend, and the focus is on the bend.
-  const now = await revision(page);
-  assert.ok(now > rev);
   await page.keyboard.press("PageDown");
   await focused(page, "leg-1");
   await page.keyboard.press("Shift+ArrowDown");
