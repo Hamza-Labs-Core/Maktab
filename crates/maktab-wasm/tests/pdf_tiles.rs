@@ -243,7 +243,7 @@ fn copies_of_pages_with_too_large_pictures_stay_within_64_mib() {
             .to_owned(),
         inherit_media_box: false,
     };
-    let pages: Vec<PageSpec> = (0..PAGES).map(|_| page()).collect();
+    let pages: Vec<PageSpec<'_>> = (0..PAGES).map(|_| page()).collect();
     let pdf = build_flate_pdf(
         &pages,
         "",
