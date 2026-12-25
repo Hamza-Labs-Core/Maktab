@@ -540,6 +540,16 @@ fn open_bytes(h: &mut RosoomHarness, xml: &[u8]) -> Reply {
     h.send(request, Some(xml)).0
 }
 
+/// Open a file that has to be editable. A worker has one file at a time, so the one before
+/// it is closed.
+fn open_to_edit(h: &mut RosoomHarness, xml: &str) {
+    h.send(Request::Close, None);
+    match open_bytes(h, xml.as_bytes()) {
+        Reply::Opened(meta) => assert!(meta.editable, "it is view only: {xml}"),
+        other => panic!("it did not open: {other:?}: {xml}"),
+    }
+}
+
 fn render_page(h: &mut RosoomHarness, page: u32) -> Reply {
     h.send(
         Request::Scene(SceneRequest::RenderPage {
@@ -730,10 +740,7 @@ fn a_diagram_the_engine_cannot_edit_opens_for_viewing_and_says_why() {
             other => panic!("expected the original bytes, got {other:?}"),
         }
         // The next diagram does not keep the reason.
-        assert!(matches!(
-            open_bytes(&mut h, model(&good).as_bytes()),
-            Reply::Opened(meta) if meta.editable
-        ));
+        open_to_edit(&mut h, &model(&good));
         assert_eq!(h.inspect().view_only, ["", ""]);
     }
 }
@@ -759,11 +766,7 @@ fn a_group_takes_a_label_only_where_draw_io_shows_one() {
     );
     let bare = group("bare", "Bare", "transparentBounds=1;", "");
     let mut h = RosoomHarness::ready();
-    let xml = model(&(team + &plain));
-    assert!(matches!(
-        open_bytes(&mut h, xml.as_bytes()),
-        Reply::Opened(meta) if meta.editable
-    ));
+    open_to_edit(&mut h, &model(&(team + &plain)));
     let page = h.inspect().pages.remove(0);
     assert!(!page.hides_a_label, "every label is shown");
     let id = |mute: bool, label: &str| {
@@ -810,10 +813,7 @@ fn a_group_takes_a_label_only_where_draw_io_shows_one() {
     }
 
     // A label that is not shown is told about.
-    assert!(matches!(
-        open_bytes(&mut h, model(&bare).as_bytes()),
-        Reply::Opened(meta) if meta.editable
-    ));
+    open_to_edit(&mut h, &model(&bare));
     assert!(h.inspect().pages[0].hides_a_label);
 }
 
