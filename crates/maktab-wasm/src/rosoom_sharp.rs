@@ -298,7 +298,7 @@ mod tests {
         let far = [[0, 0, 128, 64], [64, 64, 128, 64], [6000, 2000, 64, 64]];
         assert_eq!(boxes(&far), [[0, 0, 192, 128], [6000, 2000, 64, 64]]);
         // Two long bars that meet in a corner: between them is more than they have.
-        let corner = [[0, 0, 4000, 64], [0, 64, 64, 2000]];
+        let corner = [[0, 0, 2000, 64], [0, 64, 64, 1500]];
         assert_eq!(boxes(&corner).len(), 2);
         // Not more pixels at once than a frame may have.
         let large = [[0, 0, 2048, 1024], [0, 1024, 2048, 1024]];
