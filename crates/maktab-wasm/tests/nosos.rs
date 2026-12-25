@@ -3761,3 +3761,60 @@ fn a_paragraph_without_lines_is_not_taken_for_one_that_is_gone() {
         }
     }
 }
+
+/// Tab goes on from a paragraph without lines as from any other: only from the last cell does
+/// it stay in the cell, which adds a row.
+#[test]
+fn tab_leaves_a_cell_from_a_paragraph_without_lines() {
+    let mixed = "\u{628} a ".repeat(100_000 / 5);
+    let cell = |row, col| CellAt { block: 1, row, col };
+    let body = [paragraph("River", false), table()].concat();
+    let mut page = Page::new(&body);
+    let put = |page: &mut Page, at, text: &str| {
+        let edit = Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (0, 0),
+            change: SpanChange::Replace(text.to_owned()),
+        });
+        page.apply(Command::Within(at, Box::new(edit))).unwrap();
+    };
+    let tab = |page: &mut Page, from, motion| {
+        let here = Selection {
+            anchor: at(0, 0),
+            focus: at(0, 0),
+        };
+        let shown = ask(
+            &mut page.adapter,
+            &page.fonts,
+            Some(from),
+            CaretAsk::Show(here),
+        );
+        assert_eq!(shown.err(), Some(WebErrorCode::Limit));
+        let what = CaretAsk::Move {
+            selection: here,
+            motion,
+            extend: false,
+            trail: Trail::default(),
+            page: 500,
+        };
+        let view = ask(&mut page.adapter, &page.fonts, Some(from), what);
+        view.map(|view| (view.cell.unwrap(), view.caret.point.block))
+    };
+    let next = Motion::NextCell;
+    let back = Motion::PreviousCell;
+    // Another paragraph follows in the same cell.
+    let both = format!("{mixed}\nAfter ");
+    put(&mut page, cell(0, 0), &both);
+    assert_eq!(tab(&mut page, cell(0, 0), next), Ok((cell(0, 1), 0)));
+    assert_eq!(tab(&mut page, cell(0, 0), back), Ok((cell(0, 0), 1)));
+    put(&mut page, cell(1, 1), &both);
+    assert_eq!(tab(&mut page, cell(1, 1), next), Ok((cell(1, 1), 1)));
+    assert_eq!(tab(&mut page, cell(1, 1), back), Ok((cell(1, 0), 0)));
+    page.apply(Command::Doc(DocEdit::AddRow { block: 1 }))
+        .unwrap();
+    assert_eq!(tab(&mut page, cell(1, 1), next), Ok((cell(2, 0), 0)));
+    // The last cell has nothing else: the caret does not leave the table.
+    put(&mut page, cell(2, 1), &mixed);
+    assert!(tab(&mut page, cell(2, 1), next).is_err());
+    assert_eq!(tab(&mut page, cell(2, 1), back), Ok((cell(2, 0), 0)));
+}

@@ -2585,6 +2585,84 @@ fn what_is_typed_in_a_paragraph_that_is_too_long_goes_nowhere_else() {
     assert_eq!(doc.surface().unwrap().text, "middle");
 }
 
+/// With nothing to do again the caret is where it was. In a paragraph that cannot be shown it
+/// stays there, and what is typed goes on being kept, not into the paragraph shown before.
+#[test]
+fn a_refused_undo_or_redo_leaves_the_caret_in_its_paragraph() {
+    let cell = CellAt {
+        block: 4,
+        row: 1,
+        col: 0,
+    };
+    for cell in [None, Some(cell)] {
+        for (key, edit) in [(Key::Redo, DocEdit::Redo), (Key::Undo, DocEdit::Undo)] {
+            let lost = [Command::Doc(edit)];
+            let mut doc = placed(3, 1, 0, "");
+            doc.press(Point { x: 1, y: 1 }, Unit::Letter, Reach::New, (0, 0));
+            let mut at = view(caret(1, 0, ""));
+            at.cell = cell;
+            doc.viewed(doc.asked(), at);
+            doc.text("short\nlong", (0, 0));
+            doc.text("x", (0, 0));
+            doc.advanced(true);
+            locate_failed(&mut doc, WebErrorCode::Limit);
+            assert_eq!(doc.draft(), Some("x"));
+            let wanted = doc.wanted();
+            assert_eq!(wanted.unwrap().block, 2);
+
+            // Refused by the engine, and by the page before it gets there.
+            for by_page in [false, true] {
+                assert_eq!(edits(&doc.key(key, (0, 0))), lost);
+                // Typed before the answer.
+                assert!(doc.text("y", (0, 0)).intents.is_empty());
+                let step = if by_page {
+                    doc.refused(&lost, WebErrorCode::Conflict)
+                } else {
+                    doc.rejected(WebErrorCode::Conflict, &lost)
+                };
+                assert!(step.intents.is_empty(), "no other place is looked for");
+                assert_eq!(step.notice, None);
+                assert!(doc.text("z", (0, 0)).intents.is_empty());
+                assert_eq!((doc.wanted(), doc.cell()), (wanted, cell));
+                assert!(doc.surface().is_none() && !doc.is_busy() && doc.is_loose());
+            }
+            assert_eq!(doc.draft(), Some("xyzyz"));
+
+            // Any other edit that is refused does not send the caret back either.
+            let step = doc.rejected(WebErrorCode::Limit, &[text(2, 0, 0, "q")]);
+            let place = |at: TextPoint| (at.block, at.byte);
+            assert_eq!(
+                locates(&step).into_iter().map(place).collect::<Vec<_>>(),
+                [place(wanted.unwrap())]
+            );
+        }
+    }
+
+    // In text that is shown, right behind letters or a paste the engine has not shown yet.
+    let redo = [Command::Doc(DocEdit::Redo)];
+    let ready = || {
+        let mut doc = placed(3, 1, 0, "");
+        assert_eq!(edits(&doc.text("pasted", (0, 0))).len(), 1);
+        assert_eq!(edits(&doc.key(Key::Redo, (6, 6))), redo);
+        doc.text("!", (6, 6));
+        doc
+    };
+    let mut doc = ready();
+    doc.advanced(false);
+    let step = doc.rejected(WebErrorCode::Conflict, &redo);
+    assert_eq!(locates(&step), [typed_at(1, 6)]);
+    let step = located(&mut doc, caret(1, 6, "pasted"));
+    assert_eq!(edits(&step), [text(1, 6, 6, "!")]);
+    // The paste is still on its way when the page refuses the redo.
+    let mut doc = ready();
+    let step = doc.refused(&redo, WebErrorCode::Limit);
+    assert!(step.intents.is_empty());
+    let step = doc.advanced(true);
+    assert_eq!(locates(&step), [typed_at(1, 6)]);
+    let step = located(&mut doc, caret(1, 6, "pasted"));
+    assert_eq!(edits(&step), [text(1, 6, 6, "!")]);
+}
+
 /// When the page itself cannot hand over the later parts of a long text, the caret goes to
 /// the end of the part that went.
 #[test]

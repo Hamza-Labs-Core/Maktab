@@ -997,23 +997,9 @@ impl Drawn<'_> {
             Motion::Start => finish(self.edge(self.end_row(false)?, false), still),
             Motion::End => finish(self.edge(self.end_row(true)?, true), still),
             Motion::NextCell | Motion::PreviousCell => {
-                let (row, col, _) = focus.cell?;
-                let rows = self.rows_of(focus.block);
-                let cells = rows.filter_map(|(src, at)| {
-                    let cell = src.cell?;
-                    let start = self.line(&src).line.range.start;
-                    Some(((cell.0, cell.1), (cell.2, start), at))
-                });
-                let next = if motion == Motion::NextCell {
-                    cells
-                        .filter(|(cell, ..)| *cell > (row, col))
-                        .min_by_key(|(cell, place, _)| (*cell, *place))
-                } else {
-                    let before = cells.filter(|(cell, ..)| *cell < (row, col));
-                    before.min_by_key(|(cell, place, _)| (std::cmp::Reverse(*cell), *place))
-                };
-                match next {
-                    Some((_, _, at)) => {
+                focus.cell?;
+                match self.cell_beside(&focus, motion == Motion::NextCell) {
+                    Some(at) => {
                         let focus = self.place(self.edge(at, false))?;
                         Some(Chosen::at(focus))
                     }
@@ -1027,8 +1013,28 @@ impl Drawn<'_> {
         }
     }
 
+    /// The first row of the next cell with text that is drawn, or of the one before.
+    fn cell_beside(&self, from: &Place, next: bool) -> Option<Row> {
+        let (row, col, _) = from.cell?;
+        let cells = self.rows_of(from.block).filter_map(|(src, at)| {
+            let cell = src.cell?;
+            let start = self.line(&src).line.range.start;
+            Some(((cell.0, cell.1), (cell.2, start), at))
+        });
+        let beside = if next {
+            cells
+                .filter(|(cell, ..)| *cell > (row, col))
+                .min_by_key(|(cell, place, _)| (*cell, *place))
+        } else {
+            let before = cells.filter(|(cell, ..)| *cell < (row, col));
+            before.min_by_key(|(cell, place, _)| (std::cmp::Reverse(*cell), *place))
+        };
+        beside.map(|(_, _, at)| at)
+    }
+
     /// From a paragraph that could not be laid out: to the start of the text after it, or
-    /// the end of the text before it.
+    /// the end of the text before it. Tab goes to the next cell, as from any other text. From
+    /// the last one it finds only other text of the same cell, which tells that it is the last.
     fn leave(&self, from: &Place, motion: Motion) -> Option<Chosen> {
         let paragraph = paragraph_at(self.doc, from.block, from.cell)?;
         let rtl = paragraph_rtl(paragraph, &paragraph_text(paragraph));
@@ -1048,7 +1054,13 @@ impl Drawn<'_> {
             | Motion::Start
             | Motion::PreviousCell => false,
         };
+        let tab = matches!(motion, Motion::NextCell | Motion::PreviousCell);
+        let next = tab.then(|| self.cell_beside(from, on)).flatten();
+        if let Some(row) = next {
+            return Some(Chosen::at(self.place(self.edge(row, false))?));
+        }
         let here = (from.block, from.cell);
+        let own = Within::of(from);
         let beside = |on: bool| {
             let pages = 0..self.layout.pages().len();
             let rows = pages.flat_map(|page| {
@@ -1056,7 +1068,7 @@ impl Drawn<'_> {
                 lines.map(move |(line, src)| (src, (page, line)))
             });
             let rows = rows
-                .filter(|(src, _)| self.within.takes(src))
+                .filter(|(src, _)| self.within.takes(src) && (!tab || own.takes(src)))
                 .map(|(src, row)| {
                     let start = self.line(src).line.range.start;
                     ((src.block, in_cell(src)), start, row)

@@ -399,6 +399,12 @@ fn bare(command: &Command) -> &Command {
     }
 }
 
+/// Whether these edits only take something back, or do it again.
+fn only_history(commands: &[Command]) -> bool {
+    let history = |command| matches!(bare(command), Command::Doc(DocEdit::Undo | DocEdit::Redo));
+    !commands.is_empty() && commands.iter().all(history)
+}
+
 /// Whether the first of these edits goes on with a long text whose start is in already.
 fn goes_on(commands: &[Command]) -> bool {
     commands.first().is_some_and(|command| {
@@ -1454,6 +1460,8 @@ impl RichDocument {
             self.rects.clear();
             self.epoch = self.epoch.wrapping_add(1);
             self.barred = true;
+            // The caret is here now. An edit refused later does not send it back.
+            self.stable = self.wanted;
             self.keep_waiting();
             return self.replay(Step {
                 notice: Some(Notice::TooLong),
@@ -2327,10 +2335,17 @@ impl RichDocument {
         self.held
             .retain(|what| *what != Held::Move(Motion::NextCell, false));
         let over = std::mem::take(&mut self.over) && code == WebErrorCode::Unsupported;
+        // With nothing to take back or do again, the text and the caret are where they were:
+        // behind what was typed before, also when the engine has not shown that yet.
+        let history = only_history(lost);
+        if !history {
+            self.wanted = self.stable.or(self.wanted);
+        }
+        // In a paragraph that cannot be shown there is nothing to ask for.
+        let stays = history && self.barred;
         self.settling = self.window.is_some();
-        self.wanted = self.stable.or(self.wanted);
-        Step {
-            intents: self.locate(),
+        let step = Step {
+            intents: if stays { Vec::new() } else { self.locate() },
             render: true,
             // Nothing left to undo or redo is not worth a message.
             notice: match code {
@@ -2340,6 +2355,11 @@ impl RichDocument {
                 _ => Some(Notice::Rejected),
             },
             ..Step::default()
+        };
+        if stays {
+            self.replay(step)
+        } else {
+            step
         }
     }
 
@@ -2388,8 +2408,10 @@ impl RichDocument {
     pub fn refused(&mut self, lost: &[Command], code: WebErrorCode) -> Step {
         let left = self.unacked.saturating_sub(lost.len() as u32);
         let more = self.untaken(lost);
+        let history = only_history(lost);
         if left == 0 {
-            let step = self.rejected(code, &[]);
+            // What was typed in them is kept already.
+            let step = self.rejected(code, if history { lost } else { &[] });
             return Step {
                 notice: if more {
                     Some(Notice::Untaken)
@@ -2399,7 +2421,8 @@ impl RichDocument {
                 ..step
             };
         }
-        for _ in lost {
+        // Undo and redo have no place of their own among those.
+        for _ in lost.iter().filter(|_| !history) {
             self.typing.pop_back();
         }
         let wanted = self.typing.back().copied();
@@ -2409,7 +2432,9 @@ impl RichDocument {
         self.typing = typing;
         self.unacked = left;
         self.settling = true;
-        self.wanted = wanted.or(self.stable).or(self.wanted);
+        if !history {
+            self.wanted = wanted.or(self.stable).or(self.wanted);
+        }
         Step {
             render: true,
             notice: Some(if more {

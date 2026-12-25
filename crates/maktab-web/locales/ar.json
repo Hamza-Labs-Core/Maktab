@@ -157,6 +157,7 @@
   "pdfDeletePage": "حذف الصفحة",
   "pdfUndo": "تراجع",
   "pdfRedo": "إعادة",
+  "pdfPageUnreadable": "تعذّر عرض هذه الصفحة هنا. ملفك لم يتغيّر.",
   "pdfPartialBadge": "عرض جزئي",
   "pdfSignatureUnverified": "تعذّر التحقق من التوقيع · للقراءة فقط",
   "pdfSignatureNote": "وجود توقيع في الملف لا يكفي لإثبات صحته ولا لإثبات أنه لم يُعدَّل.",
