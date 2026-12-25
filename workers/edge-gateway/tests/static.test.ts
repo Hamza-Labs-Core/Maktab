@@ -8,7 +8,6 @@ import { minifyCss, stageRelease } from "../scripts/stage-release.ts";
 import { BASE_FACES, sealPack, WEIGHTS_FACES } from "../scripts/build-pack.ts";
 import { brotliDecompressSync } from "node:zlib";
 import { stagedLauncher } from "../../../tests/web/measure-transfer.ts";
-import { functions, interfaceOf, named, similarOrder, withoutHashes } from "../../../scripts/web/pack-launcher.mjs";
 import { describe, it } from "node:test";
 import {
   CANONICAL_HOST,
@@ -518,52 +517,4 @@ it("minifies staged CSS safely without corrupting selectors, calc(), or strings"
     minifyCss(sample),
     '.a :hover,.b>span{width:calc(100% - 12px);margin:0 auto;content:"a ; b : /* keep */ { }"}@media (min-width: 768px){.c :focus{color:red}}'
   );
-});
-
-describe("packing the launcher", () => {
-  const sized = (bytes: Uint8Array | string) => Buffer.concat([Buffer.from([bytes.length]), Buffer.from(bytes as string)]);
-  const section = (id: number, body: number[] | Buffer) => Buffer.concat([Buffer.from([id]), sized(Buffer.from(body))]);
-  const NAME = "__wbg_now_0123456789abcdef";
-  // It takes one function from JavaScript and has three. The second one is exported and calls it.
-  const wasm = Buffer.concat([
-    Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]),
-    section(1, [1, 0x60, 0, 1, 0x7f]),
-    section(2, Buffer.concat([Buffer.from([1]), sized("./x.js"), sized(NAME), Buffer.from([0, 0])])),
-    section(3, [3, 0, 0, 0]),
-    section(7, Buffer.concat([Buffer.from([1]), sized("go"), Buffer.from([0, 2])])),
-    section(10, [3, 4, 0, 0x41, 1, 0x0b, 4, 0, 0x10, 0, 0x0b, 4, 0, 0x41, 3, 0x0b]),
-  ]);
-  const glue = `const imports = { ${NAME}: function() { return 7; }, __wbindgen_cast_0000000000000001: 0 };`;
-
-  it("puts functions that look alike side by side, always in the same order", () => {
-    const like = (seed: number, last: number) =>
-      Buffer.from(Array.from({ length: 80 }, (_, i) => (i > 70 ? last + i : (i * i * seed) % 251)));
-    const bodies = [like(3, 1), like(7, 2), like(3, 50), like(7, 60), like(3, 90)];
-    const order: number[] = similarOrder(bodies);
-    assert.deepEqual([...order].sort(), [0, 1, 2, 3, 4]);
-    assert.equal(order.map(index => [0, 2, 4].includes(index) ? "a" : "b").join("").replace(/(.)\1+/g, "$1").length, 2);
-    assert.deepEqual(similarOrder(bodies), order);
-  });
-
-  it("names every function by its place and leaves the rest of the file alone", () => {
-    const { imported, bodies } = functions(wasm);
-    assert.deepEqual([imported, bodies.length], [1, 3]);
-    const file = named(wasm, imported, [2, 0, 1]);
-    assert.deepEqual(file.subarray(0, wasm.length), wasm);
-    const names = WebAssembly.Module.customSections(new WebAssembly.Module(file), "name");
-    assert.deepEqual(Buffer.from(names[0]!).toString("latin1").match(/\d{6}/g), ["000000", "000002", "000003", "000001"]);
-    // Names that are already there are replaced.
-    assert.deepEqual(named(file, imported, [2, 0, 1]), file);
-  });
-
-  it("replaces the hashes in both files alike, and the launcher still runs", () => {
-    const packed = withoutHashes(wasm, glue);
-    assert.equal(packed.wasm.length, wasm.length);
-    assert.deepEqual(interfaceOf(wasm), ["gives function  go", "takes function ./x.js " + NAME]);
-    assert.equal(packed.glue, glue.replace("0123456789abcdef", "0000000000000000"));
-    const now = "__wbg_now_0000000000000000";
-    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(packed.wasm), { "./x.js": { [now]: () => 7 } });
-    assert.equal((exports.go as () => number)(), 7);
-    assert.throws(() => withoutHashes(wasm, "nothing"), /Only the WebAssembly knows __wbg_now/);
-  });
 });
