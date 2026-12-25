@@ -3351,13 +3351,14 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
 impl SceneSurface {
     /// Keys, clicks and typing in the text on the page.
     fn listen(self, bag: &mut Listeners, frame: &Element, area: &Element) {
-        let field = frame.clone();
         on_typing(
             bag,
             area,
             move |change| {
                 if self.holds_selected() {
-                    set_flag(&field, "data-typed", true);
+                    if let Some(field) = open_text_field() {
+                        set_flag(&field, "data-typed", true);
+                    }
                     self.rosoom
                         .update_untracked(|st| st.sent_edits().forget_steps());
                     self.deck
@@ -3465,12 +3466,19 @@ fn text_key(target: SceneTarget) -> String {
     format!("{page}.{item}")
 }
 
+/// The field on the page while the caret is in a text.
+fn open_text_field() -> Option<Element> {
+    doc()?
+        .query_selector(".scene-text:not([hidden])")
+        .ok()
+        .flatten()
+}
+
 /// The page is drawn as the text in the field needs it: without it while it is open, and
 /// with it once it was left.
 pub fn text_is_drawn() {
     drop_left_text("");
-    let field = doc().and_then(|d| d.query_selector(".scene-text:not([hidden])").ok().flatten());
-    if let Some(field) = field {
+    if let Some(field) = open_text_field() {
         set_flag(&field, "data-bare", true);
     }
 }
