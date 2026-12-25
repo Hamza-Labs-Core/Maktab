@@ -48,6 +48,18 @@ export async function dragBy(
   for (const key of keys) await page.keyboard.up(key);
 }
 
+/** Wait until the presenter sees the next slide in the size made for that box, and not only
+ * the small picture of the list of slides. */
+export async function nextSlideIsShown(page: Page) {
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#presenterNextCanvas");
+    if (!canvas?.dataset.slide || canvas.hidden || canvas.hasAttribute("hidden") || canvas.width < 300) return false;
+    if (!document.querySelector("#presenterNextLoading")?.hasAttribute("hidden")) return false;
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    return new Set(new Uint32Array(data.buffer)).size > 1;
+  });
+}
+
 /** The name of each handle and the tooltip it points to, for both to be compared. */
 export async function handleNames(page: Page, overlay: string) {
   return page.locator(overlay + " button").evaluateAll(buttons =>
@@ -56,6 +68,42 @@ export async function handleNames(page: Page, overlay: string) {
       label: b.getAttribute("aria-label") ?? "",
       tip: document.getElementById(b.getAttribute("data-tip") ?? "")?.querySelector(".tip-text")?.textContent ?? null,
     })));
+}
+
+/** How much ink the text of the first four shapes has on the page the engine drew. */
+export async function inkOfFour(page: Page, list: string, box: string) {
+  const ink: number[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    await page.locator(list).nth(i).click();
+    await page.waitForFunction(
+      ([sel, i]) => document.querySelectorAll(sel as string)[i as number]?.getAttribute("aria-pressed") === "true",
+      [list, i] as const);
+    await page.locator(box).waitFor();
+    await twoFrames(page);
+    ink.push(await page.evaluate(sel => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      const [on, at] = [canvas.getBoundingClientRect(), document.querySelector(sel)!.getBoundingClientRect()];
+      const [kx, ky] = [canvas.width / on.width, canvas.height / on.height];
+      // The outline of the shape stays out of it.
+      const { data } = canvas.getContext("2d")!.getImageData(
+        Math.round((at.x - on.x + 6) * kx), Math.round((at.y - on.y + 6) * ky),
+        Math.round((at.width - 12) * kx), Math.round((at.height - 12) * ky));
+      let sum = 0;
+      for (let p = 4; p < data.length; p += 4) sum += Math.abs(data[p + 1]! - data[1]!) / 255;
+      return sum;
+    }, box));
+  }
+  assert.ok(ink.every(sum => sum > 100), "every text is drawn: " + ink);
+  return ink as [number, number, number, number];
+}
+
+/** Four boxes hold the same words: Latin and Latin in bold, Arabic and Arabic in bold. The
+ * bold ones have clearly more ink on the page the engine drew. */
+export async function boldHasMoreInk(page: Page, list: string, box: string) {
+  const ink = await inkOfFour(page, list, box);
+  const [latin, latinBold, arabic, arabicBold] = ink;
+  assert.ok(latinBold > latin * 1.12, "bold Latin has more ink: " + ink);
+  assert.ok(arabicBold > arabic * 1.12, "bold Arabic has more ink: " + ink);
 }
 
 /** Put the caret in the text of the selected shape on the page, as F2 does. */

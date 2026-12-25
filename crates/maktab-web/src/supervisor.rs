@@ -60,8 +60,13 @@ pub const MAX_AUTO_RESTARTS: u8 = 2;
 /// Maximum automatic retries when a PDF tile fails with transient `Conflict`.
 const MAX_PDF_TILE_CONFLICT_RETRIES: u8 = 4;
 
+/// How long a diagram or deck waits for its bold font before it opens in regular letters.
+pub const BOLD_WAIT_MS: u32 = 5_000;
+
 /// Watchdog key of the boot and handshake phase.
 const BOOT_REQUEST: u32 = 0;
+/// Watchdog key of the wait for the bold font.
+const BOLD_REQUEST: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stage {
@@ -260,10 +265,18 @@ pub enum HostAction {
     SceneHit(Option<SceneTarget>),
     /// How the text the caret is in is drawn. `None`: there is no such text.
     SceneTextStyle(Option<TextStyle>),
+    /// What the file would lose if it was saved in `format` now. See
+    /// [`WorkerSupervisor::losses_when_idle`].
+    SceneLosses {
+        format: LocalFormat,
+        losses: String,
+    },
     /// The page on screen has everything that was typed before the caret left a text.
     SceneTextDrawn,
     /// The payload of the message being handled is the engine's font of this family.
     SceneFace(FaceFamily),
+    /// The same, in bold.
+    SceneBoldFace(FaceFamily),
     /// Rendered Shara2e7 slide or thumbnail frame (bounded within the shared 32 MiB lease cache).
     DrawSlideFrame {
         slide: u64,
@@ -289,18 +302,40 @@ enum Pending {
     PdfPageMetaBySlot(PageSlotId),
     PdfUnlock,
     PdfSearch,
-    PdfTile { req: PdfTileRequest, retries: u8 },
+    PdfTile {
+        req: PdfTileRequest,
+        retries: u8,
+    },
     SheetInspect,
-    SheetSync { nav_epoch: u32, nav_seq: u64 },
+    SheetSync {
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
     SheetHit(u32),
     SheetCell,
-    SheetEdge { nav_epoch: u32, nav_seq: u64 },
+    SheetEdge {
+        nav_epoch: u32,
+        nav_seq: u64,
+    },
     SceneInspect,
     SceneSlideDetail(u64),
     SceneHit,
     SceneText(Option<SceneTarget>),
     SceneFace(FaceFamily),
-    SceneRenderSlide { slide: u64, thumbnail: bool },
+    SceneBoldFace(FaceFamily),
+    SceneRenderSlide(SlideRender),
+    /// Asked before the document is saved in this format.
+    SceneLosses(LocalFormat),
+}
+
+/// A picture of a slide the worker is asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SlideRender {
+    slide: u64,
+    long_edge: u32,
+    thumbnail: bool,
+    /// It was refused or outdated before, and is asked for again.
+    again: bool,
 }
 
 struct InFlight {
@@ -415,6 +450,10 @@ pub struct WorkerSupervisor {
     font_epoch: u32,
     pending: BTreeMap<u32, Pending>,
     sorter: VecDeque<u64>,
+    /// Pictures of slides that did not come, to be asked for once the worker has room.
+    late: VecDeque<SlideRender>,
+    /// The slide last asked for in full size. An older one is not wanted any more.
+    shown_slide: Option<u64>,
     in_flight: Option<InFlight>,
     /// Edits the worker refused, and the ones queued behind them, which were not sent.
     refused: Vec<Op>,
@@ -422,8 +461,9 @@ pub struct WorkerSupervisor {
     /// An acknowledged edit moved blocks, and the nodes after it are still to be
     /// described again. Kept until no edit is queued behind it.
     redescribe: bool,
-    /// A save asked for while edits were still on their way to the worker.
-    export_waiting: Option<LocalFormat>,
+    /// A save asked for while edits were still on their way to the worker. With a
+    /// language it first asks what the file would lose.
+    export_waiting: Option<(LocalFormat, Option<bool>)>,
     drafts: Vec<Op>,
     tiles: VecDeque<Viewport>,
     painting: bool,
@@ -434,6 +474,12 @@ pub struct WorkerSupervisor {
     restarts_in_episode: u8,
     auto_restarts: u8,
     waiting_pack: Option<PackId>,
+    /// The bold font could not be loaded. It is not asked for again: boxes that fit their
+    /// text would get another size, and a replay would not end in the same document.
+    regular_only: bool,
+    /// The bold font this document was laid out with. A worker that takes over gets the
+    /// same bytes, whatever the network and the storage of the browser do by then.
+    bold: Option<Rc<[u8]>>,
 }
 
 impl WorkerSupervisor {
@@ -476,6 +522,8 @@ impl WorkerSupervisor {
             font_epoch: 0,
             pending: BTreeMap::new(),
             sorter: VecDeque::new(),
+            late: VecDeque::new(),
+            shown_slide: None,
             in_flight: None,
             refused: Vec::new(),
             queued: VecDeque::new(),
@@ -491,6 +539,8 @@ impl WorkerSupervisor {
             restarts_in_episode: 0,
             auto_restarts: 0,
             waiting_pack: None,
+            regular_only: false,
+            bold: None,
         }
     }
 
@@ -623,6 +673,7 @@ impl WorkerSupervisor {
         self.stage = Stage::Booting;
         self.pending.clear();
         self.sorter.clear();
+        self.late.clear();
         self.tiles.clear();
         self.painting = false;
         self.paint_dirty = false;
@@ -708,6 +759,9 @@ impl WorkerSupervisor {
             return out;
         };
         self.waiting_pack = None;
+        if id == PackId::Weights {
+            self.bold = Some(bytes.clone());
+        }
         let sent = self.send(
             &mut out,
             Request::Install(key),
@@ -728,10 +782,31 @@ impl WorkerSupervisor {
             return out;
         }
         self.waiting_pack = None;
-        if id.required() {
-            self.stop(&mut out, EngineStatus::FontsUnavailable);
-        }
+        self.goes_on_without(&mut out, id);
         out
+    }
+
+    /// `id` is not to be had. Only the Base pack is needed to open a document.
+    fn goes_on_without(&mut self, out: &mut Vec<HostAction>, id: PackId) {
+        if id.required() {
+            self.stop(out, EngineStatus::FontsUnavailable);
+        } else if id == PackId::Weights && self.stage == Stage::Installing {
+            if self.bold.is_some() && !self.journal.is_empty() {
+                // The edits were made to a document with bold letters. Done again without
+                // them, they would not end in what the user was shown.
+                return self.stop(out, EngineStatus::FontsUnavailable);
+            }
+            self.bold = None;
+            self.regular_only = true;
+            self.open_document(out);
+        }
+    }
+
+    /// Diagrams and slides are laid out with the bold font from the start.
+    fn wants_bold(&self) -> bool {
+        matches!(self.engine, WebEngine::Rosoom | WebEngine::Shara2e7)
+            && !self.regular_only
+            && self.pack(PackId::Weights).is_some()
     }
 
     fn want_pack(&mut self, out: &mut Vec<HostAction>, id: PackId) {
@@ -742,7 +817,17 @@ impl WorkerSupervisor {
             return;
         }
         self.waiting_pack = Some(id);
+        if let Some(bytes) = self.bold.clone().filter(|_| id == PackId::Weights) {
+            return out.extend(self.pack_loaded(id, bytes));
+        }
         out.push(HostAction::LoadPack(id));
+        if id == PackId::Weights {
+            out.push(HostAction::Watch {
+                generation: self.generation,
+                request: BOLD_REQUEST,
+                ms: BOLD_WAIT_MS,
+            });
+        }
         if id.required() && !self.recovering {
             self.set_status(out, EngineStatus::LoadingFonts);
         }
@@ -894,7 +979,7 @@ impl WorkerSupervisor {
     /// names the text it was made to, so it can only be applied where it belongs.
     fn invalidate(&mut self, out: &mut Vec<HostAction>) {
         for pending in std::mem::take(&mut self.pending).into_values() {
-            if let Pending::Export(_) = pending {
+            if let Pending::Export(_) | Pending::SceneLosses(_) = pending {
                 out.push(HostAction::ExportFailed(WebErrorCode::Trap));
             }
         }
@@ -975,6 +1060,10 @@ impl WorkerSupervisor {
             || matches!(self.stage, Stage::Idle | Stage::Failed)
         {
             return out;
+        }
+        if request == BOLD_REQUEST {
+            // The download goes on. When it arrives, the next document is opened with it.
+            return self.pack_failed(PackId::Weights, WebErrorCode::TimedOut);
         }
         let waiting = if request == BOOT_REQUEST {
             matches!(self.stage, Stage::Booting | Stage::Handshaking)
@@ -1296,6 +1385,7 @@ impl WorkerSupervisor {
             self.visible = visible;
             if visible {
                 self.schedule_paint(&mut out);
+                self.advance_sorter(&mut out);
                 if self.engine == WebEngine::Wathaeq {
                     self.pump_pdf_tiles(&mut out);
                 }
@@ -1421,15 +1511,55 @@ impl WorkerSupervisor {
         &mut self,
         format: LocalFormat,
     ) -> Result<Vec<HostAction>, WebErrorCode> {
+        self.save_when_idle(format, None)
+    }
+
+    /// The first half of a save: what would the file lose as it is after the last edit?
+    /// Answered with [`HostAction::SceneLosses`], named in Arabic with `rtl`. Then
+    /// [`Self::export_when_idle`] writes it.
+    pub fn losses_when_idle(
+        &mut self,
+        format: LocalFormat,
+        rtl: bool,
+    ) -> Result<Vec<HostAction>, WebErrorCode> {
+        self.save_when_idle(format, Some(rtl))
+    }
+
+    fn save_when_idle(
+        &mut self,
+        format: LocalFormat,
+        ask: Option<bool>,
+    ) -> Result<Vec<HostAction>, WebErrorCode> {
         if !self.drafts.is_empty() {
             // The file would miss the edits that a fault held back.
             return Err(WebErrorCode::Conflict);
         }
         if (self.stage == Stage::Ready || self.recovering) && !self.is_idle() {
-            self.export_waiting = Some(format);
+            self.export_waiting = Some((format, ask));
             return Ok(Vec::new());
         }
-        self.export(format)
+        self.save(format, ask)
+    }
+
+    fn save(
+        &mut self,
+        format: LocalFormat,
+        ask: Option<bool>,
+    ) -> Result<Vec<HostAction>, WebErrorCode> {
+        let Some(rtl) = ask else {
+            return self.export(format);
+        };
+        if self.stage != Stage::Ready {
+            return Err(WebErrorCode::Conflict);
+        }
+        let mut out = Vec::new();
+        self.send(
+            &mut out,
+            Request::Scene(SceneRequest::Losses { rtl }),
+            None,
+            Some((Pending::SceneLosses(format), OPEN_WATCHDOG_MS)),
+        )?;
+        Ok(out)
     }
 
     fn send_waiting_export(&mut self, out: &mut Vec<HostAction>) {
@@ -1440,8 +1570,8 @@ impl WorkerSupervisor {
             // The file would miss the edits the last fault held back.
             return self.drop_waiting_export(out, WebErrorCode::Conflict);
         }
-        if let Some(format) = self.export_waiting.take() {
-            match self.export(format) {
+        if let Some((format, ask)) = self.export_waiting.take() {
+            match self.save(format, ask) {
                 Ok(actions) => out.extend(actions),
                 Err(code) => out.push(HostAction::ExportFailed(code)),
             }
@@ -1787,6 +1917,16 @@ impl WorkerSupervisor {
                             Some((Pending::SceneFace(family), EDIT_WATCHDOG_MS)),
                         );
                     }
+                    // The Arabic font has all weights in one file.
+                    if self.wants_bold() {
+                        let family = FaceFamily::Carlito;
+                        let _ = self.send(
+                            &mut out,
+                            Request::Scene(SceneRequest::BoldFace(family)),
+                            None,
+                            Some((Pending::SceneBoldFace(family), EDIT_WATCHDOG_MS)),
+                        );
+                    }
                 }
                 self.ask_text_style(&mut out);
                 self.schedule_paint(&mut out);
@@ -1831,22 +1971,61 @@ impl WorkerSupervisor {
         thumbnail: bool,
     ) -> Vec<HostAction> {
         let mut out = Vec::new();
-        if self.stage == Stage::Ready && self.engine == WebEngine::Shara2e7 && self.visible {
-            let _ = self.send(
-                &mut out,
-                Request::Scene(SceneRequest::RenderSlide {
-                    slide,
-                    long_edge,
-                    thumbnail,
-                }),
-                None,
-                Some((
-                    Pending::SceneRenderSlide { slide, thumbnail },
-                    EDIT_WATCHDOG_MS,
-                )),
-            );
+        let render = SlideRender {
+            slide,
+            long_edge,
+            thumbnail,
+            again: false,
+        };
+        if !thumbnail {
+            self.shown_slide = Some(slide);
+        }
+        // A small picture for the list does not stand in for a larger one.
+        self.late.retain(|old| {
+            old.thumbnail != thumbnail
+                || (thumbnail && (old.slide != slide || old.long_edge > long_edge))
+        });
+        if self.stage == Stage::Ready && self.engine == WebEngine::Shara2e7 {
+            if self.visible {
+                self.render_slide(&mut out, render);
+            } else {
+                self.render_later(render);
+            }
         }
         out
+    }
+
+    fn render_slide(&mut self, out: &mut Vec<HostAction>, render: SlideRender) {
+        let _ = self.send(
+            out,
+            Request::Scene(SceneRequest::RenderSlide {
+                slide: render.slide,
+                long_edge: render.long_edge,
+                thumbnail: render.thumbnail,
+            }),
+            None,
+            Some((Pending::SceneRenderSlide(render), EDIT_WATCHDOG_MS)),
+        );
+    }
+
+    /// The picture did not come, but it is still wanted: ask for it when nothing else is
+    /// on its way. A slide that is shown in full has to be the last one asked for.
+    fn render_later(&mut self, render: SlideRender) {
+        let same = |other: &SlideRender| {
+            (other.slide, other.thumbnail) == (render.slide, render.thumbnail)
+                && other.long_edge >= render.long_edge
+        };
+        let asked = self
+            .pending
+            .values()
+            .any(|p| matches!(p, Pending::SceneRenderSlide(other) if same(other)));
+        let wanted = render.thumbnail || self.shown_slide == Some(render.slide);
+        if wanted && !asked && !self.late.iter().any(same) {
+            self.late.push_back(SlideRender {
+                again: true,
+                ..render
+            });
+        }
     }
 
     /// One message from the worker of `generation`.
@@ -1902,17 +2081,16 @@ impl WorkerSupervisor {
             (Pending::Install(id), Reply::Installed(got)) if id == got => {
                 self.font_epoch = self.font_epoch.wrapping_add(1).max(1);
                 match self.stage {
+                    Stage::Installing if id == PackId::Base && self.wants_bold() => {
+                        self.want_pack(&mut out, PackId::Weights);
+                    }
                     Stage::Installing => self.open_document(&mut out),
                     // A late optional pack makes older geometry obsolete.
                     Stage::Ready => self.schedule_paint(&mut out),
                     _ => {}
                 }
             }
-            (Pending::Install(id), Reply::Failed { .. }) => {
-                if id.required() {
-                    self.stop(&mut out, EngineStatus::FontsUnavailable);
-                }
-            }
+            (Pending::Install(id), Reply::Failed { .. }) => self.goes_on_without(&mut out, id),
             (Pending::Open, Reply::Opened(meta)) => {
                 self.meta = Some(meta);
                 self.rev = 0;
@@ -1945,12 +2123,16 @@ impl WorkerSupervisor {
                 let Some(edit) = self.in_flight.take() else {
                     return out;
                 };
-                let reshaped = matches!(
-                    edit.op.command,
+                let reshaped = match &edit.op.command {
                     Command::SceneOp(
-                        SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. }
-                    )
-                );
+                        SceneOp::Move { .. } | SceneOp::Resize { .. } | SceneOp::Rotate { .. },
+                    ) => true,
+                    // A box on a slide can grow with its text, and text can shrink to fit.
+                    Command::SceneOp(SceneOp::Type(_) | SceneOp::Undo | SceneOp::Redo) => {
+                        self.engine == WebEngine::Shara2e7
+                    }
+                    _ => false,
+                };
                 if edit.op.id != id || self.rev.checked_add(1) != Some(next) {
                     self.journal.release(edit.reserved);
                     self.drafts.push(edit.op);
@@ -2191,8 +2373,11 @@ impl WorkerSupervisor {
                 out.push(HostAction::SceneFace(family));
             }
             // The text is typed in a font of the device then.
-            (Pending::SceneFace(_), Reply::Failed { .. }) => {}
-            (Pending::SceneRenderSlide { slide, thumbnail }, Reply::Frame(frame)) => {
+            (Pending::SceneFace(_) | Pending::SceneBoldFace(_), Reply::Failed { .. }) => {}
+            (Pending::SceneBoldFace(family), Reply::Bytes { .. }) => {
+                out.push(HostAction::SceneBoldFace(family));
+            }
+            (Pending::SceneRenderSlide(render), Reply::Frame(frame)) => {
                 if self.ledger.admit(&frame).is_err() {
                     out.push(HostAction::Discard);
                     self.fail(&mut out, Fault::Transfer);
@@ -2200,25 +2385,38 @@ impl WorkerSupervisor {
                     let current = envelope.rev == self.rev;
                     if current {
                         out.push(HostAction::DrawSlideFrame {
-                            slide,
-                            thumbnail,
+                            slide: render.slide,
+                            thumbnail: render.thumbnail,
                             frame,
                         });
                     } else {
                         out.push(HostAction::Discard);
+                        self.render_later(render);
                     }
                     if self.ledger.settle(frame.lease, current) {
                         let _ = self.send(&mut out, Request::Release(frame.lease), None, None);
                     }
                 }
             }
-            (Pending::SceneRenderSlide { .. }, Reply::NeedPack(id)) => {
+            (Pending::SceneRenderSlide(_), Reply::NeedPack(id)) => {
                 self.want_pack(&mut out, id);
             }
-            (Pending::SceneRenderSlide { .. }, Reply::Failed { .. }) => {}
+            // The worker keeps two pictures at most, until they are given back. One more
+            // is refused. When nothing else is on its way, a refusal is for good.
+            (Pending::SceneRenderSlide(render), Reply::Failed { retryable, .. }) => {
+                if retryable && !render.again {
+                    self.render_later(render);
+                }
+            }
+            (Pending::SceneLosses(format), Reply::Scene(SceneReply::Losses(losses))) => {
+                out.push(HostAction::SceneLosses { format, losses });
+            }
+            (Pending::SceneLosses(_), Reply::Failed { code, .. }) => {
+                out.push(HostAction::ExportFailed(code));
+            }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {
-                if let Pending::Export(_) = pending {
+                if let Pending::Export(_) | Pending::SceneLosses(_) = pending {
                     out.push(HostAction::ExportFailed(WebErrorCode::BadFrame));
                 }
                 discard(&mut out);
@@ -2239,18 +2437,23 @@ impl WorkerSupervisor {
     }
 
     fn advance_sorter(&mut self, out: &mut Vec<HostAction>) {
-        if !self.sorter.is_empty()
+        let late = !self.late.is_empty() && self.is_idle();
+        if (late || !self.sorter.is_empty())
             && self.visible
             && self.stage == Stage::Ready
             && !self
                 .pending
                 .values()
-                .any(|p| matches!(p, Pending::Paint(_) | Pending::SceneRenderSlide { .. }))
+                .any(|p| matches!(p, Pending::Paint(_) | Pending::SceneRenderSlide(_)))
             && !out
                 .iter()
                 .any(|action| matches!(action, HostAction::SceneDeck(_)))
         {
-            if let Some(slide) = self.sorter.pop_front() {
+            if late {
+                if let Some(render) = self.late.pop_front() {
+                    self.render_slide(out, render);
+                }
+            } else if let Some(slide) = self.sorter.pop_front() {
                 out.extend(self.scene_render_slide(slide, 180, true));
             }
         }

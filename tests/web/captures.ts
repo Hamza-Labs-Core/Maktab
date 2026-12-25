@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { chromium, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
+import { nextSlideIsShown } from "./scene-kit.ts";
 
 const publicDir = "workers/edge-gateway/public";
 const outDir = process.argv[2] ?? "web-captures";
@@ -257,6 +258,7 @@ async function main() {
         const popupPromise = context.waitForEvent("page", { timeout: 10_000 }).catch(() => null);
         await page.locator("#shara2e7PresentBtn").click();
         await page.locator("#presenterConsole").waitFor({ timeout: 15_000 });
+        await nextSlideIsShown(page);
         await page.waitForTimeout(600);
         await page.screenshot({ path: join(outDir, `web-presenter-${tag}.png`) });
         const popup = await popupPromise;

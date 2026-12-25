@@ -2,8 +2,8 @@
 
 use crate::scene::{hit_test_rotated_rect, rotate_point};
 use maktab_protocol::web::scene::{
-    DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneOp,
-    ScenePoint, ScenePort, SceneRect,
+    is_near_line, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef,
+    SceneOp, ScenePoint, ScenePort, SceneRect,
 };
 use maktab_protocol::web::WebErrorCode;
 
@@ -50,17 +50,8 @@ pub fn nearest_port(node: &DiagramNodeSummary, point: ScenePoint) -> ScenePort {
 
 /// The topmost connector on `page` whose line passes within `reach` of `point`.
 pub fn hit_test_page_edge(page: &DiagramPageSummary, point: ScenePoint, reach: f32) -> Option<u64> {
-    let near = |a: ScenePoint, b: ScenePoint| {
-        let (dx, dy) = (b.x() - a.x(), b.y() - a.y());
-        let (px, py) = (point.x() - a.x(), point.y() - a.y());
-        let len2 = dx * dx + dy * dy;
-        let along = if len2 > 0.0 {
-            ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (px - along * dx).hypot(py - along * dy) <= reach
-    };
+    let at = |p: ScenePoint| (p.x(), p.y());
+    let near = |a, b| is_near_line(at(point), at(a), at(b), reach);
     page.edges
         .iter()
         .rev()

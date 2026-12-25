@@ -28,7 +28,7 @@ use leptos::html::Div;
 use leptos::prelude::*;
 use maktab_protocol::web::scene::{
     DiagramNodeKind, PortRef, PresentState, SceneFallbackReason, SceneOp, ScenePoint, ScenePort,
-    SceneRect, SceneTarget, SlideLayout, SlideShapeKind, TextSide, TextStyle,
+    SceneRect, SceneTarget, SlideLayout, SlideShapeKind, TextSide, TextStand, TextStyle,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use std::cell::RefCell;
@@ -1871,6 +1871,21 @@ fn hold_show_controls(d: &Document, view: &str, hold: bool) {
     }
 }
 
+/// Show the picture in the box of the next slide when it is the one of `next`, and until
+/// then that it is loading. Called when the slide changes and when a picture was drawn.
+pub fn mark_next_slide(next: Option<u64>) {
+    let by_id = |id: &str| doc()?.get_element_by_id(id);
+    let (Some(canvas), Some(loading)) =
+        (by_id("presenterNextCanvas"), by_id("presenterNextLoading"))
+    else {
+        return;
+    };
+    let next = next.map(|slide| slide.to_string());
+    let drawn = next.is_some() && canvas.get_attribute("data-slide") == next;
+    set_flag(&canvas, "hidden", !drawn);
+    set_flag(&loading, "hidden", drawn || next.is_none());
+}
+
 /// Presenter console shown strictly in the presenter window (never in `/#audience` or inline fallback).
 #[component]
 pub fn PresenterConsoleView(
@@ -1969,9 +1984,11 @@ pub fn PresenterConsoleView(
                 let nframe = mk(&d, "div", "presenter-next-frame", "");
                 attr(&nframe, "dir", "ltr");
                 let ncv = mk(&d, "canvas", "presenter-next-canvas", "presenterNextCanvas");
+                let loading = mk(&d, "div", "presenter-next-loading", "presenterNextLoading");
                 let end_card = mk(&d, "div", "presenter-end-card", "presenterEndOfShow");
                 set_flag(&end_card, "hidden", true);
                 let _ = nframe.append_child(&ncv);
+                let _ = nframe.append_child(&loading);
                 let _ = nframe.append_child(&end_card);
                 let _ = ncard.append_child(&ntitle);
                 let _ = ncard.append_child(&nframe);
@@ -2020,9 +2037,8 @@ pub fn PresenterConsoleView(
                 set_flag(&rec, "hidden", p.state() != PresentState::Recovering);
             }
             let has_next = p.next_slide_id().is_some();
-            if let Some(cv) = by_id("presenterNextCanvas") {
-                set_flag(&cv, "hidden", !has_next);
-            }
+            // The picture of another slide is not shown as the next one.
+            mark_next_slide(p.next_slide_id());
             if let Some(ec) = by_id("presenterEndOfShow") {
                 set_flag(&ec, "hidden", has_next);
             }
@@ -2066,6 +2082,7 @@ pub fn PresenterConsoleView(
                 dress_show_controls(&d, "presenter", p.blank_mode(), s);
                 for (id, txt) in [
                     ("presenterNextTitle", s.present_next_preview.as_str()),
+                    ("presenterNextLoading", s.present_next_loading.as_str()),
                     ("presenterEndOfShow", s.present_end_of_show.as_str()),
                     ("presenterNotesHeading", s.presenter_notes.as_str()),
                 ] {
@@ -2317,7 +2334,7 @@ pub struct SceneSurface {
 
 /// The field over a shape or connector in which its text is typed.
 const TEXT_ID: &str = "sceneText";
-/// How far from the line of a connector a double-click still means it, in CSS pixels.
+/// How far from the line of a connector a press still means it, in CSS pixels.
 const EDGE_REACH_PX: f32 = 12.0;
 
 fn text_area() -> Option<HtmlTextAreaElement> {
@@ -2463,8 +2480,8 @@ impl SceneSurface {
         let Some((point, scale)) = self.locate(ev) else {
             return;
         };
+        let reach = EDGE_REACH_PX * scale;
         if self.is_rosoom.get_untracked() {
-            let reach = EDGE_REACH_PX * scale;
             let hit = self
                 .rosoom
                 .with_untracked(|st| st.target_at(point, reach, is_on_frame(ev)));
@@ -2475,7 +2492,7 @@ impl SceneSurface {
         } else if self.is_shara2e7.get_untracked() {
             let hit = self
                 .deck
-                .with_untracked(|st| st.target_at(point, is_on_frame(ev)));
+                .with_untracked(|st| st.target_at(point, reach, is_on_frame(ev)));
             let hit = hit.map(|(_, shape)| shape);
             if hit.is_none() || !leave_for_another(&save_text) {
                 return;
@@ -2564,8 +2581,8 @@ impl SceneSurface {
             }
             same || leave_for_another(&save_text)
         };
+        let reach = EDGE_REACH_PX * scale;
         if self.is_rosoom.get_untracked() {
-            let reach = EDGE_REACH_PX * scale;
             let hit = self
                 .rosoom
                 .with_untracked(|st| st.target_at(point, reach, on_frame));
@@ -2579,7 +2596,9 @@ impl SceneSurface {
                 });
             }
         } else if self.is_shara2e7.get_untracked() {
-            let hit = self.deck.with_untracked(|st| st.target_at(point, on_frame));
+            let hit = self
+                .deck
+                .with_untracked(|st| st.target_at(point, reach, on_frame));
             let Some((slide, shape)) = hit else {
                 return self.let_go(&save_text);
             };
@@ -2966,6 +2985,7 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
                 };
                 place_box(&rosoom_ov, "node", node.id, rect, angle);
                 attr(&rosoom_ov, "data-locked", &node.locked.to_string());
+                set_flag(&rosoom_ov, "data-typing", s.label.open);
                 for (prop, v) in [
                     ("left", on_screen.x()),
                     ("top", on_screen.y()),
@@ -2997,6 +3017,8 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
                 let rect = ghost_rect(st.gesture).unwrap_or(shape.bounds);
                 let angle = ghost_angle(st.gesture).unwrap_or_else(|| shape.angle.degrees());
                 place_box(&shara_ov, "shape", shape.id, rect, angle);
+                // The handles then stand beside the box, and not on its letters.
+                set_flag(&shara_ov, "data-typing", st.shape_text.open);
                 for (prop, v) in [
                     ("left", rect.x() / w),
                     ("top", rect.y() / h),
@@ -3293,6 +3315,13 @@ impl TextShown {
             (TextSide::Justify, _) => "justify",
         };
         let pick = |on: bool, value: &'static str| if on { value } else { "" };
+        let stand = match style.stand {
+            TextStand::Top => "",
+            TextStand::Middle => "center",
+            TextStand::Bottom => "flex-end",
+        };
+        // The lines of a diagram are further apart than those of a slide.
+        let apart = !matches!(style.target, SceneTarget::Shape { .. });
         let (left, top, width) = field_box(
             rect,
             style.angle.degrees(),
@@ -3318,8 +3347,8 @@ impl TextShown {
                 "color",
                 format!("rgba({r},{g},{b},{:.2})", f32::from(a) / 255.0),
             ),
-            ("align-items", pick(style.middle, "center").to_owned()),
-            ("line-height", pick(style.middle, "1.3").to_owned()),
+            ("align-items", stand.to_owned()),
+            ("line-height", pick(apart, "1.3").to_owned()),
             ("font-weight", pick(style.bold, "700").to_owned()),
             ("font-style", pick(style.italic, "italic").to_owned()),
         ] {

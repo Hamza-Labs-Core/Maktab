@@ -11,7 +11,7 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::scene::{
     text_sum, DiagramNodeKind, DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp,
     ScenePoint, ScenePort, SceneRect, SceneReply, SceneRequest, SceneTarget, TextPlace, TextSide,
-    TextStyle, TypeJoin, TypedText,
+    TextStand, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -778,7 +778,7 @@ fn typing_a_label_is_one_undo_step_and_the_page_is_drawn_without_it() {
     for (target, picture) in [(node, &bare), (edge, &whole)] {
         let style = edit(&mut h, Some(target)).expect("a style");
         assert_eq!(style.target, target);
-        assert!(style.middle && style.size() > 0.0);
+        assert!(style.stand == TextStand::Middle && style.size() > 0.0);
         assert!(paint(&mut h) == *picture, "{target:?}");
     }
     assert_eq!(edit(&mut h, None), None);
@@ -1064,12 +1064,12 @@ fn what_the_shell_has_no_tools_for_is_shown_and_kept() {
     // The caret stands where the label is, and only that label is left out.
     let style = label_style(&mut h, Some(on(0))).expect("a style");
     assert_eq!(style.side, TextSide::Left);
-    assert!(!style.middle, "at the top");
+    assert_eq!(style.stand, TextStand::Top);
     assert!(style.bounds.x() + style.inset.x() >= 60.0, "{style:?}");
     assert!(page_pixels(&mut h) != whole);
     // Without a label, a shape nobody knows shows its name. Not under the caret.
     let style = label_style(&mut h, Some(on(2))).expect("a style");
-    assert!(style.middle);
+    assert_eq!(style.stand, TextStand::Middle);
     let open = page_pixels(&mut h);
     label_style(&mut h, None);
     assert!(page_pixels(&mut h) == whole, "it is back");

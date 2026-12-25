@@ -28,7 +28,7 @@ import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, theCaretStaysInAList, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -64,6 +64,14 @@ function largeDrawio(): Buffer {
     return `<diagram id="p${p}" name="p${p}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram>`;
   }).join("");
   return Buffer.from(`<mxfile>${pages}</mxfile>`, "utf8");
+}
+
+/** Four boxes with the same words, regular and bold, in Latin and in Arabic. */
+function boldDrawio(): Buffer {
+  const box = (i: number, text: string, bold: number) =>
+    `<mxCell id="b${i}" value="${text}" style="rounded=0;html=1;fontSize=32;fontStyle=${bold};fillColor=#EEF2FF;" vertex="1" parent="1"><mxGeometry x="${40 + (i % 2) * 320}" y="${40 + Math.floor(i / 2) * 140}" width="280" height="100" as="geometry"/></mxCell>`;
+  const boxes = ["Contract", "عقد الموافقة"].flatMap((text, i) => [box(2 * i, text, 0), box(2 * i + 1, text, 1)]);
+  return Buffer.from(`<mxfile><diagram id="p" name="p"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${boxes.join("")}</root></mxGraphModel></diagram></mxfile>`, "utf8");
 }
 
 /** Two pages: one box on the first, three on the second. */
@@ -901,6 +909,16 @@ for (const engine of [chromium, firefox, webkit]) {
     await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
     await page.locator("#modeChip:not(.dirty)").waitFor({ state: "attached" });
     await closeDoc(page);
+  });
+
+  test(name + " a bold label has more ink than a regular one, in Latin and Arabic", async t => {
+    const { page, errors } = await openPorts(t);
+    await page.locator("#fileInput").setInputFiles({
+      name: "bold.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: boldDrawio(),
+    });
+    await page.locator('#rosoomEditor[data-rosoom-nodes="4"]').waitFor();
+    await boldHasMoreInk(page, SCENE.list, SCENE.box);
+    assert.deepEqual(errors, []);
   });
 
   test(name + " Rosoom keeps the workspace transparent and the file background intact", async t => {
