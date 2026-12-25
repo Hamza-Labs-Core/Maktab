@@ -21,6 +21,7 @@ use maktab_web::recovery::DocSource;
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::TextDraft;
 use maktab_web::supervisor::{HostAction, WorkerSupervisor};
+use rosoom_core::refusal::Refusal;
 use shell::{typed_text_outlives_its_worker, Editor, Shell};
 use support::drawn_base_pack;
 
@@ -540,6 +541,16 @@ fn open_bytes(h: &mut RosoomHarness, xml: &[u8]) -> Reply {
     h.send(request, Some(xml)).0
 }
 
+/// A file that has to be editable, in a worker of its own.
+fn open_to_edit(xml: &str) -> RosoomHarness {
+    let mut h = RosoomHarness::ready();
+    match open_bytes(&mut h, xml.as_bytes()) {
+        Reply::Opened(meta) => assert!(meta.editable, "it is view only: {xml}"),
+        other => panic!("it did not open: {other:?}: {xml}"),
+    }
+    h
+}
+
 fn render_page(h: &mut RosoomHarness, page: u32) -> Reply {
     h.send(
         Request::Scene(SceneRequest::RenderPage {
@@ -686,6 +697,153 @@ fn readonly_diagram_over_page_cap_reports_partial_and_create_clears_too_large_fl
     assert!(fresh.editable);
     assert!(!fresh.too_large);
     assert!(!fresh.partial);
+}
+
+#[test]
+fn a_diagram_the_engine_cannot_edit_opens_for_viewing_and_says_why() {
+    use maktab_wasm::dispatch::EngineSession;
+
+    let shape = |id: &str, style: &str, x: &str| {
+        format!(
+            r#"<mxCell id="{id}" value="A" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="0" width="80" height="40" as="geometry"/></mxCell>"#
+        )
+    };
+    let good = shape("good", "", "200");
+    let layer = format!(
+        r#"<mxCell id="l" value="{}" parent="0"/>"#,
+        "name ".repeat(40)
+    );
+    let long = format!("myKey={};", "x".repeat(5_000));
+    for (why, cells) in [
+        (Refusal::LayerName, layer),
+        (Refusal::LongStyle, shape("a", &long, "0")),
+        (Refusal::SameId, shape("a", "", "0").repeat(2)),
+        (Refusal::Unusual, shape("a", "fontSize=600;", "0")),
+        (
+            Refusal::Hidden,
+            r#"<mxCell id="x" parent="1" visible="0"/>"#.to_owned(),
+        ),
+    ] {
+        let xml = model(&(good.clone() + &cells));
+        let mut h = RosoomHarness::ready();
+        assert!(
+            matches!(open_bytes(&mut h, xml.as_bytes()), Reply::Opened(meta) if !meta.editable),
+            "{why:?}"
+        );
+        let sum = h.inspect();
+        assert!(!sum.editable && !sum.too_large, "{why:?}");
+        assert_eq!(
+            sum.view_only,
+            [why.reason(false), why.reason(true)],
+            "{why:?}"
+        );
+        assert!(matches!(render_page(&mut h, 0), Reply::Frame(_)));
+        match h.send(Request::Export(LocalFormat::Drawio), None) {
+            (Reply::Bytes { .. }, Payload::Bytes(bytes)) => assert_eq!(bytes, xml.as_bytes()),
+            other => panic!("expected the original bytes, got {other:?}"),
+        }
+        // The next diagram in the same session does not keep the reason.
+        let mut session = RosoomSession::default();
+        for (file, reason) in [
+            (&xml, [why.reason(false), why.reason(true)]),
+            (&model(&good), ["", ""]),
+        ] {
+            let meta = session
+                .open(LocalFormat::Drawio, file.as_bytes())
+                .unwrap_or_else(|code| panic!("{code:?}: {file}"));
+            assert_eq!(meta.editable, reason[0].is_empty(), "{file}");
+            let SceneReply::Diagram(sum) = session.scene_inspect().unwrap() else {
+                panic!("expected DiagramSummary");
+            };
+            assert_eq!(sum.view_only, reason);
+        }
+    }
+}
+
+#[test]
+fn a_group_takes_a_label_only_where_draw_io_shows_one() {
+    let group = |id: &str, label: &str, style: &str, at: &str| {
+        format!(
+            r#"<mxCell id="{id}" value="{label}" style="group;{style}" vertex="1" parent="1"><mxGeometry {at} as="geometry"/></mxCell><mxCell id="in-{id}" value="In {id}" vertex="1" parent="{id}"><mxGeometry x="20" y="40" width="60" height="30" as="geometry"/></mxCell>"#
+        )
+    };
+    let team = group(
+        "team",
+        "Team",
+        "fontSize=14;",
+        r#"x="100" y="100" width="200" height="120""#,
+    );
+    let plain = group(
+        "plain",
+        "",
+        "",
+        r#"x="400" y="100" width="200" height="120""#,
+    );
+    let bare = group("bare", "Bare", "transparentBounds=1;", "");
+    let mut h = open_to_edit(&model(&(team + &plain)));
+    let page = h.inspect().pages.remove(0);
+    assert!(!page.hides_a_label, "every label is shown");
+    let id = |mute: bool, label: &str| {
+        let mut found = page
+            .nodes
+            .iter()
+            .filter(|n| n.mute == mute && n.label == label);
+        let node = found.next().expect("the group is listed").id;
+        assert!(found.next().is_none());
+        SceneTarget::Node { page: 0, node }
+    };
+    let (team_at, plain_at) = (id(false, "Team"), id(true, ""));
+
+    // The group without a label has nothing to type in, and takes none.
+    assert!(label_style(&mut h, Some(plain_at)).is_none());
+    let before = h.inspect();
+    let label = SceneOp::Label {
+        target: plain_at,
+        text: "new".into(),
+        rtl: None,
+    };
+    let typed = SceneOp::Type(typed_in(plain_at, "", (0, 0), "new", TypeJoin::New));
+    for (i, op) in [label, typed].into_iter().enumerate() {
+        assert!(matches!(
+            h.apply(1 + i as u8, op),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+    }
+    assert_eq!(h.inspect(), before, "a refused label changes nothing");
+
+    // The one with a label is edited like a shape.
+    assert!(label_style(&mut h, Some(team_at)).is_some());
+    let typed = typed_in(team_at, "Team", (4, 4), " one", TypeJoin::New);
+    state_after(h.apply(3, SceneOp::Type(typed)));
+    match h.send(Request::Export(LocalFormat::Drawio), None) {
+        (Reply::Bytes { .. }, Payload::Bytes(bytes)) => {
+            let saved = String::from_utf8(bytes).unwrap();
+            assert!(saved.contains("Team one"), "{saved}");
+        }
+        other => panic!("expected the edited bytes, got {other:?}"),
+    }
+
+    // A label that is not shown is told about, and an edited file still has it.
+    let mut h = open_to_edit(&model(&bare));
+    let page = h.inspect().pages.remove(0);
+    assert!(page.hides_a_label);
+    let inside = page.nodes.iter().find(|n| n.label == "In bare");
+    let target = SceneTarget::Node {
+        page: 0,
+        node: inside.expect("the shape in the group").id,
+    };
+    let delta = SceneDelta::new(10.0, 0.0).unwrap();
+    state_after(h.apply(4, SceneOp::Move { target, delta }));
+    match h.send(Request::Export(LocalFormat::Drawio), None) {
+        (Reply::Bytes { .. }, Payload::Bytes(bytes)) => {
+            let saved = String::from_utf8(bytes).unwrap();
+            assert!(saved.contains(r#"value="Bare""#), "{saved}");
+        }
+        other => panic!("expected the edited bytes, got {other:?}"),
+    }
 }
 
 #[test]
@@ -1147,6 +1305,105 @@ fn a_diagram_edited_before_its_losses_are_known_is_asked_again() {
     shell.edit(SceneOp::Type(joined));
     shell.let_go();
     assert_eq!(shell.losses, ["• جزء من تنسيق النص الذي عدّلته"]);
+}
+
+/// Save, edit, then export a picture before the save is written: both files come, in the
+/// order they were asked for, whether the save waits for its question or for an edit.
+#[test]
+fn a_save_is_not_lost_to_a_picture_asked_for_after_it() {
+    use LocalFormat::{Drawio, Svg};
+    let cell = r#"<mxCell id="n" value="One" vertex="1" parent="1"><mxGeometry x="40" y="20" width="200" height="120" as="geometry"/></mxCell>"#;
+    let xml = format!(
+        r#"<mxfile><diagram name="Page">{}</diagram></mxfile>"#,
+        model(cell)
+    );
+    let start = |agrees: bool| {
+        let source = DocSource::Bytes {
+            format: Drawio,
+            bytes: xml.as_bytes().into(),
+        };
+        let mut shell = Shell::<RosoomSession, _>::open(
+            WebEngine::Rosoom,
+            RosoomEditorState::default(),
+            source,
+        );
+        shell.agrees = Some(agrees);
+        shell.hold = true;
+        shell
+    };
+    let edit = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let page = shell.editor.active_page_summary().expect("the page");
+        let target = SceneTarget::Node {
+            page: page.index,
+            node: page.nodes[0].id,
+        };
+        let delta = SceneDelta::new(10.0, 0.0).unwrap();
+        shell.edit(SceneOp::Move { target, delta });
+    };
+    let save = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let actions = shell.sup.losses_when_idle(Drawio, false);
+        shell.perform(actions.expect("it is asked, or waits"));
+    };
+    let picture = |shell: &mut Shell<RosoomSession, RosoomEditorState>| {
+        let actions = shell.sup.export_when_idle(Svg);
+        shell.perform(actions.expect("it is written, or waits"));
+    };
+
+    // The question was on its way when the edit came.
+    let mut shell = start(true);
+    save(&mut shell);
+    edit(&mut shell);
+    picture(&mut shell);
+    assert!(shell.sup.is_saving());
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+    assert_eq!(shell.losses.len(), 1, "asked once");
+    assert!(!shell.sup.is_saving());
+
+    // The save only waits for the edit. Pressed twice, it is still one.
+    let mut shell = start(true);
+    edit(&mut shell);
+    save(&mut shell);
+    picture(&mut shell);
+    save(&mut shell);
+    picture(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+
+    // Nothing was edited, and the question is still open.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    save(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Drawio, Svg][..], 0));
+
+    // The user does not want the first file. The picture is written all the same.
+    let mut shell = start(false);
+    save(&mut shell);
+    edit(&mut shell);
+    picture(&mut shell);
+    shell.let_go();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Svg][..], 0));
+    assert!(!shell.sup.is_saving());
+
+    // The worker breaks with the question. That save is reported, by its format, and the
+    // picture is written by the worker that takes over.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    shell.break_worker();
+    assert_eq!((&shell.saved[..], shell.lost), (&[Svg][..], 1));
+    assert_eq!(shell.sup.take_failed_saves(), [Drawio]);
+
+    // The document is closed: both are reported.
+    let mut shell = start(true);
+    save(&mut shell);
+    picture(&mut shell);
+    let actions = shell.sup.close();
+    shell.perform(actions);
+    assert_eq!((shell.saved.len(), shell.lost), (0, 2));
+    assert_eq!(shell.sup.take_failed_saves(), [Drawio, Svg]);
 }
 
 /// The log joins the edits of a visit. A worker that is given the joined edit ends in the

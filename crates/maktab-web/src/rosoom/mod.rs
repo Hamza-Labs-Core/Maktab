@@ -478,7 +478,8 @@ impl RosoomEditorState {
 
     /// The selected node or connector, when its label can be typed.
     pub fn text_target(&self) -> Option<SceneTarget> {
-        self.selected.filter(|_| self.can_edit())
+        let mute = self.selected_node().is_some_and(|n| n.mute);
+        self.selected.filter(|_| self.can_edit() && !mute)
     }
 
     /// Something typed is waiting and no edit is on its way: send it now. One edit at a
@@ -528,6 +529,18 @@ impl RosoomEditorState {
 
     pub fn is_partial(&self) -> bool {
         self.summary.as_ref().is_some_and(|s| s.partial)
+    }
+
+    /// Why the diagram is open for viewing only, when it is not its size.
+    pub fn why_view_only(&self, arabic: bool) -> Option<&str> {
+        let summary = self.summary.as_ref()?;
+        let why = summary.view_only[usize::from(arabic)].as_str();
+        (!summary.editable && !summary.too_large && !why.is_empty()).then_some(why)
+    }
+
+    /// The page on screen has a label in the file that is not shown.
+    pub fn hides_a_label(&self) -> bool {
+        self.active_page_summary().is_some_and(|p| p.hides_a_label)
     }
 
     pub fn is_simplified(&self) -> bool {

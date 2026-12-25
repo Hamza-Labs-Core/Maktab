@@ -53,10 +53,12 @@ fn sample_page() -> DiagramPageSummary {
         name: "Page 1".to_owned(),
         width_bits: 800.0_f32.to_bits(),
         height_bits: 600.0_f32.to_bits(),
+        hides_a_label: false,
         nodes: vec![
             DiagramNodeSummary {
                 id: 101,
                 kind: DiagramNodeKind::Rectangle,
+                mute: false,
                 bounds: SceneRect::new(100.0, 100.0, 120.0, 60.0).unwrap(),
                 angle: SceneAngle::new(0.0).unwrap(),
                 label: "مُدْخَل A".to_owned(),
@@ -67,6 +69,7 @@ fn sample_page() -> DiagramPageSummary {
             DiagramNodeSummary {
                 id: 102,
                 kind: DiagramNodeKind::Diamond,
+                mute: false,
                 bounds: SceneRect::new(300.0, 100.0, 100.0, 100.0).unwrap(),
                 angle: SceneAngle::new(90.0).unwrap(),
                 label: "Gateway".to_owned(),
@@ -87,6 +90,7 @@ fn sample_diagram(rev: u32, simplified: bool) -> DiagramSummary {
         dirty: rev > 0,
         too_large: false,
         partial: false,
+        view_only: Default::default(),
         import_simplified: simplified,
         can_undo: rev > 0,
         can_redo: false,
@@ -523,6 +527,40 @@ fn shara2e7_paged_detail_pointer_gestures_and_flattened_overwrite_guard() {
 }
 
 const NODE: SceneTarget = SceneTarget::Node { page: 0, node: 101 };
+
+#[test]
+fn a_group_without_a_label_is_moved_but_has_nothing_to_type_in() {
+    let mut st = RosoomEditorState::default();
+    let mut summary = sample_diagram(1, false);
+    summary.pages[0].nodes[0].mute = true;
+    st.on_summary(summary);
+    st.select(Some(NODE));
+    assert!(st.can_move_selected());
+    assert_eq!(st.text_target(), None);
+    let other = SceneTarget::Node { page: 0, node: 102 };
+    st.select(Some(other));
+    assert_eq!(st.text_target(), Some(other));
+}
+
+#[test]
+fn why_a_diagram_is_view_only_and_a_hidden_label_are_told() {
+    let mut st = RosoomEditorState::default();
+    let mut summary = sample_diagram(0, false);
+    st.on_summary(summary.clone());
+    assert_eq!(st.why_view_only(false), None);
+    assert!(!st.hides_a_label());
+    summary.pages[0].hides_a_label = true;
+    summary.editable = false;
+    summary.view_only = ["Why.".to_owned(), "لماذا.".to_owned()];
+    st.on_summary(summary.clone());
+    assert_eq!(st.why_view_only(false), Some("Why."));
+    assert_eq!(st.why_view_only(true), Some("لماذا."));
+    assert!(st.hides_a_label());
+    // Its size has a message of its own.
+    summary.too_large = true;
+    st.on_summary(summary);
+    assert_eq!(st.why_view_only(false), None);
+}
 
 #[test]
 fn the_frame_of_a_node_gives_way_to_what_else_is_there() {

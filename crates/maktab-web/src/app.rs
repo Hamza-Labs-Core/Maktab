@@ -8,8 +8,8 @@
 use crate::a11y::{FocusTarget, Landmark, LivePoliteness};
 use crate::audience_view::{opener_locale, request_fullscreen, AudienceView};
 use crate::browser::{
-    picker, picker_error, picker_result, save_to_handle, suggested_name, Candidate, Downloads,
-    MAX_QUEUE,
+    may_open_picker, picker, picker_error, picker_result, save_to_handle, suggested_name,
+    Candidate, Downloads, MAX_QUEUE,
 };
 use crate::commands::{
     dispatch_keyboard_shortcut, is_command_enabled, palette_matches, shortcut_key, shortcut_label,
@@ -358,6 +358,12 @@ pub fn AppShell() -> impl IntoView {
     let ime_draft = RwSignal::new(None::<String>);
     let export_pending = StoredValue::new_local(None::<u32>);
     let export_tick = RwSignal::new(0u32);
+    // A save was asked for while the document could not be written yet: the last edit, or
+    // the file the engine writes after it, is on its way. It goes on when that is there.
+    let save_waits = RwSignal::new(false);
+    let save_waited = StoredValue::new(false);
+    // Saves that failed while a later one was still on its way. The user is told with it.
+    let failed_before = StoredValue::new(Vec::<LocalFormat>::new());
     let engine_saved = RwSignal::new(true);
     // Why the engine did not write the edited document, until it does.
     let save_refused = RwSignal::new(None::<WebErrorCode>);
@@ -687,8 +693,13 @@ pub fn AppShell() -> impl IntoView {
             }
             PdfHostEvent::EditRejected(code) => {
                 pdf_edit_pending.set(false);
+                // The file would be without the change the save was to come after.
+                let save_lost = save_waits.get_untracked();
+                save_waits.set(false);
                 if code == WebErrorCode::Permission {
                     say(|s| &s.pdf_save_refused);
+                } else if save_lost {
+                    say(|s| &s.save_failed);
                 }
             }
             PdfHostEvent::UnlockFailed(_) => {
@@ -991,6 +1002,17 @@ pub fn AppShell() -> impl IntoView {
             out
         });
         run_sheet_effects(effects);
+        // A save cannot wait for a worker that stopped, or for a choice the user may not
+        // know about.
+        let (held, stopped) = engine_view.with_untracked(|v| (v.drafts, v.status.is_terminal()));
+        if (held || stopped) && sheet_grid.try_update(JadawelGridState::cancel_saves) == Some(true)
+        {
+            say(if held {
+                |s| &s.scene_edits_held
+            } else {
+                |s| &s.save_failed
+            });
+        }
         watch_sheet();
     };
     // A key in the cell editor or the formula bar.
@@ -1797,6 +1819,7 @@ pub fn AppShell() -> impl IntoView {
                     let yes = web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok());
                     if yes != Some(true) {
                         leaves_texts_out.set_value(Vec::new());
+                        engine_host.get_value().decline_save();
                         return;
                     }
                 }
@@ -1830,14 +1853,35 @@ pub fn AppShell() -> impl IntoView {
                             st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
                         });
                     }
-                    say_offered();
+                    let mut failed = failed_before.get_value();
+                    failed.retain(|lost| *lost != format);
+                    if failed.is_empty() {
+                        say_offered();
+                    } else {
+                        let files: Vec<_> = failed
+                            .iter()
+                            .map(|format| format!("\u{2068}.{}\u{2069}", format.extension()))
+                            .collect();
+                        let why = text_now(strings, |s| &s.save_other_failed);
+                        announce_error(why.replace("{files}", &files.join(" · ")));
+                    }
                 } else {
                     say(|s| &s.save_failed);
+                }
+                if !engine_host.get_value().is_saving() {
+                    failed_before.set_value(Vec::new());
                 }
             }
             SceneHostEvent::ExportFailed(_) => {
                 leaves_texts_out.set_value(Vec::new());
                 announce_save_failed();
+                let host = engine_host.get_value();
+                let failed = host.take_failed_saves();
+                if host.is_saving() {
+                    failed_before.update_value(|before| before.extend(failed));
+                } else {
+                    failed_before.set_value(Vec::new());
+                }
             }
             SceneHostEvent::WorkerRestarted { held } => {
                 rosoom_state.update(|st| st.on_worker_restarted(held));
@@ -2195,6 +2239,15 @@ pub fn AppShell() -> impl IntoView {
     let sync = move || {
         let sup = supervisor.read_value();
         let st = sup.state();
+        // The document of now goes away. Whatever save has not ended is lost with it.
+        let session = sup.active_source().map(|_| st.session);
+        let save_lost =
+            engine_session.get_value().is_some() && engine_session.get_value() != session && {
+                let queued = sheet_grid.try_update(JadawelGridState::cancel_saves);
+                let waits = save_waits.get_untracked();
+                save_waits.set(false);
+                waits || queued == Some(true) || engine_host.get_value().is_saving()
+            };
         set_locale.set(st.locale);
         set_phase.set(st.phase);
         set_route.set(st.route);
@@ -2336,6 +2389,10 @@ pub fn AppShell() -> impl IntoView {
                     engine_host.get_value().close();
                 }
             }
+        }
+        if save_lost {
+            // After what is said about the document that is here now.
+            set_timeout(move || say(|s| &s.save_closed), std::time::Duration::ZERO);
         }
     };
     let engine_retry = move || engine_host.get_value().retry();
@@ -2550,6 +2607,14 @@ pub fn AppShell() -> impl IntoView {
                 }
                 save_refused.set(None);
                 ensure_export();
+            }
+            EngineEvent::Rejected(_) if save_waits.get_untracked() => {
+                // The file would be without what the user typed before the save.
+                save_waits.set(false);
+                // After the notice about the edit, which would take its place.
+                let why =
+                    strings.with_untracked(|s| format!("{} {}", s.rich_rejected, s.save_failed));
+                set_timeout(move || announce_error(why), std::time::Duration::ZERO);
             }
             EngineEvent::ExportFailed(code) => {
                 export_pending.set_value(None);
@@ -3017,12 +3082,29 @@ pub fn AppShell() -> impl IntoView {
             _ => None,
         }
     };
-    let trigger_save_copy = move || {
-        if !enabled(CommandId::SaveCopy) {
+    // Saving is not possible now. Either it is in a moment, or the user is told why not.
+    let save_later = move || {
+        if supervisor.read_value().active_source().is_none()
+            || busy.get_untracked()
+            || has_dirty_prompt.get_untracked()
+            || matches!(phase.get_untracked(), Phase::Saving | Phase::Recovering)
+        {
             return;
         }
+        if save_plan.get_untracked() == SavePlan::Unavailable {
+            save_waits.set(true);
+        } else if let Some(why) = untrack(save_reason) {
+            announce_error(why);
+        }
+    };
+    let trigger_save_copy = move || {
         // A size or a font the user has not left yet belongs in the file.
         crate::scene_format::finish_begun();
+        let waited = save_waited.get_value();
+        save_waited.set_value(false);
+        if !enabled(CommandId::SaveCopy) {
+            return save_later();
+        }
         remember_focus();
         match save_plan.get_untracked() {
             SavePlan::Original => {
@@ -3080,8 +3162,12 @@ pub fn AppShell() -> impl IntoView {
         let Some(name) = supervisor.read_value().active_source().map(suggested_name) else {
             return;
         };
-        // Input and drop sources have no handle to prove a chosen file is distinct.
-        let selection = active_handle.get_value().and_then(|original| {
+        // Input and drop sources have no handle to prove a chosen file is distinct. A save
+        // that waited may come too late for a picker: then it is a download.
+        let handle = active_handle
+            .get_value()
+            .filter(|_| !waited || may_open_picker());
+        let selection = handle.and_then(|original| {
             picker("showSaveFilePicker", Some(&name)).map(|result| (original, result))
         });
         if let Some((original, result)) = selection {
@@ -3099,7 +3185,9 @@ pub fn AppShell() -> impl IntoView {
                 sync();
                 match result {
                     Err(SaveOutcome::RedirectedToCopy) => say(|s| &s.toast_redirected_copy),
-                    Err(SaveOutcome::Failed(_)) => say(|s| &s.save_failed),
+                    Err(SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => {
+                        say(|s| &s.save_failed);
+                    }
                     _ => {}
                 }
             });
@@ -3108,6 +3196,7 @@ pub fn AppShell() -> impl IntoView {
         let prepared = supervisor
             .write_value()
             .prepare_save(SaveDestination::DownloadFallback);
+        let refused = matches!(prepared, PreparedSave::Outcome(_));
         if let PreparedSave::DownloadOffered {
             ticket,
             filename,
@@ -3127,7 +3216,24 @@ pub fn AppShell() -> impl IntoView {
             supervisor.write_value().complete_save(ticket, outcome);
         }
         sync();
+        if refused {
+            say(|s| &s.save_failed);
+        }
     };
+    Effect::new(move |_| {
+        let ready = save_plan.get() != SavePlan::Unavailable;
+        let (held, stopped) = engine_view.with(|v| (v.drafts, v.status.is_terminal()));
+        if !save_waits.get() || !(ready || held || stopped) {
+            return;
+        }
+        save_waits.set(false);
+        if held || stopped {
+            // The file would miss the last edits, or nothing can write it.
+            return announce_save_failed();
+        }
+        save_waited.set_value(true);
+        spawn_local(async move { trigger_save_copy() });
+    });
     let launch_named = move |engine, name: &'static str| {
         if !enabled(CommandId::LaunchEngine(engine)) {
             return;
@@ -3739,7 +3845,12 @@ pub fn AppShell() -> impl IntoView {
                                 .flatten()
                                 .is_some())
                 });
-            let ctx = supervisor.read_value().command_context(composing);
+            // A document that cannot be saved now is not saved by the browser as a web page:
+            // the save waits, or says why there is none.
+            let ctx = crate::commands::CommandContext {
+                can_export: true,
+                ..supervisor.read_value().command_context(composing)
+            };
             // A shortcut letter is the same under an Arabic layout.
             let key = if ev.ctrl_key() || ev.meta_key() {
                 shortcut_key(&key_str, &code)

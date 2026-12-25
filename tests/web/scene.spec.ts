@@ -570,6 +570,60 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
     assert.deepEqual(errors, []);
   });
+
+  test(name + " a diagram that cannot be edited says why, and a hidden label is told, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    const open = (cells: string) => page.locator("#fileInput").setInputFiles({
+      name: "groups.drawio", mimeType: "application/vnd.jgraph.mxfile",
+      buffer: Buffer.from(`<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel>`, "utf8"),
+    });
+    const box = (id: string, parent: string, style = "") =>
+      `<mxCell id="${id}" value="${id}" style="${style}" vertex="1" parent="${parent}"><mxGeometry x="40" y="40" width="120" height="60" as="geometry"/></mxCell>`;
+    const told = async (banner: string, words: Record<string, RegExp>) => {
+      for (const [lang, text] of Object.entries(words)) {
+        await setLang(page, lang);
+        await page.locator(banner).waitFor();
+        assert.match(await page.locator(banner).innerText(), text);
+      }
+    };
+
+    await open(box("a", "1", `myKey=${"x".repeat(5000)};`));
+    await told("#rosoomViewOnlyBanner", {
+      en: /viewing only\. The style of a shape is too long\. You can still save a copy/,
+      ar: /للعرض فقط\. نمط أحد الأشكال أطول من اللازم\. ما زال/,
+    });
+    assert.ok(await page.locator("#rosoomReadOnlySvgBanner").isHidden(), "it is no SVG");
+    assert.ok(await page.locator("#rosoomHiddenLabelBanner").isHidden());
+    assert.ok(await page.locator("#rosoomAddRect").isDisabled());
+    await closeDoc(page);
+
+    // A group without a size: its label is not shown, and it cannot get one here.
+    await open('<mxCell id="g" value="Bare" style="group;transparentBounds=1;" vertex="1" parent="1"><mxGeometry as="geometry"/></mxCell>'
+      + box("inside", "g"));
+    await told("#rosoomHiddenLabelBanner", {
+      en: /label of a group is not shown here\. It stays in the file, also when you save it/,
+      ar: /لا تظهر هنا تسمية إحدى المجموعات\. تبقى في الملف حتى بعد حفظه/,
+    });
+    assert.ok(await page.locator("#rosoomViewOnlyBanner").isHidden());
+    await closeDoc(page);
+
+    // A group with a size and no label can be selected and moved, not typed in.
+    await open('<mxCell id="g" value="" style="group;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="300" height="200" as="geometry"/></mxCell>'
+      + box("inside", "g"));
+    await page.locator('#rosoomEditor[data-rosoom-nodes="2"]').waitFor();
+    assert.ok(await page.locator("#rosoomHiddenLabelBanner").isHidden());
+    const items = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
+    await items.filter({ hasText: "inside" }).click();
+    await page.locator("#rosoomEditText:enabled").waitFor();
+    await items.filter({ hasNotText: "inside" }).click();
+    await page.locator("#rosoomEditText:disabled").waitFor();
+    await page.locator("#rosoomNudgeRight:enabled").waitFor();
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " digits 1 to 5 typed in a label keep the open diagram", async t => {
     const { page, open } = await openPorts(t);
     await openText(page);
@@ -1228,6 +1282,99 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.doesNotMatch((await readDownload(file)).toString("utf8"), /&lt;hr/, "the edit is in the file");
     assert.equal(asked.length, 1, "asked once, before the file is written");
     assert.match(asked[0]!, /• Part of the formatting of the text you edited/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test(name + " a save followed by an edit and a picture gives both files, or says which one is missing, in both languages", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, context, errors } = await openApp(browser, origin);
+    const files: string[] = [];
+    page.on("download", file => files.push(file.suggestedFilename().replace(/^.*\./, "")));
+    const come = async (n: number) => {
+      for (let i = 0; i < 200 && files.length < n; i++) await page.waitForTimeout(50);
+      assert.equal(files.length, n, files.join());
+    };
+    for (const lang of ["en", "ar"] as const) {
+      const s = JSON.parse(readFileSync(new URL("../../crates/maktab-web/locales/" + lang + ".json", import.meta.url), "utf8"));
+      await setLang(page, lang);
+      await page.locator("#fileInput").setInputFiles({
+        name: "one.drawio", mimeType: "application/vnd.jgraph.mxfile",
+        buffer: Buffer.from(`<mxfile><diagram name="One"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+          <mxCell id="n" value="One" vertex="1" parent="1"><mxGeometry x="40" y="40" width="200" height="100" as="geometry"/></mxCell>
+          </root></mxGraphModel></diagram></mxfile>`),
+      });
+      await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
+      await page.locator(SCENE.list).first().click();
+      // Two edits. One stays when the other is undone, so the diagram is never the opened
+      // file, which would be written without the worker.
+      for (const letter of ["!", "?"]) {
+        const before = Number(await page.locator("#enginePanel").getAttribute("data-engine-rev"));
+        await openText(page);
+        await page.keyboard.type(letter);
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(
+          rev => Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-rev")) > rev, before);
+      }
+      const undo = page.locator("#rosoomUndo:enabled"), redo = page.locator("#rosoomRedo:enabled");
+      await undo.waitFor();
+
+      // The question about the save is on its way when the edit comes, then the picture.
+      files.length = 0;
+      let release = await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await undo.click();
+      await page.locator("#rosoomExportSvg").click();
+      assert.deepEqual(files, [], "both wait");
+      await release();
+      await come(2);
+      assert.deepEqual(files, ["drawio", "svg"], "in the order they were asked for");
+
+      // The save waits for an edit, and so does the picture.
+      files.length = 0;
+      await redo.waitFor();
+      release = await holdWorker(page);
+      await redo.click();
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#rosoomExportSvg").click();
+      assert.deepEqual(files, [], "both wait");
+      await release();
+      await come(2);
+      assert.deepEqual(files, ["drawio", "svg"]);
+
+      // The worker breaks with the question. The picture is still written, and with it the
+      // user is told which file is missing.
+      files.length = 0;
+      await undo.click();
+      await redo.waitFor();
+      await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#rosoomExportSvg").click();
+      await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+      await come(1);
+      assert.deepEqual(files, ["svg"]);
+      const parts = s.saveOtherFailed.split("{files}") as string[];
+      await page.waitForFunction(([before, after]) => {
+        const text = document.querySelector("#toast.show")?.textContent?.trim() ?? "";
+        return text.startsWith(before!) && text.endsWith(after!) && text.includes(".drawio");
+      }, parts);
+
+      // Closed before the save is written: the user is told that there is no file.
+      files.length = 0;
+      await page.locator('#enginePanel[data-engine-status="ready"]').waitFor();
+      await page.locator('#modeChip.dirty').waitFor({ state: "attached" });
+      release = await holdWorker(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#btnCloseDoc").click();
+      await page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"] .btn-primary').click();
+      await page.locator("#btnOpenTop:focus").waitFor();
+      await page.waitForFunction(why => document.querySelector("#toast.show")?.textContent?.trim() === why,
+        s.saveClosed as string);
+      await release();
+      assert.deepEqual(files, []);
+    }
     assert.deepEqual(errors, []);
     await context.close();
   });
