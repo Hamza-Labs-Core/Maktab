@@ -2426,6 +2426,7 @@ mod tests {
             label: "x".into(),
             rtl: None,
             locked: false,
+            mute: false,
             look,
         };
         let reply = |looks: [DiagramLook; 3]| {
@@ -2439,8 +2440,10 @@ mod tests {
                 import_simplified: false,
                 dirty: false,
                 too_large: false,
+                view_only: Default::default(),
                 pages: vec![DiagramPageSummary {
                     index: 0,
+                    hides_a_label: false,
                     name: "x".into(),
                     width_bits: 960.0f32.to_bits(),
                     height_bits: 540.0f32.to_bits(),
