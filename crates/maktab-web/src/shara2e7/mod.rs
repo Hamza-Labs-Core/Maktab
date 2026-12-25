@@ -3,6 +3,7 @@
 
 pub mod audience;
 pub mod format;
+pub mod names;
 pub mod picture;
 pub mod presenter;
 pub mod slides;
@@ -185,6 +186,12 @@ impl Shara2e7EditorState {
     /// True when the selected shape holds text that can be typed into.
     pub fn can_edit_shape_text(&self) -> bool {
         self.can_edit_slide_text() && self.selected_shape_summary().is_some_and(|sh| sh.editable)
+    }
+
+    /// The selected object is drawn as a line.
+    pub fn selected_is_line(&self) -> bool {
+        self.selected_shape_summary()
+            .is_some_and(|sh| sh.line.is_some())
     }
 
     /// How the selected shape looks, when that can be changed.

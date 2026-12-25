@@ -44,7 +44,7 @@ const commands = {
     "shara2e7DeleteShape shara2e7Undo shara2e7Redo btnSaveTop shara2e7EditText " +
     "shara2e7NotesInput shapeSizeSmaller shapeSize shapeSizeLarger shapeBold shapeItalic shapeUnderline " +
     "shapeFont shapeArabicFont shapeTextColor shapeAlignLeft shapeAlignCenter shapeAlignRight shapeJustify " +
-    "shapeFill shapeNoFill shapeOutline shapeNoOutline",
+    "shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth",
   nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
@@ -307,8 +307,8 @@ async function main() {
         await page.screenshot({ path: join(outDir, `web-shara2e7-${tag}.png`) });
 
         await page.locator("#slideObjectsTitle").press("Enter");
-        // A shape without text is listed by its size and place: take the first that has text.
-        await page.locator("#shara2e7ShapeList button").filter({ hasNotText: /^[\d.]+ × / }).first().click();
+        // A shape without text is listed by what it is: take the first that has text.
+        await page.locator("#shara2e7ShapeList li:not([data-no-text]) button").first().click();
         await page.locator("#shara2e7EditText:enabled").waitFor();
         // The look of the selected shape, with a font this page does not draw.
         const font = await page.locator("#shapeFont").inputValue();

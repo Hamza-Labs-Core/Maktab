@@ -9,6 +9,8 @@
 //! no-op exports.
 
 mod look;
+mod name;
+mod outline;
 
 use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
@@ -16,6 +18,7 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use look::{format_shape, hash_look, look_of, Fills};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::look::LookChange;
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
@@ -28,6 +31,8 @@ use maktab_protocol::web::scene::{
     MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
+use name::name_of;
+use outline::Outlines;
 use shara2e7_core::edit::{
     Anchor, DeckSession, ElementKind, Fit, KeptKind, ShapeKind, SlideAspect, SlideElement,
     SlideLayoutKind, TextAlign, TextFrame, TextParagraph, TextRun, Turn,
@@ -75,6 +80,7 @@ pub struct Shara2e7Session {
     /// The slide that was too much work in the size it is shown in.
     smaller: Option<Smaller>,
     fills: Mutex<Fills>,
+    outlines: Mutex<Outlines>,
     clock: fn() -> u64,
     cancel: Arc<AtomicBool>,
 }
@@ -468,6 +474,7 @@ impl Shara2e7Session {
             text_open: None,
             smaller: None,
             fills: Mutex::default(),
+            outlines: Mutex::default(),
             clock,
             cancel: Arc::new(AtomicBool::new(false)),
         }
@@ -600,6 +607,12 @@ impl Shara2e7Session {
                     .min(session.slide_count().saturating_sub(1));
                 self.active_slide = session.slide(active_idx).map_or(0, |s| s.id);
                 self.fills = Mutex::default();
+                // Another format is written as a new file, with every outline whole.
+                self.outlines = Mutex::new(if self.format == LocalFormat::Pptx {
+                    Outlines::of(&session)
+                } else {
+                    Outlines::default()
+                });
                 self.doc = Some(Shara2e7Doc::Editing {
                     session: Box::new(session),
                     flattened,
@@ -686,6 +699,13 @@ impl Shara2e7Session {
                         let new_idx = session
                             .duplicate_slide(idx)
                             .map_err(|e| map_shara2e7_err(&e))?;
+                        if let (Some(old), Some(new)) = (session.slide(idx), session.slide(new_idx))
+                        {
+                            let outlines = self.outlines.get_mut();
+                            outlines
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .copied(old, new);
+                        }
                         let new_id = session.slide(new_idx).map_or(0, |s| s.id);
                         self.active_slide = new_id;
                         Some(new_id)
@@ -844,7 +864,14 @@ impl Shara2e7Session {
                         change,
                     } => {
                         let idx = resolve_slide(session, *slide)?;
-                        format_shape(session, idx, *shape, change, NEW_TEXT_PT)?;
+                        let outlines = self.outlines.get_mut();
+                        let outlines = outlines.unwrap_or_else(PoisonError::into_inner);
+                        let own = matches!(change, LookChange::LineWidth(_))
+                            && session
+                                .slide(idx)
+                                .and_then(|slide| slide.element(*shape))
+                                .is_some_and(|el| outlines.is_own(&self.original_bytes, el));
+                        format_shape(session, idx, *shape, change, NEW_TEXT_PT, own)?;
                         Some(*shape)
                     }
                     SceneOp::Type(edit) => {
@@ -1158,6 +1185,7 @@ impl Shara2e7Session {
                 let mut fills = self.fills.lock().unwrap_or_else(PoisonError::into_inner);
                 // Without an answer only the word for a picture or a gradient is missing.
                 let _ = fills.look_up(session, idx, MAX_SUMMARY_SHAPES);
+                let mut outlines = self.outlines.lock().unwrap_or_else(PoisonError::into_inner);
                 let slide = &session.slides()[idx];
                 if slide.notes.len() > MAX_SLIDE_NOTES_BYTES {
                     return Err(WebErrorCode::Limit);
@@ -1190,15 +1218,17 @@ impl Shara2e7Session {
                         }
                         ElementKind::Table { rtl, .. } => (String::new(), *rtl, false),
                     };
+                    let own = outlines.is_own(&self.original_bytes, el);
                     shapes.push(SlideShapeSummary {
                         id: el.id,
+                        name: text.trim().is_empty().then(|| name_of(el)),
                         bounds: SceneRect::new(el.bounds.x, el.bounds.y, el.bounds.w, el.bounds.h)?,
                         angle: SceneAngle::new(el.rotation_deg)?,
                         text,
                         rtl,
                         editable,
                         line: line_of(el),
-                        look: look_of(el, NEW_TEXT_PT, &fills),
+                        look: look_of(el, NEW_TEXT_PT, &fills, own),
                     });
                 }
                 Ok(SlideDetail {
@@ -1439,6 +1469,7 @@ impl EngineSession for Shara2e7Session {
         self.dirty = false;
         self.truncated = false;
         self.fills = Mutex::default();
+        self.outlines = Mutex::default();
         self.doc = Some(Shara2e7Doc::Editing {
             session: Box::new(session),
             flattened: false,
@@ -1568,6 +1599,7 @@ impl EngineSession for Shara2e7Session {
     fn close(&mut self) {
         self.doc = None;
         self.fills = Mutex::default();
+        self.outlines = Mutex::default();
         self.original_bytes.clear();
         self.source_digest = [0; 32];
         self.active_slide = 0;

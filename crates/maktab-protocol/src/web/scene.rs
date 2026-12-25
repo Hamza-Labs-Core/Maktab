@@ -1349,6 +1349,27 @@ pub struct DiagramSummary {
     pub pages: Vec<DiagramPageSummary>,
 }
 
+/// What an object of a slide is, in the two languages of the page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObjectName {
+    pub en: String,
+    pub ar: String,
+}
+
+impl ObjectName {
+    fn write(&self, w: &mut Writer) {
+        w.str(&self.en);
+        w.str(&self.ar);
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        Ok(Self {
+            en: r.string(MAX_SCENE_NAME_BYTES)?,
+            ar: r.string(MAX_SCENE_NAME_BYTES)?,
+        })
+    }
+}
+
 /// Summary of one shape on a Shara2e7 slide.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SlideShapeSummary {
@@ -1363,6 +1384,8 @@ pub struct SlideShapeSummary {
     pub line: Option<bool>,
     /// How it looks, when that can be changed.
     pub look: Option<Look>,
+    /// What to call it, when it has no text that does.
+    pub name: Option<ObjectName>,
 }
 
 /// `point` is no further than `reach` from the line between `a` and `b`.
@@ -1558,6 +1581,7 @@ impl SceneReply {
                     w.bool(shape.editable);
                     write_opt_bool(w, shape.line);
                     write_option(w, shape.look.as_ref(), |w, look| look.write(w));
+                    write_option(w, shape.name.as_ref(), |w, name| name.write(w));
                 }
             }
         }
@@ -1744,6 +1768,7 @@ impl SceneReply {
                         editable: r.bool()?,
                         line: read_opt_bool(r)?,
                         look: read_option(r, Look::read)?,
+                        name: read_option(r, ObjectName::read)?,
                     });
                 }
                 Self::SlideDetail(SlideDetail {
@@ -2199,6 +2224,7 @@ mod tests {
             fill_kind: Some(crate::web::look::FillKind::Gradient),
             outline: None,
             outline_width: 0,
+            outline_own: false,
         };
         let mut now = look.clone();
         for change in [
@@ -2213,6 +2239,8 @@ mod tests {
             LookChange::Fill(None),
             LookChange::Fill(Some([9, 8, 7])),
             LookChange::Outline(Some([4, 5, 6])),
+            LookChange::LineWidth(10),
+            LookChange::LineWidth(6_400),
             LookChange::Outline(None),
             LookChange::Font(String::new()),
             LookChange::Size(40),
@@ -2228,18 +2256,27 @@ mod tests {
             now = next;
         }
         assert_eq!((now.size, now.sizes, now.fill_kind), (40, false, None));
-        for change in [
-            LookChange::LineWidth(10),
-            LookChange::LineWidth(6_400),
-            LookChange::Dashed(true),
-            LookChange::Dashed(false),
-        ] {
+        for change in [LookChange::Dashed(true), LookChange::Dashed(false)] {
             assert_eq!(
                 roundtrip_request(request(change.clone())),
                 request(change.clone())
             );
             assert_eq!(now.with(&change), now, "not on a slide");
         }
+        // Without an outline, and with one that is only that of its style, there is no width
+        // to change. Another colour makes it one of its own, and the same one does not.
+        let width = LookChange::LineWidth(300);
+        assert_eq!(now.with(&width), now);
+        let styled = Look {
+            outline: Some([4, 5, 6]),
+            outline_width: 75,
+            ..now.clone()
+        };
+        assert_eq!(styled.with(&width), styled);
+        assert_eq!(styled.with(&LookChange::Outline(Some([4, 5, 6]))), styled);
+        let own = styled.with(&LookChange::Outline(Some([7, 5, 6])));
+        assert_eq!((own.outline_width, own.outline_own), (75, true));
+        assert_eq!(own.with(&width).outline_width, 300);
         for larger in [true, false] {
             let step = LookChange::SizeStep(larger);
             assert_eq!(roundtrip_request(request(step.clone())), request(step));
@@ -2271,6 +2308,10 @@ mod tests {
             editable: true,
             line: None,
             look,
+            name: Some(ObjectName {
+                en: "Rectangle".into(),
+                ar: "مستطيل".into(),
+            }),
         };
         let reply = Reply::Scene(SceneReply::SlideDetail(SlideDetail {
             id: 1,
@@ -2279,7 +2320,14 @@ mod tests {
             title: String::new(),
             rtl: false,
             notes: String::new(),
-            shapes: vec![shape(Some(look)), shape(None), shape(Some(now))],
+            shapes: vec![
+                shape(Some(look)),
+                shape(None),
+                SlideShapeSummary {
+                    name: None,
+                    ..shape(Some(own))
+                },
+            ],
         }));
         assert_eq!(roundtrip_reply(reply.clone()), reply);
     }

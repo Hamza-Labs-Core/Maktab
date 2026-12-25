@@ -16,11 +16,9 @@ pub const MAX_FONT_NAME_BYTES: usize = 128;
 pub const TEXT_SIZES: RangeInclusive<u32> = 40..=4_000;
 /// What one step makes text larger or smaller by, in tenths of a point, as on the desktop.
 pub const SIZE_STEP: u32 = 20;
-/// The engine reads every outline at least this wide, in hundredths of a point, and writes
-/// that width along with a colour. So it cannot colour one that may be thinner in the file.
-pub const THIN_OUTLINE: u32 = 38;
 
-/// Widths of a line in a diagram, in hundredths of the unit draw.io shows.
+/// Widths of an outline on a slide, in hundredths of a point, and of a line in a diagram, in
+/// hundredths of the unit draw.io shows.
 pub const LINE_WIDTHS: RangeInclusive<u32> = 10..=6_400;
 /// The width of a new outline or line in a diagram, as draw.io starts one.
 pub const NEW_LINE_WIDTH: u32 = 100;
@@ -68,6 +66,9 @@ pub struct Look {
     pub outline: Option<Rgb>,
     /// In hundredths of a point. 0 without an outline.
     pub outline_width: u32,
+    /// The shape has the outline itself, and not only from its style or layout. Then its width
+    /// can change alone.
+    pub outline_own: bool,
 }
 
 /// One thing a person chose for all of a shape, in one undo step.
@@ -88,7 +89,8 @@ pub enum LookChange {
     Outline(Option<Rgb>),
     /// Every part of the text one [`SIZE_STEP`] larger, or else smaller.
     SizeStep(bool),
-    /// The width of an outline or a connector, in hundredths of the unit of its diagram.
+    /// The width of an outline or a connector, in hundredths of a point on a slide and of the
+    /// unit of its diagram.
     LineWidth(u32),
     /// A connector in dashes, or in one piece.
     Dashed(bool),
@@ -499,6 +501,8 @@ impl Look {
             LookChange::Fill(color) => (next.fill, next.fill_kind) = (*color, None),
             LookChange::Outline(color) => {
                 next.outline = *color;
+                // One in another colour is one of its own.
+                next.outline_own = color.is_some() && (self.outline_own || *color != self.outline);
                 next.outline_width = match (color, self.outline) {
                     (None, _) => 0,
                     (Some(_), None) => NEW_OUTLINE_WIDTH,
@@ -506,8 +510,12 @@ impl Look {
                 };
             }
             LookChange::SizeStep(larger) => next.size = stepped(self.size, *larger),
+            LookChange::LineWidth(width) if self.outline_takes_width() => {
+                next.outline_width = *width;
+            }
+            LookChange::LineWidth(_) => {}
             // Only in diagrams.
-            LookChange::LineWidth(_) | LookChange::Dashed(_) | LookChange::AutoColor => {}
+            LookChange::Dashed(_) | LookChange::AutoColor => {}
         }
         next
     }
@@ -518,9 +526,9 @@ impl Look {
         self.sizes && matches!(change, LookChange::SizeStep(_)) || self.with(change) != *self
     }
 
-    /// The outline can get another colour and stay as wide as it is in the file.
-    pub fn outline_takes_color(&self) -> bool {
-        self.outline.is_none() || self.outline_width > THIN_OUTLINE
+    /// The outline can get another width and keep everything else it has in the file.
+    pub fn outline_takes_width(&self) -> bool {
+        self.outline.is_some() && self.outline_own
     }
 
     pub(crate) fn write(&self, w: &mut Writer) {
@@ -538,6 +546,7 @@ impl Look {
         write_option(w, self.fill_kind, |w, kind| w.u8(kind as u8));
         write_option(w, self.outline, write_rgb);
         w.u32(self.outline_width);
+        w.bool(self.outline_own);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
@@ -557,6 +566,7 @@ impl Look {
             fill_kind: read_option(r, read_fill_kind)?,
             outline: read_option(r, read_rgb)?,
             outline_width: r.u32()?,
+            outline_own: r.bool()?,
         })
     }
 }

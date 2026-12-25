@@ -81,7 +81,13 @@ fn align_of(side: TextSide) -> TextAlign {
 
 /// How `el` looks. `None` for what has no look of its own to change: a picture, a table, a
 /// chart.
-pub(crate) fn look_of(el: &SlideElement, new_text_pt: f32, fills: &Fills) -> Option<Look> {
+/// `outline_own`: its outline is its own, as [`super::outline::Outlines::is_own`] tells.
+pub(crate) fn look_of(
+    el: &SlideElement,
+    new_text_pt: f32,
+    fills: &Fills,
+    outline_own: bool,
+) -> Option<Look> {
     let ElementKind::Shape {
         fill,
         stroke,
@@ -127,8 +133,14 @@ pub(crate) fn look_of(el: &SlideElement, new_text_pt: f32, fills: &Fills) -> Opt
         fill: plain.map(rgb),
         fill_kind,
         outline: stroke.map(|(color, _)| rgb(color)),
-        outline_width: stroke.map_or(0, |(_, width)| (width * HUNDREDTHS).round() as u32),
+        outline_width: stroke.map_or(0, |(_, width)| hundredths(width)),
+        outline_own: outline_own && stroke.is_some(),
     })
+}
+
+/// The width of an outline in hundredths of a point.
+fn hundredths(pixels: f32) -> u32 {
+    (pixels * HUNDREDTHS).round() as u32
 }
 
 fn tenths(points: f32) -> u32 {
@@ -380,21 +392,19 @@ fn restyle(paragraphs: &mut [TextParagraph], change: &LookChange) {
 }
 
 /// Give all of shape `id` on slide `idx` the look of `change`, in one undo step. One that
-/// has it already gets no step.
+/// has it already gets no step. `outline_own`: see [`look_of`].
 pub(crate) fn format_shape(
     session: &mut DeckSession,
     idx: usize,
     id: u64,
     change: &LookChange,
     new_text_pt: f32,
+    outline_own: bool,
 ) -> Result<(), WebErrorCode> {
     if !change.is_valid() {
         return Err(WebErrorCode::Limit);
     }
-    if matches!(
-        change,
-        LookChange::LineWidth(_) | LookChange::Dashed(_) | LookChange::AutoColor
-    ) {
+    if matches!(change, LookChange::Dashed(_) | LookChange::AutoColor) {
         return Err(WebErrorCode::Unsupported);
     }
     let el = session
@@ -415,12 +425,19 @@ pub(crate) fn format_shape(
             let fill = plain_fill(session, idx, el, *color, *fill)?;
             Some((fill, *stroke))
         }
-        LookChange::Outline(color) => {
-            let look = look_of(el, new_text_pt, &Fills::default());
-            if color.is_some() && !look.is_some_and(|look| look.outline_takes_color()) {
-                return Err(WebErrorCode::Unsupported);
-            }
-            Some((*fill, outlined(*color, *stroke)))
+        LookChange::Outline(color) => Some((*fill, outlined(*color, *stroke))),
+        LookChange::LineWidth(width) => {
+            // For an outline of its style the engine would write the colour too.
+            let (color, now) = stroke
+                .filter(|_| outline_own)
+                .ok_or(WebErrorCode::Unsupported)?;
+            // The width of the file can be a little off the one that is shown.
+            let next = if hundredths(now) == *width {
+                now
+            } else {
+                *width as f32 / HUNDREDTHS
+            };
+            Some((*fill, Some((color, next))))
         }
         _ => None,
     };
