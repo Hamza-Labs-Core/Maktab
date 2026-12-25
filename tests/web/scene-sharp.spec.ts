@@ -13,6 +13,8 @@ import { diagramRev, isDiagramRev, openApp, serve } from "./diagram-kit.ts";
 
 const SHARP = "#engineSharp:not([hidden])";
 const EIGHT_K = { height: 1080, deviceScaleFactor: 4 };
+/** The most CSS pixels something may be aside in the sharp picture. */
+const APART = 0.15;
 
 /** A page full of arrows and words, with slanted lines from side to side, so that something
  * crosses every edge between two parts. */
@@ -35,25 +37,59 @@ function markedDrawio(): Buffer {
     + `</root></mxGraphModel></diagram></mxfile>`, "utf8");
 }
 
-/** Where a color starts and ends in both canvases, in CSS pixels of the page. */
+/** The middle of a color and its width and height in both canvases, in CSS pixels of the page,
+ * and in the sharp one as if that were half a CSS pixel further right and down.
+ *
+ * A pixel on an edge counts for as much of it as has the color. The first pixel with enough of
+ * the color says less: the end of a thin slanted line has few, and which of them have enough is
+ * not the same with other pixels. */
 const placeOf = (page: Page, color: [number, number, number]) => page.evaluate(color => {
+  /** How far green is above red and blue, or below: nothing in white, gray and black. */
+  const tint = (r: number, g: number, b: number) => g - (r + b) / 2;
+  const full = tint(...color);
   const [usual, sharp] = ["engineCanvas", "engineSharp"].map(id => {
     const canvas = document.getElementById(id) as HTMLCanvasElement;
     const { width: w, height: h } = canvas;
     const { data } = canvas.getContext("2d")!.getImageData(0, 0, w, h);
-    const box = [w, h, 0, 0];
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3]! < 255 || color.some((part, k) => Math.abs(data[i + k]! - part) > 90)) continue;
-      const [x, y] = [(i / 4) % w, Math.floor(i / 4 / w)];
-      box[0] = Math.min(box[0]!, x);
-      box[1] = Math.min(box[1]!, y);
-      box[2] = Math.max(box[2]!, x + 1);
-      box[3] = Math.max(box[3]!, y + 1);
+    const part = new Float32Array(w * h);
+    for (let i = 0; i < part.length; i++) {
+      if (data[4 * i + 3] === 255) part[i] = tint(data[4 * i]!, data[4 * i + 1]!, data[4 * i + 2]!) / full;
     }
     const room = canvas.getBoundingClientRect();
-    return { box: box.map((at, i) => i % 2 ? room.top + at * room.height / h : room.left + at * room.width / w), pixel: room.width / w };
+    // As in `surface_size`: the usual canvas has 4 megapixels at most, and its sides are whole.
+    const most = id === "engineCanvas" ? Math.sqrt(4 * 1024 * 1024 / (room.width * room.height)) : Infinity;
+    const ratio = Math.min(devicePixelRatio, most);
+    const measure = (right: number, down: number) => {
+      const at = (i: number) => part[i] ?? 0;
+      let [all, x, y, xx, yy] = [0, 0, 0, 0, 0];
+      for (let row = 0, i = 0; row < h; row++) for (let column = 0; column < w; column++, i++) {
+        let has = at(i);
+        if (right || down) {
+          const above = (1 - right) * at(i - w) + right * at(i - w - 1);
+          has = (1 - down) * ((1 - right) * has + right * at(i - 1)) + down * above;
+        }
+        // Less is a light color of something else.
+        if (has < 0.05) continue;
+        const cx = column + 0.5;
+        const cy = row + 0.5;
+        all += has;
+        x += has * cx;
+        y += has * cy;
+        xx += has * cx * cx;
+        yy += has * cy * cy;
+      }
+      [x, y] = [x / all, y / all];
+      // A bar of this length would be spread as far.
+      const long = (squares: number, middle: number) => Math.sqrt(12 * (squares / all - middle * middle)) / ratio;
+      return [room.left + x / ratio, room.top + y / ratio, long(xx, x), long(yy, y)];
+    };
+    return {
+      place: measure(0, 0), aside: id === "engineSharp" ? measure(ratio / 2 % 1, ratio / 2 % 1) : [],
+      // What is missing in the canvas, or too much, as its sides are whole.
+      rest: [room.width * ratio - w, room.height * ratio - h],
+    };
   });
-  return { usual: usual!.box, sharp: sharp!.box, pixel: usual!.pixel };
+  return { usual: usual!, sharp: sharp! };
 }, color);
 
 type Screen = { width?: number; height: number; deviceScaleFactor: number };
@@ -296,15 +332,65 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator('#rosoomEditor[data-rosoom-nodes="1"]').waitFor();
     await page.locator(SHARP).waitFor({ state: "attached" });
     for (const [what, color] of [["shape", [0, 160, 0]], ["arrow", [192, 0, 192]]] as const) {
-      const { usual, sharp, pixel } = await placeOf(page, [...color]);
-      assert.ok(sharp[2]! - sharp[0]! > 100 && sharp[3]! - sharp[1]! > 50, `the ${what} is there: ${sharp}`);
-      for (const side of [0, 1, 2, 3]) {
-        assert.ok(Math.abs(usual[side]! - sharp[side]!) <= pixel + 0.01, `${what}: ${usual} and ${sharp}, a pixel is ${pixel}`);
-      }
+      const { usual, sharp } = await placeOf(page, [...color]);
+      const off = (from: number[]) => usual.place.map((at, i) => at - from[i]!);
+      const [found, moved] = [off(sharp.place), off(sharp.aside)];
+      const say = (all: number[]) => all.map(at => at.toFixed(3)).join(" ");
+      const all = `${what}: middle and size ${say(usual.place)} and ${say(sharp.place)}, so ${say(found)} apart; half a CSS pixel aside it would be ${say(moved)}; rounded ${say(usual.rest)} and ${say(sharp.rest)}`;
+      t.diagnostic(all);
+      assert.ok(sharp.place[2]! > 100 && sharp.place[3]! > 50, all);
+      assert.ok(found.every(by => Math.abs(by) <= APART), all);
+      assert.ok(moved.slice(0, 2).every(by => Math.abs(by) > 2 * APART), `it would not be noticed: ${all}`);
+      assert.ok([...usual.rest, ...sharp.rest].every(by => Math.abs(by) < 1), `stretched: ${all}`);
     }
     assert.deepEqual(errors, []);
   });
 }
+
+/** Puts the window on a screen with other pixels. Its size in CSS pixels does not change.
+ *
+ * Only Chromium can do this. It tells a page so with the `change` of its `resolution` query, but
+ * here it looks at its queries before it has the new number, and at no time after that. A real
+ * screen has no such number of its own. A picture through the same session makes it look again;
+ * the event is its own, and nothing in the page is called from here. */
+async function screens(page: Page, t: TestContext, height: number) {
+  const cdp = await page.context().newCDPSession(page);
+  await page.evaluate(() => {
+    const all = window as unknown as { resizes: number };
+    all.resizes = 0;
+    window.addEventListener("resize", () => { all.resizes += 1; });
+  });
+  return async (deviceScaleFactor: number) => {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1920, height, deviceScaleFactor, mobile: false });
+    await cdp.send("Page.captureScreenshot", { clip: { x: 0, y: 0, width: 8, height: 8, scale: 1 } });
+    const now = await page.evaluate(() => [devicePixelRatio, innerWidth, innerHeight, (window as unknown as { resizes: number }).resizes]);
+    t.diagnostic(`now ${now[0]} pixels to a CSS pixel in ${now[1]}x${now[2]}, with ${now[3]} resize events so far`);
+    assert.deepEqual(now.slice(0, 3), [deviceScaleFactor, 1920, height]);
+  };
+}
+
+const noSharp = (page: Page) =>
+  page.waitForFunction(() => document.querySelector<HTMLCanvasElement>("#engineSharp")!.width === 0);
+
+test("chromium a window that goes from a usual screen to a 4K and an 8K one gets sharp, and back", async t => {
+  const { page, errors } = await openOn(t, chromium, { height: 1200, deviceScaleFactor: 1 });
+  const screen = await screens(page, t, 1200);
+  assert.equal(await page.locator(SHARP).count(), 0, "the usual picture has every pixel");
+  let before = 0;
+  for (const ratio of [2, 4]) {
+    await screen(ratio);
+    await page.waitForFunction(before => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineSharp")!;
+      return !canvas.hidden && canvas.width > before;
+    }, before);
+    await hasEveryPixel(page, t);
+    before = (await sizes(page)).sharp[0]!;
+  }
+  await screen(1);
+  await noSharp(page);
+  assert.equal((await sizes(page)).seen, "1", "the usual picture is there again");
+  assert.deepEqual(errors, []);
+});
 
 test("chromium a diagram on an 8K screen, and the window goes to another screen", async t => {
   const { page, errors } = await openOn(t, chromium, EIGHT_K);
@@ -325,12 +411,10 @@ test("chromium a diagram on an 8K screen, and the window goes to another screen"
   await page.locator(SHARP).waitFor({ state: "attached" });
   await hasEveryPixel(page, t);
 
-  // The same window on a usual screen, and back: its size in CSS pixels does not change.
-  const cdp = await page.context().newCDPSession(page);
-  const screen = (deviceScaleFactor: number) =>
-    cdp.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor, mobile: false });
+  // The same window on a usual screen, and back.
+  const screen = await screens(page, t, 1080);
   await screen(1);
-  await page.waitForFunction(() => document.querySelector<HTMLCanvasElement>("#engineSharp")!.width === 0);
+  await noSharp(page);
   // Two pixels to each would be close to what one picture has.
   await screen(3);
   await page.locator(SHARP).waitFor({ state: "attached" });
