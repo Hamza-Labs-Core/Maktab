@@ -2067,6 +2067,11 @@ html[dir="rtl"] .icon-dir {
   display: block;
 }
 
+.presenter-current-canvas {
+  width: 100%;
+  height: 100%;
+}
+
 .presenter-controls {
   display: flex;
   flex-wrap: wrap;
@@ -2173,11 +2178,10 @@ html[dir="rtl"] .icon-flip .icon-dir {
   overflow: hidden;
 }
 
+/* The slide fills the screen, also one that has more pixels than the picture. */
 .audience-canvas {
-  max-width: 100%;
-  max-height: 100%;
-  width: auto;
-  height: auto;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   display: block;
 }
@@ -2368,6 +2372,20 @@ html[dir="rtl"] .icon-flip .icon-dir {
   gap: 6px;
 }
 
+/* Two notices of which one is seen, on one place. */
+.sheet-values-notice {
+  display: grid;
+}
+
+.sheet-values-notice > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.sheet-banners .past {
+  visibility: hidden;
+}
+
 .sheet-a11y-grid {
   display: flex;
   flex-direction: column;
@@ -2417,10 +2435,18 @@ html[dir="rtl"] .icon-flip .icon-dir {
   border-style: dashed;
 }
 
+.sheet-formula-field {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .sheet-inline-editor-wrap {
   display: none;
-  align-items: center;
-  gap: 6px;
+  position: absolute;
+  inset: 0;
+  background: var(--bg-pane);
 }
 
 .sheet-inline-editor-wrap.open {
@@ -2723,7 +2749,7 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
     grid-template-rows: auto auto minmax(180px, 1fr) 96px auto auto auto;
   }
   #rosoomOutline { grid-area: 4 / 1; }
-  #diagramProperties { grid-area: 5 / 1; padding: 5px; }
+  #diagramProperties { grid-area: 5 / 1; padding: 5px; max-height: 30vh; }
   #diagramProperties :is(h3,.selection-info) { display: none; }
   #shapeTiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   #rosoomOutline { padding: 5px; }
@@ -2753,7 +2779,7 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   background: var(--bg-pane);
   padding-inline: 12px;
 }
-#sheetCacheOnlyBanner { display: flex; align-items: center; padding: 0 8px; font-size: 13px; }
+:is(#sheetCacheOnlyBanner, #sheetIncompleteBanner) { display: flex; align-items: center; padding: 0 8px; font-size: 13px; }
 #sheetDismissCache { margin-inline-start: auto; font-size: 20px; }
 #sheetCacheOnlyBanner[hidden], #sheetToolbar [hidden] { display: none; }
 #jadawelWorkspace:not(:has(#sheetGridMode[aria-pressed="true"])) #jadawelGrid {
@@ -2815,13 +2841,14 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
 .shape-field:disabled { opacity: .5; }
 .shape-field option, .shape-field optgroup { background: var(--bg-card); color: var(--ink-primary); }
 select.shape-field { flex: 1 1 110px; max-width: 100%; }
-#shapeSize { width: 52px; text-align: center; }
+:is(#shapeSize, #shapeLineWidth) { width: 52px; text-align: center; }
 .shape-field[type="color"] { width: 40px; padding: 3px; cursor: pointer; }
 .shape-field[data-unset] { border-style: dashed; }
 .shape-state:empty { display: none; }
 .shape-state, .shape-note { font-size: 12px; color: var(--ink-secondary); }
 .shape-note { margin: 0; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
 .shape-note[hidden] { display: none; }
+#rosoomEditor .icon-btn[aria-pressed="true"] { border-color: var(--accent-rosoom); background: color-mix(in srgb, var(--accent-rosoom) 18%, transparent); }
 #shara2e7Editor .icon-btn[aria-pressed="true"] { border-color: var(--accent-shara2e7); background: color-mix(in srgb, var(--accent-shara2e7) 18%, transparent); }
 #shara2e7Editor .icon-btn[aria-pressed="mixed"] { border-style: dashed; border-color: var(--accent-shara2e7); }
 #shara2e7NotesSection {

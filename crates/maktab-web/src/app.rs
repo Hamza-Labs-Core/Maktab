@@ -45,12 +45,13 @@ use crate::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
 };
 use crate::scene_views::{
-    drop_left_text, is_in_scene_text, InlineAudienceView, PresenterConsoleView, RosoomEditorView,
-    SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
+    drop_left_text, is_in_scene_text, slide_size, InlineAudienceView, PresenterConsoleView,
+    RosoomEditorView, SceneCanvasOverlays, SceneSurface, Shara2e7EditorView,
 };
 use crate::session::{InMemorySessionPort, Phase, PreparedSave, Route, SessionSupervisor};
 use crate::shara2e7::audience::{is_audience_fragment, AudienceHandshake, AUDIENCE_FRAGMENT};
 use crate::shara2e7::format::is_letter_style;
+use crate::shara2e7::picture::shown_long_edge;
 use crate::shara2e7::presenter::{BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::nudge_shape;
 use crate::shara2e7::Shara2e7EditorState;
@@ -541,6 +542,7 @@ pub fn AppShell() -> impl IntoView {
             cw = viewer.viewport_w.min(pw).max(1);
             ch = viewer.viewport_h.min(ph).max(1);
             viewer.pan_by(0, 0);
+            viewer.page_failed = false;
             tiles = viewer.plan_active_tiles();
             viewer.append_thumbnails(&mut tiles);
             if let (Some(idx), Some(page)) = (viewer.active_page_index(), viewer.active_page()) {
@@ -711,6 +713,9 @@ pub fn AppShell() -> impl IntoView {
             } => {
                 pdf_viewer
                     .update(|v| v.record_cache_stats(live_bytes, peak_bytes, hits, tiles_drawn));
+            }
+            PdfHostEvent::PageFailed => {
+                pdf_viewer.update(|v| v.page_failed = true);
             }
             PdfHostEvent::TileDiscarded => {
                 pdf_viewer.update(WathaeqViewerState::record_stale_tile_discarded);
@@ -1203,6 +1208,17 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
         });
+    // As sharp as the screen shows it, on the page or in front of the audience.
+    let slide_edge = move || {
+        let (presenting, size) =
+            shara2e7_state.with_untracked(|d| (d.presenter.is_presenting(), slide_size(d)));
+        audience_popup.with_value(|popup| shown_long_edge(presenting, size, popup.as_ref()))
+    };
+    let fit_slide = StoredValue::new_local(Box::new(move || {
+        if let Some(edge) = slide_edge() {
+            engine_host.get_value().slide_long_edge(edge);
+        }
+    }) as Box<dyn Fn()>);
     // Called from many places. Boxed, its code is there once.
     let presenter_sync = StoredValue::new_local(Box::new(move || {
         let (active, p_cur, p_next, blank_mode, at_end, presenting, loaded_detail) = shara2e7_state
@@ -1232,13 +1248,13 @@ pub fn AppShell() -> impl IntoView {
             } else if blanked {
                 host.send_audience_event(AudienceEvent::Blank);
             } else if let Some(cur) = p_cur {
-                host.scene_render_slide(cur, 1280, false);
+                host.scene_render_slide(cur, slide_edge().unwrap_or(1280), false);
             }
             if let Some(next) = p_next {
                 host.scene_render_slide(next, 320, true);
             }
         } else if let Some(sid) = active {
-            host.scene_render_slide(sid, 960, false);
+            host.scene_render_slide(sid, slide_edge().unwrap_or(960), false);
         }
     }) as Box<dyn Fn()>);
     let sync_presenter_host_slides = move || presenter_sync.with_value(|sync| sync());
@@ -1733,6 +1749,7 @@ pub fn AppShell() -> impl IntoView {
                 ..
             } => drop_left_text(&format!(":not([data-text^=\"{slide}.\"])")),
             SceneHostEvent::SlideFrame { .. } => {}
+            SceneHostEvent::SlideRoom => fit_slide.with_value(|fit| fit()),
             SceneHostEvent::TextDrawn => drop_left_text(""),
             SceneHostEvent::FontReady => {
                 // The field is measured again with its own font.
@@ -2013,6 +2030,7 @@ pub fn AppShell() -> impl IntoView {
             audience_popup: StoredValue<Option<web_sys::Window>, LocalStorage>,
             audience_handshake: StoredValue<Option<AudienceHandshake>, LocalStorage>,
             engine_host: StoredValue<EngineHost, LocalStorage>,
+            fit_slide: StoredValue<Box<dyn Fn()>, LocalStorage>,
         ) {
             let presenting = shara2e7_state.with_untracked(|d| d.presenter.is_presenting());
             if !presenting {
@@ -2028,6 +2046,8 @@ pub fn AppShell() -> impl IntoView {
                 engine_host.get_value().detach_audience_port();
                 shara2e7_state.update(|d| d.presenter.on_popup_closed(now_ms()));
             }
+            // The audience's window may be on another screen now, or fill it.
+            fit_slide.with_value(|fit| fit());
             present_elapsed_ms
                 .set(shara2e7_state.with_untracked(|d| d.presenter.elapsed_ms(now_ms())));
             set_timeout(
@@ -2038,11 +2058,13 @@ pub fn AppShell() -> impl IntoView {
                         audience_popup,
                         audience_handshake,
                         engine_host,
+                        fit_slide,
                     )
                 },
                 Duration::from_millis(500),
             );
         }
+        // Soon after the start: the console is laid out by then, and its size known.
         set_timeout(
             move || {
                 tick(
@@ -2051,9 +2073,10 @@ pub fn AppShell() -> impl IntoView {
                     audience_popup,
                     audience_handshake,
                     engine_host,
+                    fit_slide,
                 )
             },
-            Duration::from_millis(500),
+            Duration::from_millis(50),
         );
     };
     let open_audience_popup = move || -> Option<(String, web_sys::Window)> {
@@ -4335,6 +4358,7 @@ pub fn AppShell() -> impl IntoView {
                                 on_select_page=select_diagram_page
                                 on_edit_text=edit_scene_text
                                 on_export=export_scene
+                                on_error=StoredValue::new_local(Box::new(announce_error) as Box<dyn Fn(String)>)
                             />
                         </Show>
                         <Show when=live(move || is_shara2e7_document.get() && !shara2e7_state.with(|d| d.presenter.is_presenting()))>
@@ -4441,12 +4465,19 @@ pub fn AppShell() -> impl IntoView {
                                     let key = ev.key();
                                     // Bold, italic and underlined, as in PowerPoint, also while
                                     // typing. The browser has something else on these keys.
-                                    if is_shara2e7_document.get_untracked()
+                                    let diagram = is_rosoom_document.get_untracked();
+                                    if (diagram || is_shara2e7_document.get_untracked())
                                         && (ev.ctrl_key() || ev.meta_key())
                                         && !ev.alt_key() && !ev.shift_key()
                                         && is_letter_style(shortcut_key(&key, &ev.code()))
                                     {
                                         ev.prevent_default();
+                                        if diagram {
+                                            if !ev.repeat() {
+                                                say(|s| &s.shape_note_letters);
+                                            }
+                                            return;
+                                        }
                                         let op = shara2e7_state.with_untracked(|d| {
                                             let shown = !ev.repeat() && !d.presenter.is_presenting();
                                             d.style_letters(shortcut_key(&key, &ev.code())).filter(|_| shown)

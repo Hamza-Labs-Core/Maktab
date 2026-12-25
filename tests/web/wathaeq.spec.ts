@@ -29,6 +29,7 @@ import {
   stagedDocument,
   stagedLauncher,
 } from "./measure-transfer.ts";
+import { neverEmpty, watchFrames } from "./frames.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -605,6 +606,7 @@ for (const engine of [chromium, firefox, webkit]) {
       return { width: canvas.width, mark: y(".pdf-highlight"), link: y(".pdf-link-safe") };
     });
     const initial = await geometry();
+    await watchFrames(page, 0);
     await page.locator("#pdfZoomIn").click();
     await page.locator('#engineCanvas[width="765"]').waitFor();
     const zoom = await geometry();
@@ -614,11 +616,68 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#pdfZoomIn").click();
     await page.locator("#pdfZoomIn").click();
     await page.locator('#engineCanvas[height="1280"]').waitFor();
+    await neverEmpty(page, "the page at another zoom");
     const before = await geometry();
     await page.locator("#pdfViewport").press("ArrowDown");
     const after = await geometry();
     for (const key of ["mark", "link"] as const)
       assert.ok(Math.abs(before[key] - after[key] - 256) < 2, key);
+  });
+
+  test(name + " a page that cannot be shown is empty and says so, in place of the page before it", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    // The worker has no such page, however often it is asked: every request for a part of
+    // another page than the first gets a page number that does not exist. Previews are left
+    // alone. A request ends with whether it is for a preview, and after the envelope (34
+    // bytes) come the kinds of request (13: PDF, 4: a part of a page) and the page.
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage;
+      let first: string | undefined;
+      Worker.prototype.postMessage = function (this: Worker, ...args: any[]) {
+        const header = args[0]?.header;
+        if (header instanceof ArrayBuffer) {
+          const bytes = new Uint8Array(header);
+          if (bytes[34] === 13 && bytes[35] === 4 && bytes.at(-1) === 0) {
+            const slot = bytes.subarray(36, 52);
+            first ??= slot.join();
+            if (slot.join() !== first) {
+              slot.fill(255);
+              (window as any).refused = ((window as any).refused ?? 0) + 1;
+            }
+          }
+        }
+        return (post as any).apply(this, args);
+      } as typeof post;
+    });
+    await openPdf(page, "color-pages.pdf", colorPagesPdf);
+    await page.locator('#wathaeqViewer[data-pdf-pages="6"]:not([data-pdf-tiles="0"])').waitFor();
+    const red = () => page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#engineCanvas")!;
+      return [...canvas.getContext("2d")!.getImageData(120, 120, 1, 1).data];
+    });
+    await page.waitForFunction(() =>
+      document.querySelector<HTMLCanvasElement>("#engineCanvas")!.getContext("2d")!.getImageData(120, 120, 1, 1).data[0]! > 200);
+    const banner = page.locator("#pdfPageFailedBanner");
+    assert.equal(await banner.count(), 0);
+
+    await page.locator("#pdfNextPage").click();
+    await page.locator('#wathaeqViewer[data-pdf-page="2"]').waitFor();
+    await banner.waitFor();
+    assert.ok(await page.evaluate(() => (window as any).refused) > 0);
+    assert.match(await banner.innerText(), /This page can't be shown here/);
+    assert.deepEqual(await red(), [0, 0, 0, 0], "nothing of page 1 is left");
+    await setLang(page, "ar");
+    assert.match(await banner.innerText(), /تعذّر عرض هذه الصفحة هنا/);
+
+    await page.locator('#pdfOrganizerList .pdf-org-item[data-page-index="0"] .pdf-page-select').click();
+    await page.locator('#wathaeqViewer[data-pdf-page="1"]').waitFor();
+    await banner.waitFor({ state: "detached" });
+    const [r, , , a] = await red();
+    assert.ok(r! > 200 && a! > 200, "page 1 is back");
+    assert.deepEqual(errors, []);
   });
 
   test(name + " Wathaeq viewer: Arabic IME search, RTL axes, page jump, organizer, save/reopen and RGBA fallback", async t => {
