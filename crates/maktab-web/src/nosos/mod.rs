@@ -537,12 +537,28 @@ mod wired {
             self.notice.set(None);
             self.pressed.set(0);
             self.said.set(String::new());
+            // On a phone the keys would stay up over a page nobody has tapped.
+            if by_finger() && in_textbox() {
+                if let Some(area) = self.area.get_untracked() {
+                    let _ = area.blur();
+                }
+            }
         }
 
         /// Follow the engine: geometry is void while its worker restarts.
-        pub fn status(&self, view: EngineView) {
+        /// A document that was taken for one that is edited here may turn out not to be. True
+        /// when something was typed for it already, which is shown beside it then.
+        pub fn status(&self, view: EngineView) -> bool {
             if !view.rich {
-                return;
+                if !self.doc.read_value().is_early() {
+                    return false;
+                }
+                self.end_word();
+                // What is not shown any more has lost the keyboard without a word.
+                self.on_blur();
+                let step = self.doc.write_value().unopened();
+                self.apply(step);
+                return self.draft.with_untracked(Option::is_some);
             }
             let step = self.doc.write_value().block(view.drafts, view.busy);
             if step != Step::default() {
@@ -564,6 +580,20 @@ mod wired {
                 }
             };
             self.apply(step);
+            false
+        }
+
+        /// The document is only read. The keyboard goes back to what had it, unless it went
+        /// to something else since.
+        pub fn part(&self, opener: Option<Element>) {
+            let active = document().active_element();
+            let nowhere = active.is_none_or(|el| el.tag_name().eq_ignore_ascii_case("body"));
+            if !nowhere && !in_textbox() {
+                return;
+            }
+            if let Some(opener) = opener.and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
+                let _ = opener.focus();
+            }
         }
 
         /// One event of the engine about the document. True when it says that an edit was
@@ -993,20 +1023,31 @@ mod wired {
         /// keyboard went to something else since. `opener` is what had it then. On a phone that
         /// would bring the keys up over the page: there it waits for a tap.
         pub fn greet(&self, opener: Option<&Element>) {
-            let by_finger = window()
-                .match_media("(pointer: coarse)")
-                .ok()
-                .flatten()
-                .is_some_and(|query| query.matches());
+            if by_finger() {
+                return;
+            }
             let taken = document().active_element().is_some_and(|el| {
                 let body = el.tag_name().eq_ignore_ascii_case("body");
                 // What is not shown any more, such as a card of the start page, has it no more.
                 let shown = el.get_bounding_client_rect().width() > 0.0;
                 !body && shown && opener != Some(&el)
             });
-            if !by_finger && !taken {
+            if !taken {
                 self.focus();
             }
+            // It can have the keyboard since the document before, and hears of no focus then.
+            if in_textbox() {
+                let step = self.doc.write_value().enter();
+                self.apply(step);
+            }
+        }
+
+        /// On a phone nothing but a tap brings the caret, and with it the keys over the page.
+        /// Once there is one, or something was typed, the keyboard may come back to it.
+        pub fn waits_for_tap(&self) -> bool {
+            by_finger()
+                && self.surface.with_untracked(Option::is_none)
+                && !self.loose.get_untracked()
         }
 
         /// Someone scrolls: the view no longer goes along with the caret.
@@ -1204,6 +1245,15 @@ mod wired {
     fn in_textbox() -> bool {
         let active = document().active_element();
         active.is_some_and(|el| el.id() == semantics::OVERLAY_ID)
+    }
+
+    /// The page is used with fingers, as on a phone.
+    fn by_finger() -> bool {
+        window()
+            .match_media("(pointer: coarse)")
+            .ok()
+            .flatten()
+            .is_some_and(|query| query.matches())
     }
 
     /// A Mac, where Option goes by words and Command to the ends.

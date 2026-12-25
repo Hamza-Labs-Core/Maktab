@@ -375,7 +375,7 @@ pub fn AppShell() -> impl IntoView {
     let save_kept = StoredValue::new(None::<String>);
     // A document that opens gets the keyboard once it can be typed in, unless something else
     // took it since. This had it when it was opened.
-    let greeting = StoredValue::new_local(None::<Option<web_sys::Element>>);
+    let greeting = StoredValue::new_local(None::<(Option<web_sys::Element>, bool)>);
     // Saves that failed while a later one was still on its way. The user is told with it.
     let failed_before = StoredValue::new(Vec::<LocalFormat>::new());
     let engine_saved = RwSignal::new(true);
@@ -501,11 +501,15 @@ pub fn AppShell() -> impl IntoView {
                     return;
                 }
             }
+            let view = engine_view.get_untracked();
+            if view.rich && rich.waits_for_tap() {
+                return;
+            }
             let id = if filename.with_untracked(Option::is_some) {
                 if is_sheet_document.get_untracked() {
                     "jadawelGrid"
                 } else {
-                    semantics::textbox_id(engine_view.get_untracked().rich)
+                    semantics::textbox_id(view.rich)
                 }
             } else {
                 "btnOpenTop"
@@ -2381,7 +2385,7 @@ pub fn AppShell() -> impl IntoView {
                     export_stops.set_value(0);
                     save_refused.set(None);
                     let rtl = st.locale == Locale::Ar;
-                    greeting.set_value(Some(document().active_element()));
+                    greeting.set_value(Some((document().active_element(), false)));
                     let document = if source.original_bytes.is_empty() {
                         if source.format == LocalFormat::Docx {
                             // A new document is a real one from its first keystroke.
@@ -2451,12 +2455,20 @@ pub fn AppShell() -> impl IntoView {
     };
     Effect::new(move |_| {
         let view = engine_view.get();
-        if !view.rich || view.status != EngineStatus::Ready {
+        let Some((opener, greeted)) = greeting.get_value() else {
             return;
-        }
-        if let Some(opener) = greeting.write_value().take() {
-            // After the page is on screen: what is not shown takes no keyboard.
-            request_animation_frame(move || rich.greet(opener.as_ref()));
+        };
+        if view.rich {
+            // Once as it opens, for what is typed before there is a page, and once with it.
+            let ready = view.status == EngineStatus::Ready;
+            greeting.set_value((!ready).then(|| (opener.clone(), true)));
+            if ready || !greeted {
+                // After the page is on screen: what is not shown takes no keyboard.
+                request_animation_frame(move || rich.greet(opener.as_ref()));
+            }
+        } else if greeted {
+            greeting.set_value(None);
+            request_animation_frame(move || rich.part(opener));
         }
     });
     let engine_retry = move || engine_host.get_value().retry();
@@ -2606,8 +2618,9 @@ pub fn AppShell() -> impl IntoView {
                     // Once the engine refused to write it there is nothing to wait for.
                     || (sup.engine_draft_stale() && save_refused.get().is_none())
             } else {
-                // The file that is kept is without what still waits for the worker.
-                view.busy || view.drafts || rich.loose.get()
+                // The file that is kept is without what still waits for the worker. A
+                // document that opens is not changed by that.
+                view.busy && !view.opening || view.drafts || rich.loose.get()
             };
         if settling {
             Settling
@@ -2769,11 +2782,21 @@ pub fn AppShell() -> impl IntoView {
         .set_events(move |event| spawn_local(async move { on_engine_event(event) }));
     Effect::new(move |_| {
         let view = engine_view.get();
-        rich.status(view);
+        if rich.status(view) && !save_waits.get_untracked() {
+            // After why it is only read, which would take its place. A save that waits
+            // says it itself.
+            // One that did not open can still be opened with Retry.
+            let why = if view.status.is_terminal() {
+                text_now(strings, |s| &s.rich_not_opened)
+            } else {
+                text_now(strings, |s| &s.rich_unopened)
+            };
+            set_timeout(move || announce_error(why), std::time::Duration::ZERO);
+        }
         let changed = {
             let mut sup = supervisor.write_value();
             let was = sup.engine_writer();
-            sup.set_engine_writer(view.rich);
+            sup.set_engine_writer(view.rich && !view.opening);
             was != sup.engine_writer()
         };
         if changed {
@@ -2790,10 +2813,15 @@ pub fn AppShell() -> impl IntoView {
         // Edits moved on, or wait for the user's choice.
         settle_sheet();
     });
-    Effect::new(move |_| {
-        if engine_view.get().rich {
+    Effect::new(move |was: Option<bool>| {
+        let edited = engine_view.get().rich;
+        if edited {
             set_is_composing.set(rich.composing.get());
+        } else if was == Some(true) {
+            // It is only read, or did not open: the word that was composed for it is over.
+            set_is_composing.set(false);
         }
+        edited
     });
     Effect::new(move |_| {
         let Some((notice, count)) = rich.notice.get() else {
@@ -2827,6 +2855,7 @@ pub fn AppShell() -> impl IntoView {
             Notice::Untaken => |s| &s.rich_untaken,
             Notice::Uncopied => |s| &s.rich_uncopied,
             Notice::Waiting => |s| &s.rich_waiting,
+            Notice::Full => |s| &s.rich_full,
             _ => |s| &s.rich_rejected,
         });
     });
@@ -2834,6 +2863,11 @@ pub fn AppShell() -> impl IntoView {
     let held = Memo::new(move |_| engine_view.get().held);
     Effect::new(move |_| {
         if let Some(reason) = held.get() {
+            if rich.draft.with_untracked(Option::is_some) {
+                // It comes a message later than that the document is only read. By then it is
+                // said that what was typed is not in it, which has to stay. Why is on the page.
+                return;
+            }
             let text =
                 strings.with_untracked(|s| semantics::reading_text(Some(reason), s).to_owned());
             announce(
@@ -2847,7 +2881,7 @@ pub fn AppShell() -> impl IntoView {
     });
     let engine_mode = move || {
         let view = engine_view.get();
-        let editing = view.rich
+        let editing = (view.rich && !view.opening)
             || (is_pdf_document.get() && pdf_viewer.with(WathaeqViewerState::can_organize))
             || (is_rosoom_document.get() && rosoom_state.with(RosoomEditorState::can_edit))
             || (is_shara2e7_document.get()
@@ -3052,7 +3086,7 @@ pub fn AppShell() -> impl IntoView {
             || pdf_edit_pending.get_untracked()
             || is_composing.get_untracked()
             // Letters can wait in the page before the engine hears of them.
-            || (view.rich && rich.loose.get_untracked())
+            || rich.loose.get_untracked()
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
     };
@@ -3415,14 +3449,28 @@ pub fn AppShell() -> impl IntoView {
         let kept = rich
             .draft
             .with(|kept| kept.is_some() && *kept != save_kept.get_value());
-        let (held, stopped) = engine_view.with(|v| (v.drafts, v.status.is_terminal()));
+        let (held, stopped, edited) =
+            engine_view.with(|v| (v.drafts, v.status.is_terminal(), v.rich));
         if !save_waits.get() || !(ready || kept || held || stopped) {
+            return;
+        }
+        if !edited && rich.loose.get() && rich.draft.with(Option::is_none) {
+            // It is only read, and what was typed for it is on its way to the review.
             return;
         }
         save_waits.set(false);
         if kept {
             // What was typed before the save found no place in the document.
-            let why = strings.with_untracked(|s| format!("{} {}", s.rich_untaken, s.save_failed));
+            let why = strings.with_untracked(|s| {
+                let kept = if edited {
+                    &s.rich_untaken
+                } else if stopped {
+                    &s.rich_not_opened
+                } else {
+                    &s.rich_unopened
+                };
+                format!("{kept} {}", s.save_failed)
+            });
             // After the notice about the text, which would take its place.
             set_timeout(move || announce_error(why), std::time::Duration::ZERO);
             return;
@@ -3551,22 +3599,24 @@ pub fn AppShell() -> impl IntoView {
     // One review bar for both surfaces: the caret overlay of a document edited in
     // place, and the plain text surface.
     let (rich_draft, rich_busy, rich_surface) = (rich.draft, rich.busy, rich.surface);
+    // Also for one that turned out to be only read, with what was typed before that was known.
+    let on_page = move || engine_view.get().rich || rich_draft.with(Option::is_some);
     let draft_shown = Signal::derive(move || {
-        if engine_view.get().rich {
+        if on_page() {
             rich_draft.get()
         } else {
             ime_draft.get()
         }
     });
     let draft_blocked = Signal::derive(move || {
-        if engine_view.get().rich {
-            rich_busy.get() || rich_surface.with(Option::is_none)
+        if on_page() {
+            !engine_view.get().rich || rich_busy.get() || rich_surface.with(Option::is_none)
         } else {
             !editable.get() || is_composing.get()
         }
     });
     let apply_draft = move || {
-        if engine_view.get_untracked().rich {
+        if untrack(on_page) {
             return rich.apply_draft();
         }
         let Some(area) = editor_ref.get_untracked() else {
@@ -3595,7 +3645,7 @@ pub fn AppShell() -> impl IntoView {
         let _ = area.focus();
     };
     let discard_draft = move || {
-        if engine_view.get_untracked().rich {
+        if untrack(on_page) {
             rich.discard_draft();
         } else {
             ime_draft.set(None);
@@ -4148,7 +4198,7 @@ pub fn AppShell() -> impl IntoView {
     });
     // Nor is text of a document that is not in it yet.
     let rich_waits =
-        Memo::new(move |_| engine_view.with(|view| view.rich && (view.drafts || rich.loose.get())));
+        Memo::new(move |_| rich.loose.get() || engine_view.with(|view| view.rich && view.drafts));
     let would_lose =
         Memo::new(move |_| is_dirty.get() || sheet_unfinished.get() || rich_waits.get());
     // Register only while a local draft would be lost on navigation.
@@ -4241,7 +4291,7 @@ pub fn AppShell() -> impl IntoView {
         );
         let _ = el.set_attribute("data-engine-drafts", &v.drafts.to_string());
         let _ = el.set_attribute("data-engine-sync", &v.in_sync.to_string());
-        let _ = el.set_attribute("data-engine-rich", &v.rich.to_string());
+        let _ = el.set_attribute("data-engine-rich", &(v.rich && !v.opening).to_string());
         let _ = el.set_attribute(
             "data-engine-use",
             engine_mode_sig.get().map_or("text", Mode::as_str),

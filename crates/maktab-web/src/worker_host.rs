@@ -221,6 +221,9 @@ pub struct EngineView {
     /// The engine edits this document in place and writes it back itself. The shell
     /// then edits through the caret overlay, not through its own text surface.
     pub rich: bool,
+    /// The engine has not said yet whether it does. A Word document is taken for one that is
+    /// edited, so that a press and what is typed meanwhile are not lost.
+    pub opening: bool,
     /// First page line of the view, in document pixels.
     pub scroll: i32,
     /// Blocks of the document, as the engine last described it.
@@ -246,6 +249,7 @@ impl Default for EngineView {
             checkpoint: false,
             busy: false,
             rich: false,
+            opening: false,
             scroll: 0,
             blocks: 0,
         }
@@ -297,6 +301,8 @@ struct Inner {
     scene_view: Option<(f32, f32, f32)>,
     /// The engine edits the document in place.
     rich: bool,
+    /// The engine has not described the document yet, and it is one it can edit in place.
+    supposed: bool,
     blocks: u32,
     on_event: Option<Rc<dyn Fn(EngineEvent)>>,
     /// A ready worker acknowledged an edit, and the shell has not been told yet.
@@ -575,6 +581,7 @@ impl EngineHost {
             scroll: 0,
             scene_view: None,
             rich: false,
+            supposed: false,
             blocks: 0,
             on_event: None,
             acked: false,
@@ -672,12 +679,14 @@ impl EngineHost {
                     && inner.format == Some(LocalFormat::Docx)
                     && meta.editable
                     && meta.format == LocalFormat::Docx;
+                inner.supposed = false;
                 inner.blocks = meta.blocks;
             }
             let view = match inner.supervisor.as_ref() {
                 Some(supervisor) => {
                     let in_sync = inner.shadow == inner.latest;
                     let drafts = !supervisor.drafts().is_empty();
+                    let opening = inner.supposed && !supervisor.status().is_terminal();
                     // Only a ready worker that still misses shell text is out of sync:
                     // while it starts or recovers, edits are simply waiting.
                     let unsynced = !in_sync
@@ -698,7 +707,8 @@ impl EngineHost {
                         in_sync,
                         unsynced,
                         busy: !supervisor.is_idle(),
-                        rich: inner.rich,
+                        rich: inner.rich || opening,
+                        opening,
                         blocks: inner.blocks,
                         scroll: inner.scroll,
                         checkpoint: inner.latest.is_some()
@@ -799,6 +809,8 @@ impl EngineHost {
             inner.scroll = 0;
             inner.scene_view = None;
             inner.rich = false;
+            inner.supposed =
+                engine == WebEngine::Nosos && format == LocalFormat::Docx && inner.latest.is_none();
             inner.blocks = 0;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
@@ -1432,6 +1444,7 @@ impl EngineHost {
             inner.base = None;
             inner.format = None;
             inner.rich = false;
+            inner.supposed = false;
             inner.blocks = 0;
             inner.scroll = 0;
             inner.scene_view = None;
@@ -1649,7 +1662,8 @@ impl EngineHost {
         {
             let mut inner = self.0.borrow_mut();
             let top = top.clamp(0, MAX_SCROLL);
-            if inner.scroll == top {
+            // Before there is a page there is nothing to scroll.
+            if inner.scroll == top || inner.supposed {
                 return;
             }
             inner.scroll = top;

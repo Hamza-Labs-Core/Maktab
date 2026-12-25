@@ -119,6 +119,9 @@ struct Open {
     /// The last thing done was to take an edit back or do one again, or one that the
     /// engine does in its own way: where it was.
     undone: Option<Trace>,
+    /// The revision after the last edit made over a selection. A word that goes on right
+    /// there is one step with it.
+    over: Option<u64>,
     layout: RefCell<Option<Laid>>,
     changed: Cell<Changed>,
     layouts: Cell<u64>,
@@ -769,6 +772,11 @@ fn is_more(command: &Command) -> bool {
     )
 }
 
+/// Whether an edit is letters that go on with the word typed right before them.
+fn goes_on(command: &Command) -> bool {
+    matches!(command, Command::Type(typed) if typed.join && is_run(&typed.edit))
+}
+
 /// Whether an edit is one character typed at the caret.
 fn is_typed(edit: &TextEdit) -> bool {
     edit.start == edit.end
@@ -1253,6 +1261,8 @@ impl Open {
             );
             let patch = self.change(command)?;
             self.selected(before, cell, *selection);
+            let now = self.session.revision();
+            self.over = (now != before).then_some(now);
             return Ok(patch);
         }
         if let Command::Within(cell, command) = command {
@@ -1267,6 +1277,7 @@ impl Open {
         let (before, revision) = (self.session.block_count(), self.session.revision());
         let kept = self.next.take().and_then(|next| next.of(None, command));
         let next = look_after(&self.session, command, kept.as_ref());
+        let goes_on = self.over.take() == Some(revision) && goes_on(command);
         let did = change(&mut self.session, command, &mut self.typing, kept);
         if did.is_err() && is_more(command) {
             // The parts before it are in: the caret goes to their end.
@@ -1285,7 +1296,10 @@ impl Open {
             look,
         });
         self.mark(self.session.last_change());
-        if is_more(command) {
+        // The letters behind the one that took the place of a selection are a step of their
+        // own to the engine. When it went on by itself, or kept no step, there is none.
+        let apart = |session: &EditSession| session.checkpoint_revisions().last() == Some(revision);
+        if is_more(command) || (goes_on && apart(&self.session)) {
             self.session.join_steps();
         }
         match command {
@@ -1379,8 +1393,7 @@ impl Open {
         self.typing = typing;
         self.mark(self.session.last_change());
         // Every edit of a cell is a step of its own. Those of a typed run are one.
-        let goes_on = matches!(command, Command::Type(typed) if typed.join && is_run(&typed.edit));
-        if goes_on || is_more(command) {
+        if goes_on(command) || is_more(command) {
             self.session.join_steps();
         }
         self.next = next.zip(did.traces).map(|(look, (_, reached))| NextLook {
@@ -1711,6 +1724,7 @@ impl NososAdapter {
             left: HashMap::new(),
             reached: HashMap::new(),
             undone: None,
+            over: None,
             layout: RefCell::new(None),
             changed: Cell::new(Changed::Nothing),
             layouts: Cell::new(0),
@@ -1781,6 +1795,7 @@ impl EngineSession for NososAdapter {
             left: HashMap::new(),
             reached: HashMap::new(),
             undone: None,
+            over: None,
             layout: RefCell::new(None),
             changed: Cell::new(Changed::Nothing),
             layouts: Cell::new(0),

@@ -16,6 +16,8 @@ import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/in
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 const trapSource = readFileSync(new URL("./fixtures/trap-on-demand.mjs", import.meta.url), "utf8");
+/** Where the fonts of every document come from. */
+export const fontPack: string = manifest.packs[0].path;
 export const fixture = JSON.parse(readFileSync(new URL("./fixtures/nosos-bidi.json", import.meta.url), "utf8"));
 export const locales = {
   en: JSON.parse(readFileSync("crates/maktab-web/locales/en.json", "utf8")),

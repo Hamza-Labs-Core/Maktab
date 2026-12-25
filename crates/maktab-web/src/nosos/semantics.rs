@@ -180,6 +180,7 @@ pub fn notice_text(notice: Notice, strings: &LocaleStrings, locale: Locale) -> O
         ),
         Notice::List(None) => strings.rich_list_left.clone(),
         Notice::Conflict
+        | Notice::Full
         | Notice::TooLong
         | Notice::Rejected
         | Notice::OverTable

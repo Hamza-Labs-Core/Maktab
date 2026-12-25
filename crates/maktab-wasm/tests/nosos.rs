@@ -3632,6 +3632,153 @@ fn undo_selects_again_what_the_edit_was_made_on() {
     }
 }
 
+/// A word typed over a selection is one step with its first letter, which took the place of
+/// the selection: one step back and what was there is selected again. In the body, over
+/// several paragraphs and in a cell, also when only the rest of a word was replaced.
+#[test]
+fn a_word_typed_over_a_selection_is_one_step() {
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let end = word.len() as u32;
+        let paragraphs: String = (0..3).map(|_| paragraph(word, rtl)).collect();
+        let mut page = Page::new(&[paragraphs, table()].concat());
+        let clean = page.adapter.fingerprint();
+        let undo = Command::Doc(DocEdit::Undo);
+        let redo = Command::Doc(DocEdit::Redo);
+        let ends = |view: &CaretView| {
+            let place = |point: TextPoint| (point.block, point.byte);
+            (view.cell, place(view.anchor), place(view.caret.point))
+        };
+        let cell = CellAt {
+            block: 3,
+            row: 1,
+            col: 0,
+        };
+        let within = |command| Command::Within(cell, Box::new(command));
+        let first = word.chars().next().unwrap().len_utf8() as u32;
+        let several = Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (1, end),
+            change: SpanChange::Replace("a".to_owned()),
+        });
+        let cases = [
+            (replace(1, 0, 0, end, "a").command, (0, end), 1, None),
+            (several, (1, end), 1, None),
+            // It began with the letter that was there.
+            (replace(1, 0, first, end, "").command, (0, end), first, None),
+            (
+                within(replace(1, 0, 0, 2, "a").command),
+                (0, 2),
+                1,
+                Some(cell),
+            ),
+        ];
+        for (edit, to, at_first, cell) in cases {
+            // Letter by letter, or several that waited together.
+            for letters in [vec!["b", "c", "d "], vec!["bcd "]] {
+                let over = Selection {
+                    anchor: at(0, 0),
+                    focus: at(to.0, to.1),
+                };
+                page.apply(Command::Over(over, Box::new(edit.clone())))
+                    .unwrap();
+                let place = |command| {
+                    if cell.is_some() {
+                        within(command)
+                    } else {
+                        command
+                    }
+                };
+                let mut byte = at_first;
+                for text in letters {
+                    page.apply(place(typed(1, 0, byte, text).command)).unwrap();
+                    byte += text.len() as u32;
+                }
+                let word_done = page.adapter.fingerprint();
+                // The next word is a step of its own.
+                let next = typed_with(1, 0, byte, "e", false, FormatPatch::default());
+                page.apply(place(next.command)).unwrap();
+                page.apply(place(typed(1, 0, byte + 1, "f").command))
+                    .unwrap();
+                let both = page.adapter.fingerprint();
+
+                page.apply(undo.clone()).unwrap();
+                assert_eq!(page.adapter.fingerprint(), word_done, "{edit:?}");
+                page.apply(undo.clone()).unwrap();
+                assert_eq!(page.adapter.fingerprint(), clean, "{edit:?}");
+                page.at.cell = None;
+                let back = ends(page.ask(CaretAsk::Changed(at(2, 0))));
+                assert_eq!(back, (cell, (0, 0), to), "{edit:?}");
+
+                page.apply(redo.clone()).unwrap();
+                assert_eq!(page.adapter.fingerprint(), word_done, "{edit:?}");
+                page.at.cell = None;
+                let again = ends(page.ask(CaretAsk::Changed(at(2, 0))));
+                assert_eq!(again, (cell, (0, byte), (0, byte)), "{edit:?}");
+                page.apply(redo.clone()).unwrap();
+                assert_eq!(page.adapter.fingerprint(), both, "{edit:?}");
+                page.apply(undo.clone()).unwrap();
+                page.apply(undo.clone()).unwrap();
+                assert_eq!(page.adapter.fingerprint(), clean, "{edit:?}");
+            }
+        }
+        // Letters that do not go on with it, and letters after another edit, stay apart.
+        let over = Selection {
+            anchor: at(0, 0),
+            focus: at(0, end),
+        };
+        page.apply(Command::Over(
+            over,
+            Box::new(replace(1, 0, 0, end, "a").command),
+        ))
+        .unwrap();
+        let one = page.adapter.fingerprint();
+        let apart = typed_with(1, 0, 1, "b", false, FormatPatch::default());
+        page.apply(apart.command).unwrap();
+        page.apply(undo.clone()).unwrap();
+        assert_eq!(page.adapter.fingerprint(), one);
+    }
+}
+
+/// The same in a list, over one item and over two: their numbers come and go with them.
+#[test]
+fn a_word_typed_over_list_items_is_one_step() {
+    for word in ["River", ARABIC_WORD] {
+        let body: String = (0..3).map(|_| list_item(word, 0)).collect();
+        let mut page = Page::new(&body);
+        let clean = page.adapter.fingerprint();
+        let (first, second) = (page.text(0), page.text(1));
+        assert!(first.len() > word.len(), "the number is in the text");
+        let start = (first.len() - word.len()) as u32;
+        for to in [(0, first.len() as u32), (1, second.len() as u32)] {
+            let over = Selection {
+                anchor: at(0, start),
+                focus: at(to.0, to.1),
+            };
+            let edit = Command::Span(SpanEdit {
+                from: (0, start),
+                to,
+                change: SpanChange::Replace("a".to_owned()),
+            });
+            page.apply(Command::Over(over, Box::new(edit))).unwrap();
+            page.apply(typed(1, 0, start + 1, "bc").command).unwrap();
+            let done = page.adapter.fingerprint();
+            assert!(page.text(0).ends_with("abc"));
+            page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+            assert_eq!(page.adapter.fingerprint(), clean);
+            assert_eq!(
+                (page.text(0), page.text(1)),
+                (first.clone(), second.clone())
+            );
+            let back = page.ask(CaretAsk::Changed(at(2, 0)));
+            assert_eq!((back.anchor.block, back.anchor.byte), (0, start));
+            assert_eq!((back.caret.point.block, back.caret.point.byte), to);
+            page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+            assert_eq!(page.adapter.fingerprint(), done);
+            page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        }
+    }
+}
+
 /// A text longer than the engine takes at once comes in parts. It is there as a whole, also
 /// behind the numbers of a list and in a cell, and one step takes it back.
 #[test]
