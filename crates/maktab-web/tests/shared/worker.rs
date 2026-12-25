@@ -90,6 +90,10 @@ pub(crate) struct Rig {
     pub(crate) slide_failed: Vec<(u64, WebErrorCode)>,
     /// How many frames were drawn when the shell was told that a left text is on the page.
     pub(crate) text_drawn: Vec<usize>,
+    /// How often it was told that a left text will not be there.
+    pub(crate) text_not_drawn: usize,
+    /// Every picture is refused, and may be asked for once more.
+    pub(crate) refuse_pictures: bool,
     pub(crate) faces: Vec<(FaceFamily, Vec<u8>)>,
     pub(crate) bold_faces: Vec<(FaceFamily, Vec<u8>)>,
     /// The pack with the bold font. Without it a request for it fails.
@@ -141,6 +145,8 @@ impl Rig {
             inspect_failed: Vec::new(),
             slide_failed: Vec::new(),
             text_drawn: Vec::new(),
+            text_not_drawn: 0,
+            refuse_pictures: false,
             faces: Vec::new(),
             bold_faces: Vec::new(),
             weights: None,
@@ -243,6 +249,7 @@ impl Rig {
                     other => panic!("a font without bytes: {other:?}"),
                 },
                 HostAction::SceneTextDrawn => self.text_drawn.push(self.drawn.len()),
+                HostAction::SceneTextNotDrawn => self.text_not_drawn += 1,
                 HostAction::Patch(_) => self.patches += 1,
                 HostAction::Copied { .. } => {}
                 HostAction::View { .. } => self.carets += 1,
@@ -295,6 +302,20 @@ impl Rig {
     pub(crate) fn deliver(&mut self, generation: u32, header: &[u8], attachment: Option<&[u8]>) {
         let request = Envelope::<Request>::decode(header).expect("the shell sends valid headers");
         let paint = matches!(request.body, Request::Paint(_));
+        let slide = matches!(
+            request.body,
+            Request::Scene(maktab_protocol::web::scene::SceneRequest::RenderSlide { .. })
+        );
+        if (paint || slide) && self.refuse_pictures {
+            let refusal = request.head().with(Reply::Failed {
+                code: WebErrorCode::Limit,
+                retryable: true,
+            });
+            self.posts.push((request.body, false));
+            let refusal = refusal.encode().unwrap();
+            let actions = self.sup.reply(generation, &refusal, Arrived::None);
+            return self.run(actions);
+        }
         let bold = matches!(request.body, Request::Install(key) if key.id == PackId::Weights);
         let attachment = attachment.filter(|_| !(bold && self.refuse_weights));
         self.posts.push((request.body, attachment.is_some()));

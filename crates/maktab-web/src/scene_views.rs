@@ -2534,6 +2534,42 @@ impl SceneSurface {
         }
     }
 
+    /// The item whose text is in the field, and where on the screen it is: its box and its
+    /// turn. The text itself may be elsewhere, which only the engine knows.
+    fn text_place(&self) -> Option<(SceneTarget, SceneRect, f32)> {
+        let target = self.holds.get_value()?;
+        let (rect, deg) = match target {
+            SceneTarget::Node { node, .. } => self.rosoom.with_untracked(|st| {
+                let mut nodes = st.active_page_summary()?.nodes.iter();
+                let node = nodes.find(|n| n.id == node)?;
+                let rect = st.transform.rect_to_screen(node.bounds).ok()?;
+                Some((rect, node.angle.degrees()))
+            }),
+            SceneTarget::Edge { edge, .. } => self.rosoom.with_untracked(|st| {
+                let mut edges = st.active_page_summary()?.edges.iter();
+                let points = &edges.find(|e| e.id == edge)?.points;
+                let (a, b) = (
+                    points.get(points.len().saturating_sub(1) / 2)?,
+                    points.get(points.len() / 2)?,
+                );
+                let middle = [(a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0];
+                let dot = SceneRect::new(middle[0], middle[1], 1.0, 1.0).ok()?;
+                let at = st.transform.rect_to_screen(dot).ok()?;
+                let (w, h) = (10.0 * PLAIN_PX, 2.0 * PLAIN_PX);
+                let rect = SceneRect::new(at.x() - w / 2.0, at.y() - h / 2.0, w, h);
+                Some((rect.ok()?, 0.0))
+            }),
+            SceneTarget::Shape { shape, .. } => self.deck.with_untracked(|st| {
+                let mut shapes = st.active_slide_detail()?.shapes.iter();
+                let shape = shapes.find(|s| s.id == shape)?;
+                let (k, b) = (canvas_size().0 / slide_size(st).0, shape.bounds);
+                let rect = SceneRect::new(b.x() * k, b.y() * k, b.w() * k, b.h() * k);
+                Some((rect.ok()?, shape.angle.degrees()))
+            }),
+        }?;
+        Some((target, rect, deg))
+    }
+
     /// The field has the text of the selected item, not of one selected before.
     fn holds_selected(&self) -> bool {
         let holds = self.holds.get_value();
@@ -3389,7 +3425,10 @@ pub fn SceneCanvasOverlays(
             }
             shown.show(&frame, &area);
         } else if !frame.has_attribute("hidden") {
-            leave_copy(&frame, &area);
+            leave_copy(&surface, &frame, &area);
+            for mark in ["data-typed", "data-bare"] {
+                set_flag(&frame, mark, false);
+            }
             set_flag(&frame, "hidden", true);
         }
         if !is_rosoom && !surface.is_shara2e7.get() {
@@ -3408,6 +3447,9 @@ impl SceneSurface {
             area,
             move |change| {
                 if self.holds_selected() {
+                    if let Some(field) = open_text_field() {
+                        set_flag(&field, "data-typed", true);
+                    }
                     self.rosoom
                         .update_untracked(|st| st.sent_edits().forget_steps());
                     self.deck
@@ -3453,19 +3495,85 @@ impl SceneSurface {
 
 /// The caret left the text, and the page is still drawn without it. A picture of the
 /// field stands there until the page has the text.
-fn leave_copy(frame: &Element, area: &HtmlTextAreaElement) -> Option<()> {
-    let style = frame.get_attribute("style")?;
-    if style.contains("opacity: 0") {
-        return None;
-    }
+///
+/// Who types and leaves before the engine has said how the text looks, or before the page is
+/// drawn without the old one, gets a plain field that hides what is below it: the old text
+/// must not be seen again, and the new one has to be.
+fn leave_copy(surface: &SceneSurface, frame: &Element, area: &HtmlTextAreaElement) -> Option<()> {
+    let typed = frame.has_attribute("data-typed");
+    let plain = if frame.get_attribute("style")?.contains("opacity: 0") {
+        Some(surface.text_place().filter(|_| typed)?)
+    } else {
+        None
+    };
     let copy: Element = frame.clone_node_with_deep(true).ok()?.unchecked_into();
-    copy.set_class_name("scene-text-left");
+    let is_plain = plain.is_some();
+    copy.set_class_name(if is_plain {
+        "scene-text-left covers plain"
+    } else if typed && !frame.has_attribute("data-bare") {
+        "scene-text-left covers"
+    } else {
+        "scene-text-left"
+    });
     set_flag(&copy, "inert", true);
     let text: HtmlTextAreaElement = copy.first_element_child()?.unchecked_into();
     let _ = text.remove_attribute("id");
     text.set_value(&area.value());
+    if let Some((target, rect, deg)) = plain {
+        attr(&copy, "data-text", &text_key(target));
+        // The field still has the place and the look of the text before.
+        for el in [&copy, text.as_ref()] {
+            set_flag(el, "style", false);
+        }
+        let (left, top, width) = field_box(rect, deg, PLAIN_PX / 4.0, PLAIN_PX, canvas_size());
+        for (prop, value) in [
+            ("left", format!("{left:.1}px")),
+            ("top", format!("{top:.1}px")),
+            ("width", format!("{width:.1}px")),
+            ("min-height", format!("{:.1}px", rect.h())),
+            ("transform", format!("rotate({deg:.2}deg)")),
+            ("font-size", format!("{PLAIN_PX}px")),
+        ] {
+            set_css(&copy, prop, &value);
+        }
+    }
     frame.parent_element()?.append_child(&copy).ok()?;
+    if is_plain {
+        // As tall as its lines, which only show once it is on the page.
+        set_css(&text, "height", &format!("{}px", text.scroll_height()));
+    }
     Some(())
+}
+
+/// Letters of a text whose size is not known yet, in CSS pixels.
+const PLAIN_PX: f32 = 14.0;
+
+/// The text of `target` in `data-text`: its page or slide, then its own number.
+fn text_key(target: SceneTarget) -> String {
+    let (page, item) = match target {
+        SceneTarget::Node { page, node: item } | SceneTarget::Edge { page, edge: item } => {
+            (u64::from(page), item)
+        }
+        SceneTarget::Shape { slide, shape } => (slide, shape),
+    };
+    format!("{page}.{item}")
+}
+
+/// The field on the page while the caret is in a text.
+fn open_text_field() -> Option<Element> {
+    doc()?
+        .query_selector(".scene-text:not([hidden])")
+        .ok()
+        .flatten()
+}
+
+/// The page is drawn as the text in the field needs it: without it while it is open, and
+/// with it once it was left.
+pub fn text_is_drawn() {
+    drop_left_text("");
+    if let Some(field) = open_text_field() {
+        set_flag(&field, "data-bare", true);
+    }
 }
 
 /// Take away the pictures of fields that `which` selects: the page has their text.
@@ -3535,13 +3643,11 @@ impl TextShown {
         let Some((style, rect, k)) = self.placed else {
             return;
         };
-        let (page, item) = match style.target {
-            SceneTarget::Node { page, node: item } | SceneTarget::Edge { page, edge: item } => {
-                (u64::from(page), item)
-            }
-            SceneTarget::Shape { slide, shape } => (slide, shape),
-        };
-        let of = format!("{page}.{item}");
+        let of = text_key(style.target);
+        if frame.get_attribute("data-text").as_ref() != Some(&of) {
+            // The page is still to be drawn without this one.
+            set_flag(frame, "data-bare", false);
+        }
         attr(frame, "data-text", &of);
         // Back in a text that was just left: the field takes over from its picture.
         drop_left_text(&format!("[data-text=\"{of}\"]"));

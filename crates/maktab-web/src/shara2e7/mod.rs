@@ -256,6 +256,8 @@ impl Shara2e7EditorState {
         if matches!(op, SceneOp::Format { .. }) {
             self.shape_text.end_step();
         }
+        // A box on a slide can grow with its text, and text can shrink to fit.
+        self.shape_text.can_look_otherwise();
         self.sent.push(next_rev, op);
         if let Some(detail) = self.active_detail.as_mut() {
             show_sent(detail, &self.sent.newest(), 0);

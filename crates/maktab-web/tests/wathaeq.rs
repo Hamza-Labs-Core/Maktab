@@ -249,6 +249,7 @@ impl PdfRig {
                     | HostAction::SceneTextStyle(_)
                     | HostAction::SceneLine { .. }
                     | HostAction::SceneTextDrawn
+                    | HostAction::SceneTextNotDrawn
                     | HostAction::SceneLosses { .. }
                     | HostAction::SceneFace(_)
                     | HostAction::SceneBoldFace(_)

@@ -43,10 +43,10 @@ use crate::rosoom::keys::HeldKey;
 use crate::rosoom::outline::nudge_node;
 use crate::rosoom::RosoomEditorState;
 use crate::scene::{
-    acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, TextDraft, WaitingText,
+    acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, Steps, TextDraft, WaitingText,
 };
 use crate::scene_views::{
-    drop_left_text, finger_place, focus_line_handle, is_in_scene_text, slide_size,
+    drop_left_text, finger_place, focus_line_handle, is_in_scene_text, slide_size, text_is_drawn,
     InlineAudienceView, PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface,
     Shara2e7EditorView,
 };
@@ -1759,14 +1759,20 @@ pub fn AppShell() -> impl IntoView {
                 send_typed(false);
             }
             SceneHostEvent::TextStyle(style) => {
-                let set = |draft: &mut TextDraft| match style {
-                    Some(_) => draft.style = style,
+                let set = |draft: &mut TextDraft, is_last| match style {
+                    Some(style) => draft.is_drawn(style, is_last),
                     None => draft.close(),
                 };
                 if is_rosoom_document.get_untracked() {
-                    rosoom_state.update(|st| set(&mut st.label));
+                    rosoom_state.update(|st| {
+                        let is_last = st.sent_edits().only_type();
+                        set(&mut st.label, is_last);
+                    });
                 } else {
-                    shara2e7_state.update(|st| set(&mut st.shape_text));
+                    shara2e7_state.update(|st| {
+                        let is_last = st.sent_edits().is_empty();
+                        set(&mut st.shape_text, is_last);
+                    });
                 }
             }
             SceneHostEvent::SlideDetail { rev, detail } => {
@@ -1816,7 +1822,9 @@ pub fn AppShell() -> impl IntoView {
             } => drop_left_text(&format!(":not([data-text^=\"{slide}.\"])")),
             SceneHostEvent::SlideFrame { .. } => {}
             SceneHostEvent::SlideRoom => fit_slide.with_value(|fit| fit()),
-            SceneHostEvent::TextDrawn => drop_left_text(""),
+            SceneHostEvent::TextDrawn => text_is_drawn(),
+            // What hides the old text would stay for good.
+            SceneHostEvent::TextNotDrawn => drop_left_text(".covers"),
             SceneHostEvent::FontReady => {
                 // The field is measured again with its own font.
                 rosoom_state.update(|_| {});
