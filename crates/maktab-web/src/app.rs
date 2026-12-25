@@ -519,10 +519,10 @@ pub fn AppShell() -> impl IntoView {
     let say_saved = move |pick: Pick| {
         let mut said = text_now(strings, pick);
         // A Word document keeps it in `rich`, a plain note in `ime_draft`.
-        if [rich.draft, ime_draft]
+        let left_out = [rich.draft, ime_draft]
             .iter()
-            .any(|draft| draft.with_untracked(Option::is_some))
-        {
+            .any(|draft| draft.with_untracked(Option::is_some));
+        if left_out {
             said.push_str(". ");
             said.push_str(&text_now(strings, |s| &s.save_without_draft));
         }
@@ -531,7 +531,8 @@ pub fn AppShell() -> impl IntoView {
             set_status_assertive,
             set_toast_message,
             said,
-            false,
+            // In the status bar alone it is small, and cut on a phone.
+            left_out,
         );
     };
     let say_offered = move || say_saved(|s| &s.toast_download_offered);
@@ -3823,7 +3824,17 @@ pub fn AppShell() -> impl IntoView {
                     return;
                 }
                 if composing {
-                    return say(|s| &s.save_finish_word);
+                    // Text that could not be recorded counts as composed too, see
+                    // `commit_text`. There is no word to finish then.
+                    let word = ev.is_composing()
+                        || reconciler.read_value().is_composing()
+                        || rich.composing.get_untracked()
+                        || pdf_search.with_untracked(|s| s.is_composing);
+                    return say(if word {
+                        |s| &s.save_finish_word
+                    } else {
+                        |s| &s.save_failed
+                    });
                 }
                 if ctx.modal_open {
                     return say(|s| &s.save_answer_first);
