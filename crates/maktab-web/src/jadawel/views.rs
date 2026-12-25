@@ -118,7 +118,7 @@ pub fn sheet_key(ev: &KeyboardEvent) -> SheetKey {
 }
 
 /// A Mac, where Option types characters.
-fn is_mac() -> bool {
+pub(crate) fn is_mac() -> bool {
     thread_local! {
         static MAC: bool = web_sys::window()
             .and_then(|w| w.navigator().platform().ok())

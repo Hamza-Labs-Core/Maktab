@@ -12,13 +12,12 @@
  */
 
 import assert from "node:assert/strict";
-import { zip } from "./nosos-kit.ts";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { gzipSync } from "node:zlib";
+import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { chromium, firefox, webkit, type Browser, type Download, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
 import {
@@ -35,6 +34,7 @@ import {
   closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, nextSlideIsShown, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, thePictureKeepsItsSize, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
+import { unzip, zip } from "./nosos-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -47,6 +47,47 @@ const boldPptx = readFileSync(new URL("./fixtures/bold.pptx", import.meta.url));
 const gradientPptx = readFileSync(new URL("./fixtures/gradient.pptx", import.meta.url));
 /** Six objects: a picture, a gradient, a pattern and a color as fill, a thin outline, and text in two sizes. */
 const fillsPptx = readFileSync(new URL("./fixtures/fills.pptx", import.meta.url));
+
+/** `count` shapes on one slide, each filled with another photo of 3000 by 2000 pixels. */
+function photosPptx(count: number): Buffer {
+  const [w, h] = [3000, 2000];
+  const chunk = (kind: string, body: Buffer) => {
+    const [size, sum, named] = [Buffer.alloc(4), Buffer.alloc(4), Buffer.concat([Buffer.from(kind, "latin1"), body])];
+    size.writeUInt32BE(body.length);
+    sum.writeUInt32BE(crc32(named));
+    return Buffer.concat([size, named, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
+  head.set([8, 2], 8);
+  const photo = (n: number) => {
+    const rows = Buffer.alloc((w * 3 + 1) * h);
+    for (let y = 0; y < h; y += 1) {
+      const at = y * (w * 3 + 1);
+      rows.fill(Buffer.from([(n * 37 + (y >> 3)) & 255, (n * 91) & 255, (y >> 2) & 255]), at + 1, at + 1 + w * 3);
+    }
+    return Buffer.concat([
+      Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
+      chunk("IHDR", head), chunk("IDAT", deflateSync(rows, { level: 1 })), chunk("IEND", Buffer.alloc(0)),
+    ]);
+  };
+  const parts = unzip(fillsPptx);
+  const [slide, rels] = ["ppt/slides/slide1.xml", "ppt/slides/_rels/slide1.xml.rels"];
+  const xml = parts.get(slide)!.toString();
+  const one = xml.match(/<p:sp>[^]*?<\/p:sp>/)![0];
+  const shapes = Array.from({ length: count }, (_, n) => one
+    .replace('id="2" name="Picture"', `id="${n + 2}" name="Photo ${n + 1}"`)
+    .replace("rId9", `rId${n + 100}`)
+    .replace(/<a:off [^>]*\/><a:ext [^>]*\/>/, `<a:off x="${300_000 + (n % 5) * 1_720_000}" y="${300_000 + Math.floor(n / 5) * 1_150_000}"/><a:ext cx="1600000" cy="1050000"/>`)
+    .replace(/<a:t>[^<]*/, `<a:t>Photo ${n + 1}`));
+  parts.set(slide, Buffer.from(xml.slice(0, xml.indexOf("<p:sp>")) + shapes.join("") + xml.slice(xml.lastIndexOf("</p:sp>") + 7)));
+  const type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+  parts.set(rels, Buffer.from(parts.get(rels)!.toString().replace("</Relationships>", shapes.map((_, n) =>
+    `<Relationship Id="rId${n + 100}" Type="${type}" Target="../media/photo${n + 1}.png"/>`).join("") + "</Relationships>")));
+  shapes.forEach((_, n) => parts.set(`ppt/media/photo${n + 1}.png`, photo(n)));
+  return zip([...parts]);
+}
 
 const SECRET_NOTE_SENTINEL = "MAKTAB_PRIVATE_NOTE_SENTINEL_S0106";
 
@@ -1802,6 +1843,111 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator("#shapeFont").selectOption("");
     await isRev(page, was + 7);
     await shows(page, "shapeFont", "");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Ctrl+S saves a size that is typed and a font the keys stopped at, before they are left", async t => {
+    const { page, errors, load } = await openNotes(t, boldPptx);
+    const save = async (field: string) => {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("ControlOrMeta+s")]);
+      assert.equal(await page.evaluate(() => document.activeElement?.id), field, "the control was not left");
+      const saved = await readDownload(file);
+      return { saved, xml: unzip(saved).get("ppt/slides/slide1.xml")!.toString() };
+    };
+    // In a file nothing was changed in, which would be saved as it was opened.
+    await page.locator("#shapeSize").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("44");
+    const size = await save("shapeSize");
+    assert.match(size.xml, /sz="4400"/);
+    // And in one that was changed before.
+    const font = page.locator("#shapeFont");
+    await font.focus();
+    await page.keyboard.press("ArrowUp");
+    const chosen = await font.inputValue();
+    assert.ok(chosen !== "" && chosen !== "DejaVu Sans", chosen);
+    const { saved, xml } = await save("shapeFont");
+    assert.ok(xml.includes(`<a:latin typeface="${chosen}"`), chosen);
+    await closeDoc(page);
+    await load(saved);
+    await shows(page, "shapeSize", "44");
+    await shows(page, "shapeFont", chosen);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " on a Mac, where an arrow opens the list of fonts, the font chosen there applies at once", async t => {
+    const { page, errors } = await openNotes(t, boldPptx);
+    await page.evaluate(() => Object.defineProperty(navigator, "platform", { configurable: true, get: () => "MacIntel" }));
+    const was = await deckRev(page);
+    const font = page.locator("#shapeFont");
+    await shows(page, "shapeFont", "DejaVu Sans");
+    await font.focus();
+    // The list takes the keys while it is open. The page sees the arrow, and then the choice.
+    await font.dispatchEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true });
+    await font.selectOption("Georgia");
+    await isRev(page, was + 1);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "shapeFont");
+    await shows(page, "shapeFont", "Georgia");
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a slide with twenty large photos stays editable, and its worker is not started again", async t => {
+    const { page, errors, load } = await openNotes(t, fittedPptx);
+    const log: string[] = [];
+    page.on("console", msg => log.push(msg.text()));
+    await closeDoc(page);
+    // How long the worker takes for each question about a slide: its number is in the envelope.
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage as (...args: unknown[]) => void;
+      const state = window as unknown as { __details: number[] };
+      state.__details = [];
+      const known = new WeakMap<Worker, Map<number, number>>();
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        let asked = known.get(this);
+        if (!asked) {
+          const mine = asked = new Map<number, number>();
+          known.set(this, mine);
+          this.addEventListener("message", ev => {
+            const header = (ev.data as { header?: unknown } | null)?.header;
+            if (!(header instanceof ArrayBuffer) || header.byteLength < 34) return;
+            const number = new DataView(header).getUint32(22, true);
+            const start = mine.get(number);
+            if (start === undefined) return;
+            mine.delete(number);
+            state.__details.push(Math.round(performance.now() - start));
+          });
+        }
+        const header = (args[0] as { header?: unknown } | undefined)?.header;
+        if (header instanceof ArrayBuffer && header.byteLength === 44) {
+          const view = new DataView(header);
+          if (view.getUint8(34) === 40 && view.getUint8(35) === 5) asked.set(view.getUint32(22, true), performance.now());
+        }
+        post.apply(this, args);
+      } as typeof Worker.prototype.postMessage;
+    });
+    await load(photosPptx(20));
+    assert.equal(await page.locator(SCENE.list).count(), 20);
+    const { shapeFillPicture, shapeFillOther } = JSON.parse(readFileSync("crates/maktab-web/locales/en.json", "utf8"));
+    const said = () => page.locator("#shapeFillState").innerText();
+    await page.waitForFunction(want => document.getElementById("shapeFillState")?.innerText === want, shapeFillPicture);
+    const seen: string[] = [];
+    // Each edit asks for the slide again, and more of the photos are told by then.
+    for (let n = 0; n < 6; n += 1) {
+      const was = await deckRev(page);
+      await page.locator("#shapeBold").click();
+      await isRev(page, was + 1);
+      await pressed(page, "shapeBold", n % 2 ? "false" : "true");
+    }
+    await page.waitForFunction(() => (window as unknown as { __details: number[] }).__details.length >= 7);
+    for (let n = 0; n < 20; n += 1) {
+      await page.locator(SCENE.list).nth(n).click();
+      await page.locator(`#shara2e7ShapeList li:nth-child(${n + 1}) button[aria-pressed="true"]`).waitFor();
+      seen.push(await said());
+    }
+    const times = await page.evaluate(() => (window as unknown as { __details: number[] }).__details);
+    console.log(`${name}: 20 photos of 3000 by 2000, ms for each question about the slide: ${times.join(", ")}`);
+    assert.ok(seen.every(words => words === shapeFillPicture), seen.map(words => words === shapeFillOther ? "other" : words).join("; "));
+    assert.deepEqual(log.filter(line => line.includes("worker.trap")), []);
     assert.deepEqual(errors, []);
   });
 

@@ -2,6 +2,7 @@
 //! the properties. What they hold and mean is in [`crate::shara2e7::format`].
 
 use crate::icons;
+use crate::jadawel::views::is_mac;
 use crate::locale::LocaleStrings;
 use crate::scene_views::{attr, dress, icon_btn, mk, set_flag, set_text, with_tip, Listeners};
 use crate::scene_views::{LocalCb, BTN_SEC};
@@ -82,6 +83,24 @@ fn begun(el: &Element) -> Option<SceneTarget> {
     })
 }
 
+/// A value that is being typed, or looked for with the keys, is done: the document is about
+/// to be saved. Its control takes it as if it had been left.
+pub(crate) fn finish_begun() {
+    let Some(d) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    for field in Field::ALL {
+        if let Some(el) = d.get_element_by_id(field.id()) {
+            if el.has_attribute(BEGUN) {
+                let _ = el.remove_attribute(LOOKING);
+                if let Ok(done) = web_sys::Event::new("change") {
+                    let _ = el.dispatch_event(&done);
+                }
+            }
+        }
+    }
+}
+
 impl Format {
     fn send(self, op: Option<SceneOp>) {
         if let Some(op) = op {
@@ -157,8 +176,11 @@ impl Format {
                             return;
                         };
                         let (name, opens) = (key.key(), key.alt_key());
-                        // These open the list, or take what an open one shows.
-                        let takes = opens || matches!(name.as_str(), "Enter" | " " | "F4");
+                        // These open the list, or take what an open one shows. On a Mac the
+                        // arrows open it, and what is chosen there is the choice.
+                        let takes = opens
+                            || matches!(name.as_str(), "Enter" | " " | "F4")
+                            || (is_mac() && matches!(name.as_str(), "ArrowUp" | "ArrowDown"));
                         set_flag(&own, LOOKING, field.is_list() && !takes);
                         match name.as_str() {
                             "Enter" if begun => {

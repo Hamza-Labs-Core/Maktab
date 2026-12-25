@@ -975,6 +975,27 @@ fn a_fill_that_is_no_colour_is_named_and_can_be_replaced() {
     assert_eq!(again, none);
 }
 
+/// Each shape that is not clear is drawn alone, which takes long for a large photo. So only a
+/// few are for one request. The others are told as a special fill until their turn comes.
+#[test]
+fn only_a_few_fills_are_looked_up_alone_for_one_request() {
+    let (mut h, slide) = editing("broken-photos.pptx");
+    let mut told = Vec::new();
+    for _ in 0..4 {
+        let kinds: Vec<_> = h
+            .slide_detail(slide)
+            .shapes
+            .into_iter()
+            .map(|shape| shape.look.unwrap().fill_kind)
+            .collect();
+        assert_eq!(kinds.len(), 12);
+        let known = [Some(FillKind::Picture), Some(FillKind::Other)];
+        assert!(kinds.iter().all(|kind| known.contains(kind)), "{kinds:?}");
+        told.push(kinds.iter().filter(|kind| **kind == known[0]).count());
+    }
+    assert_eq!(told, [4, 8, 12, 12]);
+}
+
 /// Another colour leaves the rest of an outline in the file: how wide it is, its dashes and
 /// its ends. One the engine would make wider is refused.
 #[test]

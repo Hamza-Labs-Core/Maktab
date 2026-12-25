@@ -8,7 +8,7 @@ use shara2e7_core::edit::{
     DeckSession, ElementKind, ShapeKind, SlideElement, TextAlign, TextFont, TextParagraph, TextRun,
 };
 use shara2e7_core::{Fill as Drawn, Item, Page};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Hundredths of a point in one slide pixel.
@@ -23,7 +23,24 @@ type Outline = Option<([u8; 4], f32)>;
 /// or none for a picture, and draws the fill of the file as long as that value stays. So
 /// this holds for a shape together with the value.
 #[derive(Default)]
-pub(crate) struct Fills(HashMap<(u64, Fill), Option<FillKind>>);
+pub(crate) struct Fills {
+    known: HashMap<(u64, Fill), Option<FillKind>>,
+    /// These have to be drawn alone to be told, and wait for that. Until then they are
+    /// [`FillKind::Other`].
+    unsure: HashSet<(u64, Fill)>,
+}
+
+/// So many shapes are drawn alone for one request. Each can take as long as its photo needs
+/// to be read, and the page gives up a worker that does not answer in a few seconds.
+const MAX_ALONE: usize = 4;
+
+/// What one drawing of a slide tells about the fill of a shape.
+#[derive(Clone, Copy, PartialEq)]
+enum Seen {
+    Nothing,
+    Fill(Option<FillKind>),
+    Unsure,
+}
 
 /// More than a deck can show. A new start only takes time.
 const MAX_FILLS: usize = 16_384;
@@ -93,7 +110,7 @@ pub(crate) fn look_of(el: &SlideElement, new_text_pt: f32, fills: &Fills) -> Opt
         .map(str::to_owned)
     };
     let sizes = || runs.iter().map(|run| tenths(run.font_size));
-    let fill_kind = fills.0.get(&(el.id, *fill)).copied().flatten();
+    let fill_kind = fills.known.get(&(el.id, *fill)).copied().flatten();
     // A gradient has no one colour, and one that is not seen at all is none.
     let plain = fill.filter(|[.., a]| *a > 0 && fill_kind.is_none());
     let size = sizes().min().unwrap_or(0);
@@ -224,8 +241,8 @@ const MARK: [u8; 4] = [0, 0, 0, 255];
 impl Fills {
     /// Look up the fills of the first `count` objects of slide `idx` that are not known yet.
     /// One drawing of the slide settles most of them: every shape gets an outline in a
-    /// colour of its own there, which tells it apart. Only a shape with something else than
-    /// one colour near it is drawn alone.
+    /// colour of its own there, which tells it apart. A shape that is still not clear is
+    /// drawn alone, a few for each request: the next ones go on with the rest.
     pub fn look_up(
         &mut self,
         session: &DeckSession,
@@ -242,52 +259,92 @@ impl Fills {
                 ElementKind::Shape { shape, fill, .. } => Some((el, shape, *fill)),
                 _ => None,
             })
-            .filter(|(el, _, fill)| !self.0.contains_key(&(el.id, *fill)))
+            .filter(|(el, _, fill)| !self.known.contains_key(&(el.id, *fill)))
             .collect();
-        if new.is_empty() {
-            return Ok(());
-        }
-        if self.0.len() + new.len() > MAX_FILLS {
-            self.0.clear();
-        }
-        let mut marked = session.single_slide(idx).map_err(|e| fault(&e))?;
-        let done = marked.together(|deck| {
-            for (n, (el, _, fill)) in new.iter().enumerate() {
-                let [_, _, high, low] = (n as u32 + 1).to_be_bytes();
-                deck.set_shape_paragraphs(0, el.id, Vec::new())?;
-                deck.set_shape_paint(0, el.id, *fill, Some(([0, high, low, 255], 1.0)))?;
+        if !new.is_empty() {
+            if self.known.len() + new.len() > MAX_FILLS {
+                self.known.clear();
+                self.unsure.clear();
             }
-            Ok(())
-        });
-        done.map_err(|e| fault(&e))?;
-        let page = page_of(&marked)?;
-        // One colour or none, for each shape that was drawn.
-        let mut plain: Vec<Option<bool>> = vec![None; new.len()];
-        // What was drawn since the last outline belongs to the next one, or to a picture.
-        let mut special = false;
-        each_drawn(&page.items, &mut |item| {
-            special |= drawn_kind(item).is_some();
-            let Item::Shape(drawn) = item else { return };
-            let Some([0, high, low, 255]) = drawn.stroke.as_ref().map(|line| line.color) else {
-                return;
-            };
-            let n = usize::from(high) << 8 | usize::from(low);
-            if let Some(known) = n.checked_sub(1).and_then(|n| plain.get_mut(n)) {
-                let (_, shape, fill) = &new[n - 1];
-                let one = is_solid(item) || known.is_some() || !is_left_out(shape, *fill);
-                *known = Some(one && !special && *known != Some(false));
-                special = false;
+            // If that fails, it is not tried again for each request.
+            let seen =
+                seen_together(session, idx, &new).unwrap_or_else(|_| vec![Seen::Unsure; new.len()]);
+            for ((el, _, fill), seen) in new.into_iter().zip(seen) {
+                let key = (el.id, fill);
+                let kind = match seen {
+                    Seen::Fill(kind) => kind,
+                    Seen::Nothing | Seen::Unsure => {
+                        self.unsure.insert(key);
+                        Some(FillKind::Other)
+                    }
+                };
+                self.known.insert(key, kind);
             }
+        }
+        let waiting = elements.iter().take(count).filter_map(|el| match &el.kind {
+            ElementKind::Shape { fill, .. } => Some((el, (el.id, *fill))),
+            _ => None,
         });
-        for ((el, _, fill), plain) in new.into_iter().zip(plain) {
-            let kind = match plain {
-                Some(true) => None,
-                _ => fill_kind(session, idx, el, fill)?,
-            };
-            self.0.insert((el.id, fill), kind);
+        let waiting: Vec<_> = waiting
+            .filter(|(_, key)| self.unsure.contains(key))
+            .take(MAX_ALONE)
+            .collect();
+        for (el, key) in waiting {
+            self.unsure.remove(&key);
+            self.known.insert(key, fill_kind(session, idx, el, key.1)?);
         }
         Ok(())
     }
+}
+
+/// Draw slide `idx` once, and tell for each of `new` what its fill is.
+fn seen_together(
+    session: &DeckSession,
+    idx: usize,
+    new: &[(&SlideElement, &ShapeKind, Fill)],
+) -> Result<Vec<Seen>, WebErrorCode> {
+    let mut marked = session.single_slide(idx).map_err(|e| fault(&e))?;
+    let done = marked.together(|deck| {
+        for (n, (el, _, fill)) in new.iter().enumerate() {
+            let [_, _, high, low] = (n as u32 + 1).to_be_bytes();
+            deck.set_shape_paragraphs(0, el.id, Vec::new())?;
+            deck.set_shape_paint(0, el.id, *fill, Some(([0, high, low, 255], 1.0)))?;
+        }
+        Ok(())
+    });
+    done.map_err(|e| fault(&e))?;
+    let page = page_of(&marked)?;
+    let mut seen = vec![Seen::Nothing; new.len()];
+    // What was drawn since the last outline belongs to the next one, or to a picture.
+    let mut special = false;
+    each_drawn(&page.items, &mut |item| {
+        let own = drawn_kind(item);
+        let mark = match item {
+            Item::Shape(drawn) => drawn.stroke.as_ref().map(|line| line.color),
+            _ => None,
+        };
+        let n = match mark {
+            Some([0, high, low, 255]) => usize::from(high) << 8 | usize::from(low),
+            _ => 0,
+        };
+        let Some(n) = n.checked_sub(1).filter(|n| *n < new.len()) else {
+            special |= own.is_some();
+            return;
+        };
+        let (_, shape, fill) = &new[n];
+        seen[n] = match seen[n] {
+            // The outline and the picture are one thing, so they are of one shape.
+            Seen::Nothing if own.is_some() => Seen::Fill(own),
+            Seen::Nothing if special || (!is_solid(item) && is_left_out(shape, *fill)) => {
+                Seen::Unsure
+            }
+            Seen::Nothing => Seen::Fill(None),
+            Seen::Fill(None) if special || own.is_some() => Seen::Unsure,
+            known => known,
+        };
+        special = false;
+    });
+    Ok(seen)
 }
 
 /// Without a name the text has the font of its theme.

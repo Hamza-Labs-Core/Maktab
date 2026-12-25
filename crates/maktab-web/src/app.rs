@@ -2970,6 +2970,8 @@ pub fn AppShell() -> impl IntoView {
         if !enabled(CommandId::SaveCopy) {
             return;
         }
+        // A size or a font the user has not left yet belongs in the file.
+        crate::scene_format::finish_begun();
         remember_focus();
         match save_plan.get_untracked() {
             SavePlan::Original => {
