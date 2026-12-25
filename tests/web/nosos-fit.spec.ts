@@ -635,6 +635,8 @@ for (const engine of [chromium, firefox, webkit]) {
         .catch(error => { throw new Error(`${what}: the caret stays in line ${last}`, { cause: error }); });
       await still(page);
       last = await block(page);
+      const [start, end] = await selection(page);
+      assert.equal(start, end, `${what}: a tap selects nothing`);
       const caret = await caretBox(page);
       assert.ok(caret.y >= seen.y && caret.y + caret.height <= seen.y + seen.height, `${what}: ${JSON.stringify(caret)}`);
       const told = await page.evaluate(() => (window as unknown as { told: string[] }).told);
@@ -656,6 +658,35 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.touchscreen.tap(x, seen.y + 200);
       await lands(`after ${wait} ms`);
     }
+  });
+
+  test(`${name} a quick second tap selects a word, but not once the page was moved in between`, async t => {
+    const lines = Array.from({ length: 200 }, (_, index) => paragraph(`Line${index} and words`)).join("");
+    const { page, finger, seen } = await phone(t, lines);
+    const [x, y] = [seen.x + 45, seen.y + 200];
+    // The browser counts the presses of one place by their time alone.
+    const press = async (detail: number) => {
+      await page.locator("#engineCanvas").evaluate((canvas, [x, y, detail]) => {
+        for (const kind of ["mousedown", "mouseup"]) {
+          canvas.dispatchEvent(new MouseEvent(kind, { bubbles: true, cancelable: true, button: 0, detail, clientX: x, clientY: y }));
+        }
+      }, [x, y, detail] as const);
+      await tapped(page);
+      await still(page);
+      const [start, end] = await selection(page);
+      return end - start;
+    };
+    assert.equal(await press(1), 0);
+    const word = await press(2);
+    assert.ok(word > 0, "a double tap");
+    const was = await block(page);
+    await finger(["down", 7, x, y + 100], ["move", 7, x, y + 60], ["move", 7, x, y], ["up", 7, x, y]);
+    await still(page);
+    assert.equal(await press(2), 0, "other text is there now");
+    assert.ok(await block(page) > was);
+    await caretBox(page);
+    // From there on it counts anew.
+    assert.ok(await press(3) > 0, "a double tap there");
   });
 
   test(`${name} a tap brings the caret also when the browser makes no press of the mouse of it`, async t => {
