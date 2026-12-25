@@ -7,7 +7,7 @@ use maktab_protocol::web::WebErrorCode;
 use shara2e7_core::edit::{
     DeckSession, ElementKind, ShapeKind, SlideElement, TextAlign, TextFont, TextParagraph, TextRun,
 };
-use shara2e7_core::{Fill as Drawn, Item, Page};
+use shara2e7_core::{is_line_end, Fill as Drawn, Item, Page};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -193,8 +193,12 @@ fn drawn_kind(item: &Item) -> Option<FillKind> {
     }
 }
 
+/// The arrowhead of an outline is filled too, but it is no fill of the shape.
 fn is_solid(item: &Item) -> bool {
-    matches!(item, Item::Shape(shape) if matches!(shape.fill, Some(Drawn::Solid(_))))
+    matches!(
+        item,
+        Item::Shape(shape) if matches!(shape.fill, Some(Drawn::Solid(_))) && !is_line_end(shape)
+    )
 }
 
 /// The page of a deck with one slide, as it is drawn.
