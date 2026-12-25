@@ -28,7 +28,7 @@ import { saveMatrix } from "./save-matrix.ts";
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, keysLeaveAReturnedTextAlone, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
 
@@ -200,6 +200,10 @@ test("chromium Save matrix across editors in both languages", async t => {
   t.after(() => browser.close());
   await saveMatrix(browser, origin);
 });
+
+const SCENE = {
+  list: '#rosoomOutlineList [data-target-kind="node"] button', box: "#rosoomSelectionOverlay", at: "data-node-", app: "rosoom",
+} as const;
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
@@ -739,6 +743,33 @@ for (const engine of [chromium, firefox, webkit]) {
       remove: "#rosoomDelete",
       tooMuch: first => first + "\n" + "w".repeat(4000),
     });
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the frame of a shape moves, resizes and turns it while its text is typed, in both languages", async t => {
+    const { page, errors } = await openPorts(t);
+    await theFrameMovesTheShapeWhileTyping(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a shape dragged by its frame loses no letter: touch, input method, slow worker, one line", async t => {
+    const { page, errors } = await openPorts(t);
+    await page.locator("#rosoomAddText").click();
+    await page.locator(SCENE.list).nth(2).waitFor();
+    await theFrameLosesNoLetter(page, SCENE, 2);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a refused text moves with its shape", async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin);
+    await page.locator("#fileInput").setInputFiles({
+      name: "full.drawio", mimeType: "application/vnd.jgraph.mxfile", buffer: nearlyFullDrawio(),
+    });
+    await page.locator(SCENE.list).nth(2).waitFor();
+    await aRefusedTextMovesWithItsShape(page, SCENE, "w".repeat(4000));
     assert.deepEqual(errors, []);
   });
 

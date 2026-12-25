@@ -1789,6 +1789,65 @@ fn a_selection_that_moved_by_itself_waits_until_the_user_chooses_something() {
 }
 
 #[test]
+fn a_drag_counts_although_its_text_changes_meanwhile() {
+    // Late letters of the same text, and a refusal of it, leave the shape where it is.
+    for refused in [false, true] {
+        let mut state = typing_in_a_node("one");
+        let ops = send_typed!(state);
+        state.begin_drag(NODE, pt(110.0, 110.0), Some(1)).unwrap();
+        state.update_drag(pt(160.0, 110.0), GRID).unwrap();
+        if refused {
+            state.edits_refused(ops, WebErrorCode::Limit);
+        } else {
+            state.label.typed("one more".into());
+            send_typed!(state);
+        }
+        assert!(matches!(
+            state.finish_drag(),
+            Ok(Some(SceneOp::Move { target: NODE, .. }))
+        ));
+        assert_eq!(state.has_rejected_text(), refused);
+
+        let mut state = typing_in_a_shape("one");
+        let ops = send_typed!(state);
+        state
+            .begin_resize(11, 1100, ResizeHandle::Se, pt(440.0, 140.0), Some(1))
+            .unwrap();
+        state.update_drag(pt(500.0, 180.0), GRID).unwrap();
+        if refused {
+            state.edits_refused(ops, WebErrorCode::Limit);
+        } else {
+            state.shape_text.typed("one more".into());
+            send_typed!(state);
+        }
+        assert!(matches!(
+            state.finish_drag(),
+            Ok(Some(SceneOp::Resize { .. }))
+        ));
+    }
+
+    // A shape that something else has moved meanwhile stays there.
+    let mut state = typing_in_a_node("one");
+    state.begin_drag(NODE, pt(110.0, 110.0), Some(1)).unwrap();
+    state.update_drag(pt(160.0, 110.0), GRID).unwrap();
+    let mut next = sample_diagram(2, false);
+    next.pages[0].nodes[0].bounds = SceneRect::new(300.0, 100.0, 120.0, 60.0).unwrap();
+    state.on_summary(next);
+    assert_eq!(state.finish_drag(), Err(WebErrorCode::Conflict));
+}
+
+#[test]
+fn choosing_the_page_that_is_shown_is_a_choice() {
+    let mut state = typing_in_a_node("too much");
+    let ops = send_typed!(state);
+    state.select(Some(OTHER_NODE));
+    state.edits_refused(ops, WebErrorCode::Limit);
+    assert!(state.bring_back() && state.came_back());
+    assert!(state.show_page_if_saved(0, true));
+    assert!(!state.came_back());
+}
+
+#[test]
 fn only_edits_of_what_is_there_wait_for_a_choice() {
     let [add, shift, remove] = other_edits();
     assert!(acts_on_selected(&shift) && acts_on_selected(&remove));

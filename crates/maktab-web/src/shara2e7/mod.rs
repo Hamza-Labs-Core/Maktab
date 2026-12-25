@@ -824,7 +824,16 @@ impl Shara2e7EditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
-        let rev = self.expected_rev();
+        let shape = self.active_slide_detail().and_then(|d| {
+            d.shapes
+                .iter()
+                .find(|sh| gesture.target.semantic_id() == sh.id)
+        });
+        let rev = if shape.is_some_and(|sh| gesture.finds(sh.bounds, sh.angle.degrees())) {
+            gesture.base_rev
+        } else {
+            self.expected_rev()
+        };
         gesture.finish(rev)
     }
 

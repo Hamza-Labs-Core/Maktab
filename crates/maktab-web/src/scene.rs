@@ -387,6 +387,7 @@ pub fn acts_on_selected(op: &SceneOp) -> bool {
             | SceneOp::Rotate { .. }
             | SceneOp::Label { .. }
             | SceneOp::DeleteTarget { .. }
+            | SceneOp::Connect { .. }
             | SceneOp::BringToFront { .. }
             | SceneOp::SendToBack { .. }
             | SceneOp::DuplicateSlide { .. }
@@ -963,6 +964,35 @@ impl Gesture {
     /// True when an event of pointer `id` belongs to this gesture.
     pub fn follows(&self, id: i32) -> bool {
         self.pointer_id.is_none_or(|own| own == id)
+    }
+
+    /// The item, now at `rect` and turned by `deg`, is as the drag found it. What was
+    /// typed or refused meanwhile has not moved it, so the drag still means what it did.
+    pub fn finds(&self, rect: SceneRect, deg: f32) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.25;
+        let same = |from: SceneRect| {
+            near(from.x(), rect.x())
+                && near(from.y(), rect.y())
+                && near(from.w(), rect.w())
+                && near(from.h(), rect.h())
+        };
+        match self.kind {
+            GestureKind::Move { initial } => initial.is_some_and(same),
+            GestureKind::Resize {
+                initial, angle_deg, ..
+            } => same(initial) && near(angle_deg, deg),
+            GestureKind::Rotate {
+                center,
+                initial_deg,
+                ..
+            } => {
+                near(center.x(), rect.x() + rect.w() * 0.5)
+                    && near(center.y(), rect.y() + rect.h() * 0.5)
+                    && near(initial_deg, deg)
+            }
+            // It holds on to a node, wherever that is.
+            GestureKind::Connect { .. } => true,
+        }
     }
 
     /// Follow the pointer to `latest`. Returns the alignment guides to show.

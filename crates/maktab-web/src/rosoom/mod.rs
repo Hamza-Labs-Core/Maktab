@@ -288,6 +288,7 @@ impl RosoomEditorState {
     /// selected.
     pub fn show_page(&mut self, index: u32) {
         self.pending_page = None;
+        self.came_back = false;
         if self.active_page == index {
             return;
         }
@@ -308,6 +309,7 @@ impl RosoomEditorState {
         }
         if self.active_page == index {
             self.pending_page = None;
+            self.came_back = false;
             return true;
         }
         if self.text_sent_rev.is_some() {
@@ -629,7 +631,17 @@ impl RosoomEditorState {
         let Some(gesture) = self.gesture.take() else {
             return Ok(None);
         };
-        let rev = self.expected_rev();
+        let page = self.active_page_summary();
+        let node = page.and_then(|p| {
+            p.nodes
+                .iter()
+                .find(|n| gesture.target.semantic_id() == n.id)
+        });
+        let rev = if node.is_some_and(|n| gesture.finds(n.bounds, n.angle.degrees())) {
+            gesture.base_rev
+        } else {
+            self.expected_rev()
+        };
         if matches!(gesture.kind, crate::scene::GestureKind::Connect { .. }) {
             let latest = gesture.latest;
             if let Some(page) = self.active_page_summary() {

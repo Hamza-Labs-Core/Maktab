@@ -489,7 +489,14 @@ pub fn RosoomEditorView(
                         let Some(SceneTarget::Node { page, node }) = st.selected else {
                             return;
                         };
-                        if let Some(from) = st.connect_from.take() {
+                        // Not to an item that a text selected by itself: this waits, and
+                        // the message says so.
+                        let from = if st.came_back() {
+                            st.connect_from
+                        } else {
+                            st.connect_from.take()
+                        };
+                        if let Some(from) = from {
                             let to = PortRef {
                                 page,
                                 node,
@@ -2521,7 +2528,28 @@ impl SceneSurface {
             && self.gesture().is_none_or(|g| g.follows(ev.pointer_id()))
     }
 
-    /// Press on the page: select the shape under the pointer and get ready to move it.
+    /// A press on the empty page after a text came back by itself: that item was not
+    /// chosen, so it does not stay selected for the next key. A text the document
+    /// refused does, and `save_text` says so.
+    fn let_go(&self, save_text: impl Fn() -> bool) {
+        let moved = self.rosoom.with_untracked(RosoomEditorState::came_back)
+            || self.deck.with_untracked(Shara2e7EditorState::came_back);
+        if !moved {
+            return;
+        }
+        self.chosen();
+        if save_text() {
+            if self.is_rosoom.get_untracked() {
+                self.rosoom.update(|st| st.select(None));
+            } else {
+                self.deck.update(|st| st.select_shape(None));
+            }
+        }
+    }
+
+    /// Press on the page: select the shape under the pointer and get ready to move it. An
+    /// edge of the selection belongs to it, whatever lies there, also while its text is
+    /// open: the caret leaves the text, and the shape stays selected.
     /// `save_text` runs before the selection changes and can keep it from changing.
     pub fn press(&self, ev: &PointerEvent, save_text: impl Fn() -> bool) {
         if !self.may_start(ev) {
@@ -2531,18 +2559,34 @@ impl SceneSurface {
             return;
         };
         let id = Some(ev.pointer_id());
+        let on_edge = ev
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .is_some_and(|el| el.has_attribute("data-edge"));
+        // What was typed is sent before the drag begins, so it is the step before it.
+        let leave = |same: bool| {
+            self.tapped
+                .set_value(same && !on_edge && ev.pointer_type() == "touch");
+            if same {
+                focus_stage();
+            }
+            same || leave_for_another(&save_text)
+        };
         if self.is_rosoom.get_untracked() {
             let hit = self.rosoom.with_untracked(|st| {
                 let page = st.active_page_summary().filter(|_| st.can_edit())?;
+                if on_edge {
+                    return st.selected;
+                }
                 let node = hit_test_page_node(page, point)?;
                 let page = page.index;
                 Some(SceneTarget::Node { page, node })
             });
-            let Some(target) = hit else { return };
+            let Some(target) = hit else {
+                return self.let_go(&save_text);
+            };
             ev.prevent_default();
-            let same = self.rosoom.with_untracked(|st| st.selected == Some(target));
-            self.tapped.set_value(same && ev.pointer_type() == "touch");
-            if same || leave_for_another(&save_text) {
+            if leave(self.rosoom.with_untracked(|st| st.selected == Some(target))) {
                 self.rosoom.update(|st| {
                     let _ = st.begin_drag(target, point, id);
                 });
@@ -2552,23 +2596,26 @@ impl SceneSurface {
                 let detail = st
                     .active_slide_detail()
                     .filter(|_| st.can_edit_slide_text())?;
-                Some((detail.id, hit_test_slide_shape(detail, point)?))
+                let shape = if on_edge {
+                    st.selected_shape
+                } else {
+                    hit_test_slide_shape(detail, point)
+                };
+                Some((detail.id, shape?))
             });
-            let Some((slide, shape)) = hit else { return };
+            let Some((slide, shape)) = hit else {
+                return self.let_go(&save_text);
+            };
             ev.prevent_default();
             let same = self
                 .deck
                 .with_untracked(|st| st.selected_shape == Some(shape));
-            self.tapped.set_value(same && ev.pointer_type() == "touch");
-            if same || leave_for_another(&save_text) {
+            if leave(same) {
                 self.deck.update(|st| {
                     let _ = st.begin_drag(slide, shape, point, id);
                 });
             }
-        } else {
-            return;
         }
-        focus_stage();
     }
 
     /// Press on one of the handles around the selection.
@@ -2582,6 +2629,8 @@ impl SceneSurface {
             return;
         };
         let id = Some(ev.pointer_id());
+        // The caret leaves the text first: what was typed is the step before the drag.
+        focus_stage();
         if self.is_rosoom.get_untracked() {
             self.rosoom.update(|st| {
                 let Some(target @ SceneTarget::Node { page, node }) = st.selected else {
@@ -2607,7 +2656,6 @@ impl SceneSurface {
                 };
             });
         }
-        focus_stage();
     }
 
     /// The pointer moved: only the one that started the drag counts.
@@ -2650,7 +2698,14 @@ impl SceneSurface {
         if tapped {
             self.edit_text(false);
         }
-        op.and_then(Result::ok).flatten()
+        let op = op.and_then(Result::ok).flatten();
+        // A word finished during the drag is the step before it too.
+        let typed = self.rosoom.with_untracked(|st| st.label.is_waiting())
+            || self.deck.with_untracked(|st| st.shape_text.is_waiting());
+        if op.is_some() && typed {
+            self.commit.with_value(|send| send(true));
+        }
+        op
     }
 
     /// Put everything back: Escape, or a pointer the browser took away. Returns true
@@ -2811,6 +2866,13 @@ pub fn SceneCanvasOverlays(surface: SceneSurface, strings: Memo<LocaleStrings>) 
                     let class = format!("scene-selection-overlay {extra}");
                     let id = format!("{app}SelectionOverlay");
                     let parent = mk(&d, "div", class.trim_end(), &id);
+                    // The edges of the shape, wide enough to take hold of. The press goes
+                    // on to the page. See [`SceneSurface::press`].
+                    for edge in ["n", "s", "w", "e"] {
+                        let strip = mk(&d, "div", "scene-edge", "");
+                        attr(&strip, "data-edge", edge);
+                        let _ = parent.append_child(&strip);
+                    }
                     let rotate = add(
                         &parent,
                         app,

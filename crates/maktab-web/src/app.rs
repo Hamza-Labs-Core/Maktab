@@ -1550,6 +1550,9 @@ pub fn AppShell() -> impl IntoView {
             send_typed(false);
         }
     });
+    // The file being saved goes without the texts that cannot come back, as the user said.
+    // They are given up once it is there.
+    let leaves_texts_out = StoredValue::new(false);
     // The texts that wait to be shown again, as they are named to the user.
     let waiting_texts = move || {
         let mut texts = rosoom_state.with_untracked(RosoomEditorState::waiting_texts);
@@ -1747,7 +1750,12 @@ pub fn AppShell() -> impl IntoView {
                     .map(|s| s.display_name.clone())
                     .unwrap_or_else(|| "maktab-copy".to_owned());
                 let name = sanitize_download_name(&raw_name, format);
+                let left_out = leaves_texts_out.get_value();
+                leaves_texts_out.set_value(false);
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    if left_out {
+                        shara2e7_state.update(Shara2e7EditorState::drop_stuck_texts);
+                    }
                     // Saved in its own format: nothing is lost by closing it now.
                     if matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram)
                         && is_rosoom_document.get_untracked()
@@ -1765,7 +1773,10 @@ pub fn AppShell() -> impl IntoView {
                     say(|s| &s.save_failed);
                 }
             }
-            SceneHostEvent::ExportFailed(_) => announce_save_failed(),
+            SceneHostEvent::ExportFailed(_) => {
+                leaves_texts_out.set_value(false);
+                announce_save_failed();
+            }
             SceneHostEvent::WorkerRestarted { held } => {
                 rosoom_state.update(|st| st.on_worker_restarted(held));
                 let mut blanked = false;
@@ -1839,9 +1850,10 @@ pub fn AppShell() -> impl IntoView {
             if web_sys::window().and_then(|w| w.confirm_with_message(&ask).ok()) != Some(true) {
                 return;
             }
-            shara2e7_state.update(Shara2e7EditorState::drop_stuck_texts);
         }
+        leaves_texts_out.set_value(!waiting.is_empty());
         if engine_host.get_value().export_when_idle(format).is_err() {
+            leaves_texts_out.set_value(false);
             announce_save_failed();
         }
     }) as Box<dyn Fn(LocalFormat)>);

@@ -565,3 +565,309 @@ export async function keysLeaveAReturnedTextAlone(
     assert.deepEqual((await names()).slice(1), before.slice(1));
   }
 }
+
+/** Where a point of the selection `box` is on the screen, also when the box is turned: at
+ * `x` and `y` of its width and height, moved by CSS pixels along its own axes. */
+async function pointOf(page: Page, box: string, angle: string, [x, y]: Spot, [dx, dy]: Spot = [0, 0]) {
+  await wholePage(page);
+  return page.locator(box).evaluate((el, [attr, x, y, dx, dy]) => {
+    const at = el.getBoundingClientRect();
+    const { offsetWidth: w, offsetHeight: h } = el as HTMLElement;
+    const turn = Number(el.getAttribute(attr as string)) * Math.PI / 180;
+    const [px, py] = [((x as number) - 0.5) * w + (dx as number), ((y as number) - 0.5) * h + (dy as number)];
+    return [
+      at.x + at.width / 2 + px * Math.cos(turn) - py * Math.sin(turn),
+      at.y + at.height / 2 + px * Math.sin(turn) + py * Math.cos(turn),
+    ] as [number, number];
+  }, [angle, x, y, dx, dy] as const);
+}
+
+type Spot = readonly [number, number];
+/** An edge of the selection: a place on it, and the way out of the shape. */
+const EDGES: Array<[string, Spot, Spot]> = [
+  ["top", [0.3, 0], [0, -1]],
+  ["bottom", [0.3, 1], [0, 1]],
+  ["left", [0, 0.25], [-1, 0]],
+  ["right", [1, 0.25], [1, 0]],
+];
+
+const cursorAt = (page: Page, at: Spot) => page.evaluate(
+  ([x, y]) => getComputedStyle(document.elementFromPoint(x!, y!)!).cursor, at as [number, number]);
+
+async function dragFrom(page: Page, [x, y]: Spot, dx: number, dy: number, held?: () => Promise<unknown>) {
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, { steps: 5 });
+  await held?.();
+  await page.mouse.up();
+}
+
+export type SceneUnderTest = {
+  /** The entries of the list of shapes, the selection box, and what its attributes begin with. */
+  list: string;
+  box: string;
+  at: string;
+  /** The handles are named after it, and so is the Undo button. */
+  app: "rosoom" | "shara2e7";
+};
+
+function hands(page: Page, { list, box, at, app }: SceneUnderTest) {
+  const text = page.locator("#sceneText");
+  const entry = (i: number) => page.locator(list).nth(i);
+  const angle = at + "angle";
+  const place = () => Promise.all(["x", "y", "w", "h", "angle"].map(name => num(page, box, at + name)));
+  return {
+    text, entry, angle, place,
+    async choose(i: number) {
+      await entry(i).click();
+      await page.waitForFunction(
+        ([sel, i]) => document.querySelectorAll(sel as string)[i as number]?.getAttribute("aria-pressed") === "true",
+        [list, i] as const);
+      await page.locator(box).waitFor();
+    },
+    async open() {
+      await openText(page);
+      await page.locator('.scene-text[style*="opacity: 1"]').waitFor();
+    },
+    name: (i: number, want: string) => page.waitForFunction(
+      ([sel, i, want]) => document.querySelectorAll(sel + " bdi")[i as number]?.textContent === want,
+      [list, i, want] as const),
+    async back(want: number[]) {
+      await page.locator(`#${app}Undo:enabled`).click();
+      for (const [i, name] of ["x", "y", "w", "h", "angle"].entries()) {
+        await waitNum(page, box, at + name, want[i]!, 1);
+      }
+    },
+    async moved(was: number[], how: string) {
+      const now = await place();
+      assert.ok(Math.abs(now[0]! - was[0]!) > 10 && Math.abs(now[1]! - was[1]!) > 10, `${how} moves it: ${was} to ${now}`);
+      assert.deepEqual(now.slice(2), was.slice(2), `${how} only moves it`);
+    },
+  };
+}
+
+/**
+ * While the text of a shape is open its frame stays a frame: the edges move the shape, the
+ * handles resize and turn it, and inside the text is selected. What was typed is kept and
+ * is the step before the move. In both languages of the interface.
+ */
+export async function theFrameMovesTheShapeWhileTyping(page: Page, scene: SceneUnderTest) {
+  const { text, entry, angle, place, choose, open, name, back, moved } = hands(page, scene);
+  const { box, app } = scene;
+  await choose(0);
+  const old = (await entry(0).locator("bdi").textContent())!;
+  const start = await place();
+  for (let round = 0; round < 2; round += 1) {
+    const lang = await page.evaluate(() => document.documentElement.lang);
+    for (const [i, [side, on, out]] of EDGES.entries()) {
+      await open();
+      await page.keyboard.type("+");
+      // One pixel inside of the edge, and five outside.
+      const off = i % 2 ? 5 : -1;
+      const from = await pointOf(page, box, angle, on, [out[0] * off, out[1] * off]);
+      assert.equal(await cursorAt(page, from), "move", `${side} edge, ${lang}`);
+      const inside = await pointOf(page, box, angle, [0.3, 0.5]);
+      assert.equal(await cursorAt(page, inside), "text", `inside, ${lang}`);
+      await dragFrom(page, from, 40, 30);
+      await text.waitFor({ state: "hidden" });
+      await moved(start, `the ${side} edge, ${lang}`);
+      await page.locator("#pdfViewport:focus").waitFor();
+      await name(0, old + "+");
+      // First the move is taken back, then the text.
+      await back(start);
+      await name(0, old + "+");
+      await page.locator(`#${app}Undo:enabled`).click();
+      await name(0, old);
+    }
+
+    // A corner resizes it, the round handle turns it, and the turned frame moves it.
+    await open();
+    await page.keyboard.type("+");
+    await dragBy(page, `#${app}ResizeHandle`, 40, 30);
+    await text.waitFor({ state: "hidden" });
+    const larger = await place();
+    assert.ok(larger[2]! > start[2]! + 10 && larger[3]! > start[3]! + 10, `resized from ${start} to ${larger}`);
+    await name(0, old + "+");
+    await back(start);
+    await page.locator(`#${app}Undo:enabled`).click();
+    await name(0, old);
+    await open();
+    await page.keyboard.type("+");
+    await dragBy(page, `#${app}RotateHandle`, 60, 30);
+    await text.waitFor({ state: "hidden" });
+    const turned = await place();
+    assert.ok(turned[4]! > 10, `turned to ${turned[4]}`);
+    await name(0, old + "+");
+    await open();
+    const top = await pointOf(page, box, angle, [0.3, 0], [0, 1]);
+    assert.equal(await cursorAt(page, top), "move", "turned");
+    await dragFrom(page, top, 40, 30);
+    await moved(turned, "the edge of the turned shape");
+    await back(turned);
+    await back(start);
+    await name(0, old + "+");
+    await page.locator(`#${app}Undo:enabled`).click();
+    await name(0, old);
+
+    // Dragging inside selects letters.
+    await open();
+    await text.fill("words to be selected");
+    const line = (await text.boundingBox())!;
+    const y = line.y + Math.min(line.height, 20) / 2;
+    await dragFrom(page, [line.x + line.width * 0.3, y], line.width * 0.4, 0);
+    const [from, to] = await text.evaluate(el => {
+      const area = el as HTMLTextAreaElement;
+      return [area.selectionStart, area.selectionEnd];
+    });
+    assert.ok(from! < to!, "letters are selected");
+    assert.deepEqual(await place(), start);
+    await page.locator("#sceneText:focus").waitFor();
+
+    // A click on the edge leaves the text. Then the arrows move the shape, and a letter
+    // starts its text anew.
+    const edge = await pointOf(page, box, angle, [0.3, 0], [0, 1]);
+    await page.mouse.click(edge[0], edge[1]);
+    await text.waitFor({ state: "hidden" });
+    await page.locator("#pdfViewport:focus").waitFor();
+    assert.deepEqual(await place(), start);
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(
+      ([sel, attr, was]) => Number(document.querySelector(sel as string)?.getAttribute(attr as string)) > (was as number),
+      [box, scene.at + "x", start[0]!] as const);
+    await back(start);
+    await page.locator("#pdfViewport").focus();
+    await page.keyboard.type("new");
+    assert.equal(await text.inputValue(), "new");
+    await page.keyboard.press("Escape");
+    await name(0, "new");
+    await page.locator(`#${app}Undo:enabled`).click();
+    await name(0, "words to be selected");
+    await page.locator(`#${app}Undo:enabled`).click();
+    await name(0, old);
+
+    await page.locator("#langToggle").click();
+    await page.waitForFunction(was => document.documentElement.lang !== was, lang);
+  }
+}
+
+/**
+ * The frame of a text with a finger, with a word still being composed, with a slow worker
+ * and on a shape one line high. `bare` is the entry of a text without a fill: one press
+ * selects it and drags it away.
+ */
+export async function theFrameLosesNoLetter(page: Page, scene: SceneUnderTest, bare: number) {
+  const { text, entry, angle, place, choose, open, name, back, moved } = hands(page, scene);
+  const { box, app } = scene;
+
+  // Selected and dragged in one press.
+  await choose(bare);
+  const middle = await pointOf(page, box, angle, [0.5, 0.5]);
+  const lying = await place();
+  await choose(0);
+  await dragFrom(page, middle, 40, 30);
+  await page.waitForFunction(
+    ([sel, i]) => document.querySelectorAll(sel as string)[i as number]?.getAttribute("aria-pressed") === "true",
+    [scene.list, bare] as const);
+  await moved(lying, "one press");
+  await back(lying);
+
+  await choose(0);
+  const start = await place();
+  const old = (await entry(0).locator("bdi").textContent())!;
+
+  // A finger, a little outside of the edge. The text does not open again.
+  await open();
+  await page.keyboard.type("1");
+  const finger = await pointOf(page, box, angle, [0.3, 0], [0, -4]);
+  await page.evaluate(([x, y]) => {
+    const on = document.elementFromPoint(x!, y!)!;
+    for (const [type, by] of [["pointerdown", 0], ["pointermove", 20], ["pointermove", 40], ["pointerup", 40]] as const) {
+      on.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, button: 0,
+        clientX: x! + by, clientY: y! + by,
+      }));
+    }
+  }, finger);
+  await text.waitFor({ state: "hidden" });
+  await moved(start, "a finger");
+  await name(0, old + "1");
+  await back(start);
+  assert.ok(await text.isHidden());
+
+  // The input method finishes the word only while the shape is already being dragged.
+  await open();
+  const compose = (type: string, value: string) => text.evaluate((el, [kind, now]) => {
+    (el as HTMLTextAreaElement).value = now!;
+    el.dispatchEvent(kind === "input"
+      ? new InputEvent("input", { bubbles: true, isComposing: true })
+      : new CompositionEvent(kind!, { bubbles: true, data: now }));
+  }, [type, value]);
+  await compose("compositionstart", "");
+  await compose("input", "مرح");
+  await dragFrom(page, await pointOf(page, box, angle, [0.3, 0], [0, 1]), 40, 30, () => compose("compositionend", "مرحبا"));
+  await text.waitFor({ state: "hidden" });
+  await name(0, "مرحبا");
+  await moved(start, "a drag while a word is composed");
+  await back(start);
+  await name(0, "مرحبا");
+
+  // The worker has seen none of it when the shape is dropped.
+  await open();
+  await page.keyboard.press("ControlOrMeta+End");
+  const release = await holdWorker(page);
+  await page.keyboard.type(" slow");
+  await dragFrom(page, await pointOf(page, box, angle, [0.3, 0], [0, 1]), 40, 30);
+  assert.ok((await release()) > 0, "the text was held back");
+  await name(0, "مرحبا slow");
+  await moved(start, "a drag with a slow worker");
+  await back(start);
+  await name(0, "مرحبا slow");
+
+  // One line high: the text can still be pressed, and the edge still moves it.
+  const high = await page.locator(box).evaluate(el => (el as HTMLElement).offsetHeight);
+  await dragBy(page, `#${app}ResizeHandle-s`, 0, 24 - high, { keys: ["Alt"] });
+  const low = await place();
+  assert.ok(low[3]! < start[3]!, `one line high: ${low}`);
+  await open();
+  for (const dy of [-6, 0, 6]) {
+    const at = await pointOf(page, box, angle, [0.3, 0.5], [0, dy]);
+    assert.equal(await cursorAt(page, at), "text", `${dy} px from the middle of a line`);
+    await page.mouse.click(at[0], at[1]);
+    await page.locator("#sceneText:focus").waitFor();
+  }
+  const outside = await pointOf(page, box, angle, [0.3, 0], [0, -3]);
+  assert.equal(await cursorAt(page, outside), "move");
+  await dragFrom(page, outside, 40, 30);
+  await text.waitFor({ state: "hidden" });
+  await moved(low, "the edge of one line");
+  await name(0, "مرحبا slow");
+}
+
+/** A text the document refused stays open. It moves with its shape, and is not lost. */
+export async function aRefusedTextMovesWithItsShape(page: Page, scene: SceneUnderTest, tooMuch: string) {
+  const { text, angle, place, choose, open, name, back, moved } = hands(page, scene);
+  await choose(0);
+  const start = await place();
+  await open();
+  await text.fill(tooMuch);
+  await page.getByText(/could not take this text/).first().waitFor({ state: "attached" });
+  const field = (await page.locator(".scene-text").boundingBox())!;
+  const from = await pointOf(page, scene.box, angle, [0.3, 0], [0, 1]);
+  const canvas = await wholePage(page);
+  await dragFrom(page, from, 40, 30);
+  await moved(start, "the edge of a refused text");
+  assert.equal(await text.inputValue(), tooMuch);
+  assert.ok(await text.isVisible());
+  await page.waitForFunction(
+    ([x, left]) => {
+      const now = document.querySelector(".scene-text")!.getBoundingClientRect().x;
+      return now - document.querySelector("#engineCanvas")!.getBoundingClientRect().x > (x as number) - (left as number) + 10;
+    }, [field.x, canvas.x] as const);
+  await open();
+  await text.fill("fits");
+  await name(0, "fits");
+  await page.keyboard.press("Escape");
+  await text.waitFor({ state: "hidden" });
+  await page.locator(`#${scene.app}Undo:enabled`).click();
+  await back(start);
+}

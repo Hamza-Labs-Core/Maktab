@@ -32,7 +32,7 @@ import {
 import { auditIcons } from "./icons.ts";
 import {
   aWordFinishedLateStaysInItsText,
-  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
+  closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, typeOver, waitNum, wholePage,
 } from "./scene-kit.ts";
 
@@ -183,6 +183,8 @@ async function clickObjectsOpen(page: Page) {
     throw new Error("the list of objects stayed closed after a click: " + JSON.stringify(seen), { cause: error });
   }
 }
+
+const SCENE = { list: "#shara2e7ShapeList button", box: "#shara2e7SelectionOverlay", at: "data-shape-", app: "shara2e7" } as const;
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
@@ -1109,6 +1111,26 @@ for (const engine of [chromium, firefox, webkit]) {
       remove: "#shara2e7DeleteShape",
       tooMuch: first => [first, ...Array.from({ length: 600 }, (_, i) => "line " + i)].join("\n"),
     });
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " the frame of a shape moves, resizes and turns it while its text is typed, in both languages", async t => {
+    const { page, errors } = await openNotes(t);
+    await theFrameMovesTheShapeWhileTyping(page, SCENE);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a shape dragged by its frame loses no letter: touch, input method, slow worker, one line", async t => {
+    const { page, errors } = await openNotes(t);
+    await page.locator("#shara2e7AddShape").click();
+    await page.locator(SCENE.list).nth(1).waitFor();
+    await theFrameLosesNoLetter(page, SCENE, 1);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a refused text moves with its shape", async t => {
+    const { page, errors } = await openNotes(t);
+    await aRefusedTextMovesWithItsShape(page, SCENE, Array.from({ length: 600 }, (_, i) => "line " + i).join("\n"));
     assert.deepEqual(errors, []);
   });
 
