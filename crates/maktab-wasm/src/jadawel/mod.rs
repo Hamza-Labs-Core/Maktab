@@ -31,7 +31,7 @@ use jadawel_core::model::{CellValue, Color, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_
 use jadawel_core::parser::parse_bytes;
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::write::{write_delimited, write_xlsx, CsvExportOptions};
-use jadawel_render::{FontRegistry, PictureLimits, RenderTheme, Renderer};
+use jadawel_render::{FontRegistry, NososShaper, PictureLimits, RenderTheme, Renderer};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
@@ -111,7 +111,8 @@ fn register_fonts(fonts: &FontStore) {
 }
 
 /// Deterministic canonical state fingerprint covering workbook structure, formulas,
-/// cached/evaluated values, and recalculation outcome. Local only, never logged.
+/// cached/evaluated values, column widths, row heights, and recalculation outcome.
+/// Local only, never logged.
 pub fn workbook_fingerprint(
     format: LocalFormat,
     wb: &Workbook,
@@ -119,7 +120,7 @@ pub fn workbook_fingerprint(
     cache_only: bool,
 ) -> [u8; 32] {
     let mut buf = Vec::with_capacity(512);
-    buf.extend_from_slice(b"jadawel-state-v1");
+    buf.extend_from_slice(b"jadawel-state-v2");
     buf.extend_from_slice(format.as_str().as_bytes());
     buf.push(u8::from(wb.date_1904));
     buf.push(u8::from(cache_only));
@@ -135,6 +136,20 @@ pub fn workbook_fingerprint(
         buf.push(u8::from(sheet.truncated));
         buf.extend_from_slice(&sheet.freeze_panes.frozen_rows.to_le_bytes());
         buf.extend_from_slice(&sheet.freeze_panes.frozen_cols.to_le_bytes());
+        // An edit can make room for its text. The fonts decide how much.
+        let mut size = |at: u32, px: Option<f32>, fitted: bool| {
+            buf.extend_from_slice(&at.to_le_bytes());
+            buf.extend_from_slice(&px.map_or(u32::MAX, f32::to_bits).to_le_bytes());
+            buf.push(u8::from(fitted));
+        };
+        size(sheet.columns.len() as u32, None, false);
+        for (&col, spec) in &sheet.columns {
+            size(col, spec.width_px, spec.fitted);
+        }
+        size(sheet.rows.len() as u32, None, false);
+        for (&row, spec) in &sheet.rows {
+            size(row, spec.height_px, spec.fitted);
+        }
         buf.extend_from_slice(&(sheet.cells.len() as u64).to_le_bytes());
         for (&(r, c), cell) in &sheet.cells {
             buf.extend_from_slice(&r.to_le_bytes());
@@ -195,6 +210,8 @@ pub struct JadawelSession {
     layout_cache: Option<(usize, u64, GridLayout)>,
     fingerprint_cache: Option<(u64, bool, [u8; 32])>,
     renderer: Renderer,
+    /// Measures what is typed, so that columns and rows make room for it as on the desktop.
+    measurer: Arc<NososShaper>,
     last_font_epoch: u32,
     security_limits: SecurityLimits,
     eval_limits: EvalLimits,
@@ -250,6 +267,7 @@ impl JadawelSession {
             layout_cache: None,
             fingerprint_cache: None,
             renderer: Renderer::new().with_picture_limits(WEB_PICTURE_LIMITS),
+            measurer: Arc::new(NososShaper::new()),
             last_font_epoch: 0,
             security_limits: web_jadawel_limits(),
             eval_limits: EvalLimits::default(),
@@ -291,6 +309,17 @@ impl JadawelSession {
 
     fn session_mut(&mut self) -> Result<&mut EditSession, WebErrorCode> {
         self.edit.as_mut().ok_or(WebErrorCode::Conflict)
+    }
+
+    /// Before anything is measured or drawn. After a crash the edits are done again before
+    /// the first picture, and have to give the same widths.
+    fn give_fonts(&mut self, fonts: &FontStore) {
+        if fonts.epoch() != self.last_font_epoch {
+            register_fonts(fonts);
+            self.renderer.shaper().clear_cache();
+            self.measurer.clear_cache();
+            self.last_font_epoch = fonts.epoch();
+        }
     }
 
     fn fingerprint(&self) -> Result<[u8; 32], WebErrorCode> {
@@ -490,6 +519,7 @@ impl EngineSession for JadawelSession {
         let rtl = wb.sheets.first().is_some_and(|s| s.right_to_left);
 
         let mut sess = EditSession::from_workbook(wb);
+        sess.set_text_measurer(self.measurer.clone());
         sess.set_clock(self.calc_clock.clone());
         sess.set_eval_limits(self.eval_limits.clone());
         // Cache-first open: NEVER evaluate formulas automatically on open.
@@ -543,6 +573,7 @@ impl EngineSession for JadawelSession {
     fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
         let started = (self.telemetry_clock)();
         let mut sess = EditSession::new_blank(rtl);
+        sess.set_text_measurer(self.measurer.clone());
         sess.set_clock(self.calc_clock.clone());
         sess.set_eval_limits(self.eval_limits.clone());
         let sheet_ids = SheetIdMap::from_sheet_count(sess.workbook().sheets.len());
@@ -590,7 +621,8 @@ impl EngineSession for JadawelSession {
         })
     }
 
-    fn apply(&mut self, op: &Op, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+    fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        self.give_fonts(fonts);
         self.calc_clock.begin(&op.id);
         let (focus_node, patch_status) = match &op.command {
             Command::Sheet(edit) => {
@@ -835,11 +867,7 @@ impl EngineSession for JadawelSession {
     ) -> Result<Surface, WebErrorCode> {
         let started = (self.telemetry_clock)();
         let len = checked_len(view.w, view.h, limits.max_surface_px)?;
-        if fonts.epoch() != self.last_font_epoch {
-            register_fonts(fonts);
-            self.renderer.shaper().clear_cache();
-            self.last_font_epoch = fonts.epoch();
-        }
+        self.give_fonts(fonts);
         let sheet_idx = self
             .sheet_ids
             .index_of(self.active_viewport.sheet)

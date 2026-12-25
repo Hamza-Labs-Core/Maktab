@@ -93,6 +93,10 @@ name = "sheet_fonts"
 required-features = ["jadawel"]
 
 [[test]]
+name = "sheet_sizes"
+required-features = ["jadawel"]
+
+[[test]]
 name = "clock"
 required-features = ["jadawel"]
 

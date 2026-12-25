@@ -22,6 +22,8 @@ import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
 import { dir, openApp, openSheet, serve, settled, workerMemory, XLSX_MIME } from "./jadawel-kit.ts";
 import { buildLargeXlsx } from "./fixtures/generate-large.ts";
+import { buildRoomXlsx } from "./fixtures/generate-room.ts";
+import { unzip } from "./nosos-kit.ts";
 import {
   buildBoldXlsx,
   buildKeyboardNavXlsx,
@@ -73,6 +75,19 @@ async function downloadClick(page: Page, selector: string): Promise<Buffer> {
   const path = await dl.path();
   assert.ok(path, "expected downloaded file path");
   return readFileSync(path);
+}
+
+/** Widths of the columns A to D and heights of the rows 1 to 4 in a saved file. */
+function savedSizes(file: Buffer) {
+  const xml = unzip(file).get("xl/worksheets/sheet1.xml")!.toString();
+  const value = (tag: string, name: string) => Number(tag.match(new RegExp(` ${name}="([^"]+)"`))?.[1] ?? 0);
+  const [cols, rows] = ["col", "row"].map((name) => xml.match(new RegExp(`<${name} [^>]*>`, "g")) ?? []);
+  const near = (size: number) => Math.round(size * 10) / 10;
+  return {
+    widths: [1, 2, 3, 4].map((at) =>
+      near(value(cols!.find((tag) => value(tag, "min") <= at && at <= value(tag, "max")) ?? "", "width"))),
+    heights: [1, 2, 3, 4].map((at) => near(value(rows!.find((tag) => value(tag, "r") === at) ?? "", "ht"))),
+  };
 }
 
 function assertSheetTelemetryRedacted(log: string[]) {
@@ -699,6 +714,61 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(latin > 100 && arabic > 100, "both texts are drawn: " + ink);
     assert.ok(latinBold > latin * 1.12, "bold Latin has more ink: " + ink);
     assert.ok(arabicBold > arabic * 1.12, "bold Arabic has more ink: " + ink);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Jadawel: columns and rows make room for what is typed, also after a crash, and undo takes it back", async (t) => {
+    const { state, origin } = await serve(t);
+    // Well after the edits and the first save. The test checks that it did not come sooner.
+    state.traps = [150];
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log, errors } = await openApp(browser, origin, false);
+    await openSheet(page, "room.xlsx", XLSX_MIME, buildRoomXlsx());
+    const save = async () => savedSizes(await downloadClick(page, "#btnSaveTop"));
+    const first = savedSizes(buildRoomXlsx());
+    assert.deepEqual(first, { widths: [0, 6, 0, 0], heights: [0, 0, 0, 21] });
+
+    const edits = [
+      ["A1", "1234567890"],
+      ["B1", "1234567890"],
+      ["D1", "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0661"],
+      ["C2", "Total revenue by region and by month"],
+      ["C3", "إجمالي الإيرادات حسب المنطقة وحسب الشهر"],
+      ["C4", "Total revenue by region and by month"],
+    ] as const;
+    for (const [address, text] of edits) {
+      await goTo(page, address);
+      await page.locator("#sheetFormulaInput").fill(text);
+      await page.locator("#sheetFormulaInput").press("Enter");
+      const cell = `#grid-cell-r${Number(address[1]) - 1}-c${address.charCodeAt(0) - 65}`;
+      await page.waitForFunction((sel) => document.querySelector(sel)?.textContent, cell);
+      await settled(page);
+    }
+    const typed = await save();
+    // The usual column is about 9 wide and the usual row 15 high. What somebody chose stays.
+    const [a, b, c, d] = typed.widths as [number, number, number, number];
+    assert.ok(a > 9 && d > a, "numbers, also in Arabic digits: " + JSON.stringify(typed));
+    assert.deepEqual([b, c], [6, 0]);
+    assert.ok(typed.heights[1]! > 25 && typed.heights[2]! > 25, "wrapped text: " + JSON.stringify(typed));
+    assert.equal(typed.heights[3], 21);
+
+    assert.equal(await page.locator("#enginePanel").getAttribute("data-engine-generation"), "1");
+    for (let i = 0; i < 300; i += 1) {
+      if ((await page.locator("#enginePanel").getAttribute("data-engine-generation")) === "2") break;
+      await page.locator(i % 2 ? "#sheetZoomOut" : "#sheetZoomIn").click();
+      await page.waitForTimeout(60);
+    }
+    await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await settled(page);
+    assert.match(log.join("\n"), /worker\.replay/);
+    assert.deepEqual(await save(), typed);
+
+    for (const _ of edits) {
+      await page.locator("#sheetUndoBtn").click();
+      await settled(page);
+    }
+    assert.deepEqual(await save(), first);
     assert.deepEqual(errors, []);
   });
 }
