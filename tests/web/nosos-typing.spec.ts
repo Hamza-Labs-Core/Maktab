@@ -1223,10 +1223,137 @@ for (const engine of [chromium, firefox, webkit]) {
     await still(page);
     const [start, end] = await overlay(page).evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]);
     assert.match(text.slice(start, end), /^\w+ ?$/, "one word is selected, and stays so");
+    // Some browsers tell of a press of the mouse once the finger is up. It is no second press.
+    for (const kind of ["mousedown", "mouseup"]) {
+      await page.locator("#engineCanvas").dispatchEvent(kind, {
+        bubbles: true, button: 0, detail: 1, clientX: canvas.x + canvas.width / 2, clientY: canvas.y + 200,
+      });
+    }
+    await still(page);
+    assert.deepEqual(await selection(page), [start, end], "the word is still selected");
     await page.keyboard.type("y");
     await nodeIs(page, 1, text.slice(0, start) + "y" + text.slice(end));
     assert.equal((await paragraphs(page))[0], "First");
+    // The next press counts.
+    await page.mouse.click(canvas.x + canvas.width / 2 - 150, canvas.y + 200);
+    await still(page);
+    const [from, to] = await selection(page);
+    assert.equal(from, to);
+    assert.ok(from < start, "the caret went to the press");
   });
+
+  test(`${name} a finger that rests while a word is composed ends the word and selects`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    const text = "Many words stand in this line so that a finger is always on one of them here";
+    await openFile(page, "composed.docx", docx(paragraph("First") + paragraph(text)));
+    await rich(page, { rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, "First");
+    await selectEnd(page);
+    await still(page);
+    await drive(page, [{ kind: "start" }, { kind: "input", value: "First word", composing: true }]);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    const finger = (kind: string) => page.locator("#engineCanvas").dispatchEvent(kind, {
+      pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true,
+      clientX: canvas.x + canvas.width / 2, clientY: canvas.y + 200,
+    });
+    await finger("pointerdown");
+    await at(page, 1, text);
+    assert.ok(await page.locator("#caretOverlay:focus").count(), "the keys stay up");
+    await finger("pointerup");
+    await still(page);
+    assert.deepEqual(await paragraphs(page), ["First word", text], "the word is there once");
+    const [start, end] = await selection(page);
+    assert.match(text.slice(start, end), /^\w+ ?$/, "one word is selected");
+  });
+
+  test(`${name} a key stops a page that glides on after a finger`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const context = await browser.newContext({ locale: "en-US", reducedMotion: "no-preference" });
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.locator("#btnOpenMain").waitFor();
+    const lines = Array.from({ length: 300 }, (_, index) => paragraph(`Line ${index}`)).join("");
+    await openFile(page, "long.docx", docx(lines));
+    await rich(page, { rev: "0" });
+    await overlay(page).focus();
+    await at(page, 0, "Line 0");
+    await still(page);
+    // In one go, so that it is a quick finger on a slow computer too.
+    await page.locator("#engineCanvas").evaluate(canvas => {
+      const { left, top } = canvas.getBoundingClientRect();
+      for (const [kind, y] of [["pointerdown", 300], ["pointermove", 260], ["pointermove", 200], ["pointerup", 200]] as const) {
+        canvas.dispatchEvent(new PointerEvent(kind, {
+          pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, clientX: left + 150, clientY: top + y,
+        }));
+      }
+    });
+    await page.waitForFunction(() =>
+      Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > 150);
+    await page.keyboard.press("ArrowRight");
+    await still(page);
+    const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+    const { y } = await caretBox(page);
+    assert.ok(y >= canvas.y && y < canvas.y + canvas.height, "the caret is in view, and the page stays there");
+  });
+
+  // Only here can a test put real fingers on the screen, so that the browser's own panning
+  // takes part.
+  if (engine === chromium) {
+    test(`${name} a finger that rested selects across, and one that did not pans the page`, async t => {
+      const { origin } = await serve(t);
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const context = await browser.newContext({
+        locale: "en-US", viewport: { width: 390, height: 780 }, reducedMotion: "reduce", hasTouch: true,
+      });
+      const page = await context.newPage();
+      await page.goto(origin);
+      await page.locator("#btnOpenMain").waitFor();
+      const text = "A line that is wider than the screen of a phone, by a good deal, as most are";
+      await openFile(page, "phone.docx", docx(paragraph(text) + paragraph("Last")));
+      await rich(page, { rev: "0" });
+      await still(page);
+      const canvas = (await page.locator("#engineCanvas").boundingBox())!;
+      const across = () => page.locator("#pdfViewport").evaluate(el => el.scrollLeft);
+      const cdp = await context.newCDPSession(page);
+      const y = canvas.y + 72 + 8;
+      const finger = (type: "touchStart" | "touchMove" | "touchEnd", x?: number) =>
+        cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+
+      assert.equal(await across(), 0);
+      await finger("touchStart", 120);
+      await page.waitForFunction(() => {
+        const el = document.querySelector("#caretOverlay") as HTMLTextAreaElement;
+        return el.selectionStart < el.selectionEnd;
+      });
+      await still(page);
+      const [start, end] = await selection(page);
+      assert.match(text.slice(start, end), /^\w+ ?$/);
+      for (let x = 135; x <= 300; x += 15) await finger("touchMove", x);
+      await page.waitForFunction(
+        before => (document.querySelector("#caretOverlay") as HTMLTextAreaElement).selectionEnd > before + 10, end);
+      await finger("touchEnd");
+      await still(page);
+      const grown = await selection(page);
+      assert.equal(grown[0], start);
+      assert.ok(grown[1] > end + 10, "the selection stays as the finger left it");
+      assert.equal(await across(), 0, "the page did not move");
+
+      // The same finger, without a rest.
+      await finger("touchStart", 300);
+      for (let x = 285; x >= 120; x -= 15) await finger("touchMove", x);
+      await finger("touchEnd");
+      await page.waitForFunction(() => document.querySelector("#pdfViewport")!.scrollLeft > 50);
+      await still(page);
+      assert.deepEqual(await selection(page), grown, "nothing else is selected");
+    });
+  }
 
   // The engine of a plain note takes any text, a form feed too, up to the size of a file.
   // So the refusal is said here in its place.

@@ -183,6 +183,8 @@ mod wired {
         y: i32,
         moved: bool,
         selects: bool,
+        /// It selected and went up. Some browsers tell of a press of the mouse after that.
+        selected: bool,
         /// Pixels in a millisecond, and when that was.
         speed: f64,
         at: f64,
@@ -317,6 +319,12 @@ mod wired {
         /// Carry out what a person did. True when the event was consumed.
         fn act(&self, step: &mut dyn FnMut(&mut RichDocument) -> Step) -> bool {
             self.follow.set_value(true);
+            self.touch.update_value(|touch| {
+                if touch.id.is_none() {
+                    // The page does not glide on. A finger that rests there still selects.
+                    touch.turn = touch.turn.wrapping_add(1);
+                }
+            });
             let step = {
                 let mut doc = self.doc.write_value();
                 doc.tick(js_sys::Date::now() as u64);
@@ -510,6 +518,13 @@ mod wired {
             self.forget_copy();
             self.place_of(u32::MAX);
             self.drag.set_value(Drag::default());
+            // A finger that rests, or a page that glides on, was in the document before.
+            self.touch.update_value(|touch| {
+                *touch = Touch {
+                    turn: touch.turn.wrapping_add(1),
+                    ..Touch::default()
+                }
+            });
             if let Some(area) = self.area.get_untracked() {
                 area.set_value("");
             }
@@ -716,15 +731,13 @@ mod wired {
             }
             // The keyboard stays with the input element.
             ev.prevent_default();
-            // Read before: taking the focus away writes to the document at once.
-            let composing = self.doc.read_value().is_composing();
-            if let (true, Some(area)) = (composing, self.area.get_untracked()) {
-                // A press elsewhere ends the word, with what is there of it.
-                let _ = area.blur();
+            if self.touch.get_value().selected {
+                // It is the finger that selected a word, told once more.
+                self.touch.update_value(|touch| touch.selected = false);
+                return;
             }
-            self.by_pointer.set_value(true);
-            self.focus();
-            self.by_pointer.set_value(false);
+            self.end_word();
+            self.focus_pressed();
             let unit = match (ev.detail() - 1).rem_euclid(3) {
                 0 => Unit::Letter,
                 1 => Unit::Word,
@@ -745,9 +758,32 @@ mod wired {
             );
         }
 
+        /// A press elsewhere ends the word an input method is at, with what is there of it.
+        /// True when there was one.
+        fn end_word(&self) -> bool {
+            // Read before: taking the focus away writes to the document at once.
+            let composing = self.doc.read_value().is_composing();
+            if let (true, Some(area)) = (composing, self.area.get_untracked()) {
+                let _ = area.blur();
+            }
+            composing
+        }
+
+        /// The keyboard goes to the document, and the caret to where was pressed.
+        fn focus_pressed(&self) {
+            self.by_pointer.set_value(true);
+            self.focus();
+            self.by_pointer.set_value(false);
+        }
+
         /// A finger is put on the page. A tap comes as a press of the mouse too.
         pub fn touch(&self, ev: &ev::PointerEvent) {
-            if ev.pointer_type() != "touch" || !ev.is_primary() {
+            if ev.pointer_type() != "touch" {
+                // A mouse of its own: its press counts.
+                self.touch.update_value(|touch| touch.selected = false);
+                return;
+            }
+            if !ev.is_primary() {
                 return;
             }
             let start = (ev.client_x(), ev.client_y());
@@ -768,6 +804,10 @@ mod wired {
                         return;
                     }
                     editor.touch.update_value(|touch| touch.selects = true);
+                    if editor.end_word() {
+                        // The keys of a phone stay up.
+                        editor.focus_pressed();
+                    }
                     editor.drag.update_value(|drag| {
                         drag.unit = Some(Unit::Word);
                         drag.at = start;
@@ -809,13 +849,15 @@ mod wired {
             if touch.id != Some(ev.pointer_id()) {
                 return;
             }
-            self.touch.update_value(|touch| touch.id = None);
+            self.touch.update_value(|touch| {
+                touch.id = None;
+                touch.selects = false;
+            });
             if touch.selects {
                 self.on_drop();
+                self.touch.update_value(|touch| touch.selected = true);
                 // The word under the finger is asked for already, or waits for its turn.
-                self.by_pointer.set_value(true);
-                self.focus();
-                self.by_pointer.set_value(false);
+                self.focus_pressed();
             } else if touch.moved && js_sys::Date::now() - touch.at < 60.0 {
                 self.glide(touch.turn, touch.speed.clamp(-6.0, 6.0) * 16.0);
             }
@@ -1142,6 +1184,8 @@ mod wired {
                 "mouseup" => self.on_drop(),
                 "mousemove" => of(ev, |ev| self.on_drag(ev)),
                 "pointermove" => of(ev, |ev| self.on_touch_move(ev)),
+                // Else the browser takes the finger to pan the page across.
+                "touchmove" if self.touch.get_value().selects => ev.prevent_default(),
                 "pointerup" | "pointercancel" => of(ev, |ev| self.on_touch_end(ev)),
                 _ => {}
             }
@@ -1222,6 +1266,10 @@ mod wired {
                     "pointercancel",
                 ] {
                     bag.on(&document(), name, hear);
+                }
+                if let Some(stage) = canvas().and_then(|canvas| canvas.parent_element()) {
+                    // Not on the whole page: there a browser does not let it be prevented.
+                    bag.on(&stage, "touchmove", hear);
                 }
                 listeners.set_value(bag);
             }
