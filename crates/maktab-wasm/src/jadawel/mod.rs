@@ -320,7 +320,11 @@ impl JadawelSession {
             .sheets
             .get(sheet_idx)
             .ok_or(WebErrorCode::Conflict)?;
-        let layout = build_layout(sheet, self.editable);
+        let mut layout = build_layout(sheet, self.editable);
+        // Conditional formatting, and the mark on results that may be out of date.
+        let session = self.session_mut()?;
+        layout.set_rules(session.rules(sheet_idx));
+        layout.set_old_results(sheet_idx, &session.recalc_report().old_results);
         self.layout_cache = Some((sheet_idx, rev, layout.clone()));
         Ok(layout)
     }

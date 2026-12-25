@@ -1396,3 +1396,121 @@ fn paint_uses_wire_scale_dpr_and_caches_fingerprint_by_revision() {
         "hit test at CSS (120, 40) on 800x600 viewport must resolve A1: {hit_reply:?}"
     );
 }
+
+/// The engine paints the formatting rules of a sheet, and a save keeps them.
+#[test]
+fn formatting_rules_are_painted_and_kept() {
+    use jadawel_core::model::Color;
+    use jadawel_core::rules::{Limit, RuleSpec, RuleTest};
+    use jadawel_core::EditSession;
+
+    let color = Color::rgb(201, 33, 147);
+    let mut book = EditSession::new_blank(false);
+    for (row, number) in ["10", "80"].into_iter().enumerate() {
+        book.set_cell_input(0, row as u32, 0, number).unwrap();
+    }
+    let bar = RuleSpec {
+        test: RuleTest::Bar {
+            low: Limit::Automatic,
+            high: Limit::Automatic,
+            color,
+            fades: false,
+            hides_value: false,
+            is_older: false,
+        },
+        format: Default::default(),
+        stop: false,
+    };
+    book.add_format_rule(0, &[span("A1:A2")], &bar).unwrap();
+    let bytes = write_xlsx(book.workbook()).unwrap();
+
+    let mut rig = Rig::new(JadawelSession::new());
+    let open = |rig: &mut Rig, bytes: &[u8]| {
+        let request = Request::Open {
+            format: LocalFormat::Xlsx,
+            len: bytes.len() as u32,
+        };
+        assert!(matches!(rig.send(request, Some(bytes)).0, Reply::Opened(_)));
+    };
+    let painted = |rig: &mut Rig| {
+        sync(rig, a1("D9"), a1("D9"));
+        let request = Request::Paint(Viewport {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 480,
+            scale: Viewport::UNIT_SCALE,
+            font_epoch: 0,
+        });
+        let (Reply::Frame(frame), Payload::Bytes(pixels)) = rig.send(request, None) else {
+            panic!("no frame");
+        };
+        rig.release(frame.lease);
+        pixels
+            .chunks_exact(4)
+            .filter(|p| p[..3] == [color.r, color.g, color.b])
+            .count()
+    };
+    open(&mut rig, &bytes);
+    let before = painted(&mut rig);
+    assert!(before > 100, "the bars are not painted: {before} pixels");
+
+    // The bars follow the numbers, and are still there in the file that is saved.
+    let edit = Request::Apply(Op {
+        id: [7; 16],
+        command: Command::Grid(GridEdit::SetInput {
+            at: CellRef::new(1, 0, 0),
+            raw: "80".into(),
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        }),
+    });
+    assert!(matches!(rig.send(edit, None).0, Reply::Applied { .. }));
+    let after = painted(&mut rig);
+    assert!(after > before, "{after} pixels after {before}");
+    let (_, Payload::Bytes(saved)) = rig.send(Request::Export(LocalFormat::Xlsx), None) else {
+        panic!("not saved");
+    };
+    let mut again = Rig::new(JadawelSession::new());
+    open(&mut again, &saved);
+    assert_eq!(painted(&mut again), after);
+}
+
+/// What the formula bar shows gives the same cell when it is typed again.
+#[test]
+fn the_formula_bar_text_can_be_typed_again() {
+    let mut rig = open_sheet(sheet_with(&["A1"], &[]));
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    let cases = [
+        "50%",
+        "'50%",
+        "'1,234",
+        "'2026-06-15",
+        "1:30",
+        "plain",
+        "'=A1",
+    ];
+    for (index, typed) in cases.into_iter().enumerate() {
+        let at = CellRef::new(1, index as u32, 3);
+        let mut seen = Vec::new();
+        let mut raw = typed.to_owned();
+        for round in 0..2u8 {
+            let edit = Request::Apply(Op {
+                id: [index as u8 * 2 + round + 1; 16],
+                command: Command::Grid(GridEdit::SetInput { at, raw, date }),
+            });
+            assert!(matches!(rig.send(edit, None).0, Reply::Applied { .. }));
+            let detail = Request::Sheet(SheetRequest::CellDetail { at });
+            let Reply::Sheet(SheetReply::Cell(cell)) = rig.send(detail, None).0 else {
+                panic!("no cell");
+            };
+            raw = cell.raw.clone();
+            seen.push((cell.raw, cell.display));
+        }
+        assert_eq!(seen[0], seen[1], "{typed}");
+        assert_eq!(
+            seen[0].0.starts_with('\''),
+            typed.starts_with('\''),
+            "{typed}: {seen:?}"
+        );
+    }
+}
