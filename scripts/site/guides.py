@@ -629,6 +629,7 @@ def context(slug: str, lang: str, page: str):
     return apps.RouteCtx(
         slug, prefix=prefix, fixed_lang=lang, standalone_slug=slug, page="404" if page == "404" else "guide",
         self_href=app_home, guide_href=guide, lang_href=other, asset_url=f"{host(slug)}/{asset_dir(slug)}",
+        path="guide/" + page,
     )
 
 
@@ -650,25 +651,25 @@ def search_box(lang: str) -> str:
 
 def wrap(ctx, slug: str, lang: str, title: str, desc: str, main: str, page: str) -> str:
     import apps
-    if page == "404":
-        head = '<meta name="robots" content="noindex" />'
-    else:
-        url = {"en": f"{host(slug)}/guide/{page}", "ar": f"{host(slug)}/ar/guide/{page}"}
-        head = "\n  ".join([
-            f'<link rel="canonical" href="{url[lang]}" />',
-            *(f'<link rel="alternate" hreflang="{x}" href="{url[x]}" />' for x in LANGS),
-            f'<link rel="alternate" hreflang="x-default" href="{url["en"]}" />',
-        ])
-    head += f'\n  <link rel="stylesheet" href="{ctx.prefix}guide.css" />'
+    import seo
+    head = f'<link rel="stylesheet" href="{ctx.prefix}guide.css" />'
+    graph = []
+    if page != "404":
+        app, name = names(slug, lang)
+        here = seo.urls(ctx)[lang]
+        contents = here.removesuffix(page)
+        crumbs = [(app, contents.removesuffix("guide/")), (name, contents)]
+        graph = [seo.breadcrumbs(crumbs + ([(title.removesuffix(f" — {name}"), here)] if page else []))]
     return apps.wrap_html(
         ctx, f"app-{slug} guide", escape(title), escape(title), escape(desc), escape(desc), slug, main,
-        og_image=f"og-{slug}-{lang}.png", late_head=head,
+        og_image=f"og-{slug}-{lang}.png", late_head=head, graph=graph,
         scripts="" if page == "404" else f'\n  <script src="{ctx.prefix}guide.js"></script>',
     )
 
 
-def summary(page: Page, limit: int = 155) -> str:
-    text = words([n for n in page.nodes if n[0] != "h"])
+def summary(page: Page, app: str, limit: int = 155) -> str:
+    # With the name of the app, because some pages begin the same in every guide.
+    text = app + ": " + words([n for n in page.nodes if n[0] != "h"])
     if len(text) <= limit:
         return text
     return text[:limit].rsplit(" ", 1)[0].rstrip("،,;:.") + "…"
@@ -676,7 +677,7 @@ def summary(page: Page, limit: int = 155) -> str:
 
 def render_page(guide: Guide, lang: str, index: int) -> str:
     pages, page, t = guide.pages[lang], guide.pages[lang][index], TEXT[lang]
-    _, name = names(guide.slug, lang)
+    app, name = names(guide.slug, lang)
     render = Renderer(guide, lang, page)
     contents = "".join(
         f'<li><a href="{p.slug}"{" aria-current=" + chr(34) + "page" + chr(34) if p is page else ""}>{render.text(p.title)}</a></li>'
@@ -709,7 +710,7 @@ def render_page(guide: Guide, lang: str, index: int) -> str:
       </div>
       {f'<nav class="guide-toc" aria-label="{t["toc"]}"><p>{t["toc"]}</p><ul>{toc_html}</ul></nav>' if long else ''}
     </div>"""
-    return wrap(context(guide.slug, lang, page.slug), guide.slug, lang, f"{page.title} — {name}", summary(page), main, page.slug)
+    return wrap(context(guide.slug, lang, page.slug), guide.slug, lang, f"{page.title} — {name}", summary(page, app), main, page.slug)
 
 
 def render_contents(guide: Guide, lang: str, entry: dict) -> str:
@@ -729,8 +730,11 @@ def render_contents(guide: Guide, lang: str, entry: dict) -> str:
       {search_box(lang)}
       <ol class="guide-cards">{''.join(cards)}</ol>
     </div>"""
+    import apps
+    role = apps.APPS_BY_SLUG[guide.slug][lang + "_role"]
+    title = f"{name} — " + (f"{role} في حزمة مكتب" if lang == "ar" else f"{role} in Maktab")
     desc = ("، " if lang == "ar" else ", ").join(p.title for p in pages[:6])
-    return wrap(context(guide.slug, lang, ""), guide.slug, lang, name, f"{name}: {desc}", main, "")
+    return wrap(context(guide.slug, lang, ""), guide.slug, lang, title, f"{name}: {desc}", main, "")
 
 
 def render_missing(slug: str, lang: str) -> str:

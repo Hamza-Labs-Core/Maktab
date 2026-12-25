@@ -53,7 +53,8 @@ jobs:
         if: steps.build.outputs.sites != '[]'
         continue-on-error: true
         env:
-          SITE_TROUBLED: ${{ steps.build.outputs.troubled }}
+          # The web preview is published by web.yml. It must not hold back the downloads.
+          SITE_TROUBLED: Web ${{ steps.build.outputs.troubled }}
         run: python -B scripts/site/check.py
       # A guide comes from another repository. An app whose new guide breaks a check keeps
       # its version and its guide, and the other apps are published.
@@ -67,7 +68,7 @@ jobs:
         run: |
           hold=
           for app in $FRESH; do
-            python -B scripts/site/check_guides.py "${app,,}" || hold="$hold,$app"
+            { python -B scripts/site/check_guides.py "${app,,}" && python -B scripts/site/check_seo.py "${app,,}"; } || hold="$hold,$app"
           done
           # When no guide fails alone, none of the new ones is used.
           [[ -n "$hold" ]] || hold=",${FRESH// /,}"
@@ -77,7 +78,7 @@ jobs:
       - name: Check the pages without them
         if: steps.check.outcome == 'failure'
         env:
-          SITE_TROUBLED: ${{ steps.kept.outputs.troubled }}
+          SITE_TROUBLED: Web ${{ steps.kept.outputs.troubled || steps.build.outputs.troubled }}
         run: python -B scripts/site/check.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.build.outputs.sites != '[]'
@@ -129,7 +130,7 @@ jobs:
           dir="${{ matrix.site }}"
           host=${dir##*/}
           if [[ "$dir" == website ]]; then host=maktab; fi
-          for file in index.html ar/index.html guide/index.html ar/guide/index.html state.json guide/assets/state.json; do
+          for file in index.html en/index.html en/downloads/index.html downloads/index.html ar/index.html sitemap.xml guide/sitemap.xml guide/index.html ar/guide/index.html state.json guide/assets/state.json; do
             [[ -f "$dir/$file" ]] || continue
             path=${file%index.html}
             # A new version takes a moment to reach every Cloudflare location.
@@ -141,6 +142,13 @@ jobs:
             echo "::error::https://$host.hamzalabs.dev/$path does not serve the published page"
             exit 1
           done
+          # Cloudflare can put its own lines before ours.
+          if [[ -f "$dir/robots.txt" ]]; then
+            curl --fail --silent --show-error "https://$host.hamzalabs.dev/robots.txt" | tr -d '\r' > robots.txt
+            grep -qxF "Sitemap: https://$host.hamzalabs.dev/sitemap.xml" robots.txt
+            status=$(curl --silent --output /dev/null --write-out '%{http_code}' "https://$host.hamzalabs.dev/no-such-page")
+            [[ "$status" == 404 ]] || { echo "::error::A missing page answers $status"; exit 1; }
+          fi
 
   # Last, so that a problem with one app does not hold back the others.
   report:

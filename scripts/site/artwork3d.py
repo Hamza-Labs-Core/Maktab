@@ -7,6 +7,8 @@ Rules:
 - Write responsive scale-down sizes only (160w, 320w, native <=640w; cover 720w, 1440w).
 - Generate 1200x630 social share images:
   - og-maktab.png: single uncut crop from cover.webp scaled down to 1200x630.
+  - og-maktab-<ar|en>.png: the six icons, scaled down, with the name and one true line.
+    python scripts/site/artwork3d.py --suite-card renders only these, from img/.
   - og-<app>-<ar|en>.png: trimmed 3D icon on a dark app-tinted canvas with name and one true line.
 """
 import argparse
@@ -14,6 +16,7 @@ import base64
 from io import BytesIO
 import json
 from pathlib import Path
+import sys
 from PIL import Image
 from playwright.sync_api import sync_playwright
 
@@ -123,6 +126,44 @@ def generate_og_cards(trimmed_icons: dict[str, Image.Image], cover_im: Image.Ima
         browser.close()
 
 
+def generate_suite_cards() -> None:
+    icons = "".join(
+        '<img src="data:image/webp;base64,' + base64.b64encode((IMG_DIR / f"icon3d-{slug}-320.webp").read_bytes()).decode("ascii") + '" alt="" />'
+        for slug, *_ in APP_OG
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1200, "height": 630}, device_scale_factor=1)
+        for lang, name, line, kicker in (
+            ("ar", "مكتب", "ستة تطبيقات مكتبية مجانية بالعربية والإنجليزية", "مختبرات حمزة"),
+            ("en", "Maktab", "Six free office apps in Arabic and English", "Hamza Labs"),
+        ):
+            page.set_content(f"""<!DOCTYPE html>
+<html lang="{lang}" dir="{'rtl' if lang == 'ar' else 'ltr'}">
+<head><meta charset="utf-8"><style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    width: 1200px; height: 630px; overflow: hidden;
+    background: linear-gradient(135deg, #0D1117 0%, #111827 100%);
+    color: #F0F6FC; font-family: 'Segoe UI', 'Tahoma', 'Arial', sans-serif;
+    display: grid; grid-template-columns: 0.8fr 1.2fr; align-items: center; padding: 64px 76px; gap: 48px;
+  }}
+  .copy {{ display: flex; flex-direction: column; align-items: flex-start; gap: 22px; }}
+  .kicker {{ font-size: 22px; font-weight: 700; color: #E0AC45; }}
+  h1 {{ font-size: 82px; font-weight: 800; line-height: 1.12; color: #FFFFFF; }}
+  p {{ font-size: 30px; line-height: 1.5; color: #C9D1D9; }}
+  .domain {{ font-size: 20px; color: #8B949E; font-family: Consolas, monospace; direction: ltr; }}
+  .art {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 34px 26px; align-items: center; }}
+  .art img {{ width: 100%; height: auto; filter: drop-shadow(0 18px 26px rgba(0, 0, 0, 0.5)); }}
+</style></head>
+<body>
+  <div class="copy"><div class="kicker">{kicker}</div><h1>{name}</h1><p>{line}</p><div class="domain">maktab.hamzalabs.dev</div></div>
+  <div class="art">{icons}</div>
+</body></html>""", wait_until="load")
+            page.screenshot(path=str(IMG_DIR / f"og-maktab-{lang}.png"))
+        browser.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--src", type=Path, default=DEFAULT_SRC)
@@ -159,4 +200,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if "--suite-card" in sys.argv:
+        generate_suite_cards()
+    else:
+        main()
