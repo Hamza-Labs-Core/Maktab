@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 import engines
-from engines import APPS, BOT, CHECKS, DAY, GUARD, OWNER, PACK, STOP, Problem
+from engines import APPS, BOT, CHECKS, DAY, GUARD, OWNER, PACK, STOP, UNFIT, Problem
 
 REPO = Path(__file__).resolve().parents[2]
 NEW, NEWER, NEWEST = "b" * 40, "c" * 40, "d" * 40
@@ -521,6 +521,86 @@ class Updates(unittest.TestCase):
         with self.assertRaisesRegex(Problem, r'Shara2e7 waits for Nosos\..*tag = "v0\.9\.43".*tag = "v0\.9\.42"'):
             self.update("Shara2e7")
         self.assertEqual(self.pinned("automation/engine-shara2e7")["Shara2e7"], NEW)
+
+    def shara_is_open(self) -> None:
+        """A pull request with Maktab Kit v0.9.43, from before the web had a line for it."""
+        self.BRANCH = "automation/engine-shara2e7"
+        self.in_web["Shara2e7", NEWER] = "v0.9.43"
+        self.releases["Shara2e7"] = ("v0.1.3", NEWER)
+        self.update("Shara2e7")
+
+    def test_an_open_pull_request_is_stopped_while_main_has_another_maktab_kit(self):
+        self.shara_is_open()
+        before, tip = dict(self.prs[0]), self.tip(self.BRANCH)
+        self.assertFalse(before["isDraft"])
+        self.nosos_files(kit="v0.9.42")
+        for _ in range(2):
+            with self.assertRaisesRegex(Problem, "Shara2e7 waits for Nosos"):
+                self.update("Shara2e7")
+            pr = self.prs[0]
+            self.assertEqual((pr["title"], pr["isDraft"]), (UNFIT + before["title"], True))
+            self.assertEqual(pr["body"].count("Do not merge"), 1)
+            self.assertIn("Shara2e7 waits for Nosos", pr["body"])
+            self.assertEqual(self.tip(self.BRANCH), tip)
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.git(self.root, "rev-parse", "origin/main"))
+        # Nosos moves on main, with the same Maktab Kit.
+        self.on_main("Cargo.toml", lambda text: text.replace(NOSOS, NEWER).replace("v0.9.42", "v0.9.43"))
+        self.update("Shara2e7")
+        self.assertEqual(self.prs, [before])
+        self.assertEqual(self.tip(self.BRANCH), tip)
+
+    def test_an_open_pull_request_is_made_again_when_that_makes_it_fit(self):
+        self.nosos_files()
+        self.releases["Nosos"] = ("v0.1.2", NEW)
+        self.update("Nosos")
+        branch = "automation/engine-nosos"
+        tip, line = self.tip(branch), f'maktab-kit = {{ git = "{OWNER}Maktab-Kit", tag = "%s" }}\n'
+        # Any other change of main leaves it alone.
+        self.on_main("scripts/site/guides/guides.json", lambda text: text + "\n")
+        self.update("Nosos")
+        self.assertEqual(self.tip(branch), tip)
+        self.on_main("Cargo.toml", lambda text: text + "# The rules for keys.\n" + line % "v0.9.41")
+        self.update("Nosos")
+        self.assertIn((line % "v0.9.42").strip(), self.git(self.origin, "show", f"{branch}:Cargo.toml"))
+        self.assertEqual(self.started[-1], (CHECKS[-1], self.tip(branch)))
+        self.assertEqual([(p["state"], p["isDraft"]) for p in self.prs], [("open", False)])
+        # A new crate with the old commit does not build either.
+        self.on_main("Cargo.toml", lambda text: text.replace(
+            "rosoom-core", f'nosos-text = {{ git = "{OWNER}Nosos", rev = "{NOSOS}" }}\nrosoom-core', 1))
+        self.update("Nosos")
+        self.assertIn(f'nosos-text = {{ git = "{OWNER}Nosos", rev = "{NEW}" }}', self.git(self.origin, "show", f"{branch}:Cargo.toml"))
+
+    def test_the_work_of_a_person_is_not_made_again_when_main_has_another_maktab_kit(self):
+        self.shara_is_open()
+        person = self.person()
+        (person / "adapter.rs").write_text("fixed", encoding="utf-8")
+        self.commit(person, "adapt", "person@example.com")
+        self.git(person, "push", "--quiet")
+        self.update("Shara2e7")
+        tip = self.tip(self.BRANCH)
+        self.nosos_files(kit="v0.9.42")
+        # Neither for this release nor for the next one.
+        self.in_web["Shara2e7", NEWEST] = "v0.9.43"
+        for release in [("v0.1.3", NEWER), ("v0.1.4", NEWEST)]:
+            self.releases["Shara2e7"] = release
+            with self.assertRaisesRegex(Problem, "Shara2e7 waits for Nosos"):
+                self.update("Shara2e7")
+            self.assertEqual((self.tip(self.BRANCH), self.prs[0]["isDraft"]), (tip, True))
+            self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.git(self.root, "rev-parse", "origin/main"))
+
+    def test_a_closed_pull_request_stays_closed_when_main_has_another_maktab_kit(self):
+        self.shara_is_open()
+        self.prs[0]["state"] = "closed"
+        self.nosos_files(kit="v0.9.42")
+        self.update("Shara2e7")
+        self.assertEqual([p["state"] for p in self.prs], ["closed"])
+
+    def test_an_answer_that_does_not_come_stops_no_pull_request(self):
+        self.shara_is_open()
+        before = dict(self.prs[0])
+        with mock.patch.object(engines, "api", mock.Mock(side_effect=Problem("no answer"))), self.assertRaises(Problem):
+            self.update("Shara2e7")
+        self.assertEqual(self.prs, [before])
 
     def test_a_tag_of_maktab_kit_that_somebody_moved_moves_nothing(self):
         self.nosos_files(kit="v0.9.41")

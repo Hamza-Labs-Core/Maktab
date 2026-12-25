@@ -48,13 +48,20 @@ DAY = 24 * 60 * 60
 # What stands between these in a pull request is ours. People can write around it.
 MARKS = ("<!-- engines.py writes this part -->", "<!-- end of what engines.py writes -->")
 STOP = "DO NOT MERGE, release withdrawn: "
-WITHDRAWN = "**Do not merge.**"
+UNFIT = "DO NOT MERGE, it would not build: "
+WARNED = "**Do not merge.**"
+WARNING = re.compile(r"\A> \[!CAUTION\]\r?\n> [^\n]*\n\r?\n")
 # In our comment on a pull request that nobody needs any more, so that there is only one.
 OUTDATED = "<!-- engines.py: outdated -->"
 SETTING = (
     "GitHub Actions may not open pull requests here. Switch on \"Allow GitHub Actions to create and approve "
     "pull requests\" under Settings > Actions > General, first of the organization and then of this repository"
 )
+
+
+class Unfit(Problem):
+    """The web would not build with this. Other problems, such as an answer that does not come, say
+    nothing about that."""
 
 
 def run(*command: str, check: bool = True) -> str:
@@ -160,7 +167,7 @@ def locked(app: str, commit: str, names: str) -> str:
     except (AttributeError, KeyError, TypeError, ValueError) as e:
         raise Problem(f"unexpected answer about the lock file of {app} {commit[:8]}: {e}") from e
     if len(found) != 1 or not re.fullmatch("[0-9a-f]{40}", *found):
-        raise Problem(f"{app} {commit[:8]} does not lock Maktab Kit at {names}")
+        raise Unfit(f"{app} {commit[:8]} does not lock Maktab Kit at {names}")
     return found.pop()
 
 
@@ -184,9 +191,9 @@ def check_kits(app: str, texts: list[str]) -> None:
     if len(set().union(*users.values())) > 1:
         others = " and ".join(other for other, names in users.items() if names != mine) or app
         said = ", ".join(f"{user}: {' and '.join(sorted(names))}" for user, names in users.items())
-        raise Problem(
+        raise Unfit(
             f"{app} waits for {others}. Cargo allows only one Maktab Kit in the web, and they use different ones ({said}). "
-            "Once all have releases with the same one, move them together by hand in one pull request"
+            f"Once all have releases with the same one, move them together by hand in one pull request, with KIT_TAG and KIT_COMMIT in {GUARD}"
         )
     names = mine.pop()
     try:
@@ -195,7 +202,27 @@ def check_kits(app: str, texts: list[str]) -> None:
         raise Problem(f"unexpected answer about Maktab Kit at {names}: {e}") from e
     for user in users:
         if (then := locked(user, commits[user], names)) != now:
-            raise Problem(f"Maktab Kit at {names} is {str(now)[:8]} now, but {user} was built with {then[:8]}. Somebody moved the tag")
+            raise Unfit(f"Maktab Kit at {names} is {str(now)[:8]} now, but {user} was built with {then[:8]}. Somebody moved the tag")
+
+
+def unfit(app: str, tree: str) -> str:
+    """Why the web would not build with a tree of git, or nothing."""
+    names = [name for name in run("git", "ls-tree", "-r", "--name-only", tree).splitlines() if name.endswith("Cargo.toml")]
+    texts = [run("git", "show", f"{tree}:{name}") for name in names]
+    try:
+        pins(texts)
+    except Problem as e:
+        return str(e)
+    try:
+        check_kits(app, texts)
+    except Unfit as e:
+        return str(e)
+    return ""
+
+
+def merged(branch: str) -> str:
+    """The tree that a merge of the branch into main gives, or nothing if they are in conflict."""
+    return run("git", "merge-tree", "--write-tree", "origin/main", branch, check=False)
 
 
 def move(app: str, commit: str, sums: dict[str, str], kit: str) -> None:
@@ -353,7 +380,7 @@ def with_part(body: str, part: str) -> str:
 
 def ours(app: str, title: str) -> bool:
     """Whether a title is still one that we wrote. One that a person changed stays."""
-    return bool(re.fullmatch(rf"({re.escape(STOP)})?Use the {app} \S+ engine on the web", title))
+    return bool(re.fullmatch(rf"({re.escape(STOP)}|{re.escape(UNFIT)})?Use the {app} \S+ engine on the web", title))
 
 
 def outdated(app: str, pr: dict, people: bool, pinned: str) -> None:
@@ -371,21 +398,25 @@ def outdated(app: str, pr: dict, people: bool, pinned: str) -> None:
     print(f"{app}: pull request {number} is outdated. People have worked on it, so it stays open")
 
 
+def warn(app: str, branch: str, start: str, why: str) -> None:
+    """Nobody should merge the branch as it is, and GitHub merges no draft. The next run that finds
+    nothing wrong takes this back."""
+    for pr in pull_requests(branch, "open"):
+        body = with_part(pr["body"], f"> [!CAUTION]\n> {WARNED} {' '.join(why.split())}\n\n{WARNING.sub('', written(pr['body']))}")
+        title = start + pr["title"].removeprefix(STOP).removeprefix(UNFIT) if ours(app, pr["title"]) else pr["title"]
+        if not same(pr["title"], title) or not same(pr["body"], body):
+            run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", body)
+        if not pr["isDraft"]:
+            run("gh", "pr", "ready", str(pr["number"]), "--undo")
+
+
 def withdrawn(app: str, branch: str, tag: str) -> None:
     """The release that the branch moves to is gone. The branch stays as it is, for a person."""
     print(f"::warning title={app} release withdrawn::Do not merge {branch}. {app} released {tag} instead.")
-    for pr in pull_requests(branch, "open"):
-        text = (
-            f"> [!CAUTION]\n> {WITHDRAWN} {app} has withdrawn the release that this moves to. The released version is "
-            f"{tag}. The next newer release replaces this. To move to {tag} now, start the workflow \"Engines of the web "
-            f"editors\" by hand for {app}.\n\n{written(pr['body'])}"
-        )
-        if WITHDRAWN not in written(pr["body"]):
-            title = STOP + pr["title"] if ours(app, pr["title"]) else pr["title"]
-            run("gh", "pr", "edit", str(pr["number"]), "--title", title, "--body", with_part(pr["body"], text))
-        # GitHub merges no draft.
-        if not pr["isDraft"]:
-            run("gh", "pr", "ready", str(pr["number"]), "--undo")
+    warn(app, branch, STOP, (
+        f"{app} has withdrawn the release that this moves to. The released version is {tag}. The next newer release "
+        f"replaces this. To move to {tag} now, start the workflow \"Engines of the web editors\" by hand for {app}."
+    ))
 
 
 def update(app: str, at_once: bool = False) -> None:
@@ -424,10 +455,15 @@ def update(app: str, at_once: bool = False) -> None:
                     print(f"{app}: {tag} is released. The pull request moves once a day and stays at {known[3]} until then")
                     tag, commit, ahead, title = "v" + known[3], there, distance, known[2]
     # In conflict with main, it is made again. After a person worked on it, that is up to them.
-    stuck = bool(there) and not run("git", "merge-tree", "--write-tree", "origin/main", remote, check=False)
+    result = merged(remote) if there else ""
+    stuck = bool(there) and not result
     if stuck and people:
         print(f"::warning title={app}::{branch} is in conflict with main. People have worked on it, so it is not made again")
-    if there != commit or (stuck and not people):
+    # Main can change so that the two no longer build together, without a conflict and with all
+    # checks of the branch still green. A pull request that a person closed stays closed.
+    closed = there and any(pr["headRefOid"] == tip for pr in pull_requests(branch, "closed"))
+    why = unfit(app, result) if result and not closed else ""
+    if there != commit or ((stuck or why) and not people):
         # Before the checkout, so that an answer that does not come leaves nothing half done.
         sums, kit = (font_sums(commit), kit_of(commit)) if app == "Nosos" else ({}, "")
         # What a person added to adapt us to the engine stays. The new pin goes on top.
@@ -437,15 +473,26 @@ def update(app: str, at_once: bool = False) -> None:
         except Problem:
             # The next app starts from main.
             run("git", "checkout", "--quiet", "--detach", "origin/main")
+            if why:
+                warn(app, branch, UNFIT, why)
             raise
         who = ("-c", "user.name=github-actions[bot]", "-c", f"user.email={BOT}")
         # Made again for the same release, it keeps the time of the move.
         when = moved if there == commit and moved else int(now())
         run("git", *who, "commit", "--quiet", "--all", f"--date={when} +0000", "-m", title)
+        # What people did can be older than main.
+        if people and (after := merged("HEAD")) and (still := unfit(app, after)):
+            run("git", "checkout", "--quiet", "--detach", "origin/main")
+            if why:
+                warn(app, branch, UNFIT, why)
+            raise Unfit(still)
         # The lease refuses to replace a commit that came in since the fetch.
         run("git", "push", f"--force-with-lease=refs/heads/{branch}:{tip}", "origin", f"HEAD:refs/heads/{branch}")
         tip = run("git", "rev-parse", "HEAD")
         run("git", "checkout", "--quiet", "--detach", "origin/main")
+    elif why:
+        warn(app, branch, UNFIT, why)
+        raise Unfit(why)
     # Asked every time, so a check that could not be started is started by the next run.
     for check in CHECKS:
         if run("gh", "run", "list", "--workflow", check, "--commit", tip, "--limit", "1", "--json", "databaseId") == "[]":
@@ -461,12 +508,13 @@ def update(app: str, at_once: bool = False) -> None:
     )
     if app == "Nosos":
         body += (
-            f"\n\nThe checksums of the fonts in `{PACK}` and the tag of Maktab Kit, where the web uses it, are those "
-            "of this Nosos release. A font that is new in Nosos has to be added by hand."
+            f"\n\nThe checksums of the fonts in `{PACK}` are those of this Nosos release. So is the tag of Maktab Kit, where "
+            f"the web uses it, together with KIT_TAG and KIT_COMMIT in `{GUARD}`. If you change that tag by hand, change "
+            "all three. A font that is new in Nosos has to be added by hand."
         )
     if open_ones := pull_requests(branch, "open"):
         pr = open_ones[0]
-        if WITHDRAWN in written(pr["body"]) and pr["isDraft"]:
+        if WARNED in written(pr["body"]) and pr["isDraft"]:
             run("gh", "pr", "ready", str(pr["number"]))
         text = with_part(pr["body"], body)
         title = title if ours(app, pr["title"]) else pr["title"]
