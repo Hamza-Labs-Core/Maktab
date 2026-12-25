@@ -453,6 +453,145 @@ export async function holdWorker(page: Page): Promise<() => Promise<number>> {
 }
 
 /**
+ * The document gives a list other marks than were typed: it numbers the rows anew and
+ * takes what is left of a bullet away. The caret and what is selected stay with their
+ * letters, also when more was typed or a word was composed before the document answered,
+ * and the saved file has all of it. `open` shows a file with one label, given as HTML,
+ * and `save` finishes the text and returns the file with its markup readable.
+ */
+export async function theCaretStaysInAList(
+  page: Page,
+  open: (html: string | Buffer) => Promise<void>,
+  save: () => Promise<{ file: Buffer; markup: string }>,
+  [one, two, three, four]: readonly [string, string, string, string],
+  [before, after, composed]: readonly [string, string, string],
+) {
+  const field = page.locator("#sceneText");
+  const engine = page.locator("#enginePanel");
+  const list = (kind: "ul" | "ol") =>
+    `<${kind}>${[one, two, three, four].map(row => `<li>${row}</li>`).join("")}</${kind}>`;
+  /** `|` is the caret, and two of them are the ends of what is selected. */
+  const read = (marked: string) => {
+    const parts = marked.split("|");
+    const start = parts[0]!.length;
+    return { text: parts.join(""), start, end: parts.length > 2 ? start + parts[1]!.length : start };
+  };
+  const now = () => field.evaluate(el => {
+    const { value, selectionStart, selectionEnd } = el as HTMLTextAreaElement;
+    return { text: value, start: selectionStart, end: selectionEnd };
+  });
+  const put = async (marked: string) => {
+    const want = read(marked);
+    assert.equal(await field.inputValue(), want.text);
+    await field.evaluate((el, [start, end]) => (el as HTMLTextAreaElement).setSelectionRange(start!, end!), [want.start, want.end]);
+  };
+  const shows = async (marked: string, what: string) => {
+    const want = read(marked);
+    await page.waitForFunction(
+      text => document.querySelector<HTMLTextAreaElement>("#sceneText")?.value === text, want.text,
+    ).catch(async err => {
+      throw new Error(`${what}: ${JSON.stringify(await now())} instead of ${JSON.stringify(want)}`, { cause: err });
+    });
+    assert.deepEqual(await now(), want, what);
+  };
+  const edit = async (html: string) => {
+    await open(html);
+    await openText(page);
+  };
+  /** The saved file has these rows, and shows `text` when it is opened again. */
+  const saved = async (text: string, rows: string[], loose: string[] = []) => {
+    const { file, markup } = await save();
+    for (const row of rows) assert.ok(markup.includes(`<li>${row}</li>`), `${row} is no row of the list in ${markup}`);
+    assert.equal(markup.split("<li>").length - 1, rows.length, markup);
+    for (const row of loose) assert.ok(markup.includes(row) && !markup.includes(`<li>${row}`), `${row} in ${markup}`);
+    assert.doesNotMatch(markup, /•/, "no bullet is left as a letter");
+    await open(file);
+    assert.equal(await (await openText(page)).inputValue(), text);
+    await page.keyboard.press("Escape");
+  };
+
+  // Backspace before a word takes the space of its bullet, and the document the bullet.
+  await edit(list("ul"));
+  await put(`• ${one}\n• |${two}\n• ${three}\n• ${four}`);
+  await page.keyboard.press("Backspace");
+  await shows(`• ${one}\n|${two}\n• ${three}\n• ${four}`, "the bullet is gone");
+  await page.keyboard.type(before + "xy");
+  await shows(`• ${one}\n${before}xy|${two}\n• ${three}\n• ${four}`, "typing goes on there");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await shows(`• ${one}\n${before}|${two}\n• ${three}\n• ${four}`, "Backspace takes letters there");
+  await saved(`• ${one}\n${before}${two}\n• ${three}\n• ${four}`, [one, three, four], [before + two]);
+
+  // A row in the middle is deleted: the ones after it get other numbers.
+  const old = `1. ${one}\n|2. ${two}\n|3. ${three}\n4. ${four}`;
+  await edit(list("ol"));
+  await put(old);
+  await page.keyboard.press("Delete");
+  await shows(`1. ${one}\n|2. ${three}\n3. ${four}`, "the numbers follow");
+  await page.keyboard.press("End");
+  await page.keyboard.type(after);
+  await shows(`1. ${one}\n2. ${three}${after}|\n3. ${four}`, "typing goes on there");
+  await saved(`1. ${one}\n2. ${three}${after}\n3. ${four}`, [one, three + after, four]);
+
+  // The document answers late: more was typed by then, and is selected.
+  await edit(list("ol"));
+  await put(old);
+  let release = await holdWorker(page);
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("End");
+  await page.keyboard.type(after);
+  await page.keyboard.press("Shift+Home");
+  await shows(`1. ${one}\n|3. ${three}${after}|\n4. ${four}`, "before the answer");
+  assert.ok((await release()) > 0, "the deletion was held back");
+  await shows(`1. ${one}\n|2. ${three}${after}|\n3. ${four}`, "what is selected stays selected");
+  await page.keyboard.press("End");
+  await page.keyboard.type(after);
+  await shows(`1. ${one}\n2. ${three}${after}${after}|\n3. ${four}`, "typing goes on after it");
+  await saved(`1. ${one}\n2. ${three}${after}${after}\n3. ${four}`, [one, three + after + after, four]);
+
+  // The text was left before the answer.
+  await edit(list("ol"));
+  await put(old);
+  release = await holdWorker(page);
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("End");
+  await page.keyboard.type(after);
+  await page.keyboard.press("Enter");
+  await field.waitFor({ state: "hidden" });
+  assert.ok((await release()) > 0, "the deletion was held back");
+  await saved(`1. ${one}\n2. ${three}${after}\n3. ${four}`, [one, three + after, four]);
+
+  // A word is being composed: the field is left to the input method until it is done.
+  await edit(list("ol"));
+  await put(old);
+  release = await holdWorker(page);
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("End");
+  const compose = (kind: string, word: string, was: string) => field.evaluate((el, [kind, word, was]) => {
+    const area = el as HTMLTextAreaElement;
+    const end = area.selectionEnd;
+    area.setRangeText(word!, end - was!.length, end, "end");
+    area.dispatchEvent(kind === "input"
+      ? new InputEvent("input", { bubbles: true, isComposing: true })
+      : new CompositionEvent(kind!, { bubbles: true, data: word! }));
+  }, [kind, word, was] as const);
+  await compose("compositionstart", "", "");
+  await compose("input", composed.slice(0, 1), "");
+  const rev = Number(await engine.getAttribute("data-engine-rev"));
+  assert.ok((await release()) > 0, "the deletion was held back");
+  await page.waitForFunction(
+    rev => Number(document.querySelector<HTMLElement>("#enginePanel")?.dataset.engineRev) > rev, rev);
+  await page.waitForTimeout(300);
+  await shows(`1. ${one}\n3. ${three}${composed.slice(0, 1)}|\n4. ${four}`, "the shell leaves the word alone");
+  await compose("input", composed, composed.slice(0, 1));
+  await compose("compositionend", composed, composed);
+  await shows(`1. ${one}\n2. ${three}${composed}|\n3. ${four}`, "the word is done");
+  await page.keyboard.type(after);
+  await shows(`1. ${one}\n2. ${three}${composed}${after}|\n3. ${four}`, "typing goes on after the word");
+  await saved(`1. ${one}\n2. ${three}${composed}${after}\n3. ${four}`, [one, three + composed + after, four]);
+}
+
+/**
  * Close is pressed while the typed text is still on its way to a slow worker, then Stay
  * and Save. With `early`, Save too is pressed before the worker has the text. The file
  * has all of it, and nothing stays marked as unsaved.

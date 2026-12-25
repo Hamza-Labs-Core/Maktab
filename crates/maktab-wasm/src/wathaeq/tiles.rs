@@ -35,7 +35,10 @@ pub fn map_wathaeq_error(err: &WathaeqError) -> WebErrorCode {
         WathaeqError::InputTooLarge { .. } | WathaeqError::BudgetExceeded(_) => WebErrorCode::Limit,
         WathaeqError::Cancelled => WebErrorCode::Cancelled,
         WathaeqError::PageOutOfBounds { .. } => WebErrorCode::Conflict,
-        WathaeqError::EncryptionUnsupported(_) => WebErrorCode::Unsupported,
+        // Nothing on the web asks for text to be written. If it did, the file is not to blame.
+        WathaeqError::EncryptionUnsupported(_) | WathaeqError::NoTextWriting => {
+            WebErrorCode::Unsupported
+        }
         WathaeqError::InvalidPdf(_) => WebErrorCode::BadFrame,
         _ => WebErrorCode::BadFrame,
     }
