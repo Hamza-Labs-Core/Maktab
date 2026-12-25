@@ -31,6 +31,10 @@ import {
   boldHasMoreInk, closingAsksAboutTypedText, digitsKeepTheFile, dragBy, fieldHasTheEngineFonts, handleNames, holdWorker, keysLeaveAReturnedTextAlone, theFrameGivesWayToOtherShapes, theFrameHoldsATextOnACard, finger, theFrameLosesNoLetter, theFrameMovesTheShapeWhileTyping, theFrameTakesOnlyTheMainButton, theWheelWorksOverTheFrame, aRefusedTextMovesWithItsShape, longNamesKeepTheirStart, num, openText, slowTextIsSavedAfterStay, tap, textIsOver, typedTextOutlivesAFault,
   textStaysInSight, theCaretStaysInAList, thePictureKeepsItsSize, theKeysUndoAndRedo, pressStep, watchStepKeys, titleKeepsItsStart, typeOver, waitNum,
 } from "./scene-kit.ts";
+import {
+  aDragGivenUpLeavesNothing, aSlowOrBrokenWorkerShowsNoOldPlace, crowdedDrawio, howFastItFollows,
+  otherPixels, settledPicture, theDragIsDrawnAsItWillBe, wiredDrawio,
+} from "./drag-kit.ts";
 
 const dir = "workers/edge-gateway/public";
 const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -1575,6 +1579,46 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.locator(`#rosoomEditor[data-rosoom-rev="${rev + 2}"]`).waitFor();
     await waitNum(page, box, "data-node-x", x + 40);
     await waitNum(page, box, "data-node-y", y + 30);
+  });
+
+  for (const lang of ["en", "ar"]) {
+    test(name + " what is dragged in a diagram is drawn as it will be, with its connectors: " + lang, async t => {
+      const { page, load, errors } = await openPorts(t);
+      await setLang(page, lang);
+      await closeDoc(page);
+      await load(wiredDrawio(), 3);
+      await theDragIsDrawnAsItWillBe(page, lang);
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  test(name + " a drag in a diagram that is given up leaves nothing: no shape, Escape, a finger", async t => {
+    const { page, load, errors } = await openPorts(t);
+    await closeDoc(page);
+    await load(wiredDrawio(), 3);
+    await aDragGivenUpLeavesNothing(page);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " a drag in a diagram never shows the old place again: slow worker, broken worker", async t => {
+    const { page, load } = await openPorts(t);
+    await closeDoc(page);
+    await load(wiredDrawio(), 3);
+    await aSlowOrBrokenWorkerShowsNoOldPlace(page);
+  });
+
+  test(name + " the picture follows a drag in a diagram of 500 shapes and 499 connectors: measured", async t => {
+    const { page, load, errors } = await openPorts(t);
+    await closeDoc(page);
+    await load(crowdedDrawio(500), 500);
+    const seen = await howFastItFollows(page, "#rosoomSelectionOverlay", 60);
+    const size = await page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement) => `${el.width}x${el.height}`);
+    t.diagnostic(`${name}: ${seen.pictures} pictures of ${size} for 60 moves, ${seen.middle} ms from one to the next, at most ${seen.slowest} ms`);
+    assert.ok(seen.pictures > 1, "it follows while it is dragged");
+    await page.mouse.up();
+    await page.locator('#rosoomEditor[data-rosoom-rev="1"]').waitFor();
+    assert.equal(await otherPixels(page, seen.during, await settledPicture(page)), 0);
+    assert.deepEqual(errors, []);
   });
 
   test(name + " a diagram too large even to read whole opens read-only with what fits", async t => {

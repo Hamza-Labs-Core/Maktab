@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { chromium, type Page } from "playwright";
 import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
+import { holdAndMove } from "./drag-kit.ts";
 import { nextSlideIsShown } from "./scene-kit.ts";
 
 const publicDir = "workers/edge-gateway/public";
@@ -403,6 +404,23 @@ async function main() {
         await page.waitForTimeout(500);
         await page.screenshot({ path: join(outDir, `web-rosoom-look-390-${tag}.png`) });
         await page.setViewportSize(wide);
+        // A shape on its way with its connectors, and a new connector that has reached nothing.
+        await page.waitForTimeout(500);
+        await page.locator('#rosoomOutlineList [data-target-kind="node"] button').nth(1).click();
+        for (const [handle, by, what] of [
+          ["#rosoomSelectionOverlay", [70, 110], "drag"],
+          ["#rosoomPortEast", [120, 90], "connect"],
+        ] as const) {
+          await page.locator(handle).waitFor();
+          await holdAndMove(page, handle, [by[0], by[1]]);
+          await page.waitForTimeout(700);
+          await page.screenshot({ path: join(outDir, `web-rosoom-${what}-${tag}.png`) });
+          await page.keyboard.press("Escape");
+          await page.mouse.up();
+        }
+        await page.locator('#rosoomOutlineList [data-target-kind="node"] button').first().click();
+        await page.locator('#rosoomOutlineList [data-target-kind="node"] button[aria-pressed="true"]').first().waitFor();
+        await page.waitForTimeout(350);
         // Two shapes at once, of which one is bold.
         const shapes = page.locator('#rosoomOutlineList [data-target-kind="node"] button');
         const isBold = () => page.locator("#shapeBold").getAttribute("aria-pressed");

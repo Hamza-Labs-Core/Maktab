@@ -3705,3 +3705,28 @@ fn a_page_is_asked_for_no_larger_than_the_engine_keeps() {
     assert!(most_scale(LETTER) >= 3.0);
     assert!(most_scale([0; 4]) > 1.0);
 }
+
+/// The scale the engine can draw a page at bounds the pixels of a fitted page, also below one
+/// for each pixel of the screen, and the picture keeps its shape.
+#[test]
+fn a_fitted_page_has_no_more_pixels_than_its_scale_allows() {
+    use maktab_web::compositor::{at_most, surface_size, MAX_SURFACE_PX};
+    let css = (390, 640);
+    let surface = surface_size(css, 3.0);
+    assert_eq!(surface, (1170, 1920, 3.0));
+    assert_eq!(at_most(css, surface, 3.8), surface, "there is room");
+    assert_eq!(at_most(css, surface, 2.0), (780, 1280, 2.0));
+    assert_eq!(at_most(css, surface, 0.5), (195, 320, 0.5));
+    // A canvas that gave way already gives way further, and never grows again.
+    let css = (3800, 2050);
+    let surface = surface_size(css, 2.0);
+    assert!(surface.2 < 2.0);
+    for most in [0.3, 0.75, surface.2 - 1e-9, surface.2, 2.0] {
+        let (w, h, ratio) = at_most(css, surface, most);
+        assert_eq!(ratio, most.min(surface.2));
+        assert!(w <= surface.0 && h <= surface.1 && w * h <= MAX_SURFACE_PX);
+        for (px, css) in [(w, css.0), (h, css.1)] {
+            assert!((f64::from(px) - f64::from(css) * ratio).abs() <= 1.0);
+        }
+    }
+}

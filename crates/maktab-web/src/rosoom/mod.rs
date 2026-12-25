@@ -6,14 +6,14 @@ pub mod tools;
 use crate::rosoom::tools::{hit_test_page_edge, hit_test_page_node};
 use crate::scene::{
     hit_test_rotated_rect, surrounds, take_left, typed_place, unsaved_kind, DragInput, Gesture,
-    LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, Steps, TextDraft,
-    WaitingText,
+    GestureKind, LeftText, Refusal, ResizeHandle, SceneTransform, SentEdits, SnapGuide, Steps,
+    TextDraft, WaitingText,
 };
 use crate::shara2e7::format::{is_arabic, letter_style, letters_for, ObjectLook};
 use maktab_protocol::web::look::LookChange;
 use maktab_protocol::web::scene::{
     DiagramNodeSummary, DiagramPageSummary, DiagramSummary, PortRef, SceneAngle, SceneOp,
-    ScenePoint, SceneRect, SceneTarget, TextPlace, MAX_FORMAT_TARGETS,
+    ScenePoint, SceneRect, SceneTarget, SceneTrial, TextPlace, MAX_FORMAT_TARGETS,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 
@@ -824,6 +824,11 @@ impl RosoomEditorState {
             self.toggle(gesture.target);
             return Ok(None);
         }
+        self.op_of(gesture)
+    }
+
+    /// What `gesture` does to the diagram when it ends as it is now.
+    fn op_of(&self, gesture: Gesture) -> Result<Option<SceneOp>, WebErrorCode> {
         if matches!(gesture.target, SceneTarget::Edge { .. }) {
             // A connector goes where its shapes go.
             return Ok(None);
@@ -839,7 +844,7 @@ impl RosoomEditorState {
         } else {
             self.expected_rev()
         };
-        if matches!(gesture.kind, crate::scene::GestureKind::Connect { .. }) {
+        if matches!(gesture.kind, GestureKind::Connect { .. }) {
             let latest = gesture.latest;
             if let Some(page) = self.active_page_summary() {
                 if let Some(target_node_id) = tools::hit_test_page_node(page, latest) {
@@ -860,6 +865,20 @@ impl RosoomEditorState {
             return Ok(None);
         }
         gesture.finish(rev)
+    }
+
+    /// What the diagram is drawn with while something is dragged: the edit that letting go
+    /// here would make, or a new connector that has only reached the pointer.
+    pub fn trial(&self) -> Option<SceneTrial> {
+        let gesture = self.gesture.filter(|g| g.started && !g.toggles)?;
+        match (self.op_of(gesture), gesture.kind) {
+            (Ok(Some(op)), _) => Some(SceneTrial::Edit(op)),
+            (_, GestureKind::Connect { from }) => Some(SceneTrial::Line {
+                from,
+                to: gesture.latest,
+            }),
+            _ => None,
+        }
     }
 
     /// Drop transient drag ghosts on worker restart while keeping pending text draft and stable selection.

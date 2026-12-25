@@ -7,8 +7,8 @@ use maktab_protocol::web::look::{DiagramLook, FontName, Letters, Look, LookChang
 use maktab_protocol::web::scene::{
     DeckSummary, DiagramEdgeSummary, DiagramNodeKind, DiagramNodeSummary, DiagramPageSummary,
     DiagramSummary, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, ScenePort, SceneRect,
-    SceneTarget, SlideDetail, SlideShapeKind, SlideShapeSummary, SlideSummary, TextPlace, TextSide,
-    TextStyle, TypeJoin, TypedText,
+    SceneTarget, SceneTrial, SlideDetail, SlideShapeKind, SlideShapeSummary, SlideSummary,
+    TextPlace, TextSide, TextStyle, TypeJoin, TypedText,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
 use maktab_web::commands::StepKey;
@@ -3073,4 +3073,73 @@ fn the_field_closes_when_editing_is_switched_off_and_what_was_typed_still_counts
     viewing.on_summary(summary);
     assert!(!viewing.shape_text.open);
     assert_eq!(viewing.unsaved(), "typed");
+}
+
+/// While something is dragged, the diagram is asked for with the edit that letting go
+/// would make, and with nothing before the drag starts or after it ends.
+#[test]
+fn a_drag_is_tried_as_the_edit_it_will_make() {
+    let mut state = RosoomEditorState::default();
+    state.on_summary(sample_diagram(1, false));
+    let begin = |state: &mut RosoomEditorState, what: usize| match what {
+        0 => state.begin_drag(NODE, pt(110.0, 110.0), Some(1)),
+        1 => state.begin_resize(NODE, ResizeHandle::Se, pt(220.0, 160.0), Some(1)),
+        _ => state.begin_rotate(NODE, pt(160.0, 70.0), Some(1)),
+    };
+    for what in 0..3 {
+        state.select(Some(NODE));
+        begin(&mut state, what).unwrap();
+        assert_eq!(state.trial(), None, "a press is no drag");
+        state.update_drag(pt(250.0, 230.0), GRID).unwrap();
+        let trial = state.trial();
+        let op = state.finish_drag().unwrap().expect("an edit");
+        assert_eq!(trial, Some(SceneTrial::Edit(op)));
+        assert_eq!(state.trial(), None);
+
+        begin(&mut state, what).unwrap();
+        state.update_drag(pt(250.0, 230.0), GRID).unwrap();
+        state.cancel_drag();
+        assert_eq!(state.trial(), None);
+    }
+
+    let from = PortRef {
+        page: 0,
+        node: 101,
+        port: ScenePort::East,
+    };
+    state
+        .begin_connect_drag(from, pt(220.0, 130.0), Some(1))
+        .unwrap();
+    let free = pt(260.0, 400.0);
+    state.update_drag(free, GRID).unwrap();
+    assert_eq!(state.trial(), Some(SceneTrial::Line { from, to: free }));
+    // Over another shape it is connected, as it will be.
+    state.update_drag(pt(350.0, 150.0), GRID).unwrap();
+    let trial = state.trial();
+    let op = state.finish_drag().unwrap().expect("a connector");
+    assert_eq!(trial, Some(SceneTrial::Edit(op)));
+}
+
+/// A canvas with more pixels than one picture may have is drawn a little softer. Its height
+/// alone was halved before: everything was stretched, and the lower half was not there.
+#[test]
+fn a_canvas_too_large_for_one_picture_keeps_its_shape() {
+    use maktab_web::compositor::{surface_size, MAX_SURFACE_PX};
+    assert_eq!(surface_size((1200, 800), 1.0), (1200, 800, 1.0));
+    assert_eq!(surface_size((1001, 701), 1.5), (1502, 1052, 1.5));
+    assert_eq!(surface_size((0, 0), 2.0), (0, 0, 2.0));
+    for (css, screen) in [
+        ((3400, 1900), 1.0),
+        ((1700, 950), 2.0),
+        ((7600, 4100), 1.0),
+        ((3800, 2050), 2.0),
+        ((1900, 1025), 4.0),
+    ] {
+        let (w, h, ratio) = surface_size(css, screen);
+        assert!(w * h <= MAX_SURFACE_PX && w * h > MAX_SURFACE_PX / 100 * 99);
+        assert!(ratio < screen);
+        for (px, css) in [(w, css.0), (h, css.1)] {
+            assert!((f64::from(px) - f64::from(css) * ratio).abs() <= 1.0);
+        }
+    }
 }

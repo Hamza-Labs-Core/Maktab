@@ -18,7 +18,9 @@ use maktab_protocol::web::pdf::{
     PageSlotId, PageSummary, PdfDocumentSummary, PdfReply, PdfRequest, PdfSearchQuery,
     PdfSearchResults, PdfTileRequest, UnlockInput,
 };
-use maktab_protocol::web::scene::{ScenePoint, SceneReply, SceneRequest, SceneTarget, TextStyle};
+use maktab_protocol::web::scene::{
+    ScenePoint, SceneReply, SceneRequest, SceneTarget, SceneTrial, TextStyle,
+};
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
     RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
@@ -224,6 +226,7 @@ pub trait EngineSession {
         &mut self,
         _page: u32,
         _view: Viewport,
+        _trial: Option<&SceneTrial>,
         _limits: &Limits,
         _fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
@@ -1114,7 +1117,11 @@ impl<E: EngineSession> Dispatcher<E> {
                 h,
                 scale,
                 font_epoch,
+                trial,
             } => {
+                if trial.is_some() && head.rev != self.rev {
+                    return Err(WebErrorCode::Conflict);
+                }
                 if !self.fonts.has(PackId::Base) {
                     return Ok((Reply::NeedPack(PackId::Base), Payload::None));
                 }
@@ -1132,9 +1139,13 @@ impl<E: EngineSession> Dispatcher<E> {
                     scale,
                     font_epoch,
                 };
-                let surface =
-                    self.document
-                        .scene_render_page(page, view, &self.limits, &self.fonts)?;
+                let surface = self.document.scene_render_page(
+                    page,
+                    view,
+                    trial.as_deref(),
+                    &self.limits,
+                    &self.fonts,
+                )?;
                 if surface.w != w || surface.h != h {
                     return Err(WebErrorCode::BadFrame);
                 }
