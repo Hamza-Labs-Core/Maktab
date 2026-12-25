@@ -7,7 +7,6 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import * as playwright from "playwright";
-import { CANONICAL_HOST, handleRequest } from "../../workers/edge-gateway/src/index.ts";
 import { XLSX_MIME, openSheet, settled } from "./jadawel-kit.ts";
 import { buildKeyboardNavXlsx } from "./fixtures/generate-sparse.ts";
 
@@ -17,7 +16,9 @@ const runs = readFileSync(new URL("./speed-runs.txt", import.meta.url), "utf8").
 const xlsx = buildKeyboardNavXlsx();
 const drawio = readFileSync(new URL("./fixtures/ports.drawio", import.meta.url));
 
-async function serve(dir: string) {
+async function serve(run: string) {
+  const dir = `workers/edge-${run}/public`;
+  const { CANONICAL_HOST, handleRequest } = await import(`../../workers/edge-${run}/src/index.ts`) as typeof import("../../workers/edge-gateway/src/index.ts");
   const packed = new Map<string, Buffer>();
   const server = createServer(async (req, res) => {
     const response = await handleRequest(new Request("https://" + CANONICAL_HOST + req.url, { method: req.method }), {
@@ -48,7 +49,7 @@ const add = (what: string, launcher: string, values: number[]) => {
 
 const browser = await playwright[name].launch();
 const origins = new Map<string, string>();
-for (const run of runs) origins.set(run, await serve("target/" + run));
+for (const run of runs) origins.set(run, await serve(run));
 
 async function measure(launcher: string) {
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce" });
