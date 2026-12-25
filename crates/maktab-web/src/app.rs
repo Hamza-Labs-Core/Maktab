@@ -2918,11 +2918,16 @@ pub fn AppShell() -> impl IntoView {
             }
         }
     };
-    // A document takes the press itself: the selection starts there.
-    let on_canvas_press = move |ev: ev::MouseEvent| {
-        if engine_view.get_untracked().rich {
-            rich.pointer(&ev);
-        }
+    // A document takes the press itself: the selection starts there. While a fitted page glides,
+    // the picture of it goes out of view before the next one is there, and what is under the
+    // finger is the stage. A page with room has the bar of the stage beside it.
+    let takes_press = move |ev: &web_sys::Event| {
+        let view = engine_view.get_untracked();
+        view.rich
+            && (view.fit.is_narrow()
+                || ev
+                    .target()
+                    .is_some_and(|t| t.is_instance_of::<web_sys::HtmlCanvasElement>()))
     };
     // A diagram is drawn at its zoom from the page point at the top left corner; the
     // first one keeps the page fitted to the canvas when asked.
@@ -3073,7 +3078,7 @@ pub fn AppShell() -> impl IntoView {
         }
         let view = engine_view.get_untracked();
         if view.rich {
-            let delta = ev.delta_y().clamp(-2000.0, 2000.0) as i32;
+            let delta = (ev.delta_y() / view.fit.zoom).clamp(-2000.0, 2000.0) as i32;
             rich.leave();
             engine_host
                 .get_value()
@@ -4380,7 +4385,9 @@ pub fn AppShell() -> impl IntoView {
                         on:click=move |_| {
                             trigger_save_copy();
                             if engine_view.get_untracked().rich {
-                                rich.focus();
+                                if !rich.waits_for_tap() {
+                                    rich.focus();
+                                }
                             } else if editable.get_untracked() {
                                 if let Some(surface) = editor_ref.get_untracked() {
                                     let _ = surface.focus();
@@ -4768,7 +4775,7 @@ pub fn AppShell() -> impl IntoView {
                             node_ref=engine_panel_ref
                         >
                             <div hidden=live(move || !engine_view.get().rich)>
-                                <RichToolbar editor=rich strings=strings />
+                                <RichToolbar editor=rich view=engine_view strings=strings />
                             </div>
                             <div
                                 class="engine-canvas-stage engine-stage"
@@ -4786,7 +4793,15 @@ pub fn AppShell() -> impl IntoView {
                                         scene_surface.edit_at(&ev, save_scene_text);
                                     }
                                 }
+                                on:mousedown=move |ev: ev::MouseEvent| {
+                                    if takes_press(&ev) {
+                                        rich.pointer(&ev);
+                                    }
+                                }
                                 on:pointerdown=move |ev: ev::PointerEvent| {
+                                    if takes_press(&ev) {
+                                        rich.touch(&ev);
+                                    }
                                     if is_in_scene_text(&ev) {
                                         return;
                                     }
@@ -4917,12 +4932,6 @@ pub fn AppShell() -> impl IntoView {
                                     id=CANVAS_ID
                                     aria-hidden="true"
                                     on:click=on_canvas_click
-                                    on:mousedown=on_canvas_press
-                                    on:pointerdown=move |ev: ev::PointerEvent| {
-                                        if engine_view.get_untracked().rich {
-                                            rich.touch(&ev);
-                                        }
-                                    }
                                     on:wheel=on_canvas_wheel
                                 ></canvas>
                                 <div class="engine-overlay" hidden=live(move || !engine_view.get().rich)>

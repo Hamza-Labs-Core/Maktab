@@ -1042,6 +1042,7 @@ impl Shara2e7Session {
             blocks,
             editable,
             rtl,
+            across: [0; 4],
             fingerprint: self.fingerprint(),
         })
     }

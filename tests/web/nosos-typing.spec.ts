@@ -794,6 +794,53 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await page.locator("#draftReview").isVisible(), false, "nothing was left out");
     });
 
+    test(`${name} ${lang} Escape and F6 go from the text to the toolbar and back`, async t => {
+      const list = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+      const item = rtl
+        ? paragraph(word, true).replace("<w:pPr>", `<w:pPr>${list}`)
+        : paragraph(word).replace("<w:p>", `<w:p><w:pPr>${list}</w:pPr>`);
+      const { page } = await start(t, engine, paragraph(word, rtl) + item + table([[[word, rtl], ["B1", false]]]) + paragraph(word, rtl), lang);
+      assert.equal(await page.locator("#" + await overlay(page).getAttribute("aria-describedby")).textContent(),
+        locales[lang].richLeave);
+      const where = () => overlay(page).evaluate((el: HTMLTextAreaElement) =>
+        [el.dataset.block, el.dataset.cell, el.selectionStart, el.selectionEnd]);
+      await overlay(page).focus();
+      await at(page, 0, word);
+      // In a paragraph, a list item and a cell. In the last two Tab belongs to the text.
+      for (const [what, place] of [["a paragraph", '[data-block="0"]'], ["a list", '[data-block="1"]'], ["a cell", "[data-cell]"]]) {
+        if (what !== "a paragraph") await key(page, "ArrowDown");
+        await page.locator(`#caretOverlay${place}[aria-busy="false"]`).waitFor();
+        await key(page, "End");
+        const before = await where();
+        for (const [away, back] of [["Escape", "Escape"], ["F6", "Shift+F6"], ["Shift+F6", "F6"]]) {
+          await page.keyboard.press(away);
+          await page.locator("#richToolbar:focus").waitFor();
+          await page.keyboard.press(back);
+          await page.locator("#caretOverlay:focus").waitFor();
+          assert.deepEqual(await where(), before, `${what}: ${away}`);
+        }
+      }
+      // What is typed there does nothing, and the arrow keys go on to the buttons.
+      await page.keyboard.press("Escape");
+      await page.locator("#richToolbar:focus").waitFor();
+      for (const pressed of ["Space", "Enter", "x"]) await page.keyboard.press(pressed);
+      await still(page);
+      assert.equal(await page.locator("#richBold").getAttribute("aria-pressed"), "false");
+      await page.keyboard.press("ArrowDown");
+      await page.locator("#richBold:focus").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("#caretOverlay:focus").waitFor();
+      assert.equal(await rev(page), 0, "nothing was changed");
+      // Escape is the input method's while it composes.
+      await key(page, "Control+Home");
+      await at(page, 0, word);
+      await drive(page, [{ kind: "start" }, { kind: "input", value: other[lang] + word, composing: true }]);
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator("#caretOverlay:focus").count(), 1);
+      await drive(page, [{ kind: "end" }]);
+      await nodeIs(page, 0, other[lang] + word);
+    });
+
     test(`${name} ${lang} what is done before the first page is drawn is not done to another document`, async t => {
       const file = docx(paragraph(word, rtl) + paragraph(word, rtl));
       const { page } = await start(t, engine, file, lang);
@@ -1444,6 +1491,8 @@ for (const engine of [chromium, firefox, webkit]) {
     const page = await context.newPage();
     await page.goto(origin);
     await page.locator("#btnOpenMain").waitFor();
+    // A touch screen beside a mouse. On a phone the page is fitted: see nosos-fit.spec.ts.
+    await fingers(page, false);
     const text = "A line that is wider than the screen of a phone, by a good deal, as most are";
     const rest = Array.from({ length: 70 }, (_, index) => paragraph(`Line ${index}`)).join("");
     await openFile(page, "phone.docx", docx(paragraph(text) + rest));
@@ -1633,6 +1682,111 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.waitForFunction(() => document.querySelector("#engine-node-0")?.textContent?.length === 7);
   });
 
+  test(`${name} on a phone saving, staying and leaving bring no keys without a tap`, async t => {
+    const { page, canvas } = await start(t, engine, paragraph("First"));
+    await closeDocument(page);
+    await fingers(page);
+    const opened = async (word: string) => {
+      await openFile(page, word + ".docx", docx(paragraph(word)));
+      await nodeIs(page, 0, word);
+      await rich(page, { rev: "0" });
+      await still(page);
+    };
+    const untouched = async (what: string) => {
+      // Longer than it takes to give the keyboard back.
+      await page.waitForTimeout(200);
+      assert.equal(await page.locator("#caretOverlay:focus").count(), 0, what);
+      assert.equal(await overlay(page).getAttribute("data-block"), null, what + ": no caret");
+    };
+    await opened("First");
+    await untouched("opened");
+    await save(page);
+    await untouched("saved");
+    // After a tap the keyboard stays with the text.
+    await press(page, canvas.x + 120, canvas.y + 80);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" and more");
+    await nodeIs(page, 0, "First and more");
+    await save(page);
+    assert.equal(await page.locator("#caretOverlay:focus").count(), 1);
+    const asks = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
+    await openFile(page, "second.docx", docx(paragraph("Second")));
+    await asks.waitFor();
+    await page.locator("#btnStay").click();
+    await asks.waitFor({ state: "detached" });
+    await still(page);
+    assert.deepEqual(await paragraphs(page), ["First and more"]);
+    await openFile(page, "second.docx", docx(paragraph("Second")));
+    await asks.waitFor();
+    await asks.locator(".btn-primary").click();
+    await asks.waitFor({ state: "detached" });
+    await nodeIs(page, 0, "Second");
+    await rich(page, { rev: "0" });
+    await still(page);
+    await untouched("left for another document");
+  });
+
+  test(`${name} the caret stays above the keys of a phone`, async t => {
+    const lines = Array.from({ length: 60 }, (_, index) => paragraph(`Line ${index}`)).join("");
+    const { page, canvas } = await start(t, engine, lines);
+    // The keys lie over the page, which stays as large as it was: only this tells of them.
+    const keys = (seen: number | null, zoom = 1) => page.evaluate(([height, zoom]) => {
+      const view = window.visualViewport!;
+      for (const [name, value] of [["height", height && height / zoom], ["scale", zoom]] as const) {
+        if (height === null) delete (view as unknown as Record<string, unknown>)[name];
+        else Object.defineProperty(view, name, { configurable: true, get: () => value });
+      }
+      for (const kind of ["resize", "scroll"]) view.dispatchEvent(new Event(kind));
+    }, [seen, zoom] as const);
+    const scroll = async () => Number(await page.locator("#enginePanel").getAttribute("data-engine-scroll"));
+    const seen = canvas.y + 200;
+    const above = async (what: string) => {
+      await page.waitForFunction(end => {
+        const box = document.querySelector("#docCaret")!.getBoundingClientRect();
+        return box.height > 0 && box.bottom <= end;
+      }, seen).catch(() => assert.fail(`${what}: the caret is behind the keys`));
+      await still(page);
+      const box = await caretBox(page);
+      assert.ok(box.y >= canvas.y && box.y + box.height <= seen, `${what}: ${JSON.stringify(box)}`);
+    };
+    await press(page, canvas.x + 150, canvas.y + 420);
+    assert.ok((await caretBox(page)).y > seen, "the line is where the keys come");
+    assert.equal(await scroll(), 0);
+    // The browser zooms: half of the window is seen, and the text stays where it is.
+    const whole = await page.evaluate(() => innerHeight);
+    await keys(whole, 2);
+    await page.waitForTimeout(200);
+    assert.equal(await scroll(), 0, "zoomed");
+    // With the keys the caret comes into view, also while zoomed.
+    await keys(seen, 2);
+    await page.waitForFunction(() =>
+      Number(document.querySelector("#enginePanel")!.getAttribute("data-engine-scroll")) > 0);
+    await keys(whole);
+    await page.mouse.wheel(0, -5000);
+    await page.locator('#enginePanel[data-engine-scroll="0"]').waitFor();
+    await still(page);
+    await press(page, canvas.x + 190, canvas.y + 420);
+    await keys(seen);
+    await above("the keys came");
+    for (let index = 0; index < 12; index++) await page.keyboard.press("Enter");
+    await page.keyboard.type("typed");
+    await above("typing");
+
+    // Who scrolls away to read stays there, also when the keys change their height.
+    await page.mouse.move(canvas.x + 150, canvas.y + 100);
+    await page.mouse.wheel(0, 300);
+    await still(page);
+    const read = await scroll();
+    await keys(seen - 20);
+    await page.waitForTimeout(200);
+    assert.equal(await scroll(), read);
+    // The next letter brings it back.
+    await keys(seen);
+    await page.keyboard.type("x");
+    await above("typing again");
+    await keys(null);
+  });
+
   test(`${name} a finger that rests while a word is composed ends the word and selects`, async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
@@ -1706,6 +1860,8 @@ for (const engine of [chromium, firefox, webkit]) {
       const page = await context.newPage();
       await page.goto(origin);
       await page.locator("#btnOpenMain").waitFor();
+      // A touch screen beside a mouse. On a phone the page is fitted: see nosos-fit.spec.ts.
+      await fingers(page, false);
       const text = "A line that is wider than the screen of a phone, by a good deal, as most are";
       await openFile(page, "phone.docx", docx(paragraph(text) + paragraph("Last")));
       await rich(page, { rev: "0" });

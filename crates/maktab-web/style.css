@@ -929,8 +929,9 @@ html[dir="rtl"] .drop-title {
 
 .doc-caret {
   position: absolute;
-  width: 2px;
-  margin-inline-start: -1px;
+  /* As thin as ever on a page that is shown smaller or larger. */
+  width: calc(2px / var(--zoom, 1));
+  margin-inline-start: calc(-1px / var(--zoom, 1));
   background: var(--doc-ink);
   visibility: hidden;
   transition: none;
@@ -2683,6 +2684,23 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   .engine-stage.rich .engine-overlay { direction: ltr; }
   .engine-panel .engine-stage.rich :is(.engine-canvas, .engine-overlay) { min-width: 816px; }
 }
+/* On a phone the page is fitted to its view. The fingers move it, not the browser. */
+.engine-panel .engine-stage.rich[data-fits] { overflow: hidden; overflow: clip; background: var(--doc-paper); }
+.engine-panel .engine-stage.rich[data-fits] :is(.engine-canvas, .engine-overlay) { min-width: 0; transform-origin: 0 0; }
+/* The stage too: it is under the finger while the picture is on its way. */
+.engine-stage.rich[data-fits], .engine-stage.rich[data-fits] .engine-canvas { touch-action: none; }
+.engine-stage.rich[data-fits][data-browser-zooms], .engine-stage.rich[data-fits][data-browser-zooms] .engine-canvas { touch-action: pinch-zoom; }
+/* As large as the view, before it is enlarged. In a page from right to left, what sticks out
+   on the left could be scrolled to. */
+.engine-stage.rich[data-fits] .engine-overlay {
+  inset: 0 auto auto 0;
+  width: calc(100% / var(--zoom, 1));
+  height: calc(100% / var(--zoom, 1));
+  overflow: hidden;
+  overflow: clip;
+}
+.engine-stage.rich[data-fits] :is(.caret-overlay, .doc-caret) { transform: translateX(var(--aside, 0)); }
+.rich-btn[hidden] { display: none; }
 @media screen {
 [data-theme="dark"] [data-paper="graphite"] .engine-canvas,
 [data-theme="dark"] .editor-view:has([data-paper="graphite"]) .pdf-thumbnail { filter: invert(1) hue-rotate(180deg) contrast(.72) brightness(1.2); }

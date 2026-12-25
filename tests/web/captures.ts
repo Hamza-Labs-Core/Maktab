@@ -255,6 +255,31 @@ async function main() {
         await page.screenshot({ path: join(outDir, `web-nosos-${tag}.png`) });
         await captureNososTyping(page, lang, tag);
         await closeIfOpen(page);
+        // On a phone the page is fitted, and larger after the button.
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.evaluate(() => {
+          const media = window.matchMedia.bind(window);
+          (window as unknown as { media: typeof media }).media = media;
+          window.matchMedia = query => query === "(pointer: coarse)" ? { matches: true } as MediaQueryList : media(query);
+        });
+        await page.locator("#fileInput").setInputFiles({
+          name: lang === "ar" ? "دار-الخزف.docx" : "Loom-Yard.docx",
+          mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          buffer: desktopSample(lang === "ar" ? "دار الخزف.docx" : "Loom Yard.docx"),
+        });
+        await page.locator('#pdfViewport[data-fits="fitted"]').waitFor({ timeout: 20_000 });
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: join(outDir, `phone-nosos-${tag}.png`) });
+        await page.locator("#richZoom").click();
+        await page.locator('#pdfViewport[data-fits="zoomed"]').waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(700);
+        await page.screenshot({ path: join(outDir, `phone-nosos-larger-${tag}.png`) });
+        await closeIfOpen(page);
+        await page.evaluate(() => {
+          window.matchMedia = (window as unknown as { media: typeof window.matchMedia }).media;
+        });
+        await page.setViewportSize({ width: 1440, height: 900 });
 
         // 3. Jadawel XLSX
         await page.locator("#fileInput").setInputFiles({

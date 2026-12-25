@@ -12,6 +12,7 @@ use crate::font_cache::{
 };
 use crate::graphemes::diff_edit;
 use crate::jadawel::queue::{NavKind, NavRequest};
+use crate::nosos::fit::{most_scale, Fit};
 use crate::recovery::DocSource;
 use crate::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
@@ -226,6 +227,8 @@ pub struct EngineView {
     pub opening: bool,
     /// First page line of the view, in document pixels.
     pub scroll: i32,
+    /// How a page that is wider than a phone is shown.
+    pub fit: Fit,
     /// Blocks of the document, as the engine last described it.
     pub blocks: u32,
 }
@@ -251,6 +254,7 @@ impl Default for EngineView {
             rich: false,
             opening: false,
             scroll: 0,
+            fit: Fit::default(),
             blocks: 0,
         }
     }
@@ -297,6 +301,13 @@ struct Inner {
     partial: bool,
     /// Vertical scroll of the view, in document pixels.
     scroll: i32,
+    /// The widest page of a document, where its text starts and ends, and its pixels.
+    across: [u32; 4],
+    fit: Fit,
+    /// Zoom, left and top edge of the picture that was asked for last, and of the one that is
+    /// on the canvas.
+    asked: [f64; 3],
+    shown: [f64; 3],
     /// Diagram view: zoom, then the page point at the canvas's top left corner.
     scene_view: Option<(f32, f32, f32)>,
     /// The engine edits the document in place.
@@ -400,6 +411,11 @@ fn forget_outline(document: &web_sys::Document, node: &web_sys::Element) {
     if let Some(row) = document.get_element_by_id(&id) {
         row.remove();
     }
+}
+
+/// What the canvas is in.
+fn stage() -> Option<web_sys::Element> {
+    canvas()?.parent_element()
 }
 
 /// Give `canvas` room for `w` by `h` pixels. Another size also clears it.
@@ -579,6 +595,10 @@ impl EngineHost {
             held: None,
             partial: false,
             scroll: 0,
+            across: [0; 4],
+            fit: Fit::default(),
+            asked: [1.0, 0.0, 0.0],
+            shown: [1.0, 0.0, 0.0],
             scene_view: None,
             rich: false,
             supposed: false,
@@ -669,7 +689,7 @@ impl EngineHost {
                 .is_some_and(WorkerSupervisor::is_painting);
             let _ = canvas.set_attribute("data-painting", if painting { "true" } else { "false" });
         }
-        let (view, notify) = {
+        let pages = {
             let mut inner = self.0.borrow_mut();
             let inner = &mut *inner;
             // Once the engine says it edits the document in place, that holds for the
@@ -679,9 +699,20 @@ impl EngineHost {
                     && inner.format == Some(LocalFormat::Docx)
                     && meta.editable
                     && meta.format == LocalFormat::Docx;
-                inner.supposed = false;
+                let first = std::mem::replace(&mut inner.supposed, false);
                 inner.blocks = meta.blocks;
+                std::mem::replace(&mut inner.across, meta.across) != meta.across || first
+            } else {
+                false
             }
+        };
+        if pages {
+            // Now it can be fitted, before anything of it is drawn.
+            self.measure();
+        }
+        let (view, notify) = {
+            let mut inner = self.0.borrow_mut();
+            let inner = &mut *inner;
             let view = match inner.supervisor.as_ref() {
                 Some(supervisor) => {
                     let in_sync = inner.shadow == inner.latest;
@@ -711,6 +742,7 @@ impl EngineHost {
                         opening,
                         blocks: inner.blocks,
                         scroll: inner.scroll,
+                        fit: inner.fit,
                         checkpoint: inner.latest.is_some()
                             && inner.format.is_some()
                             && supervisor.status() == EngineStatus::Ready
@@ -737,6 +769,7 @@ impl EngineHost {
                 rich: inner.rich,
                 blocks: inner.blocks,
                 scroll: inner.scroll,
+                fit: inner.fit,
                 ..EngineView::default()
             };
             (inner.last_view, inner.on_view.clone())
@@ -807,6 +840,8 @@ impl EngineHost {
             inner.held = None;
             inner.partial = false;
             inner.scroll = 0;
+            inner.across = [0; 4];
+            inner.fit = Fit::default();
             inner.scene_view = None;
             inner.rich = false;
             inner.supposed =
@@ -1453,6 +1488,8 @@ impl EngineHost {
             inner.supposed = false;
             inner.blocks = 0;
             inner.scroll = 0;
+            inner.across = [0; 4];
+            inner.fit = Fit::default();
             inner.scene_view = None;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;
@@ -1471,6 +1508,7 @@ impl EngineHost {
             inner.resize_scheduled = false;
         }
         clear_surface();
+        self.place_picture();
         self.publish();
     }
 
@@ -1677,6 +1715,80 @@ impl EngineHost {
         self.measure();
     }
 
+    pub fn fit(&self) -> Fit {
+        self.0.borrow().fit
+    }
+
+    /// Show the page in another place or size. `hold` while fingers are on it: the picture
+    /// there is only moved and stretched then, and drawn anew once they are gone.
+    pub fn set_fit(&self, fit: Fit, top: f64, hold: bool) {
+        {
+            let mut inner = self.0.borrow_mut();
+            if !inner.fit.is_narrow() {
+                return;
+            }
+            inner.fit = fit;
+            inner.scroll = (top.round() as i32).clamp(0, MAX_SCROLL);
+        }
+        if hold {
+            self.place_picture();
+            self.publish();
+        } else {
+            self.measure();
+        }
+    }
+
+    /// Fit the page to the view it has now.
+    fn refit(&self) -> Fit {
+        let width = stage().map_or(0, |stage| stage.client_width());
+        let mut inner = self.0.borrow_mut();
+        let across = if inner.rich && crate::nosos::by_finger() {
+            inner.across
+        } else {
+            [0; 4]
+        };
+        if width > 0 {
+            inner.fit = inner.fit.refit(across, f64::from(width));
+        }
+        inner.fit
+    }
+
+    /// Until the picture that was asked for is there, the one before it goes where it belongs
+    /// in the page as it is shown now. Only for a page that is fitted.
+    fn place_picture(&self) {
+        let (Some(canvas), Some(stage)) = (canvas(), stage()) else {
+            return;
+        };
+        let (fit, top, [zoom, left, from]) = {
+            let inner = self.0.borrow();
+            (inner.fit, f64::from(inner.scroll), inner.shown)
+        };
+        if !fit.is_narrow() {
+            if stage.has_attribute("data-fits") {
+                let _ = stage.remove_attribute("data-fits");
+                let _ = canvas.style().remove_property("transform");
+            }
+            return;
+        }
+        let state = if fit.moved { "zoomed" } else { "fitted" };
+        let _ = stage.set_attribute("data-fits", state);
+        let _ = stage.set_attribute("data-zoom", &fit.zoom.to_string());
+        let _ = stage.set_attribute("data-left", &fit.left.to_string());
+        let (scale, x, y) = (
+            fit.zoom / zoom,
+            (left - fit.left) * fit.zoom,
+            (from - top) * fit.zoom,
+        );
+        // Less than a pixel is the rounding of the picture.
+        let there = (scale - 1.0).abs() < 0.001 && x.abs().max(y.abs()) < 0.6;
+        let place = if there {
+            "none".to_owned()
+        } else {
+            format!("translate({x:.2}px,{y:.2}px) scale({scale:.5})")
+        };
+        let _ = canvas.style().set_property("transform", &place);
+    }
+
     /// Local recovery copy with the original, every acknowledged and pending edit, and
     /// any text the shell holds that was never handed to the worker.
     pub fn recovery_copy(&self) -> Option<Vec<u8>> {
@@ -1704,6 +1816,13 @@ impl EngineHost {
         if engine.is_none_or(|e| e == WebEngine::Wathaeq) {
             return None;
         }
+        // A phone fits the page first. Asked for before, it would be drawn twice.
+        if self.0.borrow().supposed && crate::nosos::by_finger() {
+            return None;
+        }
+        let fit = self.refit();
+        // Before anything is measured: a fitted page has another canvas.
+        self.place_picture();
         let raw_ratio = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
         let (w, h, ratio) = if engine == Some(WebEngine::Jadawel) {
             crate::jadawel::jadawel_surface_geometry(
@@ -1715,7 +1834,12 @@ impl EngineHost {
         } else {
             let css = |px: i32| px.max(0) as u32;
             let size = (css(canvas.client_width()), css(canvas.client_height()));
-            let (mut w, mut h, ratio) = compositor::surface_size(size, raw_ratio);
+            let mut surface = compositor::surface_size(size, raw_ratio);
+            if fit.is_narrow() {
+                let most = most_scale(self.0.borrow().across) / fit.zoom;
+                surface = compositor::at_most(size, surface, most);
+            }
+            let (mut w, mut h, ratio) = surface;
             if w == 0 || h == 0 {
                 (w, h) = FALLBACK_SURFACE;
             }
@@ -1738,7 +1862,13 @@ impl EngineHost {
             (f64::from(inner.scroll), inner.scene_view)
         };
         // A diagram is drawn at its zoom, from the page point at the top left corner.
-        let (zoom, x, y) = scene.map_or((1.0, 0.0, scroll), |(zoom, x, y)| {
+        // A document is drawn at its zoom too, from the line that was scrolled to. The scale
+        // is told in small steps, and far down in a long one the rest of a step is seen.
+        let unit = f64::from(Viewport::UNIT_SCALE) * ratio;
+        let step = (fit.zoom * unit).round() / unit;
+        let page = (step, fit.left * step, scroll * step);
+        self.0.borrow_mut().asked = [fit.zoom, fit.left, scroll];
+        let (zoom, x, y) = scene.map_or(page, |(zoom, x, y)| {
             let zoom = f64::from(zoom);
             (zoom, f64::from(x) * zoom, f64::from(y) * zoom)
         });
@@ -1980,7 +2110,13 @@ impl EngineHost {
                                 let drawn = compositor::draw(&canvas, &frame, payload, dx, dy);
                                 // What is on screen is this frame, or after a failed
                                 // draw not a frame that could be called partial.
-                                self.0.borrow_mut().partial = drawn.is_ok() && frame.partial;
+                                {
+                                    let mut inner = self.0.borrow_mut();
+                                    inner.partial = drawn.is_ok() && frame.partial;
+                                    // Only a picture of what was asked for last is drawn.
+                                    inner.shown = inner.asked;
+                                }
+                                self.place_picture();
                                 if drawn == Err(WebErrorCode::BadFrame) {
                                     queue.extend(self.with_supervisor(|supervisor| {
                                         supervisor.fault(supervisor.generation(), Fault::Transfer)

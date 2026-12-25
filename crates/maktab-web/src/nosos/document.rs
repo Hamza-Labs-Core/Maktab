@@ -376,6 +376,11 @@ pub struct RichDocument {
     spelled: bool,
     /// What goes in now is what an input method composed.
     composed: bool,
+    /// The input element with the word that ended as the focus left it.
+    left: Option<String>,
+    /// The same, once the word is kept beside a document that is not edited here. Some
+    /// browsers tell of its end later.
+    late: Option<String>,
     /// Answers since the caret was asked for, while many edits are on their way.
     unshown: u32,
 }
@@ -1101,15 +1106,16 @@ impl RichDocument {
     }
 
     /// Letters that waited one behind the other go in as one edit, as far as undo takes them
-    /// back together: a word with the spaces after it.
+    /// back together: a word with the spaces after it. A phone and some browsers compose each
+    /// letter by itself, which is typing too.
     fn spell(&mut self, what: Held) -> Held {
         let one = |text: &str| text.graphemes(true).count() == 1 && !text.contains(['\n', '\r']);
         let mut word = match what {
-            Held::Text(text) if self.window.is_some() && one(&text) => text,
+            Held::Text(text) | Held::Composed(text) if self.window.is_some() && one(&text) => text,
             what => return what,
         };
         let mut space = is_space(&word);
-        while let Some(Held::Text(next)) = self.held.front() {
+        while let Some(Held::Text(next) | Held::Composed(next)) = self.held.front() {
             let ends = space && !is_space(next);
             if !one(next) || ends || word.len() + next.len() > MAX_TYPED_RUN_BYTES {
                 break;
@@ -2162,7 +2168,24 @@ impl RichDocument {
         }
     }
 
+    /// The word that is kept already is told once more. What the browser put behind it since,
+    /// such as a space, is kept too. A word that is another one now is not taken for it:
+    /// better twice than lost.
+    fn is_late(&mut self, value: &str) -> bool {
+        if self.window.is_some() || self.is_composing() {
+            return false;
+        }
+        let more = self.late.as_deref().filter(|word| !word.is_empty());
+        let Some(more) = more.and_then(|word| value.strip_prefix(word)) else {
+            return false;
+        };
+        self.keep(more);
+        self.late = Some(value.to_owned());
+        true
+    }
+
     pub fn composition_start(&mut self) {
+        (self.left, self.late) = (None, None);
         self.erasing = None;
         self.early = self.waits() && self.can_wait();
         self.reconciler.start(&self.text, self.epoch);
@@ -2170,6 +2193,9 @@ impl RichDocument {
 
     /// An `input` event with the surface's whole value and its selection.
     pub fn input(&mut self, value: &str, select: (u32, u32)) -> Step {
+        if self.is_late(value) {
+            return Step::render();
+        }
         if self.is_composing() {
             // Nothing is decided before the word is done.
             return Step::default();
@@ -2204,6 +2230,9 @@ impl RichDocument {
     }
 
     pub fn composition_end(&mut self, value: &str, select: (u32, u32)) -> Step {
+        if self.is_late(value) {
+            return Step::render();
+        }
         let outcome = self
             .reconciler
             .end(value, &self.text, self.epoch, is_rtl_text(value));
@@ -2212,6 +2241,7 @@ impl RichDocument {
 
     /// Focus left the surface. An open composition ends with what is visible.
     pub fn blur(&mut self, value: &str, select: (u32, u32)) -> Step {
+        self.left = self.is_composing().then(|| value.to_owned());
         let outcome = self
             .reconciler
             .blur(value, &self.text, self.epoch, is_rtl_text(value));
@@ -2864,6 +2894,7 @@ impl RichDocument {
     /// The document that was opened is not edited here after all. What was typed for it is
     /// put where it is seen.
     pub fn unopened(&mut self) -> Step {
+        self.late = self.left.take();
         Step {
             // Who asked for the document says what became of it.
             notice: None,
@@ -2879,6 +2910,7 @@ impl RichDocument {
         }
         self.suspended = false;
         self.stopped = false;
+        self.late = None;
         self.settling = self.window.is_some();
         let intents = self.locate();
         self.replay(Step {

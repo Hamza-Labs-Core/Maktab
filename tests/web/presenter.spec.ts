@@ -2085,9 +2085,32 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  // Chromium drops a download without a word when ten came in the second before it
+  // (LocalFrame::ShouldThrottleDownload). No person saves that fast, but a test does.
+  const saves = new WeakMap<Page, number[]>();
+  const saveSoon = async (page: Page) => {
+    const times = saves.get(page) ?? [];
+    saves.set(page, times);
+    const wait = (times.at(-10) ?? 0) + 1100 - Date.now();
+    if (wait > 0) await page.waitForTimeout(wait);
+    try {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+      return file;
+    } catch (error) {
+      const state = await page.evaluate(() => ({
+        toast: document.querySelector("#toast")?.textContent, disabled: document.querySelector("#btnSaveTop")?.hasAttribute("disabled"),
+        rev: document.querySelector("#shara2e7Editor")?.getAttribute("data-deck-rev"),
+        engine: document.querySelector("#enginePanel")?.getAttribute("data-engine-status"),
+      }));
+      throw new Error(`save ${times.length + 1} gave no file: ${JSON.stringify(state)}`, { cause: error });
+    } finally {
+      times.push(Date.now());
+    }
+  };
+
   /** The outline of the object `named` in the first slide of the file a save writes. */
   async function savedOutline(page: Page, named: string): Promise<string> {
-    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#btnSaveTop").click()]);
+    const file = await saveSoon(page);
     const xml = unzip(await readDownload(file)).get("ppt/slides/slide1.xml")!.toString();
     const at = xml.indexOf(`name="${named}"`);
     assert.ok(at > 0, named);
