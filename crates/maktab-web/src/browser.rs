@@ -131,20 +131,32 @@ impl Reading {
     }
 }
 
-/// The files that were picked. Those beyond what can wait at once are given by name only.
-pub async fn picked(
-    result: Result<Promise, JsValue>,
-) -> Result<(Vec<Candidate>, Vec<String>), JsValue> {
-    let mut files = Vec::new();
-    let mut beyond = Vec::new();
+/// The files that were picked.
+#[derive(Default)]
+pub struct Picked {
+    pub files: Vec<Candidate>,
+    /// The names of those beyond what can wait at once.
+    pub beyond: Vec<String>,
+    /// The names of those the browser does not hand over, for example because they are gone.
+    pub unreadable: Vec<String>,
+}
+
+pub async fn picked(result: Result<Promise, JsValue>) -> Result<Picked, JsValue> {
+    let mut picked = Picked::default();
     for handle in Array::from(&picker_result(result).await?).iter() {
-        if files.len() < MAX_QUEUE {
-            files.push(Candidate::from_handle(handle).await?);
-        } else if let Some(name) = Reflect::get(&handle, &"name".into())?.as_string() {
-            beyond.push(name);
+        let name = Reflect::get(&handle, &"name".into())
+            .ok()
+            .and_then(|name| name.as_string())
+            .unwrap_or_default();
+        if picked.files.len() >= MAX_QUEUE {
+            picked.beyond.push(name);
+        } else if let Ok(file) = Candidate::from_handle(handle).await {
+            picked.files.push(file);
+        } else {
+            picked.unreadable.push(name);
         }
     }
-    Ok((files, beyond))
+    Ok(picked)
 }
 
 impl Candidate {
@@ -160,20 +172,21 @@ impl Candidate {
         self.file.size() as u64
     }
 
-    /// Both are the same file, as far as the browser tells. Only a picker gives files that
+    /// Whether both are the same file, if the browser knows. Only a picker gives files that
     /// can be told apart for certain.
-    async fn is_same(&self, other: &Self) -> bool {
-        if let (Some(own), Some(other)) = (&self.handle, &other.handle) {
-            let same = invoke(own, "isSameEntry", &Array::of1(other)).await;
-            if let Some(same) = same.ok().and_then(|same| same.as_bool()) {
-                return same;
-            }
-        }
+    async fn is_same(&self, other: &Self) -> Option<bool> {
+        let (own, other) = (self.handle.as_ref()?, other.handle.as_ref()?);
+        let same = invoke(own, "isSameEntry", &Array::of1(other)).await;
+        same.ok()?.as_bool()
+    }
+
+    fn looks_like(&self, other: &Self) -> bool {
         self.size() == other.size() && self.file.last_modified() == other.file.last_modified()
     }
 
     /// Where this file is in `waiting` already. Of the first `before` of them, one with its
-    /// name that can no longer be read is what this file was before it changed.
+    /// name that can no longer be read is what this file was before it changed, unless the
+    /// browser knows that it is another one.
     pub async fn place_in(
         &self,
         waiting: &[Self],
@@ -184,10 +197,11 @@ impl Candidate {
             if old.file.name() != self.file.name() {
                 continue;
             }
-            if self.is_same(old).await {
+            let same = self.is_same(old).await;
+            if same.unwrap_or_else(|| self.looks_like(old)) {
                 return Ok(Some(index));
             }
-            if index < before {
+            if same.is_none() && index < before {
                 match old.start(reading).await {
                     Ok(_) => {}
                     Err(WebErrorCode::Cancelled) => return Err(WebErrorCode::Cancelled),

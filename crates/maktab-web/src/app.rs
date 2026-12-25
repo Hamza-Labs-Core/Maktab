@@ -406,6 +406,9 @@ pub fn AppShell() -> impl IntoView {
     let (is_dragover, set_is_dragover) = signal(false);
     let (has_dirty_prompt, set_has_dirty_prompt) = signal(false);
     let (toast_message, set_toast_message) = signal(Option::<String>::None);
+    // A message that is seen in full although it interrupts nobody: the status bar cuts it
+    // on a phone.
+    let seen_message = RwSignal::new(None::<String>);
     let (status_live, set_status_live) = signal(String::new());
     let (status_assertive, set_status_assertive) = signal(false);
     let saved_on_device = RwSignal::new(false);
@@ -3254,6 +3257,7 @@ pub fn AppShell() -> impl IntoView {
             );
         }
         if !said.is_empty() {
+            seen_message.set(Some(said.clone()));
             say_as(said, urgent || !left.is_empty());
         }
     });
@@ -3299,6 +3303,10 @@ pub fn AppShell() -> impl IntoView {
     });
     let ingest = keep(move |files: Vec<Candidate>| {
         let Some(newest) = files.first() else {
+            // None of what was picked could be had. While the page is busy it is said later.
+            if enabled(CommandId::OpenFile) && !left_out.read_value().is_empty() {
+                say_left_out();
+            }
             return;
         };
         if !enabled(CommandId::OpenFile) {
@@ -3307,6 +3315,7 @@ pub fn AppShell() -> impl IntoView {
             let name = isolate_bidi_text(&newest.file.name());
             chosen_meanwhile.write_value().splice(0..0, files);
             let waits = text_now(strings, |s| &s.open_waits).replace("{file}", &name);
+            seen_message.set(Some(waits.clone()));
             say_as(waits, false);
             return;
         }
@@ -3434,11 +3443,14 @@ pub fn AppShell() -> impl IntoView {
             let files = picked(result).await;
             picking.set_value(false);
             match files {
-                Ok((files, beyond)) => {
-                    for name in beyond {
+                Ok(picked) => {
+                    for name in picked.beyond {
                         leave_out(LeftOut::NoRoom, &name);
                     }
-                    ingest(files);
+                    for name in picked.unreadable {
+                        leave_out(LeftOut::Unreadable, &name);
+                    }
+                    ingest(picked.files);
                 }
                 Err(err) => {
                     report_picker_error(err);
@@ -4430,8 +4442,13 @@ pub fn AppShell() -> impl IntoView {
     // Nor is text of a document that is not in it yet.
     let rich_waits =
         Memo::new(move |_| rich.loose.get() || engine_view.with(|view| view.rich && view.drafts));
-    let would_lose =
-        Memo::new(move |_| is_dirty.get() || sheet_unfinished.get() || rich_waits.get());
+    let would_lose = Memo::new(move |_| {
+        is_dirty.get()
+            || sheet_unfinished.get()
+            || rich_waits.get()
+            // A word that is only in the box beside a plain text.
+            || ime_draft.with(Option::is_some)
+    });
     // Register only while a local draft would be lost on navigation.
     Effect::new(move |_| {
         if would_lose.get() {
@@ -5265,7 +5282,13 @@ pub fn AppShell() -> impl IntoView {
         </div>
         <div
             class="toast"
-            class:show=live(move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get()))
+            class:show=live(move || {
+                let message = toast_message.get();
+                message.is_some()
+                    && (filename.get().is_none()
+                        || status_assertive.get()
+                        || seen_message.get() == message)
+            })
             id="toast"
             role="status"
             aria-live="polite"

@@ -52,12 +52,20 @@ const isOpen = async (page: Page, name: string, text: string) => {
   await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value === text, text);
 };
 
-/** The message on the page has this in it. One that is not urgent does not interrupt. */
-const says = async (page: Page, wanted: string, how: "assertive" | "polite" = "assertive") => {
+/**
+ * The message on the page has this in it, and all of it is seen. One that is not urgent does
+ * not interrupt, and a "quiet" one is in the status bar only.
+ */
+const says = async (page: Page, wanted: string, how: "assertive" | "polite" | "quiet" = "assertive") => {
   const said = () => page.locator("#toast").evaluate(el => el.textContent!.replace(/[\u2066-\u2069]/g, "").trim());
-  await page.waitForFunction(([wanted, how]) =>
-    document.querySelector("#toast")?.textContent?.replace(/[\u2066-\u2069]/g, "").includes(wanted!) &&
-    document.querySelector("footer.statusbar")?.getAttribute("aria-live") === how, [wanted, how])
+  await page.waitForFunction(([wanted, how]) => {
+    const toast = document.querySelector("#toast")!;
+    const { left, top, right, bottom } = toast.getBoundingClientRect();
+    const isSeen = getComputedStyle(toast).opacity === "1" && left >= 0 && top >= 0 &&
+      right <= innerWidth && bottom <= innerHeight && toast.scrollWidth <= toast.clientWidth;
+    return toast.textContent!.replace(/[\u2066-\u2069]/g, "").includes(wanted!) && isSeen === (how !== "quiet") &&
+      document.querySelector("footer.statusbar")?.getAttribute("aria-live") === (how === "assertive" ? how : "polite");
+  }, [wanted, how])
     .catch(async err => { throw new Error(`not said: ${wanted}\nbut: ${await said()}`, { cause: err }); });
 };
 
@@ -130,6 +138,19 @@ async function pickNoteAndNext(page: Page, fails = false) {
     saved: () => page.evaluate(() => (window as unknown as { saved: { text: string } }).saved.text),
   };
 }
+
+/** The file with this name that was chosen before is another one on the disk now. */
+const change = (page: Page, name: string) => page.evaluate(name => {
+  // A browser refuses to read a file that is not as it was when it was chosen.
+  const refuse = () => Promise.reject(new DOMException("changed", "NotReadableError"));
+  const [slice, read] = [Blob.prototype.slice, Blob.prototype.arrayBuffer];
+  const gone = (file: Blob) => file instanceof File && file.name === name && file.lastModified === 1;
+  Blob.prototype.slice = function (this: Blob, ...part: Parameters<Blob["slice"]>) {
+    const start = slice.apply(this, part);
+    return gone(this) ? Object.assign(start, { arrayBuffer: refuse }) : start;
+  };
+  Blob.prototype.arrayBuffer = function (this: Blob) { return gone(this) ? refuse() : read.call(this); };
+}, name);
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
@@ -333,7 +354,7 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await page.locator("#editorView.active").count(), 0, "it is still being read");
     await reads.release();
     await isOpen(page, "first.txt", "first");
-    await says(page, locales.en.toastOpened, "polite");
+    await says(page, locales.en.toastOpened, "quiet");
 
     // A file opens behind the picker. A second press says why no second picker comes.
     await press();
@@ -364,26 +385,15 @@ for (const engine of [chromium, firefox, webkit]) {
 
   test(`${name} a waiting file that changed on the disk is not called unsupported, and a fresh one takes its place`, async t => {
     const page = await launcher(t, engine);
-    const change = (name: string) => page.evaluate(name => {
-      // A browser refuses to read a file that is not as it was when it was chosen.
-      const refuse = () => Promise.reject(new DOMException("changed", "NotReadableError"));
-      const [slice, read] = [Blob.prototype.slice, Blob.prototype.arrayBuffer];
-      const gone = (file: Blob) => file instanceof File && file.name === name && file.lastModified === 1;
-      Blob.prototype.slice = function (this: Blob, ...part: Parameters<Blob["slice"]>) {
-        const start = slice.apply(this, part);
-        return gone(this) ? Object.assign(start, { arrayBuffer: refuse }) : start;
-      };
-      Blob.prototype.arrayBuffer = function (this: Blob) { return gone(this) ? refuse() : read.call(this); };
-    }, name);
     await choose(page, [["open.txt", "open"], ["old.txt", "old"], ["lost.txt", "lost"]]);
     await isOpen(page, "open.txt", "open");
     await waits(page, ["old.txt", "lost.txt"]);
-    await change("lost.txt");
+    await change(page, "lost.txt");
     await page.locator("#queuedFiles [data-queued-idx]").nth(1).click();
     await says(page, locales.en.openUnreadable.replace("{files}", "lost.txt"));
     await waits(page, ["old.txt"]);
     await isOpen(page, "open.txt", "open");
-    await change("old.txt");
+    await change(page, "old.txt");
     await page.evaluate(() => {
       const transfer = new DataTransfer();
       transfer.items.add(new File(["fresh"], "old.txt", { lastModified: 2 }));
@@ -415,6 +425,86 @@ for (const engine of [chromium, firefox, webkit]) {
     await says(page, locales.en.openTwice.replace("{files}", "same.txt"));
     await page.locator("#queuedFiles [data-queued-idx]").click();
     await isOpen(page, "same.txt", "two");
+  });
+
+  test(`${name} a file the browser does not hand over is named, and the others that were picked open`, async t => {
+    const page = await launcher(t, engine);
+    await page.evaluate(() => {
+      const handle = (name: string, gone = false) => ({
+        name,
+        getFile: async () => {
+          if (gone) throw new DOMException("gone", "NotFoundError");
+          return new File([name], name, { lastModified: 1 });
+        },
+      });
+      const picks = [[handle("gone.txt", true), handle("good.txt"), handle("other.txt")], [handle("alone.txt", true)],
+        [handle("busy.txt", true)]];
+      Object.assign(window, { showOpenFilePicker: async () => picks.shift() });
+    });
+    const unreadable = (file: string) => locales.en.openUnreadable.replace("{files}", file);
+    await page.locator("#btnOpenTop").click();
+    await isOpen(page, "good.txt", "good.txt");
+    await says(page, unreadable("gone.txt"));
+    await waits(page, ["other.txt"]);
+    await page.locator("#btnOpenTop").click();
+    await says(page, unreadable("alone.txt"));
+    await isOpen(page, "good.txt", "good.txt");
+    // While another file is read, it is said after that one opened.
+    const reads = await holdReads(page);
+    await choose(page, [["next.txt", "next"]]);
+    await reads.held();
+    await page.locator("#btnOpenTop").click();
+    await reads.release();
+    await isOpen(page, "next.txt", "next");
+    await says(page, unreadable("busy.txt"));
+    await waits(page, ["other.txt"]);
+  });
+
+  test(`${name} a waiting file that cannot be read stays if the browser knows that it is another one`, async t => {
+    // The picker gives two files first, and then another one with the name of the second. If
+    // `knows` is false the browser fails to tell files apart.
+    const picks = (page: Page, knows: boolean) => page.evaluate(knows => {
+      const handle = (name: string, text: string, lastModified: number) => {
+        const self = {
+          name,
+          getFile: async () => new File([text], name, { lastModified }),
+          isSameEntry: async (other: unknown) => {
+            if (!knows) throw new DOMException("unknown", "InvalidStateError");
+            return other === self;
+          },
+        };
+        return self;
+      };
+      const all = [[handle("open.txt", "open", 1), handle("same.txt", "one", 1)], [handle("same.txt", "fresh", 2)]];
+      Object.assign(window, { showOpenFilePicker: async () => all.shift() });
+    }, knows);
+    for (const [knows, left] of [[false, []], [true, ["same.txt"]]] as const) {
+      const page = await launcher(t, engine);
+      await picks(page, knows);
+      await page.locator("#btnOpenTop").click();
+      await isOpen(page, "open.txt", "open");
+      await waits(page, ["same.txt"]);
+      await change(page, "same.txt");
+      await page.locator("#btnOpenTop").click();
+      await isOpen(page, "same.txt", "fresh");
+      assert.deepEqual(await waiting(page), left, `the browser knows: ${knows}`);
+    }
+  });
+
+  test(`${name} on a phone it is seen in full that a file waits, also with a document open`, async t => {
+    const page = await launcher(t, engine);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await choose(page, [["first.txt", "first"]]);
+    await isOpen(page, "first.txt", "first");
+    const reads = await holdReads(page);
+    await choose(page, [["second.txt", "second"]]);
+    await reads.held();
+    const long = `${"a_name_without_any_space_".repeat(4)}.txt`;
+    await choose(page, [[long, "third"]]);
+    await says(page, locales.en.openWaits.replace("{file}", long), "polite");
+    await reads.release();
+    await isOpen(page, long, "third");
+    await says(page, locales.en.toastOpened, "quiet");
   });
 
   test(`${name} a word kept beside a plain text is not lost to a file that opens by itself, or to closing`, async t => {
@@ -455,6 +545,9 @@ for (const engine of [chromium, firefox, webkit]) {
     await question(page).waitFor({ state: "detached" });
     await isOpen(page, "note.txt", "note");
     await kept();
+    // The browser asks before its tab is closed, too.
+    const tabAsks = () => page.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    assert.equal(await tabAsks(), true, "the word would be lost with the tab");
     // Closing asks too, until the user gives the word up.
     await page.locator("#btnCloseDoc").click();
     await question(page).waitFor();
@@ -464,6 +557,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await kept();
     await page.locator("#draftDiscard").click();
     await page.locator("#draftReview").waitFor({ state: "hidden" });
+    assert.equal(await tabAsks(), false, "nothing is left to lose");
     await closeDocument(page);
   });
 
