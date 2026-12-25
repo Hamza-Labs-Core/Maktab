@@ -47,6 +47,8 @@ pub fn web_wathaeq_limits() -> WathaeqLimits {
         max_stream_bytes: 16 * 1024 * 1024,
         max_total_decompressed_bytes: 64 * 1024 * 1024,
         max_image_pixels: 16_000_000,
+        // Copies of pages, drawn in place of those with a picture that is too large.
+        max_stand_in_bytes: 64 * 1024 * 1024,
         ..WathaeqLimits::attachment()
     }
     .clamped()

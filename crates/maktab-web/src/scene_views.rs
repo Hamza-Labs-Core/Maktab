@@ -17,6 +17,7 @@ use crate::scene::{
     field_box, follow_in_field, in_field, DragInput, Gesture, ResizeHandle, SnapGuide, TextDraft,
     DRAG_THRESHOLD_PX,
 };
+use crate::scene_format::{self, Format};
 use crate::shara2e7::presenter::{format_elapsed_timer, BlankMode, PresentKeyAction};
 use crate::shara2e7::slides::{
     add_shape_on_slide, add_slide_after, delete_slide_if_allowed, move_slide_earlier,
@@ -45,7 +46,7 @@ pub type LocalCb<T> = StoredValue<Box<dyn Fn(T)>, LocalStorage>;
 pub type LocalRetCb<T, R> = StoredValue<Box<dyn Fn(T) -> R>, LocalStorage>;
 pub type LocalVoidCb = StoredValue<Box<dyn Fn()>, LocalStorage>;
 
-const BTN_SEC: &str = "icon-btn";
+pub(crate) const BTN_SEC: &str = "icon-btn";
 const BTN_PRI: &str = "icon-btn icon-btn-primary";
 const BTN_PREV: &str = "icon-btn icon-flip";
 
@@ -56,12 +57,12 @@ type SlidesSig = (Locale, bool, Option<u64>, Vec<SlideEntrySig>);
 type ShapesSig = (Locale, Option<u64>, Vec<(u64, bool, String, SceneRect)>);
 
 #[derive(Default)]
-struct Listeners {
+pub(crate) struct Listeners {
     entries: Vec<ListenerEntry>,
 }
 
 impl Listeners {
-    fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
+    pub(crate) fn on(&mut self, el: &Element, ev: &'static str, f: impl FnMut(Event) + 'static) {
         self.add(el, ev, Closure::new(f));
     }
 
@@ -83,7 +84,7 @@ fn doc() -> Option<Document> {
     web_sys::window()?.document()
 }
 
-fn mk(d: &Document, tag: &str, class: &str, id: &str) -> Element {
+pub(crate) fn mk(d: &Document, tag: &str, class: &str, id: &str) -> Element {
     let el = d.create_element(tag).expect("create_element");
     if !class.is_empty() {
         el.set_class_name(class);
@@ -94,11 +95,11 @@ fn mk(d: &Document, tag: &str, class: &str, id: &str) -> Element {
     el
 }
 
-fn attr(el: &Element, k: &str, v: &str) {
+pub(crate) fn attr(el: &Element, k: &str, v: &str) {
     let _ = el.set_attribute(k, v);
 }
 
-fn set_flag(el: &Element, name: &str, on: bool) {
+pub(crate) fn set_flag(el: &Element, name: &str, on: bool) {
     if on {
         let _ = el.set_attribute(name, "");
     } else {
@@ -106,7 +107,7 @@ fn set_flag(el: &Element, name: &str, on: bool) {
     }
 }
 
-fn set_text(el: &Element, text: &str) {
+pub(crate) fn set_text(el: &Element, text: &str) {
     if el.text_content().as_deref() != Some(text) {
         el.set_text_content(Some(text));
     }
@@ -140,7 +141,7 @@ pub(crate) fn with_tip(d: &Document, parent: &Element, anchor: &Element) {
 }
 
 /// Add an icon button with its tooltip to `parent`. [`dress`] gives it icon and name.
-fn icon_btn(
+pub(crate) fn icon_btn(
     d: &Document,
     bag: &mut Listeners,
     parent: &Element,
@@ -1046,8 +1047,15 @@ pub fn Shara2e7EditorView(
     on_save: LocalVoidCb,
     can_save: Signal<bool>,
     on_start_present: LocalVoidCb,
+    on_error: LocalCb<String>,
 ) -> impl IntoView {
     let host_ref = NodeRef::<Div>::new();
+    let format = Format {
+        deck,
+        strings,
+        on_op,
+        on_error,
+    };
     let static_listeners = StoredValue::new_local(Listeners::default());
     let dragging = StoredValue::new_local(None::<u64>);
     let slide_listeners = StoredValue::new_local(Listeners::default());
@@ -1290,6 +1298,8 @@ pub fn Shara2e7EditorView(
                 let _ = shp.append_child(&sh_title);
                 let _ = shp.append_child(&mk(&d, "div", "selection-info", "slideSelection"));
                 let _ = shp.append_child(&sh_form);
+                // Before the list: a slide can have more objects than the panel is high.
+                format.build(&d, bag, &tb, &shp);
                 let objects = mk(&d, "details", "", "slideObjects");
                 let _ = objects.append_child(&mk(
                     &d,
@@ -1551,6 +1561,7 @@ pub fn Shara2e7EditorView(
             if let Some(el) = by_id("shara2e7NotesInput") {
                 set_flag(&el, "disabled", !can_notes);
             }
+            strings.with(|s| scene_format::sync(&d, st, s));
             if let Some(el) = by_id("shara2e7Undo") {
                 set_flag(&el, "disabled", !can_undo && !st.has_rejected_text());
             }

@@ -7,6 +7,7 @@
 
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
+use maktab_protocol::web::look::Look;
 use maktab_protocol::web::scene::{
     is_near_line, text_sum, PortRef, SceneAngle, SceneDelta, SceneOp, ScenePoint, SceneRect,
     SceneTarget, TextPlace, TextStyle, TypeJoin, TypedText,
@@ -425,6 +426,7 @@ pub fn acts_on_selected(op: &SceneOp) -> bool {
             | SceneOp::Connect { .. }
             | SceneOp::BringToFront { .. }
             | SceneOp::SendToBack { .. }
+            | SceneOp::Format { .. }
             | SceneOp::DuplicateSlide { .. }
             | SceneOp::DeleteSlide { .. }
             | SceneOp::SetSlideHidden { .. }
@@ -467,7 +469,8 @@ impl Refusal {
             | SceneOp::Resize { .. }
             | SceneOp::Rotate { .. }
             | SceneOp::BringToFront { .. }
-            | SceneOp::SendToBack { .. } => true,
+            | SceneOp::SendToBack { .. }
+            | SceneOp::Format { .. } => true,
             _ => place.is_some(),
         };
         let known = !ops.is_empty();
@@ -621,6 +624,11 @@ impl TextDraft {
         self.open = true;
         self.joins = false;
         self.anew = anew || !has_letters(&self.text);
+    }
+
+    /// Something else was changed. What is typed next is a new undo step.
+    pub fn end_step(&mut self) {
+        self.joins = false;
     }
 
     /// The caret left the text. What is typed next is a new undo step. A text the
@@ -1454,6 +1462,16 @@ impl SentEdits {
                 _ => (rect, deg),
             },
         )
+    }
+
+    /// How `target` looks after the edits newer than `base_rev`: `look` is how it looks
+    /// at that revision.
+    pub fn look_after(&self, base_rev: u32, target: SceneTarget, look: Look) -> Look {
+        let newer = self.0.iter().filter(|(rev, _)| *rev > base_rev);
+        newer.fold(look, |look, (_, op)| match op {
+            SceneOp::Format { target: t, change } if *t == target => look.with(change),
+            _ => look,
+        })
     }
 
     /// Where `target` is shown: its place `rect` and turn `deg` in the document, with
