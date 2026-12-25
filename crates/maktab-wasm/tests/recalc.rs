@@ -99,7 +99,7 @@ impl Rig {
 
 #[test]
 fn only_a_file_with_formulas_says_that_it_shows_saved_results() {
-    for formula in [None, Some("SUM(A1:A2)".to_string())] {
+    for formula in [None, Some("SUM(A1:A2)")] {
         let has_formula = formula.is_some();
         let mut wb = Workbook::new("Saved", SourceFormat::Xlsx);
         let mut sheet = Sheet::new("Sheet1");
@@ -109,7 +109,7 @@ fn only_a_file_with_formulas_says_that_it_shows_saved_results() {
             0,
             Cell {
                 value,
-                formula,
+                formula: formula.map(Into::into),
                 ..Default::default()
             },
         );
