@@ -3,11 +3,13 @@
 //! Invitation secrets belong only in the encrypted delivery outbox.
 #![forbid(unsafe_code)]
 pub mod audit;
+pub mod automation;
 mod certificate;
 mod envelope;
 pub mod fields;
 pub mod guest;
 mod routing;
+pub mod webhooks;
 pub use certificate::Certificate;
 use maktab_crypto::{
     secret::{constant_time_eq, sha256, SecretBytes},
@@ -147,6 +149,30 @@ impl Envelope {
     }
     pub fn version(&self) -> u64 {
         self.events.len() as u64 + 1
+    }
+    /// Recheck the authenticated recipient and live lease under the envelope lock.
+    pub fn signing_consent(&self, c: Context, lease: Lease, now: u64) -> Result<Consent, Error> {
+        let i = self.index(lease.slot)?;
+        let slot = self.draft.slots[i];
+        let progress = &self.progress[i];
+        if c.scope != self.scope()
+            || c.actor != slot.identity
+            || c.assurance < slot.assurance
+            || progress.session != Some(c.session)
+            || progress.done
+            || (slot.role == Role::InPerson && c.sender)
+        {
+            return Err(Error::Forbidden);
+        }
+        if self.lease != Some(lease)
+            || lease.until <= now
+            || lease.base != self.head
+            || progress.generation != lease.generation
+            || !matches!(self.state, State::Sent | State::Delivered)
+        {
+            return Err(Error::Stale);
+        }
+        progress.consent.ok_or(Error::Transition)
     }
     pub fn head(&self) -> Hash {
         self.head

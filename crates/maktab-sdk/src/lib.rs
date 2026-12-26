@@ -17,6 +17,7 @@ pub mod auth;
 pub mod collab;
 pub mod drive;
 pub mod export;
+pub mod history;
 pub mod journal;
 #[cfg(all(feature = "cloud", not(target_arch = "wasm32")))]
 pub mod mirror;
@@ -24,7 +25,8 @@ pub mod mirror;
 pub mod runtime;
 pub mod search;
 pub mod sign {
-    pub use maktab_protocol::sign::{fields, geometry};
+    pub mod embedded;
+    pub use maktab_protocol::sign::{automation, fields, geometry};
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shared_document;

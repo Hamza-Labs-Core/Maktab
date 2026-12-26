@@ -47,6 +47,7 @@ struct SafeFields<const SERVER: bool> {
     /// Set only while recording exact S01-06 Rosoom/Shara2e7 events (`scene.open`,
     /// `scene.commit`, `scene.partial`, `present.state`, `scene.export`).
     allow_scene: bool,
+    allow_provider: bool,
     allow_envelope: bool,
 }
 
@@ -85,7 +86,15 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
         ) || (self.allow_envelope
             && matches!(
                 field.name(),
-                "fence" | "group" | "released" | "seq" | "version" | "rule_count" | "assurance"
+                "class"
+                    | "attempt"
+                    | "fence"
+                    | "group"
+                    | "released"
+                    | "seq"
+                    | "version"
+                    | "rule_count"
+                    | "assurance"
             ))
             || (self.allow_collab && collab_u64(field.name()))
             || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
@@ -122,8 +131,10 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
 
     fn record_bool(&mut self, field: &Field, value: bool) {
         // S06-01 Drive diagnostics allow only the `dedup` flag.
-        if (self.allow_ui && field.name() == "accepted")
-            || field.name() == "dedup"
+        if field.name() == "dedup"
+            || (self.allow_ui && field.name() == "accepted")
+            || (self.allow_envelope
+                && matches!(field.name(), "allowed" | "xlsx" | "retry" | "requested"))
             || (self.allow_desktop && matches!(field.name(), "accepted" | "revoked"))
         {
             self.fields.insert(field.name().into(), value.into());
@@ -241,6 +252,27 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_pdf && pdf_code(field.name(), value))
             || (self.allow_sheet && sheet_code(field.name(), value))
             || (self.allow_search_templates && search_template_code(field.name(), value))
+            || (self.allow_provider
+                && matches!(
+                    (field.name(), value),
+                    (
+                        "stage",
+                        "route.resolve"
+                            | "eid.finish"
+                            | "custody.authorize"
+                            | "custody.reconcile"
+                            | "custody.verify"
+                    ) | (
+                        "adapter",
+                        "globalsign"
+                            | "esigner"
+                            | "saudi_seal"
+                            | "dga"
+                            | "ibram"
+                            | "uae_pass"
+                            | "qtsp"
+                    ) | ("class", "individual" | "organization")
+                ))
             || (self.allow_envelope
                 && matches!(field.name(), "prior" | "next")
                 && matches!(
@@ -754,6 +786,7 @@ pub(crate) fn event_line<const SERVER: bool>(
                 event_name,
                 "index.publish" | "search.authorize" | "search.rank" | "template.clone"
             ),
+        allow_provider: SERVER && event_name == "sign.provider",
         allow_envelope: SERVER
             && matches!(
                 event_name,
@@ -767,6 +800,11 @@ pub(crate) fn event_line<const SERVER: bool>(
                     | "field.evaluate"
                     | "preview.freeze"
                     | "guest.confirm"
+                    | "bulk.preflight"
+                    | "bulk.preview"
+                    | "bulk.dispatch"
+                    | "hook.attempt"
+                    | "form.start"
             ),
         allow_scene: matches!(
             event_name,
