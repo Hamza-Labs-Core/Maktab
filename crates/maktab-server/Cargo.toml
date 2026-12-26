@@ -20,6 +20,7 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine"] }
 maktab-crypto.workspace = true
 maktab-protocol.workspace = true
+maktab-sign-service = { path = "../maktab-sign-service" }
 miniz_oxide = "0.8"
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 serde = { workspace = true, features = ["std"] }

@@ -6,6 +6,7 @@ members = [
     "crates/maktab-sdk",
     "crates/maktab-server",
     "crates/maktab-sign-pki",
+    "crates/maktab-sign-service",
     "crates/maktab-telemetry",
     "crates/maktab-wasm",
     "crates/maktab-web",

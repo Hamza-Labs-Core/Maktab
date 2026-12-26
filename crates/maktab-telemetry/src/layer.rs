@@ -44,6 +44,7 @@ struct SafeFields<const SERVER: bool> {
     /// Set only while recording exact S01-06 Rosoom/Shara2e7 events (`scene.open`,
     /// `scene.commit`, `scene.partial`, `present.state`, `scene.export`).
     allow_scene: bool,
+    allow_envelope: bool,
 }
 
 impl<const SERVER: bool> Visit for SafeFields<SERVER> {
@@ -78,7 +79,9 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                 | "generation"
                 | "byte_len"
                 | "replay_count"
-        ) || (self.allow_collab && collab_u64(field.name()))
+        ) || (self.allow_envelope
+            && matches!(field.name(), "fence" | "group" | "released" | "seq"))
+            || (self.allow_collab && collab_u64(field.name()))
             || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
             || (self.allow_pdf && matches!(field.name(), "tile_w" | "tile_h" | "page_count"))
             || (self.allow_sheet
@@ -180,6 +183,19 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_pdf && pdf_code(field.name(), value))
             || (self.allow_sheet && sheet_code(field.name(), value))
             || (self.allow_search_templates && search_template_code(field.name(), value))
+            || (self.allow_envelope
+                && matches!(field.name(), "prior" | "next")
+                && matches!(
+                    value,
+                    "draft"
+                        | "sent"
+                        | "delivered"
+                        | "finalizing"
+                        | "completed"
+                        | "declined"
+                        | "voided"
+                        | "expired"
+                ))
             || (self.allow_scene && scene_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
@@ -646,6 +662,15 @@ pub(crate) fn event_line<const SERVER: bool>(
             && matches!(
                 event_name,
                 "index.publish" | "search.authorize" | "search.rank" | "template.clone"
+            ),
+        allow_envelope: SERVER
+            && matches!(
+                event_name,
+                "env.transition"
+                    | "route.release"
+                    | "lease.claim"
+                    | "audit.anchor"
+                    | "cert.publish"
             ),
         allow_scene: matches!(
             event_name,

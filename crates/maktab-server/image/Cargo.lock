@@ -1540,6 +1540,7 @@ dependencies = [
  "maktab-crypto",
  "maktab-protocol",
  "maktab-server",
+ "maktab-sign-service",
  "maktab-telemetry",
  "miniz_oxide 0.8.9",
  "postgres",
@@ -1555,6 +1556,18 @@ dependencies = [
  "tracing",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "maktab-sign-service"
+version = "0.1.1"
+dependencies = [
+ "maktab-crypto",
+ "maktab-protocol",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

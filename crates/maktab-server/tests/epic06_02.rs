@@ -145,6 +145,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0611_search_templates",
             "0803_collab_log",
             "0804_sharing_limits",
+            "0803_sign",
         ]
     );
 }
