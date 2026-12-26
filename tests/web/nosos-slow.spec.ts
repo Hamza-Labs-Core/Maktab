@@ -11,11 +11,25 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { chromium, firefox, type Page, webkit } from "playwright";
 import {
-  at, caretBox, closeDocument, documentXml, docx, drive, fontPack, locales, nodeIs, open, openFile, overlay, paragraph, paragraphs, rev,
+  at, caretBox, closeDocument, documentXml, docx, docxType, drive, fontPack, locales, nodeIs, open, openFile, overlay, paragraph, paragraphs, rev,
   rich, save, selection, serve, setLang, slowWorker, still, textOf, twoPages,
 } from "./nosos-kit.ts";
 import { holdWorker } from "./scene-kit.ts";
-import { words, other, pasteText, start, key } from "./nosos-typing-kit.ts";
+import { holdReads, words, other, pasteText, start, key } from "./nosos-typing-kit.ts";
+
+/** For a file that does not open: what the page shows, and whether it still draws and reads. */
+const whyNotOpen = (page: Page) => page.evaluate(async () => {
+  const within = (what: Promise<unknown>) => Promise.race([
+    what.then(() => "yes", error => String(error)), new Promise(done => setTimeout(() => done("not in 2 s"), 2_000))]);
+  return JSON.stringify({
+    file: document.querySelector("#docFilename")?.textContent,
+    toast: document.querySelector("#toast.show")?.textContent?.trim(),
+    asks: document.querySelectorAll(".confirm-dialog").length,
+    engine: { ...document.querySelector<HTMLElement>("#enginePanel")?.dataset },
+    draws: await within(new Promise(requestAnimationFrame)),
+    reads: await within(new Blob(["x"]).arrayBuffer()),
+  });
+});
 
 /** Type letters one by one, and print how long each step takes from the key on. Gives the times
  * until the page is drawn, the shortest first. */
@@ -86,6 +100,33 @@ async function latency(page: Page, name: string, kind: string, letters: number) 
 
 for (const engine of [chromium, firefox, webkit]) {
   const name = engine.name();
+
+  test(`${name} a file that is read while a word is begun stays where it can be opened`, async t => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page } = await open(browser, origin);
+    const choose = (name: string) => page.locator("#fileInput").setInputFiles({
+      name, mimeType: "text/plain", buffer: Buffer.from(name),
+    });
+    await choose("first.txt");
+    await page.locator("#editorSurface:focus").waitFor();
+    // The start of the file is read, to see what it is, and then all of it.
+    const reads = await holdReads(page, 1);
+    await choose("second.txt");
+    await reads.held();
+    const compose = (type: string) => page.locator("#editorSurface").evaluate(
+      (area, type) => area.dispatchEvent(new CompositionEvent(type, { bubbles: true })), type);
+    await compose("compositionstart");
+    await reads.release();
+    const waits = page.locator("#queuedFiles").getByRole("button", { name: "second.txt", exact: true });
+    await waits.waitFor();
+    assert.match((await page.locator("#docFilename").textContent())!, /first/);
+    await compose("compositionend");
+    await waits.click();
+    await page.waitForFunction(() => document.querySelector("#docFilename")?.textContent?.includes("second"));
+    await waits.waitFor({ state: "detached" });
+  });
 
   for (const lang of ["en", "ar"] as const) {
     const rtl = lang === "ar";
@@ -197,7 +238,11 @@ for (const engine of [chromium, firefox, webkit]) {
 
     test(`${name} ${lang} what is done before the first page is drawn is not done to another document`, async t => {
       const file = docx(paragraph(word, rtl) + paragraph(word, rtl));
+      const began = Date.now();
+      const times: string[] = [];
+      const time = (what: string) => times.push(`${what} ${Date.now() - began} ms`);
       const { page } = await start(t, engine, file, lang);
+      time("started");
       const typed = other[lang];
       const second = docx(paragraph(typed + " 1", rtl) + paragraph(typed + " 2", rtl));
       const asks = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
@@ -213,20 +258,27 @@ for (const engine of [chromium, firefox, webkit]) {
       };
       const early = async (text: string) => {
         await closeDocument(page);
+        time("closed");
         const release = await holdWorker(page);
         await openFile(page, "first.docx", file);
+        time("first open");
         await page.locator("#caretOverlay:focus").waitFor();
+        time("with the keyboard");
         const canvas = (await page.locator("#engineCanvas").boundingBox())!;
         await page.mouse.click(canvas.x + canvas.width / 2, canvas.y + 200);
         await page.keyboard.press("ArrowLeft");
         await page.keyboard.type(text);
         await openFile(page, "second.docx", second);
+        time("second chosen");
         return release;
       };
 
       // A press and an arrow are no work, so nothing is asked.
       let release = await early("");
-      await page.waitForFunction(() => document.querySelector("#docFilename")?.textContent?.includes("second"));
+      await page.waitForFunction(() => document.querySelector("#docFilename")?.textContent?.includes("second"))
+        .catch(async cause => {
+          throw new Error(`the second file is not open: ${await whyNotOpen(page)}; ${times.join(", ")}`, { cause });
+        });
       assert.equal(await asks.count(), 0);
       await release();
       await untouched("a press");
@@ -242,6 +294,51 @@ for (const engine of [chromium, firefox, webkit]) {
       await asks.waitFor({ state: "detached" });
       await release();
       await untouched("letters");
+    });
+
+    test(`${name} ${lang} a file chosen while another is still being read opens after it`, async t => {
+      const { page } = await start(t, engine, paragraph(word, rtl), lang);
+      await closeDocument(page);
+      const choose = (name: string, text: string) => page.locator("#fileInput").setInputFiles({
+        name, mimeType: docxType, buffer: docx(paragraph(text, rtl)),
+      });
+      const reads = await holdReads(page);
+      await choose("first.docx", word);
+      await reads.held();
+      await choose("second.docx", other[lang]);
+      assert.equal(await page.locator("#editorView.active").count(), 0, "the first one is still being read");
+      await reads.release();
+      await page.waitForFunction(() => document.querySelector("#docFilename")?.textContent?.includes("second"));
+      await nodeIs(page, 0, other[lang]);
+      await rich(page, { rev: "0" });
+      assert.equal(await page.locator(".confirm-dialog").count(), 0);
+      assert.equal(await page.locator("#queuedFiles").count(), 0, "nothing is left over");
+    });
+
+    test(`${name} ${lang} of files chosen one after the other while one is read the newest opens and the others are listed`, async t => {
+      const { page } = await start(t, engine, paragraph(word, rtl), lang);
+      await closeDocument(page);
+      const file = (name: string, text: string) => ({ name, mimeType: docxType, buffer: docx(paragraph(text, rtl)) });
+      const choose = (...files: ReturnType<typeof file>[]) => page.locator("#fileInput").setInputFiles(files);
+      const reads = await holdReads(page);
+      await choose(file("first.docx", word), file("beside.docx", word));
+      await reads.held();
+      await choose(file("second.docx", `${word} 2`));
+      await choose(file("third.docx", other[lang]));
+      await reads.release();
+      await page.waitForFunction(() => document.querySelector("#docFilename")?.textContent?.includes("third"));
+      await nodeIs(page, 0, other[lang]);
+      const waiting = (name: string) => page.locator("#queuedFiles").getByRole("button", { name, exact: true });
+      await waiting("beside.docx").waitFor();
+      await waiting("second.docx").waitFor();
+      assert.equal(await page.locator("#queuedFiles [data-queued-idx]").count(), 2, "no other file waits");
+      // It is there to be opened.
+      await rich(page, { rev: "0" });
+      await waiting("second.docx").click();
+      await page.waitForFunction(() => document.querySelector("#docFilename")?.textContent?.includes("second"));
+      await nodeIs(page, 0, `${word} 2`);
+      await waiting("second.docx").waitFor({ state: "detached" });
+      await waiting("beside.docx").waitFor();
     });
 
     test(`${name} ${lang} typing far ahead of a slow engine keeps every key in its order`, async t => {

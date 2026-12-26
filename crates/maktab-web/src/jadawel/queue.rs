@@ -128,9 +128,11 @@ pub enum SheetInput {
     },
     /// A click on the picture. Only the worker knows which cell is there. It takes its
     /// turn like a key: it lands in the view the steps before it leave on screen.
+    /// `x` and `y` are from the top left corner of a picture that was `width` wide.
     Click {
         x: i32,
         y: i32,
+        width: u32,
         extend: bool,
     },
     Sheet(SheetId),
@@ -367,6 +369,8 @@ enum Step {
     /// The worker is asked once the click is first in line and the view is known.
     Click {
         ask: ClickRequest,
+        /// Where it was from the left, on a picture that was this wide.
+        clicked: (i32, u32),
         asked: bool,
         extend: bool,
         /// The worker's answer: the cell, or nothing there.
@@ -620,7 +624,12 @@ impl JadawelGridState {
             return vec![SheetEffect::Busy];
         }
         let step = match input {
-            SheetInput::Click { x, y, extend } => {
+            SheetInput::Click {
+                x,
+                y,
+                width,
+                extend,
+            } => {
                 self.queue.clicks = self.queue.clicks.wrapping_add(1);
                 Step::Click {
                     ask: ClickRequest {
@@ -629,6 +638,7 @@ impl JadawelGridState {
                         x,
                         y,
                     },
+                    clicked: (x, width),
                     asked: false,
                     extend,
                     cell: None,
@@ -840,10 +850,25 @@ impl JadawelGridState {
             return;
         }
         let view = self.to_viewport();
-        if let Some(Step::Click { ask, asked, .. }) = self.queue.steps.front_mut() {
+        let rtl = self.is_rtl();
+        if let Some(Step::Click {
+            ask,
+            clicked: (x, width),
+            asked,
+            ..
+        }) = self.queue.steps.front_mut()
+        {
             if !*asked {
                 *asked = true;
                 ask.viewport = view;
+                // In a window of another size the picture stays at the corner where the sheet
+                // starts, and the click can come before the new width is known here, or wait
+                // until after it. From that corner it is as far in both.
+                ask.x = if rtl {
+                    *x + view.width_px as i32 - *width as i32
+                } else {
+                    *x
+                };
                 out.push(SheetEffect::AskClick(*ask));
             }
         }

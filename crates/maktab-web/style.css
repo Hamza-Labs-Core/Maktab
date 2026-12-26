@@ -1393,6 +1393,8 @@ html[dir="rtl"] .icon-dir {
   position: fixed;
   inset-block-end: 44px;
   inset-inline-end: 20px;
+  max-width: calc(100vw - 40px);
+  overflow-wrap: anywhere;
   background: var(--bg-popover);
   color: var(--ink-primary);
   border: 1px solid var(--border-strong);
