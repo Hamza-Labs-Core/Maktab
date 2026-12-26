@@ -8,12 +8,12 @@
 use crate::a11y::{FocusTarget, Landmark, LivePoliteness};
 use crate::audience_view::{opener_locale, request_fullscreen, AudienceView};
 use crate::browser::{
-    may_open_picker, picker, picker_error, picker_result, save_to_handle, suggested_name,
-    Candidate, Downloads, MAX_QUEUE,
+    may_open_picker, picked, picker, picker_error, picker_result, save_to_handle, suggested_name,
+    Candidate, Downloads, Reading, MAX_QUEUE,
 };
 use crate::commands::{
     dispatch_keyboard_shortcut, is_command_enabled, palette_matches, save_block, shortcut_key,
-    shortcut_label, step_key, CommandId, KeyEventInput, SaveBlock,
+    shortcut_label, step_key, CommandContext, CommandId, KeyEventInput, SaveBlock,
 };
 use crate::files::{sanitize_download_name, PickerMode, SaveDestination, SaveOutcome};
 use crate::font_cache::PackSource;
@@ -31,7 +31,8 @@ use crate::jadawel::views::{
 };
 use crate::jadawel::{a1_address, local_civil_date};
 use crate::locale::{
-    format_localized_count, sanitize_display_filename, split_filename, Locale, LocaleStrings,
+    format_localized_count, isolate_bidi_text, sanitize_display_filename, split_filename, Locale,
+    LocaleStrings,
 };
 use crate::nosos::document::Notice;
 use crate::nosos::semantics::{self, Mode};
@@ -45,6 +46,7 @@ use crate::rosoom::RosoomEditorState;
 use crate::scene::{
     acts_on_selected, arrow_nudge_delta, count_other_edits, LeftText, Steps, TextDraft, WaitingText,
 };
+use crate::scene_format::has_begun;
 use crate::scene_views::{
     drop_left_text, finger_place, focus_line_handle, is_in_scene_text, slide_size, text_is_drawn,
     InlineAudienceView, PresenterConsoleView, RosoomEditorView, SceneCanvasOverlays, SceneSurface,
@@ -278,6 +280,41 @@ fn announce(
     toast.set(Some(msg));
 }
 
+/// Why a file that was chosen does not open.
+#[derive(Clone, Copy, PartialEq)]
+enum LeftOut {
+    Unusable,
+    /// The browser refuses to read it, for example because it changed on the disk.
+    Unreadable,
+    NoRoom,
+    Twice,
+    Cancelled,
+}
+
+impl From<WebErrorCode> for LeftOut {
+    fn from(code: WebErrorCode) -> Self {
+        match code {
+            WebErrorCode::Cancelled => Self::Cancelled,
+            WebErrorCode::Permission => Self::Unreadable,
+            _ => Self::Unusable,
+        }
+    }
+}
+
+/// These files in a message. Of many only the first are named.
+fn name_files(names: &[String]) -> String {
+    const NAMED: usize = 5;
+    let mut shown: Vec<_> = names
+        .iter()
+        .take(NAMED)
+        .map(|n| isolate_bidi_text(n))
+        .collect();
+    if names.len() > NAMED {
+        shown.push(format!("+{}", names.len() - NAMED));
+    }
+    shown.join(" \u{b7} ")
+}
+
 /// A value on the page that follows the state. The view code behind it is built once for
 /// every kind of value, not once for every place, which keeps the launcher small.
 ///
@@ -329,6 +366,19 @@ pub fn AppShell() -> impl IntoView {
     let queue = StoredValue::new_local(VecDeque::<Candidate>::new());
     let active_handle = StoredValue::new_local(None::<JsValue>);
     let pending_index = StoredValue::new_local(None::<usize>);
+    // Files that were chosen when none could be opened: another one was still being read, a
+    // file saved, a word composed, or the user asked about unsaved edits.
+    let chosen_meanwhile = StoredValue::new_local(Vec::<Candidate>::new());
+    // Chosen files that do not open, and messages the next file would hide. Both are said
+    // once no other file is about to open.
+    let left_out = StoredValue::new(Vec::<(LeftOut, String)>::new());
+    let unsaid = StoredValue::new(None::<(String, bool)>);
+    let reading = Reading::new();
+    let slow_read = reading.slow;
+    // The picker for opening files is on the screen. That is no reason not to read or save.
+    let picking = StoredValue::new(false);
+    // The file the question about unsaved edits is about.
+    let next_name = RwSignal::new(String::new());
     let downloads = Downloads::new();
     let busy = RwSignal::new(false);
     let queued = RwSignal::new(Vec::<String>::new());
@@ -356,6 +406,9 @@ pub fn AppShell() -> impl IntoView {
     let (is_dragover, set_is_dragover) = signal(false);
     let (has_dirty_prompt, set_has_dirty_prompt) = signal(false);
     let (toast_message, set_toast_message) = signal(Option::<String>::None);
+    // A message that is seen in full although it interrupts nobody: the status bar cuts it
+    // on a phone.
+    let seen_message = RwSignal::new(None::<String>);
     let (status_live, set_status_live) = signal(String::new());
     let (status_assertive, set_status_assertive) = signal(false);
     let saved_on_device = RwSignal::new(false);
@@ -540,15 +593,16 @@ pub fn AppShell() -> impl IntoView {
             }
         });
     });
-    let announce_error = keep(move |msg: String| {
+    let say_as = keep(move |msg: String, urgent: bool| {
         announce(
             set_status_live,
             set_status_assertive,
             set_toast_message,
             msg,
-            true,
+            urgent,
         );
     });
+    let announce_error = keep(move |msg: String| say_as(msg, true));
     let say = move |pick: Pick| announce_error(text_now(strings, pick));
     // A save that succeeded. Text a document keeps for review is not in the file.
     let say_saved = move |pick: Pick| {
@@ -2362,6 +2416,9 @@ pub fn AppShell() -> impl IntoView {
         saved_on_device.set(st.saved_on_device());
         set_filename.set(sup.active_source().map(|s| s.display_name.clone()));
         closing.set(sup.pending_close());
+        if let Some(next) = sup.pending_replace() {
+            next_name.set(next.display_name.clone());
+        }
         set_has_dirty_prompt.set(sup.pending_close() || sup.pending_replace().is_some());
         editable.set(sup.editable());
         binary_draft.set(sup.active_source().is_some_and(|src| !src.can_export()));
@@ -3134,8 +3191,17 @@ pub fn AppShell() -> impl IntoView {
                 .with_untracked(|g| sheet_formula.with_untracked(|f| g.has_unfinished_input(f))))
             || pdf_edit_pending.get_untracked()
             || is_composing.get_untracked()
+            // The mark for these follows only after the event that made the edit.
+            || (is_rosoom_document.get_untracked()
+                && (rosoom_state.with_untracked(RosoomEditorState::has_unsaved_work)
+                    || has_begun()))
+            || (is_shara2e7_document.get_untracked()
+                && (shara2e7_state.with_untracked(Shara2e7EditorState::has_unsaved_work)
+                    || has_begun()))
             // Letters can wait in the page before the engine hears of them.
             || rich.loose.get_untracked()
+            // A word the document did not take is only in the box beside it.
+            || ime_draft.with_untracked(Option::is_some)
             || (view.active && (view.busy || view.drafts));
         supervisor.write_value().set_loose_work(loose);
     });
@@ -3144,8 +3210,62 @@ pub fn AppShell() -> impl IntoView {
         active_handle.set_value(handle);
         pending_index.set_value(None);
     });
+    let leave_out = move |why, name: &str| {
+        left_out
+            .write_value()
+            .push((why, sanitize_display_filename(name)));
+    };
+    let say_left_out = keep(move || {
+        if enabled(CommandId::OpenFile) && !chosen_meanwhile.read_value().is_empty() {
+            // These open next, and what is said now would be gone at once.
+            return;
+        }
+        let (mut said, urgent) = unsaid.write_value().take().unwrap_or_default();
+        let left = std::mem::take(&mut *left_out.write_value());
+        for why in [
+            LeftOut::Unusable,
+            LeftOut::Unreadable,
+            LeftOut::NoRoom,
+            LeftOut::Twice,
+            LeftOut::Cancelled,
+        ] {
+            let names: Vec<_> = left
+                .iter()
+                .filter(|(reason, _)| *reason == why)
+                .map(|(_, name)| name.clone())
+                .collect();
+            if names.is_empty() {
+                continue;
+            }
+            let text = text_now(
+                strings,
+                match why {
+                    LeftOut::Unusable => |s| &s.toast_unsupported,
+                    LeftOut::Unreadable => |s| &s.open_unreadable,
+                    LeftOut::NoRoom => |s| &s.open_no_room,
+                    LeftOut::Twice => |s| &s.open_twice,
+                    LeftOut::Cancelled => |s| &s.open_stopped,
+                },
+            );
+            if !said.is_empty() {
+                said.push_str(if said.ends_with('.') { " " } else { ". " });
+            }
+            said.push_str(
+                &text
+                    .replace("{max}", &MAX_QUEUE.to_string())
+                    .replace("{files}", &name_files(&names)),
+            );
+        }
+        if !said.is_empty() {
+            seen_message.set(Some(said.clone()));
+            say_as(said, urgent || !left.is_empty());
+        }
+    });
     let activate = keep(move |index: usize| {
         if !enabled(CommandId::OpenFile) {
+            if busy.get_untracked() {
+                say(|s| &s.save_busy);
+            }
             return;
         }
         let Some(item) = queue.with_value(|q| q.get(index).cloned()) else {
@@ -3153,9 +3273,12 @@ pub fn AppShell() -> impl IntoView {
         };
         busy.set(true);
         spawn_local(async move {
-            let source = item.load().await;
+            let source = item.load(reading).await;
             busy.set(false);
             if !enabled(CommandId::OpenFile) {
+                // It stays in the queue, where it can be seen and opened.
+                sync();
+                say_left_out();
                 return;
             }
             note_loose_work();
@@ -3165,23 +3288,35 @@ pub fn AppShell() -> impl IntoView {
                 pending_index.set_value(Some(index));
             } else {
                 queue.write_value().remove(index);
-                if opened.is_ok() {
-                    changed_document(item.handle);
+                match opened {
+                    Ok(()) => changed_document(item.handle),
+                    Err(code) => leave_out(code.into(), &item.file.name()),
                 }
             }
             sync();
-            if opened.is_err() {
-                say(|s| &s.toast_unsupported);
-                invoker.set_value(None);
-                restore_focus();
-            } else if pending_index.get_value().is_none() {
+            say_left_out();
+            if opened.is_err() || pending_index.get_value().is_none() {
                 invoker.set_value(None);
                 restore_focus();
             }
         });
     });
     let ingest = keep(move |files: Vec<Candidate>| {
-        if !enabled(CommandId::OpenFile) || files.is_empty() {
+        let Some(newest) = files.first() else {
+            // None of what was picked could be had. While the page is busy it is said later.
+            if enabled(CommandId::OpenFile) && !left_out.read_value().is_empty() {
+                say_left_out();
+            }
+            return;
+        };
+        if !enabled(CommandId::OpenFile) {
+            // Their turn comes when that is done. What was chosen last is what is wanted now:
+            // it opens, and the others are listed as waiting.
+            let name = isolate_bidi_text(&newest.file.name());
+            chosen_meanwhile.write_value().splice(0..0, files);
+            let waits = text_now(strings, |s| &s.open_waits).replace("{file}", &name);
+            seen_message.set(Some(waits.clone()));
+            say_as(waits, false);
             return;
         }
         busy.set(true);
@@ -3192,32 +3327,68 @@ pub fn AppShell() -> impl IntoView {
                 .map_or(0, |s| s.original_bytes.len() as u64);
             let reserved = queue.with_value(|q| q.iter().map(Candidate::size).sum::<u64>());
             let mut remaining = DEFAULT_SESSION_MEMORY_ALLOWANCE.saturating_sub(active + reserved);
+            // The first of these files opens, not one that has waited since before.
+            let mut first = queue.read_value().len();
             let mut admitted = false;
+            let mut cancelled = false;
             for file in files {
-                if queue.read_value().len() >= MAX_QUEUE {
-                    break;
+                let name = file.file.name();
+                if cancelled {
+                    leave_out(LeftOut::Cancelled, &name);
+                    continue;
                 }
-                if file.admit(remaining).await.is_ok() {
-                    remaining -= file.size();
-                    queue.write_value().push_back(file);
-                    admitted = true;
+                let waiting = queue.with_value(|q| q.iter().cloned().collect::<Vec<_>>());
+                let taken = match file.place_in(&waiting, first, reading).await {
+                    Ok(Some(index)) if index >= first => Err(LeftOut::Twice),
+                    Ok(None) if waiting.len() >= MAX_QUEUE => Err(LeftOut::NoRoom),
+                    Ok(place) => {
+                        // One that waited since before is chosen again now, and gives its room.
+                        let room = remaining + place.map_or(0, |index| waiting[index].size());
+                        let taken = file.admit(room, reading).await;
+                        taken.map(|()| (place, room)).map_err(LeftOut::from)
+                    }
+                    Err(code) => Err(code.into()),
+                };
+                match taken {
+                    Ok((place, room)) => {
+                        remaining = room - file.size();
+                        let mut waiting = queue.write_value();
+                        if let Some(index) = place {
+                            waiting.remove(index);
+                            first -= 1;
+                        }
+                        waiting.push_back(file);
+                        admitted = true;
+                    }
+                    Err(why) => {
+                        // Cancel is for all that was chosen. What was read before is listed.
+                        cancelled = why == LeftOut::Cancelled;
+                        leave_out(why, &name);
+                    }
                 }
             }
             busy.set(false);
-            if admitted && enabled(CommandId::OpenFile) {
-                activate(0);
-            } else if admitted {
-                sync();
+            if admitted && !cancelled && enabled(CommandId::OpenFile) {
+                activate(first);
             } else {
-                say(|s| &s.toast_unsupported);
+                sync();
+                say_left_out();
             }
         });
     });
-    let ingest_list = keep(move |files: web_sys::FileList, mode| {
-        if files.length() as usize > MAX_QUEUE {
-            say(|s| &s.toast_unsupported);
+    Effect::new(move |_| {
+        // Not before a question about the open document is answered, or a word finished.
+        busy.track();
+        has_dirty_prompt.track();
+        is_composing.track();
+        phase.track();
+        if !enabled(CommandId::OpenFile) {
             return;
         }
+        let files = std::mem::take(&mut *chosen_meanwhile.write_value());
+        ingest(files);
+    });
+    let ingest_list = keep(move |files: web_sys::FileList, mode| {
         ingest(
             (0..files.length())
                 .filter_map(|idx| files.get(idx))
@@ -3229,6 +3400,18 @@ pub fn AppShell() -> impl IntoView {
                 .collect(),
         );
     });
+    // A file that was chosen meanwhile opens now. How the save of this one ended is said
+    // again after that, with its name.
+    let keep_said = move || {
+        if chosen_meanwhile.read_value().is_empty() {
+            return;
+        }
+        let name = filename.get_untracked().unwrap_or_default();
+        if let Some(said) = toast_message.get_untracked() {
+            let said = format!("{}: {said}", isolate_bidi_text(&name));
+            unsaid.set_value(Some((said, status_assertive.get_untracked())));
+        }
+    };
     let report_picker_error = move |err: JsValue| {
         let code = picker_error(&err);
         if code != WebErrorCode::Cancelled {
@@ -3241,10 +3424,12 @@ pub fn AppShell() -> impl IntoView {
             );
             say(|s| &s.picker_failed);
         }
+        code != WebErrorCode::Cancelled
     };
+    // A file can be chosen at any time. It opens when that is possible, see `ingest`.
     let trigger_open_picker = keep(move || {
-        if !enabled(CommandId::OpenFile) {
-            return;
+        if picking.get_value() {
+            return say(|s| &s.save_busy);
         }
         remember_focus();
         let Some(result) = picker("showOpenFilePicker", None) else {
@@ -3253,35 +3438,24 @@ pub fn AppShell() -> impl IntoView {
             }
             return;
         };
-        busy.set(true);
+        picking.set_value(true);
         spawn_local(async move {
-            let mut files = Vec::new();
-            let value = match picker_result(result).await {
-                Ok(value) => value,
-                Err(err) => {
-                    busy.set(false);
-                    report_picker_error(err);
-                    return;
-                }
-            };
-            let handles = Array::from(&value);
-            if handles.length() as usize <= MAX_QUEUE {
-                for handle in handles.iter() {
-                    match Candidate::from_handle(handle).await {
-                        Ok(item) => files.push(item),
-                        Err(err) => {
-                            busy.set(false);
-                            report_picker_error(err);
-                            return;
-                        }
+            let files = picked(result).await;
+            picking.set_value(false);
+            match files {
+                Ok(picked) => {
+                    for name in picked.beyond {
+                        leave_out(LeftOut::NoRoom, &name);
                     }
+                    for name in picked.unreadable {
+                        leave_out(LeftOut::Unreadable, &name);
+                    }
+                    ingest(picked.files);
+                }
+                Err(err) => {
+                    report_picker_error(err);
                 }
             }
-            if files.is_empty() {
-                say(|s| &s.toast_unsupported);
-            }
-            busy.set(false);
-            ingest(files);
         });
     });
 
@@ -3439,7 +3613,9 @@ pub fn AppShell() -> impl IntoView {
                     Ok(handle) => save_to_handle(supervisor, handle, original, is_composing).await,
                     Err(err) => {
                         busy.set(false);
-                        report_picker_error(err);
+                        if report_picker_error(err) {
+                            keep_said();
+                        }
                         return;
                     }
                 };
@@ -3453,6 +3629,7 @@ pub fn AppShell() -> impl IntoView {
                     Ok(SaveOutcome::Written(_)) => say_saved(|s| &s.toast_saved),
                     _ => {}
                 }
+                keep_said();
             });
             return;
         }
@@ -3830,7 +4007,11 @@ pub fn AppShell() -> impl IntoView {
         store_theme(next);
     };
     let open_palette = keep(move || {
-        if !enabled(CommandId::OpenCommandPalette) {
+        // Also while a file is read or saved: another one can be chosen then.
+        let ctx = supervisor
+            .read_value()
+            .command_context(is_composing.get_untracked());
+        if !is_command_enabled(CommandId::OpenCommandPalette, ctx) {
             return;
         }
         switcher_open.set(false);
@@ -3860,6 +4041,7 @@ pub fn AppShell() -> impl IntoView {
         let mut items = Vec::new();
         let mut push = |action: PaletteAction, label: String| {
             let cmd = match action {
+                PaletteAction::Command(CommandId::OpenFile) => None,
                 PaletteAction::Command(cmd) => Some(cmd),
                 PaletteAction::NextQueuedFile => Some(CommandId::OpenFile),
                 PaletteAction::RetryDownload => None,
@@ -4196,7 +4378,17 @@ pub fn AppShell() -> impl IntoView {
                 in_editor,
                 ..pressed
             };
-            if let Some(cmd) = dispatch_keyboard_shortcut(input, ctx) {
+            // A file can be chosen at any time.
+            let any_time = CommandContext {
+                is_saving: false,
+                modal_open: false,
+                ..ctx
+            };
+            let cmd = dispatch_keyboard_shortcut(input, ctx).or_else(|| {
+                dispatch_keyboard_shortcut(input, any_time)
+                    .filter(|cmd| *cmd == CommandId::OpenFile)
+            });
+            if let Some(cmd) = cmd {
                 ev.prevent_default();
                 match cmd {
                     CommandId::OpenFile => trigger_open_picker(),
@@ -4250,8 +4442,13 @@ pub fn AppShell() -> impl IntoView {
     // Nor is text of a document that is not in it yet.
     let rich_waits =
         Memo::new(move |_| rich.loose.get() || engine_view.with(|view| view.rich && view.drafts));
-    let would_lose =
-        Memo::new(move |_| is_dirty.get() || sheet_unfinished.get() || rich_waits.get());
+    let would_lose = Memo::new(move |_| {
+        is_dirty.get()
+            || sheet_unfinished.get()
+            || rich_waits.get()
+            // A word that is only in the box beside a plain text.
+            || ime_draft.with(Option::is_some)
+    });
     // Register only while a local draft would be lost on navigation.
     Effect::new(move |_| {
         if would_lose.get() {
@@ -4273,6 +4470,27 @@ pub fn AppShell() -> impl IntoView {
         } else {
             text_live(strings, |s| &s.local_only)
         }
+    };
+    let question_text = keep(move || {
+        if closing.get() {
+            return text_live(strings, |s| &s.close_prompt);
+        }
+        let next = isolate_bidi_text(&next_name.get());
+        text_live(strings, |s| &s.dirty_prompt_body).replace("{file}", &next)
+    });
+    let slow_text = keep(move || {
+        let name = isolate_bidi_text(&slow_read.get().unwrap_or_default());
+        text_live(strings, |s| &s.open_slow).replace("{file}", &name)
+    });
+    Effect::new(move |_| {
+        if slow_read.with(Option::is_some) {
+            let said = untrack(slow_text);
+            say_as(said, false);
+        }
+    });
+    let on_stop_read = move |_: ev::MouseEvent| {
+        reading.cancel();
+        restore_focus();
     };
     let queued_activate_cb = StoredValue::new_local(Box::new(move |ev: ev::MouseEvent, index| {
         remember_button(&ev);
@@ -4601,6 +4819,26 @@ pub fn AppShell() -> impl IntoView {
                         ></a>
                         {tip("tip-retry", tr(|s| &s.retry_download), None)}
                     </Show>
+                    // Always there: a screen reader tells only what changes in it.
+                    <div class="visually-hidden" id="queueLive" role="status" aria-live="polite">
+                        {live(move || {
+                            let names = queued.get();
+                            if names.is_empty() {
+                                return String::new();
+                            }
+                            let label = text_live(strings, |s| &s.queued_files);
+                            let count = format_localized_count(locale.get(), names.len());
+                            format!("{label} ({count}): {}", name_files(&names))
+                        })}
+                    </div>
+                    <Show when=live(move || slow_read.get().is_some())>
+                        <div class="recovery-banner" id="slowRead">
+                            <span class="recovery-title">{live(slow_text)}</span>
+                            <button type="button" class="btn btn-ghost" id="btnStopRead" on:click=on_stop_read>
+                                {tr(|s| &s.open_stop)}
+                            </button>
+                        </div>
+                    </Show>
                     <Show when=live(move || !queued.get().is_empty())>
                         <QueuedFilesView
                             queued=queued
@@ -4638,10 +4876,10 @@ pub fn AppShell() -> impl IntoView {
                     </Show>
 
                     <Show when=live(move || has_dirty_prompt.get())>
-                        <div class="confirm-dialog" role="alertdialog" aria-labelledby="dirtyTitle" aria-modal="false">
+                        <div class="confirm-dialog" role="alertdialog" aria-labelledby="dirtyTitle" aria-describedby="dirtyBody" aria-modal="false">
                             <div class="recovery-copy">
                                 <span class="recovery-title" id="dirtyTitle">{tr(|s| &s.dirty_prompt_title)}</span>
-                                <span class="recovery-hint">{live(move || if closing.get() { text_live(strings, |s| &s.close_prompt) } else { text_live(strings, |s| &s.dirty_prompt_body) })}</span>
+                                <span class="recovery-hint" id="dirtyBody">{live(question_text)}</span>
                             </div>
                             <div class="toolbar-right">
                                 <button
@@ -5044,7 +5282,13 @@ pub fn AppShell() -> impl IntoView {
         </div>
         <div
             class="toast"
-            class:show=live(move || toast_message.get().is_some() && (filename.get().is_none() || status_assertive.get()))
+            class:show=live(move || {
+                let message = toast_message.get();
+                message.is_some()
+                    && (filename.get().is_none()
+                        || status_assertive.get()
+                        || seen_message.get() == message)
+            })
             id="toast"
             role="status"
             aria-live="polite"
