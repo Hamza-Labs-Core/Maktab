@@ -597,8 +597,8 @@ fn fonts_from_any_other_commit_are_refused() {
 
 /// The shared kit, for the caret rules of the desktop apps.
 const KIT: &str = "https://github.com/Hamza-Labs-Core/Maktab-Kit";
-const KIT_TAG: &str = "v0.9.42";
-const KIT_COMMIT: &str = "883e3754b9cceedb09a4ad2a03076d6d4745c397";
+const KIT_TAG: &str = "v0.9.44";
+const KIT_COMMIT: &str = "5be4b3139f6f9d7a8adde1299dc2369a39e58b5b";
 
 /// A tag can be moved. The lock file says which commit it stands for.
 #[test]
