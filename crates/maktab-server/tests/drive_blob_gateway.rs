@@ -273,6 +273,7 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0610_identity_restore_fence",
             "0611_search_templates",
             "0612_comments_mentions",
+            "0613_pdf_exports",
             "0803_collab_log",
             "0804_sharing_limits",
             "0803_sign",
