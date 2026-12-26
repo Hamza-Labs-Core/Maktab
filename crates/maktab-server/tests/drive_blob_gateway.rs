@@ -276,6 +276,7 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0803_collab_log",
             "0804_sharing_limits",
             "0803_sign",
+            "0804_fields",
             "0613_history",
             "0614_history_audit",
         ]
