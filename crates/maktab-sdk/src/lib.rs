@@ -17,6 +17,10 @@ pub mod auth;
 pub mod collab;
 pub mod drive;
 pub mod journal;
+#[cfg(all(feature = "cloud", not(target_arch = "wasm32")))]
+pub mod mirror;
+#[cfg(all(feature = "cloud", not(target_arch = "wasm32")))]
+pub mod runtime;
 pub mod search;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shared_document;
