@@ -3617,14 +3617,13 @@ pub fn AppShell() -> impl IntoView {
                 let result = match picker_result(result).await {
                     Ok(handle) => save_to_handle(supervisor, handle, original, is_composing).await,
                     Err(err) => {
-                        busy.set(false);
                         if report_picker_error(err) {
                             keep_said();
                         }
+                        busy.set(false);
                         return;
                     }
                 };
-                busy.set(false);
                 sync();
                 match result {
                     Err(SaveOutcome::RedirectedToCopy) => say(|s| &s.toast_redirected_copy),
@@ -3635,6 +3634,7 @@ pub fn AppShell() -> impl IntoView {
                     _ => {}
                 }
                 keep_said();
+                busy.set(false);
             });
             return;
         }
