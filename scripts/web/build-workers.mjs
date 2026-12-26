@@ -32,7 +32,7 @@ const FAST = {
     "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
   ],
   jadawel: [
-    "maktab-wasm", "jadawel-core", "jadawel-render", "nosos-text",
+    "maktab-wasm", "jadawel-render", "nosos-text",
     "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
   ],
   wathaeq: [
