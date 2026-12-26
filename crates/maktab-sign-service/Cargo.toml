@@ -9,7 +9,7 @@ workspace = true
 
 [dependencies]
 maktab-crypto.workspace = true
-maktab-protocol.workspace = true
+maktab-protocol = { workspace = true, features = ["sign-fields"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing = { workspace = true, features = ["std"] }

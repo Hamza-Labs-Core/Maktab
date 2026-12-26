@@ -56,6 +56,8 @@ pub(crate) struct Progress {
     pub token: Option<SecretBytes>,
     pub session: Option<Uuid>,
     pub consent: Option<Consent>,
+    pub preview: Option<Consent>,
+    pub session_until: u64,
     pub done: bool,
 }
 impl Envelope {
