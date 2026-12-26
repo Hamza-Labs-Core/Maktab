@@ -27,6 +27,10 @@ jobs:
   format-and-clippy:
     runs-on: ubuntu-latest
     steps:
+      - name: Install font discovery dependencies for headless Slint fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -71,6 +75,10 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     steps:
+      - name: Install font discovery dependencies for headless Slint fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
