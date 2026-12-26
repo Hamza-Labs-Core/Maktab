@@ -1,0 +1,26 @@
+[package]
+name = "maktab-pdf"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+maktab-protocol.workspace = true
+sha2 = "0.10"
+tracing.workspace = true
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "e8ff6d9d7c75c5e8a0309059f8faddd33ac1cf39", default-features = false }
+harfrust = { version = "=0.12.0" }
+read-fonts = { version = "=0.41.0" }
+unicode-bidi = { version = "=0.3.18" }
+subsetter = { version = "=0.2.6", default-features = false }
+
+[dev-dependencies]
+uuid.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+maktab-server = { path = "../maktab-server", features = ["test-support"] }
+maktab-crypto.workspace = true
+postgres = { version = "0.19", features = ["with-uuid-1"] }

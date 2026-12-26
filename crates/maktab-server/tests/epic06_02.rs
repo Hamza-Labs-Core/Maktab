@@ -149,6 +149,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0804_sharing_limits",
             "0803_sign",
             "0804_fields",
+            "0613_pdf_exports",
             "0613_history",
             "0614_history_audit",
         ]
