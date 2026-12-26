@@ -9,9 +9,12 @@ workspace = true
 
 [features]
 default = ["std"]
+# Engine workers consume wire types without the signing UI's grapheme tables.
+sign-fields = ["std", "dep:unicode-segmentation"]
 std = ["dep:unicode-casefold", "dep:unicode-normalization"]
 
 [dependencies]
+unicode-segmentation = { version = "1", optional = true }
 serde.workspace = true
 tracing.workspace = true
 unicode-casefold = { version = "0.2", optional = true }
@@ -21,3 +24,7 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[[test]]
+name = "sign_fields"
+required-features = ["sign-fields"]

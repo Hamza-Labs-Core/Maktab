@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review document · مراجعة المستند</title>
+<script nonce="NONCE">
+(() => {
+  const grant = new URLSearchParams(location.hash.slice(1)).get("grant");
+  history.replaceState(null, "", location.pathname);
+  const locator = location.pathname.split("/").pop();
+  addEventListener("DOMContentLoaded", () => {
+    const form = document.querySelector("form");
+    const language = document.querySelector("select");
+    language.onchange = () => {
+      document.documentElement.lang = language.value;
+      document.documentElement.dir = language.value === "ar" ? "rtl" : "ltr";
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!event.isTrusted || !form.reportValidity()) return;
+      const button = document.querySelector("button");
+      button.disabled = true;
+      try {
+        if (!grant) throw Error();
+        const response = await fetch("/v1/sign/sessions/redeem", {
+          method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+          headers: {"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()},
+          body: JSON.stringify({locator,grant,csrf:"CSRF",locale:language.value})
+        });
+        if (!response.ok) throw Error();
+        location.replace("/v1/sign/sessions/review");
+      } catch {
+        button.disabled = false;
+        document.querySelector("[role=alert]").focus();
+        document.querySelector("[role=alert]").textContent = language.value === "ar"
+          ? "تعذر فتح المستند. تحقق من الرابط والاتصال."
+          : "Unable to open the document. Check your link and connection.";
+      }
+    };
+  });
+})();
+</script>
+<main>
+<h1>Review document · <span lang="ar" dir="rtl">مراجعة المستند</span></h1>
+<form method="post">
+<label>Language · اللغة <select><option value="en">English</option><option value="ar">العربية</option></select></label>
+<label><input type="checkbox" required> This invitation is for me · هذه الدعوة موجهة إليّ</label>
+<button>Continue · متابعة</button>
+<p role="alert" tabindex="-1"></p>
+</form>
+</main>
+</html>

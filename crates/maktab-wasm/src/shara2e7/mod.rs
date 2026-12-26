@@ -1642,12 +1642,7 @@ impl EngineSession for Shara2e7Session {
         style.side = TextSide::Left;
         if let Some(p) = paragraphs.first() {
             style.rtl = p.rtl;
-            style.side = match p.align {
-                TextAlign::Left => TextSide::Left,
-                TextAlign::Center => TextSide::Center,
-                TextAlign::Right => TextSide::Right,
-                TextAlign::Justify => TextSide::Justify,
-            };
+            style.side = look::side_of(p.align);
         }
         self.text_open = Some(target);
         Ok(Some(style))

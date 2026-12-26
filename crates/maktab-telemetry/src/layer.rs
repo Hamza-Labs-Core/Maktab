@@ -81,7 +81,10 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                 | "byte_len"
                 | "replay_count"
         ) || (self.allow_envelope
-            && matches!(field.name(), "fence" | "group" | "released" | "seq"))
+            && matches!(
+                field.name(),
+                "fence" | "group" | "released" | "seq" | "version" | "rule_count" | "assurance"
+            ))
             || (self.allow_collab && collab_u64(field.name()))
             || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
             || (self.allow_pdf && matches!(field.name(), "tile_w" | "tile_h" | "page_count"))
@@ -701,6 +704,11 @@ pub(crate) fn event_line<const SERVER: bool>(
                     | "lease.claim"
                     | "audit.anchor"
                     | "cert.publish"
+                    | "studio.validate"
+                    | "guest.redeem"
+                    | "field.evaluate"
+                    | "preview.freeze"
+                    | "guest.confirm"
             ),
         allow_scene: matches!(
             event_name,

@@ -5,6 +5,8 @@
 pub mod audit;
 mod certificate;
 mod envelope;
+pub mod fields;
+pub mod guest;
 mod routing;
 pub use certificate::Certificate;
 use maktab_crypto::{
@@ -67,6 +69,7 @@ fn fingerprint<S: serde::Serializer>(token: &SecretBytes, s: S) -> Result<S::Ok,
 #[derive(serde::Serialize)]
 pub enum Action {
     Send,
+    SendPlan(u64),
     Resend(Uuid),
     Reassign(Uuid, Uuid, u8),
     Open(Uuid, #[serde(serialize_with = "fingerprint")] SecretBytes),
@@ -105,6 +108,7 @@ pub enum Proof {
 }
 #[derive(Clone)]
 pub struct Envelope {
+    studio: fields::Studio,
     draft: Draft,
     policy: Policy,
     state: State,
@@ -122,6 +126,7 @@ impl Envelope {
         routing::validate(&draft, policy)?;
         Ok(Self {
             progress: vec![Progress::default(); draft.slots.len()],
+            studio: fields::Studio::default(),
             head: draft.original,
             draft,
             policy,

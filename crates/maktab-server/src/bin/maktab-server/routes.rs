@@ -21,7 +21,9 @@ use maktab_server::http::{Method, RequestHead, ResponseHead};
 use std::sync::Arc;
 
 /// Path prefixes of the routes that exist in the library.
-const CLOSED: [&str; 6] = [
+const CLOSED: [&str; 8] = [
+    "/sign/",
+    "/v1/sign/",
     "/auth/",
     "/internal/blob/",
     "/s/",
