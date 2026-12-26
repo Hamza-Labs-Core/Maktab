@@ -493,8 +493,10 @@ const INSERT_OUTBOX: &str =
 const INSERT_VERSION_LABELS: &str =
     "INSERT INTO version_labels(tenant_id,workspace_id,item_id,version_id,label_cipher)
     VALUES($1,$2,$3,$4,$5)";
-const INSERT_COMPARISONS: &str = "INSERT INTO comparisons(tenant_id,workspace_id,item_id,comparison_id,actor_id,base_id,target_id,acl_epoch,doc_epoch,restore_generation,policy_revision,algorithm_rev)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)";
+const INSERT_COMPARISONS: &str = "INSERT INTO comparisons
+    (tenant_id, workspace_id, item_id, comparison_id, actor_id, base_id, target_id,
+     acl_epoch, doc_epoch, restore_generation, policy_revision, algorithm_rev, state)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'queued')";
 const DELETE_COMPARISONS: &str = "DELETE FROM comparisons
     WHERE tenant_id=$1
     AND workspace_id=$2

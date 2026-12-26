@@ -177,11 +177,16 @@ fn restore_is_append_only_and_pages_reauthorize() {
     let response: serde_json::Value =
         serde_json::from_slice(&send(&compare, &pair(c)).unwrap()).unwrap();
     let id: Uuid = serde_json::from_value(response["comparison"].clone()).unwrap();
+    let first = request(Method::Get, &format!("comparisons/{id}?mode=inline"));
+    let queued: serde_json::Value = serde_json::from_slice(&send(&first, b"").unwrap()).unwrap();
+    assert_eq!(
+        queued,
+        serde_json::json!({"comparison": id, "state": "queued"})
+    );
     let (mut client, login) = w.db.connect_app();
     history
         .compute(&mut client, &login, w.sc, (actor, item, id))
         .unwrap();
-    let first = request(Method::Get, &format!("comparisons/{id}?mode=inline"));
     let page: Page = serde_json::from_slice(&send(&first, b"").unwrap()).unwrap();
     assert_eq!(page.hunks.len(), 100);
     let next = request(
