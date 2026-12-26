@@ -14,6 +14,8 @@
 
 pub mod acl;
 pub mod blobs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod comments;
 pub mod gateway;
 pub mod http;
 pub mod indexer;

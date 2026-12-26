@@ -143,6 +143,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0609_identity_restore",
             "0610_identity_restore_fence",
             "0611_search_templates",
+            "0612_comments_mentions",
             "0803_collab_log",
             "0804_sharing_limits",
         ]
