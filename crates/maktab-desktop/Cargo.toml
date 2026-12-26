@@ -1,0 +1,37 @@
+[package]
+name = "maktab-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+cloud = ["dep:maktab-sdk", "dep:maktab-crypto", "dep:maktab-protocol", "dep:serde", "dep:serde_json", "dep:uuid", "dep:tempfile", "dep:zeroize", "dep:keyring-core", "dep:secret-service", "dep:windows-native-keyring-store", "dep:apple-native-keyring-store", "dep:zbus-secret-service-keyring-store"]
+
+[dependencies]
+tracing.workspace = true
+maktab-sdk = { path = "../maktab-sdk", optional = true }
+maktab-crypto = { workspace = true, optional = true }
+maktab-protocol = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+zeroize = { version = "1", optional = true }
+keyring-core = { version = "1.1.1", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "5", optional = true }
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"], optional = true }
+
+[dev-dependencies]
+maktab-telemetry.workspace = true
+tempfile = "3"
