@@ -1,10 +1,7 @@
 //! Device and regional PDF composition from reviewed, static display lists.
 //! No PDF import, file paths, URLs, formula evaluation or raw PDF operators.
 mod font;
-use maktab_protocol::{
-    drive::{ItemKind, VersionId},
-    export::ExportError as Error,
-};
+use maktab_protocol::{drive::VersionId, export::ExportError as Error};
 use sha2::{Digest, Sha256};
 use std::{
     fmt::Write,
@@ -12,63 +9,25 @@ use std::{
 };
 use wathaeq_core::{DecodedImage, Document, ImageColor, Limits, PdfBuilder, PdfVal as V};
 type Result<T> = std::result::Result<T, Error>;
-pub const MAX_BYTES: usize = 64 * 1024 * 1024;
-pub const RENDERER: &str = "ecc19eb";
-pub const FONT_PACK: &str = "f343ecd";
-
-pub struct Line {
-    pub x: f32,
-    pub baseline: f32,
-    pub width: f32,
-    pub size: u16,
-    pub text: String,
+pub use maktab_protocol::export::print::*;
+pub struct WathaeqWorker<'a> {
+    pub font: &'a [u8],
 }
-pub enum Paint {
-    Text(Line),
-    Connector {
-        from: (f32, f32),
-        to: (f32, f32),
-    },
-    Image {
-        x: f32,
-        y: f32,
-        width: f32,
-        image: DecodedImage,
-    },
-    Unsupported,
-}
-pub struct Page {
-    pub width: u16,
-    pub height: u16,
-    pub objects: Vec<Paint>,
-}
-/// Only static final-state pages. Callers must flag incomplete layouts.
-pub enum Projection {
-    Nosos {
-        pages: Vec<Page>,
-        truncated: bool,
-    },
-    Jadawel {
-        headers: Vec<String>,
-        rows: Vec<(bool, Vec<String>)>,
-        rtl: bool,
-    },
-    Shara2e7 {
-        slides: Vec<(bool, Page)>,
-    },
-    Rosoom {
-        canvases: Vec<(bool, Page)>,
-    },
-}
-impl Projection {
-    pub fn kind(&self) -> ItemKind {
-        match self {
-            Self::Nosos { .. } => ItemKind::Nosos,
-            Self::Jadawel { .. } => ItemKind::Jadawel,
-            Self::Shara2e7 { .. } => ItemKind::Shara2e7,
-            Self::Rosoom { .. } => ItemKind::Rosoom,
-        }
+impl PdfWorker for WathaeqWorker<'_> {
+    fn compose(&self, input: &FrozenVersion, cancel: &AtomicBool) -> Result<WorkerPdf> {
+        let pdf = compose(input, self.font, cancel)?;
+        Ok(WorkerPdf {
+            bytes: pdf.bytes,
+            digest: pdf.digest,
+            source: pdf.source,
+            pages: pdf.pages,
+        })
     }
+}
+trait Paginate {
+    fn paginate(&self, emit: impl FnMut(&Page) -> Result<()>) -> Result<()>;
+}
+impl Paginate for Projection {
     fn paginate(&self, mut emit: impl FnMut(&Page) -> Result<()>) -> Result<()> {
         match self {
             Self::Nosos { pages, truncated } => {
@@ -140,10 +99,6 @@ impl Projection {
     }
 }
 
-pub struct FrozenVersion {
-    pub version: VersionId,
-    pub projection: Projection,
-}
 /// Only the validating composer can produce this value.
 pub struct VerifiedPdf {
     bytes: Vec<u8>,
@@ -272,9 +227,7 @@ pub fn compose(input: &FrozenVersion, font: &[u8], cancel: &AtomicBool) -> Resul
                         return Err(Error::Limit);
                     }
                     let pixels = pixels as usize;
-                    if image.raw_jpeg.is_some()
-                        || image.color != ImageColor::Rgb
-                        || image.pixels.len() != pixels * 3
+                    if image.pixels.len() != pixels * 3
                         || image.alpha.as_ref().is_some_and(|a| a.len() != pixels)
                     {
                         return Err(Error::Unsupported);
@@ -287,7 +240,17 @@ pub fn compose(input: &FrozenVersion, font: &[u8], cancel: &AtomicBool) -> Resul
                     let name = format!("I{}", images.len());
                     images.push((
                         name.as_bytes().to_vec(),
-                        V::obj_ref(b.try_embed_image_xobject(image).map_err(invalid)?),
+                        V::obj_ref(
+                            b.try_embed_image_xobject(&DecodedImage {
+                                width: image.width,
+                                height: image.height,
+                                color: ImageColor::Rgb,
+                                pixels: image.pixels.clone(),
+                                alpha: image.alpha.clone(),
+                                raw_jpeg: None,
+                            })
+                            .map_err(invalid)?,
+                        ),
                     ));
                     writeln!(
                         ops,
@@ -415,7 +378,7 @@ mod tests {
     }
     #[test]
     fn reject_nonfinite_coordinates_and_malformed_pixels() {
-        let font = include_bytes!("../../tests/fonts/NotoNaskhArabic.ttf");
+        let font = include_bytes!("../tests/fonts/NotoNaskhArabic.ttf");
         for object in [
             Paint::Connector {
                 from: (f32::NAN, 0.),
@@ -425,13 +388,11 @@ mod tests {
                 x: 0.,
                 y: 0.,
                 width: 50.,
-                image: DecodedImage {
+                image: RgbImage {
                     width: 8,
                     height: 8,
-                    color: ImageColor::Rgb,
                     pixels: vec![0],
                     alpha: None,
-                    raw_jpeg: None,
                 },
             },
         ] {

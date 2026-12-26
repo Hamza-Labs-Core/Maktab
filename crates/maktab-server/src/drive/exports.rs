@@ -6,8 +6,10 @@ use super::{
     pg::{map_pg_err, PgDriveTx},
     DriveError, DriveTxBackend, OutboxInsert, VersionRow,
 };
-use maktab_collab::print::{self, FrozenVersion, Projection, VerifiedPdf, FONT_PACK, RENDERER};
 use maktab_crypto::{blob::WorkspaceBlobKeys, SecureRandom};
+use maktab_protocol::export::print::{
+    FrozenVersion, PdfWorker, Projection, FONT_PACK, MAX_BYTES, RENDERER,
+};
 use maktab_protocol::{
     acl::Permissions,
     drive::{DriveErrorCode as Code, DriveScope, EventId, ItemId, ItemKind, VersionId},
@@ -88,12 +90,21 @@ pub struct Work {
     frozen: FrozenVersion,
 }
 impl Work {
+    /// Invoke a trusted regional sandbox adapter outside the transaction.
+    /// Recheck its response before it can reach quota reservation or staging.
     pub fn render(
         self,
-        font: &[u8],
+        worker: &dyn PdfWorker,
         cancel: &AtomicBool,
     ) -> std::result::Result<Rendered, ExportError> {
-        let pdf = print::compose(&self.frozen, font, cancel)?;
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        let output = worker.compose(&self.frozen, cancel)?;
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        let pdf = VerifiedPdf::from_worker(self.frozen.version, output)?;
         Ok(Rendered {
             scope: self.scope,
             id: self.id,
@@ -102,6 +113,47 @@ impl Work {
         })
     }
 }
+pub struct VerifiedPdf {
+    bytes: Vec<u8>,
+    digest: [u8; 32],
+    pages: usize,
+    source: VersionId,
+}
+impl VerifiedPdf {
+    fn from_worker(
+        version: VersionId,
+        output: maktab_protocol::export::print::WorkerPdf,
+    ) -> std::result::Result<Self, ExportError> {
+        if output.bytes.len() > MAX_BYTES || !(1..=1000).contains(&output.pages) {
+            return Err(ExportError::Limit);
+        }
+        if output.source != version
+            || !output.bytes.starts_with(b"%PDF-")
+            || maktab_crypto::sha256(&output.bytes) != output.digest
+        {
+            return Err(ExportError::Validation);
+        }
+        Ok(Self {
+            source: output.source,
+            pages: output.pages,
+            bytes: output.bytes,
+            digest: output.digest,
+        })
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn sha256(&self) -> [u8; 32] {
+        self.digest
+    }
+    pub fn pages(&self) -> usize {
+        self.pages
+    }
+    pub fn source(&self) -> VersionId {
+        self.source
+    }
+}
+
 pub struct Rendered {
     scope: DriveScope,
     id: Uuid,
@@ -555,5 +607,47 @@ impl Exports<'_> {
         tx.commit()?;
         tracing::info!(name:"sign.draft",destination="sign",outcome="ok",duration_ms=started.elapsed().as_millis() as u64,tenant_id=s.tenant_id.0.as_u128(),workspace_id=s.workspace_id.0.as_u128(),region=s.region.as_str(),doc_id=j.request.source.0.as_u128(),op_id=j.request.op.0.as_u128());
         Ok(draft)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maktab_protocol::export::print::WorkerPdf;
+    #[test]
+    fn worker_response_is_bound_to_reviewed_version_digest_and_page_limit() {
+        let version = VersionId(Uuid::from_u128(1));
+        let response = || WorkerPdf {
+            source: version,
+            pages: 1,
+            bytes: b"%PDF-1.7".to_vec(),
+            digest: maktab_crypto::sha256(b"%PDF-1.7"),
+        };
+        assert!(matches!(
+            VerifiedPdf::from_worker(VersionId(Uuid::from_u128(2)), response()),
+            Err(ExportError::Validation)
+        ));
+        assert!(matches!(
+            VerifiedPdf::from_worker(
+                version,
+                WorkerPdf {
+                    digest: [0; 32],
+                    ..response()
+                }
+            ),
+            Err(ExportError::Validation)
+        ));
+        for pages in [0, 1001] {
+            assert!(matches!(
+                VerifiedPdf::from_worker(
+                    version,
+                    WorkerPdf {
+                        pages,
+                        ..response()
+                    }
+                ),
+                Err(ExportError::Limit)
+            ));
+        }
     }
 }

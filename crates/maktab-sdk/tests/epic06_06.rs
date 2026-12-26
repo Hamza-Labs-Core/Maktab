@@ -6,7 +6,7 @@ use maktab_protocol::{
 use maktab_sdk::export::*;
 use std::sync::atomic::AtomicBool;
 use uuid::Uuid;
-const FONT: &[u8] = include_bytes!("../../maktab-collab/tests/fonts/NotoNaskhArabic.ttf");
+const FONT: &[u8] = include_bytes!("../../maktab-pdf/tests/fonts/NotoNaskhArabic.ttf");
 const V: VersionId = VersionId(Uuid::from_u128(1));
 fn page(text: &str) -> Page {
     Page {

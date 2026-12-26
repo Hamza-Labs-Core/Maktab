@@ -1,5 +1,5 @@
 //! The default save path needs no transport or credentials.
-pub use maktab_collab::print::{FrozenVersion, Line, Page, Paint, Projection, VerifiedPdf};
+pub use maktab_pdf::{FrozenVersion, Line, Page, Paint, Projection, VerifiedPdf};
 use maktab_protocol::{
     drive::{ItemId, VersionId},
     export::{ExportError, SharePdf},
@@ -16,7 +16,7 @@ pub fn save_to_device(
     if input.version != reviewed {
         return Err(ExportError::Conflict);
     }
-    maktab_collab::print::compose(input, font, cancel).map(VerifiedPdf::into_bytes)
+    maktab_pdf::compose(input, font, cancel).map(VerifiedPdf::into_bytes)
 }
 
 /// Relative paths only. The authenticated transport supplies the regional origin.

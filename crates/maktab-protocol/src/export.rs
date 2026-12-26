@@ -1,4 +1,5 @@
 //! Only an explicit sharing action can construct a regional request.
+pub mod print;
 use crate::drive::{ItemId, VersionId};
 use serde::{Deserialize, Serialize};
 
