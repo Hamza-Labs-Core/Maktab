@@ -79,6 +79,8 @@ pub struct Intent {
     pub lease: Lease,
     pub actor: Uuid,
     pub consent: Consent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commitment: Option<Hash>,
     pub policy: Hash,
     pub subject: Subject,
     pub credential: Hash,
@@ -115,18 +117,18 @@ pub struct Operation {
     deployment: Uuid,
 }
 impl Live<'_> {
-    fn check(&self, lease: Lease) -> Result<Consent> {
+    fn check(&self, lease: Lease) -> Result<(Consent, Option<Hash>)> {
         if self.gate.is_suspended() {
             return Err(Error::Suspended);
         }
         self.route.check(self.context.scope, self.now)?;
         self.envelope
-            .signing_consent(self.context, lease, self.now)
+            .signing_authorization(self.context, lease, self.now)
             .map_err(|_| Error::Stale)
     }
 
     pub fn prepare(&self, pdf: Prepared<'_>, adapter: &dyn RemoteSigner) -> Result<Operation> {
-        let consent = self.check(pdf.lease)?;
+        let (consent, commitment) = self.check(pdf.lease)?;
         let p = &self.route.policy;
         if adapter.deployment() != p.deployment
             || pdf.nonce.is_nil()
@@ -167,6 +169,7 @@ impl Live<'_> {
             lease: pdf.lease,
             actor: self.context.actor,
             consent,
+            commitment,
             policy: self.route.pin,
             subject: p.subject,
             credential: credential.leaf.digest().0,
@@ -207,7 +210,7 @@ impl Operation {
             || i.issued > live.now
             || i.expires <= live.now
             || !self.request.leaf().valid_at(live.now)
-            || i.consent != live.check(i.lease)?
+            || (i.consent, i.commitment) != live.check(i.lease)?
         {
             return Err(Error::Stale);
         }
@@ -308,6 +311,7 @@ impl Dispatched {
                 lease: op.intent.lease,
                 actor: op.intent.actor,
                 consent: op.intent.consent,
+                commitment: op.intent.commitment,
                 profile: report.profile,
                 service: live.route.policy.service,
                 subject: op.intent.subject,
@@ -331,6 +335,7 @@ pub struct Receipt {
     lease: Lease,
     actor: Uuid,
     consent: Consent,
+    commitment: Option<Hash>,
     pub profile: PadesProfile,
     pub service: Service,
     pub subject: Subject,
@@ -348,7 +353,7 @@ impl Verifier for Receipt {
     fn verify(&self, scope: Scope, input: Proof, output: Hash) -> bool {
         scope == self.scope
             && output == self.output
-            && matches!(input,Proof::Revision{lease,identity,consent} if lease==self.lease && identity==self.actor && consent==self.consent)
+            && matches!(input,Proof::Revision{lease,identity,consent,commitment} if lease==self.lease && identity==self.actor && consent==self.consent && commitment==self.commitment)
     }
 }
 

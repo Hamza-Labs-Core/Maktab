@@ -8,6 +8,7 @@ mod certificate;
 mod envelope;
 pub mod fields;
 pub mod guest;
+pub mod integrations;
 mod routing;
 pub mod webhooks;
 pub use certificate::Certificate;
@@ -96,6 +97,7 @@ pub enum Proof {
     Revision {
         lease: Lease,
         identity: Uuid,
+        commitment: Option<Hash>,
         consent: Consent,
     },
     Agreement {
@@ -110,6 +112,7 @@ pub enum Proof {
 }
 #[derive(Clone)]
 pub struct Envelope {
+    integrations: integrations::Ledger,
     studio: fields::Studio,
     draft: Draft,
     policy: Policy,
@@ -128,6 +131,7 @@ impl Envelope {
         routing::validate(&draft, policy)?;
         Ok(Self {
             progress: vec![Progress::default(); draft.slots.len()],
+            integrations: integrations::Ledger::default(),
             studio: fields::Studio::default(),
             head: draft.original,
             draft,
@@ -152,6 +156,16 @@ impl Envelope {
     }
     /// Recheck the authenticated recipient and live lease under the envelope lock.
     pub fn signing_consent(&self, c: Context, lease: Lease, now: u64) -> Result<Consent, Error> {
+        self.signing_authorization(c, lease, now)
+            .map(|(consent, _)| consent)
+    }
+    /// Bind external custody to the currently satisfied integration gates.
+    pub fn signing_authorization(
+        &self,
+        c: Context,
+        lease: Lease,
+        now: u64,
+    ) -> Result<(Consent, Option<Hash>), Error> {
         let i = self.index(lease.slot)?;
         let slot = self.draft.slots[i];
         let progress = &self.progress[i];
@@ -172,7 +186,10 @@ impl Envelope {
         {
             return Err(Error::Stale);
         }
-        progress.consent.ok_or(Error::Transition)
+        Ok((
+            progress.consent.ok_or(Error::Transition)?,
+            self.gates(i, now)?,
+        ))
     }
     pub fn head(&self) -> Hash {
         self.head

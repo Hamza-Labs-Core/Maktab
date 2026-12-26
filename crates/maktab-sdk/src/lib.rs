@@ -25,6 +25,7 @@ pub mod mirror;
 pub mod runtime;
 pub mod search;
 pub mod sign {
+    pub mod card;
     pub mod embedded;
     pub use maktab_protocol::sign::{automation, fields, geometry};
 }

@@ -249,6 +249,7 @@ fn authorization_changes_with_every_revision_and_lease_input() {
             base: [1; 32],
         },
         actor: id(6),
+        commitment: None,
         consent: Consent {
             locale: Locale::Ar,
             version: 1,
@@ -267,7 +268,8 @@ fn authorization_changes_with_every_revision_and_lease_input() {
         expires: 70,
     };
     let original = make().binding().unwrap();
-    let mutations: [fn(&mut Intent); 12] = [
+    let mutations: [fn(&mut Intent); 13] = [
+        |i| i.commitment = Some([42; 32]),
         |i| i.lease.fence += 1,
         |i| i.lease.generation += 1,
         |i| i.lease.base[0] += 1,

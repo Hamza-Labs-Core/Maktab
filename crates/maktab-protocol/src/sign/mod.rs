@@ -13,6 +13,7 @@ pub mod events;
 pub mod fields;
 #[cfg(feature = "sign-fields")]
 pub mod geometry;
+pub mod integration;
 mod report;
 
 pub use report::{

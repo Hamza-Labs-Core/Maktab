@@ -72,6 +72,9 @@ impl Envelope {
             next.state,
             State::Expired | State::Declined | State::Voided | State::Completed
         ) {
+            if next.state != State::Completed {
+                next.review_refunds(now);
+            }
             next.lease = None;
             for p in &mut next.progress {
                 p.token = None;
@@ -146,6 +149,7 @@ impl Envelope {
                 if self.studio.version != version {
                     return Err(Error::Stale);
                 }
+                self.freeze_payments()?;
                 self.state = State::Sent;
                 self.release(rng)?;
                 Ok((Kind::Sent, None))
@@ -158,6 +162,7 @@ impl Envelope {
                 Ok((Kind::Voided, None))
             }
             (State::Finalizing, Seal(output)) if c.worker && !self.sealed => {
+                self.check_seal(now)?;
                 if !v.verify(
                     c.scope,
                     Proof::Agreement {
@@ -173,6 +178,7 @@ impl Envelope {
                 Ok((Kind::AgreementSealed, None))
             }
             (State::Finalizing, Publish(output)) if c.worker && self.sealed => {
+                self.check_seal(now)?;
                 let cert = self.certificate().ok_or(Error::Verification)?;
                 let proof = Proof::Certificate {
                     render_digest: sha256(cert.render().as_bytes()),
@@ -239,6 +245,7 @@ impl Envelope {
             if self.lease.is_some_and(|l| l.slot == id) {
                 self.lease = None;
             }
+            self.rotate_payment(id);
             self.progress[i] = Progress {
                 generation,
                 ..Progress::default()
@@ -270,6 +277,11 @@ impl Envelope {
         if p.session != Some(c.session) || now >= p.session_until {
             return Err(Error::Forbidden);
         }
+        let commitment = if matches!(a, Claim(_) | Commit(..) | Approve(_)) {
+            self.gates(i, now)?
+        } else {
+            None
+        };
         let kind = match a {
             Decline(_) => {
                 self.state = State::Declined;
@@ -280,7 +292,8 @@ impl Envelope {
                     || data.reviewed != self.head
                     || data.version != self.draft.terms_version
                     || data.terms != self.draft.terms
-                    || (matches!(s.role, Role::Witness | Role::Notary) && data.evidence.is_none())
+                    || (matches!(s.role, Role::Witness | Role::Notary)
+                        && (data.evidence.is_none() || data.evidence != self.witness_digest(id)))
                 {
                     return Err(Error::Invalid);
                 }
@@ -321,6 +334,7 @@ impl Envelope {
                         Proof::Revision {
                             lease: l,
                             identity: c.actor,
+                            commitment,
                             consent,
                         },
                         output,

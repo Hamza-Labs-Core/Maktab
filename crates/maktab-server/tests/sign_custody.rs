@@ -317,13 +317,15 @@ fn one_dispatch_across_duplicate_callback_loss_suspension_and_void() {
         )
         .is_err());
     let receipt = pending.verify(&live, proof, &codec, &host).unwrap();
-    let revision = || Proof::Revision {
+    let revision = |commitment| Proof::Revision {
+        commitment,
         lease,
         identity: id(13),
         consent: delayed.intent().consent,
     };
-    assert!(receipt.verify(scope, revision(), receipt.output()));
-    assert!(!receipt.verify(scope, revision(), [9; 32]));
+    assert!(receipt.verify(scope, revision(None), receipt.output()));
+    assert!(!receipt.verify(scope, revision(Some([42; 32])), receipt.output()));
+    assert!(!receipt.verify(scope, revision(None), [9; 32]));
     apply(&mut env, true, Action::Void);
     let stale = Live {
         envelope: &env,

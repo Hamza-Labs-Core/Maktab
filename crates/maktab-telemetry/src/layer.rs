@@ -774,6 +774,11 @@ pub(crate) fn event_line<const SERVER: bool>(
                     | "bulk.dispatch"
                     | "hook.attempt"
                     | "form.start"
+                    | "delivery.dispatch"
+                    | "idv.result"
+                    | "payment.reconcile"
+                    | "witness.bind"
+                    | "bareed.verify"
             ),
         allow_scene: matches!(
             event_name,
