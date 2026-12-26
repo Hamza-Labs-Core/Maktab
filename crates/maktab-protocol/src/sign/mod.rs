@@ -8,8 +8,9 @@
 
 pub mod commands;
 pub mod events;
+#[cfg(feature = "sign-fields")]
 pub mod fields;
-#[cfg(feature = "std")]
+#[cfg(feature = "sign-fields")]
 pub mod geometry;
 mod report;
 
