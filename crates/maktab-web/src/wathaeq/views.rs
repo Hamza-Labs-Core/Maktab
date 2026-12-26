@@ -319,19 +319,42 @@ pub fn WathaeqViewerView(
         attr(&search_input, "type", "search");
         attr(&search_input, "autocomplete", "off");
         attr(&search_input, "spellcheck", "false");
+        let search_timer = StoredValue::new_local(None::<TimeoutHandle>);
+        on_cleanup(move || {
+            if let Some(t) = search_timer.write_value().take() {
+                t.clear();
+            }
+        });
         bag.on(&search_input, "compositionstart", move |_| {
             pdf_search.update(|s| s.is_composing = true);
         });
         bag.on(&search_input, "compositionend", move |ev| {
             pdf_search.update(|s| s.is_composing = false);
+            if let Some(t) = search_timer.write_value().take() {
+                t.clear();
+            }
             actions.run_pdf_search.with_value(|f| f(input_value(&ev)));
         });
         bag.on(&search_input, "input", move |ev| {
             let val = input_value(&ev);
+            if let Some(t) = search_timer.write_value().take() {
+                t.clear();
+            }
             if pdf_search.with_untracked(|s| s.is_composing) {
                 pdf_search.update(|s| s.query = val);
-            } else {
+            } else if val.is_empty() {
                 actions.run_pdf_search.with_value(|f| f(val));
+            } else {
+                pdf_search.update(|s| s.query = val.clone());
+                if let Ok(handle) = set_timeout_with_handle(
+                    move || {
+                        search_timer.set_value(None);
+                        actions.run_pdf_search.with_value(|f| f(val));
+                    },
+                    std::time::Duration::from_millis(150),
+                ) {
+                    search_timer.set_value(Some(handle));
+                }
             }
         });
         let search_prev = mk_btn(

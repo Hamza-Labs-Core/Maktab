@@ -1960,8 +1960,9 @@ impl EngineSession for NososAdapter {
         let mut data = Vec::new();
         data.try_reserve_exact(len)
             .map_err(|_| WebErrorCode::Limit)?;
-        for _ in 0..len / 4 {
-            data.extend_from_slice(&BACKDROP);
+        data.resize(len, 0);
+        for px in data.chunks_exact_mut(4) {
+            px.copy_from_slice(&BACKDROP);
         }
         let size = (i64::from(view.w), i64::from(view.h));
         let render_scale = scale * PX_PER_PT;

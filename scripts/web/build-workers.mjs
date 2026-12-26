@@ -16,11 +16,29 @@ if (!out) throw Error("Expected an output directory");
 mkdirSync(out, { recursive: true });
 const run = (command, args) => execFileSync(command, args, { stdio: "inherit" });
 // Whoever types in a document waits for its page to be drawn at every letter, and whoever drags
-// in a diagram at every step. What draws them is built for speed, not for size as everything
-// else is.
+// in a diagram or edits a sheet/slide/PDF waits on the engine's layout and raster path. Build
+// those hot crates for speed across all five workers, keeping everything else for size.
 const FAST = {
-  nosos: ["nosos-render", "nosos-text", "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser"],
-  rosoom: ["rosoom-render", "nosos-text", "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser"],
+  nosos: [
+    "maktab-wasm", "nosos-core", "nosos-render", "nosos-text",
+    "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
+  ],
+  rosoom: [
+    "maktab-wasm", "rosoom-core", "rosoom-render", "nosos-text",
+    "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
+  ],
+  shara2e7: [
+    "maktab-wasm", "shara2e7-core", "shara2e7-render", "nosos-text",
+    "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
+  ],
+  jadawel: [
+    "maktab-wasm", "jadawel-core", "jadawel-render", "nosos-text",
+    "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
+  ],
+  wathaeq: [
+    "maktab-wasm", "wathaeq-core", "wathaeq-render",
+    "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
+  ],
 };
 const wasm = "target/wasm32-unknown-unknown/wasm-release/maktab-wasm.wasm";
 

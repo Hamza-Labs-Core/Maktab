@@ -20,21 +20,42 @@ fn now_ms() -> u64 {
     js_sys::Date::now() as u64
 }
 
-/// Paint straight RGBA8 into a worker-owned canvas and hand back an owned bitmap.
+use std::cell::RefCell;
+
+thread_local! {
+    static BITMAP_CANVAS: RefCell<Option<(OffscreenCanvas, OffscreenCanvasRenderingContext2d)>> =
+        const { RefCell::new(None) };
+}
+
+/// Paint straight RGBA8 into a reusable worker-owned canvas and hand back an owned bitmap.
 /// The `ImageData` view is transient: `putImageData` copies it synchronously.
 fn bitmap(rgba: &[u8], w: u32, h: u32) -> Result<ImageBitmap, JsValue> {
-    let canvas = OffscreenCanvas::new(w, h)?;
-    // The pixels come from the CPU, so keep the canvas there. WebKit can hand over an
-    // empty bitmap from an accelerated worker canvas when several are on their way.
-    let options = Object::new();
-    Reflect::set(&options, &"willReadFrequently".into(), &JsValue::TRUE)?;
-    let context = canvas
-        .get_context_with_context_options("2d", &options)?
-        .ok_or(JsValue::NULL)?
-        .dyn_into::<OffscreenCanvasRenderingContext2d>()?;
-    let image = ImageData::new_with_u8_clamped_array_and_sh(Clamped(rgba), w, h)?;
-    context.put_image_data(&image, 0.0, 0.0)?;
-    canvas.transfer_to_image_bitmap()
+    BITMAP_CANVAS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some((canvas, _)) = slot.as_ref() {
+            if canvas.width() != w {
+                canvas.set_width(w);
+            }
+            if canvas.height() != h {
+                canvas.set_height(h);
+            }
+        } else {
+            let canvas = OffscreenCanvas::new(w, h)?;
+            // The pixels come from the CPU, so keep the canvas there. WebKit can hand over an
+            // empty bitmap from an accelerated worker canvas when several are on their way.
+            let options = Object::new();
+            Reflect::set(&options, &"willReadFrequently".into(), &JsValue::TRUE)?;
+            let context = canvas
+                .get_context_with_context_options("2d", &options)?
+                .ok_or(JsValue::NULL)?
+                .dyn_into::<OffscreenCanvasRenderingContext2d>()?;
+            *slot = Some((canvas, context));
+        }
+        let (canvas, context) = slot.as_ref().ok_or(JsValue::NULL)?;
+        let image = ImageData::new_with_u8_clamped_array_and_sh(Clamped(rgba), w, h)?;
+        context.put_image_data(&image, 0.0, 0.0)?;
+        canvas.transfer_to_image_bitmap()
+    })
 }
 
 /// Probe context creation, painting and bitmap transfer end to end.
