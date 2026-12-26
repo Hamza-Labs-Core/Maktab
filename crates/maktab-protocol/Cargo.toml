@@ -12,6 +12,7 @@ default = ["std"]
 std = ["dep:unicode-casefold", "dep:unicode-normalization"]
 
 [dependencies]
+unicode-segmentation = "1"
 serde.workspace = true
 tracing.workspace = true
 unicode-casefold = { version = "0.2", optional = true }

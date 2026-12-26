@@ -354,3 +354,154 @@ fn canonical_audit_input_sorts_nested_keys_and_uses_zero_genesis() {
     input.extend(audit::canonical(&event.body));
     assert_eq!(event.digest, sha256(&input));
 }
+
+use maktab_protocol::sign::fields::{Answers, Field, Kind as FieldKind, Rect, Value};
+impl fields::Renderer for Fixture {
+    fn settled(&self, _: Scope, _: &Field) -> Option<Hash> {
+        None
+    }
+    fn render(&self, _: Scope, _: Consent, _: &[Field], values: &Answers) -> Result<Hash, Error> {
+        assert_eq!(values.len(), 1);
+        Ok([9; 32])
+    }
+}
+fn signature() -> Field {
+    Field {
+        id: id(40),
+        role: id(1),
+        page_slot: id(50),
+        rect_ppm: Rect([100, 100, 500, 500]),
+        kind: FieldKind::Signature,
+        required: true,
+        visible_if: None,
+        required_if: None,
+    }
+}
+#[test]
+fn plan_freezes_at_send_and_consent_cannot_be_forged() {
+    let mut e = env();
+    let c = Context {
+        expected: 0,
+        ..ctx(&e, 0)
+    };
+    assert_eq!(
+        e.replace_fields(c, &[id(50)], vec![signature()], true),
+        Ok(1)
+    );
+    assert_eq!(
+        e.replace_fields(c, &[id(50)], vec![signature()], true),
+        Ok(1)
+    );
+    assert_eq!(
+        e.replace_fields(c, &[id(50)], vec![], true),
+        Err(Error::Conflict)
+    );
+    assert_eq!(run(&mut e, 0, Action::Send), Err(Error::Stale));
+    run(&mut e, 0, Action::SendPlan(1)).unwrap();
+    assert_eq!(
+        e.replace_fields(
+            Context {
+                expected: 1,
+                key: id(888),
+                ..c
+            },
+            &[id(50)],
+            vec![],
+            true
+        ),
+        Err(Error::Stale)
+    );
+    open(&mut e, 1);
+    let signer = ctx(&e, 1);
+    let answers = Answers::from([(id(40), Value::Text("مُ١2".into()))]);
+    assert!(e
+        .freeze(signer, id(1), Locale::Ar, &Answers::new(), 11, &HOST)
+        .is_err());
+    assert!(e
+        .freeze(signer, id(2), Locale::Ar, &answers, 11, &HOST)
+        .is_err());
+    let consent = e
+        .freeze(signer, id(1), Locale::Ar, &answers, 11, &HOST)
+        .unwrap();
+    let forged = Consent {
+        fields: [7; 32],
+        ..consent
+    };
+    assert_eq!(
+        run(&mut e, 1, Action::Consent(id(1), forged)),
+        Err(Error::Invalid)
+    );
+    run(&mut e, 1, Action::Consent(id(1), consent)).unwrap();
+    let lease = run(&mut e, 1, Action::Claim(id(1))).unwrap().lease.unwrap();
+    run(&mut e, 1, Action::Commit(lease, [3; 32])).unwrap();
+    assert!(e.review_fields(signer, id(1), 11).is_err());
+}
+#[test]
+fn guest_grant_is_single_use_and_resend_invalidates_session() {
+    use guest::*;
+    use maktab_crypto::secret::{KeyPurpose, RegionalKey};
+    let mut e = env();
+    run(&mut e, 0, Action::Send).unwrap();
+    let c = ctx(&e, 1);
+    let key = RegionalKey::derive(
+        e.scope().region,
+        KeyPurpose::ShareInviteToken,
+        &SecretBytes::new(vec![8; 32]),
+    )
+    .unwrap();
+    let host = GuestHost {
+        origin: "https://example.test",
+        key: &key,
+        random: &HOST,
+        verifier: &HOST,
+    };
+    let token = e.invitation(id(1)).unwrap().clone();
+    let grant = Grant::issue(&e, id(1), &key, 10).unwrap();
+    let csrf = SecretBytes::new(vec![1; 32]);
+    let post = || Post {
+        origin: host.origin,
+        csrf: csrf.expose(),
+        expected_csrf: &csrf,
+    };
+    for bad in [
+        Post {
+            origin: "https://bad.test",
+            ..post()
+        },
+        Post {
+            csrf: &[],
+            ..post()
+        },
+    ] {
+        assert!(host
+            .redeem(&mut e, c, bad, &grant, token.clone(), 10)
+            .is_err());
+    }
+    assert!(host
+        .redeem(&mut e, c, post(), &grant, token.clone(), 100)
+        .is_err());
+    assert_eq!(e.state(), State::Sent);
+    let session = host
+        .redeem(&mut e, c, post(), &grant, token.clone(), 10)
+        .unwrap();
+    assert!(session
+        .cookie()
+        .expose()
+        .contains("Secure; HttpOnly; SameSite=Strict"));
+    assert!(host.redeem(&mut e, c, post(), &grant, token, 10).is_err());
+    assert_eq!(e.events().len(), 2);
+    let command = Submission {
+        key: id(88),
+        expected: e.version(),
+        confirmed: false,
+        online: true,
+        independent_mfa: false,
+        decision: Decision::Decline,
+    };
+    assert_eq!(
+        session.submit(&host, &mut e, post(), command, 10),
+        Err(Error::Forbidden)
+    );
+    run(&mut e, 0, Action::Resend(id(1))).unwrap();
+    assert!(session.context(&e, 10, id(88), e.version()).is_err());
+}

@@ -61,6 +61,7 @@ fn transition_codes_survive_redaction_without_recipient_or_invite() {
         envelope
             .apply(sender, Action::Send, || 1, &OsRandom, &NoCustody)
             .unwrap();
+        tracing::info!(name:"guest.confirm",locale="ar",version=4_u64,answer="CANARY-PRIVATE",url="CANARY-PRIVATE");
         tracing::info!(name:"env.transition",prior="CANARY-PRIVATE",next="CANARY-PRIVATE",token="CANARY-PRIVATE");
     });
     let mut logs = String::new();
@@ -68,6 +69,7 @@ fn transition_codes_survive_redaction_without_recipient_or_invite() {
         logs.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
     }
     assert!(logs.contains("env.transition") && logs.contains("draft") && logs.contains("sent"));
+    assert!(logs.contains("guest.confirm"));
     assert!(!logs.contains("CANARY-PRIVATE"));
     assert!(!logs.contains(&recipient.to_string()));
     let token = envelope.invitation(id(5)).unwrap();

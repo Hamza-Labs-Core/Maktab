@@ -8,6 +8,9 @@
 
 pub mod commands;
 pub mod events;
+pub mod fields;
+#[cfg(feature = "std")]
+pub mod geometry;
 mod report;
 
 pub use report::{
