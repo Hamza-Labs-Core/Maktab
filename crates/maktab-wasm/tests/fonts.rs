@@ -685,7 +685,7 @@ fn worker_sources_respect_the_platform_guardrails() {
         } else if line.starts_with("wathaeq = [") {
             assert_eq!(
                 line,
-                "wathaeq = [\"dep:maktab-pdf\", \"dep:wathaeq-core\", \"dep:wathaeq-render\"]"
+                "wathaeq = [\"dep:wathaeq-core\", \"dep:wathaeq-render\"]"
             );
         } else if line.starts_with("jadawel-") {
             jadawel_crates += 1;
@@ -771,7 +771,10 @@ fn worker_sources_respect_the_platform_guardrails() {
     let script = std::fs::read_to_string(repo.join("scripts/ci/nosos_fonts.py")).unwrap();
     font_source(&manifest, &workflow, &script).unwrap();
     assert_eq!(wathaeq_crates, 2);
-    // The shared composer is local and optional, separate from the two pinned engine crates.
+    // Only explicit PDF writing may bring the shaper into the viewer.
+    assert!(manifest
+        .lines()
+        .any(|line| line == r#"pdf-export = ["wathaeq", "dep:maktab-pdf"]"#));
     assert!(manifest
         .lines()
         .any(|line| line == r#"maktab-pdf = { path = "../maktab-pdf", optional = true }"#));
