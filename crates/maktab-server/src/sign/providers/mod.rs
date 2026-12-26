@@ -25,8 +25,6 @@ mod storage;
 pub use storage::PgInbox;
 mod callbacks;
 pub use callbacks::*;
-#[cfg(test)]
-mod tests;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Error {
@@ -353,3 +351,6 @@ impl Verifier for Receipt {
             && matches!(input,Proof::Revision{lease,identity,consent} if lease==self.lease && identity==self.actor && consent==self.consent)
     }
 }
+
+#[cfg(test)]
+mod tests;
