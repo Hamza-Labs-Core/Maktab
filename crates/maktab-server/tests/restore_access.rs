@@ -1413,7 +1413,13 @@ const WRITES: &[Write] = &[
     ),
     (
         "drive/pg.rs::insert_version_and_advance_head",
-        &[("drive/blobs.rs::finalize_version", No("new content"))],
+        &[
+            ("drive/blobs.rs::finalize_version", No("new content")),
+            (
+                "drive/history.rs::append",
+                No("seals and restores advance only the item head and revision, preserving access"),
+            ),
+        ],
     ),
     (
         "drive/pg.rs::rename_item",
