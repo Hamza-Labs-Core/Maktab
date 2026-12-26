@@ -685,7 +685,7 @@ fn worker_sources_respect_the_platform_guardrails() {
         } else if line.starts_with("wathaeq = [") {
             assert_eq!(
                 line,
-                "wathaeq = [\"dep:wathaeq-core\", \"dep:wathaeq-render\"]"
+                "wathaeq = [\"dep:maktab-pdf\", \"dep:wathaeq-core\", \"dep:wathaeq-render\"]"
             );
         } else if line.starts_with("jadawel-") {
             jadawel_crates += 1;
@@ -771,6 +771,10 @@ fn worker_sources_respect_the_platform_guardrails() {
     let script = std::fs::read_to_string(repo.join("scripts/ci/nosos_fonts.py")).unwrap();
     font_source(&manifest, &workflow, &script).unwrap();
     assert_eq!(wathaeq_crates, 2);
+    // The shared composer is local and optional, separate from the two pinned engine crates.
+    assert!(manifest
+        .lines()
+        .any(|line| line == r#"maktab-pdf = { path = "../maktab-pdf", optional = true }"#));
     assert_eq!(jadawel_crates, 2);
     assert_eq!(rosoom_crates, 2);
     assert_eq!(shara2e7_crates, 2);
