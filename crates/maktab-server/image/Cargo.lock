@@ -368,6 +368,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "cms"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b77c319abfd5219629c45c34c89ba945ed3c5e49fcde9d16b6c3885f118a730"
+dependencies = [
+ "const-oid 0.9.6",
+ "der 0.7.10",
+ "spki 0.7.3",
+ "x509-cert",
+]
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -597,6 +609,7 @@ dependencies = [
  "const-oid 0.9.6",
  "der_derive",
  "flagset",
+ "pem-rfc7468",
  "zeroize",
 ]
 
@@ -1535,11 +1548,13 @@ version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "const-oid 0.9.6",
  "loro",
  "maktab-collab",
  "maktab-crypto",
  "maktab-protocol",
  "maktab-server",
+ "maktab-sign-pki",
  "maktab-sign-service",
  "maktab-telemetry",
  "miniz_oxide 0.8.9",
@@ -1556,6 +1571,22 @@ dependencies = [
  "tracing",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "maktab-sign-pki"
+version = "0.1.1"
+dependencies = [
+ "cms",
+ "const-oid 0.9.6",
+ "der 0.7.10",
+ "maktab-crypto",
+ "maktab-protocol",
+ "maktab-telemetry",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "x509-cert",
 ]
 
 [[package]]
@@ -1839,6 +1870,15 @@ dependencies = [
  "base64ct",
  "rand_core 0.6.4",
  "subtle",
+]
+
+[[package]]
+name = "pem-rfc7468"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412"
+dependencies = [
+ "base64ct",
 ]
 
 [[package]]
