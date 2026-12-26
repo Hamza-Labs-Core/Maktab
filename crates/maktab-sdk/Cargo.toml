@@ -11,7 +11,7 @@ workspace = true
 cloud = ["dep:tokio", "dep:aes-gcm"]
 
 [dependencies]
-maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine"] }
+maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine", "pdf-export"] }
 maktab-crypto.workspace = true
 maktab-protocol.workspace = true
 serde = { workspace = true, features = ["std"] }

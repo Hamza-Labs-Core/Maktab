@@ -14,6 +14,8 @@ pub mod adapter;
 pub mod collab_worker;
 pub mod dispatch;
 pub mod fonts;
+#[cfg(feature = "wathaeq")]
+pub use maktab_collab::print as pdf_export;
 #[cfg(feature = "jadawel")]
 pub mod jadawel;
 pub mod limits;

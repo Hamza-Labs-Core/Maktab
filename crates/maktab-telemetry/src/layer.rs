@@ -35,6 +35,7 @@ struct SafeFields<const SERVER: bool> {
     /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
     /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
     allow_pdf: bool,
+    allow_export: bool,
     /// Set only while recording exact S01-05 Jadawel spreadsheet events (`grid.open`,
     /// `grid.paint`, `formula.recalc`, `clock.invalid`, `sheet.export`).
     allow_sheet: bool,
@@ -83,6 +84,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             && matches!(field.name(), "fence" | "group" | "released" | "seq"))
             || (self.allow_collab && collab_u64(field.name()))
             || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
+            || (self.allow_export && field.name() == "page_count" && value <= 1000)
             || (self.allow_pdf && matches!(field.name(), "tile_w" | "tile_h" | "page_count"))
             || (self.allow_sheet
                 && matches!(
@@ -180,6 +182,11 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_share && share_code(field.name(), value))
             || (self.allow_native && native_code(field.name(), value))
             || (self.allow_collab && collab_code(field.name(), value))
+            || (self.allow_export
+                && matches!(
+                    (field.name(), value),
+                    ("destination", "drive" | "wathaeq" | "sign") | ("engine_revision", "ecc19eb")
+                ))
             || (self.allow_pdf && pdf_code(field.name(), value))
             || (self.allow_sheet && sheet_code(field.name(), value))
             || (self.allow_search_templates && search_template_code(field.name(), value))
@@ -657,6 +664,12 @@ pub(crate) fn event_line<const SERVER: bool>(
             event_name,
             "nosos.open" | "nosos.layout" | "nosos.export" | "ime.commit" | "ime.conflict"
         ),
+        allow_export: event_name == "pdf.compose"
+            || SERVER
+                && matches!(
+                    event_name,
+                    "export.freeze" | "export.publish" | "sign.draft"
+                ),
         allow_pdf: matches!(
             event_name,
             "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"

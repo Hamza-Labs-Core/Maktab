@@ -17,7 +17,7 @@ test-support = []
 # socket, TLS or database crates.
 [dependencies]
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
-maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine"] }
+maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine", "pdf-export"] }
 maktab-crypto.workspace = true
 maktab-protocol.workspace = true
 maktab-sign-service = { path = "../maktab-sign-service" }
