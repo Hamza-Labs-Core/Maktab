@@ -3,11 +3,13 @@
 //! Invitation secrets belong only in the encrypted delivery outbox.
 #![forbid(unsafe_code)]
 pub mod audit;
+pub mod automation;
 mod certificate;
 mod envelope;
 pub mod fields;
 pub mod guest;
 mod routing;
+pub mod webhooks;
 pub use certificate::Certificate;
 use maktab_crypto::{
     secret::{constant_time_eq, sha256, SecretBytes},

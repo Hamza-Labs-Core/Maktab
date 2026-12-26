@@ -85,7 +85,15 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
         ) || (self.allow_envelope
             && matches!(
                 field.name(),
-                "fence" | "group" | "released" | "seq" | "version" | "rule_count" | "assurance"
+                "class"
+                    | "attempt"
+                    | "fence"
+                    | "group"
+                    | "released"
+                    | "seq"
+                    | "version"
+                    | "rule_count"
+                    | "assurance"
             ))
             || (self.allow_collab && collab_u64(field.name()))
             || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
@@ -123,6 +131,8 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
     fn record_bool(&mut self, field: &Field, value: bool) {
         // S06-01 Drive diagnostics allow only the `dedup` flag.
         if field.name() == "dedup"
+            || (self.allow_envelope
+                && matches!(field.name(), "allowed" | "xlsx" | "retry" | "requested"))
             || (self.allow_desktop && matches!(field.name(), "accepted" | "revoked"))
         {
             self.fields.insert(field.name().into(), value.into());
@@ -759,6 +769,11 @@ pub(crate) fn event_line<const SERVER: bool>(
                     | "field.evaluate"
                     | "preview.freeze"
                     | "guest.confirm"
+                    | "bulk.preflight"
+                    | "bulk.preview"
+                    | "bulk.dispatch"
+                    | "hook.attempt"
+                    | "form.start"
             ),
         allow_scene: matches!(
             event_name,

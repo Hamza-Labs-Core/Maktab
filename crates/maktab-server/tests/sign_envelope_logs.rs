@@ -61,6 +61,8 @@ fn transition_codes_survive_redaction_without_recipient_or_invite() {
         envelope
             .apply(sender, Action::Send, || 1, &OsRandom, &NoCustody)
             .unwrap();
+        tracing::info!(name:"hook.attempt",class=2_u64,attempt=1_u64,url="CANARY-PRIVATE",secret="CANARY-PRIVATE");
+        tracing::info!(name:"bulk.preview",cell="CANARY-PRIVATE",path="CANARY-PRIVATE");
         tracing::info!(name:"guest.confirm",locale="ar",version=4_u64,answer="CANARY-PRIVATE",url="CANARY-PRIVATE");
         tracing::info!(name:"env.transition",prior="CANARY-PRIVATE",next="CANARY-PRIVATE",token="CANARY-PRIVATE");
     });
@@ -70,6 +72,7 @@ fn transition_codes_survive_redaction_without_recipient_or_invite() {
     }
     assert!(logs.contains("env.transition") && logs.contains("draft") && logs.contains("sent"));
     assert!(logs.contains("guest.confirm"));
+    assert!(logs.contains("hook.attempt") && logs.contains("bulk.preview"));
     assert!(!logs.contains("CANARY-PRIVATE"));
     assert!(!logs.contains(&recipient.to_string()));
     let token = envelope.invitation(id(5)).unwrap();

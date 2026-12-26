@@ -34,6 +34,15 @@ pub fn base64url_decode(value: &str) -> Result<Vec<u8>, CryptoError> {
         .map_err(|_| CryptoError::Encoding)
 }
 
+/// Sign webhook v1 framing uses raw bytes without KDF length prefixes.
+pub fn webhook_mac(key: &SecretBytes, timestamp: u64, body: &[u8]) -> [u8; 32] {
+    let mut mac = hmac_with(key.expose());
+    mac.update(timestamp.to_string().as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    mac.finalize().into_bytes().into()
+}
+
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
