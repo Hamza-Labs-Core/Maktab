@@ -8,14 +8,15 @@ publish.workspace = true
 workspace = true
 
 [features]
-pdf-export = ["dep:wathaeq-core", "dep:rustybuzz", "dep:unicode-bidi", "dep:subsetter"]
+pdf-export = ["dep:wathaeq-core", "dep:harfrust", "dep:read-fonts", "dep:unicode-bidi", "dep:subsetter"]
 default = ["loro-engine", "yrs-engine"]
 loro-engine = ["dep:loro"]
 yrs-engine = ["dep:yrs"]
 
 [dependencies]
 wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "ecc19eb9c680657f1ed362425d8a4d311d107cf6", default-features = false, optional = true }
-rustybuzz = { version = "=0.20.1", optional = true }
+harfrust = { version = "=0.12.0", optional = true }
+read-fonts = { version = "=0.41.0", optional = true }
 unicode-bidi = { version = "=0.3.18", optional = true }
 subsetter = { version = "=0.2.6", default-features = false, optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

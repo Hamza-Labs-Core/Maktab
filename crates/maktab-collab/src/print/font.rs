@@ -1,12 +1,14 @@
 //! Pinned OFL Noto Naskh Arabic (Nosos f343ecd), supplied on demand.
 use super::*;
-use rustybuzz::{Direction, Face, UnicodeBuffer};
+use harfrust::{Direction, FontRef, GlyphId, ShapeOptions, ShaperData, UnicodeBuffer};
+use read_fonts::TableProvider;
 use std::collections::BTreeMap;
 use subsetter::GlyphRemapper;
 use unicode_bidi::BidiInfo;
 
 pub struct Font<'a> {
-    face: Face<'a>,
+    face: FontRef<'a>,
+    shaping: ShaperData,
     data: &'a [u8],
     glyphs: GlyphRemapper,
     unicode: BTreeMap<u16, String>,
@@ -28,9 +30,11 @@ impl<'a> Font<'a> {
         {
             return Err(Error::Unsupported);
         }
+        let face = FontRef::new(data).map_err(|_| Error::Unsupported)?;
         Ok(Self {
             data,
-            face: Face::from_slice(data, 0).ok_or(Error::Unsupported)?,
+            shaping: ShaperData::new(&face),
+            face,
             glyphs: GlyphRemapper::new(),
             unicode: BTreeMap::new(),
         })
@@ -53,7 +57,8 @@ impl<'a> Font<'a> {
         }
         let para = &bidi.paragraphs[0];
         let (levels, runs) = bidi.visual_runs(para, para.range.clone());
-        let scale = line.size as f32 / self.face.units_per_em() as f32;
+        let shaper = self.shaping.shaper(&self.face).build();
+        let scale = line.size as f32 / shaper.units_per_em() as f32;
         let mut pen = 0.;
         let mut placed = Vec::new();
         for run in runs {
@@ -66,7 +71,7 @@ impl<'a> Font<'a> {
                 Direction::LeftToRight
             });
             buffer.guess_segment_properties();
-            let shaped = rustybuzz::shape(&self.face, &[], buffer);
+            let shaped = shaper.shape(buffer, ShapeOptions::new());
             let mut ends: std::collections::BTreeSet<_> = shaped
                 .glyph_infos()
                 .iter()
@@ -143,15 +148,14 @@ impl<'a> Font<'a> {
                 ("FontFile2", V::obj_ref(file)),
             ]))
             .map_err(invalid)?;
+        let metrics = self.face.hmtx().map_err(|_| Error::Unsupported)?;
+        let units = self.shaping.shaper(&self.face).build().units_per_em();
         let mut widths = Vec::new();
         for gid in self.glyphs.remapped_gids() {
-            let width = self
-                .face
-                .glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(gid))
+            let width = metrics
+                .advance(GlyphId::new(u32::from(gid)))
                 .ok_or(Error::Unsupported)?;
-            widths.push(V::Int(
-                i64::from(width) * 1000 / i64::from(self.face.units_per_em()),
-            ));
+            widths.push(V::Int(i64::from(width) * 1000 / i64::from(units)));
         }
         let cid = b
             .try_add_object(dict(&[
