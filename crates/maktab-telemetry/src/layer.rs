@@ -46,6 +46,7 @@ struct SafeFields<const SERVER: bool> {
     /// Set only while recording exact S01-06 Rosoom/Shara2e7 events (`scene.open`,
     /// `scene.commit`, `scene.partial`, `present.state`, `scene.export`).
     allow_scene: bool,
+    allow_provider: bool,
     allow_envelope: bool,
 }
 
@@ -230,6 +231,27 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_pdf && pdf_code(field.name(), value))
             || (self.allow_sheet && sheet_code(field.name(), value))
             || (self.allow_search_templates && search_template_code(field.name(), value))
+            || (self.allow_provider
+                && matches!(
+                    (field.name(), value),
+                    (
+                        "stage",
+                        "route.resolve"
+                            | "eid.finish"
+                            | "custody.authorize"
+                            | "custody.reconcile"
+                            | "custody.verify"
+                    ) | (
+                        "adapter",
+                        "globalsign"
+                            | "esigner"
+                            | "saudi_seal"
+                            | "dga"
+                            | "ibram"
+                            | "uae_pass"
+                            | "qtsp"
+                    ) | ("class", "individual" | "organization")
+                ))
             || (self.allow_envelope
                 && matches!(field.name(), "prior" | "next")
                 && matches!(
@@ -733,6 +755,7 @@ pub(crate) fn event_line<const SERVER: bool>(
                 event_name,
                 "index.publish" | "search.authorize" | "search.rank" | "template.clone"
             ),
+        allow_provider: SERVER && event_name == "sign.provider",
         allow_envelope: SERVER
             && matches!(
                 event_name,
