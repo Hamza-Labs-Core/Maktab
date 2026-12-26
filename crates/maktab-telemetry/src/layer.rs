@@ -188,7 +188,8 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_export
                 && matches!(
                     (field.name(), value),
-                    ("destination", "drive" | "wathaeq" | "sign") | ("engine_revision", "ecc19eb")
+                    ("destination", "drive" | "wathaeq" | "sign")
+                        | ("engine_revision", maktab_protocol::export::print::RENDERER)
                 ))
             || (self.allow_pdf && pdf_code(field.name(), value))
             || (self.allow_sheet && sheet_code(field.name(), value))

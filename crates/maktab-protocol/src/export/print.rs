@@ -9,7 +9,7 @@ pub struct RgbImage {
     pub alpha: Option<Vec<u8>>,
 }
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
-pub const RENDERER: &str = "ecc19eb";
+pub const RENDERER: &str = "e8ff6d9";
 pub const FONT_PACK: &str = "f343ecd";
 
 pub struct Line {
