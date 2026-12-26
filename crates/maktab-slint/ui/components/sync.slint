@@ -1,0 +1,30 @@
+import { Action, Caption } from "base.slint";
+import { CloudTokens as T } from "../tokens.slint";
+
+export enum Phase { dirty, saved, syncing, synced, offline, locked, recovery }
+export component SyncPill inherits VerticalLayout {
+    in property <Phase> phase;
+    in property <int> pending;
+    in property <string> error-kind;
+    callback retry();
+    callback inspect();
+    out property <string> status: phase == Phase.saved ? (T.arabic ? "محفوظ على هذا الجهاز" : "Saved on this device")
+        : phase == Phase.syncing ? (T.arabic ? "جارٍ التزامن" : "Syncing")
+        : phase == Phase.synced ? (T.arabic ? "تمّت المزامنة" : "Synced")
+        : phase == Phase.offline ? (T.arabic ? "غير متصل" : "Offline")
+        : phase == Phase.locked ? (T.arabic ? "مقفل" : "Locked")
+        : phase == Phase.recovery ? (T.arabic ? "يلزم الاسترداد" : "Recovery needed")
+        : (T.arabic ? "تغييرات غير محفوظة" : "Unsaved changes");
+    Caption {
+        text: (root.phase == Phase.synced ? "✓ " : root.phase == Phase.syncing ? "↻ " : root.phase == Phase.saved ? "▣ " : root.phase == Phase.offline ? "○ " : root.phase == Phase.locked ? "▤ " : root.phase == Phase.recovery ? "! " : "✎ ") + root.status;
+        accessible-label: root.status;
+        accessible-live-region: polite;
+        color: root.phase == Phase.synced ? T.success : root.phase == Phase.offline ? T.offline : root.phase == Phase.recovery ? T.danger : T.foreground;
+    }
+    forward-focus: details;
+    details := Action { label: (T.arabic ? "قيد الانتظار " : "Pending ") + root.pending; activate => { root.inspect(); } }
+    if root.error-kind != "" || root.phase == Phase.recovery: Action {
+        label: T.arabic ? "إعادة المحاولة" : "Retry";
+        activate => { root.retry(); }
+    }
+}

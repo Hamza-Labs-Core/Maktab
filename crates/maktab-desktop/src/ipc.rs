@@ -75,13 +75,14 @@ struct Request<'a> {
     kind: &'a str,
     reference: Option<&'a str>,
 }
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Deserialize)]
 pub enum Outcome {
     Accepted,
     Rejected,
     Busy,
 }
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Reply {
     v: u8,
     request_id: Uuid,
@@ -153,5 +154,43 @@ impl Router {
         }
         self.seen.insert(request_id, req.expires);
         Ok((request_id, action))
+    }
+}
+
+/// Single-use correlation for an authenticated, scope-bound v1 channel.
+/// Neither the scope handle nor the transport result enters the UI model.
+pub struct PendingStatus {
+    request_id: Uuid,
+    scope_handle: Uuid,
+    expires: u64,
+}
+impl PendingStatus {
+    pub fn new(request_id: Uuid, scope_handle: Uuid, expires: u64) -> Result<Self, Rejected> {
+        if request_id.is_nil() || scope_handle.is_nil() {
+            return Err(Rejected);
+        }
+        Ok(Self {
+            request_id,
+            scope_handle,
+            expires,
+        })
+    }
+    pub fn complete(self, scope_handle: Uuid, now: u64, frame: &[u8]) -> Result<u32, Rejected> {
+        let (prefix, body) = frame.split_first_chunk::<4>().ok_or(Rejected)?;
+        if self.scope_handle != scope_handle
+            || now >= self.expires
+            || body.len() > 65536
+            || u32::from_be_bytes(*prefix) as usize != body.len()
+        {
+            return Err(Rejected);
+        }
+        let reply: Reply = serde_json::from_slice(body).map_err(|_| Rejected)?;
+        if reply.v != 1
+            || reply.request_id != self.request_id
+            || !matches!(reply.result, Outcome::Accepted)
+        {
+            return Err(Rejected);
+        }
+        reply.pending_count.ok_or(Rejected)
     }
 }

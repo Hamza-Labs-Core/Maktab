@@ -1,0 +1,30 @@
+import { ScrollView } from "std-widgets.slint";
+import { CloudTokens, Phase, AccountSwitcher, SyncPill, CollaboratorStack,
+    PresenceOverlay, ShareDialog, CommentsDrawer, HistoryPanel, RequestSignaturesButton
+} from "@maktab/maktab.slint";
+
+export component ConnectedChrome inherits Rectangle {
+    in property <Phase> phase;
+    in property <string> long-name;
+    callback inspect();
+    forward-focus: pill;
+    PresenceOverlay { }
+    Rectangle {
+        width: 440px;
+        x: CloudTokens.rtl ? parent.width - self.width : 0px;
+        background: CloudTokens.surface;
+        ScrollView {
+            VerticalLayout {
+                padding: CloudTokens.inset;
+                spacing: CloudTokens.gap;
+                pill := SyncPill { phase: root.phase; pending: 2; inspect => { root.inspect(); } }
+                AccountSwitcher { accounts: [{uid: "1", name: root.long-name}]; }
+                CollaboratorStack { overflow: 2; }
+                ShareDialog { authorized: true; }
+                CommentsDrawer { }
+                HistoryPanel { }
+                RequestSignaturesButton { }
+            }
+        }
+    }
+}

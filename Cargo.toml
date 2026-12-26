@@ -6,6 +6,7 @@ members = [
     "crates/maktab-protocol",
     "crates/maktab-pdf",
     "crates/maktab-sdk",
+    "crates/maktab-slint",
     "crates/maktab-server",
     "crates/maktab-sign-pki",
     "crates/maktab-sign-service",
