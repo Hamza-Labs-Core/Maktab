@@ -53,11 +53,9 @@ impl HistoryAdapter for Room {
         _: ActorId,
         _: &DriveItemRow,
         source: Option<&VersionRow>,
-        expected: &[u8],
+        _: &[u8],
     ) -> Result<Staged, DriveError> {
-        if expected != [1] {
-            return Err(DriveErrorCode::Conflict.into());
-        }
+        // No live edits. Let History::append check the persisted head frontier.
         let mut published = source.unwrap().clone();
         published.frontier = vec![2];
         Ok(Staged {
@@ -145,9 +143,20 @@ fn restore_is_append_only_and_pages_reauthorize() {
         )
         .unwrap()
         .get(0);
-    let post = request(Method::Post, &format!("versions/{}/restore", a.0))
-        .with_header("if-match", format!("\"{revision}\""));
-    let body = br#"{"expected_epoch":1,"expected_frontier":[1]}"#;
+    // Uploads cannot attest to a collaboration position. Preview the committed
+    // head rather than trusting the frontier submitted by the upload fixture.
+    let preview = request(Method::Get, &format!("versions/{}", c.0));
+    let current: serde_json::Value = serde_json::from_slice(&send(&preview, b"").unwrap()).unwrap();
+    assert_eq!(current["frontier"], serde_json::json!([]));
+    let restore = || {
+        request(Method::Post, &format!("versions/{}/restore", a.0))
+            .with_header("if-match", format!("\"{revision}\""))
+    };
+    let stale = br#"{"expected_epoch":1,"expected_frontier":[1]}"#;
+    assert_eq!(send(&restore(), stale), Err(409));
+
+    let post = restore();
+    let body = br#"{"expected_epoch":1,"expected_frontier":[]}"#;
     room.0.set(-1);
     assert_eq!(send(&post, body), Err(403));
     room.0.set(1);
