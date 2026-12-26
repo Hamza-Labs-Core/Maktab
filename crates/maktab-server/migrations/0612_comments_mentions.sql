@@ -1,3 +1,5 @@
+-- 0612_comments_mentions.sql - S06-04 anchored comments, replies, mutes, and mention digest outbox.
+
 BEGIN;
 
 CREATE TABLE comment_threads (
@@ -69,3 +71,4 @@ GRANT SELECT, INSERT, DELETE ON document_mutes TO maktab_drive_app;
 GRANT SELECT, DELETE ON comment_threads, comments, mentions, document_mutes, digest_members TO maktab_drive_purge;
 CREATE INDEX thread_replies ON comments (tenant_id,workspace_id,item_id,thread_id,created_at,comment_id);
 COMMIT;
+
