@@ -44,7 +44,7 @@ fn accessible_names_and_actions() {
                     .next()
                     .is_some());
                 }
-                for (en, ar) in [
+                let mut missing = vec![
                     ("Sign in", "تسجيل الدخول"),
                     ("Share", "مشاركة"),
                     ("No comments", "لا تعليقات"),
@@ -52,17 +52,30 @@ fn accessible_names_and_actions() {
                     ("Request electronic acceptance", "طلب قبول إلكتروني"),
                     ("More 2", "المزيد 2"),
                     (mixed.as_str(), mixed.as_str()),
-                ] {
-                    assert!(
+                ];
+                // Slint's testing backend visits only items intersecting the clip.
+                // Search every visible section, including the final partial page.
+                for page in 0.. {
+                    let more = window.invoke_show_page(page);
+                    slint::platform::update_timers_and_animations();
+                    missing.retain(|&(en, ar)| {
                         ElementHandle::find_by_accessible_label(
                             &window,
-                            if arabic { ar } else { en }
+                            if arabic { ar } else { en },
                         )
                         .next()
-                        .is_some(),
-                        "{en}"
-                    );
+                        .is_none()
+                    });
+                    if !more || missing.is_empty() {
+                        break;
+                    }
                 }
+                assert!(
+                    missing.is_empty(),
+                    "missing labels at scale {scale}, arabic={arabic}: {missing:?}"
+                );
+                window.invoke_show_page(0);
+                slint::platform::update_timers_and_animations();
                 let before = window.get_inspections();
                 let mut found = false;
                 for action in ElementHandle::find_by_accessible_label(

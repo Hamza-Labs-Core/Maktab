@@ -15,6 +15,7 @@ export component Host inherits Window {
     width: 900px;
     height: 720px;
     DiagramEditor { }
+    public function show-page(page: int) -> bool { return chrome.show-page(page); }
     public function focus-status() { chrome.focus(); }
     chrome := ConnectedChrome {
         phase: root.phase;

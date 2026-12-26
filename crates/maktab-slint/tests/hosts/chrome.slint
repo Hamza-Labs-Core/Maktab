@@ -7,13 +7,20 @@ export component ConnectedChrome inherits Rectangle {
     in property <Phase> phase;
     in property <string> long-name;
     callback inspect();
+    // Page through the real scroll range with overlap for controls at the edge.
+    public function show-page(page: int) -> bool {
+        let limit = max(0px, panel.content-height - panel.visible-height);
+        let offset = page * max(1px, panel.visible-height / 2);
+        panel.content-y = -min(offset, limit);
+        return offset < limit;
+    }
     forward-focus: pill;
     PresenceOverlay { }
     Rectangle {
         width: 440px;
         x: CloudTokens.rtl ? parent.width - self.width : 0px;
         background: CloudTokens.surface;
-        ScrollView {
+        panel := ScrollView {
             VerticalLayout {
                 padding: CloudTokens.inset;
                 spacing: CloudTokens.gap;
