@@ -171,10 +171,19 @@ mod wired {
         }
     }
 
+    /// Minimum pointer travel in CSS pixels before a mouse press becomes a drag selection.
+    /// Prevents 1–3 px hand jitter on fast clicks from creating phantom selections that the
+    /// next keystroke overwrites.
+    const DRAG_THRESHOLD_PX: i32 = 4;
+
     /// The button is down on the page.
     #[derive(Clone, Copy, Debug, Default)]
     struct Drag {
         unit: Option<Unit>,
+        /// Where the pointer went down in the window.
+        origin: (i32, i32),
+        /// Whether the pointer has moved past [`DRAG_THRESHOLD_PX`] since going down.
+        dragging: bool,
         /// Where the pointer is in the window.
         at: (i32, i32),
         timer: bool,
@@ -1055,18 +1064,26 @@ mod wired {
             // the screen: each brings the caret. A trackpad tells of a hair of a scroll all the
             // time, and the page can also go to its caret by itself: neither counts.
             let before = ev.detail() - 1;
+            let at = (ev.client_x(), ev.client_y());
             let fit = self.fit();
             let page = [
                 f64::from(self.host.get_value().scroll()),
                 fit.left,
                 fit.zoom,
             ];
-            let was = self.drag.get_value().page;
+            let prev = self.drag.get_value();
+            let was = prev.page;
             let by = (page[0] - was[0]).abs().max((page[1] - was[1]).abs()) * fit.zoom;
             let moved = by > 4.0 || (page[2] - was[2]).abs() > 0.02;
-            let anew = before < 1 || moved && !self.follow.get_value();
+            let far = (at.0 - prev.origin.0)
+                .abs()
+                .max((at.1 - prev.origin.1).abs())
+                > DRAG_THRESHOLD_PX;
+            let anew = before < 1 || far || (moved && !self.follow.get_value());
             self.drag.update_value(|drag| {
                 drag.page = page;
+                drag.origin = at;
+                drag.dragging = false;
                 if anew {
                     drag.apart = before.max(0);
                 }
@@ -1078,7 +1095,6 @@ mod wired {
                 1 => Unit::Word,
                 _ => Unit::Paragraph,
             };
-            let at = (ev.client_x(), ev.client_y());
             self.drag.update_value(|drag| {
                 drag.unit = Some(unit);
                 drag.at = at;
@@ -1397,7 +1413,18 @@ mod wired {
                 // It went up where nobody told.
                 return self.on_drop();
             }
-            self.drag.update_value(|drag| drag.at = at);
+            if !drag.dragging {
+                let travel = (at.0 - drag.origin.0)
+                    .abs()
+                    .max((at.1 - drag.origin.1).abs());
+                if travel < DRAG_THRESHOLD_PX {
+                    return;
+                }
+            }
+            self.drag.update_value(|drag| {
+                drag.dragging = true;
+                drag.at = at;
+            });
             self.pull();
         }
 
@@ -1440,7 +1467,10 @@ mod wired {
 
         fn on_drop(&self) {
             if self.drag.get_value().unit.is_some() {
-                self.drag.update_value(|drag| drag.unit = None);
+                self.drag.update_value(|drag| {
+                    drag.unit = None;
+                    drag.dragging = false;
+                });
                 self.keep_copy();
             }
         }
