@@ -120,7 +120,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
     assert!(ids[regions + 1..].iter().all(|id| {
         [
             "0605_", "0606_", "0607_", "0608_", "0609_", "0610_", "0611_", "0612_", "0613_",
-            "0614_", "0803_", "0804_", "0807_",
+            "0614_", "0803_", "0804_", "0805_", "0807_",
         ]
         .iter()
         .any(|prefix| id.starts_with(prefix))
@@ -152,6 +152,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0613_pdf_exports",
             "0613_history",
             "0614_history_audit",
+            "0805_provider",
             "0807_integrations",
         ]
     );

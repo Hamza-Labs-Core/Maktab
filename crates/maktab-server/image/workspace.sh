@@ -14,7 +14,7 @@
 #   cp "$dir/Cargo.lock" crates/maktab-server/image/Cargo.lock
 set -euo pipefail
 
-crates=(collab crypto protocol server sign-service telemetry)
+crates=(collab crypto protocol server sign-pki sign-service telemetry)
 
 to="$1"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

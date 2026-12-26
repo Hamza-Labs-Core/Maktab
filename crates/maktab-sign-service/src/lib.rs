@@ -152,6 +152,43 @@ impl Envelope {
     pub fn version(&self) -> u64 {
         self.events.len() as u64 + 1
     }
+    /// Recheck the authenticated recipient and live lease under the envelope lock.
+    pub fn signing_consent(&self, c: Context, lease: Lease, now: u64) -> Result<Consent, Error> {
+        self.signing_authorization(c, lease, now)
+            .map(|(consent, _)| consent)
+    }
+    /// Bind external custody to the currently satisfied integration gates.
+    pub fn signing_authorization(
+        &self,
+        c: Context,
+        lease: Lease,
+        now: u64,
+    ) -> Result<(Consent, Option<Hash>), Error> {
+        let i = self.index(lease.slot)?;
+        let slot = self.draft.slots[i];
+        let progress = &self.progress[i];
+        if c.scope != self.scope()
+            || c.actor != slot.identity
+            || c.assurance < slot.assurance
+            || progress.session != Some(c.session)
+            || progress.done
+            || (slot.role == Role::InPerson && c.sender)
+        {
+            return Err(Error::Forbidden);
+        }
+        if self.lease != Some(lease)
+            || lease.until <= now
+            || lease.base != self.head
+            || progress.generation != lease.generation
+            || !matches!(self.state, State::Sent | State::Delivered)
+        {
+            return Err(Error::Stale);
+        }
+        Ok((
+            progress.consent.ok_or(Error::Transition)?,
+            self.gates(i, now)?,
+        ))
+    }
     pub fn head(&self) -> Hash {
         self.head
     }

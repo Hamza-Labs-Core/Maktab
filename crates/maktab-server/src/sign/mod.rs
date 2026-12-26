@@ -5,6 +5,7 @@
 pub mod archive;
 pub mod guest;
 pub mod integrations;
+pub mod providers;
 pub use maktab_sign_service as envelopes;
 
 pub use archive::{
