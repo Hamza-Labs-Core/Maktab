@@ -164,8 +164,12 @@ pub fn canvases(areas: &[RedrawnArea], most: u32) -> Vec<(Area, Vec<RedrawnArea>
 }
 
 /// The pixels of `areas` of the picture `view` in a frame of `size`, premultiplied. They are the
-/// ones that `render_tile` gives for the same place. No canvas for them has more than `most`
-/// pixels. `None` when one cannot be drawn, or `go_on` says no before the next one.
+/// ones that `render_tile` gives for the same place. Only where a color is smoothed between
+/// others, in a picture of pixels, a gradient or a hatch, a few can be one level of 255 aside:
+/// the engine counts from the corner of the canvas there, however large that is.
+///
+/// No canvas has more than `most` pixels. `None` when one cannot be drawn, or `go_on` says no
+/// before the next one.
 pub fn draw(
     page: &Page,
     view: Viewport,

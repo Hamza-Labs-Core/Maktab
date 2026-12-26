@@ -3105,13 +3105,15 @@ fn the_parts_of_a_sharp_picture_are_of_the_page_as_it_is() {
     assert!(part(&mut h) == first);
 }
 
-/// The same with a picture of pixels, one of lines, a dashed shape, and connectors between them:
-/// a straight dashed one, one with round corners and a curved one. Over them is a shape that is
-/// half clear. draw.io's shadows are not drawn by the engine; one is asked for, for the day it
-/// does.
+/// The same with a picture of pixels, one of lines, one that is not shown, a dashed shape, and
+/// connectors between them: a straight dashed one, one with round corners and a curved one. Over
+/// them is a shape that is half clear. draw.io's shadows are not drawn by the engine; one is asked
+/// for, for the day it does.
 fn varied_diagram() -> String {
     const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAA5klEQVR42hXOQREAMQgEwRMREYhABCIQgQhEIAIRiIgXbvLqqv3Mft8ncb4JQUVDx/hk85stbBy8+H1n4hwJQUVDP7JxZhMLGwcvEqAgFFDRRNZllmETCxsHr7yCUlAKqCprOusYmFjYOHj1FYyCUTBZtVlDR1KbWNg4eO0VnILLis8qGjoGJhY2Dl5/hZA9McupVTR0DEwsbOTD3niFnD1JARUNHQMTCxsHb75CUSgKqGjoGJhY2Dh46xWaQlNARUPHwMTCxsHbrzAUhgIqGjoGJhY2Dt55hUvhUkBFQ8fAxMLGwYs/xGdDrSgAZ08AAAAASUVORK5CYII=";
-    const LINES: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOS41IiBmaWxsPSIjZmZmM2JmIiBzdHJva2U9IiNlODU5MGMiIHN0cm9rZS13aWR0aD0iMS4zIiBzdHJva2UtZGFzaGFycmF5PSIzIDIiLz48cGF0aCBkPSJNNSAxN0M5IDMgMTUgMjEgMTkgNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTg2NGFiIi8+PC9zdmc+";
+    /// With a dashed line, which the engine refuses: it draws its hatched frame for a picture.
+    const REFUSED: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOS41IiBmaWxsPSIjZmZmM2JmIiBzdHJva2U9IiNlODU5MGMiIHN0cm9rZS13aWR0aD0iMS4zIiBzdHJva2UtZGFzaGFycmF5PSIzIDIiLz48cGF0aCBkPSJNNSAxN0M5IDMgMTUgMjEgMTkgNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTg2NGFiIi8+PC9zdmc+";
+    const LINES: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOS41IiBmaWxsPSIjZmZmM2JmIiBzdHJva2U9IiNlODU5MGMiIHN0cm9rZS13aWR0aD0iMS4zIi8+PHBhdGggZD0iTTUgMTdDOSAzIDE1IDIxIDE5IDciIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzE4NjRhYiIvPjwvc3ZnPg==";
     let shape = |id: &str, style: &str, x: i32, y: i32| {
         format!(
             r#"<mxCell id="{id}" value="" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="{y}" width="44" height="36" as="geometry"/></mxCell>"#
@@ -3131,7 +3133,7 @@ fn varied_diagram() -> String {
         ),
         shape(
             "v",
-            &format!("shape=image;image=data:image/svg+xml,{LINES};"),
+            &format!("shape=image;image=data:image/svg+xml,{REFUSED};"),
             235,
             90,
         ),
@@ -3164,6 +3166,12 @@ fn varied_diagram() -> String {
             "rounded=1;opacity=45;strokeWidth=3;fillColor=#ffd43b;strokeColor=#1864ab;",
             128,
             24,
+        ),
+        shape(
+            "s",
+            &format!("shape=image;image=data:image/svg+xml,{LINES};"),
+            60,
+            88,
         ),
     ]
     .concat();
@@ -3279,14 +3287,17 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
 ///
 /// Only in a picture made of pixels a few may be one level of 255 aside. The engine works out
 /// their colors from where they are on the canvas, which is another one for each area, with
-/// numbers of 24 bits. Gradients and hatches are rounded in the same way; there are none here.
+/// numbers of 24 bits. Gradients are rounded in the same way; there are none here. So is a hatch
+/// where its squares do not fall on whole pixels, which is so in the next test only.
 /// Its own test, `every_paint_goes_on_in_the_next_picture`, allows as much for all of them.
 #[test]
 fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
     changes_are_drawn_as_anew(1500, 1000, 5 * Viewport::UNIT_SCALE);
 }
 
-/// The same zoomed to 125 %: an edge at a whole unit can be between two pixels.
+/// The same zoomed to 125 %: an edge at a whole unit can be between two pixels. The hatch in place
+/// of the picture that is not shown is smoothed then, so a few of its pixels may be one level
+/// aside too. That is all: solid colors, edges, words and lines are the same here as well.
 #[test]
 fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew_between_whole_scales() {
     changes_are_drawn_as_anew(1800, 1200, 25 * Viewport::UNIT_SCALE / 4);
@@ -3307,7 +3318,8 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
     let mut h = open_to_edit(&varied_diagram());
     let mut other = open_to_edit(&varied_diagram());
     let ids: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
-    assert_eq!(ids.len(), 7);
+    // The last one stays where it is, and others are drawn over and beside it.
+    assert_eq!(ids.len(), 8);
     let mut screen = anew(&mut h, 1);
     assert!(anew(&mut other, 1) == screen);
     let (mut base, mut number, mut id) = (1, 1, 0);
@@ -3359,8 +3371,15 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
         number += 1;
         let expected = anew(&mut other, number);
         let summary = other.inspect();
-        let image = summary.pages[0].nodes.iter().find(|n| n.id == ids[3]);
-        let (place, angle) = image.map(|n| (n.bounds, n.angle.degrees())).unwrap();
+        let place_of = |id: u64| {
+            let node = summary.pages[0].nodes.iter().find(|n| n.id == id);
+            node.map(|n| (n.bounds, n.angle.degrees())).unwrap()
+        };
+        // The picture of pixels, and the hatch if it is smoothed.
+        let mut smooth = vec![place_of(ids[3])];
+        if !scale.is_multiple_of(Viewport::UNIT_SCALE) {
+            smooth.push(place_of(ids[4]));
+        }
         if is_trial {
             assert!(apply(&mut other, SceneOp::Undo));
         } else if is_undo {
@@ -3414,7 +3433,7 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
         }
         base = number;
         drawn_into += 1;
-        let in_image = |x: u32, y: u32| {
+        let is_in = |(place, angle): (SceneRect, f32), x: u32, y: u32| {
             let unit = |at: u32, from: i32| (at as f32 + 0.5 + from as f32) / to_unit;
             let (w, h) = (place.w() / 2.0, place.h() / 2.0);
             let x = unit(x, view.x) - place.x() - w;
@@ -3423,7 +3442,7 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
             // Turned back, and with the pixels its edges go through.
             (x * cos + y * sin).abs() < w + 0.3 && (y * cos - x * sin).abs() < h + 0.3
         };
-        let (mut rounded, mut others) = (0, Vec::new());
+        let (mut rounded, mut others) = (vec![0u32; smooth.len()], Vec::new());
         assert_eq!(screen.len(), expected.len());
         let row = view.w as usize * 4;
         let rows = screen.chunks_exact(row).zip(expected.chunks_exact(row));
@@ -3431,8 +3450,9 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
             let pixels = is.as_chunks::<4>().0.iter().zip(anew.as_chunks::<4>().0);
             for (x, (is, anew)) in (0u32..).zip(pixels).filter(|(_, (is, anew))| is != anew) {
                 let near = is.iter().zip(anew).all(|(a, b)| a.abs_diff(*b) <= 1);
-                if near && in_image(x, y) {
-                    rounded += 1;
+                let place = smooth.iter().position(|place| is_in(*place, x, y));
+                if let Some(place) = place.filter(|_| near) {
+                    rounded[place] += 1;
                     continue;
                 }
                 let is_drawn = areas
@@ -3443,13 +3463,18 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
         }
         assert!(
             others.is_empty(),
-            "{step}: {op:?} in {areas:?}: {} pixels differ, and {rounded} by rounding in {place:?} \
-             at {angle}; left, top, the color on screen and anew, and if it is in an area: {:?}",
+            "{step}: {op:?} in {areas:?}: {} pixels differ, and {rounded:?} by rounding in \
+             {smooth:?}; left, top, the color on screen and anew, and if it is in an area: {:?}",
             others.len(),
             &others[..others.len().min(24)]
         );
-        let most = place.w() * place.h() * to_unit * to_unit / 1000.0;
-        assert!(rounded as f32 <= most, "{step}: {op:?}: {rounded} pixels");
+        for ((place, _), rounded) in smooth.iter().zip(rounded) {
+            let most = place.w() * place.h() * to_unit * to_unit / 1000.0;
+            assert!(
+                rounded as f32 <= most,
+                "{step}: {op:?}: {rounded} pixels in {place:?}"
+            );
+        }
     }
     assert!(drawn_into > 25 && left_out > 3, "{drawn_into} {left_out}");
     // In some of them several areas shared a canvas.
