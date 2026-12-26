@@ -17,6 +17,8 @@ pub mod blobs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod comments;
 pub mod gateway;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod history;
 pub mod http;
 pub mod indexer;
 pub mod invites;
