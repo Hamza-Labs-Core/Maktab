@@ -41,8 +41,8 @@ tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
 # Without `write-text`: the web only shows, orders and turns pages, so the engine needs no font
 # to write with. CI checks that it stays out.
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "f97f45b235cc7a7f78dccdd2f69bee2dc5ad0fe1", default-features = false, optional = true }
-wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "f97f45b235cc7a7f78dccdd2f69bee2dc5ad0fe1", default-features = false, optional = true }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "ecc19eb9c680657f1ed362425d8a4d311d107cf6", default-features = false, optional = true }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "ecc19eb9c680657f1ed362425d8a4d311d107cf6", default-features = false, optional = true }
 # A line stays between the engines, so that two of them can move at the same time.
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "9126729b0625a4109a06d089c8207949761dc161", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
