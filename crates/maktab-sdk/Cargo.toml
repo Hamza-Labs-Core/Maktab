@@ -14,7 +14,7 @@ cloud = ["dep:tokio", "dep:aes-gcm"]
 maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine"] }
 maktab-pdf = { path = "../maktab-pdf" }
 maktab-crypto.workspace = true
-maktab-protocol.workspace = true
+maktab-protocol = { workspace = true, features = ["sign-fields"] }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 sha2 = "0.10"

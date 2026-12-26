@@ -81,7 +81,16 @@ impl Envelope {
         let slot = index.map(|i| next.draft.slots[i]);
         let consent = index.and_then(|i| next.progress[i].consent);
         let manifest = if kind == Kind::Sent || kind == Kind::Reassigned {
-            Some(sha256(&audit::canonical(&(&next.draft, next.policy))))
+            Some(if next.studio.version == 0 {
+                sha256(&audit::canonical(&(&next.draft, next.policy)))
+            } else {
+                sha256(&audit::canonical(&(
+                    &next.draft,
+                    next.policy,
+                    next.studio.version,
+                    &next.studio.plan,
+                )))
+            })
         } else {
             consent.map(|consent| sha256(&audit::canonical(&(c.scope, slot, consent))))
         };
@@ -130,7 +139,13 @@ impl Envelope {
     ) -> Result<(Kind, Option<usize>), Error> {
         use Action::*;
         match (self.state, a) {
-            (State::Draft, Send) if self.owner(c) && now < self.draft.expires => {
+            (State::Draft, action @ (Send | SendPlan(_)))
+                if self.owner(c) && now < self.draft.expires =>
+            {
+                let version = if let SendPlan(n) = action { n } else { 0 };
+                if self.studio.version != version {
+                    return Err(Error::Stale);
+                }
                 self.state = State::Sent;
                 self.release(rng)?;
                 Ok((Kind::Sent, None))
@@ -247,10 +262,12 @@ impl Envelope {
             }
             self.progress[i].token = None;
             self.progress[i].session = Some(c.session);
+            self.progress[i].session_until = (now + 900).min(self.draft.expires);
+            tracing::info!(name:"guest.redeem",outcome="ok",assurance=u64::from(c.assurance));
             self.state = State::Delivered;
             return Ok((Kind::Opened, Some(i)));
         }
-        if p.session != Some(c.session) {
+        if p.session != Some(c.session) || now >= p.session_until {
             return Err(Error::Forbidden);
         }
         let kind = match a {
@@ -259,7 +276,8 @@ impl Envelope {
                 Kind::Declined
             }
             Consent(_, data) => {
-                if data.reviewed != self.head
+                if (self.studio.version != 0 && p.preview != Some(data))
+                    || data.reviewed != self.head
                     || data.version != self.draft.terms_version
                     || data.terms != self.draft.terms
                     || (matches!(s.role, Role::Witness | Role::Notary) && data.evidence.is_none())
@@ -269,6 +287,7 @@ impl Envelope {
                 if p.consent.is_some() {
                     return Err(Error::Transition);
                 }
+                tracing::info!(name:"guest.confirm",outcome="ok",version=u64::from(data.version),locale=if data.locale==Locale::Ar{"ar"}else{"en"});
                 self.progress[i].consent = Some(data);
                 Kind::Consented
             }
@@ -315,6 +334,7 @@ impl Envelope {
                 for other in &mut self.progress {
                     if !other.done {
                         other.consent = None;
+                        other.preview = None;
                     }
                 }
                 self.progress[i].consent = Some(consent);

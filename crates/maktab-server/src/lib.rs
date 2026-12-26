@@ -124,8 +124,8 @@ pub struct Migration {
 /// `0301_drive_blob_grants` -> `0802_sign_report` -> `0604_share_audit_regions` ->
 /// `0605_storage` -> `0606_quarantine_audit` -> `0607_restore_reconcile_fence` ->
 /// `0608_tile_cleanup` -> `0609_identity_restore` -> `0610_identity_restore_fence` ->
-/// `0611_search_templates` -> `0612_comments_mentions` -> `0613_pdf_exports` -> `0803_collab_log` ->
-/// `0804_sharing_limits` -> `0803_sign`.
+/// `0611_search_templates` -> `0612_comments_mentions` -> `0803_collab_log` ->
+/// `0804_sharing_limits` -> `0803_sign` -> `0804_fields` -> `0613_pdf_exports`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`. `0501_collab_genesis` keeps the slot after
 /// `0402_devices` it took when collab landed (it touches no Drive table); every migration
@@ -202,10 +202,6 @@ pub const MIGRATIONS: &[Migration] = &[
         id: "0612_comments_mentions",
         sql: include_str!("../migrations/0612_comments_mentions.sql"),
     },
-    Migration {
-        id: "0613_pdf_exports",
-        sql: include_str!("../migrations/0613_pdf_exports.sql"),
-    },
     // S05-02 collaboration rooms, WAL, receipts, checkpoints, outbox, and genesis source gate.
     Migration {
         id: "0803_collab_log",
@@ -218,5 +214,13 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0803_sign",
         sql: include_str!("../migrations/0803_sign.sql"),
+    },
+    Migration {
+        id: "0804_fields",
+        sql: include_str!("../migrations/0804_fields.sql"),
+    },
+    Migration {
+        id: "0613_pdf_exports",
+        sql: include_str!("../migrations/0613_pdf_exports.sql"),
     },
 ];
