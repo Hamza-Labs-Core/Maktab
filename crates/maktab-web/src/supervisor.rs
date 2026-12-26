@@ -1802,10 +1802,13 @@ impl WorkerSupervisor {
         out
     }
 
-    /// More of the document's text waits than the next edit has, so the page is drawn later.
+    /// More edits are already in flight or waiting behind this one, so skip the intermediate
+    /// full-page paint until the typing burst catches up (capped by `MAX_UNDRAWN_EDITS`).
     fn hurries(&self) -> bool {
-        self.engine == WebEngine::Nosos
-            && self.queued.len() >= 2
+        matches!(
+            self.engine,
+            WebEngine::Nosos | WebEngine::Rosoom | WebEngine::Shara2e7
+        ) && (self.in_flight.is_some() || !self.queued.is_empty())
             && self.undrawn < MAX_UNDRAWN_EDITS
     }
 

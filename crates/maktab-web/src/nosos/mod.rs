@@ -719,6 +719,9 @@ mod wired {
             ) else {
                 return;
             };
+            // Read layout metrics before writing any DOM styles so we never trigger
+            // a forced synchronous reflow on every keystroke.
+            let seen_height = self.seen_height();
             let scroll = self.host.get_value().scroll();
             let fit = self.fit();
             if let Some(overlay) = area.parent_element() {
@@ -733,7 +736,9 @@ mod wired {
                     "transform:{place};--zoom:{};--aside:{}px",
                     fit.zoom, -fit.left
                 );
-                set_style(&overlay, &style);
+                if overlay.get_attribute("style").as_deref() != Some(style.as_str()) {
+                    set_style(&overlay, &style);
+                }
             }
             let doc = self.doc.read_value();
             let at = doc.caret();
@@ -746,7 +751,7 @@ mod wired {
             }
             set_style(
                 &area,
-                &semantics::overlay_style(typed, scroll, Some(self.seen_height())),
+                &semantics::overlay_style(typed, scroll, Some(seen_height)),
             );
             let place = semantics::overlay_style(at, scroll, None);
             if caret.get_attribute("data-at").as_deref() != Some(&place) {

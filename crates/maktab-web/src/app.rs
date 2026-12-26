@@ -2792,8 +2792,8 @@ pub fn AppShell() -> impl IntoView {
     // Writing the whole file takes the engine's time from the typing, so it waits for a
     // pause, though not for long and not when someone wants to save.
     let export_soon = keep(move || {
-        const PAUSE: f64 = 500.0;
-        const LONGEST: f64 = 5_000.0;
+        const PAUSE: f64 = 1_500.0;
+        const LONGEST: f64 = 15_000.0;
         let now = js_sys::Date::now();
         let waiting = export_timer.write_value().take();
         let since = waiting.map_or(now, |(timer, since)| {
