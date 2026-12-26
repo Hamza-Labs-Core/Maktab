@@ -2,6 +2,7 @@
 members = [
     "crates/maktab-collab",
     "crates/maktab-crypto",
+    "crates/maktab-desktop",
     "crates/maktab-protocol",
     "crates/maktab-sdk",
     "crates/maktab-server",
