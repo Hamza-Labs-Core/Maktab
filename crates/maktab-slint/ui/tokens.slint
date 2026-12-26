@@ -22,7 +22,7 @@ export global CloudTokens {
     out property <color> danger: hc ? #ff8 : dark ? #fda4af : #a31239;
     out property <color> offline: hc ? #fff : dark ? #ddd6fe : #5b21b6;
     out property <color> success: hc ? #0f0 : dark ? #86efac : #166534;
-    pure function pattern(seed: int) -> string {
+    public pure function pattern(seed: int) -> string {
         return mod(seed, 3) == 0 ? "◆" : mod(seed, 3) == 1 ? "●" : "▲";
     }
 }

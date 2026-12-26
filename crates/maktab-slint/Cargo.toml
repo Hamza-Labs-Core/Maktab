@@ -6,8 +6,14 @@ publish.workspace = true
 links = "maktab_slint_v1"
 include = ["src/**", "ui/**", "i18n/**", "build.rs", "tests/**", "README.md"]
 
-[lints]
-workspace = true
+# Mirror workspace lints except for Slint's generated ItemTreeVTable_static!
+# which needs its own scoped allow(unsafe_code) in the fixture targets.
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
 
 [features]
 cloud = ["dep:slint", "dep:tracing"]

@@ -37,7 +37,8 @@ jobs:
           toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --exclude maktab-slint --all-targets -- -D warnings -F unsafe_code
+      - run: cargo clippy -p maktab-slint --all-targets -- -D warnings
       - run: cargo clippy -p maktab-sdk --features cloud --lib --test desktop -- -D warnings
       - run: cargo clippy -p maktab-slint --features fixtures --all-targets -- -D warnings
       - run: cargo clippy -p maktab-desktop --features cloud --all-targets -- -D warnings
