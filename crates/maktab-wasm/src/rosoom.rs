@@ -506,14 +506,15 @@ fn line_look(
     })
 }
 
-/// The diagram as it will be after `trial`. It is a copy without anything to undo, so
-/// nothing that is tried can stay in the document.
+/// The diagram as it will be after `trial`, which is on `page`. It is a copy without anything
+/// to undo or on other pages, so nothing that is tried can stay in the document.
 fn tried(
     session: &DiagramSession,
     trial: &SceneTrial,
+    page: usize,
     look: Option<&Look>,
 ) -> Result<DiagramSession, WebErrorCode> {
-    let mut copy = session.without_history();
+    let mut copy = session.trial_copy(page);
     // The very connector that is made when it reaches a shape, with a free end until then.
     let (from, to) = match trial {
         SceneTrial::Edit(op) => {
@@ -1162,6 +1163,7 @@ impl RosoomSession {
     fn as_tried<T>(
         &mut self,
         trial: Option<&SceneTrial>,
+        page: u32,
         act: impl FnOnce(&mut Self, bool) -> Result<T, WebErrorCode>,
     ) -> Result<T, WebErrorCode> {
         let line = match trial {
@@ -1180,7 +1182,12 @@ impl RosoomSession {
         let Some(RosoomDoc::Editable(session)) = &self.doc else {
             return Err(WebErrorCode::Permission);
         };
-        let copy = RosoomDoc::Editable(Box::new(tried(session, trial, self.look.as_ref())?));
+        let copy = RosoomDoc::Editable(Box::new(tried(
+            session,
+            trial,
+            page as usize,
+            self.look.as_ref(),
+        )?));
         let partial = self.last_partial;
         let document = self.doc.replace(copy);
         let done = act(self, true);
@@ -1221,7 +1228,7 @@ impl RosoomSession {
         let go_on = || {
             (self.clock)().saturating_sub(started) <= time && !self.cancel.load(Ordering::Relaxed)
         };
-        let drawn = rosoom_sharp::draw(page, ask.view, scale, &areas, size, go_on);
+        let drawn = rosoom_sharp::draw(page, ask.view, scale, &areas, size, most, go_on);
         Ok(drawn.map(|data| {
             let surface = Surface {
                 w: size.0,
@@ -1879,7 +1886,7 @@ impl EngineSession for RosoomSession {
         limits: &Limits,
         fonts: &FontStore,
     ) -> Result<Surface, WebErrorCode> {
-        self.as_tried(trial, |session, is_trial| {
+        self.as_tried(trial, page, |session, is_trial| {
             if !is_trial {
                 session.active_page = page as usize;
             }
@@ -1937,9 +1944,10 @@ impl EngineSession for RosoomSession {
             self.forget_pictures();
             return Ok(None);
         }
-        let (page, is_trial) = self.as_tried(ask.trial.as_deref(), |session, is_trial| {
-            Ok((session.lowered_page(ask.page as usize)?, is_trial))
-        })?;
+        let (page, is_trial) =
+            self.as_tried(ask.trial.as_deref(), ask.page, |session, is_trial| {
+                Ok((session.lowered_page(ask.page as usize)?, is_trial))
+            })?;
         let redrawn = self.redrawn(&page, ask, limits)?;
         if redrawn.is_some() {
             self.newer = Some(Picture {

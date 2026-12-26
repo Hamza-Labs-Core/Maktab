@@ -31,7 +31,7 @@ pub mod rosoom_line;
 #[cfg(feature = "rosoom")]
 mod rosoom_look;
 #[cfg(feature = "rosoom")]
-mod rosoom_sharp;
+pub mod rosoom_sharp;
 pub mod sfnt;
 #[cfg(feature = "shara2e7")]
 pub mod shara2e7;

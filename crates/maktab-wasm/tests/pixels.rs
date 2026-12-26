@@ -9,7 +9,9 @@ use maktab_protocol::web::frame::{
 use maktab_protocol::web::pack::PackId;
 use maktab_protocol::web::{WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::Payload;
-use maktab_wasm::pixels::{checked_len, composite_over, to_straight_rgba8, unpremultiply, Surface};
+use maktab_wasm::pixels::{
+    checked_len, composite_over, into_straight_rgba8, to_straight_rgba8, unpremultiply, Surface,
+};
 use support::{base_pack, Harness};
 
 const MAX_PX: u32 = 4 << 20;
@@ -97,6 +99,42 @@ fn opaque_translucent_and_alpha_zero_colours_convert_once() {
         to_straight_rgba8(&straight, MAX_PX).unwrap(),
         [64, 0, 128, 128, 0, 0, 0, 0, 10, 20, 30, 255]
     );
+}
+
+/// Every color channel with every alpha, and every geometry the other one is tested with.
+#[test]
+fn without_a_second_buffer_the_pixels_are_the_same() {
+    let all: Vec<u8> = (0..=255u8)
+        .flat_map(|alpha| (0..=255u8).flat_map(move |c| [c, c ^ 0x5A, 255 - c, alpha]))
+        .collect();
+    for premultiplied in [true, false] {
+        let mut of = vec![surface(256, 256, 1024, premultiplied, all.clone())];
+        for (w, h, stride, len) in [
+            (1, 2, 8, 12),
+            (2, 2, 8, 16),
+            (2, 2, 8, 20),
+            (2, 2, 7, 16),
+            (2, 2, 8, 15),
+            (2, 2, 12, 19),
+            (2, 2, 12, 20),
+            (0, 4, 16, 16),
+            (4, 0, 16, 16),
+            (65_536, 65_536, 16, 16),
+        ] {
+            of.push(surface(
+                w,
+                h,
+                stride,
+                premultiplied,
+                all[3 * 1024..][..len].to_vec(),
+            ));
+        }
+        for one in of {
+            let expected = to_straight_rgba8(&one, MAX_PX);
+            let what = (one.w, one.h, one.stride, one.data.len());
+            assert!(into_straight_rgba8(one, MAX_PX) == expected, "{what:?}");
+        }
+    }
 }
 
 #[test]

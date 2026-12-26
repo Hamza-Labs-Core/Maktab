@@ -20,6 +20,7 @@ use maktab_protocol::web::scene::{
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
 use maktab_wasm::rosoom::RosoomSession;
+use maktab_wasm::rosoom_sharp::canvases;
 use maktab_web::recovery::DocSource;
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{DragInput, TextDraft};
@@ -3104,12 +3105,15 @@ fn the_parts_of_a_sharp_picture_are_of_the_page_as_it_is() {
     assert!(part(&mut h) == first);
 }
 
-/// The same with a picture of pixels, one of lines, a dashed shape, and connectors between them:
-/// a straight dashed one, one with round corners and a curved one. draw.io's shadows are not
-/// drawn by the engine; one is asked for, for the day it does.
+/// The same with a picture of pixels, one of lines, one that is not shown, a dashed shape, and
+/// connectors between them: a straight dashed one, one with round corners and a curved one. Over
+/// them is a shape that is half clear. draw.io's shadows are not drawn by the engine; one is asked
+/// for, for the day it does.
 fn varied_diagram() -> String {
     const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAA5klEQVR42hXOQREAMQgEwRMREYhABCIQgQhEIAIRiIgXbvLqqv3Mft8ncb4JQUVDx/hk85stbBy8+H1n4hwJQUVDP7JxZhMLGwcvEqAgFFDRRNZllmETCxsHr7yCUlAKqCprOusYmFjYOHj1FYyCUTBZtVlDR1KbWNg4eO0VnILLis8qGjoGJhY2Dl5/hZA9McupVTR0DEwsbOTD3niFnD1JARUNHQMTCxsHb75CUSgKqGjoGJhY2Dh46xWaQlNARUPHwMTCxsHbrzAUhgIqGjoGJhY2Dt55hUvhUkBFQ8fAxMLGwYs/xGdDrSgAZ08AAAAASUVORK5CYII=";
-    const LINES: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOS41IiBmaWxsPSIjZmZmM2JmIiBzdHJva2U9IiNlODU5MGMiIHN0cm9rZS13aWR0aD0iMS4zIiBzdHJva2UtZGFzaGFycmF5PSIzIDIiLz48cGF0aCBkPSJNNSAxN0M5IDMgMTUgMjEgMTkgNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTg2NGFiIi8+PC9zdmc+";
+    /// With a dashed line, which the engine refuses: it draws its hatched frame for a picture.
+    const REFUSED: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOS41IiBmaWxsPSIjZmZmM2JmIiBzdHJva2U9IiNlODU5MGMiIHN0cm9rZS13aWR0aD0iMS4zIiBzdHJva2UtZGFzaGFycmF5PSIzIDIiLz48cGF0aCBkPSJNNSAxN0M5IDMgMTUgMjEgMTkgNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTg2NGFiIi8+PC9zdmc+";
+    const LINES: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOS41IiBmaWxsPSIjZmZmM2JmIiBzdHJva2U9IiNlODU5MGMiIHN0cm9rZS13aWR0aD0iMS4zIi8+PHBhdGggZD0iTTUgMTdDOSAzIDE1IDIxIDE5IDciIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzE4NjRhYiIvPjwvc3ZnPg==";
     let shape = |id: &str, style: &str, x: i32, y: i32| {
         format!(
             r#"<mxCell id="{id}" value="" style="{style}" vertex="1" parent="1"><mxGeometry x="{x}" y="{y}" width="44" height="36" as="geometry"/></mxCell>"#
@@ -3129,7 +3133,7 @@ fn varied_diagram() -> String {
         ),
         shape(
             "v",
-            &format!("shape=image;image=data:image/svg+xml,{LINES};"),
+            &format!("shape=image;image=data:image/svg+xml,{REFUSED};"),
             235,
             90,
         ),
@@ -3156,6 +3160,18 @@ fn varied_diagram() -> String {
             "curved=1;dashed=1;dashPattern=1 3;endArrow=diamond;",
             "d",
             "c",
+        ),
+        shape(
+            "t",
+            "rounded=1;opacity=45;strokeWidth=3;fillColor=#ffd43b;strokeColor=#1864ab;",
+            128,
+            24,
+        ),
+        shape(
+            "s",
+            &format!("shape=image;image=data:image/svg+xml,{LINES};"),
+            60,
+            88,
         ),
     ]
     .concat();
@@ -3191,8 +3207,8 @@ fn test_clock() -> u64 {
     })
 }
 
-/// A step of a drag may take 150 ms, and what an edit changed 500 ms. The last area may be begun
-/// just then. After that all of it is drawn again, and what changes next is drawn into that.
+/// A step of a drag may take 150 ms, and what an edit changed 500 ms. The last canvas may be
+/// begun just then. After that all of it is drawn again, and what changes next is drawn into that.
 #[test]
 fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
     const VIEW: Viewport = Viewport {
@@ -3203,7 +3219,7 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
         scale: 5 * Viewport::UNIT_SCALE,
         font_epoch: 1,
     };
-    /// How many areas it draws, or `None` for all of it.
+    /// On how many canvases it draws, or `None` for all of it.
     fn redraw(h: &mut RosoomHarness, base: u32, trial: Option<SceneOp>, step: u64) -> Option<u64> {
         let ask = Redraw {
             page: 0,
@@ -3220,7 +3236,7 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
         };
         let Redrawn { frame, areas } = redrawn?;
         h.release(frame.expect("something changed").lease);
-        Some(areas.len() as u64)
+        Some(canvases(&areas, h.dispatcher.limits().max_surface_px).len() as u64)
     }
     for (is_drag, limit) in [(true, 150), (false, 500)] {
         // A shape with a connector, which is changed or only dragged.
@@ -3242,13 +3258,13 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
             (h, None)
         };
         let (mut h, trial) = begin();
-        let areas = redraw(&mut h, 1, trial, 0).expect("it takes no time");
-        assert!(areas > 0);
+        let count = redraw(&mut h, 1, trial, 0).expect("it takes no time");
+        assert!(count > 0);
 
-        // It looks once at the start and once before each area.
+        // It looks once at the start and once before each canvas.
         let (mut h, trial) = begin();
-        let step = limit / areas;
-        assert_eq!(redraw(&mut h, 1, trial, step), Some(areas), "{limit}");
+        let step = limit / count;
+        assert_eq!(redraw(&mut h, 1, trial, step), Some(count), "{limit}");
         let (mut h, trial) = begin();
         assert_eq!(redraw(&mut h, 1, trial.clone(), step + 1), None, "{limit}");
         // It has nothing to go on from until there is a new one.
@@ -3271,30 +3287,50 @@ fn what_takes_too_long_in_a_sharp_picture_is_given_up_for_a_new_one() {
 ///
 /// Only in a picture made of pixels a few may be one level of 255 aside. The engine works out
 /// their colors from where they are on the canvas, which is another one for each area, with
-/// numbers of 24 bits. Gradients and hatches are rounded in the same way; there are none here.
+/// numbers of 24 bits. Gradients are rounded in the same way; there are none here. So is a hatch
+/// where its squares do not fall on whole pixels, which is so in the next test only.
 /// Its own test, `every_paint_goes_on_in_the_next_picture`, allows as much for all of them.
 #[test]
 fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
-    const VIEW: Viewport = Viewport {
+    changes_are_drawn_as_anew(1500, 1000, 5 * Viewport::UNIT_SCALE);
+}
+
+/// The same zoomed to 125 %: an edge at a whole unit can be between two pixels. The hatch in place
+/// of the picture that is not shown is smoothed then, so some of its pixels may be one level
+/// aside too. That is all: solid colors, edges, words and lines are the same here as well.
+///
+/// More pixels are one level aside here than at a whole scale. The picture of pixels has 18.75
+/// pixels of the screen to each of its own, and its colors go in even steps. Then about 2,000
+/// pixels are less than a thousandth of a level from the middle of two, or just on it, and the last
+/// bit decides. With 15 to each, as in the test above, none is that close.
+/// Working it out with the same 32 bits for each place of the two in these steps, and for canvases
+/// from every corner, gives at most 3.1 % of the picture and 0.35 % of the hatch.
+#[test]
+fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew_between_whole_scales() {
+    changes_are_drawn_as_anew(1800, 1200, 25 * Viewport::UNIT_SCALE / 4);
+}
+
+fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
+    let view = Viewport {
         x: -40,
         y: -30,
-        w: 1500,
-        h: 1000,
-        scale: 5 * Viewport::UNIT_SCALE,
+        w,
+        h,
+        scale,
         font_epoch: 1,
     };
-    fn anew(h: &mut RosoomHarness, picture: u32) -> Vec<u8> {
-        sharp_pixels(h, VIEW, picture)
-    }
+    let to_unit = scale as f32 / Viewport::UNIT_SCALE as f32;
+    let anew = |h: &mut RosoomHarness, picture: u32| sharp_pixels(h, view, picture);
     // One is drawn into, and the other makes a new picture of the same each time.
     let mut h = open_to_edit(&varied_diagram());
     let mut other = open_to_edit(&varied_diagram());
     let ids: Vec<u64> = h.inspect().pages[0].nodes.iter().map(|n| n.id).collect();
-    assert_eq!(ids.len(), 6);
+    // The last one stays where it is, and others are drawn over and beside it.
+    assert_eq!(ids.len(), 8);
     let mut screen = anew(&mut h, 1);
     assert!(anew(&mut other, 1) == screen);
     let (mut base, mut number, mut id) = (1, 1, 0);
-    let (mut drawn_into, mut left_out, mut fewest) = (0, 0, u32::MAX);
+    let (mut drawn_into, mut left_out, mut shared, mut fewest) = (0, 0, 0, u32::MAX);
     let mut seed = 0x2545_f491_u32;
     let mut any = |below: u32| {
         seed ^= seed << 13;
@@ -3303,10 +3339,12 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
         seed % below
     };
     let mut undoable = 0;
+    // Of all steps, so that one run tells everything.
+    let (mut steps, mut faults) = (Vec::new(), Vec::new());
     for step in 0..60 {
         let target = SceneTarget::Node {
             page: 0,
-            node: ids[any(6) as usize],
+            node: ids[any(7) as usize],
         };
         let mut by = || any(41) as f32 - 20.0;
         let (x, y) = (by(), by());
@@ -3342,8 +3380,17 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
         number += 1;
         let expected = anew(&mut other, number);
         let summary = other.inspect();
-        let image = summary.pages[0].nodes.iter().find(|n| n.id == ids[3]);
-        let (place, angle) = image.map(|n| (n.bounds, n.angle.degrees())).unwrap();
+        let place_of = |id: u64| {
+            let node = summary.pages[0].nodes.iter().find(|n| n.id == id);
+            node.map(|n| (n.bounds, n.angle.degrees())).unwrap()
+        };
+        // The picture of pixels, and the hatch if it is smoothed: which part of each may be one
+        // level aside.
+        let smooth = if scale.is_multiple_of(Viewport::UNIT_SCALE) {
+            vec![(place_of(ids[3]), 0.001)]
+        } else {
+            vec![(place_of(ids[3]), 0.04), (place_of(ids[4]), 0.005)]
+        };
         if is_trial {
             assert!(apply(&mut other, SceneOp::Undo));
         } else if is_undo {
@@ -3353,7 +3400,7 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
         }
         let ask = Redraw {
             page: 0,
-            view: VIEW,
+            view,
             base,
             picture: number,
             trial: is_trial.then(|| Box::new(SceneTrial::Edit(op.clone()))),
@@ -3370,7 +3417,9 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
             // Nearly all of it has changed.
             screen = anew(&mut h, number);
             base = number;
-            assert!(is_trial || screen == expected, "{step}: {op:?}");
+            if !is_trial && screen != expected {
+                faults.push(format!("{step}: {op:?}: drawn anew it is another one"));
+            }
             continue;
         };
         // The page was too late for some of them.
@@ -3381,39 +3430,44 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
         if let (Some(frame), Payload::Bytes(pixels)) = (frame, &answer.1) {
             assert!(!frame.partial);
             for area in &areas {
-                assert!(area.fits((VIEW.w, VIEW.h), (frame.w, frame.h)));
+                assert!(area.fits((view.w, view.h), (frame.w, frame.h)));
                 for row in 0..area.h {
                     let at = |wide: u32, x: u32, y: u32| {
                         let start = ((y + row) * wide + x) as usize * 4;
                         start..start + area.w as usize * 4
                     };
-                    screen[at(VIEW.w, area.x, area.y)]
+                    screen[at(view.w, area.x, area.y)]
                         .copy_from_slice(&pixels[at(frame.w, area.from.0, area.from.1)]);
                 }
             }
             fewest = fewest.min(areas.iter().map(|area| area.w * area.h).sum());
+            let most = h.dispatcher.limits().max_surface_px;
+            shared += u32::from(canvases(&areas, most).len() < areas.len());
         }
         base = number;
         drawn_into += 1;
-        let in_image = |x: u32, y: u32| {
-            let unit = |at: u32, from: i32| (at as f32 + 0.5 + from as f32) / 5.0;
+        let is_in = |(place, angle): (SceneRect, f32), x: u32, y: u32| {
+            let unit = |at: u32, from: i32| (at as f32 + 0.5 + from as f32) / to_unit;
             let (w, h) = (place.w() / 2.0, place.h() / 2.0);
-            let x = unit(x, VIEW.x) - place.x() - w;
-            let y = unit(y, VIEW.y) - place.y() - h;
+            let x = unit(x, view.x) - place.x() - w;
+            let y = unit(y, view.y) - place.y() - h;
             let (sin, cos) = angle.to_radians().sin_cos();
             // Turned back, and with the pixels its edges go through.
             (x * cos + y * sin).abs() < w + 0.3 && (y * cos - x * sin).abs() < h + 0.3
         };
-        let (mut rounded, mut others) = (0, Vec::new());
+        let (mut rounded, mut others, mut largest) = (vec![0u32; smooth.len()], Vec::new(), 0);
         assert_eq!(screen.len(), expected.len());
-        let row = VIEW.w as usize * 4;
+        let row = view.w as usize * 4;
         let rows = screen.chunks_exact(row).zip(expected.chunks_exact(row));
         for (y, (is, anew)) in (0u32..).zip(rows).filter(|(_, (is, anew))| is != anew) {
             let pixels = is.as_chunks::<4>().0.iter().zip(anew.as_chunks::<4>().0);
             for (x, (is, anew)) in (0u32..).zip(pixels).filter(|(_, (is, anew))| is != anew) {
-                let near = is.iter().zip(anew).all(|(a, b)| a.abs_diff(*b) <= 1);
-                if near && in_image(x, y) {
-                    rounded += 1;
+                let levels = is.iter().zip(anew).map(|(a, b)| a.abs_diff(*b)).max();
+                let levels = levels.unwrap_or(0);
+                largest = largest.max(levels);
+                let place = smooth.iter().position(|(place, _)| is_in(*place, x, y));
+                if let Some(place) = place.filter(|_| levels <= 1) {
+                    rounded[place] += 1;
                     continue;
                 }
                 let is_drawn = areas
@@ -3422,24 +3476,43 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
                 others.push((x, y, *is, *anew, is_drawn));
             }
         }
-        assert!(
-            others.is_empty(),
-            "{step}: {op:?} in {areas:?}: {} pixels differ, and {rounded} by rounding in {place:?} \
-             at {angle}; left, top, the color on screen and anew, and if it is in an area: {:?}",
-            others.len(),
-            &others[..others.len().min(24)]
-        );
-        let most = place.w() * place.h() * 25.0 / 1000.0;
-        assert!(rounded as f32 <= most, "{step}: {op:?}: {rounded} pixels");
+        if !others.is_empty() {
+            faults.push(format!(
+                "{step}: {op:?} in {areas:?}: {} pixels differ where none may, or by more than one \
+                 level; left, top, the color on screen and anew, and if it is in an area: {:?}",
+                others.len(),
+                &others[..others.len().min(24)]
+            ));
+        }
+        for (((place, _), part), rounded) in smooth.iter().zip(&rounded) {
+            let most = place.w() * place.h() * to_unit * to_unit * part;
+            if *rounded as f32 > most {
+                faults.push(format!(
+                    "{step}: {op:?}: {rounded} pixels one level aside in {place:?}, more than {most}"
+                ));
+            }
+        }
+        steps.push(format!(
+            "{step}: {rounded:?} one level aside where that may be, {} others, by {largest} at most",
+            others.len()
+        ));
     }
+    assert!(
+        faults.is_empty(),
+        "{}\nAll steps:\n{}",
+        faults.join("\n"),
+        steps.join("\n")
+    );
     assert!(drawn_into > 25 && left_out > 3, "{drawn_into} {left_out}");
-    assert!(fewest < VIEW.w * VIEW.h / 4, "{fewest}");
+    // In some of them several areas shared a canvas.
+    assert!(shared > 3, "{shared} of {drawn_into}");
+    assert!(fewest < view.w * view.h / 4, "{fewest}");
 
     // A picture it does not know is drawn anew, and so is one with another page before it.
     let ask = |base| {
         Request::Scene(SceneRequest::Redraw(Box::new(Redraw {
             page: 0,
-            view: VIEW,
+            view,
             base,
             picture: number + 1,
             trial: None,

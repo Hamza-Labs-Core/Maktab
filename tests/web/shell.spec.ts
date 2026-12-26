@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   COLD_DOCUMENT_BUDGET_BYTES,
@@ -9,6 +11,7 @@ import {
   evaluateLauncherBudget,
 } from "./measure-transfer.ts";
 import { dropClasses, dropImports } from "../../scripts/web/drop-unused.mjs";
+import { checkRelease, simdIn } from "../../scripts/web/no-simd.mjs";
 import { shorten, sized, toLeb } from "../../scripts/web/shorten-imports.mjs";
 import { reorder, sortFunctions } from "../../scripts/web/sort-functions.mjs";
 import { crateOf, functionSizes, sizeList } from "../../scripts/web/wasm-sizes.mjs";
@@ -432,4 +435,74 @@ it("puts the functions of the launcher in another order, and each is still calle
   assert.throws(() => reorder(module, [0, 1]), /one place/);
   assert.throws(() => reorder(module, [0, 1, 1]), /one place/);
   assert.throws(() => sortFunctions(Buffer.concat([module, Buffer.from(part(0, ...text("name")))])), /names or notes/);
+});
+
+it("finds SIMD in a module of the release, wherever it is, and only there", t => {
+  const part = (kind: number, bytes: number[]) => [kind, ...sized(Buffer.from(bytes))];
+  type Parts = { takes?: number[]; global?: number[]; locals?: number[]; code?: number[] };
+  // Two functions. The second one is as asked, the first one does nothing.
+  const module = ({ takes = [], global = [0x7f, 0, 0x41, 0, 0x0b], locals = [0], code = [] }: Parts) =>
+    Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+      ...part(1, [2, 0x60, 0, 0, 0x60, takes.length, ...takes, 0]),
+      ...part(3, [2, 0, 1]),
+      ...part(4, [1, 0x70, 0, 1]),
+      ...part(5, [1, 0, 1]),
+      ...part(6, [1, ...global]),
+      ...part(10, [2, 2, 0, 0x0b, ...sized(Buffer.from([...locals, ...code, 0x0b]))])]);
+  const zero = [0xfd, 0x0c, ...Array<number>(16).fill(0)];
+
+  // All of it is as old as Safari 15, and has the bytes of SIMD as numbers.
+  const old = module({
+    takes: [0x7f, 0x7e, 0x7d, 0x7c],
+    locals: [2, 0xfd, 0x01, 0x7f, 1, 0x7c],
+    code: [
+      0x43, 0xfd, 0x0c, 0xfd, 0x0c, 0x1a,
+      0x44, 0xfd, 0x0c, 0xfd, 0x0c, 0xfd, 0x0c, 0xfd, 0x0c, 0x1a,
+      0x41, 0xfd, 0x0c, 0x1a, 0x42, 0xfd, 0xfd, 0x0c, 0x1a,
+      // A load with an offset of 253, and memory that is filled and copied.
+      0x41, 0, 0x28, 2, 0xfd, 0x01, 0x1a,
+      0x41, 0, 0x41, 0, 0x41, 0, 0xfc, 0x0b, 0,
+      0x41, 0, 0x41, 0, 0x41, 0, 0xfc, 0x0a, 0, 0,
+      // A number made whole, two choices, a way out of two blocks, and a call through the table.
+      0x43, 0, 0, 0, 0, 0xfc, 0, 0x1a,
+      0x41, 1, 0x41, 2, 0x41, 3, 0x1b, 0x1a,
+      0x41, 1, 0x41, 2, 0x41, 3, 0x1c, 1, 0x7f, 0x1a,
+      0x02, 0x40, 0x03, 0x40, 0x41, 0, 0x0e, 1, 0, 1, 0x0b, 0x0b,
+      0x41, 0, 0x04, 0x7f, 0x41, 1, 0x05, 0x41, 2, 0x0b, 0x1a,
+      0x41, 0, 0x11, 0, 0, 0x10, 0, 0x3f, 0, 0x1a, 0x23, 0, 0x1a, 0x20, 0, 0xc0, 0x1a,
+    ],
+  });
+  assert.ok(WebAssembly.validate(old));
+  assert.deepEqual(simdIn(old), []);
+
+  const others: Array<[string, Parts, string[]]> = [
+    ["an instruction", { code: [...zero, 0x1a] }, ["function 1"]],
+    ["one inside two blocks", { code: [0x02, 0x40, 0x03, 0x40, ...zero, 0x1a, 0x0b, 0x0b] }, ["function 1"]],
+    ["one after a number that looks like the end", { code: [0x41, 0x0b, 0x1a, ...zero, 0x1a] }, ["function 1"]],
+    ["a local", { locals: [2, 1, 0x7f, 1, 0x7b] }, ["function 1"]],
+    ["what a block gives", { code: [0x02, 0x7b, ...zero, 0x0b, 0x1a] }, ["function 1"]],
+    ["what a function takes", { takes: [0x7f, 0x7b] }, ["type 1"]],
+    ["a value that all share", { global: [0x7b, 0, ...zero, 0x0b] }, ["global 0"]],
+  ];
+  for (const [what, parts, where] of others) {
+    const wasm = module(parts);
+    assert.ok(WebAssembly.validate(wasm), what);
+    assert.deepEqual(simdIn(wasm), where, what);
+  }
+  // Threads (0xfe) are too new as well. Whatever it cannot read is never let through.
+  assert.throws(() => simdIn(module({ code: [0xfe, 3, 0] })), /Unknown instruction fe/);
+  assert.throws(() => simdIn(module({ code: [0x0b, 0x01] })), /More in a function/);
+
+  // One such worker among the others stops the build, and so does one that is not there.
+  const dir = mkdtempSync(join(tmpdir(), "maktab-simd-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  mkdirSync(join(dir, "assets"));
+  const put = (name: string, wasm: Buffer) => writeFileSync(join(dir, "assets", name), wasm);
+  put("maktab-web_bg.0123456789ab.wasm", old);
+  put("maktab-wasm-nosos_bg.0123456789ab.wasm", old);
+  assert.throws(() => checkRelease(dir, ["nosos", "rosoom"]), /Not in the release: maktab-wasm-rosoom_bg/);
+  put("maktab-wasm-rosoom_bg.0123456789ab.wasm", old);
+  checkRelease(dir, ["nosos", "rosoom"]);
+  put("maktab-wasm-rosoom_bg.0123456789ab.wasm", module({ code: [...zero, 0x1a] }));
+  assert.throws(() => checkRelease(dir, ["nosos", "rosoom"]), /they have SIMD in them:\nmaktab-wasm-rosoom_bg\.0123456789ab\.wasm: function 1$/);
 });

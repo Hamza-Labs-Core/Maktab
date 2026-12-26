@@ -273,19 +273,26 @@ async function writeTimes(page: Page, t: TestContext, screen: string) {
   }, middle);
   const ms = (from: number, to: number) => Math.round(to - from);
 
-  // It is drawn into the picture there is.
-  await clear(0);
-  const made = await page.evaluate(() => {
-    const now = performance.now();
-    document.querySelector<HTMLElement>("#rosoomAddRect")!.click();
-    return now;
-  });
-  const edit = await (await page.waitForFunction(() => {
-    const { edits, patched, drawn, ends } = window as unknown as Times;
-    return edits[0] && patched[0] ? { taken: edits[0], sharp: patched[0], others: drawn.length + ends.length } : false;
-  })).evaluate(found => found as { taken: number; sharp: number; others: number });
-  assert.equal(edit.others, 0, "there is no other picture for it");
-  t.diagnostic(`${screen}: an edit at rest is taken after ${ms(made, edit.taken)} ms and in the sharp picture after ${ms(made, edit.sharp)} ms`);
+  // It is drawn into the picture there is. A shape comes, goes and comes again: the first time
+  // is just after the document was opened, and says little about the others.
+  const [taken, sharply] = [[] as number[], [] as number[]];
+  for (const button of ["#rosoomAddRect", "#rosoomUndo", "#rosoomAddRect", "#rosoomUndo", "#rosoomAddRect"]) {
+    await page.locator(`${button}:enabled`).waitFor();
+    await clear(0);
+    const made = await page.evaluate(button => {
+      const now = performance.now();
+      document.querySelector<HTMLElement>(button)!.click();
+      return now;
+    }, button);
+    const edit = await (await page.waitForFunction(() => {
+      const { edits, patched, drawn, ends } = window as unknown as Times;
+      return edits[0] && patched[0] ? { taken: edits[0], sharp: patched[0], others: drawn.length + ends.length } : false;
+    })).evaluate(found => found as { taken: number; sharp: number; others: number });
+    assert.equal(edit.others, 0, "there is no other picture for it");
+    taken.push(ms(made, edit.taken));
+    sharply.push(ms(made, edit.sharp));
+  }
+  t.diagnostic(`${screen}: five edits at rest are taken after ${taken.join(" ")} ms and in the sharp picture after ${sharply.join(" ")} ms`);
 
   // All of it again.
   await clear(0);

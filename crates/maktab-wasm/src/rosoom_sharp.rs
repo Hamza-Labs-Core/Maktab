@@ -13,6 +13,15 @@ const SQUARES: [u32; 4] = [64, 128, 256, 512];
 /// The frame is at least so wide, if there is enough to put in it.
 const ROOM: u32 = 2048;
 
+/// What a canvas takes beside its pixels, counted in pixels: the engine looks for what lies in
+/// it and lays out its texts again.
+const CANVAS: u64 = 1 << 15;
+/// The engine draws so much more on every side of a canvas, which nobody sees.
+const MARGIN: u64 = 34;
+/// It draws a canvas with a longer side in two parts. A copy of `SIDE` in rosoom-render, which
+/// does not tell it. If that changes, the pixels stay the same and it only takes longer.
+const LONGEST: u32 = 8000;
+
 /// Left, top, width and height in a picture.
 pub type Area = [u32; 4];
 
@@ -111,15 +120,63 @@ pub fn side_by_side(mut areas: Vec<Area>, most: u32) -> Option<(Vec<RedrawnArea>
     (u64::from(size.0) * u64::from(size.1) <= u64::from(most)).then_some((placed, size))
 }
 
+/// Which of `areas` are drawn together, and the place around them. Each canvas costs something
+/// beside its pixels, so areas close to each other share one where that is less work, also for
+/// what lies between them.
+pub fn canvases(areas: &[RedrawnArea], most: u32) -> Vec<(Area, Vec<RedrawnArea>)> {
+    let work = |[_, _, w, h]: Area| {
+        let side = |of: u32| u64::from(of) + 2 * MARGIN;
+        side(w) * side(h) + CANVAS
+    };
+    let around = |a: Area, b: Area| {
+        let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+        let end = |i: usize| (a[i] + a[i + 2]).max(b[i] + b[i + 2]);
+        [x, y, end(0) - x, end(1) - y]
+    };
+    let mut found: Vec<_> = areas
+        .iter()
+        .map(|a| ([a.x, a.y, a.w, a.h], vec![*a]))
+        .collect();
+    loop {
+        // The two that save the most.
+        let mut best: Option<(u64, usize, usize, Area)> = None;
+        for (j, (b, _)) in found.iter().enumerate() {
+            for (i, (a, _)) in found[..j].iter().enumerate() {
+                let both = around(*a, *b);
+                let [_, _, w, h] = both;
+                if w.max(h) > LONGEST || u64::from(w) * u64::from(h) > u64::from(most) {
+                    continue;
+                }
+                let saved = (work(*a) + work(*b)).saturating_sub(work(both));
+                if saved > best.map_or(0, |(most, ..)| most) {
+                    best = Some((saved, i, j, both));
+                }
+            }
+        }
+        let Some((_, i, j, both)) = best else {
+            return found;
+        };
+        // `j` is behind `i`, which stays where it is.
+        let (_, more) = found.swap_remove(j);
+        found[i].0 = both;
+        found[i].1.extend(more);
+    }
+}
+
 /// The pixels of `areas` of the picture `view` in a frame of `size`, premultiplied. They are the
-/// ones that `render_tile` gives for the same place. `None` when one cannot be drawn, or
-/// `go_on` says no before the next one.
+/// ones that `render_tile` gives for the same place. Only where a color is smoothed between
+/// others, in a picture of pixels, a gradient or a hatch, some can be one level of 255 aside:
+/// the engine counts from the corner of the canvas there, however large that is.
+///
+/// No canvas has more than `most` pixels. `None` when one cannot be drawn, or `go_on` says no
+/// before the next one.
 pub fn draw(
     page: &Page,
     view: Viewport,
     scale: f32,
     areas: &[RedrawnArea],
     size: (u32, u32),
+    most: u32,
     mut go_on: impl FnMut() -> bool,
 ) -> Option<Vec<u8>> {
     let mut out = Vec::new();
@@ -127,25 +184,26 @@ pub fn draw(
     out.try_reserve_exact(row * size.1 as usize).ok()?;
     out.resize(row * size.1 as usize, 0);
     let parts = Parts::of(page).beside_others(true);
-    for area in areas {
+    let place = |[x, y, w, h]: Area| {
+        let left = view.x.checked_add_unsigned(x)?;
+        Some((left, view.y.checked_add_unsigned(y)?, w, h))
+    };
+    for (canvas, areas) in canvases(areas, most) {
         if !go_on() {
             return None;
         }
-        // Each one alone: given together, the box around all of them would be drawn.
-        let place = (
-            view.x.checked_add_unsigned(area.x)?,
-            view.y.checked_add_unsigned(area.y)?,
-            area.w,
-            area.h,
-        );
-        let drawn = parts.draw(place, &[place], scale, &LocalText).ok()?;
-        let wide = area.w as usize * 4;
-        let start = area.from.1 as usize * row + area.from.0 as usize * 4;
-        for (to, from) in out[start..]
-            .chunks_mut(row)
-            .zip(drawn.data().chunks_exact(wide))
-        {
-            to[..wide].copy_from_slice(from);
+        let places: Option<Vec<_>> = areas.iter().map(|a| place([a.x, a.y, a.w, a.h])).collect();
+        let drawn = parts.draw(place(canvas)?, &places?, scale, &LocalText);
+        let drawn = drawn.ok()?;
+        let drawn_row = canvas[2] as usize * 4;
+        for area in areas {
+            let wide = area.w as usize * 4;
+            let start = area.from.1 as usize * row + area.from.0 as usize * 4;
+            let (left, top) = ((area.x - canvas[0]) as usize * 4, area.y - canvas[1]);
+            let rows = drawn.data().chunks_exact(drawn_row).skip(top as usize);
+            for (to, from) in out[start..].chunks_mut(row).zip(rows).take(area.h as usize) {
+                to[..wide].copy_from_slice(&from[left..left + wide]);
+            }
         }
     }
     Some(out)
@@ -219,6 +277,40 @@ mod tests {
             }
         }
         assert_eq!(side_by_side(found, pixels / 2), None);
+    }
+
+    #[test]
+    fn areas_close_to_each_other_are_drawn_together() {
+        let side_by_side = |areas: &[Area]| side_by_side(areas.to_vec(), 1 << 22).unwrap().0;
+        let boxes = |areas: &[Area]| {
+            let found = canvases(&side_by_side(areas), 1 << 22);
+            // Each area is in one of them, and lies in its place.
+            let mut held = 0;
+            for ([x, y, w, h], inside) in &found {
+                held += inside.len();
+                assert!(inside
+                    .iter()
+                    .all(|a| a.x >= *x && a.y >= *y && a.x + a.w <= x + w && a.y + a.h <= y + h));
+            }
+            assert_eq!(held, areas.len());
+            let mut boxes: Vec<_> = found.into_iter().map(|(at, _)| at).collect();
+            boxes.sort_unstable();
+            boxes
+        };
+        // The steps of a slanted line, and something far from them.
+        let steps = [[0, 0, 128, 64], [64, 64, 128, 64], [128, 128, 128, 64]];
+        assert_eq!(boxes(&steps), [[0, 0, 256, 192]]);
+        let far = [[0, 0, 128, 64], [64, 64, 128, 64], [6000, 2000, 64, 64]];
+        assert_eq!(boxes(&far), [[0, 0, 192, 128], [6000, 2000, 64, 64]]);
+        // Two long bars that meet in a corner: between them is more than they have.
+        let corner = [[0, 0, 2000, 64], [0, 64, 64, 1500]];
+        assert_eq!(boxes(&corner).len(), 2);
+        // Not more pixels at once than a frame may have.
+        let large = [[0, 0, 2048, 1024], [0, 1024, 2048, 1024]];
+        let found = canvases(&side_by_side(&large), 1 << 21);
+        assert_eq!(found.len(), 2);
+        assert_eq!(boxes(&large), [[0, 0, 2048, 2048]]);
+        assert!(canvases(&[], 1 << 22).is_empty());
     }
 
     #[test]
