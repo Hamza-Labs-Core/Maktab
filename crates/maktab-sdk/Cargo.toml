@@ -7,6 +7,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+cloud = ["dep:tokio", "dep:aes-gcm"]
+
 [dependencies]
 maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine"] }
 maktab-crypto.workspace = true
@@ -19,6 +22,8 @@ uuid.workspace = true
 zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", features = ["rt", "time", "sync", "net"], optional = true }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"], optional = true }
 tempfile = "3"
 rusqlite = { version = "0.44", features = ["bundled"] }
 

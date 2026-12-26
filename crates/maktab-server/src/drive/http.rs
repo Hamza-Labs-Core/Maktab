@@ -133,6 +133,178 @@ pub fn parse_if_match_revision(head: &RequestHead) -> Result<Revision, DriveErro
     Ok(Revision(rev))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod discussions {
+    use super::*;
+    use crate::drive::{
+        comments::{Action, Discussions},
+        pg::PgDriveTx,
+    };
+    use maktab_protocol::{
+        comments::{Anchor, Binding, CommentBody, MentionSpan},
+        drive::{ItemId, VersionId},
+        ActorId,
+    };
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Create {
+        version: VersionId,
+        frontier: Vec<u8>,
+        anchor: Anchor,
+        body: String,
+        #[serde(default)]
+        mentions: Vec<MentionSpan>,
+    }
+    fn parse(
+        head: &RequestHead,
+        body: &[u8],
+        workspace: Uuid,
+    ) -> Result<(ItemId, Action), DriveError> {
+        let bad = DriveError::new(DriveErrorCode::InvalidInput);
+        let missing = DriveError::new(DriveErrorCode::NotFound);
+        let parts: Vec<_> = head.path().split('/').collect();
+        let ["", "v1", "workspaces", w, "items", i, tail @ ..] = parts.as_slice() else {
+            return Err(missing);
+        };
+        if Uuid::parse_str(w).ok() != Some(workspace) {
+            return Err(missing);
+        }
+        let item = ItemId(Uuid::parse_str(i).map_err(|_| missing)?);
+        if body.len() > 1024 * 1024 {
+            return Err(DriveErrorCode::PayloadTooLarge.into());
+        }
+        let action = match (head.method, tail) {
+            (Method::Get, ["threads"]) => {
+                let (mut state, mut after) = (None, None);
+                if let Some(query) = head.query() {
+                    for (key, value) in crate::http::parse_query(query).map_err(|_| bad)? {
+                        match key.as_str() {
+                            "state"
+                                if state.is_none()
+                                    && matches!(value.as_str(), "open" | "resolved") =>
+                            {
+                                state = Some(value)
+                            }
+                            "after" if after.is_none() => {
+                                after = Some(Uuid::parse_str(&value).map_err(|_| bad)?)
+                            }
+                            _ => return Err(bad),
+                        }
+                    }
+                }
+                Action::List { state, after }
+            }
+            (Method::Post, ["threads"]) => {
+                let c: Create = serde_json::from_slice(body).map_err(|_| bad)?;
+                Action::Create(
+                    Binding {
+                        version: c.version,
+                        frontier: c.frontier,
+                        anchor: c.anchor,
+                    },
+                    CommentBody {
+                        body: c.body,
+                        mentions: c.mentions,
+                    },
+                )
+            }
+            (Method::Post, ["threads", id, verb]) => {
+                let thread = Uuid::parse_str(id).map_err(|_| missing)?;
+                match *verb {
+                    "comments" => {
+                        Action::Reply(thread, serde_json::from_slice(body).map_err(|_| bad)?)
+                    }
+                    "resolve" | "reopen" => {
+                        Action::Resolve(thread, parse_if_match_revision(head)?, *verb == "resolve")
+                    }
+                    "reattach" => Action::Reattach(
+                        thread,
+                        parse_if_match_revision(head)?,
+                        serde_json::from_slice(body).map_err(|_| bad)?,
+                    ),
+                    _ => return Err(missing),
+                }
+            }
+            (Method::Put | Method::Delete, ["mute"]) => Action::Mute(head.method == Method::Put),
+            _ => return Err(missing),
+        };
+        Ok((item, action))
+    }
+
+    /// For authenticated, CSRF-checked regional sessions only. Never pass a share-link principal.
+    pub fn handle_comments(
+        service: &Discussions<'_>,
+        mut tx: PgDriveTx<'_>,
+        site: &RegionalSite,
+        actor: ActorId,
+        head: &RequestHead,
+        body: &[u8],
+    ) -> Result<(ResponseHead, Vec<u8>), (ResponseHead, DriveApiError)> {
+        let scope = tx.scoped().scope();
+        if site.region() != scope.region || site.verify_host(head).is_err() {
+            return Err(bilingual_error_response(DriveErrorCode::WrongRegion.into()));
+        }
+        let op = if head.method == Method::Get {
+            None
+        } else {
+            if site.verify_origin(head).is_err() {
+                return Err(bilingual_error_response(DriveErrorCode::Forbidden.into()));
+            }
+            Some(parse_idempotency_key(head).map_err(bilingual_error_response)?)
+        };
+        let (item, action) =
+            parse(head, body, scope.workspace_id.0).map_err(bilingual_error_response)?;
+        let status = match action {
+            Action::Create(..) | Action::Reply(..) => 201,
+            Action::Mute(_) => 204,
+            _ => 200,
+        };
+        let bytes = service
+            .execute(tx, actor, item, op, action)
+            .map_err(bilingual_error_response)?;
+        let mut response = with_auth_security_headers(ResponseHead::new(status));
+        if status != 204 {
+            response = response.with_header("content-type", "application/json; charset=utf-8")
+        }
+        Ok((response, bytes))
+    }
+
+    #[test]
+    fn scoped_routes_require_revision_for_transitions() {
+        let id = Uuid::from_u128(1);
+        let root = format!("/v1/workspaces/{id}/items/{id}");
+        for verb in ["resolve", "reopen", "reattach"] {
+            let head = RequestHead::new(Method::Post, format!("{root}/threads/{id}/{verb}"));
+            assert!(parse(&head, b"", id).is_err());
+            if verb != "reattach" {
+                assert!(matches!(
+                    parse(&head.with_header("if-match", "7"), b"", id),
+                    Ok((_, Action::Resolve(_, Revision(7), _)))
+                ));
+            }
+        }
+        for method in [Method::Put, Method::Delete] {
+            let head = RequestHead::new(method, format!("{root}/mute"));
+            assert!(
+                matches!(parse(&head,b"",id),Ok((_,Action::Mute(on))) if on==(method==Method::Put))
+            );
+            assert!(parse(&head, b"", Uuid::nil()).is_err());
+        }
+        let head = RequestHead::new(
+            Method::Get,
+            format!("{root}/threads?state=resolved&after={id}"),
+        );
+        assert!(matches!(
+            parse(&head, b"", id),
+            Ok((_, Action::List { after: Some(_), .. }))
+        ));
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub use discussions::handle_comments;
+
 #[cfg(test)]
 mod tests {
     use super::*;
